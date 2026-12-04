@@ -48,22 +48,35 @@ private func pageMeta<Item>(_ page: Page<Item>, baseURL: String) -> PageMeta {
 }
 
 private func originTemplated(_ url: String, baseURL: String) -> String {
-    guard let base = URL(string: baseURL), let scheme = base.scheme, let host = base.host else {
-        return url
-    }
-    let origin = "\(scheme)://\(host)" + (base.port.map { ":\($0)" } ?? "")
+    guard let origin = mockOrigin(baseURL) else { return url }
     // Anchored: the origin must be followed by the path, not more host.
     guard url.hasPrefix(origin + "/") else { return url }
     return "{origin}" + url.dropFirst(origin.count)
 }
 
+/// A case's literal continuation with `{origin}` written as the mock
+/// server's origin: the inverse of `originTemplated`.
+private func originFilled(_ continuation: String, baseURL: String) -> String {
+    guard let origin = mockOrigin(baseURL) else { return continuation }
+    return continuation.replacingOccurrences(of: "{origin}", with: origin)
+}
+
+/// scheme://host[:port] of the configured base URL.
+private func mockOrigin(_ baseURL: String) -> String? {
+    guard let base = URL(string: baseURL), let scheme = base.scheme, let host = base.host else {
+        return nil
+    }
+    return "\(scheme)://\(host)" + (base.port.map { ":\($0)" } ?? "")
+}
+
 /// Reads a page, then follows `next` up to `followNext` more times, each
 /// time passing the previous page's continuation back through its string
-/// form; stops early on the last page. Returns the last page read.
+/// form; stops early on the last page. Returns the last page read. The
+/// case's own continuation has its `{origin}` filled in first.
 private func readPages<Item>(
-    _ tc: TestCase, _ read: (String?) async throws -> Page<Item>
+    _ tc: TestCase, baseURL: String, _ read: (String?) async throws -> Page<Item>
 ) async throws -> Page<Item> {
-    var page = try await read(tc.continuation)
+    var page = try await read(tc.continuation.map { originFilled($0, baseURL: baseURL) })
     for _ in 0..<(tc.followNext ?? 0) {
         guard let next = page.next else { break }
         page = try await read(String(next))
@@ -220,15 +233,23 @@ func dispatchOperation(_ tc: TestCase, _ client: FizzyClient) async throws -> Di
     // continuation; assertions read the last page.
     case "ListBoardsPage":
         let accountId = try account()
-        let page = try await readPages(tc) {
+        let page = try await readPages(tc, baseURL: client.config.baseURL) {
             try await client.boards.listPage(accountId: accountId, continuation: $0)
         }
         return DispatchResult(page: pageMeta(page, baseURL: client.config.baseURL))
     case "ListColumnCardsPage":
         let (accountId, board, column) = (try account(), try boardId(), try columnId())
-        let page = try await readPages(tc) {
+        let page = try await readPages(tc, baseURL: client.config.baseURL) {
             try await client.cards.listColumnCardsPage(
                 accountId: accountId, boardId: board, columnId: column, continuation: $0)
+        }
+        return DispatchResult(page: pageMeta(page, baseURL: client.config.baseURL))
+    case "SearchCardsPage":
+        // q only when the case gives one: the no-q case must reach the SDK's
+        // own refusal, not fail here as a missing fixture parameter.
+        let (accountId, q) = (try account(), try qp.optString("q"))
+        let page = try await readPages(tc, baseURL: client.config.baseURL) {
+            try await client.cards.searchPage(accountId: accountId, q: q, continuation: $0)
         }
         return DispatchResult(page: pageMeta(page, baseURL: client.config.baseURL))
     case "CreateBoard":

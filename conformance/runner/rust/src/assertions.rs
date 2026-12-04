@@ -456,10 +456,16 @@ fn check_request_body_field(run: &Run, assertion: &Assertion) -> Result<(), Stri
     }
 }
 
-/// The first request's query, so a retry cannot stand in for the request under test.
-/// An array expectation wants every repeated value, in order.
+/// The query of the request at `index` (the first when absent, so a retry cannot stand in
+/// for the request under test). An array expectation wants every repeated value, in order.
 fn check_request_query_param(run: &Run, assertion: &Assertion) -> Result<(), String> {
-    let record = first_request(run)?;
+    let index = assertion.index.unwrap_or(0);
+    let record = run.recorded.get(index).ok_or_else(|| {
+        format!(
+            "expected a request at index {index}, got {} request(s)",
+            run.recorded.len()
+        )
+    })?;
     let actual: Vec<&str> = record
         .query
         .iter()

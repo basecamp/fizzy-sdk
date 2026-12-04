@@ -80,12 +80,12 @@ private final class OperationRecorder: FizzyHooks, @unchecked Sendable {
 
 private func makeClient(
     _ transport: PageTransport, hooks: (any FizzyHooks)? = nil, enableRetry: Bool = false,
-    enableCache: Bool = false
+    enableCache: Bool = false, baseURL: String = origin
 ) -> FizzyClient {
     FizzyClient(
         tokenProvider: StaticTokenProvider("test-token"),
         userAgent: "test/1.0",
-        config: FizzyConfig(baseURL: origin, enableRetry: enableRetry, enableCache: enableCache),
+        config: FizzyConfig(baseURL: baseURL, enableRetry: enableRetry, enableCache: enableCache),
         hooks: hooks,
         transport: transport
     )
@@ -171,7 +171,7 @@ struct PageReadTests {
 
     @Test("Following a continuation sends exactly one request to that URL, filters ignored")
     func followContinuation() async throws {
-        let continuation = "\(origin)/999/cards/archive.json?page=2&sorted_by=oldest"
+        let continuation = "\(origin)/999/cards.json?page=2&sorted_by=oldest"
         let transport = PageTransport { _, _ in ok([] as [Any]) }
 
         let page = try await makeClient(transport).cards.listPage(
@@ -182,6 +182,100 @@ struct PageReadTests {
         #expect(transport.requests[0].httpMethod == "GET")
         #expect(transport.requests[0].value(forHTTPHeaderField: "Authorization") == "Bearer test-token")
         #expect(page.next == nil)
+    }
+
+    @Test("A continuation for another path is refused before any request (step 2c)")
+    func anotherPathRefused() async {
+        let transport = PageTransport { _, _ in ok([] as [Any]) }
+        let client = makeClient(transport)
+
+        // Another column, another board, another operation, another account,
+        // and a path that only extends this call's.
+        for continuation in [
+            "\(origin)/999/boards/b1/columns/c2/cards.json?page=2",
+            "\(origin)/999/boards/b2/columns/c1/cards.json?page=2",
+            "\(origin)/999/cards.json?page=2",
+            "\(origin)/1000/boards/b1/columns/c1/cards.json?page=2",
+            "\(origin)/999/boards/b1/columns/c1/cards.json/x?page=2",
+        ] {
+            await expectUsage {
+                _ = try await client.cards.listColumnCardsPage(
+                    accountId: "999", boardId: "b1", columnId: "c1", continuation: continuation)
+            }
+        }
+        await expectUsage {
+            _ = try await client.boards.listPage(accountId: "999", continuation: "\(origin)/1000/boards.json?page=2")
+        }
+        #expect(transport.requests.isEmpty)
+    }
+
+    @Test("The comparison keeps percent-encoding: an encoded path is not its decoded twin")
+    func encodedPathCompared() async {
+        let transport = PageTransport { _, _ in ok([] as [Any]) }
+        let client = makeClient(transport)
+        await expectUsage {
+            _ = try await client.cards.listColumnCardsPage(
+                accountId: "999", boardId: "b1", columnId: "c1",
+                continuation: "\(origin)/999/boards/%62%31/columns/c1/cards.json?page=2")
+        }
+        #expect(transport.requests.isEmpty)
+    }
+
+    @Test("A continuation on the path the call's own parameters build is followed")
+    func matchingPathFollowed() async throws {
+        let continuation = "\(origin)/999/boards/b1/columns/c1/cards.json?page=3"
+        let transport = PageTransport { _, _ in ok([] as [Any]) }
+        _ = try await makeClient(transport).cards.listColumnCardsPage(
+            accountId: "999", boardId: "b1", columnId: "c1", continuation: continuation)
+        #expect(transport.requests.count == 1)
+        #expect(transport.requests[0].url?.absoluteString == continuation)
+    }
+
+    @Test("A base URL with a path prefix and trailing slash follows its own continuation")
+    func basePathPrefix() async throws {
+        let transport = PageTransport { request, _ in
+            request.url?.query == "page=2"
+                ? ok([boardJSON(2)])
+                : ok([boardJSON(1)], headers: ["Link": "</api/999/boards.json?page=2>; rel=\"next\""])
+        }
+        let boards = makeClient(transport, baseURL: "\(origin)/api/").boards
+
+        let first = try await boards.listPage(accountId: "999")
+        #expect(transport.requests[0].url?.absoluteString == "\(origin)/api/999/boards.json")
+        let next = try #require(first.next)
+        #expect(next == "\(origin)/api/999/boards.json?page=2")
+        let second = try await boards.listPage(accountId: "999", continuation: next)
+        #expect(second.items.map(\.id) == ["2"])
+        #expect(transport.requests.count == 2)
+        #expect(transport.requests[1].url?.absoluteString == next)
+
+        // The same path without the prefix is not this client's.
+        await expectUsage {
+            _ = try await boards.listPage(accountId: "999", continuation: "\(origin)/999/boards.json?page=2")
+        }
+        #expect(transport.requests.count == 2)
+    }
+
+    @Test("A search page read resumes from a continuation without q")
+    func searchContinuationWithoutQuery() async throws {
+        let continuation = "\(origin)/999/search.json?q=bug&page=2"
+        let transport = PageTransport { _, _ in ok([] as [Any]) }
+        _ = try await makeClient(transport).cards.searchPage(accountId: "999", continuation: continuation)
+        #expect(transport.requests.count == 1)
+        #expect(transport.requests[0].url?.absoluteString == continuation)
+    }
+
+    @Test("A search page read with neither q nor a continuation is refused before any request")
+    func searchWithoutQueryOrContinuation() async throws {
+        let transport = PageTransport { _, _ in ok([] as [Any]) }
+        let cards = makeClient(transport).cards
+        await expectUsage { _ = try await cards.searchPage(accountId: "999") }
+        await expectUsage { _ = try await cards.searchPage(accountId: "999", continuation: "") }
+        #expect(transport.requests.isEmpty)
+
+        _ = try await cards.searchPage(accountId: "999", q: "bug")
+        #expect(transport.requests.count == 1)
+        #expect(transport.requests[0].url?.absoluteString == "\(origin)/999/search.json?q=bug")
     }
 
     @Test("A continuation round-trips as a plain string")
@@ -307,6 +401,8 @@ struct PageReadTests {
         let secret = "s3cr3t-token-marker"
         let continuations = [
             "/999/boards.json?page=2&token=\(secret)",
+            // Same origin, another path: the step 2c refusal must not echo it.
+            "\(origin)/999/\(secret)/boards.json?page=2&token=\(secret)",
             "boards.json?token=\(secret)",
             "https://evil.example.com/999/\(secret)/boards.json?page=2&token=\(secret)",
             "https://user:\(secret)@evil.example.com/999/boards.json?page=2",

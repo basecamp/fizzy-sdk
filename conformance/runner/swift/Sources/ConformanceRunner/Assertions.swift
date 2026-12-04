@@ -249,11 +249,14 @@ func evaluateAssertions(
             }
 
         case "requestQueryParam":
+            // The request at `index` (default 0, the first request), as
+            // requestPath reads it.
             let name = assertion.fieldPath
-            guard let first = captured.first else {
-                return .fail("requestQueryParam \(name): no requests recorded")
+            let index = assertion.index ?? 0
+            guard index >= 0, index < captured.count else {
+                return .fail("requestQueryParam \(name): no request at index \(index) (\(captured.count) recorded)")
             }
-            let actual = first.queryItems.filter { $0.name == name }.map { $0.value ?? "" }
+            let actual = captured[index].queryItems.filter { $0.name == name }.map { $0.value ?? "" }
             if let expectedList = assertion.expected?.arrayValue {
                 let expected = expectedList.compactMap(\.wireString)
                 if actual != expected {

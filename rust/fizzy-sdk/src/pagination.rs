@@ -316,10 +316,12 @@ impl Client {
     /// With no continuation, or an empty one, it sends `operation`: the first request the
     /// walking method sends. With one, it sends a GET to the continuation verbatim instead,
     /// announced as `operation` and under its retry policy; `operation`'s query is not
-    /// carried over, since the continuation holds the query of the read it continues. A
-    /// continuation that is not an absolute URL on the configured base URL's origin is
-    /// refused with a usage error before anything is sent, and so is a `Link` naming a next
-    /// page that does not resolve or resolves off the request's origin.
+    /// carried over, since the continuation holds the query of the read it continues, so a
+    /// required query parameter the sibling was not given is refused only on a first page.
+    /// A continuation that is not an absolute URL on the configured base URL's origin, or
+    /// whose path is not the path of `operation`'s own first request, is refused with a
+    /// usage error before anything is sent, and so is a `Link` naming a next page that does
+    /// not resolve or resolves off the request's origin.
     pub(crate) async fn read_page<T: DeserializeOwned>(
         &self,
         operation: Operation,
@@ -341,13 +343,19 @@ impl Client {
     }
 
     /// The request a page read sends: `operation` itself for the first page, or a GET to
-    /// the continuation once it has been checked as an absolute URL on the configured origin.
+    /// the continuation once it has been checked as an absolute URL on the configured origin
+    /// whose path is the path of `operation`'s own first request.
     fn continue_at(
         &self,
         operation: Operation,
         continuation: Option<&str>,
     ) -> Result<Operation, Error> {
         match continuation.filter(|continuation| !continuation.is_empty()) {
+            None if !operation.missing_query.is_empty() => Err(Error::usage(format!(
+                "{} needs {} for its first page; pass a continuation to read a later one",
+                operation.id,
+                operation.missing_query.join(", ")
+            ))),
             None => Ok(operation),
             Some(continuation) => {
                 let url = Url::parse(continuation)
@@ -358,6 +366,18 @@ impl Client {
                     return Err(Error::usage(format!(
                         "page continuation points to a different origin than the base URL: {}",
                         url.origin().ascii_serialization()
+                    )));
+                }
+                // The first request this call would send, built by the code that sends it: a
+                // continuation saved from another operation, another account or another
+                // record names another path, and is not read as if it answered this call.
+                // The paths compare as the URL parser serializes them, percent-encoding kept.
+                // Neither path goes into the message: a continuation is the caller's to keep.
+                let first = self.url_for(&operation)?;
+                if url.path() != first.path() {
+                    return Err(Error::usage(format!(
+                        "page continuation is for another path than the one {} builds from these parameters",
+                        operation.id
                     )));
                 }
                 let mut next = Operation::at(Method::GET, url);
@@ -384,8 +404,8 @@ fn total_count_of(value: &str) -> Option<u64> {
 /// redirect); an error when the target does not resolve. Every reader of a next page
 /// starts here.
 fn next_target(response: &Response) -> Option<Result<Url, Error>> {
-    response
-        .header("link")
+    crate::client::joined(&response.headers, &crate::http::header::LINK)
+        .as_deref()
         .and_then(next_link)
         .map(|target| response.url.join(&target).map_err(Error::from))
 }

@@ -51,7 +51,7 @@ func (c *Client) FollowPagination(ctx context.Context, httpResp *http.Response, 
 		return nil, nil
 	}
 
-	if parseNextLink(httpResp.Header.Get("Link")) == "" {
+	if parseNextLink(linkHeader(httpResp.Header)) == "" {
 		return nil, nil
 	}
 
@@ -66,7 +66,7 @@ func (c *Client) FollowPagination(ctx context.Context, httpResp *http.Response, 
 
 	// Resolve the Link against the page it came from and validate same-origin
 	// before making any request.
-	nextURL, err := nextPageURL(answeredURL, originURL, httpResp.Header.Get("Link"))
+	nextURL, err := nextPageURL(answeredURL, originURL, linkHeader(httpResp.Header))
 	if err != nil {
 		return nil, err
 	}
@@ -98,7 +98,7 @@ func (c *Client) FollowPagination(ctx context.Context, httpResp *http.Response, 
 
 		// Resolved against the URL that answered, held to the configured
 		// origin; "" ends the walk.
-		nextURL, err = nextPageURL(resp.answeredURL, originURL, resp.Headers.Get("Link"))
+		nextURL, err = nextPageURL(resp.answeredURL, originURL, linkHeader(resp.Headers))
 		if err != nil {
 			return nil, err
 		}

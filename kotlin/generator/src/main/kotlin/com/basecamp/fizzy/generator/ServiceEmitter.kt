@@ -142,11 +142,14 @@ class ServiceEmitter(private val api: OpenApiParser) {
     /**
      * Emits the page sibling of a link-paginated operation (README,
      * "Single-page reads"): the walking method's name with `Page` appended,
-     * the walking method's path and required query parameters, its optional
-     * query parameters in a `<OperationId>PageOptions` that carries no item
-     * cap, and a trailing `continuation`. It reads one page through
-     * `requestPage` with the same first request the walk sends, and the same
-     * OperationInfo, so hooks name the walking operation.
+     * the walking method's path parameters, its required query parameters made
+     * optional (a continuation stands in for them; without one, a missing one
+     * is a usage error before any request), its optional query parameters in a
+     * `<OperationId>PageOptions` that carries no item cap, and a trailing
+     * `continuation`. It reads one page through `requestPage` with the same
+     * first request the walk sends, the URL that request's path builds (for
+     * the continuation's path check), and the same OperationInfo, so hooks
+     * name the walking operation.
      */
     private fun generatePageSibling(op: ParsedOperation, serviceName: String): String {
         val sb = StringBuilder()
@@ -158,7 +161,8 @@ class ServiceEmitter(private val api: OpenApiParser) {
 
         val parts = mutableListOf<String>()
         for (p in op.pathParams) parts += "${p.name.snakeToCamelCase()}: ${p.type}"
-        for (q in op.queryParams.filter { it.required }) parts += "${q.name.snakeToCamelCase()}: ${q.type}"
+        val requiredQuery = op.queryParams.filter { it.required }
+        for (q in requiredQuery) parts += "${q.name.snakeToCamelCase()}: ${q.type}? = null"
         if (optionsClass != null) parts += "options: $optionsClass? = null"
         parts += "continuation: String? = null"
 
@@ -170,8 +174,9 @@ class ServiceEmitter(private val api: OpenApiParser) {
         for (p in op.pathParams) {
             sb.appendLine("     * @param ${p.name.snakeToCamelCase()} ${p.description ?: "The ${p.name.toHumanReadable()}"}")
         }
-        for (q in op.queryParams.filter { it.required }) {
-            sb.appendLine("     * @param ${q.name.snakeToCamelCase()} ${q.description ?: q.name.toHumanReadable()}; ignored when [continuation] is given")
+        for (q in requiredQuery) {
+            sb.appendLine("     * @param ${q.name.snakeToCamelCase()} ${q.description ?: q.name.toHumanReadable()}; required for the first page")
+            sb.appendLine("     *   (a usage error before any request without it), ignored when [continuation] is given")
         }
         if (optionsClass != null) {
             sb.appendLine("     * @param options Optional query parameters for the first page; ignored when [continuation] is given")
@@ -179,13 +184,16 @@ class ServiceEmitter(private val api: OpenApiParser) {
         sb.appendLine("     * @param continuation The [Page.next] of a previous page of this operation, or null or")
         if (op.queryParams.isNotEmpty()) {
             sb.appendLine("     *   empty for the first page. When given, it is fetched verbatim and the query")
-            sb.appendLine("     *   parameters above are ignored: it already carries the query of the read it")
-            sb.appendLine("     *   continues. Refused with [FizzyException.Usage] before any request unless it is")
+            sb.appendLine("     *   parameters above, required ones included, are ignored and need not be given:")
+            sb.appendLine("     *   it already carries the query of the read it continues. Refused with")
+            sb.appendLine("     *   [FizzyException.Usage] before any request unless it is")
         } else {
             sb.appendLine("     *   empty for the first page. When given, it is fetched verbatim. Refused with")
             sb.appendLine("     *   [FizzyException.Usage] before any request unless it is")
         }
-        sb.appendLine("     *   an absolute URL on the configured base URL's origin.")
+        sb.appendLine("     *   an absolute URL on the configured base URL's origin whose path is the one")
+        sb.appendLine("     *   this call's path parameters build: a continuation saved from another list,")
+        sb.appendLine("     *   operation or account is refused, not read as this one.")
         sb.appendLine("     */")
         sb.appendLine("    suspend fun $name(${parts.joinToString(", ")}): Page<$entityType> {")
         appendOperationInfo(sb, op, serviceName)
@@ -198,7 +206,14 @@ class ServiceEmitter(private val api: OpenApiParser) {
         val pathWithQuery = if (hasQueryParams) "$pathExpr + qs" else pathExpr
         val suffix = if (op.isAccountScoped) "" else "Root"
 
-        sb.appendLine("        return requestPage(info, continuation, {")
+        val urlBuilder = if (op.isAccountScoped) "accountUrl" else "rootUrl"
+        sb.appendLine("        return requestPage(info, continuation, $urlBuilder($pathExpr), {")
+        for (q in requiredQuery) {
+            val camelName = q.name.snakeToCamelCase()
+            sb.appendLine("            if ($camelName == null) {")
+            sb.appendLine("                throw FizzyException.Usage(\"$name requires $camelName unless a continuation is given\")")
+            sb.appendLine("            }")
+        }
         sb.appendLine("            httpGet$suffix($pathWithQuery, operationName = info.operation)")
         sb.appendLine("        }) { body ->")
         sb.appendLine("            json.decodeFromString<List<$entityType>>(body)")

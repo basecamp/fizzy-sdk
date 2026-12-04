@@ -98,12 +98,12 @@ async fn the_last_page_has_no_continuation() {
 async fn a_continuation_is_fetched_verbatim_in_exactly_one_request() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
-        .and(path("/999/boards/archive.json"))
-        .and(query_param("page", "2"))
+        .and(path("/999/boards.json"))
+        .and(query_param("page", "7"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!([board("3")])))
         .mount(&server)
         .await;
-    let continuation = format!("{}/999/boards/archive.json?page=2", server.uri());
+    let continuation = format!("{}/999/boards.json?page=7&x=y", server.uri());
 
     let page = account(&server)
         .boards()
@@ -113,10 +113,7 @@ async fn a_continuation_is_fetched_verbatim_in_exactly_one_request() {
 
     assert_eq!(page[0].name, "Board 3");
     assert_eq!(page.next(), None);
-    assert_eq!(
-        requested(&server).await,
-        ["/999/boards/archive.json?page=2"]
-    );
+    assert_eq!(requested(&server).await, ["/999/boards.json?page=7&x=y"]);
 }
 
 #[tokio::test]
@@ -269,5 +266,220 @@ async fn a_relative_next_link_resolves_against_the_url_that_answered() {
     assert_eq!(
         page.next(),
         Some(format!("{}/999/moved/boards.json?page=2", server.uri()).as_str())
+    );
+}
+
+/// Step 2c: a continuation on the configured origin is followed only on the path this
+/// call's own account and path parameters build, whatever else is right about it.
+#[tokio::test]
+async fn a_continuation_for_another_path_is_refused_before_any_request() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .expect(0)
+        .mount(&server)
+        .await;
+    let origin = server.uri();
+    let account = account(&server);
+
+    // Another operation, another account, and a path that only starts like this one's.
+    for continuation in [
+        format!("{origin}/999/cards.json?page=2"),
+        format!("{origin}/1000/boards.json?page=2"),
+        format!("{origin}/999/boards.json/x?page=2"),
+        format!("{origin}/999/boards?page=2"),
+    ] {
+        let error = account
+            .boards()
+            .list_page(Some(&continuation))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), ErrorCode::Usage, "{continuation}");
+        assert!(error.message().contains("another path"), "{error}");
+        assert!(!error.message().contains("page=2"), "{error}");
+    }
+    // Another column of the same board: the path parameters, not just the operation.
+    let error = account
+        .cards()
+        .list_column_cards_page(
+            "b1",
+            "c1",
+            Some(&format!(
+                "{origin}/999/boards/b1/columns/c2/cards.json?page=2"
+            )),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), ErrorCode::Usage);
+
+    assert!(requested(&server).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_continuation_on_the_path_its_parameters_build_is_followed() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/999/boards/b1/columns/c1/cards.json"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .mount(&server)
+        .await;
+    let continuation = format!(
+        "{}/999/boards/b1/columns/c1/cards.json?page=3",
+        server.uri()
+    );
+
+    account(&server)
+        .cards()
+        .list_column_cards_page("b1", "c1", Some(&continuation))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        requested(&server).await,
+        ["/999/boards/b1/columns/c1/cards.json?page=3"]
+    );
+}
+
+/// The path compared is the one the request builder sends to, so a base URL with a path
+/// prefix, written with or without its trailing slash, follows its own continuations.
+#[tokio::test]
+async fn a_base_url_with_a_path_prefix_follows_its_own_continuation() {
+    for suffix in ["/api", "/api/"] {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/999/boards.json"))
+            .and(query_param_is_missing("page"))
+            .respond_with(first_page(Some("/api/999/boards.json?page=2")))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/999/boards.json"))
+            .and(query_param("page", "2"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([board("3")])))
+            .mount(&server)
+            .await;
+        let client = fizzy_sdk::Client::builder(
+            fizzy_sdk::Config::default().with_base_url(format!("{}{suffix}", server.uri())),
+        )
+        .access_token(support::TOKEN)
+        .build()
+        .unwrap()
+        .for_account("999")
+        .unwrap();
+
+        let first = client.boards().list_page(None).await.unwrap();
+        let next = first.next().unwrap().to_string();
+        let second = client.boards().list_page(Some(&next)).await.unwrap();
+        assert_eq!(second[0].name, "Board 3", "{suffix}");
+
+        // Without the prefix, the same list is another path.
+        let error = client
+            .boards()
+            .list_page(Some(&format!("{}/999/boards.json?page=2", server.uri())))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), ErrorCode::Usage, "{suffix}");
+        assert_eq!(
+            requested(&server).await,
+            ["/api/999/boards.json", "/api/999/boards.json?page=2"],
+            "{suffix}"
+        );
+    }
+}
+
+/// The search sibling takes `q` as optional: a continuation carries the query it needs.
+#[tokio::test]
+async fn a_search_page_resumes_from_a_continuation_without_q() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/999/search.json"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .mount(&server)
+        .await;
+    let continuation = format!("{}/999/search.json?q=bug&page=2", server.uri());
+    let account = account(&server);
+
+    account
+        .search()
+        .search_page(None, Some(&continuation))
+        .await
+        .unwrap();
+    // A q given with a continuation is ignored, as every other query parameter is.
+    account
+        .search()
+        .search_page(Some("other"), Some(&continuation))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        requested(&server).await,
+        [
+            "/999/search.json?q=bug&page=2",
+            "/999/search.json?q=bug&page=2"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_search_page_without_q_or_a_continuation_is_refused_before_any_request() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .expect(0)
+        .mount(&server)
+        .await;
+    let account = account(&server);
+
+    for continuation in [None, Some("")] {
+        let error = account
+            .search()
+            .search_page(None, continuation)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), ErrorCode::Usage, "{continuation:?}");
+        assert!(error.message().contains("needs q"), "{error}");
+    }
+
+    assert!(requested(&server).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_search_page_with_q_reads_the_first_page() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/999/search.json"))
+        .and(query_param("q", "bug"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .mount(&server)
+        .await;
+
+    account(&server)
+        .search()
+        .search_page(Some("bug"), None)
+        .await
+        .unwrap();
+
+    assert_eq!(requested(&server).await, ["/999/search.json?q=bug"]);
+}
+
+/// A `Link` split over several header fields is read as one: the fields join with `, `,
+/// as HTTP lets repeated fields combine, so a `rel="next"` in a later field is found.
+#[tokio::test]
+async fn a_next_link_in_a_later_link_field_is_read() {
+    let server = MockServer::start().await;
+    mount_first(
+        &server,
+        ResponseTemplate::new(200)
+            .set_body_json(json!([board("1")]))
+            .append_header("Link", "</999/boards.json?page=1>; rel=\"first\"")
+            .append_header("Link", "</999/boards.json?page=2>; rel=\"next\""),
+    )
+    .await;
+
+    let page = account(&server).boards().list_page(None).await.unwrap();
+
+    assert_eq!(
+        page.next(),
+        Some(format!("{}/999/boards.json?page=2", server.uri()).as_str())
     );
 }

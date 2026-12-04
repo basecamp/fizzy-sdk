@@ -44,9 +44,12 @@ class CardsService(client: AccountClient) : BaseService(client) {
      * @param options Optional query parameters for the first page; ignored when [continuation] is given
      * @param continuation The [Page.next] of a previous page of this operation, or null or
      *   empty for the first page. When given, it is fetched verbatim and the query
-     *   parameters above are ignored: it already carries the query of the read it
-     *   continues. Refused with [FizzyException.Usage] before any request unless it is
-     *   an absolute URL on the configured base URL's origin.
+     *   parameters above, required ones included, are ignored and need not be given:
+     *   it already carries the query of the read it continues. Refused with
+     *   [FizzyException.Usage] before any request unless it is
+     *   an absolute URL on the configured base URL's origin whose path is the one
+     *   this call's path parameters build: a continuation saved from another list,
+     *   operation or account is refused, not read as this one.
      */
     suspend fun listActivitiesPage(options: ListActivitiesPageOptions? = null, continuation: String? = null): Page<Activity> {
         val info = OperationInfo(
@@ -61,7 +64,7 @@ class CardsService(client: AccountClient) : BaseService(client) {
             "creator_ids[]" to options?.creatorIds,
             "board_ids[]" to options?.boardIds,
         )
-        return requestPage(info, continuation, {
+        return requestPage(info, continuation, accountUrl("/activities.json"), {
             httpGet("/activities.json" + qs, operationName = info.operation)
         }) { body ->
             json.decodeFromString<List<Activity>>(body)
@@ -98,7 +101,9 @@ class CardsService(client: AccountClient) : BaseService(client) {
      * @param continuation The [Page.next] of a previous page of this operation, or null or
      *   empty for the first page. When given, it is fetched verbatim. Refused with
      *   [FizzyException.Usage] before any request unless it is
-     *   an absolute URL on the configured base URL's origin.
+     *   an absolute URL on the configured base URL's origin whose path is the one
+     *   this call's path parameters build: a continuation saved from another list,
+     *   operation or account is refused, not read as this one.
      */
     suspend fun listClosedCardsPage(boardId: String, continuation: String? = null): Page<Card> {
         val info = OperationInfo(
@@ -109,7 +114,7 @@ class CardsService(client: AccountClient) : BaseService(client) {
             boardId = boardId,
             resourceId = null,
         )
-        return requestPage(info, continuation, {
+        return requestPage(info, continuation, accountUrl("/boards/${boardId}/columns/closed.json"), {
             httpGet("/boards/${boardId}/columns/closed.json", operationName = info.operation)
         }) { body ->
             json.decodeFromString<List<Card>>(body)
@@ -146,7 +151,9 @@ class CardsService(client: AccountClient) : BaseService(client) {
      * @param continuation The [Page.next] of a previous page of this operation, or null or
      *   empty for the first page. When given, it is fetched verbatim. Refused with
      *   [FizzyException.Usage] before any request unless it is
-     *   an absolute URL on the configured base URL's origin.
+     *   an absolute URL on the configured base URL's origin whose path is the one
+     *   this call's path parameters build: a continuation saved from another list,
+     *   operation or account is refused, not read as this one.
      */
     suspend fun listPostponedCardsPage(boardId: String, continuation: String? = null): Page<Card> {
         val info = OperationInfo(
@@ -157,7 +164,7 @@ class CardsService(client: AccountClient) : BaseService(client) {
             boardId = boardId,
             resourceId = null,
         )
-        return requestPage(info, continuation, {
+        return requestPage(info, continuation, accountUrl("/boards/${boardId}/columns/not_now.json"), {
             httpGet("/boards/${boardId}/columns/not_now.json", operationName = info.operation)
         }) { body ->
             json.decodeFromString<List<Card>>(body)
@@ -194,7 +201,9 @@ class CardsService(client: AccountClient) : BaseService(client) {
      * @param continuation The [Page.next] of a previous page of this operation, or null or
      *   empty for the first page. When given, it is fetched verbatim. Refused with
      *   [FizzyException.Usage] before any request unless it is
-     *   an absolute URL on the configured base URL's origin.
+     *   an absolute URL on the configured base URL's origin whose path is the one
+     *   this call's path parameters build: a continuation saved from another list,
+     *   operation or account is refused, not read as this one.
      */
     suspend fun listStreamCardsPage(boardId: String, continuation: String? = null): Page<Card> {
         val info = OperationInfo(
@@ -205,7 +214,7 @@ class CardsService(client: AccountClient) : BaseService(client) {
             boardId = boardId,
             resourceId = null,
         )
-        return requestPage(info, continuation, {
+        return requestPage(info, continuation, accountUrl("/boards/${boardId}/columns/stream.json"), {
             httpGet("/boards/${boardId}/columns/stream.json", operationName = info.operation)
         }) { body ->
             json.decodeFromString<List<Card>>(body)
@@ -244,7 +253,9 @@ class CardsService(client: AccountClient) : BaseService(client) {
      * @param continuation The [Page.next] of a previous page of this operation, or null or
      *   empty for the first page. When given, it is fetched verbatim. Refused with
      *   [FizzyException.Usage] before any request unless it is
-     *   an absolute URL on the configured base URL's origin.
+     *   an absolute URL on the configured base URL's origin whose path is the one
+     *   this call's path parameters build: a continuation saved from another list,
+     *   operation or account is refused, not read as this one.
      */
     suspend fun listColumnCardsPage(boardId: String, columnId: String, continuation: String? = null): Page<Card> {
         val info = OperationInfo(
@@ -255,7 +266,7 @@ class CardsService(client: AccountClient) : BaseService(client) {
             boardId = boardId,
             resourceId = columnId,
         )
-        return requestPage(info, continuation, {
+        return requestPage(info, continuation, accountUrl("/boards/${boardId}/columns/${columnId}/cards.json"), {
             httpGet("/boards/${boardId}/columns/${columnId}/cards.json", operationName = info.operation)
         }) { body ->
             json.decodeFromString<List<Card>>(body)
@@ -305,9 +316,12 @@ class CardsService(client: AccountClient) : BaseService(client) {
      * @param options Optional query parameters for the first page; ignored when [continuation] is given
      * @param continuation The [Page.next] of a previous page of this operation, or null or
      *   empty for the first page. When given, it is fetched verbatim and the query
-     *   parameters above are ignored: it already carries the query of the read it
-     *   continues. Refused with [FizzyException.Usage] before any request unless it is
-     *   an absolute URL on the configured base URL's origin.
+     *   parameters above, required ones included, are ignored and need not be given:
+     *   it already carries the query of the read it continues. Refused with
+     *   [FizzyException.Usage] before any request unless it is
+     *   an absolute URL on the configured base URL's origin whose path is the one
+     *   this call's path parameters build: a continuation saved from another list,
+     *   operation or account is refused, not read as this one.
      */
     suspend fun listPage(options: ListCardsPageOptions? = null, continuation: String? = null): Page<Card> {
         val info = OperationInfo(
@@ -333,7 +347,7 @@ class CardsService(client: AccountClient) : BaseService(client) {
             "closure" to options?.closure,
             "terms[]" to options?.terms,
         )
-        return requestPage(info, continuation, {
+        return requestPage(info, continuation, accountUrl("/cards.json"), {
             httpGet("/cards.json" + qs, operationName = info.operation)
         }) { body ->
             json.decodeFromString<List<Card>>(body)
@@ -780,14 +794,18 @@ class CardsService(client: AccountClient) : BaseService(client) {
      *
      * Sends exactly one request and returns that page's items with the
      * continuation for the next page; [search] walks every page instead.
-     * @param q q; ignored when [continuation] is given
+     * @param q q; required for the first page
+     *   (a usage error before any request without it), ignored when [continuation] is given
      * @param continuation The [Page.next] of a previous page of this operation, or null or
      *   empty for the first page. When given, it is fetched verbatim and the query
-     *   parameters above are ignored: it already carries the query of the read it
-     *   continues. Refused with [FizzyException.Usage] before any request unless it is
-     *   an absolute URL on the configured base URL's origin.
+     *   parameters above, required ones included, are ignored and need not be given:
+     *   it already carries the query of the read it continues. Refused with
+     *   [FizzyException.Usage] before any request unless it is
+     *   an absolute URL on the configured base URL's origin whose path is the one
+     *   this call's path parameters build: a continuation saved from another list,
+     *   operation or account is refused, not read as this one.
      */
-    suspend fun searchPage(q: String, continuation: String? = null): Page<Card> {
+    suspend fun searchPage(q: String? = null, continuation: String? = null): Page<Card> {
         val info = OperationInfo(
             service = "Cards",
             operation = "SearchCards",
@@ -799,7 +817,10 @@ class CardsService(client: AccountClient) : BaseService(client) {
         val qs = buildQueryString(
             "q" to q,
         )
-        return requestPage(info, continuation, {
+        return requestPage(info, continuation, accountUrl("/search.json"), {
+            if (q == null) {
+                throw FizzyException.Usage("searchPage requires q unless a continuation is given")
+            }
             httpGet("/search.json" + qs, operationName = info.operation)
         }) { body ->
             json.decodeFromString<List<Card>>(body)

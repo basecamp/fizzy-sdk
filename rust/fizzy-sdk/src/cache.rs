@@ -25,6 +25,20 @@ pub struct CachedResponse {
     pub total_count: Option<String>,
 }
 
+impl CachedResponse {
+    /// An entry with no pagination headers: what a [`ResponseCache`] that keeps only the
+    /// validator and the body rebuilds. Set `link` and `total_count` on it to keep those
+    /// too, so a 304 that omits them still answers a page read with its next page.
+    pub fn new(etag: impl Into<String>, body: impl Into<Bytes>) -> CachedResponse {
+        CachedResponse {
+            etag: etag.into(),
+            body: body.into(),
+            link: None,
+            total_count: None,
+        }
+    }
+}
+
 /// What `FileCache` keeps beside a body: the headers, and the validator they were stored
 /// with, so headers left from another writer's entry are never paired with a newer body.
 #[derive(Debug, serde::Serialize, serde::Deserialize)]

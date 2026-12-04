@@ -23,15 +23,16 @@ module Fizzy
       #
       # Reads ONE page with exactly one request (README, "Single-page reads"). Pass
       # the returned page's #next back as continuation: to read the page after it.
-      # With a continuation the request is a GET to it verbatim: the other arguments
-      # (path parameters and filters) are ignored, since the continuation carries the
-      # query of the read it continues.
+      # With a continuation the request is a GET to it verbatim and the query
+      # parameters are ignored, since the continuation carries the query of the read
+      # it continues; a continuation whose path is not the one these path parameters
+      # build is refused with Fizzy::UsageError before any request.
       # @param account_id [String] account id ID
       # @param creator_ids [Array, nil] creator ids
       # @param board_ids [Array, nil] board ids
       # @param continuation [String, nil] a previous page's #next from this method; nil or empty
       #   reads the first page. It must be an absolute URL on the configured base URL's origin,
-      #   or Fizzy::UsageError is raised before any request.
+      #   on the path these path parameters build, or Fizzy::UsageError is raised before any request.
       # @return [Fizzy::Page] this page's items and the continuation for the next one
       def list_activities_page(account_id:, creator_ids: nil, board_ids: nil, continuation: nil)
         with_operation(service: "cards", operation: "ListActivities", is_mutation: false, resource_id: account_id) do
@@ -54,14 +55,15 @@ module Fizzy
       #
       # Reads ONE page with exactly one request (README, "Single-page reads"). Pass
       # the returned page's #next back as continuation: to read the page after it.
-      # With a continuation the request is a GET to it verbatim: the other arguments
-      # (path parameters and filters) are ignored, since the continuation carries the
-      # query of the read it continues.
+      # With a continuation the request is a GET to it verbatim and the query
+      # parameters are ignored, since the continuation carries the query of the read
+      # it continues; a continuation whose path is not the one these path parameters
+      # build is refused with Fizzy::UsageError before any request.
       # @param account_id [String] account id ID
       # @param board_id [String] board id ID
       # @param continuation [String, nil] a previous page's #next from this method; nil or empty
       #   reads the first page. It must be an absolute URL on the configured base URL's origin,
-      #   or Fizzy::UsageError is raised before any request.
+      #   on the path these path parameters build, or Fizzy::UsageError is raised before any request.
       # @return [Fizzy::Page] this page's items and the continuation for the next one
       def list_closed_cards_page(account_id:, board_id:, continuation: nil)
         with_operation(service: "cards", operation: "ListClosedCards", is_mutation: false, resource_id: board_id) do
@@ -83,14 +85,15 @@ module Fizzy
       #
       # Reads ONE page with exactly one request (README, "Single-page reads"). Pass
       # the returned page's #next back as continuation: to read the page after it.
-      # With a continuation the request is a GET to it verbatim: the other arguments
-      # (path parameters and filters) are ignored, since the continuation carries the
-      # query of the read it continues.
+      # With a continuation the request is a GET to it verbatim and the query
+      # parameters are ignored, since the continuation carries the query of the read
+      # it continues; a continuation whose path is not the one these path parameters
+      # build is refused with Fizzy::UsageError before any request.
       # @param account_id [String] account id ID
       # @param board_id [String] board id ID
       # @param continuation [String, nil] a previous page's #next from this method; nil or empty
       #   reads the first page. It must be an absolute URL on the configured base URL's origin,
-      #   or Fizzy::UsageError is raised before any request.
+      #   on the path these path parameters build, or Fizzy::UsageError is raised before any request.
       # @return [Fizzy::Page] this page's items and the continuation for the next one
       def list_postponed_cards_page(account_id:, board_id:, continuation: nil)
         with_operation(service: "cards", operation: "ListPostponedCards", is_mutation: false, resource_id: board_id) do
@@ -112,14 +115,15 @@ module Fizzy
       #
       # Reads ONE page with exactly one request (README, "Single-page reads"). Pass
       # the returned page's #next back as continuation: to read the page after it.
-      # With a continuation the request is a GET to it verbatim: the other arguments
-      # (path parameters and filters) are ignored, since the continuation carries the
-      # query of the read it continues.
+      # With a continuation the request is a GET to it verbatim and the query
+      # parameters are ignored, since the continuation carries the query of the read
+      # it continues; a continuation whose path is not the one these path parameters
+      # build is refused with Fizzy::UsageError before any request.
       # @param account_id [String] account id ID
       # @param board_id [String] board id ID
       # @param continuation [String, nil] a previous page's #next from this method; nil or empty
       #   reads the first page. It must be an absolute URL on the configured base URL's origin,
-      #   or Fizzy::UsageError is raised before any request.
+      #   on the path these path parameters build, or Fizzy::UsageError is raised before any request.
       # @return [Fizzy::Page] this page's items and the continuation for the next one
       def list_stream_cards_page(account_id:, board_id:, continuation: nil)
         with_operation(service: "cards", operation: "ListStreamCards", is_mutation: false, resource_id: board_id) do
@@ -142,15 +146,16 @@ module Fizzy
       #
       # Reads ONE page with exactly one request (README, "Single-page reads"). Pass
       # the returned page's #next back as continuation: to read the page after it.
-      # With a continuation the request is a GET to it verbatim: the other arguments
-      # (path parameters and filters) are ignored, since the continuation carries the
-      # query of the read it continues.
+      # With a continuation the request is a GET to it verbatim and the query
+      # parameters are ignored, since the continuation carries the query of the read
+      # it continues; a continuation whose path is not the one these path parameters
+      # build is refused with Fizzy::UsageError before any request.
       # @param account_id [String] account id ID
       # @param board_id [String] board id ID
       # @param column_id [String] column id ID
       # @param continuation [String, nil] a previous page's #next from this method; nil or empty
       #   reads the first page. It must be an absolute URL on the configured base URL's origin,
-      #   or Fizzy::UsageError is raised before any request.
+      #   on the path these path parameters build, or Fizzy::UsageError is raised before any request.
       # @return [Fizzy::Page] this page's items and the continuation for the next one
       def list_column_cards_page(account_id:, board_id:, column_id:, continuation: nil)
         with_operation(service: "cards", operation: "ListColumnCards", is_mutation: false, resource_id: column_id) do
@@ -185,9 +190,10 @@ module Fizzy
       #
       # Reads ONE page with exactly one request (README, "Single-page reads"). Pass
       # the returned page's #next back as continuation: to read the page after it.
-      # With a continuation the request is a GET to it verbatim: the other arguments
-      # (path parameters and filters) are ignored, since the continuation carries the
-      # query of the read it continues.
+      # With a continuation the request is a GET to it verbatim and the query
+      # parameters are ignored, since the continuation carries the query of the read
+      # it continues; a continuation whose path is not the one these path parameters
+      # build is refused with Fizzy::UsageError before any request.
       # @param account_id [String] account id ID
       # @param board_ids [Array, nil] board ids
       # @param tag_ids [Array, nil] tag ids
@@ -204,7 +210,7 @@ module Fizzy
       # @param terms [Array, nil] terms
       # @param continuation [String, nil] a previous page's #next from this method; nil or empty
       #   reads the first page. It must be an absolute URL on the configured base URL's origin,
-      #   or Fizzy::UsageError is raised before any request.
+      #   on the path these path parameters build, or Fizzy::UsageError is raised before any request.
       # @return [Fizzy::Page] this page's items and the continuation for the next one
       def list_page(account_id:, board_ids: nil, tag_ids: nil, assignee_ids: nil, creator_ids: nil, closer_ids: nil, card_ids: nil, column_ids: nil, indexed_by: nil, sorted_by: nil, assignment_status: nil, creation: nil, closure: nil, terms: nil, continuation: nil)
         with_operation(service: "cards", operation: "ListCards", is_mutation: false, resource_id: account_id) do
@@ -468,17 +474,19 @@ module Fizzy
       #
       # Reads ONE page with exactly one request (README, "Single-page reads"). Pass
       # the returned page's #next back as continuation: to read the page after it.
-      # With a continuation the request is a GET to it verbatim: the other arguments
-      # (path parameters and filters) are ignored, since the continuation carries the
-      # query of the read it continues.
+      # With a continuation the request is a GET to it verbatim and the query
+      # parameters are ignored, since the continuation carries the query of the read
+      # it continues; a continuation whose path is not the one these path parameters
+      # build is refused with Fizzy::UsageError before any request.
       # @param account_id [String] account id ID
-      # @param q [String] q
+      # @param q [String, nil] q (required without a continuation; ignored with one)
       # @param continuation [String, nil] a previous page's #next from this method; nil or empty
       #   reads the first page. It must be an absolute URL on the configured base URL's origin,
-      #   or Fizzy::UsageError is raised before any request.
+      #   on the path these path parameters build, or Fizzy::UsageError is raised before any request.
       # @return [Fizzy::Page] this page's items and the continuation for the next one
-      def search_cards_page(account_id:, q:, continuation: nil)
+      def search_cards_page(account_id:, q: nil, continuation: nil)
         with_operation(service: "cards", operation: "SearchCards", is_mutation: false, resource_id: account_id) do
+          require_first_page_params!(continuation, q: q)
           params = compact_params(q: q)
           read_page("/#{account_id}/search.json", params: params, continuation: continuation)
         end

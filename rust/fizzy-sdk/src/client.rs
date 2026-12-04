@@ -1142,7 +1142,7 @@ const X_TOTAL_COUNT: HeaderName = HeaderName::from_static("x-total-count");
 
 /// A header's values as one, the way HTTP lets repeated fields be combined; `None` when it
 /// is absent or any value is not text.
-fn joined(headers: &HeaderMap, name: &HeaderName) -> Option<String> {
+pub(crate) fn joined(headers: &HeaderMap, name: &HeaderName) -> Option<String> {
     let values = headers
         .get_all(name)
         .iter()

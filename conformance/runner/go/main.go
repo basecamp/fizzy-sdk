@@ -36,7 +36,8 @@ type TestCase struct {
 	Assertions      []Assertion      `json:"assertions"`
 	Tags            []string         `json:"tags"`
 	// Continuation is passed verbatim to the first call of a page sibling
-	// (README, "Single-page reads"); absent means the first page.
+	// (README, "Single-page reads"), except that "{origin}" in it stands for
+	// the mock server's origin; absent means the first page.
 	Continuation *string `json:"continuation"`
 	// FollowNext is how many more times a page sibling is called after the
 	// first, each with the previous page's continuation, stopping early on the
@@ -70,8 +71,8 @@ type Assertion struct {
 	Expected any    `json:"expected"`
 	Path     string `json:"path"`
 	Min      int    `json:"min"`
-	// Index selects the recorded request a requestPath assertion reads
-	// (default 0, the first request).
+	// Index selects the recorded request a requestPath or requestQueryParam
+	// assertion reads (default 0, the first request).
 	Index int `json:"index"`
 }
 
@@ -501,8 +502,9 @@ func executeOperation(tc TestCase, serverURL string) *ExecResult {
 	}
 
 	if strings.HasSuffix(tc.Operation, "Page") {
-		result := executePage(ctx, client, tc)
-		result.origin = strings.TrimSuffix(baseURL, "/")
+		origin := strings.TrimSuffix(baseURL, "/")
+		result := executePage(ctx, client, tc, origin)
+		result.origin = origin
 		return result
 	}
 
@@ -569,11 +571,12 @@ func executeList(ctx context.Context, client *fizzy.Client, tc TestCase, path st
 // "Single-page reads"): one call with the case's continuation, then up to
 // FollowNext more, each passed the previous page's continuation through its
 // string form, stopping early on the last page. read returns that page's
-// continuation ("" on the last page).
-func followPages(tc TestCase, read func(continuation string) (string, error)) error {
+// continuation ("" on the last page). "{origin}" in the case's continuation
+// is the mock server's origin.
+func followPages(tc TestCase, origin string, read func(continuation string) (string, error)) error {
 	continuation := ""
 	if tc.Continuation != nil {
-		continuation = *tc.Continuation
+		continuation = strings.ReplaceAll(*tc.Continuation, "{origin}", origin)
 	}
 	next, err := read(continuation)
 	if err != nil {
@@ -608,9 +611,9 @@ func pageMeta[T any](page *fizzy.Page[T]) map[string]any {
 
 // readPages calls a page sibling as followPages directs and returns the last
 // page's metadata.
-func readPages[T any](tc TestCase, call func(continuation string) (*fizzy.Page[T], error)) *ExecResult {
+func readPages[T any](tc TestCase, origin string, call func(continuation string) (*fizzy.Page[T], error)) *ExecResult {
 	var last *fizzy.Page[T]
-	err := followPages(tc, func(continuation string) (string, error) {
+	err := followPages(tc, origin, func(continuation string) (string, error) {
 		page, err := call(continuation)
 		if err != nil {
 			return "", err
@@ -627,23 +630,34 @@ func readPages[T any](tc TestCase, call func(continuation string) (*fizzy.Page[T
 // executePage dispatches a page-read case (operation id + "Page") to the
 // generated page sibling. An unknown page operation fails the case rather
 // than falling through to the generic list path.
-func executePage(ctx context.Context, client *fizzy.Client, tc TestCase) *ExecResult {
+func executePage(ctx context.Context, client *fizzy.Client, tc TestCase, origin string) *ExecResult {
 	// A page sibling builds its first request from its own path parameters,
-	// as its list method does; the Go siblings take no filters, so a case's
-	// queryParams would have nowhere to go. Refuse one rather than drop it.
-	if len(tc.QueryParams) > 0 {
-		return &ExecResult{err: fmt.Errorf("page case %q has queryParams, which the Go page dispatch does not pass", tc.Name)}
+	// as its list method does. The path-string siblings take no filters, so a
+	// case's queryParams would have nowhere to go: only the search sibling's
+	// q is passed, and any other is refused rather than dropped.
+	var q *string
+	for name, value := range tc.QueryParams {
+		if tc.Operation == "SearchCardsPage" && name == "q" {
+			s := paramStr(value)
+			q = &s
+			continue
+		}
+		return &ExecResult{err: fmt.Errorf("page case %q has queryParams %q, which the Go page dispatch does not pass", tc.Name, name)}
 	}
 	account := client.ForAccount(paramStr(tc.PathParams["accountId"]))
 	switch tc.Operation {
+	case "SearchCardsPage":
+		return readPages(tc, origin, func(continuation string) (*fizzy.Page[generated.Card], error) {
+			return account.Search().SearchPage(ctx, q, continuation)
+		})
 	case "ListBoardsPage":
-		return readPages(tc, func(continuation string) (*fizzy.Page[generated.Board], error) {
+		return readPages(tc, origin, func(continuation string) (*fizzy.Page[generated.Board], error) {
 			return account.Boards().ListPage(ctx, "", continuation)
 		})
 	case "ListColumnCardsPage":
 		boardID := paramStr(tc.PathParams["boardId"])
 		columnID := paramStr(tc.PathParams["columnId"])
-		return readPages(tc, func(continuation string) (*fizzy.Page[generated.Card], error) {
+		return readPages(tc, origin, func(continuation string) (*fizzy.Page[generated.Card], error) {
 			return account.Cards().ListColumnCardsPage(ctx, boardID, columnID, "", continuation)
 		})
 	default:
@@ -941,8 +955,12 @@ func checkAssertion(tc TestCase, a Assertion, result *ExecResult, records []Requ
 			fmt.Printf("    ASSERT FAIL [requestQueryParam]: no requests recorded\n")
 			return assertFail
 		}
-		first := records[0]
-		vals, _ := url.ParseQuery(first.RawQuery)
+		// index selects the request (default 0: the first request)
+		if a.Index < 0 || a.Index >= len(records) {
+			fmt.Printf("    ASSERT FAIL [requestQueryParam]: no request at index %d (%d recorded)\n", a.Index, len(records))
+			return assertFail
+		}
+		vals, _ := url.ParseQuery(records[a.Index].RawQuery)
 		if arr, ok := a.Expected.([]any); ok {
 			expected := make([]string, len(arr))
 			for i, item := range arr {

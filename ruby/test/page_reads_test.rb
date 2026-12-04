@@ -24,11 +24,11 @@ module PageReadFixture
 
   private
 
-  def build_http(max_pages: 10_000, max_retries: 3)
-    config = Fizzy::Config.new(base_url: BASE, max_pages: max_pages, max_retries: max_retries, base_delay: 0.0, max_jitter: 0.0)
+  def build_http(max_pages: 10_000, max_retries: 3, base_url: BASE)
+    config = Fizzy::Config.new(base_url: base_url, max_pages: max_pages, max_retries: max_retries, base_delay: 0.0, max_jitter: 0.0)
     http = Fizzy::Http.new(config: config, token_provider: Fizzy::StaticTokenProvider.new("token"), hooks: @hooks)
     stubs = @stubs
-    http.instance_variable_set(:@faraday, Faraday.new(url: BASE) { |f|
+    http.instance_variable_set(:@faraday, Faraday.new(url: base_url) { |f|
       f.request :json
       f.response :raise_error
       f.adapter :test, stubs
@@ -172,13 +172,52 @@ class FizzyPageReadTest < Minitest::Test
   end
 
   def test_following_a_continuation_sends_exactly_one_request_to_that_url
-    @stubs.get("#{BASE}/1/boards/archive.json") { json_page([ { "id" => 3 } ]) }
+    @stubs.get("#{BASE}/1/boards.json") { json_page([ { "id" => 3 } ]) }
 
     page = build_http.read_page("/1/boards.json", params: { "q" => "ignored" },
-      continuation: "#{BASE}/1/boards/archive.json?page=2")
+      continuation: "#{BASE}/1/boards.json?page=7")
 
     assert_equal [ { "id" => 3 } ], page.items
-    assert_equal [ "#{BASE}/1/boards/archive.json?page=2" ], @requests
+    assert_equal [ "#{BASE}/1/boards.json?page=7" ], @requests
+  end
+
+  # Step 2c: a continuation is followed only on the path this call builds.
+  def test_a_continuation_on_another_path_is_a_usage_error_before_any_request
+    http = build_http
+    {
+      "another operation" => "#{BASE}/1/cards.json?page=2",
+      "another list" => "#{BASE}/1/boards/archive.json?page=2",
+      "another account" => "#{BASE}/2/boards.json?page=2",
+      "a path prefix" => "#{BASE}/api/1/boards.json?page=2",
+      "a trailing slash" => "#{BASE}/1/boards.json/?page=2",
+      "an encoded twin" => "#{BASE}/1/boards%2Ejson?page=2",
+      "no path" => "#{BASE}?page=2"
+    }.each do |what, continuation|
+      error = assert_raises(Fizzy::UsageError, what) { http.read_page("/1/boards.json", continuation: continuation) }
+      assert_equal "usage", error.code
+      refute_includes error.message, "boards", "#{what} echoed in #{error.message.inspect}"
+    end
+
+    assert_empty @requests
+  end
+
+  def test_a_base_url_path_prefix_or_trailing_slash_follows_its_own_continuation
+    [ "https://fizzy.do/api", "https://fizzy.do/api/" ].each do |base_url|
+      @stubs = Faraday::Adapter::Test::Stubs.new
+      @requests.clear
+      @stubs.get("https://fizzy.do/api/1/boards.json") do |env|
+        env.params["page"] ? json_page([ { "id" => 2 } ]) : json_page([ { "id" => 1 } ], link: "boards.json?page=2")
+      end
+      http = build_http(base_url: base_url)
+
+      first = http.read_page("/1/boards.json")
+      second = http.read_page("/1/boards.json", continuation: first.next)
+
+      assert_equal "https://fizzy.do/api/1/boards.json?page=2", first.next, base_url
+      assert_equal [ { "id" => 2 } ], second.items, base_url
+      assert_equal [ "https://fizzy.do/api/1/boards.json", "https://fizzy.do/api/1/boards.json?page=2" ], @requests
+      assert_raises(Fizzy::UsageError, base_url) { http.read_page("/1/boards.json", continuation: "https://fizzy.do/1/boards.json?page=2") }
+    end
   end
 
   def test_continuation_keeps_its_own_query_and_drops_params
@@ -326,6 +365,60 @@ class FizzyGeneratedPageSiblingTest < Minitest::Test
     assert_equal 1, @requests.length
   end
 
+  def test_a_continuation_for_another_column_is_refused_before_any_request
+    error = assert_raises(Fizzy::UsageError) do
+      generated_client.cards.list_column_cards_page(account_id: "999", board_id: "b1", column_id: "c1",
+        continuation: "#{BASE}/999/boards/b1/columns/c2/cards.json?page=2")
+    end
+
+    assert_equal "usage", error.code
+    assert_empty @requests
+  end
+
+  def test_a_continuation_for_the_same_column_is_followed
+    @stubs.get("#{BASE}/999/boards/b1/columns/c1/cards.json") { json_page([ { "id" => "1" } ]) }
+
+    page = generated_client.cards.list_column_cards_page(account_id: "999", board_id: "b1", column_id: "c1",
+      continuation: "#{BASE}/999/boards/b1/columns/c1/cards.json?page=3")
+
+    assert_equal 1, page.size
+    assert_equal [ "#{BASE}/999/boards/b1/columns/c1/cards.json?page=3" ], @requests
+  end
+
+  def test_a_search_page_resumes_from_a_continuation_without_q
+    seen = nil
+    @stubs.get("#{BASE}/999/search.json") do |env|
+      seen = env.params
+      json_page([])
+    end
+
+    generated_client.cards.search_cards_page(account_id: "999", continuation: "#{BASE}/999/search.json?q=bug&page=2")
+
+    assert_equal({ "q" => "bug", "page" => "2" }, seen)
+    assert_equal 1, @requests.length
+  end
+
+  def test_a_search_page_without_a_continuation_still_needs_q
+    [ nil, "" ].each do |continuation|
+      error = assert_raises(Fizzy::UsageError, continuation.inspect) do
+        generated_client.cards.search_cards_page(account_id: "999", continuation: continuation)
+      end
+      assert_equal "usage", error.code
+      assert_includes error.message, "q"
+    end
+
+    assert_empty @requests
+  end
+
+  def test_search_keeps_q_required_on_the_walk_only
+    walk = generated_client.cards.method(:search_cards).parameters
+    sibling = generated_client.cards.method(:search_cards_page).parameters
+
+    assert_includes walk, [ :keyreq, :q ]
+    assert_includes sibling, [ :key, :q ]
+    assert_includes sibling, [ :keyreq, :account_id ]
+  end
+
   def test_siblings_exist_only_for_link_paginated_operations
     client = Fizzy.client(access_token: "t")
 
@@ -334,5 +427,12 @@ class FizzyGeneratedPageSiblingTest < Minitest::Test
     refute_respond_to client.webhooks, :list_page
     refute_respond_to client.boards, :list_board_accesses_page
     refute client.cards.method(:list_page).parameters.any? { |_, name| name == :max_items }
+  end
+
+  private
+
+  def generated_client
+    @generated_client ||= Fizzy::Client.new(config: Fizzy::Config.new(base_url: BASE), token_provider: Fizzy::StaticTokenProvider.new("t"),
+      hooks: @hooks).tap { |client| client.instance_variable_set(:@http, build_http) }
   end
 end

@@ -48,6 +48,7 @@ class ConformanceRunner
 
     override_url = tc.dig("configOverrides", "baseUrl")
     base_url = override_url || "http://localhost:9876"
+    @base_url = base_url
 
     WebMock.reset!
 
@@ -154,6 +155,12 @@ class ConformanceRunner
         client.cards.list_column_cards_page(account_id: account_id, board_id: pp["boardId"], column_id: pp["columnId"],
           continuation: c)
       end
+    when "SearchCardsPage"
+      # q only when the case gives one: the no-q case proves the sibling needs
+      # none with a continuation, and refuses its absence without one.
+      qp = tc["queryParams"] || {}
+      query = qp.key?("q") ? { q: qp["q"] } : {}
+      follow_pages(tc) { |c| client.cards.search_cards_page(account_id: account_id, **query, continuation: c) }
 
     # Boards
     when "ListBoards"
@@ -443,7 +450,7 @@ class ConformanceRunner
   # String rebuilt from its JSON encoding, so nothing but its string form
   # carries over.
   def follow_pages(tc)
-    page = yield tc["continuation"]
+    page = yield with_origin(tc["continuation"], @base_url)
     tc["followNext"].to_i.times do
       break unless page.has_next?
 
@@ -465,6 +472,21 @@ class ConformanceRunner
 
   def origin_placeholder(url, base_url)
     self.class.origin_placeholder(url, base_url)
+  end
+
+  # A case's continuation with each {origin} written as the mock server's
+  # origin (the configured base URL's, path aside): the inverse of
+  # origin_placeholder. Absent stays absent.
+  def with_origin(continuation, base_url)
+    continuation&.gsub("{origin}", self.class.mock_origin(base_url))
+  end
+
+  # scheme://host[:port] of +base_url+, the port written only when it is not
+  # the scheme's default.
+  def self.mock_origin(base_url)
+    base = URI.parse(base_url)
+    port = base.port && base.port != base.default_port ? ":#{base.port}" : ""
+    "#{base.scheme.downcase}://#{base.host.downcase}#{port}"
   end
 
   DEFAULT_PORTS = { "http" => 80, "https" => 443 }.freeze
@@ -734,12 +756,13 @@ class ConformanceRunner
         end
 
       when "requestQueryParam"
-        if log[:records].empty?
-          puts "    ASSERT FAIL [requestQueryParam]: no requests recorded"
+        index = assertion["index"] || 0
+        record = log[:records][index]
+        if record.nil?
+          puts "    ASSERT FAIL [requestQueryParam]: no request ##{index} recorded (#{log[:records].length} recorded)"
           false
         else
-          last = log[:records].last
-          pairs = URI.decode_www_form(last[:query] || "")
+          pairs = URI.decode_www_form(record[:query] || "")
           param_name = path
           if expected.is_a?(Array)
             actual = pairs.each_with_object([]) { |(k, v), acc| acc << v if k == param_name }

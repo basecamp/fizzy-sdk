@@ -139,6 +139,22 @@ fn the_mini_model_says_what_it_should() {
     assert!(widgets.contains("pub async fn list_page("));
     assert!(widgets.contains("continuation: Option<&str>,"));
     assert!(widgets.contains("self.scope.client().read_page(operation, continuation).await"));
+    // The walk's required query parameter stays required on the walk and is optional on
+    // the sibling, where one left out is noted for the first page to refuse; path
+    // parameters are not touched (`get` keeps `widget_number: i32` below).
+    assert!(widgets.contains("pub async fn list(\n        &self,\n        q: &str,\n"));
+    assert!(widgets.contains("operation.query(\"q\", q);"));
+    assert!(widgets.contains(
+        "pub async fn list_page(\n        &self,\n        q: Option<&str>,\n        params: &ListWidgetsParams,\n        continuation: Option<&str>,\n"
+    ));
+    assert!(widgets.contains(
+        "operation.query_optional(\"q\", q.as_ref());\n        if q.is_none() {\n            operation.missing_query(\"q\");\n        }"
+    ));
+    assert_eq!(widgets.matches("operation.missing_query(").count(), 1);
+    assert!(widgets.contains("Unlike [`Self::list`], this takes `q` as optional"));
+    assert!(widgets.contains(
+        "or whose\n    /// path is not the one this call's account and path parameters build"
+    ));
     assert_eq!(
         widgets.matches("pub async fn ").count(),
         widgets.matches("pub async fn list_page(").count() + 3,

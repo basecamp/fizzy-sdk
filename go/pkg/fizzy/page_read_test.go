@@ -1,8 +1,10 @@
 package fizzy
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -177,13 +179,14 @@ func TestListPageFollowsContinuationWithOneRequest(t *testing.T) {
 	ps := newPageServer(t,
 		pageReply{headers: map[string]string{"Link": `</999/boards.json?page=3>; rel="next"`}, body: "[" + boardJSON + "]"},
 	)
-	continuation := ps.URL + "/999/boards/archive.json?page=2"
-	// The path argument is ignored when a continuation is set.
+	continuation := ps.URL + "/999/boards.json?page=2"
+	// The path argument's query is ignored when a continuation is set: the
+	// continuation's own query is sent.
 	page, err := pageClient(ps.URL).Boards().ListPage(context.Background(), "/boards.json?ignored=1", continuation)
 	if err != nil {
 		t.Fatalf("ListPage: %v", err)
 	}
-	assertRequests(t, ps, "/999/boards/archive.json?page=2")
+	assertRequests(t, ps, "/999/boards.json?page=2")
 	if want := ps.URL + "/999/boards.json?page=3"; page.Next != want {
 		t.Errorf("Next = %q, want %q", page.Next, want)
 	}
@@ -547,5 +550,214 @@ func TestCachedPage304StoresLatestContinuation(t *testing.T) {
 	}
 	if got := (*seen)[2]; got != `"v2"` {
 		t.Errorf("third If-None-Match = %q, want the 304's ETag %q", got, `"v2"`)
+	}
+}
+
+// --- step 2c: a continuation is scoped to its call's path ---
+
+func TestPageRefusesContinuationForAnotherPathBeforeAnyRequest(t *testing.T) {
+	ps := newPageServer(t, pageReply{body: "[]"})
+	ctx := context.Background()
+	for name, read := range map[string]func(*AccountClient) error{
+		"another column": func(c *AccountClient) error {
+			_, err := c.Cards().ListColumnCardsPage(ctx, "b1", "c1", "", ps.URL+"/999/boards/b1/columns/c2/cards.json?page=2")
+			return err
+		},
+		"another board": func(c *AccountClient) error {
+			_, err := c.Cards().ListColumnCardsPage(ctx, "b1", "c1", "", ps.URL+"/999/boards/b2/columns/c1/cards.json?page=2")
+			return err
+		},
+		"another operation": func(c *AccountClient) error {
+			_, err := c.Boards().ListPage(ctx, "", ps.URL+"/999/cards.json?page=2")
+			return err
+		},
+		"another account": func(c *AccountClient) error {
+			_, err := c.Boards().ListPage(ctx, "", ps.URL+"/1000/boards.json?page=2")
+			return err
+		},
+		"no account": func(c *AccountClient) error {
+			_, err := c.Boards().ListPage(ctx, "", ps.URL+"/boards.json?page=2")
+			return err
+		},
+		"another path override": func(c *AccountClient) error {
+			_, err := c.Boards().ListPage(ctx, "/boards/archive.json", ps.URL+"/999/boards.json?page=2")
+			return err
+		},
+		"search, another operation": func(c *AccountClient) error {
+			_, err := c.Search().SearchPage(ctx, nil, ps.URL+"/999/boards.json?q=bug&page=2")
+			return err
+		},
+		"encoded differently": func(c *AccountClient) error {
+			_, err := c.Boards().ListPage(ctx, "", ps.URL+"/999/boards%2Ejson?page=2")
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			assertUsage(t, read(pageClient(ps.URL)))
+			assertRequests(t, ps)
+		})
+	}
+}
+
+func TestPageRefusesAbsolutePathWithContinuation(t *testing.T) {
+	ps := newPageServer(t, pageReply{body: "[]"})
+	// An absolute URL override is refused continuation or not, so it never
+	// stands in for the path the continuation is compared with.
+	_, err := pageClient(ps.URL).Boards().ListPage(context.Background(), ps.URL+"/999/boards.json", ps.URL+"/999/boards.json?page=2")
+	assertUsage(t, err)
+	assertRequests(t, ps)
+}
+
+func TestPageFollowsContinuationOnItsOwnPath(t *testing.T) {
+	ps := newPageServer(t, pageReply{body: "[]"}, pageReply{body: "[" + boardJSON + "]"})
+	ctx := context.Background()
+	client := pageClient(ps.URL)
+	if _, err := client.Cards().ListColumnCardsPage(ctx, "b1", "c1", "", ps.URL+"/999/boards/b1/columns/c1/cards.json?page=3"); err != nil {
+		t.Fatalf("ListColumnCardsPage: %v", err)
+	}
+	// A path override is the path the continuation must name, query aside.
+	if _, err := client.Boards().ListPage(ctx, "/boards/archive.json?x=1", ps.URL+"/999/boards/archive.json?page=2"); err != nil {
+		t.Fatalf("ListPage: %v", err)
+	}
+	assertRequests(t, ps, "/999/boards/b1/columns/c1/cards.json?page=3", "/999/boards/archive.json?page=2")
+}
+
+func TestSearchPageResumesWithoutQ(t *testing.T) {
+	ps := newPageServer(t, pageReply{body: "[]"})
+	if _, err := pageClient(ps.URL).Search().SearchPage(context.Background(), nil, ps.URL+"/999/search.json?q=bug&page=2"); err != nil {
+		t.Fatalf("SearchPage: %v", err)
+	}
+	assertRequests(t, ps, "/999/search.json?q=bug&page=2")
+}
+
+func TestSearchPageWithoutQOrContinuationIsUsage(t *testing.T) {
+	ps := newPageServer(t, pageReply{body: "[]"})
+	_, err := pageClient(ps.URL).Search().SearchPage(context.Background(), nil, "")
+	assertUsage(t, err)
+	assertRequests(t, ps)
+}
+
+// A base URL with a path prefix, with or without a trailing slash, builds
+// the same request path the server's next link names, so the page read
+// follows its own continuation.
+func TestPageFollowsOwnContinuationUnderBaseURLPrefix(t *testing.T) {
+	for name, suffix := range map[string]string{
+		"no prefix, trailing slash": "/",
+		"prefix":                    "/api",
+		"prefix, trailing slash":    "/api/",
+	} {
+		t.Run(name, func(t *testing.T) {
+			prefix := strings.TrimSuffix(suffix, "/")
+			ps := newPageServer(t,
+				pageReply{headers: map[string]string{"Link": "<" + prefix + "/999/boards/b1/columns/c1/cards.json?page=2>; rel=\"next\""}, body: "[]"},
+				pageReply{body: "[]"},
+			)
+			client := pageClient(ps.URL + suffix)
+			ctx := context.Background()
+			first, err := client.Cards().ListColumnCardsPage(ctx, "b1", "c1", "", "")
+			if err != nil {
+				t.Fatalf("first page: %v", err)
+			}
+			if _, err := client.Cards().ListColumnCardsPage(ctx, "b1", "c1", "", first.Next); err != nil {
+				t.Fatalf("continuation %q: %v", first.Next, err)
+			}
+			assertRequests(t, ps, prefix+"/999/boards/b1/columns/c1/cards.json", prefix+"/999/boards/b1/columns/c1/cards.json?page=2")
+		})
+	}
+}
+
+// The path probe builds the request and stops it before authentication, so a
+// refused continuation fetches no token and fires no request hook.
+func TestPageRefusalFetchesNoToken(t *testing.T) {
+	ps := newPageServer(t, pageReply{body: "[]"})
+	tokens := &countingTokenProvider{}
+	client := NewClient(&Config{BaseURL: ps.URL}, tokens).ForAccount("999")
+	_, err := client.Boards().ListPage(context.Background(), "", ps.URL+"/999/cards.json")
+	assertUsage(t, err)
+	if tokens.calls != 0 {
+		t.Errorf("token fetched %d times, want 0", tokens.calls)
+	}
+	assertRequests(t, ps)
+}
+
+type countingTokenProvider struct{ calls int }
+
+func (p *countingTokenProvider) AccessToken(context.Context) (string, error) {
+	p.calls++
+	return "test", nil
+}
+
+// --- Link split across header fields ---
+
+// Every Link field counts: a rel="next" in the second is followed by a page
+// read and by the walks.
+func TestNextLinkInSecondLinkField(t *testing.T) {
+	var mu sync.Mutex
+	var requests []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		requests = append(requests, r.URL.RequestURI())
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Query().Get("page") == "" {
+			w.Header().Add("Link", `</999/boards.json?page=0>; rel="prev"`)
+			w.Header().Add("Link", `</999/boards.json?page=2>; rel="next"`)
+		}
+		_, _ = w.Write([]byte("[" + boardJSON + "]"))
+	}))
+	t.Cleanup(srv.Close)
+	client := pageClient(srv.URL)
+
+	page, err := client.Boards().ListPage(context.Background(), "", "")
+	if err != nil {
+		t.Fatalf("ListPage: %v", err)
+	}
+	if want := srv.URL + "/999/boards.json?page=2"; page.Next != want {
+		t.Errorf("Next = %q, want %q", page.Next, want)
+	}
+
+	items, err := client.GetAll(context.Background(), "/boards.json")
+	if err != nil {
+		t.Fatalf("GetAll: %v", err)
+	}
+	if len(items) != 2 {
+		t.Errorf("GetAll items = %d, want 2 (the walk must follow the second Link field)", len(items))
+	}
+
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, srv.URL+"/999/boards.json", nil)
+	if err != nil {
+		t.Fatalf("request: %v", err)
+	}
+	httpResp, err := client.parent.httpClient.Do(req)
+	if err != nil {
+		t.Fatalf("GET: %v", err)
+	}
+	_ = httpResp.Body.Close()
+	rest, err := client.parent.FollowPagination(context.Background(), httpResp, 1, 0)
+	if err != nil {
+		t.Fatalf("FollowPagination: %v", err)
+	}
+	if len(rest) != 1 {
+		t.Errorf("FollowPagination items = %d, want 1", len(rest))
+	}
+}
+
+// --- the debug log keeps a continuation's query out ---
+
+func TestDebugLogOmitsContinuationQuery(t *testing.T) {
+	ps := newPageServer(t, pageReply{body: "[]"})
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	client := NewClient(&Config{BaseURL: ps.URL}, &StaticTokenProvider{Token: "test"}, WithLogger(logger)).ForAccount("999")
+	if _, err := client.Boards().ListPage(context.Background(), "", ps.URL+"/999/boards.json?page=2&token=s3cret"); err != nil {
+		t.Fatalf("ListPage: %v", err)
+	}
+	assertRequests(t, ps, "/999/boards.json?page=2&token=s3cret")
+	out := buf.String()
+	if !strings.Contains(out, "http request") || !strings.Contains(out, "/999/boards.json") {
+		t.Fatalf("expected the request logged with its path, got:\n%s", out)
+	}
+	if strings.Contains(out, "s3cret") || strings.Contains(out, "page=2") {
+		t.Errorf("debug log carries the continuation's query:\n%s", out)
 	}
 }

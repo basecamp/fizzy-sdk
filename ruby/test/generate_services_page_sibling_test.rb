@@ -35,6 +35,27 @@ class GenerateServicesPageSiblingTest < Minitest::Test
     assert_includes code, 'read_page("/#{account_id}/widgets.json", params: params, continuation: continuation)'
   end
 
+  def test_sibling_makes_required_query_params_optional_and_checks_them_without_a_continuation
+    op = list_op("SearchWidgets", paginated: true)
+    op["parameters"] << { "name" => "q", "in" => "query", "required" => true, "schema" => { "type" => "string" } }
+    op["parameters"] << { "name" => "tag_ids[]", "in" => "query", "schema" => { "type" => "array" } }
+    code = generate("/{accountId}/widgets.json" => { "get" => op })
+
+    assert_includes code, "def search_widgets(account_id:, q:, tag_ids: nil)"
+    assert_includes code, "def search_widgets_page(account_id:, q: nil, tag_ids: nil, continuation: nil)"
+    assert_includes code, "require_first_page_params!(continuation, q: q)"
+    assert_includes code, "# @param q [String, nil] q (required without a continuation; ignored with one)"
+    assert_equal 1, code.scan("require_first_page_params!").length
+    RubyVM::InstructionSequence.compile(code)
+  end
+
+  def test_sibling_without_required_query_params_checks_nothing
+    op = list_op("ListWidgets", paginated: true)
+    op["parameters"] << { "name" => "tag_ids[]", "in" => "query", "schema" => { "type" => "array" } }
+
+    refute_includes generate("/{accountId}/widgets.json" => { "get" => op }), "require_first_page_params!"
+  end
+
   def test_refuses_a_sibling_colliding_with_a_later_operation
     assert_collision_refused(
       "/{accountId}/widgets.json" => { "get" => list_op("ListWidgets", paginated: true) },

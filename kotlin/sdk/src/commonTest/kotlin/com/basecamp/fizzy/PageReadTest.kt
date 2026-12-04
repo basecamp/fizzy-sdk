@@ -32,14 +32,14 @@ class PageReadTest {
         val operations: MutableList<String> = mutableListOf(),
     )
 
-    private fun mockClient(recorded: Recorded, handler: MockRequestHandler): FizzyClient {
+    private fun mockClient(recorded: Recorded, baseUrl: String = origin, handler: MockRequestHandler): FizzyClient {
         val engine = MockEngine { request ->
             recorded.urls += request.url.toString()
             handler(request)
         }
         return FizzyClient(
             authStrategy = BearerAuth(StaticTokenProvider("test-token")),
-            config = FizzyConfig(baseUrl = origin, userAgent = "test/1.0", timeout = Duration.INFINITE),
+            config = FizzyConfig(baseUrl = baseUrl, userAgent = "test/1.0", timeout = Duration.INFINITE),
             hooks = object : FizzyHooks {
                 override fun onOperationStart(info: OperationInfo) {
                     recorded.operations += info.operation
@@ -318,6 +318,159 @@ class PageReadTest {
             assertFalse(error.message!!.contains("boards.json"), error.message)
         }
         assertEquals(emptyList(), recorded.urls)
+        client.close()
+    }
+
+// README, "Single-page reads", step 2c: a continuation is scoped to the
+    // path its call's own path parameters build.
+
+    @Test
+    fun aContinuationForAnotherColumnIsRefusedBeforeAnyRequest() = runTest {
+        val recorded = Recorded()
+        val client = mockClient(recorded) { json("[]") }
+        val cards = client.forAccount("999").cards
+
+        val error = assertFailsWith<FizzyException.Usage> {
+            cards.listColumnCardsPage("b1", "c1", "$origin/999/boards/b1/columns/c2/cards.json?page=2")
+        }
+        assertEquals("usage", error.code)
+        assertFalse(error.message!!.contains("c2"), error.message)
+        assertEquals(emptyList(), recorded.urls)
+        client.close()
+    }
+
+    @Test
+    fun aContinuationForAnotherAccountOrOperationIsRefusedBeforeAnyRequest() = runTest {
+        val recorded = Recorded()
+        val client = mockClient(recorded) { json("[]") }
+        val boards = client.forAccount("999").boards
+
+        for (continuation in listOf(
+            "$origin/1000/boards.json?page=2",
+            "$origin/999/cards.json?page=2",
+            "$origin/999/boards.json/?page=2",
+            "$origin/999/boards%2Ejson?page=2",
+        )) {
+            assertFailsWith<FizzyException.Usage>(continuation) { boards.listPage(continuation) }
+        }
+        assertEquals(emptyList(), recorded.urls)
+        client.close()
+    }
+
+    @Test
+    fun aContinuationOnTheCallsOwnPathIsFollowedWithItsQuery() = runTest {
+        val recorded = Recorded()
+        val client = mockClient(recorded) { json("[]") }
+        val continuation = "$origin/999/boards/b1/columns/c1/cards.json?page=3"
+
+        client.forAccount("999").cards.listColumnCardsPage("b1", "c1", continuation)
+
+        assertEquals(listOf(continuation), recorded.urls)
+        client.close()
+    }
+
+    @Test
+    fun aSearchContinuationNeedsNoQuery() = runTest {
+        val recorded = Recorded()
+        val client = mockClient(recorded) { json("[]") }
+        val continuation = "$origin/999/search.json?q=bug&page=2"
+
+        client.forAccount("999").cards.searchPage(continuation = continuation)
+
+        assertEquals(listOf(continuation), recorded.urls)
+        assertEquals(listOf("SearchCards"), recorded.operations)
+        client.close()
+    }
+
+    @Test
+    fun aSearchWithNeitherQueryNorContinuationIsAUsageErrorBeforeAnyRequest() = runTest {
+        val recorded = Recorded()
+        val client = mockClient(recorded) { json("[]") }
+
+        for (continuation in listOf(null, "")) {
+            val error = assertFailsWith<FizzyException.Usage> {
+                client.forAccount("999").cards.searchPage(continuation = continuation)
+            }
+            assertEquals("usage", error.code)
+        }
+        assertEquals(emptyList(), recorded.urls)
+        client.close()
+    }
+
+    @Test
+    fun aBaseUrlWithAPathPrefixOrTrailingSlashFollowsItsOwnContinuation() = runTest {
+        for (baseUrl in listOf("$origin/", "$origin/api", "$origin/api/", "$origin/api//")) {
+            val recorded = Recorded()
+            val client = mockClient(recorded, baseUrl) { request ->
+                when (request.url.parameters["page"]) {
+                    null -> json("[]", "Link" to """<boards.json?page=2>; rel="next"""")
+                    else -> json("[]")
+                }
+            }
+            val boards = client.forAccount("999").boards
+
+            val next = boards.listPage().next!!
+            boards.listPage(continuation = next)
+
+            assertEquals(2, recorded.urls.size, baseUrl)
+            assertEquals(recorded.urls[0] + "?page=2", recorded.urls[1], baseUrl)
+            // And a continuation off the prefix is refused.
+            val prefix = baseUrl.trimEnd('/').removePrefix(origin)
+            if (prefix.isNotEmpty()) {
+                assertFailsWith<FizzyException.Usage>(baseUrl) { boards.listPage(continuation = "$origin/999/boards.json?page=2") }
+            }
+            client.close()
+        }
+    }
+
+    @Test
+    fun originsCompareSchemeAndHostCaseInsensitivelyAndTheEffectivePort() = runTest {
+        assertTrue(isSameOrigin("https://fizzy.do:443/999/boards.json", origin))
+        assertTrue(isSameOrigin("HTTPS://Fizzy.do/999/boards.json", origin))
+        assertTrue(isSameOrigin("https://fizzy.do?page=2", origin))
+        assertTrue(isSameOrigin("http://localhost:80/x", "http://localhost"))
+        assertFalse(isSameOrigin("https://fizzy.do:8443/x", origin))
+        assertFalse(isSameOrigin("http://fizzy.do/x", origin))
+        assertFalse(isSameOrigin("https://fizzy.do:80/x", origin))
+        assertFalse(isSameOrigin("https://evil.example.com/x", origin))
+        assertFalse(isSameOrigin("https://user@fizzy.do/x", origin))
+        assertFalse(isSameOrigin("/999/boards.json", origin))
+        assertFalse(isSameOrigin("fizzy.do/999/boards.json", origin))
+        assertFalse(isSameOrigin("//fizzy.do/999/boards.json", origin))
+        assertFalse(isSameOrigin("https://", origin))
+        assertFalse(isSameOrigin("https://:443/x", origin))
+
+        val recorded = Recorded()
+        val client = mockClient(recorded) { json("[]") }
+        val boards = client.forAccount("999").boards
+        boards.listPage(continuation = "https://fizzy.do:443/999/boards.json?page=2")
+        boards.listPage(continuation = "HTTPS://Fizzy.do/999/boards.json?page=3")
+        assertEquals(2, recorded.urls.size)
+        client.close()
+    }
+
+    @Test
+    fun aNextLinkInASecondLinkFieldIsRead() = runTest {
+        val recorded = Recorded()
+        val client = mockClient(recorded) { request ->
+            when (request.url.parameters["page"]) {
+                null -> respond(
+                    content = "[${boardJson(1)}]",
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(
+                        HttpHeaders.ContentType to listOf(ContentType.Application.Json.toString()),
+                        "Link" to listOf("""</999/boards.json?page=1>; rel="first"""", """</999/boards.json?page=2>; rel="next""""),
+                    ),
+                )
+                else -> json("[${boardJson(2)}]")
+            }
+        }
+        val boards = client.forAccount("999").boards
+
+        assertEquals("$origin/999/boards.json?page=2", boards.listPage().next)
+        assertEquals(listOf("b1", "b2"), boards.list().map { it.id })
+        val truncated = boards.list(PaginationOptions(maxItems = 1))
+        assertTrue(truncated.meta.truncated, "the first page's next link in a second field counts")
         client.close()
     }
 

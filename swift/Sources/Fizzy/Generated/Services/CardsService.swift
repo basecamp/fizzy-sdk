@@ -251,9 +251,11 @@ public final class CardsService: BaseService, @unchecked Sendable {
     /// `continuation` to read the page after it; nil or an empty string reads
     /// the first page. When `continuation` is set it is fetched verbatim and the
     /// filters (query parameters) passed here are ignored: the continuation
-    /// carries the query of the read it continues. A continuation that is not an
-    /// absolute URL on the configured base URL's origin fails with
-    /// `FizzyError.usage` before any request is sent.
+    /// carries the query of the read it continues.
+    /// The path parameters are never ignored: a continuation whose path is not
+    /// the one these path parameters build, or that is not an absolute URL on
+    /// the configured base URL's origin, fails with `FizzyError.usage` before
+    /// any request is sent.
     public func listActivitiesPage(accountId: String, options: ListActivitiesPageCardOptions? = nil, continuation: String? = nil) async throws -> Page<Activity> {
         var queryItems: [URLQueryItem] = []
         if let creatorIds = options?.creatorIds {
@@ -346,9 +348,11 @@ public final class CardsService: BaseService, @unchecked Sendable {
     /// `continuation` to read the page after it; nil or an empty string reads
     /// the first page. When `continuation` is set it is fetched verbatim and the
     /// filters (query parameters) passed here are ignored: the continuation
-    /// carries the query of the read it continues. A continuation that is not an
-    /// absolute URL on the configured base URL's origin fails with
-    /// `FizzyError.usage` before any request is sent.
+    /// carries the query of the read it continues.
+    /// The path parameters are never ignored: a continuation whose path is not
+    /// the one these path parameters build, or that is not an absolute URL on
+    /// the configured base URL's origin, fails with `FizzyError.usage` before
+    /// any request is sent.
     public func listPage(accountId: String, options: ListPageCardOptions? = nil, continuation: String? = nil) async throws -> Page<Card> {
         var queryItems: [URLQueryItem] = []
         if let boardIds = options?.boardIds {
@@ -429,9 +433,11 @@ public final class CardsService: BaseService, @unchecked Sendable {
     /// `continuation` to read the page after it; nil or an empty string reads
     /// the first page. When `continuation` is set it is fetched verbatim and the
     /// filters (query parameters) passed here are ignored: the continuation
-    /// carries the query of the read it continues. A continuation that is not an
-    /// absolute URL on the configured base URL's origin fails with
-    /// `FizzyError.usage` before any request is sent.
+    /// carries the query of the read it continues.
+    /// The path parameters are never ignored: a continuation whose path is not
+    /// the one these path parameters build, or that is not an absolute URL on
+    /// the configured base URL's origin, fails with `FizzyError.usage` before
+    /// any request is sent.
     public func listClosedCardsPage(accountId: String, boardId: String, continuation: String? = nil) async throws -> Page<Card> {
         return try await requestPage(
             OperationInfo(service: "Cards", operation: "ListClosedCards", resourceType: "closed_card", isMutation: false),
@@ -455,9 +461,11 @@ public final class CardsService: BaseService, @unchecked Sendable {
     /// `continuation` to read the page after it; nil or an empty string reads
     /// the first page. When `continuation` is set it is fetched verbatim and the
     /// filters (query parameters) passed here are ignored: the continuation
-    /// carries the query of the read it continues. A continuation that is not an
-    /// absolute URL on the configured base URL's origin fails with
-    /// `FizzyError.usage` before any request is sent.
+    /// carries the query of the read it continues.
+    /// The path parameters are never ignored: a continuation whose path is not
+    /// the one these path parameters build, or that is not an absolute URL on
+    /// the configured base URL's origin, fails with `FizzyError.usage` before
+    /// any request is sent.
     public func listColumnCardsPage(accountId: String, boardId: String, columnId: String, continuation: String? = nil) async throws -> Page<Card> {
         return try await requestPage(
             OperationInfo(service: "Cards", operation: "ListColumnCards", resourceType: "column_card", isMutation: false),
@@ -481,9 +489,11 @@ public final class CardsService: BaseService, @unchecked Sendable {
     /// `continuation` to read the page after it; nil or an empty string reads
     /// the first page. When `continuation` is set it is fetched verbatim and the
     /// filters (query parameters) passed here are ignored: the continuation
-    /// carries the query of the read it continues. A continuation that is not an
-    /// absolute URL on the configured base URL's origin fails with
-    /// `FizzyError.usage` before any request is sent.
+    /// carries the query of the read it continues.
+    /// The path parameters are never ignored: a continuation whose path is not
+    /// the one these path parameters build, or that is not an absolute URL on
+    /// the configured base URL's origin, fails with `FizzyError.usage` before
+    /// any request is sent.
     public func listPostponedCardsPage(accountId: String, boardId: String, continuation: String? = nil) async throws -> Page<Card> {
         return try await requestPage(
             OperationInfo(service: "Cards", operation: "ListPostponedCards", resourceType: "postponed_card", isMutation: false),
@@ -507,9 +517,11 @@ public final class CardsService: BaseService, @unchecked Sendable {
     /// `continuation` to read the page after it; nil or an empty string reads
     /// the first page. When `continuation` is set it is fetched verbatim and the
     /// filters (query parameters) passed here are ignored: the continuation
-    /// carries the query of the read it continues. A continuation that is not an
-    /// absolute URL on the configured base URL's origin fails with
-    /// `FizzyError.usage` before any request is sent.
+    /// carries the query of the read it continues.
+    /// The path parameters are never ignored: a continuation whose path is not
+    /// the one these path parameters build, or that is not an absolute URL on
+    /// the configured base URL's origin, fails with `FizzyError.usage` before
+    /// any request is sent.
     public func listStreamCardsPage(accountId: String, boardId: String, continuation: String? = nil) async throws -> Page<Card> {
         return try await requestPage(
             OperationInfo(service: "Cards", operation: "ListStreamCards", resourceType: "stream_card", isMutation: false),
@@ -582,16 +594,24 @@ public final class CardsService: BaseService, @unchecked Sendable {
     /// `continuation` to read the page after it; nil or an empty string reads
     /// the first page. When `continuation` is set it is fetched verbatim and the
     /// filters (query parameters) passed here are ignored: the continuation
-    /// carries the query of the read it continues. A continuation that is not an
-    /// absolute URL on the configured base URL's origin fails with
-    /// `FizzyError.usage` before any request is sent.
-    public func searchPage(accountId: String, q: String, continuation: String? = nil) async throws -> Page<Card> {
+    /// carries the query of the read it continues.
+    /// `q`, required by `search`, is needed only
+    /// without a continuation: leaving it out of a first-page read fails
+    /// with `FizzyError.usage` before any request is sent.
+    /// The path parameters are never ignored: a continuation whose path is not
+    /// the one these path parameters build, or that is not an absolute URL on
+    /// the configured base URL's origin, fails with `FizzyError.usage` before
+    /// any request is sent.
+    public func searchPage(accountId: String, q: String? = nil, continuation: String? = nil) async throws -> Page<Card> {
         var queryItems: [URLQueryItem] = []
-        queryItems.append(URLQueryItem(name: "q", value: q))
+        if let q {
+            queryItems.append(URLQueryItem(name: "q", value: q))
+        }
         return try await requestPage(
             OperationInfo(service: "Cards", operation: "SearchCards", resourceType: "card", isMutation: false),
             path: "/\(accountId)/search.json",
             queryItems: queryItems.isEmpty ? nil : queryItems,
+            requiredQueryParams: ["q"],
             continuation: continuation,
             retryConfig: Metadata.retryConfig(for: "SearchCards")
         )

@@ -209,15 +209,21 @@ open class BaseService: @unchecked Sendable {
     ///   - path: URL path relative to the base.
     ///   - queryItems: Query parameters for the first page. Ignored when
     ///     `continuation` is given: the continuation carries its own query.
+    ///   - requiredQueryParams: The names of the walk's required query
+    ///     parameters. Without a continuation, each must appear in
+    ///     `queryItems` or the read fails with `.usage` before any request;
+    ///     with one they are ignored like every other query parameter.
     ///   - continuation: A `Page.next` from an earlier read. Nil or empty reads
     ///     the first page. Must be an absolute URL on the configured base URL's
-    ///     origin, or the read fails with `.usage` before any request is sent.
+    ///     origin whose path is the one `path` builds, or the read fails with
+    ///     `.usage` before any request is sent.
     ///   - retryConfig: Optional per-operation retry configuration.
     /// - Returns: The page's items, its continuation and `X-Total-Count`.
     public func requestPage<T: Decodable & Sendable>(
         _ info: OperationInfo,
         path: String,
         queryItems: [URLQueryItem]? = nil,
+        requiredQueryParams: [String] = [],
         continuation: String? = nil,
         retryConfig: RetryConfig? = nil
     ) async throws -> Page<T> {
@@ -228,8 +234,14 @@ open class BaseService: @unchecked Sendable {
         do {
             let url: String
             if let continuation, !continuation.isEmpty {
-                url = try continuationURL(continuation)
+                url = try continuationURL(continuation, firstURL: firstPageURL(path, queryItems: nil))
             } else {
+                let given = Set((queryItems ?? []).map(\.name))
+                if let missing = requiredQueryParams.first(where: { !given.contains($0) }) {
+                    throw FizzyError.usage(
+                        message: "Missing required query parameter `\(missing)`",
+                        hint: "Pass `\(missing)` to read the first page, or a continuation to read a later one.")
+                }
                 url = firstPageURL(path, queryItems: queryItems)
             }
             let (data, response) = try await getPage(url: url, retryConfig: retryConfig)
@@ -255,7 +267,14 @@ open class BaseService: @unchecked Sendable {
     /// against an origin, and is refused rather than resolved against anything)
     /// and on the configured base URL's origin. Deliberately stricter than the
     /// transport's own guard, which waves any localhost URL through.
-    private func continuationURL(_ continuation: String) throws -> String {
+    ///
+    /// Its path must also be `firstURL`'s, the first request this call's path
+    /// parameters build (README, Single-page reads, step 2c), so a
+    /// continuation saved from another operation, list or account is refused
+    /// rather than read as this call's page. Both paths are read as the
+    /// request reads its URL (`URL(string:)`), percent-encoding kept, and an
+    /// unparseable side refuses.
+    private func continuationURL(_ continuation: String, firstURL: String) throws -> String {
         // No message echoes the continuation: a stored URL may carry a token
         // into logs. The cross-origin refusal names its origin only.
         guard let url = URL(string: continuation),
@@ -272,7 +291,23 @@ open class BaseService: @unchecked Sendable {
                 message: "Page continuation points to a different origin than the configured base URL: \(origin)",
                 hint: "Pass the `next` string of a page this operation returned.")
         }
+        // The refusal names this call's path only: the continuation's own path
+        // may carry a token as well as its query can.
+        let expected = Self.percentEncodedPath(firstURL)
+        guard let expected, Self.percentEncodedPath(continuation) == expected else {
+            throw FizzyError.usage(
+                message: "Page continuation is not for this call's path: \(expected ?? "(unparseable)")",
+                hint: "Pass a continuation back with the path parameters (account, board, column) that produced it.")
+        }
         return continuation
+    }
+
+    /// A URL's path as the request's own parser reports it, percent-encoding
+    /// kept and query and fragment aside; nil when it does not parse.
+    private static func percentEncodedPath(_ urlString: String) -> String? {
+        URL(string: urlString).flatMap {
+            URLComponents(url: $0, resolvingAgainstBaseURL: false)?.percentEncodedPath
+        }
     }
 
     // MARK: - Pagination

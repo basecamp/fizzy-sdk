@@ -150,9 +150,17 @@ private func emitMethod(
         lines.append("    /// `continuation` to read the page after it; nil or an empty string reads")
         lines.append("    /// the first page. When `continuation` is set it is fetched verbatim and the")
         lines.append("    /// filters (query parameters) passed here are ignored: the continuation")
-        lines.append("    /// carries the query of the read it continues. A continuation that is not an")
-        lines.append("    /// absolute URL on the configured base URL's origin fails with")
-        lines.append("    /// `FizzyError.usage` before any request is sent.")
+        lines.append("    /// carries the query of the read it continues.")
+        let required = op.queryParams.filter { $0.required }.map { "`\(toCamelCase($0.name))`" }
+        if !required.isEmpty {
+            lines.append("    /// \(required.joined(separator: ", ")), required by `\(op.methodName)`, \(required.count == 1 ? "is" : "are") needed only")
+            lines.append("    /// without a continuation: leaving \(required.count == 1 ? "it" : "them") out of a first-page read fails")
+            lines.append("    /// with `FizzyError.usage` before any request is sent.")
+        }
+        lines.append("    /// The path parameters are never ignored: a continuation whose path is not")
+        lines.append("    /// the one these path parameters build, or that is not an absolute URL on")
+        lines.append("    /// the configured base URL's origin, fails with `FizzyError.usage` before")
+        lines.append("    /// any request is sent.")
     }
 
     // Method signature
@@ -201,16 +209,26 @@ private func emitMethod(
 
     if isPaginated && hasQueryItems {
         lines.append("        var queryItems: [URLQueryItem] = []")
+        // A page sibling takes its walk's required query parameters as
+        // optionals (a continuation stands in for them); requestPage refuses
+        // a first-page read that leaves one out.
+        let pad = pageSibling ? "    " : ""
         for q in requiredQueryParams {
             let camelName = toCamelCase(q.name)
+            if pageSibling {
+                lines.append("        if let \(camelName) {")
+            }
             if q.swiftType.hasPrefix("[") {
-                lines.append("        for value in \(camelName) {")
-                lines.append("            queryItems.append(URLQueryItem(name: \"\(q.name)\", value: String(value)))")
-                lines.append("        }")
+                lines.append(pad + "        for value in \(camelName) {")
+                lines.append(pad + "            queryItems.append(URLQueryItem(name: \"\(q.name)\", value: String(value)))")
+                lines.append(pad + "        }")
             } else if q.swiftType != "String" {
-                lines.append("        queryItems.append(URLQueryItem(name: \"\(q.name)\", value: String(\(camelName))))")
+                lines.append(pad + "        queryItems.append(URLQueryItem(name: \"\(q.name)\", value: String(\(camelName))))")
             } else {
-                lines.append("        queryItems.append(URLQueryItem(name: \"\(q.name)\", value: \(camelName)))")
+                lines.append(pad + "        queryItems.append(URLQueryItem(name: \"\(q.name)\", value: \(camelName)))")
+            }
+            if pageSibling {
+                lines.append("        }")
             }
         }
         for q in optionalQueryParams {
@@ -256,6 +274,10 @@ private func emitMethod(
         lines.append("            path: \"\(swiftPath)\",")
         if hasQueryItems {
             lines.append("            queryItems: queryItems.isEmpty ? nil : queryItems,")
+        }
+        if !requiredQueryParams.isEmpty {
+            let names = requiredQueryParams.map { "\"\($0.name)\"" }.joined(separator: ", ")
+            lines.append("            requiredQueryParams: [\(names)],")
         }
         lines.append("            continuation: continuation,")
         lines.append("            retryConfig: Metadata.retryConfig(for: \"\(op.operationId)\")")
@@ -345,10 +367,12 @@ private func buildSignature(
     }
 
     // Required query params
+    // A page sibling's are optional: needed for the first page only, since a
+    // continuation carries the query of the read it continues.
     let requiredQueryParams = op.queryParams.filter { $0.required }
     for q in requiredQueryParams {
         let camelName = toCamelCase(q.name)
-        params.append("\(camelName): \(q.swiftType)")
+        params.append(pageSibling ? "\(camelName): \(q.swiftType)? = nil" : "\(camelName): \(q.swiftType)")
     }
 
     // Optional query params / pagination -> options struct

@@ -48,8 +48,9 @@ export class UsersService extends BaseService {
    * the page after it. An absent or empty continuation reads the first page.
    * With a continuation set, the request is a GET to exactly that URL.
    *
-   * @throws {FizzyError} `usage` for a continuation that is not an absolute URL on
-   * the configured origin, before any request is sent
+   * @throws {FizzyError} `usage`, before any request is sent, for a continuation
+   * that is not an absolute URL on the configured origin or whose path is not
+   * the one this call's path parameters build (the account's included)
    */
   async listPage(options?: PageReadOptions): Promise<Page<User>> {
     return this.requestPage(

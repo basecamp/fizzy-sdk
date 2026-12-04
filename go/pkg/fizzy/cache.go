@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -84,10 +85,21 @@ func (c *Cache) writeETags(etags map[string]string) error {
 	return writeFileAtomic(c.etagsPath(), data)
 }
 
+// writeFileAtomic replaces path with data through a temporary file of its own
+// in the same directory (os.CreateTemp: unique name, mode 0600), so two
+// writers, in this process or another sharing the cache directory, never
+// write into one temporary file, and a reader sees the old file or the new.
 func writeFileAtomic(path string, data []byte) error {
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0600); err != nil {
+	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.tmp")
+	if err != nil {
 		return err
+	}
+	tmp := f.Name()
+	_, werr := f.Write(data)
+	cerr := f.Close()
+	if werr != nil || cerr != nil {
+		_ = os.Remove(tmp)
+		return errors.Join(werr, cerr)
 	}
 	if err := os.Rename(tmp, path); err != nil {
 		_ = os.Remove(tmp)

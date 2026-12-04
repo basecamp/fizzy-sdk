@@ -76,7 +76,8 @@ fn route(case: &TestCase) -> Result<&'static Route, String> {
 /// The page siblings [`page_read`] dispatches. Every `Link`-paginated route has one in the
 /// SDK, but a case naming any other is an unknown operation here, so it fails validation
 /// by name rather than passing it and then failing at dispatch.
-const DISPATCHED_PAGE_READS: [&str; 2] = ["ListBoardsPage", "ListColumnCardsPage"];
+const DISPATCHED_PAGE_READS: [&str; 3] =
+    ["ListBoardsPage", "ListColumnCardsPage", "SearchCardsPage"];
 
 /// The walking route of a page-read case: `ListBoardsPage` names the page sibling of
 /// `ListBoards`, which only a `Link`-paginated route has.
@@ -238,6 +239,15 @@ async fn dispatch(client: &Client, case: &TestCase) -> Result<Outcome, Error> {
     Ok(outcome(&response))
 }
 
+/// The case's continuation with `{origin}` written as the client's configured origin, the
+/// mock server's: the inverse of what `responseMeta` does to `next`.
+fn continuation_with_origin(account: &AccountClient, case: &TestCase) -> Option<String> {
+    let origin = account.client().base_url().origin().ascii_serialization();
+    case.continuation
+        .as_deref()
+        .map(|continuation| continuation.replace("{origin}", &origin))
+}
+
 /// Reads one page through the operation's generated page sibling, with the case's
 /// continuation, then follows `followNext` times with the previous page's `next` passed
 /// through its string form, stopping early on the last page. The last page is the outcome.
@@ -255,7 +265,7 @@ async fn page_read(client: &Client, case: &TestCase) -> Result<Outcome, Error> {
     };
     match case.operation.as_str() {
         "ListBoardsPage" => {
-            follow(case, |continuation| async move {
+            follow(account, case, |continuation| async move {
                 account.boards().list_page(continuation.as_deref()).await
             })
             .await
@@ -263,10 +273,25 @@ async fn page_read(client: &Client, case: &TestCase) -> Result<Outcome, Error> {
         "ListColumnCardsPage" => {
             let (board, column) = (param("boardId")?, param("columnId")?);
             let (board, column) = (&board, &column);
-            follow(case, |continuation| async move {
+            follow(account, case, |continuation| async move {
                 account
                     .cards()
                     .list_column_cards_page(board, column, continuation.as_deref())
+                    .await
+            })
+            .await
+        }
+        // `q` only when the case gives one: the no-`q` cases are the point.
+        "SearchCardsPage" => {
+            let q = case
+                .query_params
+                .get("q")
+                .map(crate::fixtures::param_string);
+            let q = q.as_deref();
+            follow(account, case, |continuation| async move {
+                account
+                    .search()
+                    .search_page(q, continuation.as_deref())
                     .await
             })
             .await
@@ -277,13 +302,17 @@ async fn page_read(client: &Client, case: &TestCase) -> Result<Outcome, Error> {
     }
 }
 
-async fn follow<T, F, Fut>(case: &TestCase, read: F) -> Result<Outcome, Error>
+async fn follow<T, F, Fut>(
+    account: &AccountClient,
+    case: &TestCase,
+    read: F,
+) -> Result<Outcome, Error>
 where
     T: serde::Serialize,
     F: Fn(Option<String>) -> Fut,
     Fut: std::future::Future<Output = Result<Page<Vec<T>>, Error>>,
 {
-    let mut page = read(case.continuation.clone()).await?;
+    let mut page = read(continuation_with_origin(account, case)).await?;
     for _ in 0..case.follow_next.unwrap_or(0) {
         let Some(next) = page.next().map(str::to_string) else {
             break;
@@ -358,6 +387,7 @@ mod tests {
     fn recognises_only_the_page_reads_it_dispatches() {
         assert!(validate(&case("ListBoardsPage")).is_ok());
         assert!(validate(&case("ListColumnCardsPage")).is_ok());
+        assert!(validate(&case("SearchCardsPage")).is_ok());
         // ListCards is Link-paginated, so its sibling exists in the SDK, but nothing here
         // dispatches it: refused at validation, by name.
         let refused = validate(&case("ListCardsPage")).unwrap_err();

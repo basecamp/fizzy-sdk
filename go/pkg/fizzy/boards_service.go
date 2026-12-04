@@ -78,15 +78,17 @@ func (s *BoardsService) List(ctx context.Context, path string) ([]generated.Boar
 // items, and a continuation for the page after it (README, "Single-page
 // reads"). An empty continuation means the first page: the request
 // List sends. A non-empty continuation, a previous Page.Next, is fetched
-// verbatim, and path and any filters are ignored. It must be an absolute URL on the
-// client's base-URL origin, or ListPage fails with a usage error before any request.
-// For the first page, path must be an API path, not an absolute URL: a URL
-// is read only as a continuation, whose origin is checked.
+// verbatim, its own query standing in for any filters. It must be an
+// absolute URL on the client's base-URL origin whose path is the path of
+// the first page's request, built from this call's account and path (query aside):
+// a continuation whose path is not the one these arguments build (another
+// list, operation or account) is refused. ListPage fails either way with a
+// usage error before any request.
+// path must be an API path, not an absolute URL, continuation or not: a URL
+// is read only as a continuation, whose origin and path are checked.
 func (s *BoardsService) ListPage(ctx context.Context, path string, continuation string) (*Page[generated.Board], error) {
-	if continuation == "" {
-		if err := checkPagePath(path); err != nil {
-			return nil, err
-		}
+	if err := checkPagePath(path); err != nil {
+		return nil, err
 	}
 	return readPage(ctx, s.client.parent, continuation, func(ctx context.Context) ([]generated.Board, *Response, error) {
 		return s.List(ctx, path)
@@ -113,15 +115,17 @@ func (s *BoardsService) ListClosed(ctx context.Context, boardID string, path str
 // items, and a continuation for the page after it (README, "Single-page
 // reads"). An empty continuation means the first page: the request
 // ListClosed sends. A non-empty continuation, a previous Page.Next, is fetched
-// verbatim, and boardID, path and any filters are ignored. It must be an absolute URL on the
-// client's base-URL origin, or ListClosedPage fails with a usage error before any request.
-// For the first page, path must be an API path, not an absolute URL: a URL
-// is read only as a continuation, whose origin is checked.
+// verbatim, its own query standing in for any filters. It must be an
+// absolute URL on the client's base-URL origin whose path is the path of
+// the first page's request, built from this call's account and boardID and path (query aside):
+// a continuation whose path is not the one these arguments build (another
+// list, operation or account) is refused. ListClosedPage fails either way with a
+// usage error before any request.
+// path must be an API path, not an absolute URL, continuation or not: a URL
+// is read only as a continuation, whose origin and path are checked.
 func (s *BoardsService) ListClosedPage(ctx context.Context, boardID string, path string, continuation string) (*Page[generated.Card], error) {
-	if continuation == "" {
-		if err := checkPagePath(path); err != nil {
-			return nil, err
-		}
+	if err := checkPagePath(path); err != nil {
+		return nil, err
 	}
 	return readPage(ctx, s.client.parent, continuation, func(ctx context.Context) ([]generated.Card, *Response, error) {
 		return s.ListClosed(ctx, boardID, path)
@@ -148,15 +152,17 @@ func (s *BoardsService) ListPostponed(ctx context.Context, boardID string, path 
 // items, and a continuation for the page after it (README, "Single-page
 // reads"). An empty continuation means the first page: the request
 // ListPostponed sends. A non-empty continuation, a previous Page.Next, is fetched
-// verbatim, and boardID, path and any filters are ignored. It must be an absolute URL on the
-// client's base-URL origin, or ListPostponedPage fails with a usage error before any request.
-// For the first page, path must be an API path, not an absolute URL: a URL
-// is read only as a continuation, whose origin is checked.
+// verbatim, its own query standing in for any filters. It must be an
+// absolute URL on the client's base-URL origin whose path is the path of
+// the first page's request, built from this call's account and boardID and path (query aside):
+// a continuation whose path is not the one these arguments build (another
+// list, operation or account) is refused. ListPostponedPage fails either way with a
+// usage error before any request.
+// path must be an API path, not an absolute URL, continuation or not: a URL
+// is read only as a continuation, whose origin and path are checked.
 func (s *BoardsService) ListPostponedPage(ctx context.Context, boardID string, path string, continuation string) (*Page[generated.Card], error) {
-	if continuation == "" {
-		if err := checkPagePath(path); err != nil {
-			return nil, err
-		}
+	if err := checkPagePath(path); err != nil {
+		return nil, err
 	}
 	return readPage(ctx, s.client.parent, continuation, func(ctx context.Context) ([]generated.Card, *Response, error) {
 		return s.ListPostponed(ctx, boardID, path)
@@ -183,15 +189,17 @@ func (s *BoardsService) ListStream(ctx context.Context, boardID string, path str
 // items, and a continuation for the page after it (README, "Single-page
 // reads"). An empty continuation means the first page: the request
 // ListStream sends. A non-empty continuation, a previous Page.Next, is fetched
-// verbatim, and boardID, path and any filters are ignored. It must be an absolute URL on the
-// client's base-URL origin, or ListStreamPage fails with a usage error before any request.
-// For the first page, path must be an API path, not an absolute URL: a URL
-// is read only as a continuation, whose origin is checked.
+// verbatim, its own query standing in for any filters. It must be an
+// absolute URL on the client's base-URL origin whose path is the path of
+// the first page's request, built from this call's account and boardID and path (query aside):
+// a continuation whose path is not the one these arguments build (another
+// list, operation or account) is refused. ListStreamPage fails either way with a
+// usage error before any request.
+// path must be an API path, not an absolute URL, continuation or not: a URL
+// is read only as a continuation, whose origin and path are checked.
 func (s *BoardsService) ListStreamPage(ctx context.Context, boardID string, path string, continuation string) (*Page[generated.Card], error) {
-	if continuation == "" {
-		if err := checkPagePath(path); err != nil {
-			return nil, err
-		}
+	if err := checkPagePath(path); err != nil {
+		return nil, err
 	}
 	return readPage(ctx, s.client.parent, continuation, func(ctx context.Context) ([]generated.Card, *Response, error) {
 		return s.ListStream(ctx, boardID, path)

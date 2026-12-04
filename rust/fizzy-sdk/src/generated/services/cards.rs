@@ -163,12 +163,14 @@ impl<'a> CardsService<'a> {
     /// Exactly one request, never followed, plus the retries [`Self::list`] gets. With no
     /// `continuation`, or an empty one, it reads the first page, the request [`Self::list`]
     /// sends. Otherwise it sends a GET to the continuation verbatim: pass a page's
-    /// [`Page::next`] back here to read the page after it. The query parameters are ignored then: the
-    /// continuation carries the query of the read it continues.
+    /// [`Page::next`] back here to read the page after it.
+    /// The query parameters are ignored then, required ones included: the continuation
+    /// carries the query of the read it continues.
     ///
-    /// A continuation that is not an absolute URL on the client's base URL origin is refused
-    /// with a usage error before anything is sent, and so is a `Link` naming a next page off
-    /// the request's origin.
+    /// A continuation that is not an absolute URL on the client's base URL origin, or whose
+    /// path is not the one this call's account and path parameters build, is refused with a
+    /// usage error before anything is sent, and so is a `Link` naming a next page off the
+    /// request's origin.
     pub async fn list_page(
         &self,
         params: &ListCardsParams,
@@ -211,12 +213,14 @@ impl<'a> CardsService<'a> {
     /// Exactly one request, never followed, plus the retries [`Self::list_activities`] gets. With no
     /// `continuation`, or an empty one, it reads the first page, the request [`Self::list_activities`]
     /// sends. Otherwise it sends a GET to the continuation verbatim: pass a page's
-    /// [`Page::next`] back here to read the page after it. The query parameters are ignored then: the
-    /// continuation carries the query of the read it continues.
+    /// [`Page::next`] back here to read the page after it.
+    /// The query parameters are ignored then, required ones included: the continuation
+    /// carries the query of the read it continues.
     ///
-    /// A continuation that is not an absolute URL on the client's base URL origin is refused
-    /// with a usage error before anything is sent, and so is a `Link` naming a next page off
-    /// the request's origin.
+    /// A continuation that is not an absolute URL on the client's base URL origin, or whose
+    /// path is not the one this call's account and path parameters build, is refused with a
+    /// usage error before anything is sent, and so is a `Link` naming a next page off the
+    /// request's origin.
     pub async fn list_activities_page(
         &self,
         params: &ListActivitiesParams,
@@ -252,9 +256,10 @@ impl<'a> CardsService<'a> {
     /// sends. Otherwise it sends a GET to the continuation verbatim: pass a page's
     /// [`Page::next`] back here to read the page after it.
     ///
-    /// A continuation that is not an absolute URL on the client's base URL origin is refused
-    /// with a usage error before anything is sent, and so is a `Link` naming a next page off
-    /// the request's origin.
+    /// A continuation that is not an absolute URL on the client's base URL origin, or whose
+    /// path is not the one this call's account and path parameters build, is refused with a
+    /// usage error before anything is sent, and so is a `Link` naming a next page off the
+    /// request's origin.
     pub async fn list_column_cards_page(
         &self,
         board_id: &str,

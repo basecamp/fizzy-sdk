@@ -736,7 +736,21 @@ function generateServiceFile(service: ServiceDefinition): string {
         lines.push(` * Options for ${pageSiblingName(op)}: those of ${op.methodName} without \`maxItems\`, plus`);
         lines.push(" * the continuation from an earlier page.");
         lines.push(" */");
-        lines.push(`export interface ${makePageOptionsName(op)} extends Omit<${optionsName}, "maxItems">, PageReadOptions {}`);
+        const required = op.queryParams.filter((q) => q.required);
+        if (required.length === 0) {
+          lines.push(`export interface ${makePageOptionsName(op)} extends Omit<${optionsName}, "maxItems">, PageReadOptions {}`);
+        } else {
+          // The walk's required query parameters are optional here: needed
+          // for the first page, ignored with a continuation, which carries
+          // its own query (requestPage checks them only without one).
+          const omitted = ["maxItems", ...required.map((q) => toCamelCase(q.name))].map((n) => JSON.stringify(n)).join(" | ");
+          lines.push(`export interface ${makePageOptionsName(op)} extends Omit<${optionsName}, ${omitted}>, PageReadOptions {`);
+          for (const q of required) {
+            lines.push(`  /** ${q.description ? `${q.description} ` : ""}Required without a continuation; ignored with one. */`);
+            lines.push(`  ${toCamelCase(q.name)}?: ${q.type};`);
+          }
+          lines.push("}");
+        }
         lines.push("");
       }
     }
@@ -868,6 +882,7 @@ function assertNoPageSiblingCollisions(service: ServiceDefinition): void {
 function generatePageSiblingMethod(op: ParsedOperation, localTypes: Map<string, TypeDefinition>): string[] {
   const lines: string[] = [];
   const name = pageSiblingName(op);
+  const requiredQuery = op.queryParams.filter((q) => q.required);
   const params = op.pathParams.map((pp) => `${toCamelCase(pp.name)}: ${pp.type}`);
   params.push(`options?: ${op.queryParams.length > 0 ? makePageOptionsName(op) : "PageReadOptions"}`);
   const element = op.responseSchemaRef && localTypes.has(op.responseSchemaRef)
@@ -887,9 +902,20 @@ function generatePageSiblingMethod(op: ParsedOperation, localTypes: Map<string, 
   } else {
     lines.push("   * With a continuation set, the request is a GET to exactly that URL.");
   }
+  if (op.pathParams.length > 0) {
+    lines.push("   * The path parameters are required either way: a continuation whose path is");
+    lines.push("   * not the one they build is refused.");
+  }
+  if (requiredQuery.length > 0) {
+    lines.push(`   * ${requiredQuery.map((q) => `\`${toCamelCase(q.name)}\``).join(", ")} ${requiredQuery.length === 1 ? "is" : "are"} needed only without a continuation.`);
+  }
   lines.push("   *");
-  lines.push("   * @throws {FizzyError} `usage` for a continuation that is not an absolute URL on");
-  lines.push("   * the configured origin, before any request is sent");
+  lines.push("   * @throws {FizzyError} `usage`, before any request is sent, for a continuation");
+  lines.push("   * that is not an absolute URL on the configured origin or whose path is not");
+  lines.push(`   * the one this call's path parameters build (the account's included)${requiredQuery.length > 0 ? "," : ""}`);
+  if (requiredQuery.length > 0) {
+    lines.push("   * or for a first page missing a required query parameter");
+  }
   lines.push("   */");
   lines.push(`  async ${name}(${params.join(", ")}): Promise<Page<${element}>> {`);
   lines.push(generateMethodBody(op, "requestPage"));
@@ -1024,9 +1050,15 @@ function generateMethodBody(op: ParsedOperation, pageRead?: "requestPage"): stri
 
   lines.push(`${indent}  } as never),`);
 
-  // Pagination options (a page read passes only its continuation)
+  // Pagination options (a page read passes only its continuation, and the
+  // walk's required query parameters, which requestPage checks only without one)
   if (pageRead) {
     lines.push(`${indent}  options?.continuation,`);
+    const required = op.queryParams.filter((q) => q.required);
+    if (required.length > 0) {
+      const entries = required.map((q) => `${JSON.stringify(q.name)}: options?.${toCamelCase(q.name)}`).join(", ");
+      lines.push(`${indent}  { ${entries} },`);
+    }
   } else if (op.hasPagination) {
     lines.push(`${indent}  options,`);
   }

@@ -49,6 +49,9 @@ struct PageSiblingGeneratorTests {
         #expect(code.contains("continuation: continuation,"))
         #expect(code.contains("filters (query parameters) passed here are ignored"))
         #expect(code.contains("nil or an empty string reads"))
+        #expect(code.contains("a continuation whose path is not"))
+        #expect(code.contains("the one these path parameters build"))
+        #expect(!code.contains("needed only"), "no required query parameters to mention")
         // Same OperationInfo and retry policy as the walk: hooks see the walking operation.
         #expect(code.components(separatedBy: "operation: \"ListThings\"").count - 1 == 2)
         #expect(code.components(separatedBy: "Metadata.retryConfig(for: \"ListThings\")").count - 1 == 2)
@@ -63,6 +66,35 @@ struct PageSiblingGeneratorTests {
         let pageOptions = parts[1].components(separatedBy: "\n}\n")[0]
         #expect(pageOptions.contains("public var status: String?"))
         #expect(!pageOptions.contains("maxItems"))
+    }
+
+    @Test("A walk's required query parameters are optional in the sibling only")
+    func requiredQueryOptionalInSibling() throws {
+        let required = [
+            QueryParam(name: "q", swiftType: "String", required: true, description: nil),
+            QueryParam(name: "limit", swiftType: "Int", required: true, description: nil),
+            QueryParam(name: "tag_ids[]", swiftType: "[String]", required: true, description: nil),
+        ]
+        let service = ServiceDefinition(name: "Things", operations: [listThings(query: required + [statusParam])])
+        #expect(pageSiblingProblems([service], schemas: schemas).isEmpty)
+        let code = emitService(service, schemas: schemas)
+
+        // The walk's signature is unchanged.
+        #expect(code.contains(
+            "public func list(accountId: String, q: String, limit: Int, tagIds: [String], options: ListThingOptions? = nil) async throws -> ListResult<Thing> {"))
+        #expect(code.contains(
+            "public func listPage(accountId: String, q: String? = nil, limit: Int? = nil, tagIds: [String]? = nil, options: ListPageThingOptions? = nil, continuation: String? = nil) async throws -> Page<Thing> {"))
+
+        let sibling = try #require(code.components(separatedBy: "public func listPage(").last)
+        #expect(sibling.contains("if let q {"))
+        #expect(sibling.contains("if let limit {"))
+        #expect(sibling.contains("if let tagIds {"))
+        // requestPage refuses a first-page read missing one, by wire name.
+        #expect(sibling.contains("requiredQueryParams: [\"q\", \"limit\", \"tag_ids[]\"],"))
+        #expect(code.contains("`q`, `limit`, `tagIds`, required by `list`, are needed only"))
+        // And the walk passes none.
+        let walk = try #require(code.components(separatedBy: "public func listPage(").first)
+        #expect(!walk.contains("requiredQueryParams"))
     }
 
     @Test("A cap-only walk gets an optionless sibling")

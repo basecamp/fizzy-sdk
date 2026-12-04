@@ -125,7 +125,9 @@ module Fizzy
     #
     # With no continuation (nil or empty) it sends the walk's own first request:
     # +path+ with +params+. With one, it sends a GET to the continuation
-    # verbatim and ignores +path+ and +params+. A page read never fires
+    # verbatim and ignores +params+; +path+ then only scopes it: the
+    # continuation's path must be the path of the first request +path+ builds
+    # (step 2c), or {UsageError} is raised. A page read never fires
     # +on_paginate+ (that hook reports a walk following pages); the request
     # hooks still fire, and the generated sibling's operation hooks name the
     # walking operation. The
@@ -142,13 +144,16 @@ module Fizzy
     #   reads the first page
     # @return [Page] this page's items, continuation and X-Total-Count
     # @raise [UsageError] when the continuation is not an absolute same-origin
-    #   URL, or when the first page's +path+ is an absolute URL
+    #   URL on the path +path+ builds, or when the first page's +path+ is an
+    #   absolute URL
     def read_page(path, params: {}, continuation: nil)
+      first_url = build_url(first_page_path!(path))
+
       if continuation.nil? || continuation == ""
-        url = build_url(first_page_path!(path))
+        url = first_url
         response, items = fetch_page(url, params: params, page: 1)
       else
-        url = validate_continuation!(continuation)
+        url = validate_continuation!(continuation, first_url: first_url)
         response, items = fetch_page(url, params: {}, page: "continued")
       end
 
@@ -198,10 +203,15 @@ module Fizzy
     # an absolute https URL (or http on localhost, as {#build_url} allows) on the
     # configured base URL's origin. The scheme is matched case-sensitively in
     # its canonical lowercase form, as {#build_url} sniffs it, so the URL that
-    # passes here is the URL sent.
+    # passes here is the URL sent. Its path must also be +first_url+'s, the
+    # first request this call's path parameters build (README, "Single-page
+    # reads", step 2c), compared exactly as URI reports each, percent-encoding
+    # kept, so one saved from another list, operation or account is refused
+    # rather than read as this call's page.
+    # @param first_url [String] the first page's URL, as {#build_url} builds it
     # @return [String] the continuation, unchanged
     # @raise [UsageError] otherwise
-    def validate_continuation!(continuation)
+    def validate_continuation!(continuation, first_url:)
       uri = continuation.is_a?(String) ? URI.parse(continuation) : nil
       # URI.parse downcases the scheme, so the literal prefix is checked too.
       absolute = uri && continuation.start_with?("https://", "http://") && !uri.host.to_s.empty?
@@ -215,11 +225,23 @@ module Fizzy
         raise Fizzy::UsageError.new(
           "Page continuation is not on the configured base URL's origin: #{uri.scheme}://#{uri.host}#{port}"
         )
+      elsif uri.path != url_path(first_url)
+        raise Fizzy::UsageError.new(
+          "Page continuation is for another list: its path is not the one this call's path parameters build"
+        )
       else
         continuation
       end
     rescue URI::Error
       raise Fizzy::UsageError.new("Page continuation is not a valid URL")
+    end
+
+    # +url+'s path as URI reports it (percent-encoding kept), or nil when it
+    # does not parse, which no continuation's path equals.
+    def url_path(url)
+      URI.parse(url).path
+    rescue URI::Error
+      nil
     end
 
     # The first page's +path+ must be a path on the configured base URL: an

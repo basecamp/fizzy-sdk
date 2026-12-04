@@ -103,10 +103,10 @@ fn render_method(out: &mut String, operation: &Operation) {
         out,
         "    pub async fn {}({}) -> Result<{}, Error> {{",
         operation.method_name,
-        arguments(operation).join(", "),
+        arguments(operation, false).join(", "),
         return_type(operation)
     );
-    render_operation(out, operation);
+    render_operation(out, operation, false);
     let _ = writeln!(
         out,
         "        self.scope.client().{}(operation).await",
@@ -119,17 +119,31 @@ fn render_method(out: &mut String, operation: &Operation) {
 /// a continuation, the same first request, and exactly one request sent.
 fn render_page_sibling(out: &mut String, operation: &Operation) {
     let walk = &operation.method_name;
+    let required: Vec<String> = operation
+        .query_params
+        .iter()
+        .filter(|param| param.required)
+        .map(|param| format!("`{}`", field_ident(&param.wire_name)))
+        .collect();
+    let required = if required.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "\n\nUnlike [`Self::{walk}`], this takes {} as optional: required for the first page,\nwhere leaving it out is a usage error before anything is sent, and ignored with a\ncontinuation.",
+            required.join(", ")
+        )
+    };
     let filters = if operation.query_params.is_empty() {
         ""
     } else {
-        " The query parameters are ignored then: the\ncontinuation carries the query of the read it continues."
+        "\nThe query parameters are ignored then, required ones included: the continuation\ncarries the query of the read it continues."
     };
     let doc = format!(
-        "`{}` — one page of [`Self::{walk}`], and the continuation for the next.\n\nExactly one request, never followed, plus the retries [`Self::{walk}`] gets. With no\n`continuation`, or an empty one, it reads the first page, the request [`Self::{walk}`]\nsends. Otherwise it sends a GET to the continuation verbatim: pass a page's\n[`Page::next`] back here to read the page after it.{filters}\n\nA continuation that is not an absolute URL on the client's base URL origin is refused\nwith a usage error before anything is sent, and so is a `Link` naming a next page off\nthe request's origin.",
+        "`{}` — one page of [`Self::{walk}`], and the continuation for the next.\n\nExactly one request, never followed, plus the retries [`Self::{walk}`] gets. With no\n`continuation`, or an empty one, it reads the first page, the request [`Self::{walk}`]\nsends. Otherwise it sends a GET to the continuation verbatim: pass a page's\n[`Page::next`] back here to read the page after it.{filters}{required}\n\nA continuation that is not an absolute URL on the client's base URL origin, or whose\npath is not the one this call's account and path parameters build, is refused with a\nusage error before anything is sent, and so is a `Link` naming a next page off the\nrequest's origin.",
         operation.id
     );
     out.push_str(&doc_comment(&doc, "    "));
-    let mut arguments = arguments(operation);
+    let mut arguments = arguments(operation, true);
     arguments.push("continuation: Option<&str>".to_string());
     let _ = writeln!(
         out,
@@ -138,14 +152,17 @@ fn render_page_sibling(out: &mut String, operation: &Operation) {
         arguments.join(", "),
         return_type(operation)
     );
-    render_operation(out, operation);
+    render_operation(out, operation, true);
     out.push_str("        self.scope.client().read_page(operation, continuation).await\n");
     out.push_str("    }\n\n");
 }
 
-/// The walking method's arguments. Its page sibling takes the same ones plus the
-/// continuation, so the two cannot drift apart.
-fn arguments(operation: &Operation) -> Vec<String> {
+/// The walking method's arguments. Its page sibling (`sibling`) takes the same ones plus
+/// the continuation, so the two cannot drift apart, except that the walk's required query
+/// parameters are optional on the sibling: the first page needs them, a continuation does
+/// not. Path parameters stay required either way, since a continuation is checked against
+/// the path they build.
+fn arguments(operation: &Operation, sibling: bool) -> Vec<String> {
     let mut arguments = vec!["&self".to_string()];
     for param in &operation.path_params {
         arguments.push(format!(
@@ -161,6 +178,11 @@ fn arguments(operation: &Operation) -> Vec<String> {
         } else {
             kind.to_string()
         };
+        let kind = if sibling {
+            format!("Option<{kind}>")
+        } else {
+            kind
+        };
         arguments.push(format!("{}: {kind}", field_ident(&param.wire_name)));
     }
     let has_params = operation.query_params.iter().any(|param| !param.required);
@@ -174,8 +196,11 @@ fn arguments(operation: &Operation) -> Vec<String> {
 }
 
 /// The request the method sends, built into `operation`. The walking method and its page
-/// sibling share it, so the sibling's first page is the walk's first request.
-fn render_operation(out: &mut String, operation: &Operation) {
+/// sibling share it, so the sibling's first page is the walk's first request. On the
+/// sibling (`sibling`) a required query parameter is optional: one left out is noted on the
+/// operation, which refuses to read a first page without it but lets a continuation, which
+/// carries its own query, go ahead.
+fn render_operation(out: &mut String, operation: &Operation, sibling: bool) {
     let path_arguments: Vec<String> = operation
         .path_params
         .iter()
@@ -205,6 +230,27 @@ fn render_operation(out: &mut String, operation: &Operation) {
     }
     for param in &operation.query_params {
         let ident = field_ident(&param.wire_name);
+        if sibling && param.required {
+            let _ = if param.list {
+                writeln!(
+                    out,
+                    "        operation.query_all_optional(\"{}\", {ident});",
+                    param.wire_name
+                )
+            } else {
+                writeln!(
+                    out,
+                    "        operation.query_optional(\"{}\", {ident}.as_ref());",
+                    param.wire_name
+                )
+            };
+            let _ = writeln!(
+                out,
+                "        if {ident}.is_none() {{\n            operation.missing_query(\"{}\");\n        }}",
+                param.wire_name
+            );
+            continue;
+        }
         let _ = match (param.required, param.list) {
             (true, false) => writeln!(
                 out,

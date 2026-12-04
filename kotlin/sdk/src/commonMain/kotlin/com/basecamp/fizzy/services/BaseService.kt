@@ -228,7 +228,7 @@ abstract class BaseService(
             // Check if maxItems is satisfied by the first page
             if (maxItems != null && maxItems > 0 && firstPageItems.size >= maxItems) {
                 val hasMore = firstPageItems.size > maxItems
-                    || parseNextLink(response.headers["Link"]) != null
+                    || parseNextLink(linkHeaderValue(response.headers)) != null
                 val duration = (currentTimeMillis() - startTime).millisToDuration()
                 val result = ListResult(firstPageItems.take(maxItems), ListMeta(hasMore))
                 hooks.safeOnOperationEnd(info, OperationResult(duration))
@@ -259,7 +259,7 @@ abstract class BaseService(
                 }
             }
 
-            val hasMore = parseNextLink(currentResponse.headers["Link"]) != null
+            val hasMore = parseNextLink(linkHeaderValue(currentResponse.headers)) != null
             val duration = (currentTimeMillis() - startTime).millisToDuration()
             val result = ListResult(allItems, ListMeta(hasMore))
             hooks.safeOnOperationEnd(info, OperationResult(duration))
@@ -283,7 +283,8 @@ abstract class BaseService(
      * [continuation] (null or empty) it is [fn], the same first request the
      * walking method sends; otherwise it is a GET to the continuation,
      * verbatim, after [checkedContinuation] has refused anything that is not an
-     * absolute URL on the configured base URL's origin. Either way it runs
+     * absolute URL on the configured base URL's origin whose path is
+     * [firstUrl]'s. Either way it runs
      * through the ordinary transport (the same auth, headers, retry policy and
      * error mapping), and [info] names the walking operation for hooks.
      *
@@ -291,10 +292,18 @@ abstract class BaseService(
      * page, and [Page.next] comes from [nextPageUrl], the same resolution and
      * same-origin check the walk uses to follow `Link`, so the two cannot
      * disagree about what the next page is.
+     *
+     * [firstUrl] is the URL of the first request without its query, built by
+     * [accountUrl] or [rootUrl] from this call's path parameters: the same
+     * builder [fn]'s request goes through. A continuation must name its path
+     * (README, "Single-page reads", step 2c). [fn] runs only without a
+     * continuation, so any check of the first request's own arguments (a
+     * required query parameter left out) belongs in it.
      */
     protected suspend fun <T> requestPage(
         info: OperationInfo,
         continuation: String?,
+        firstUrl: String,
         fn: suspend () -> HttpResponse,
         parseItems: (String) -> List<T>,
     ): Page<T> {
@@ -306,7 +315,7 @@ abstract class BaseService(
             val response = if (continuation.isNullOrEmpty()) {
                 fn()
             } else {
-                fetchPage(info, checkedContinuation(continuation))
+                fetchPage(info, checkedContinuation(continuation, firstUrl))
             }
 
             if (!response.status.isSuccess()) {
@@ -334,12 +343,18 @@ abstract class BaseService(
 
     /**
      * A caller-held continuation, refused with [FizzyException.Usage] unless it
-     * is an absolute URL (scheme and host) on the configured base URL's origin.
-     * It runs before any request: a persisted continuation is input whoever can
-     * write the caller's storage controls, and credentials must never follow it
-     * off that origin.
+     * is an absolute URL (scheme and host) on the configured base URL's origin,
+     * and its path is [firstUrl]'s. It runs before any request: a persisted
+     * continuation is input whoever can write the caller's storage controls,
+     * and credentials must never follow it off that origin. The path check
+     * (README, "Single-page reads", step 2c) keeps a continuation saved from
+     * another list, operation or account from being read as this call's page:
+     * both paths come from the same URL parser, percent-encoding kept, and
+     * [firstUrl] from the builder the first request uses, so a base URL with a
+     * path prefix or trailing slash cannot make a call refuse its own
+     * continuation.
      */
-    private fun checkedContinuation(continuation: String): String {
+    private fun checkedContinuation(continuation: String, firstUrl: String): String {
         // No message echoes the continuation: a stored URL may carry a token
         // into logs. The cross-origin refusal names its origin only, with any
         // userinfo dropped.
@@ -350,6 +365,13 @@ abstract class BaseService(
             val hostPort = absolute.groupValues[2].substringAfterLast('@')
             throw FizzyException.Usage(
                 "Page continuation points to a different origin than the base URL: $scheme://$hostPort"
+            )
+        }
+        val actualPath = parseAbsoluteUrl(continuation)?.encodedPath
+        val expectedPath = parseAbsoluteUrl(firstUrl)?.encodedPath
+        if (actualPath == null || actualPath != expectedPath) {
+            throw FizzyException.Usage(
+                "Page continuation is for another list: its path is not the one this call's path parameters build"
             )
         }
         return continuation
@@ -377,7 +399,7 @@ abstract class BaseService(
      * next page.
      */
     private fun nextPageUrl(response: HttpResponse, originOf: String): String? {
-        val raw = parseNextLink(response.headers["Link"]) ?: return null
+        val raw = parseNextLink(linkHeaderValue(response.headers)) ?: return null
         val nextUrl = resolveUrl(response.request.url.toString(), raw)
         if (!isSameOrigin(nextUrl, originOf)) {
             throw FizzyException.Validation("Cross-origin pagination link rejected: $nextUrl (base URL: $originOf)")

@@ -50,9 +50,12 @@ export class CommentsService extends BaseService {
    * following. Pass the returned `next` back as `options.continuation` to read
    * the page after it. An absent or empty continuation reads the first page.
    * With a continuation set, the request is a GET to exactly that URL.
+   * The path parameters are required either way: a continuation whose path is
+   * not the one they build is refused.
    *
-   * @throws {FizzyError} `usage` for a continuation that is not an absolute URL on
-   * the configured origin, before any request is sent
+   * @throws {FizzyError} `usage`, before any request is sent, for a continuation
+   * that is not an absolute URL on the configured origin or whose path is not
+   * the one this call's path parameters build (the account's included)
    */
   async listPage(cardNumber: number, options?: PageReadOptions): Promise<Page<Comment>> {
     return this.requestPage(

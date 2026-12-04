@@ -2,6 +2,7 @@ package fizzy
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -66,6 +67,13 @@ func nextPageURL(answeredURL, originURL, linkHeader string) (string, error) {
 	return next, nil
 }
 
+// linkHeader is every Link field of h joined into one list, as RFC 9110
+// §5.3 allows a recipient to: a rel="next" in any field counts, not only the
+// first.
+func linkHeader(h http.Header) string {
+	return strings.Join(h.Values("Link"), ", ")
+}
+
 // pageTotalCount parses X-Total-Count for a Page: only a non-negative
 // decimal integer (surrounding whitespace trimmed) counts; anything else, or
 // no header, is nil.
@@ -97,9 +105,11 @@ func (c *Client) checkContinuation(continuation string) error {
 	return nil
 }
 
-// checkPagePath refuses an absolute URL as a page sibling's path argument.
-// The list methods accept one there unchecked; a page sibling reads a URL only
-// as a continuation, where its origin is checked.
+// checkPagePath refuses an absolute URL as a page sibling's path argument,
+// continuation or not. The list methods accept one there unchecked; a page
+// sibling reads a URL only as a continuation, where its origin and path are
+// checked, so an absolute URL is never sent as a first request, nor stands in
+// for the path a continuation is compared with.
 func checkPagePath(path string) error {
 	u, err := url.Parse(path)
 	if err != nil {
@@ -111,10 +121,61 @@ func checkPagePath(path string) error {
 	return nil
 }
 
+// pathProbeKey marks a context whose request is built but not sent: doRequest
+// records the URL it built into the *string the key holds and returns
+// errPathProbed instead of sending it.
+type pathProbeKey struct{}
+
+// errPathProbed stops a probed request after its URL is built and before
+// anything is sent, so no request, hook, token fetch or cache read happens.
+var errPathProbed = errors.New("fizzy: first-request path probed, not sent")
+
+// probedURL reports the URL to record a probed request into, when ctx is a
+// probe.
+func probedURL(ctx context.Context) (*string, bool) {
+	probe, ok := ctx.Value(pathProbeKey{}).(*string)
+	return probe, ok
+}
+
+// checkContinuationPath refuses a continuation whose path is not the path of
+// the request first would send (README, "Single-page reads", step 2c), so a
+// continuation saved from another list, operation or account is not read as
+// this call's page. It learns that path by running first, the list method
+// itself, under a probe context: the request is built by the code that builds
+// real ones (the path parameters or path override, the account segment and the
+// base URL's path prefix) and stopped in doRequest before it is sent. Both
+// paths are compared exactly, as the URL parser reports them with their
+// percent-encoding kept; queries are aside.
+func checkContinuationPath(ctx context.Context, continuation string, first func(context.Context) error) error {
+	var built string
+	err := first(context.WithValue(ctx, pathProbeKey{}, &built))
+	if !errors.Is(err, errPathProbed) {
+		if err == nil {
+			// first sent its request rather than going through doRequest: a
+			// bug in this package, never a caller's.
+			return fmt.Errorf("fizzy: page sibling's first request was sent while probing its path")
+		}
+		return err
+	}
+	want, err := url.Parse(built)
+	if err != nil {
+		return ErrUsage("page read path is not a valid API path")
+	}
+	got, err := url.Parse(continuation)
+	if err != nil {
+		return ErrUsage("page continuation must be an absolute URL")
+	}
+	if got.EscapedPath() != want.EscapedPath() {
+		return ErrUsage("page continuation is for another list: its path is not the one this call's arguments build")
+	}
+	return nil
+}
+
 // readPage is the body of every generated page sibling. With no continuation
 // it calls first, the list method itself, so the first request is the one the
 // list method sends (path parameters, path and filters). With one, it
-// validates the continuation and GETs it verbatim through doRequestURL, the
+// validates the continuation (origin, then the path first would build) and
+// GETs it verbatim through doRequestURL, the
 // request path the walks use for every page after the first (authentication,
 // headers, hooks, retry policy and error mapping). Either way exactly one
 // request is sent, plus the retries a GET already gets.
@@ -128,6 +189,12 @@ func readPage[T any](
 	var resp *Response
 	if continuation != "" {
 		if err := c.checkContinuation(continuation); err != nil {
+			return nil, err
+		}
+		if err := checkContinuationPath(ctx, continuation, func(ctx context.Context) error {
+			_, _, err := first(ctx)
+			return err
+		}); err != nil {
 			return nil, err
 		}
 		r, err := c.doRequestURL(ctx, http.MethodGet, continuation, nil)
@@ -148,7 +215,7 @@ func readPage[T any](
 	if resp == nil {
 		return nil, fmt.Errorf("page read: no response")
 	}
-	next, err := nextPageURL(resp.answeredURL, resp.requestURL, resp.Headers.Get("Link"))
+	next, err := nextPageURL(resp.answeredURL, resp.requestURL, linkHeader(resp.Headers))
 	if err != nil {
 		return nil, err
 	}

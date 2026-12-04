@@ -6,7 +6,7 @@
 import { describe, it, expect, beforeAll, afterAll, afterEach, beforeEach } from "vitest";
 import { setupServer } from "msw/node";
 import { http, HttpResponse } from "msw";
-import { createFizzyClient, ETagCache, FizzyError, type FizzyClient, type FizzyHooks, type Page } from "../src/index.js";
+import { createFizzyClient, ETagCache, FizzyError, fetchAllPages, paginateAll, type FizzyClient, type FizzyHooks, type Page } from "../src/index.js";
 import { BoardsService } from "../src/generated/services/boards.js";
 const ORIGIN = "https://fizzy.example.test";
 const BASE_URL = `${ORIGIN}/999`;
@@ -140,7 +140,7 @@ describe("boards.listPage", () => {
       onRequestStart: (info) => requests.push(info.url),
     };
     client = createFizzyClient({ accessToken: "test-token", baseUrl: BASE_URL, enableRetry: false, hooks });
-    const continuation = `${BASE_URL}/boards/archive.json?page=2&sort=name`;
+    const continuation = `${BASE_URL}/boards.json?page=2&sort=name`;
     const seen = serve([() => HttpResponse.json([board(3)])]);
 
     const page = await client.boards.listPage({ continuation });
@@ -152,6 +152,57 @@ describe("boards.listPage", () => {
     expect(requests).toEqual([continuation]);
     expect(page.items.map((b) => b.id)).toEqual(["3"]);
     expect(page.next).toBeNull();
+  });
+
+  it.each([
+    ["another operation", `${BASE_URL}/cards.json?page=2`],
+    ["another account", `${ORIGIN}/1000/boards.json?page=2`],
+    ["another path under this one", `${BASE_URL}/boards.json/x?page=2`],
+    ["another path on the same route", `${BASE_URL}/boards/archive.json?page=2`],
+    ["the path with different percent-encoding", `${BASE_URL}/%62oards.json?page=2`],
+  ])("refuses a continuation for %s before any request or hook (step 2c)", async (_label, continuation) => {
+    const operations: string[] = [];
+    const requests: string[] = [];
+    client = createFizzyClient({
+      accessToken: "test-token",
+      baseUrl: BASE_URL,
+      enableRetry: false,
+      hooks: {
+        onOperationStart: (info) => operations.push(info.operation),
+        onRequestStart: (info) => requests.push(info.url),
+      },
+    });
+    const seen = serve([() => HttpResponse.json([board(1)])]);
+
+    const err = await refusal(client.boards.listPage({ continuation }));
+
+    expect(err.code).toBe("usage");
+    expect(err.message).toContain("/999/boards.json");
+    expect(err.message).not.toContain("page=2");
+    expect(seen).toHaveLength(0);
+    expect(operations).toEqual([]);
+    expect(requests).toEqual([]);
+  });
+
+  it.each([
+    ["a path prefix", `${ORIGIN}/api/v9/999`],
+    ["a trailing slash", `${BASE_URL}/`],
+    ["a path prefix and a trailing slash", `${ORIGIN}/api/v9/999/`],
+    ["a doubled trailing slash", `${BASE_URL}//`],
+  ])("follows its own continuation under a base URL with %s", async (_label, baseUrl) => {
+    client = createFizzyClient({ accessToken: "test-token", baseUrl, enableRetry: false });
+    const seen = serve([
+      () => HttpResponse.json([board(1)], { headers: { Link: '<?page=2>; rel="next"' } }),
+      () => HttpResponse.json([board(2)]),
+    ]);
+
+    const first = await client.boards.listPage();
+    const second = await client.boards.listPage({ continuation: first.next! });
+
+    expect(second.items.map((b) => b.id)).toEqual(["2"]);
+    expect(seen).toHaveLength(2);
+    expect(new URL(seen[1]!.url).pathname).toBe(new URL(seen[0]!.url).pathname);
+    expect(new URL(seen[1]!.url).search).toBe("?page=2");
   });
 
   it("round-trips the continuation through its string form", async () => {
@@ -313,8 +364,11 @@ describe("boards.listPage", () => {
   });
 
   it("retries a continuation with no route mapping under the continued operation's policy", async () => {
-    client = createFizzyClient({ accessToken: "test-token", baseUrl: BASE_URL, enableRetry: true });
-    const continuation = `${BASE_URL}/boards/archive.json?page=2`;
+    // A path prefix on the base URL leaves the continuation's path mapping to
+    // no route, so only CONTINUED_OPERATION names its retry policy.
+    const prefixed = `${ORIGIN}/api/v9/999`;
+    client = createFizzyClient({ accessToken: "test-token", baseUrl: prefixed, enableRetry: true });
+    const continuation = `${prefixed}/boards.json?page=2`;
     const seen = serve([
       () => HttpResponse.json({ error: "boom" }, { status: 500 }),
       () => HttpResponse.json([board(2)]),
@@ -458,6 +512,80 @@ describe("cards page siblings", () => {
     expect(page.next).toBe(`${BASE_URL}/boards/b1/columns/c1/cards.json?page=2`);
   });
 
+  it("refuses another column's continuation before any request, and follows its own", async () => {
+    const seen = serve([() => HttpResponse.json([board(5)])]);
+    const own = `${BASE_URL}/boards/b1/columns/c1/cards.json?page=3`;
+
+    const err = await refusal(client.cards.listColumnCardsPage("b1", "c1", {
+      continuation: `${BASE_URL}/boards/b1/columns/c2/cards.json?page=3`,
+    }));
+    expect(err.code).toBe("usage");
+    expect(seen).toHaveLength(0);
+
+    const page = await client.cards.listColumnCardsPage("b1", "c1", { continuation: own });
+    expect(seen.map((s) => s.url)).toEqual([own]);
+    expect(page.items).toHaveLength(1);
+  });
+
+  it("compares path parameters as the request encodes them", async () => {
+    const seen = serve([() => HttpResponse.json([])]);
+    const own = `${BASE_URL}/boards/a%20b/columns/c%2F1/cards.json?page=2`;
+
+    await client.cards.listColumnCardsPage("a b", "c/1", { continuation: own });
+
+    expect(seen.map((s) => s.url)).toEqual([own]);
+  });
+
+  it("resumes a search from a continuation with no q", async () => {
+    const seen = serve([() => HttpResponse.json([])]);
+    const continuation = `${BASE_URL}/search.json?q=bug&page=2`;
+
+    const page = await client.cards.searchCardsPage({ continuation });
+
+    expect(seen.map((s) => s.url)).toEqual([continuation]);
+    expect(page.items).toEqual([]);
+  });
+
+  it("ignores q with a continuation", async () => {
+    const seen = serve([() => HttpResponse.json([])]);
+    const continuation = `${BASE_URL}/search.json?q=bug&page=2`;
+
+    await client.cards.searchCardsPage({ q: "other", continuation });
+
+    expect(seen.map((s) => s.url)).toEqual([continuation]);
+  });
+
+  it.each([
+    ["no options", undefined],
+    ["no q", {}],
+    ["an empty q", { q: "" }],
+    ["an empty continuation and no q", { continuation: "" }],
+  ])("refuses a first search page with %s before any request or hook", async (_label, options) => {
+    const operations: string[] = [];
+    client = createFizzyClient({
+      accessToken: "test-token",
+      baseUrl: BASE_URL,
+      enableRetry: false,
+      hooks: { onOperationStart: (info) => operations.push(info.operation) },
+    });
+    const seen = serve([() => HttpResponse.json([])]);
+
+    const err = await refusal(client.cards.searchCardsPage(options));
+
+    expect(err.code).toBe("usage");
+    expect(err.message).toContain("q");
+    expect(seen).toHaveLength(0);
+    expect(operations).toEqual([]);
+  });
+
+  it("sends q on the first search page", async () => {
+    const seen = serve([() => HttpResponse.json([])]);
+
+    await client.cards.searchCardsPage({ q: "bug" });
+
+    expect(seen.map((s) => s.url)).toEqual([`${BASE_URL}/search.json?q=bug`]);
+  });
+
   it("sends filters on the first page and ignores them with a continuation", async () => {
     const seen = serve([() => HttpResponse.json([]), () => HttpResponse.json([])]);
     const continuation = `${BASE_URL}/cards.json?page=2&sorted_by=newest`;
@@ -477,5 +605,57 @@ describe("ETagCache", () => {
     expect(cache.getBody("k")).toBe("[1]");
     expect(cache.get("k")?.body).toBe("[1]");
     expect(cache.getBody("missing")).toBeUndefined();
+  });
+});
+
+describe("fetchAllPages and paginateAll after a redirect", () => {
+  const parse = async (response: Response) => (await response.json()) as Array<{ id: string }>;
+
+  /** The API origin redirects to the foreign one, which answers with a relative next link. */
+  function redirectedOffOrigin(): Array<{ url: string; authorization: string | null }> {
+    const seen: Array<{ url: string; authorization: string | null }> = [];
+    server.use(
+      http.all(`${ORIGIN}/*`, ({ request }) => {
+        seen.push({ url: request.url, authorization: request.headers.get("Authorization") });
+        return new HttpResponse(null, { status: 302, headers: { Location: `${EVIL_ORIGIN}/999/boards.json` } });
+      }),
+      http.all(`${EVIL_ORIGIN}/*`, ({ request }) => {
+        seen.push({ url: request.url, authorization: request.headers.get("Authorization") });
+        const page2 = new URL(request.url).searchParams.get("page") === "2";
+        return HttpResponse.json([board(page2 ? 2 : 1)], page2 ? {} : { headers: { Link: `</999/boards.json?page=2>; rel="next"` } });
+      }),
+    );
+    return seen;
+  }
+
+  const drain = async (gen: AsyncGenerator<unknown[]>) => { for await (const _ of gen) { /* pages */ } };
+
+  it.each([
+    ["fetchAllPages", (r: Response) => fetchAllPages(r, parse, "Bearer secret")],
+    ["paginateAll", (r: Response) => drain(paginateAll(r, parse, "Bearer secret"))],
+    ["fetchAllPages anchored on the base URL", (r: Response) => fetchAllPages(r, parse, "Bearer secret", BASE_URL)],
+    ["paginateAll anchored on the base URL", (r: Response) => drain(paginateAll(r, parse, "Bearer secret", BASE_URL))],
+  ])("%s sends no credential to the origin a cross-origin redirect answered from", async (_label, walk) => {
+    const seen = redirectedOffOrigin();
+    const initial = await fetch(`${BASE_URL}/boards.json`);
+    expect(initial.redirected).toBe(true);
+
+    await expect(walk(initial)).rejects.toThrow();
+
+    expect(seen.map((s) => s.url)).toEqual([`${BASE_URL}/boards.json`, `${EVIL_ORIGIN}/999/boards.json`]);
+    expect(seen.some((s) => s.authorization !== null)).toBe(false);
+  });
+
+  it("still follows a same-origin walk that was not redirected, with the credential", async () => {
+    const page1 = () => HttpResponse.json([board(1)], { headers: { Link: `</999/boards.json?page=2>; rel="next"` } });
+    const page2 = () => HttpResponse.json([board(2)]);
+    const seen = serve([page1, page2, page1, page2]);
+
+    const unanchored = await fetchAllPages(await fetch(`${BASE_URL}/boards.json`), parse, "Bearer secret");
+    const anchored = await fetchAllPages(await fetch(`${BASE_URL}/boards.json`), parse, "Bearer secret", BASE_URL);
+
+    expect(unanchored.map((b) => b.id)).toEqual(["1", "2"]);
+    expect(anchored.map((b) => b.id)).toEqual(["1", "2"]);
+    expect(seen.map((s) => s.authorization)).toEqual([null, "Bearer secret", null, "Bearer secret"]);
   });
 });

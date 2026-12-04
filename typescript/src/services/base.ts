@@ -80,6 +80,55 @@ function continuationTarget(continuation: string, configuredBaseUrl: string): UR
   return url;
 }
 
+/** Thrown by the path probe's Request constructor, carrying the URL it was built for. */
+class FirstRequestUrl {
+  constructor(readonly url: string) {}
+}
+
+/**
+ * The path of the first request a page sibling's `fn` builds (README
+ * "Single-page reads", step 2c), learned by running `fn` itself: openapi-fetch
+ * builds the request's URL (base URL, account, path parameters) and constructs
+ * the Request before any middleware runs, so a Request constructor that records
+ * the URL and throws stops it there. Nothing is sent, and no middleware or hook
+ * sees it. The path is the one the real request would carry, as the URL parser
+ * reports it, percent-encoding kept.
+ */
+async function firstRequestPath<T>(fn: (init: PageRequestInit) => Promise<FetchResponse<T>>): Promise<string> {
+  const probe: PageRequestInit = {
+    Request: class extends Request {
+      constructor(...args: ConstructorParameters<typeof Request>) {
+        super(...args);
+        throw new FirstRequestUrl(this.url);
+      }
+    },
+  };
+  try {
+    await fn(probe);
+  } catch (err) {
+    if (err instanceof FirstRequestUrl) return new URL(err.url).pathname;
+    throw err;
+  }
+  throw new FizzyError("api_error", "Page read built no request to check its continuation against");
+}
+
+/**
+ * Refuses a first-page read that leaves out a query parameter its walk
+ * requires (README "Single-page reads", step 1). Only a read with no
+ * continuation is checked: a continuation carries its own query.
+ */
+function requireQueryParams(required: Record<string, unknown>): void {
+  for (const [name, value] of Object.entries(required)) {
+    if (value === undefined || value === null || value === "") {
+      throw new FizzyError(
+        "usage",
+        `Missing required query parameter ${name} for the first page`,
+        { hint: "Pass it, or pass the continuation of an earlier page." },
+      );
+    }
+  }
+}
+
 /**
  * Abstract base class for all Fizzy API services.
  */
@@ -209,9 +258,12 @@ export abstract class BaseService {
    * Link following.
    *
    * Without a continuation (absent or empty), `fn` is sent — the same first
-   * request the walking method builds. With one, the continuation is checked
-   * (absolute, on the configured origin; `usage` otherwise, before anything
-   * is sent or any hook runs) and a GET to it goes through the same client, so
+   * request the walking method builds — once `required` (the walk's required
+   * query parameters, by wire name) all have values. With one, `required` is
+   * ignored and the continuation is checked (absolute, on the configured
+   * origin, and on the path `fn` builds from this call's path parameters;
+   * `usage` otherwise, before anything is sent or any hook runs) and a GET to
+   * it goes through the same client, so
    * the same auth, middleware, retry policy and error mapping apply, and the
    * hooks see `info`, which names the walking operation. A service with no
    * configured base URL has no origin to check the issued next against, so
@@ -221,6 +273,7 @@ export abstract class BaseService {
     info: OperationInfo,
     fn: (init: PageRequestInit) => Promise<FetchResponse<T[]>>,
     continuation?: string,
+    required?: Record<string, unknown>,
   ): Promise<Page<T>> {
     if (!this.baseUrl) {
       // The issued next is checked against the configured origin; without one
@@ -232,6 +285,22 @@ export abstract class BaseService {
       );
     }
     const target = continuation ? continuationTarget(continuation, this.baseUrl) : undefined;
+    if (target) {
+      // Step 2c: the continuation must name the path this call's own path
+      // parameters build, so one saved for another list, operation or account
+      // is refused rather than read as this call's page. The message names
+      // only this call's path, never the continuation's.
+      const expected = await firstRequestPath(fn);
+      if (target.pathname !== expected) {
+        throw new FizzyError(
+          "usage",
+          `Page continuation is not on this call's path ${expected}`,
+          { hint: "Pass a continuation back with the same path parameters that produced it." },
+        );
+      }
+    } else if (required) {
+      requireQueryParams(required);
+    }
     // The URL the request was built for, recorded as openapi-fetch constructs
     // it, before any middleware runs: a response a middleware synthesizes
     // (new Response(...), even in place of sending) has an empty url.

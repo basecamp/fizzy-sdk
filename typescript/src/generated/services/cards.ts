@@ -100,7 +100,10 @@ export interface SearchCardsSearchcardsOptions extends PaginationOptions {
  * Options for searchCardsPage: those of searchCards without `maxItems`, plus
  * the continuation from an earlier page.
  */
-export interface SearchCardsPageSearchcardsOptions extends Omit<SearchCardsSearchcardsOptions, "maxItems">, PageReadOptions {}
+export interface SearchCardsPageSearchcardsOptions extends Omit<SearchCardsSearchcardsOptions, "maxItems" | "q">, PageReadOptions {
+  /** Required without a continuation; ignored with one. */
+  q?: string;
+}
 
 export class CardsService extends BaseService {
 
@@ -132,8 +135,9 @@ export class CardsService extends BaseService {
    * filter options are ignored: the continuation carries the query of the read
    * it continues.
    *
-   * @throws {FizzyError} `usage` for a continuation that is not an absolute URL on
-   * the configured origin, before any request is sent
+   * @throws {FizzyError} `usage`, before any request is sent, for a continuation
+   * that is not an absolute URL on the configured origin or whose path is not
+   * the one this call's path parameters build (the account's included)
    */
   async listActivitiesPage(options?: ListActivitiesPageActivitiesOptions): Promise<Page<components["schemas"]["Activity"]>> {
     return this.requestPage(
@@ -176,9 +180,12 @@ export class CardsService extends BaseService {
    * following. Pass the returned `next` back as `options.continuation` to read
    * the page after it. An absent or empty continuation reads the first page.
    * With a continuation set, the request is a GET to exactly that URL.
+   * The path parameters are required either way: a continuation whose path is
+   * not the one they build is refused.
    *
-   * @throws {FizzyError} `usage` for a continuation that is not an absolute URL on
-   * the configured origin, before any request is sent
+   * @throws {FizzyError} `usage`, before any request is sent, for a continuation
+   * that is not an absolute URL on the configured origin or whose path is not
+   * the one this call's path parameters build (the account's included)
    */
   async listClosedCardsPage(boardId: string, options?: PageReadOptions): Promise<Page<Card>> {
     return this.requestPage(
@@ -221,9 +228,12 @@ export class CardsService extends BaseService {
    * following. Pass the returned `next` back as `options.continuation` to read
    * the page after it. An absent or empty continuation reads the first page.
    * With a continuation set, the request is a GET to exactly that URL.
+   * The path parameters are required either way: a continuation whose path is
+   * not the one they build is refused.
    *
-   * @throws {FizzyError} `usage` for a continuation that is not an absolute URL on
-   * the configured origin, before any request is sent
+   * @throws {FizzyError} `usage`, before any request is sent, for a continuation
+   * that is not an absolute URL on the configured origin or whose path is not
+   * the one this call's path parameters build (the account's included)
    */
   async listPostponedCardsPage(boardId: string, options?: PageReadOptions): Promise<Page<Card>> {
     return this.requestPage(
@@ -266,9 +276,12 @@ export class CardsService extends BaseService {
    * following. Pass the returned `next` back as `options.continuation` to read
    * the page after it. An absent or empty continuation reads the first page.
    * With a continuation set, the request is a GET to exactly that URL.
+   * The path parameters are required either way: a continuation whose path is
+   * not the one they build is refused.
    *
-   * @throws {FizzyError} `usage` for a continuation that is not an absolute URL on
-   * the configured origin, before any request is sent
+   * @throws {FizzyError} `usage`, before any request is sent, for a continuation
+   * that is not an absolute URL on the configured origin or whose path is not
+   * the one this call's path parameters build (the account's included)
    */
   async listStreamCardsPage(boardId: string, options?: PageReadOptions): Promise<Page<Card>> {
     return this.requestPage(
@@ -311,9 +324,12 @@ export class CardsService extends BaseService {
    * following. Pass the returned `next` back as `options.continuation` to read
    * the page after it. An absent or empty continuation reads the first page.
    * With a continuation set, the request is a GET to exactly that URL.
+   * The path parameters are required either way: a continuation whose path is
+   * not the one they build is refused.
    *
-   * @throws {FizzyError} `usage` for a continuation that is not an absolute URL on
-   * the configured origin, before any request is sent
+   * @throws {FizzyError} `usage`, before any request is sent, for a continuation
+   * that is not an absolute URL on the configured origin or whose path is not
+   * the one this call's path parameters build (the account's included)
    */
   async listColumnCardsPage(boardId: string, columnId: string, options?: PageReadOptions): Promise<Page<Card>> {
     return this.requestPage(
@@ -359,8 +375,9 @@ export class CardsService extends BaseService {
    * filter options are ignored: the continuation carries the query of the read
    * it continues.
    *
-   * @throws {FizzyError} `usage` for a continuation that is not an absolute URL on
-   * the configured origin, before any request is sent
+   * @throws {FizzyError} `usage`, before any request is sent, for a continuation
+   * that is not an absolute URL on the configured origin or whose path is not
+   * the one this call's path parameters build (the account's included)
    */
   async listPage(options?: ListPageCardsOptions): Promise<Page<Card>> {
     return this.requestPage(
@@ -767,9 +784,12 @@ export class CardsService extends BaseService {
    * With a continuation set, the request is a GET to exactly that URL and the
    * filter options are ignored: the continuation carries the query of the read
    * it continues.
+   * `q` is needed only without a continuation.
    *
-   * @throws {FizzyError} `usage` for a continuation that is not an absolute URL on
-   * the configured origin, before any request is sent
+   * @throws {FizzyError} `usage`, before any request is sent, for a continuation
+   * that is not an absolute URL on the configured origin or whose path is not
+   * the one this call's path parameters build (the account's included),
+   * or for a first page missing a required query parameter
    */
   async searchCardsPage(options?: SearchCardsPageSearchcardsOptions): Promise<Page<Card>> {
     return this.requestPage(
@@ -784,6 +804,7 @@ export class CardsService extends BaseService {
         ...init,
       } as never),
       options?.continuation,
+      { "q": options?.q },
     );
   }
 }

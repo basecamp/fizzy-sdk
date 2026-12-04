@@ -26,7 +26,7 @@ interface Assertion {
   expected?: unknown;
   path?: string;
   min?: number;
-  /** requestPath: which recorded request to check (default 0). */
+  /** requestPath and requestQueryParam: which recorded request to check (default 0, the first). */
   index?: number;
 }
 
@@ -48,7 +48,7 @@ interface TestCase {
   mockResponses: MockResponse[];
   assertions: Assertion[];
   tags?: string[];
-  /** Page reads: a literal continuation for the first call. */
+  /** Page reads: a literal continuation for the first call; {origin} stands for the mock server's origin. */
   continuation?: string;
   /**
    * Page reads: how many more times to call after the first, each with the
@@ -68,10 +68,17 @@ interface RequestLog {
   lastRequest: Request | null;
   bodies: (Record<string, unknown> | null)[];
   paths: string[];
+  /** Every request's full URL, in order. */
+  urls: string[];
 }
 
 function freshLog(): RequestLog {
-  return { count: 0, times: [], lastRequest: null, bodies: [], paths: [] };
+  return { count: 0, times: [], lastRequest: null, bodies: [], paths: [], urls: [] };
+}
+
+/** The mock server's origin: the configured base URL's, which `{origin}` in a case stands for. */
+function mockOrigin(tc: TestCase | undefined): string {
+  return new URL(tc?.configOverrides?.baseUrl ?? "http://localhost:9876").origin;
 }
 
 // ---------------------------------------------------------------------------
@@ -139,7 +146,8 @@ async function readPageChain(
   tc: TestCase,
   read: (continuation: string | undefined) => Promise<Page<unknown>>,
 ): Promise<Page<unknown>> {
-  let page = await read(tc.continuation);
+  // A case's literal continuation names the mock server as {origin}.
+  let page = await read(tc.continuation?.replace("{origin}", mockOrigin(tc)));
   for (let i = 0; i < (tc.followNext ?? 0); i++) {
     if (page.next === null) break;
     const stored = JSON.parse(JSON.stringify(page.next)) as string;
@@ -185,6 +193,16 @@ async function dispatch(
             continuation === undefined ? undefined : { continuation },
           )));
         break;
+      case "SearchCardsPage": {
+        const q = tc.queryParams?.q;
+        data = pageMeta(await readPageChain(tc, (continuation) => {
+          const options: { q?: string; continuation?: string } = {};
+          if (q !== undefined) options.q = String(q);
+          if (continuation !== undefined) options.continuation = continuation;
+          return client.cards.searchCardsPage(options);
+        }));
+        break;
+      }
       case "CreateBoard":
         data = await (client as any).boards.create(body);
         break;
@@ -643,7 +661,9 @@ for (const file of testFiles) {
 
         // A page-read case with a continuation expects the read, not client
         // creation, to fail: it is dispatched like any other case.
-        if (hasUsageErrorAssertion && hasZeroRequestAssertion && tc.continuation === undefined) {
+        // A page read refusing a call (a missing required query parameter)
+        // is dispatched too.
+        if (hasUsageErrorAssertion && hasZeroRequestAssertion && tc.continuation === undefined && !tc.operation.endsWith("Page")) {
           // This test expects client creation to fail
           try {
             createFizzyClient({
@@ -670,6 +690,7 @@ for (const file of testFiles) {
             log.times.push(Date.now());
             log.lastRequest = request.clone();
             log.paths.push(new URL(request.url).pathname);
+            log.urls.push(request.url);
 
             // Parse body
             try {
@@ -714,6 +735,7 @@ for (const file of testFiles) {
             log.times.push(Date.now());
             log.lastRequest = request.clone();
             log.paths.push(new URL(request.url).pathname);
+            log.urls.push(request.url);
 
             try {
               const text = await request.clone().text();
@@ -874,7 +896,7 @@ function checkAssertion(
       expect(metaPath in meta, `responseMeta: unknown path ${metaPath}`).toBe(true);
       // `{origin}` stands for the mock server's origin: the client's
       // configured base URL's.
-      const origin = new URL(tc?.configOverrides?.baseUrl ?? "http://localhost:9876").origin;
+      const origin = mockOrigin(tc);
       const expected = typeof assertion.expected === "string"
         ? assertion.expected.replace("{origin}", origin)
         : assertion.expected;
@@ -912,8 +934,9 @@ function checkAssertion(
     }
 
     case "requestQueryParam": {
-      expect(log.lastRequest, `requestQueryParam: no request captured`).not.toBeNull();
-      const url = new URL(log.lastRequest!.url);
+      const index = assertion.index ?? 0;
+      expect(log.urls.length, `requestQueryParam: no request at index ${index}`).toBeGreaterThan(index);
+      const url = new URL(log.urls[index]!);
       const paramName = assertion.path!;
       if (Array.isArray(assertion.expected)) {
         const expected = (assertion.expected as unknown[]).map(String);

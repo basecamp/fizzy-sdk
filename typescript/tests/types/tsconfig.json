@@ -1,0 +1,11 @@
+{
+  // Type-level tests: compiled (never run) by `npm run typecheck`. A .d.ts
+  // would not do: skipLibCheck skips declaration files.
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "rootDir": "../.."
+  },
+  "include": ["./*.ts"],
+  "exclude": []
+}

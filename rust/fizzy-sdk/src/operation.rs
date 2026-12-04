@@ -64,6 +64,9 @@ pub struct Operation {
     /// applied; `Some` once the route or the caller has said.
     pub(crate) retry: Option<RetryPolicy>,
     pub(crate) no_cache: bool,
+    /// Query parameters the walk requires that a page sibling was called without: a first
+    /// page cannot be read without them, a continuation carries its own query.
+    pub(crate) missing_query: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -129,6 +132,7 @@ impl Operation {
             idempotent: route.idempotent,
             retry: Some(retry),
             no_cache: false,
+            missing_query: Vec::new(),
         })
     }
 
@@ -159,6 +163,7 @@ impl Operation {
             idempotent,
             retry: None,
             no_cache: false,
+            missing_query: Vec::new(),
         }
     }
 
@@ -191,6 +196,13 @@ impl Operation {
     /// Adds a query parameter.
     pub fn query(&mut self, name: &str, value: impl Display) -> &mut Operation {
         self.query.push((name.to_string(), value.to_string()));
+        self
+    }
+
+    /// Notes a query parameter the walk requires and a page sibling was not given. The
+    /// first page is refused without it; a continuation, which carries its own query, is not.
+    pub(crate) fn missing_query(&mut self, name: &str) -> &mut Operation {
+        self.missing_query.push(name.to_string());
         self
     }
 

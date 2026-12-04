@@ -69,6 +69,46 @@ describe("page sibling emission", () => {
     expect(source).toContain("async listPage(options?: ListPageWidgetsOptions): Promise<Page<");
   });
 
+  it("makes the walk's required query parameters optional on the sibling, and hands them to requestPage", () => {
+    const source = generateServiceFile(service([
+      op({
+        queryParams: [
+          { name: "search_term", type: "string", required: true },
+          { name: "sorted_by", type: "string", required: false },
+        ],
+      }),
+    ]));
+
+    // The walk keeps its required parameter.
+    expect(source).toContain("export interface ListWidgetsOptions extends PaginationOptions {\n  searchTerm: string;\n  sortedBy?: string;\n}");
+    // The sibling's is optional, whatever its name.
+    expect(source).toContain(
+      'export interface ListPageWidgetsOptions extends Omit<ListWidgetsOptions, "maxItems" | "searchTerm">, PageReadOptions {\n'
+        + "  /** Required without a continuation; ignored with one. */\n"
+        + "  searchTerm?: string;\n}",
+    );
+    const sibling = source.slice(source.indexOf("async listPage("));
+    expect(sibling).toContain('      options?.continuation,\n      { "search_term": options?.searchTerm },\n    );');
+    const docs = source.slice(source.lastIndexOf("/**", source.indexOf("async listPage(")), source.indexOf("async listPage("));
+    expect(docs).toContain("`searchTerm` is needed only without a continuation.");
+    expect(docs).toContain("or for a first page missing a required query parameter");
+    const walk = source.slice(source.indexOf("async list("), source.indexOf("async listPage("));
+    expect(walk).toContain("      options,\n    );");
+  });
+
+  it("passes no required query parameters when the walk has none, and documents the path check", () => {
+    const source = generateServiceFile(service([
+      op({ pathParams: [{ name: "boardId", type: "string" }], path: "/boards/{boardId}/widgets.json" }),
+    ]));
+
+    const sibling = source.slice(source.indexOf("async listPage("));
+    expect(sibling).toContain("      options?.continuation,\n    );");
+    const docs = source.slice(source.lastIndexOf("/**", source.indexOf("async listPage(")), source.indexOf("async listPage("));
+    expect(docs).toContain("a continuation whose path is\n   * not the one they build is refused.");
+    expect(docs).toContain("the one this call's path parameters build");
+    expect(docs).not.toContain("needed only without a continuation");
+  });
+
   it("emits no sibling for an unpaginated or non-Link operation", () => {
     expect(hasPageSibling(op({ hasPagination: false, paginationStyle: undefined }))).toBe(false);
     expect(hasPageSibling(op({ paginationStyle: "offset" }))).toBe(false);

@@ -50,7 +50,7 @@ async fn search_page() {
         .for_account("999")
         .unwrap()
         .search()
-        .search_page("x", None)
+        .search_page(Some("x"), None)
         .await
         .unwrap();
     assert_eq!(answer.value(), &expected);

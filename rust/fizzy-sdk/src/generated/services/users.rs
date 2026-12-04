@@ -143,9 +143,10 @@ impl<'a> UsersService<'a> {
     /// sends. Otherwise it sends a GET to the continuation verbatim: pass a page's
     /// [`Page::next`] back here to read the page after it.
     ///
-    /// A continuation that is not an absolute URL on the client's base URL origin is refused
-    /// with a usage error before anything is sent, and so is a `Link` naming a next page off
-    /// the request's origin.
+    /// A continuation that is not an absolute URL on the client's base URL origin, or whose
+    /// path is not the one this call's account and path parameters build, is refused with a
+    /// usage error before anything is sent, and so is a `Link` naming a next page off the
+    /// request's origin.
     pub async fn list_page(&self, continuation: Option<&str>) -> Result<Page<Vec<User>>, Error> {
         let operation = self.scope.operation(&routes::LIST_USERS, &[])?;
         self.scope.client().read_page(operation, continuation).await

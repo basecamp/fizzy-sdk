@@ -28,7 +28,11 @@ data class TestCase(
     val mockResponses: List<MockResponse> = emptyList(),
     val assertions: List<Assertion> = emptyList(),
     val tags: List<String> = emptyList(),
-    /** Page reads (README, "Single-page reads"): the continuation passed verbatim to the first call. */
+    /**
+     * Page reads (README, "Single-page reads"): the continuation passed to the
+     * first call, verbatim except that `{origin}` stands for the mock server's
+     * origin (see [firstContinuation]).
+     */
     val continuation: String? = null,
     /**
      * Page reads: how many times to call the page sibling again with the
@@ -61,7 +65,7 @@ data class Assertion(
     val expected: JsonElement? = null,
     val path: String? = null,
     val min: Int? = null,
-    /** requestPath only: which recorded request to read, zero-based; absent means the first. */
+    /** requestPath and requestQueryParam: which recorded request to read, zero-based; absent means the first. */
     val index: Int? = null,
 )
 
@@ -341,6 +345,11 @@ suspend fun dispatchOperation(tc: TestCase, account: AccountClient): Any? {
         "ListBoardsPage" -> followPages(tc) { continuation -> account.boards.listPage(continuation) }
         "ListColumnCardsPage" -> followPages(tc) { continuation ->
             account.cards.listColumnCardsPage(pp.string("boardId"), pp.string("columnId"), continuation)
+        }
+        // The search sibling takes q only when the case gives one: the
+        // continuation stands in for it, and without either it is a usage error.
+        "SearchCardsPage" -> followPages(tc) { continuation ->
+            account.cards.searchPage(q = qp.strOrNull("q"), continuation = continuation)
         }
 
         // Boards
@@ -693,12 +702,20 @@ suspend fun dispatchOperation(tc: TestCase, account: AccountClient): Any? {
 }
 
 /**
+ * The case's continuation with `{origin}` written as the mock server's origin:
+ * the client's configured base URL origin, the same one [runTest] rewrites
+ * fixture Link headers to and `responseMeta` `next` is compared under.
+ */
+private fun firstContinuation(tc: TestCase): String? =
+    tc.continuation?.replace("{origin}", extractOrigin(tc.configOverrides?.baseUrl ?: "http://localhost:9876"))
+
+/**
  * Calls a page sibling with the case's continuation, then again with each
  * page's next, up to [TestCase.followNext] times or until a page has none.
  * Returns the last page.
  */
 private suspend fun followPages(tc: TestCase, read: suspend (String?) -> Page<*>): Page<*> {
-    var page = read(tc.continuation)
+    var page = read(firstContinuation(tc))
     for (i in 0 until tc.followNext) {
         val next = page.next ?: break
         page = read(next.toString())
@@ -948,8 +965,13 @@ fun checkAssertion(
                 println("    ASSERT FAIL [requestQueryParam]: no requests recorded")
                 return AssertResult.FAIL
             }
-            val last = records.last()
-            val parsedUrl = Url(last.url)
+            val index = a.index ?: 0
+            val record = records.getOrNull(index)
+            if (record == null) {
+                println("    ASSERT FAIL [requestQueryParam]: no request at index $index (${records.size} recorded)")
+                return AssertResult.FAIL
+            }
+            val parsedUrl = Url(record.url)
             val expectedEl = a.expected
             if (expectedEl is JsonArray) {
                 val expected = expectedEl.map { it.jsonPrimitive.content }

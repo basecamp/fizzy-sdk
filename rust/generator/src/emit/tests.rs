@@ -138,26 +138,7 @@ fn render_test(out: &mut String, service: &Service, operation: &Operation, sibli
     } else {
         format!("client(&server).{}()", service.name)
     };
-    let mut arguments = Vec::new();
-    for param in &operation.path_params {
-        arguments.push(sample_path_argument(param.kind, &param.wire_name));
-    }
-    for param in operation.query_params.iter().filter(|param| param.required) {
-        arguments.push(if param.list {
-            format!("&[{}]", sample_query_argument(param.kind))
-        } else {
-            sample_query_argument(param.kind)
-        });
-    }
-    if !optional.is_empty() {
-        arguments.push("&params".to_string());
-    }
-    if operation.body.is_some() {
-        arguments.push("&body".to_string());
-    }
-    if sibling {
-        arguments.push("None".to_string());
-    }
+    let arguments = call_arguments(operation, sibling, !optional.is_empty());
     let binding = if expected_type.is_some() {
         "let answer = "
     } else {
@@ -177,6 +158,39 @@ fn render_test(out: &mut String, service: &Service, operation: &Operation, sibli
         (Some(_), false) => out.push_str("    assert_eq!(answer, expected);\n"),
     }
     out.push_str("    server.verify().await;\n}\n\n");
+}
+
+/// The arguments a test passes: sample path and required query values, the params struct
+/// and body when there are any, and on a page sibling its required query values as `Some`
+/// and no continuation.
+fn call_arguments(operation: &Operation, sibling: bool, has_params: bool) -> Vec<String> {
+    let mut arguments = Vec::new();
+    for param in &operation.path_params {
+        arguments.push(sample_path_argument(param.kind, &param.wire_name));
+    }
+    for param in operation.query_params.iter().filter(|param| param.required) {
+        let argument = if param.list {
+            format!("&[{}]", sample_query_argument(param.kind))
+        } else {
+            sample_query_argument(param.kind)
+        };
+        // The sibling takes its walk's required query parameters as optional.
+        arguments.push(if sibling {
+            format!("Some({argument})")
+        } else {
+            argument
+        });
+    }
+    if has_params {
+        arguments.push("&params".to_string());
+    }
+    if operation.body.is_some() {
+        arguments.push("&body".to_string());
+    }
+    if sibling {
+        arguments.push("None".to_string());
+    }
+    arguments
 }
 
 /// The mock every test mounts: the method and path the model names, every query parameter

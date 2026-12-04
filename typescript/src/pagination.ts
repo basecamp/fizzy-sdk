@@ -99,10 +99,11 @@ export interface PageReadOptions {
   /**
    * A `Page.next` from an earlier call. Absent or empty (`""`) reads the
    * first page. When set, the request is a GET to exactly this URL and the
-   * other query options are ignored: the continuation carries the query of
-   * the read it continues. It must be an absolute URL on the client's
-   * configured origin, or the call fails with a `usage` FizzyError before any
-   * request is sent.
+   * other query options, required ones included, are ignored and need not be
+   * given: the continuation carries the query of the read it continues. It
+   * must be an absolute URL on the client's configured origin whose path is
+   * the one this call's path parameters build (the account's included), or
+   * the call fails with a `usage` FizzyError before any request is sent.
    */
   continuation?: string;
 }

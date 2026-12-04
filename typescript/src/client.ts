@@ -647,46 +647,56 @@ function sleep(ms: number): Promise<void> {
 // =============================================================================
 
 /**
+ * The origin a hand-driven walk may follow next links on and send
+ * `authHeader` to: `trustedOrigin`'s when given, else the first response's.
+ * A first response that a redirect answered can't vouch for its own origin
+ * (fetch follows redirects, so it may be foreign, and the original request's
+ * URL is not on the Response), so without `trustedOrigin` such a walk is
+ * refused before it follows anything.
+ */
+function walkOrigin(initialResponse: Response, trustedOrigin: string | undefined): string {
+  if (trustedOrigin !== undefined) return trustedOrigin;
+  if (initialResponse.redirected) {
+    throw new FizzyError(
+      "usage",
+      "Cannot follow pagination from a redirected response without a trusted origin",
+      { hint: "Pass the client's base URL as trustedOrigin." },
+    );
+  }
+  return initialResponse.url;
+}
+
+/**
  * Fetches all pages of a paginated resource using Link header pagination.
+ *
+ * Next links are followed, with `authHeader`, only on `trustedOrigin`'s
+ * origin (the client's base URL, say). Without it the first response's
+ * origin is trusted, unless a redirect answered it: then the walk is refused
+ * with a `usage` FizzyError when there is a next page to follow.
  */
 export async function fetchAllPages<T>(
   initialResponse: Response,
   parse: (response: Response) => Promise<T[]>,
-  authHeader?: string
+  authHeader?: string,
+  trustedOrigin?: string,
 ): Promise<T[]> {
   const results: T[] = [];
-  let response = initialResponse;
-
-  while (true) {
-    const items = await parse(response.clone());
+  for await (const items of paginateAll(initialResponse, parse, authHeader, trustedOrigin)) {
     results.push(...items);
-
-    const link = resolveNextLink(response.headers.get("Link"), response.url, initialResponse.url);
-    if (!link) break;
-
-    if (!link.sameOrigin) {
-      throw new Error(`Pagination Link header points to different origin: ${link.url}`);
-    }
-    const nextUrl = link.url;
-
-    const headers: Record<string, string> = { Accept: "application/json" };
-    if (authHeader) {
-      headers["Authorization"] = authHeader;
-    }
-
-    response = await fetch(nextUrl, { headers });
   }
-
   return results;
 }
 
 /**
  * Async generator that yields pages of results one at a time.
+ *
+ * Follows next links as {@link fetchAllPages} does, under the same origin rule.
  */
 export async function* paginateAll<T>(
   initialResponse: Response,
   parse: (response: Response) => Promise<T[]>,
-  authHeader?: string
+  authHeader?: string,
+  trustedOrigin?: string,
 ): AsyncGenerator<T[], void, unknown> {
   let response = initialResponse;
 
@@ -694,7 +704,9 @@ export async function* paginateAll<T>(
     const items = await parse(response.clone());
     yield items;
 
-    const link = resolveNextLink(response.headers.get("Link"), response.url, initialResponse.url);
+    // The origin is settled only once there is a next link to follow.
+    if (!parseNextLink(response.headers.get("Link"))) break;
+    const link = resolveNextLink(response.headers.get("Link"), response.url, walkOrigin(initialResponse, trustedOrigin));
     if (!link) break;
 
     if (!link.sameOrigin) {

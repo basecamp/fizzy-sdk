@@ -350,7 +350,7 @@ func (c *Client) GetAllWithLimit(ctx context.Context, path string, limit int) ([
 
 		// Resolved against the URL that answered and held to the first
 		// request's origin (nextPageURL, shared with the page siblings).
-		nextURL, err := nextPageURL(resp.answeredURL, baseURL, resp.Headers.Get("Link"))
+		nextURL, err := nextPageURL(resp.answeredURL, baseURL, linkHeader(resp.Headers))
 		if err != nil {
 			return nil, err
 		}
@@ -371,6 +371,12 @@ func (c *Client) doRequest(ctx context.Context, method, path string, body any) (
 	url, err := c.buildURL(path)
 	if err != nil {
 		return nil, err
+	}
+	// A page sibling's path probe (checkContinuationPath): the URL is what
+	// this request would be sent to, and nothing is sent.
+	if probe, ok := probedURL(ctx); ok {
+		*probe = url
+		return nil, errPathProbed
 	}
 	return c.doRequestURL(markCallerURL(ctx, path), method, url, body)
 }
@@ -508,7 +514,7 @@ func (c *Client) singleRequest(ctx context.Context, method, url string, body any
 	var cacheKey string
 	var cached *CacheEntry
 	if method == "GET" && c.cache != nil {
-		cacheKey = c.cache.Key(url, "", req.Header.Get("Authorization"))
+		cacheKey = c.cache.Key(url, "", requestCredential(req))
 		cached = c.cache.Get(cacheKey)
 		if cached != nil && cached.ETag != "" {
 			req.Header.Set("If-None-Match", cached.ETag)
@@ -516,10 +522,8 @@ func (c *Client) singleRequest(ctx context.Context, method, url string, body any
 		}
 	}
 
-	logURL := url
-	if isProjectedRequest(ctx) {
-		logURL = projectURL(url, false)
-	}
+	// The log line never carries the query: a continuation's can hold a token.
+	logURL := projectURL(url, !isProjectedRequest(ctx))
 	c.logger.Debug("http request", "method", method, "url", logURL, "attempt", attempt)
 
 	resp, err := c.httpClient.Do(req)
@@ -653,6 +657,16 @@ func (c *Client) singleRequest(ctx context.Context, method, url string, body any
 		}
 		return nil, &Error{Code: CodeAPI, Message: fmt.Sprintf("Request failed (HTTP %d)", resp.StatusCode), HTTPStatus: resp.StatusCode, RequestID: requestID}
 	}
+}
+
+// requestCredential is the credential header the outgoing request carries, so
+// a cache entry is keyed to whoever it was fetched for: Authorization when set
+// (BearerAuth), else Cookie (CookieAuth's session_token).
+func requestCredential(req *http.Request) string {
+	if auth := req.Header.Get("Authorization"); auth != "" {
+		return auth
+	}
+	return req.Header.Get("Cookie")
 }
 
 func (c *Client) buildURL(path string) (string, error) {

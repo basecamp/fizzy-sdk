@@ -65,13 +65,14 @@ class PageSiblingTest {
             out,
         )
         val sibling = out.substringAfter("suspend fun listPage(")
-        assertTrue("return requestPage(info, continuation, {" in sibling, out)
+        // The first request's URL, without its query, goes along for the continuation's path check (step 2c).
+        assertTrue("return requestPage(info, continuation, accountUrl(\"/widgets.json\"), {" in sibling, out)
         assertTrue("operation = \"ListWidgets\"" in sibling, "hooks name the walking operation")
         assertTrue("\"status\" to options?.status" in sibling, out)
     }
 
     @Test
-    fun `a sibling keeps path and required query parameters and takes no item cap`() {
+    fun `a sibling keeps path parameters required, makes required query parameters optional, and takes no item cap`() {
         val out = ServiceEmitter(api).generateService(
             service(
                 "Widgets",
@@ -84,9 +85,20 @@ class PageSiblingTest {
             )
         )
 
-        assertTrue("suspend fun searchPage(boardId: String, q: String, continuation: String? = null): Page<JsonElement>" in out, out)
+        assertTrue("suspend fun searchPage(boardId: String, q: String? = null, continuation: String? = null): Page<JsonElement>" in out, out)
+        // The walk's own signature is unchanged.
+        assertTrue("suspend fun search(boardId: String, q: String, options: PaginationOptions? = null)" in out, out)
         val sibling = out.substringAfter("suspend fun searchPage(")
         assertFalse("maxItems" in sibling, out)
+        // The continuation's path check compares with the path the path parameter builds.
+        assertTrue("return requestPage(info, continuation, accountUrl(\"/boards/\${boardId}/widgets.json\"), {" in sibling, out)
+        // The missing-q refusal sits inside the first-request lambda, which requestPage runs only
+        // without a continuation, and comes before the request.
+        val firstRequest = sibling.substringAfter("return requestPage(").substringBefore("}) { body ->")
+        val check = firstRequest.indexOf("if (q == null) {")
+        assertTrue(check >= 0, out)
+        assertTrue("throw FizzyException.Usage(" in firstRequest, out)
+        assertTrue(check < firstRequest.indexOf("httpGet("), out)
         // The first-page request interpolates the path parameter, as the walk's does.
         assertTrue("httpGet(\"/boards/\${boardId}/widgets.json\" + qs, operationName = info.operation)" in sibling, out)
         assertFalse("/boards/{boardId}" in sibling, out)

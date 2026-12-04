@@ -49,9 +49,10 @@ type PaginationTrait struct {
 }
 
 type Parameter struct {
-	Name   string `json:"name"`
-	In     string `json:"in"`
-	Schema struct {
+	Name     string `json:"name"`
+	In       string `json:"in"`
+	Required bool   `json:"required"`
+	Schema   struct {
 		Type string `json:"type"`
 	} `json:"schema"`
 }
@@ -61,6 +62,7 @@ type QueryParam struct {
 	Name       string // original name from spec, e.g. "include_read"
 	GoName     string // Go parameter name, e.g. "includeRead"
 	SchemaType string // JSON schema type, e.g. "boolean", "string", "integer"
+	Required   bool   // the operation requires it (a page sibling needs it only without a continuation)
 }
 
 type ResponseDef struct {
@@ -780,28 +782,66 @@ func generatePageSibling(serviceName string, op ParsedOp) string {
 	sigParams = append(sigParams, "ctx context.Context")
 	callArgs := make([]string, 0, len(params)+1)
 	callArgs = append(callArgs, "ctx")
-	others := make([]string, 0, len(params))
 	for _, p := range params {
 		sigParams = append(sigParams, p.Name+" "+p.Type)
 		callArgs = append(callArgs, p.Name)
-		others = append(others, p.Name)
 	}
 	sigParams = append(sigParams, "continuation string")
 
-	ignored := "the other arguments are"
-	if len(others) > 0 {
-		ignored = strings.Join(others, ", ") + " and any filters are"
+	// The walk's required query parameters. Each is a pointer in both
+	// signatures, so optional in the sibling's; the sibling needs it only for
+	// the first page, where the walk's own request carries it.
+	var required []QueryParam
+	if !hasPath {
+		for _, qp := range op.QueryParams {
+			if qp.Required {
+				required = append(required, qp)
+			}
+		}
+	}
+	var pathArgs []string
+	for _, p := range params {
+		if p.Type == "string" {
+			pathArgs = append(pathArgs, p.Name)
+		}
+	}
+	builtFrom := "this call's account"
+	if !isAccountScoped(serviceName) {
+		builtFrom = "this call"
+	}
+	if len(pathArgs) > 0 {
+		builtFrom += " and " + joinWords(pathArgs)
 	}
 
 	fmt.Fprintf(&buf, "// %s reads one page of what %s reads: exactly one request, that page's\n", sibling, methodName)
 	buf.WriteString("// items, and a continuation for the page after it (README, \"Single-page\n")
 	buf.WriteString("// reads\"). An empty continuation means the first page: the request\n")
 	fmt.Fprintf(&buf, "// %s sends. A non-empty continuation, a previous Page.Next, is fetched\n", methodName)
-	fmt.Fprintf(&buf, "// verbatim, and %s ignored. It must be an absolute URL on the\n", ignored)
-	fmt.Fprintf(&buf, "// client's base-URL origin, or %s fails with a usage error before any request.\n", sibling)
+	buf.WriteString("// verbatim, its own query standing in for any filters. It must be an\n")
+	buf.WriteString("// absolute URL on the client's base-URL origin whose path is the path of\n")
+	fmt.Fprintf(&buf, "// the first page's request, built from %s (query aside):\n", builtFrom)
+	buf.WriteString("// a continuation whose path is not the one these arguments build (another\n")
+	fmt.Fprintf(&buf, "// list, operation or account) is refused. %s fails either way with a\n", sibling)
+	buf.WriteString("// usage error before any request.\n")
+	if len(required) > 0 {
+		names := make([]string, len(required))
+		for i, qp := range required {
+			names[i] = qp.GoName
+		}
+		verb := "is"
+		if len(names) > 1 {
+			verb = "are"
+		}
+		ignored := "it is"
+		if len(names) > 1 {
+			ignored = "they are"
+		}
+		fmt.Fprintf(&buf, "// %s %s required only without a continuation: nil there is a usage error\n", joinWords(names), verb)
+		fmt.Fprintf(&buf, "// before any request; with a continuation %s ignored.\n", ignored)
+	}
 	if hasPath {
-		buf.WriteString("// For the first page, path must be an API path, not an absolute URL: a URL\n")
-		buf.WriteString("// is read only as a continuation, whose origin is checked.\n")
+		buf.WriteString("// path must be an API path, not an absolute URL, continuation or not: a URL\n")
+		buf.WriteString("// is read only as a continuation, whose origin and path are checked.\n")
 	}
 
 	clientExpr := "s.client"
@@ -813,8 +853,11 @@ func generatePageSibling(serviceName string, op ParsedOp) string {
 	fmt.Fprintf(&buf, "func (s *%sService) %s(%s) (*Page[%s], error) {\n",
 		serviceName, sibling, strings.Join(sigParams, ", "), itemType)
 	if hasPath {
-		buf.WriteString("\tif continuation == \"\" {\n")
-		buf.WriteString("\t\tif err := checkPagePath(path); err != nil {\n\t\t\treturn nil, err\n\t\t}\n")
+		buf.WriteString("\tif err := checkPagePath(path); err != nil {\n\t\treturn nil, err\n\t}\n")
+	}
+	for _, qp := range required {
+		fmt.Fprintf(&buf, "\tif continuation == \"\" && %s == nil {\n", qp.GoName)
+		fmt.Fprintf(&buf, "\t\treturn nil, ErrUsage(%q)\n", sibling+": "+qp.GoName+" is required without a continuation")
 		buf.WriteString("\t}\n")
 	}
 	if op.NoRetry {
@@ -826,6 +869,14 @@ func generatePageSibling(serviceName string, op ParsedOp) string {
 	buf.WriteString("\t})\n")
 	buf.WriteString("}\n")
 	return buf.String()
+}
+
+// joinWords joins names as prose: "a", "a and b", "a, b and c".
+func joinWords(names []string) string {
+	if len(names) <= 1 {
+		return strings.Join(names, "")
+	}
+	return strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1]
 }
 
 func generateDocComment(methodName, serviceName string, op ParsedOp) string {
@@ -1184,6 +1235,7 @@ func main() {
 						Name:       p.Name,
 						GoName:     snakeToCamel(p.Name),
 						SchemaType: p.Schema.Type,
+						Required:   p.Required,
 					})
 				}
 			}

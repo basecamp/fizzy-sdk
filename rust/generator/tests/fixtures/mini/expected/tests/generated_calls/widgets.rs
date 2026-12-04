@@ -63,6 +63,7 @@ async fn list() {
     };
     Mock::given(method("GET"))
         .and(path("/999/widgets.json"))
+        .and(query_param("q", "x"))
         .and(query_param("tag_ids[]", "x"))
         .and(query_param("sorted_by", "x"))
         .respond_with(
@@ -75,7 +76,7 @@ async fn list() {
         .for_account("999")
         .unwrap()
         .widgets()
-        .list(&params)
+        .list("x", &params)
         .await
         .unwrap();
     assert_eq!(answer.value(), &expected);
@@ -94,6 +95,7 @@ async fn list_page() {
     };
     Mock::given(method("GET"))
         .and(path("/999/widgets.json"))
+        .and(query_param("q", "x"))
         .and(query_param("tag_ids[]", "x"))
         .and(query_param("sorted_by", "x"))
         .respond_with(
@@ -106,7 +108,7 @@ async fn list_page() {
         .for_account("999")
         .unwrap()
         .widgets()
-        .list_page(&params, None)
+        .list_page(Some("x"), &params, None)
         .await
         .unwrap();
     assert_eq!(answer.value(), &expected);

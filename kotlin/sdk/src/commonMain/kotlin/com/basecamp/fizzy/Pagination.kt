@@ -1,5 +1,7 @@
 package com.basecamp.fizzy
 
+import io.ktor.http.Url
+
 /**
  * Metadata about a paginated list response.
  *
@@ -143,24 +145,60 @@ internal fun parseNextLink(linkHeader: String?): String? {
 }
 
 /**
+ * Joins every value of a response's `Link` header field into one list, as
+ * RFC 9110 section 5.3 allows: a server (or a proxy) may send the links in
+ * several `Link` fields, and `rel="next"` may sit in any of them.
+ */
+internal fun linkHeaderValue(headers: io.ktor.http.Headers): String? =
+    headers.getAll("Link")?.takeIf { it.isNotEmpty() }?.joinToString(", ")
+
+/**
  * Validates that two URLs share the same origin (scheme + host + port).
- * Used to prevent SSRF via poisoned Link headers.
+ * Used to prevent SSRF via poisoned Link headers and caller-held page
+ * continuations.
+ *
+ * Both sides are parsed by Ktor's URL parser, the one the transport sends
+ * with, and compared as origins: scheme and host case-insensitively, and the
+ * effective port, so an explicit default port (`https://fizzy.do:443`) is
+ * the same origin as none. Anything that is not an absolute URL with a scheme
+ * and a host is never same-origin. Userinfo must match too (in practice: be
+ * absent on both), so a URL that would carry credentials of its own is refused.
  */
 internal fun isSameOrigin(url1: String, url2: String): Boolean {
-    val origin1 = extractOrigin(url1) ?: return false
-    val origin2 = extractOrigin(url2) ?: return false
+    val origin1 = parseOrigin(url1) ?: return false
+    val origin2 = parseOrigin(url2) ?: return false
     return origin1 == origin2
 }
 
-/** Extracts scheme://host:port from a URL string. */
-private fun extractOrigin(url: String): String? {
-    val schemeEnd = url.indexOf("://")
-    if (schemeEnd < 0) return null
-    val afterScheme = schemeEnd + 3
-    // Find end of authority (host:port) -- next / or end of string
-    val pathStart = url.indexOf('/', afterScheme)
-    val authority = if (pathStart < 0) url.substring(afterScheme) else url.substring(afterScheme, pathStart)
-    return url.substring(0, schemeEnd) + "://" + authority
+/** An absolute URL: a scheme, then `//` and a non-empty authority. */
+private val ABSOLUTE_URL_PREFIX = Regex("^[A-Za-z][A-Za-z0-9+.-]*://[^/?#]")
+
+/**
+ * Parses [url] with Ktor's URL parser when it is an absolute URL with a scheme
+ * and a host, else null. Ktor reads a relative or schemeless string as a URL
+ * on `localhost`, so the explicit prefix check is what refuses those.
+ */
+internal fun parseAbsoluteUrl(url: String): Url? {
+    if (!ABSOLUTE_URL_PREFIX.containsMatchIn(url)) return null
+    val parsed = try {
+        Url(url)
+    } catch (_: Exception) {
+        return null
+    }
+    return parsed.takeIf { it.host.isNotEmpty() }
+}
+
+private data class Origin(val scheme: String, val host: String, val port: Int, val user: String?, val password: String?)
+
+private fun parseOrigin(url: String): Origin? {
+    val parsed = parseAbsoluteUrl(url) ?: return null
+    return Origin(
+        scheme = parsed.protocol.name.lowercase(),
+        host = parsed.host.lowercase(),
+        port = parsed.port,
+        user = parsed.user,
+        password = parsed.password,
+    )
 }
 
 /**
