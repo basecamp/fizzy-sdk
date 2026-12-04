@@ -623,6 +623,14 @@ for (const file of testFiles) {
           (a) => a.type === "requestCount" && a.expected === 0,
         );
 
+        // Fixture errors fail the case before anything runs, the client-construction
+        // cases below included.
+        const mockResponses = tc.mockResponses.map((m) => ({ ...m, headers: resolveHeaders(m.headers) }));
+        const authMode = configOverrides.auth ?? "bearer";
+        if (authMode !== "bearer" && authMode !== "cookie") {
+          throw new Error(`Fixture error: unknown configOverrides.auth ${JSON.stringify(authMode)}`);
+        }
+
         if (hasUsageErrorAssertion && hasZeroRequestAssertion) {
           // This test expects client creation to fail
           try {
@@ -643,9 +651,6 @@ for (const file of testFiles) {
           return;
         }
 
-        // Resolve header tokens up front: a fixture error fails the case before
-        // anything is sent.
-        const mockResponses = tc.mockResponses.map((m) => ({ ...m, headers: resolveHeaders(m.headers) }));
         if (new URL(baseUrl).origin === FOREIGN_ORIGIN) {
           throw new Error(`Fixture error: baseUrl ${baseUrl} is the runner's foreign origin`);
         }
@@ -715,10 +720,6 @@ for (const file of testFiles) {
 
         // Create client
         const accountId = tc.pathParams?.accountId as string | undefined;
-        const authMode = configOverrides.auth ?? "bearer";
-        if (authMode !== "bearer" && authMode !== "cookie") {
-          throw new Error(`Fixture error: unknown configOverrides.auth ${JSON.stringify(authMode)}`);
-        }
         const client = createFizzyClient({
           ...(authMode === "cookie"
             ? { auth: new CookieAuth("session_token=test-token") }

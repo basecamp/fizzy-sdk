@@ -57,8 +57,11 @@ class ConformanceRunner
     # never named the foreign origin), and an unknown auth would quietly run as
     # bearer.
     mock_responses, fixture_error = resolve_mock_responses(tc["mockResponses"] || [])
-    auth = tc.dig("configOverrides", "auth") || "bearer"
+    auth = tc.dig("configOverrides", "auth")
+    auth = "bearer" if auth.nil?
     fixture_error ||= "configOverrides.auth #{auth.inspect} is not one of #{AUTH_STRATEGIES.inspect}" unless AUTH_STRATEGIES.include?(auth)
+    base_url_override = tc.dig("configOverrides", "baseUrl").to_s
+    fixture_error ||= "configOverrides.baseUrl is the foreign origin" if base_url_override.start_with?(FOREIGN_ORIGIN)
     if fixture_error
       puts "    FIXTURE ERROR: #{fixture_error}"
       @failed += 1

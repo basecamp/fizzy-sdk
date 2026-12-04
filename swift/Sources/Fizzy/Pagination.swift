@@ -104,13 +104,20 @@ func isSameOrigin(_ a: String, _ b: String) -> Bool {
           let urlB = URLComponents(string: b)
     else { return false }
 
-    return urlA.scheme == urlB.scheme
-        && urlA.host == urlB.host
+    // Scheme and host compare case-insensitively (RFC 3986 §6.2.2.1).
+    return urlA.scheme?.lowercased() == urlB.scheme?.lowercased()
+        && urlA.host?.lowercased() == urlB.host?.lowercased()
         && (urlA.port ?? defaultPort(for: urlA.scheme)) == (urlB.port ?? defaultPort(for: urlB.scheme))
 }
 
+/// Whether a URL names a user or password, which a redirect must never carry.
+func carriesUserinfo(_ url: String) -> Bool {
+    let components = URLComponents(string: url)
+    return components?.user != nil || components?.password != nil
+}
+
 private func defaultPort(for scheme: String?) -> Int? {
-    switch scheme {
+    switch scheme?.lowercased() {
     case "https": 443
     case "http": 80
     default: nil

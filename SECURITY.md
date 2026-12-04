@@ -45,15 +45,15 @@ When following `Link` header URLs for pagination, the SDK validates that each UR
 
 ## Redirect Origin Enforcement
 
-The SDK follows an HTTP redirect only while it stays on the configured base URL's origin (scheme, host, port), and re-authenticates each hop it follows. A redirect whose `Location` leaves that origin is refused before anything is sent there, with a usage error naming only the target's origin (a redirect's path and query can be signed), and is not retried. Fizzy's API never redirects off its origin.
+The SDK follows an HTTP redirect only while it stays on the configured base URL's origin (scheme, host, port), sending the same credentials on each hop it follows (Kotlin runs the auth strategy again for each hop; the others carry the first request's headers forward). A redirect whose `Location` leaves that origin is refused before anything is sent there, with a usage error naming only the target's origin (a redirect's path and query can be signed), and is not retried; so is one whose `Location` carries userinfo. Fizzy's API never redirects off its origin.
 
-Refusing, rather than following with credentials stripped, is deliberate: each platform's redirect stack strips a fixed list of headers on a cross-origin hop (Go's `net/http` strips `Authorization` and `Cookie`; undici, `URLSession` and Ktor's `HttpRedirect` strip `Authorization` alone), so a `Cookie` from `CookieAuth`, or any header a custom auth strategy sets, would otherwise go with it.
+Refusing, rather than following with credentials stripped, is deliberate: each platform's redirect stack strips a fixed list of headers on a cross-origin hop (Go's `net/http` and undici strip `Authorization` and `Cookie`; `URLSession` and Ktor's `HttpRedirect` strip `Authorization` alone), so a `Cookie` from `CookieAuth`, or any header a custom auth strategy sets, would otherwise go with it.
 
 - **Go** refuses the hop in the client's `CheckRedirect`.
-- **TypeScript** sends every request with `redirect: "manual"` and follows same-origin hops itself, as the Fetch standard would (303, and 301/302 answering a POST, become GET). In a browser, where a manual redirect is opaque, any redirect is refused.
+- **TypeScript** sends every request with `redirect: "manual"` and follows same-origin hops itself, as the Fetch standard would (303, and 301/302 answering a POST, become GET). In a browser, where a manual redirect is opaque, any redirect is refused. A `fetch` passed per call to the raw `openapi-fetch` methods replaces the SDK's and is not covered.
 - **Ruby** follows no redirect (Faraday's default stack); a cross-origin 3xx is refused rather than read as a response.
-- **Swift**: `URLSessionTransport` hands a cross-origin redirect back unfollowed through a task-level delegate, and the client refuses it, as it does a cross-origin 3xx from any custom `Transport`. On Linux (FoundationNetworking) the transport sets no such delegate, so `URLSession` follows redirects itself and the refusal covers only a redirect handed back.
-- **Kotlin** turns Ktor's redirect following off, on a caller-supplied `HttpClient` too, and follows same-origin `GET`/`HEAD` hops itself as Ktor did. A caller's `HttpClient` that installs `HttpRedirect` explicitly keeps following with it.
+- **Swift**: `URLSessionTransport` hands a cross-origin redirect back unfollowed through a task-level delegate, and the client refuses it, as it does a cross-origin 3xx from any custom `Transport`. On Linux (FoundationNetworking), where `data(for:delegate:)` ignores the delegate for redirects, the transport sets the same delegate on each data task it creates, so `URLSession` refuses a cross-origin redirect there too; CI runs the Swift tests on macOS only.
+- **Kotlin** turns Ktor's redirect following off, on a caller-supplied `HttpClient` too, and follows same-origin `GET`/`HEAD` hops itself as Ktor did. A caller's `HttpClient` that installs `HttpRedirect` explicitly is refused at construction, since that plugin would follow off the origin.
 - **Rust** builds its client with no redirect policy and refuses a cross-origin hop in its own redirect loop.
 
 ## Concurrency Safety

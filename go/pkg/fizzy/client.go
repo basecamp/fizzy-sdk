@@ -167,15 +167,20 @@ func NewClient(cfg *Config, tokenProvider TokenProvider, opts ...ClientOption) *
 		Timeout:   c.httpOpts.Timeout,
 		Transport: transport,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 10 {
-				return fmt.Errorf("stopped after 10 redirects")
-			}
 			// A hop off the API origin is refused, not followed with some headers
 			// stripped: net/http copies every header of the first request onto the
 			// hop, so whatever the AuthStrategy set — a header no deny-list names
 			// included — would go with it. Fizzy's API never redirects off its origin.
+			// Checked before the hop limit, so a foreign hop is always the usage
+			// refusal, never the retryable limit error.
 			if !isSameOrigin(req.URL.String(), c.cfg.BaseURL) {
 				return &crossOriginRedirectError{origin: describeOrigin(req.URL.String())}
+			}
+			if req.URL.User != nil {
+				return &crossOriginRedirectError{userinfo: true}
+			}
+			if len(via) >= 10 {
+				return fmt.Errorf("stopped after 10 redirects")
 			}
 			return nil
 		},

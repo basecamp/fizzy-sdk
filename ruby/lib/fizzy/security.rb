@@ -38,7 +38,7 @@ module Fizzy
     def self.origin(url)
       uri = URI.parse(url)
       if uri.scheme && uri.host
-        default_port = (uri.scheme.downcase == "https" && uri.port == 443) || (uri.scheme.downcase == "http" && uri.port == 80)
+        default_port = uri.port.nil? || (uri.scheme.downcase == "https" && uri.port == 443) || (uri.scheme.downcase == "http" && uri.port == 80)
         default_port ? "#{uri.scheme.downcase}://#{uri.host.downcase}" : "#{uri.scheme.downcase}://#{uri.host.downcase}:#{uri.port}"
       else
         "an unparsable URL"

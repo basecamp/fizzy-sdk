@@ -87,12 +87,20 @@ internal class FizzyHttpClient(
                 URLBuilder(target).apply {
                     parameters.clear()
                     takeFrom(location)
+                    // As HttpRedirect: a reference without a path keeps the request
+                    // path as is (RFC 3986, section 5.2.2).
+                    if (location.substringBefore('#').substringBefore('?').isNotEmpty()) {
+                        encodedPathSegments = encodedPathSegments.removeDotSegments()
+                    }
                 }.build()
             } catch (e: Exception) {
                 throw FizzyException.Usage("Redirect to an unparsable Location refused")
             }
-            if (!sameOrigin(next, origin) || next.user != null) {
+            if (!sameOrigin(next, origin)) {
                 throw FizzyException.Usage("Redirect off the Fizzy origin to ${displayOrigin(next.toString())} refused")
+            }
+            if (next.user != null || next.password != null) {
+                throw FizzyException.Usage("Redirect to a Location carrying userinfo refused")
             }
             if (method != HttpMethod.Get && method != HttpMethod.Head) return response
             if (++hops > MAX_REDIRECTS) {
@@ -271,6 +279,29 @@ internal class FizzyHttpClient(
 
         /** Hops followed on the API origin before giving up. */
         const val MAX_REDIRECTS = 10
+
+        /**
+         * Removes `.` and `..` segments from a resolved redirect target's path (RFC
+         * 3986, section 5.2.4): Ktor 3.6.1's HttpRedirect's, which is private. The
+         * root is kept, so `..` cannot climb above it.
+         */
+        private fun List<String>.removeDotSegments(): List<String> {
+            if (none { it == "." || it == ".." }) return this
+            val segments = if (firstOrNull() == "") this else listOf("") + this
+            val output = ArrayList<String>(segments.size)
+            segments.forEachIndexed { index, segment ->
+                val isLast = index == segments.lastIndex
+                when (segment) {
+                    "." -> if (isLast) output.add("")
+                    ".." -> {
+                        if (output.size > 1) output.removeAt(output.lastIndex)
+                        if (isLast) output.add("")
+                    }
+                    else -> output.add(segment)
+                }
+            }
+            return output
+        }
 
         private fun sameOrigin(a: Url, b: Url): Boolean =
             a.protocol.name.equals(b.protocol.name, ignoreCase = true) &&

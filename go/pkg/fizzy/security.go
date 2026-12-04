@@ -80,9 +80,15 @@ func describeOrigin(rawURL string) string {
 // It carries only the target's origin: a redirect's path and query can be signed.
 type crossOriginRedirectError struct {
 	origin string
+	// userinfo marks a hop refused for carrying credentials in its URL, on or
+	// off the origin: net/http would turn them into a Basic Authorization header.
+	userinfo bool
 }
 
 func (e *crossOriginRedirectError) Error() string {
+	if e.userinfo {
+		return "redirect to a URL carrying credentials refused"
+	}
 	return "redirect off the Fizzy origin to " + e.origin + " refused"
 }
 
@@ -119,7 +125,9 @@ func resolveURL(base, target string) string {
 }
 
 // normalizeHost returns the host with default ports stripped
-// (port 443 for https, port 80 for http).
+// (port 443 for https, port 80 for http). A remaining port is joined with
+// net.JoinHostPort, which brackets an IPv6 host, so [::1]:8080 and [::1:8080]
+// stay apart.
 func normalizeHost(u *url.URL) string {
 	host := u.Hostname()
 	port := u.Port()
@@ -130,7 +138,7 @@ func normalizeHost(u *url.URL) string {
 		(strings.EqualFold(u.Scheme, "http") && port == "80") {
 		return host
 	}
-	return host + ":" + port
+	return net.JoinHostPort(host, port)
 }
 
 // isLocalhost checks if a URL points to localhost (for test environments).

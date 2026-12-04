@@ -155,17 +155,16 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
 
   const authStrategy: AuthStrategy = auth ?? bearerAuth(accessToken!);
 
-  // Validate HTTPS (skip for localhost)
-  if (baseUrl) {
-    try {
-      const parsed = new URL(baseUrl);
-      if (parsed.protocol !== "https:" && !isLocalhost(parsed.hostname)) {
-        throw new FizzyError("usage", `Base URL must use HTTPS: ${baseUrl}`);
-      }
-    } catch (err) {
-      if (err instanceof FizzyError) throw err;
-      throw new FizzyError("usage", `Invalid base URL: ${baseUrl}`);
+  // Validate HTTPS (skip for localhost). An empty base URL is invalid too: every
+  // request's redirects are checked against its origin.
+  try {
+    const parsed = new URL(baseUrl);
+    if (parsed.protocol !== "https:" && !isLocalhost(parsed.hostname)) {
+      throw new FizzyError("usage", `Base URL must use HTTPS: ${baseUrl}`);
     }
+  } catch (err) {
+    if (err instanceof FizzyError) throw err;
+    throw new FizzyError("usage", `Invalid base URL: ${baseUrl}`);
   }
 
   // Every request follows redirects only on the base URL's origin (see redirect.ts).
@@ -338,6 +337,24 @@ function createHooksMiddleware(hooks: FizzyHooks): Middleware {
 
       try { hooks.onRequestEnd?.(info, result); } catch { /* hooks must not interrupt */ }
       return response;
+    },
+
+    // A request that ended without a response (a refused redirect, a transport
+    // failure) still ends: report it, and drop its timing.
+    async onError({ request, error }) {
+      const requestId = request.headers.get("X-SDK-Request-Id") ?? "";
+      const timing = timings.get(requestId);
+      timings.delete(requestId);
+
+      const info: RequestInfo = { method: request.method, url: request.url, attempt: timing?.attempt ?? 1 };
+      const result: RequestResult = {
+        statusCode: 0,
+        durationMs: timing ? Math.round(performance.now() - timing.startTime) : 0,
+        fromCache: false,
+        error: error instanceof Error ? error : new Error(String(error)),
+      };
+
+      try { hooks.onRequestEnd?.(info, result); } catch { /* hooks must not interrupt */ }
     },
   };
 }
@@ -520,6 +537,12 @@ function createRetryMiddleware(apiOrigin: string, hooks?: FizzyHooks, authStrate
       }
 
       return request;
+    },
+
+    // No response, so onResponse never runs to drop the cached body.
+    async onError({ request }) {
+      const requestId = request.headers.get("X-Request-Id");
+      if (requestId) bodyCache.delete(requestId);
     },
 
     async onResponse({ request, response }) {

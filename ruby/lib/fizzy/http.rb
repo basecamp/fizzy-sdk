@@ -209,9 +209,10 @@ module Fizzy
         end
 
         duration = Process.clock_gettime(Process::CLOCK_MONOTONIC) - start_time
-        result = RequestResult.new(status_code: response.status, duration: duration)
+        refusal = off_origin_redirect_refusal(response, url)
+        result = RequestResult.new(status_code: response.status, duration: duration, error: refusal)
         @hooks.on_request_end(info, result)
-        refuse_off_origin_redirect!(response, url)
+        raise refusal if refusal
 
         Response.new(
           body: response.body,
@@ -265,9 +266,10 @@ module Fizzy
         response = @faraday.run_request(method, url, body, headers)
 
         duration = Process.clock_gettime(Process::CLOCK_MONOTONIC) - start_time
-        result = RequestResult.new(status_code: response.status, duration: duration)
+        refusal = off_origin_redirect_refusal(response, url)
+        result = RequestResult.new(status_code: response.status, duration: duration, error: refusal)
         @hooks.on_request_end(info, result)
-        refuse_off_origin_redirect!(response, url)
+        raise refusal if refusal
 
         Response.new(
           body: response.body,
@@ -297,13 +299,13 @@ module Fizzy
     # rather than read as an empty success: Fizzy's API never redirects off its origin.
     # The error names only the target's origin, since a redirect's path and query can
     # be signed.
-    def refuse_off_origin_redirect!(response, url)
+    # The UsageError for a redirect whose Location leaves the API origin, or nil.
+    # Returned rather than raised, so on_request_end sees it as it sees any error.
+    def off_origin_redirect_refusal(response, url)
       location = response.headers["location"].to_s
-      if REDIRECT_STATUSES.include?(response.status) && !location.empty?
-        target = Security.resolve_url(url, location)
-        unless Security.same_origin?(target, @config.base_url)
-          raise Fizzy::UsageError.new("Redirect off the Fizzy origin to #{Security.origin(target)} refused")
-        end
+      target = Security.resolve_url(url, location) if REDIRECT_STATUSES.include?(response.status) && !location.empty?
+      if target && !Security.same_origin?(target, @config.base_url)
+        Fizzy::UsageError.new("Redirect off the Fizzy origin to #{Security.origin(target)} refused")
       end
     end
 

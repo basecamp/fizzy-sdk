@@ -10,6 +10,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { createFizzyClient } from "../src/client.js";
 import type { AuthStrategy } from "../src/auth-strategy.js";
 import { FizzyError } from "../src/errors.js";
+import type { RequestResult } from "../src/hooks.js";
+import { fetchOnOrigin } from "../src/redirect.js";
 
 const board = {
   id: "abc123", name: "Board", all_access: true,
@@ -85,5 +87,48 @@ describe("redirects", () => {
       { path: "/999/boards/abc123", cookie: "session_token=session-secret" },
       { path: "/999/boards/moved", cookie: "session_token=session-secret" },
     ]);
+  });
+
+  it("reports the refusal to onRequestEnd", async () => {
+    const foreignOrigin = await listen((_req, res) => res.end("{}"));
+    const apiOrigin = await listen((_req, res) => {
+      res.statusCode = 302;
+      res.setHeader("Location", `${foreignOrigin}/collect`);
+      res.end();
+    });
+    const ends: RequestResult[] = [];
+    const client = createFizzyClient({
+      auth: strategies.custom!, baseUrl: `${apiOrigin}/999`,
+      hooks: { onRequestEnd: (_info, result) => { ends.push(result); } },
+    });
+
+    await client.boards.get("abc123").catch(() => {});
+
+    expect(ends).toHaveLength(1);
+    expect(ends[0]!.error).toBeInstanceOf(FizzyError);
+    expect((ends[0]!.error as FizzyError).code).toBe("usage");
+  });
+
+  it("rejects an empty base URL as a usage error", () => {
+    let error: unknown;
+    try { createFizzyClient({ accessToken: "t", baseUrl: "" }); } catch (e) { error = e; }
+    expect(error).toBeInstanceOf(FizzyError);
+    expect((error as FizzyError).code).toBe("usage");
+  });
+
+  it("releases the replay copy of a body once no redirect needs it", async () => {
+    let cancelled = false;
+    const body = new ReadableStream({
+      start(c) { c.enqueue(new TextEncoder().encode("{}")); },
+      cancel() { cancelled = true; },
+    });
+    const request = new Request("https://fizzy.do/999/boards", {
+      method: "POST", body, duplex: "half",
+    } as RequestInit);
+    const ok = async (r: Request) => { await r.body?.cancel(); return new Response("{}", { status: 201 }); };
+
+    await fetchOnOrigin("https://fizzy.do", request, ok as typeof fetch);
+
+    expect(cancelled).toBe(true);
   });
 });

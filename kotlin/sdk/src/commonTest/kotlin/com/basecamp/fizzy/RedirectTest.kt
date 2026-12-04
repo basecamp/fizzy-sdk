@@ -3,11 +3,14 @@ package com.basecamp.fizzy
 import com.basecamp.fizzy.auth.CookieAuth
 import com.basecamp.fizzy.generated.boards
 import io.ktor.client.HttpClient
+import io.ktor.client.plugins.HttpRedirect
+import io.ktor.client.request.get
 import io.ktor.client.engine.mock.*
 import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.client.request.HttpRequestData
 import io.ktor.client.request.header
 import io.ktor.http.*
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -132,6 +135,156 @@ class RedirectTest {
         }
         assertEquals(1, sent.size)
         assertTrue(ex.message!!.contains("https://storage.test"), ex.message)
+        client.close()
+    }
+
+    /** Redirects the first request it sees to [location]; answers every later one with the board. */
+    private fun redirectOnceEngine(sent: MutableList<HttpRequestData>, location: String) = MockEngine { request ->
+        sent += request
+        if (sent.size == 1) {
+            respond("", HttpStatusCode.Found, headersOf(HttpHeaders.Location, location))
+        } else {
+            respond(board, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+        }
+    }
+
+    private fun okEngine() = MockEngine { respond(board, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json")) }
+
+    private fun activeChildren(engine: io.ktor.client.engine.HttpClientEngine): Int =
+        engine.coroutineContext[Job]!!.children.count { it.isActive }
+
+    @Test
+    fun aCallersClientThatInstalledHttpRedirectIsRefusedAtConstruction() = runTest {
+        val engine = okEngine()
+        val following = HttpClient(engine) { install(HttpRedirect) }
+        val baseline = activeChildren(engine)
+        val ex = assertFailsWith<IllegalArgumentException> {
+            FizzyClient {
+                accessToken("t")
+                baseUrl = "https://fizzy.do"
+                httpClient = following
+            }
+        }
+        assertTrue(ex.message!!.contains("HttpRedirect"), ex.message)
+        assertEquals(baseline, activeChildren(engine), "a refused construction leaves no wrapper behind")
+        following.close()
+
+        // Ktor's default install (followRedirects, never install()ed) is not refused.
+        val plain = HttpClient(okEngine())
+        val client = FizzyClient {
+            accessToken("t")
+            baseUrl = "https://fizzy.do"
+            httpClient = plain
+        }
+        assertEquals("abc123", client.forAccount("999").boards.get("abc123").id)
+        client.close()
+        plain.close()
+    }
+
+    @Test
+    fun closingFizzyClientsOverACallersClientLeavesTheirEngineAsItFoundIt() = runTest {
+        val engine = okEngine()
+        val external = HttpClient(engine)
+        val baseline = activeChildren(engine)
+        repeat(5) {
+            val client = FizzyClient {
+                accessToken("t")
+                baseUrl = "https://fizzy.do"
+                httpClient = external
+            }
+            client.forAccount("999").boards.get("abc123")
+            client.close()
+        }
+        assertEquals(baseline, activeChildren(engine), "each FizzyClient's wrapper job ends with close()")
+        assertEquals(HttpStatusCode.OK, external.get("https://fizzy.do/999/boards/abc123").status)
+        external.close()
+    }
+
+    @Test
+    fun aCallersFactoryBuiltClientStillClosesItsEngineAfterFizzyClientsClose() = runTest {
+        // Factory form: Ktor's config{} carries engine ownership into the wrapper,
+        // which holds a reference on the engine until its job ends.
+        val external = HttpClient(MockEngine) {
+            engine { addHandler { respond(board, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json")) } }
+        }
+        repeat(3) {
+            FizzyClient {
+                accessToken("t")
+                baseUrl = "https://fizzy.do"
+                httpClient = external
+            }.close()
+        }
+        assertEquals(HttpStatusCode.OK, external.get("https://fizzy.do/999/boards/abc123").status)
+        external.close()
+        assertFalse(external.engine.coroutineContext[Job]!!.isActive, "the caller's close() closes the engine it owns")
+    }
+
+    @Test
+    fun aSameOriginHopRemovesDotSegmentsAsKtorDoes() = runTest {
+        val sent = mutableListOf<HttpRequestData>()
+        val client = FizzyClient {
+            accessToken("t")
+            baseUrl = "https://fizzy.do"
+            engine = redirectOnceEngine(sent, "../moved")
+        }
+        client.httpClient.request(HttpMethod.Get, "https://fizzy.do/999/boards/abc123")
+        assertEquals(listOf("/999/boards/abc123", "/999/moved"), sent.map { it.url.encodedPath })
+        client.close()
+    }
+
+    @Test
+    fun aQueryOnlyLocationKeepsTheRequestPathAsIs() = runTest {
+        val sent = mutableListOf<HttpRequestData>()
+        val client = FizzyClient {
+            accessToken("t")
+            baseUrl = "https://fizzy.do"
+            engine = redirectOnceEngine(sent, "?page=3")
+        }
+        client.httpClient.request(HttpMethod.Get, "https://fizzy.do/999/./boards/abc123")
+        assertEquals("/999/./boards/abc123", sent[0].url.encodedPath)
+        assertEquals("/999/./boards/abc123", sent[1].url.encodedPath, "a reference without a path keeps the path, dot segments and all")
+        assertEquals("page=3", sent[1].url.encodedQuery)
+        client.close()
+    }
+
+    @Test
+    fun aSameOriginLocationCarryingUserinfoIsRefusedWithoutIt() = runTest {
+        for (location in listOf(
+            "https://someone:hunter2@fizzy.do/999/boards/moved",
+            "https://someone@fizzy.do/999/boards/moved",
+            "https://:hunter2@fizzy.do/999/boards/moved",
+        )) {
+            val sent = mutableListOf<HttpRequestData>()
+            val client = FizzyClient {
+                accessToken("t")
+                baseUrl = "https://fizzy.do"
+                engine = redirectOnceEngine(sent, location)
+            }
+            val ex = assertFailsWith<FizzyException.Usage>(location) {
+                client.httpClient.requestWithRetry(HttpMethod.Get, "https://fizzy.do/999/boards/abc123")
+            }
+            assertEquals(1, sent.size, location)
+            assertFalse(ex.message!!.contains("off the Fizzy origin"), "$location: ${ex.message}")
+            assertTrue(ex.message!!.contains("userinfo"), "$location: ${ex.message}")
+            assertFalse(ex.message!!.contains("hunter2") || ex.message!!.contains("someone"), "$location: ${ex.message}")
+            client.close()
+        }
+    }
+
+    @Test
+    fun anOffOriginLocationCarryingUserinfoNamesOnlyTheOrigin() = runTest {
+        val sent = mutableListOf<HttpRequestData>()
+        val client = FizzyClient {
+            accessToken("t")
+            baseUrl = "https://fizzy.do"
+            engine = redirectOnceEngine(sent, "https://someone:hunter2@storage.test/collect")
+        }
+        val ex = assertFailsWith<FizzyException.Usage> {
+            client.httpClient.requestWithRetry(HttpMethod.Get, "https://fizzy.do/999/boards/abc123")
+        }
+        assertEquals(1, sent.size)
+        assertTrue(ex.message!!.contains("https://storage.test"), ex.message)
+        assertFalse(ex.message!!.contains("hunter2") || ex.message!!.contains("someone"), ex.message)
         client.close()
     }
 }

@@ -36,8 +36,21 @@ export async function fetchOnOrigin(
 ): Promise<Response> {
   let request = input;
   for (let hops = 0; ; hops++) {
-    // A 307 or 308 sends the body again, so keep a copy before this hop spends it.
+    // A 307 or 308 sends the body again, so keep a copy before this hop spends it,
+    // and release the copy on every way out of the hop that leaves it unread.
     const replay = request.body ? request.clone() : null;
+    let outcome: Response | Request;
+    try {
+      outcome = await hop(request, replay, hops);
+    } finally {
+      if (replay && !replay.bodyUsed) await replay.body?.cancel().catch(() => {});
+    }
+    if (outcome instanceof Response) return outcome;
+    request = outcome;
+  }
+
+  /** Sends one hop: the response to hand back, or the request for the next hop. */
+  async function hop(request: Request, replay: Request | null, hops: number): Promise<Response | Request> {
     const response = await fetchImpl(new Request(request, { redirect: "manual" }));
 
     if (response.type === "opaqueredirect") {
@@ -75,7 +88,7 @@ export async function fetchOnOrigin(
     const toGet = status === 303 ? method !== "GET" && method !== "HEAD" : (status === 301 || status === 302) && method === "POST";
     const headers = new Headers(request.headers);
     if (toGet) for (const name of BODY_HEADERS) headers.delete(name);
-    request = new Request(next, {
+    return new Request(next, {
       method: toGet ? "GET" : request.method,
       headers,
       body: toGet || !replay ? null : await replay.arrayBuffer(),

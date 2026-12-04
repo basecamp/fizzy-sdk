@@ -973,16 +973,6 @@ impl Client {
             let response = self.shared.http.send(request).await?;
             match redirect_target(&url, &response) {
                 None => return Ok((url, response)),
-                Some(_) if hops == MAX_REDIRECTS => {
-                    return Err(Error::new(
-                        ErrorCode::Network,
-                        format!(
-                            "{} redirected more than {MAX_REDIRECTS} times",
-                            operation.id
-                        ),
-                    )
-                    .retryable());
-                }
                 Some(next) => {
                     require_secure_endpoint(&next)?;
                     if !next.username().is_empty() || next.password().is_some() {
@@ -997,6 +987,18 @@ impl Client {
                             operation.id,
                             next.origin().ascii_serialization()
                         )));
+                    }
+                    // After the origin checks, so a foreign hop at the limit is
+                    // still the usage refusal, never the retryable limit error.
+                    if hops == MAX_REDIRECTS {
+                        return Err(Error::new(
+                            ErrorCode::Network,
+                            format!(
+                                "{} redirected more than {MAX_REDIRECTS} times",
+                                operation.id
+                            ),
+                        )
+                        .retryable());
                     }
                     request = redirected(outgoing, response.status(), &next)?;
                     url = next;
@@ -1600,6 +1602,25 @@ mod tests {
         let error = client.get("/again").await.unwrap_err();
 
         assert_eq!(error.code(), ErrorCode::Network);
+        assert_eq!(http.sent().len(), MAX_REDIRECTS + 1);
+    }
+
+    #[tokio::test]
+    async fn a_redirect_off_the_origin_at_the_hop_limit_is_refused() {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = calls.clone();
+        let http = Canned::new(move |_| {
+            if counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < MAX_REDIRECTS {
+                redirect("/again")
+            } else {
+                redirect("https://evil.test/")
+            }
+        });
+        let client = client_over(http.clone());
+
+        let error = client.get("/again").await.unwrap_err();
+
+        assert_eq!(error.code(), ErrorCode::Usage);
         assert_eq!(http.sent().len(), MAX_REDIRECTS + 1);
     }
 

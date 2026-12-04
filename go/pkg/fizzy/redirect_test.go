@@ -119,3 +119,69 @@ func TestRedirectOnTheSameOriginIsFollowedWithCredentials(t *testing.T) {
 		t.Fatalf("same-origin hop should keep the session cookie, got %q", gotCookie)
 	}
 }
+
+func TestIsSameOriginKeepsIPv6HostAndPortApart(t *testing.T) {
+	cases := [][2]string{
+		{"http://[::1]:8080/a", "http://[::1:8080]/b"},
+		{"https://[2001:db8::1]:8443/a", "https://[2001:db8::1:8443]/b"},
+	}
+	for _, c := range cases {
+		if isSameOrigin(c[0], c[1]) {
+			t.Errorf("%s and %s are different origins", c[0], c[1])
+		}
+	}
+	if !isSameOrigin("http://[::1]:8080/a", "http://[::1]:8080/b") {
+		t.Error("the same IPv6 origin must match itself")
+	}
+}
+
+func TestRedirectToTheOriginWithUserinfoIsRefused(t *testing.T) {
+	var apiRequests int
+	var api *httptest.Server
+	api = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		apiRequests++
+		u := strings.Replace(api.URL, "http://", "http://user:pass@", 1)
+		http.Redirect(w, r, u+"/moved", http.StatusFound)
+	}))
+	defer api.Close()
+
+	client := NewClient(&Config{BaseURL: api.URL}, nil, WithAuthStrategy(headerAuth{}))
+	_, err := client.Get(context.Background(), "/999/boards.json")
+	if apiRequests != 1 {
+		t.Fatalf("a redirect carrying userinfo must not be followed; API saw %d requests", apiRequests)
+	}
+	var apiErr *Error
+	if !errors.As(err, &apiErr) || apiErr.Code != CodeUsage {
+		t.Fatalf("expected a usage error, got %v", err)
+	}
+	if strings.Contains(err.Error(), "pass") {
+		t.Fatalf("the error must not carry the userinfo: %v", err)
+	}
+}
+
+func TestRedirectOffTheOriginAtTheHopLimitIsAUsageError(t *testing.T) {
+	foreign := newForeignRecorder(t)
+	var apiRequests int
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		apiRequests++
+		if apiRequests < 10 {
+			http.Redirect(w, r, "/hop", http.StatusFound)
+			return
+		}
+		http.Redirect(w, r, foreign.server.URL+"/collect", http.StatusFound)
+	}))
+	defer api.Close()
+
+	client := NewClient(&Config{BaseURL: api.URL}, nil, WithAuthStrategy(headerAuth{}))
+	_, err := client.Get(context.Background(), "/999/boards.json")
+	if foreign.count() != 0 {
+		t.Fatalf("foreign origin received %d request(s)", foreign.count())
+	}
+	if apiRequests != 10 {
+		t.Fatalf("the chain must be walked once, not retried; API saw %d requests", apiRequests)
+	}
+	var apiErr *Error
+	if !errors.As(err, &apiErr) || apiErr.Code != CodeUsage {
+		t.Fatalf("expected a usage error, got %v", err)
+	}
+}

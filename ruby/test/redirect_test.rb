@@ -83,4 +83,30 @@ class FizzyRedirectTest < Minitest::Test
       refute error.retryable?
     end
   end
+
+  class RecordingHooks
+    include Fizzy::Hooks
+
+    attr_reader :ends
+
+    def initialize = @ends = []
+    def on_request_end(_info, result) = @ends << result
+  end
+
+  def test_on_request_end_sees_the_refusal
+    foreign = listen { |_| ok(BOARD) }
+    api = listen { |_| found("#{foreign.origin}/collect") }
+    hooks = RecordingHooks.new
+    client = Fizzy.client(auth: HeaderAuth.new, base_url: api.origin, hooks: hooks)
+
+    assert_raises(Fizzy::UsageError) { client.boards.get(account_id: "999", board_id: "abc123") }
+
+    assert_equal 1, hooks.ends.size
+    assert_kind_of Fizzy::UsageError, hooks.ends.first.error
+  end
+
+  def test_origin_of_a_scheme_with_no_default_port_has_no_trailing_colon
+    assert_equal "custom://evil.com", Fizzy::Security.origin("custom://evil.com/secret")
+    assert_equal "http://[::1]:8080", Fizzy::Security.origin("http://[::1]:8080/collect")
+  end
 end
