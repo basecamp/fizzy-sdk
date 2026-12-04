@@ -558,7 +558,6 @@ describe("cards page siblings", () => {
   it.each([
     ["no options", undefined],
     ["no q", {}],
-    ["an empty q", { q: "" }],
     ["an empty continuation and no q", { continuation: "" }],
   ])("refuses a first search page with %s before any request or hook", async (_label, options) => {
     const operations: string[] = [];
@@ -576,6 +575,15 @@ describe("cards page siblings", () => {
     expect(err.message).toContain("q");
     expect(seen).toHaveLength(0);
     expect(operations).toEqual([]);
+  });
+
+  it("sends an empty q as given, as the walk does", async () => {
+    const seen = serve([() => HttpResponse.json([])]);
+
+    await client.cards.searchCardsPage({ q: "" });
+
+    expect(seen).toHaveLength(1);
+    expect(new URL(seen[0]!.url).searchParams.get("q")).toBe("");
   });
 
   it("sends q on the first search page", async () => {

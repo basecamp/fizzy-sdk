@@ -666,7 +666,7 @@ func requestCredential(req *http.Request) string {
 	if auth := req.Header.Get("Authorization"); auth != "" {
 		return auth
 	}
-	return req.Header.Get("Cookie")
+	return strings.Join(req.Header.Values("Cookie"), "; ")
 }
 
 func (c *Client) buildURL(path string) (string, error) {

@@ -147,7 +147,7 @@ async function readPageChain(
   read: (continuation: string | undefined) => Promise<Page<unknown>>,
 ): Promise<Page<unknown>> {
   // A case's literal continuation names the mock server as {origin}.
-  let page = await read(tc.continuation?.replace("{origin}", mockOrigin(tc)));
+  let page = await read(tc.continuation?.replaceAll("{origin}", mockOrigin(tc)));
   for (let i = 0; i < (tc.followNext ?? 0); i++) {
     if (page.next === null) break;
     const stored = JSON.parse(JSON.stringify(page.next)) as string;

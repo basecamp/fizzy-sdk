@@ -358,18 +358,18 @@ abstract class BaseService(
         // No message echoes the continuation: a stored URL may carry a token
         // into logs. The cross-origin refusal names its origin only, with any
         // userinfo dropped.
-        val absolute = ABSOLUTE_URL.find(continuation)
+        // One parse serves all three checks, so a string the URL parser
+        // refuses is "not an absolute URL", never a foreign origin.
+        val parsed = parseAbsoluteUrl(continuation)
             ?: throw FizzyException.Usage("Page continuation is not an absolute URL")
         if (!isSameOrigin(continuation, accountClient.parent.config.baseUrl)) {
-            val scheme = absolute.groupValues[1]
-            val hostPort = absolute.groupValues[2].substringAfterLast('@')
             throw FizzyException.Usage(
-                "Page continuation points to a different origin than the base URL: $scheme://$hostPort"
+                "Page continuation points to a different origin than the base URL: " +
+                    "${parsed.protocol.name}://${parsed.hostWithPort}"
             )
         }
-        val actualPath = parseAbsoluteUrl(continuation)?.encodedPath
         val expectedPath = parseAbsoluteUrl(firstUrl)?.encodedPath
-        if (actualPath == null || actualPath != expectedPath) {
+        if (parsed.encodedPath != expectedPath) {
             throw FizzyException.Usage(
                 "Page continuation is for another list: its path is not the one this call's path parameters build"
             )
@@ -496,8 +496,6 @@ abstract class BaseService(
 
     companion object {
         /** An absolute URL: a scheme, then `//` and a non-empty authority. */
-        private val ABSOLUTE_URL = Regex("^([A-Za-z][A-Za-z0-9+.-]*)://([^/?#]+)")
-
         /**
          * Resolves a URI reference against the URL a response answered, as
          * RFC 3986 section 5.2 does: an absolute reference stands as is, `//host`

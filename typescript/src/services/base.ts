@@ -119,7 +119,7 @@ async function firstRequestPath<T>(fn: (init: PageRequestInit) => Promise<FetchR
  */
 function requireQueryParams(required: Record<string, unknown>): void {
   for (const [name, value] of Object.entries(required)) {
-    if (value === undefined || value === null || value === "") {
+    if (value === undefined || value === null) {
       throw new FizzyError(
         "usage",
         `Missing required query parameter ${name} for the first page`,

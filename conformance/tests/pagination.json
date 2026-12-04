@@ -744,5 +744,105 @@
       "page-read",
       "validation"
     ]
+  },
+  {
+    "name": "A next link to another path is handed out as the response gave it",
+    "description": "Step 5 checks a next link's origin, not its path, so a same-origin next link to another path is handed out unchanged; the path is checked only when the continuation is followed (step 2c).",
+    "operation": "ListBoardsPage",
+    "method": "GET",
+    "path": "/{accountId}/boards.json",
+    "pathParams": {
+      "accountId": "999"
+    },
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json",
+          "Link": "</999/boards/archive.json?page=2>; rel=\"next\""
+        },
+        "body": [
+          {
+            "id": "1",
+            "name": "Board 1",
+            "all_access": true,
+            "created_at": "2026-01-01T00:00:00Z",
+            "url": "https://fizzy.do/999/boards/1"
+          }
+        ]
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 1
+      },
+      {
+        "type": "noError"
+      },
+      {
+        "type": "responseMeta",
+        "path": "next",
+        "expected": "{origin}/999/boards/archive.json?page=2"
+      }
+    ],
+    "tags": [
+      "pagination",
+      "page-read",
+      "continuation"
+    ]
+  },
+  {
+    "name": "A literal continuation on the call's own path is followed",
+    "description": "A continuation written by the fixture, {origin} standing for the mock server's origin, on the path this call builds, is sent verbatim, so the refusals beside it fail on their path rather than on the substitution.",
+    "operation": "ListBoardsPage",
+    "method": "GET",
+    "path": "/{accountId}/boards.json",
+    "pathParams": {
+      "accountId": "999"
+    },
+    "continuation": "{origin}/999/boards.json?page=4",
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": [
+          {
+            "id": "1",
+            "name": "Board 1",
+            "all_access": true,
+            "created_at": "2026-01-01T00:00:00Z",
+            "url": "https://fizzy.do/999/boards/1"
+          }
+        ]
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 1
+      },
+      {
+        "type": "noError"
+      },
+      {
+        "type": "requestPath",
+        "index": 0,
+        "expected": "/999/boards.json"
+      },
+      {
+        "type": "requestQueryParam",
+        "index": 0,
+        "path": "page",
+        "expected": "4"
+      }
+    ],
+    "tags": [
+      "pagination",
+      "page-read",
+      "continuation"
+    ]
   }
 ]

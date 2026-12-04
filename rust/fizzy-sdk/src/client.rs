@@ -1141,13 +1141,14 @@ fn credential(headers: &HeaderMap) -> Option<String> {
 const X_TOTAL_COUNT: HeaderName = HeaderName::from_static("x-total-count");
 
 /// A header's values as one, the way HTTP lets repeated fields be combined; `None` when it
-/// is absent or any value is not text.
+/// is absent or no value is text. A value that is not text is skipped, so one unreadable
+/// field cannot hide the others (a `rel="next"` in a later `Link` field, say).
 pub(crate) fn joined(headers: &HeaderMap, name: &HeaderName) -> Option<String> {
     let values = headers
         .get_all(name)
         .iter()
-        .map(|value| value.to_str().ok())
-        .collect::<Option<Vec<_>>>()?;
+        .filter_map(|value| value.to_str().ok())
+        .collect::<Vec<_>>();
     (!values.is_empty()).then(|| values.join(", "))
 }
 
