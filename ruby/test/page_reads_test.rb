@@ -226,6 +226,22 @@ class FizzyPageReadTest < Minitest::Test
     assert_empty @requests
   end
 
+  def test_an_absolute_first_page_path_is_a_usage_error_before_any_request
+    http = build_http
+    [
+      "https://evil.example.com/1/boards.json?token=secret",
+      "HTTPS://evil.example.com/1/boards.json?token=secret",
+      "http://localhost/1/boards.json?token=secret",
+      "#{BASE}/1/boards.json?token=secret"
+    ].each do |path|
+      error = assert_raises(Fizzy::UsageError, path.inspect) { http.read_page(path) }
+      assert_equal "usage", error.code
+      refute_includes error.message, "token=secret"
+    end
+
+    assert_empty @requests
+  end
+
   def test_a_cross_origin_refusal_names_only_the_origin
     error = assert_raises(Fizzy::UsageError) do
       build_http.read_page("/1/boards.json", continuation: "https://evil.example.com:8443/1/boards.json?token=secret")

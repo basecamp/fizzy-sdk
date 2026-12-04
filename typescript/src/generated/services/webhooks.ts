@@ -170,8 +170,9 @@ export class WebhooksService extends BaseService {
         resourceType: "webhook_deliveries",
         isMutation: false,
       },
-      () => this.client.GET("/boards/{boardId}/webhooks/{webhookId}/deliveries.json" as never, {
+      (init) => this.client.GET("/boards/{boardId}/webhooks/{webhookId}/deliveries.json" as never, {
         params: { path: { boardId, webhookId } },
+        ...init,
       } as never),
       options?.continuation,
     );

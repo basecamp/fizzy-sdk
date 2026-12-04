@@ -10,6 +10,7 @@ package final class ETagCache: Sendable {
     private struct Entry: Sendable {
         let etag: String
         let data: Data
+        let headers: [String: String]
     }
 
     private let lock = NSLock()
@@ -36,8 +37,18 @@ package final class ETagCache: Sendable {
         }
     }
 
-    /// Stores a response with its ETag for a URL.
-    package func store(url: String, data: Data, etag: String) {
+    /// Returns the response headers stored with the cached data for a URL
+    /// (empty when none were stored, or nil if not cached).
+    package func headers(for url: String) -> [String: String]? {
+        lock.withLock {
+            entries[url]?.headers
+        }
+    }
+
+    /// Stores a response with its ETag for a URL, plus any headers that
+    /// describe the body (`Link`, `X-Total-Count`) so a 304 that omits them
+    /// can still be read as the page it stands for.
+    package func store(url: String, data: Data, etag: String, headers: [String: String] = [:]) {
         lock.withLock {
             let isUpdate = entries[url] != nil
 
@@ -52,7 +63,7 @@ package final class ETagCache: Sendable {
                 insertionOrder.removeFirst()
             }
 
-            entries[url] = Entry(etag: etag, data: data)
+            entries[url] = Entry(etag: etag, data: data, headers: headers)
             insertionOrder.append(url)
         }
     }

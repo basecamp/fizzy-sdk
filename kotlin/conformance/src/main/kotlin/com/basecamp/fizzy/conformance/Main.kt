@@ -892,7 +892,7 @@ fun checkAssertion(
                 return AssertResult.FAIL
             }
             val actual: Any? = when (a.path) {
-                "itemCount" -> page.items.size
+                "itemCount" -> page.items.size.toLong()
                 "hasNext" -> page.hasNext
                 "totalCount" -> page.totalCount
                 "next" -> page.next?.let { next ->
@@ -909,7 +909,7 @@ fun checkAssertion(
             }
             val expected: Any? = when (val e = a.expected) {
                 null, is JsonNull -> null
-                is JsonPrimitive -> if (e.isString) e.content else e.booleanOrNull ?: e.intOrNull ?: e.content
+                is JsonPrimitive -> if (e.isString) e.content else e.booleanOrNull ?: e.longOrNull ?: e.content
                 else -> e.toString()
             }
             val matches = when {

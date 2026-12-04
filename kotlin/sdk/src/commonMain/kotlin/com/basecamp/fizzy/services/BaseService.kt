@@ -238,11 +238,12 @@ abstract class BaseService(
             // Follow pagination
             val allItems = firstPageItems.toMutableList()
             var currentResponse = response
-            val initialUrl = response.request.url.toString()
 
             for (page in 1 until maxPages) {
-                // Resolves the next link and refuses one off the origin (SSRF / token leakage).
-                val nextUrl = nextPageUrl(currentResponse, initialUrl) ?: break
+                // Resolves the next link and refuses one off the configured base
+                // URL's origin (SSRF / token leakage), as requestPage does: a
+                // redirect off it must not make that other origin's Link valid.
+                val nextUrl = nextPageUrl(currentResponse, accountClient.parent.config.baseUrl) ?: break
                 currentResponse = fetchPage(info, nextUrl)
 
                 val pageBody = currentResponse.bodyAsText()
@@ -379,7 +380,7 @@ abstract class BaseService(
         val raw = parseNextLink(response.headers["Link"]) ?: return null
         val nextUrl = resolveUrl(response.request.url.toString(), raw)
         if (!isSameOrigin(nextUrl, originOf)) {
-            throw FizzyException.Validation("Cross-origin pagination link rejected: $nextUrl (initial: $originOf)")
+            throw FizzyException.Validation("Cross-origin pagination link rejected: $nextUrl (base URL: $originOf)")
         }
         return nextUrl
     }
@@ -419,11 +420,10 @@ abstract class BaseService(
             val firstPageItems = parseItems(bodyText)
             for (item in firstPageItems) emit(item)
 
-            val initialUrl = currentResponse.request.url.toString()
-
             for (page in 1 until maxPages) {
-                // Resolves the next link and refuses one off the origin (SSRF / token leakage).
-                val nextUrl = nextPageUrl(currentResponse, initialUrl) ?: break
+                // Resolves the next link and refuses one off the configured base
+                // URL's origin (SSRF / token leakage), as requestPage does.
+                val nextUrl = nextPageUrl(currentResponse, accountClient.parent.config.baseUrl) ?: break
                 currentResponse = fetchPage(info, nextUrl)
 
                 val pageBody = currentResponse.bodyAsText()

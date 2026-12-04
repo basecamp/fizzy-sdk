@@ -73,9 +73,17 @@ fn route(case: &TestCase) -> Result<&'static Route, String> {
         .ok_or_else(|| format!("unknown operation {:?}", case.operation))
 }
 
+/// The page siblings [`page_read`] dispatches. Every `Link`-paginated route has one in the
+/// SDK, but a case naming any other is an unknown operation here, so it fails validation
+/// by name rather than passing it and then failing at dispatch.
+const DISPATCHED_PAGE_READS: [&str; 2] = ["ListBoardsPage", "ListColumnCardsPage"];
+
 /// The walking route of a page-read case: `ListBoardsPage` names the page sibling of
 /// `ListBoards`, which only a `Link`-paginated route has.
 fn page_read_route(case: &TestCase) -> Option<&'static Route> {
+    if !DISPATCHED_PAGE_READS.contains(&case.operation.as_str()) {
+        return None;
+    }
     let walking = case.operation.strip_suffix("Page")?;
     routes::ROUTES
         .iter()
@@ -329,5 +337,33 @@ fn outcome(response: &Response) -> Outcome {
         status: response.status.as_u16(),
         headers: response.headers.clone(),
         body,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn case(operation: &str) -> TestCase {
+        serde_json::from_value(serde_json::json!({
+            "name": "t",
+            "operation": operation,
+            "path": "",
+            "assertions": [],
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn recognises_only_the_page_reads_it_dispatches() {
+        assert!(validate(&case("ListBoardsPage")).is_ok());
+        assert!(validate(&case("ListColumnCardsPage")).is_ok());
+        // ListCards is Link-paginated, so its sibling exists in the SDK, but nothing here
+        // dispatches it: refused at validation, by name.
+        let refused = validate(&case("ListCardsPage")).unwrap_err();
+        assert!(refused.contains("unknown operation"), "{refused}");
+        for operation in DISPATCHED_PAGE_READS {
+            assert!(page_read_route(&case(operation)).is_some(), "{operation}");
+        }
     }
 }

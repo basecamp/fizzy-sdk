@@ -133,8 +133,10 @@ struct PageSiblingGeneratorTests {
 
         #expect(pageSiblingProblems(Array(services.values), schemas: specSchemas).isEmpty)
         let siblings = Set(operations.filter(hasPageSibling).map(\.operationId))
-        #expect(siblings.count == 13)
-        #expect(!siblings.contains("ListWebhooks"))
-        #expect(!siblings.contains("ListBoardAccesses"))
+        #expect(siblings == [
+            "ListActivities", "ListBoards", "ListCards", "ListClosedCards", "ListColumnCards",
+            "ListComments", "ListNotifications", "ListPostponedCards", "ListStreamCards", "ListTags",
+            "ListUsers", "ListWebhookDeliveries", "SearchCards",
+        ])
     }
 }

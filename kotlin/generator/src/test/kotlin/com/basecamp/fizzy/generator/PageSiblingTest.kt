@@ -27,11 +27,12 @@ class PageSiblingTest {
         pagination: Boolean = true,
         queryParams: List<QueryParam> = emptyList(),
         pathParams: List<PathParam> = emptyList(),
+        path: String = "/widgets.json",
     ) = ParsedOperation(
         operationId = operationId,
         methodName = methodName,
         httpMethod = "GET",
-        path = "/{accountId}/widgets.json",
+        path = path,
         description = "List widgets",
         pathParams = pathParams,
         queryParams = queryParams,
@@ -78,12 +79,17 @@ class PageSiblingTest {
                     "SearchWidgets", "search",
                     queryParams = listOf(q),
                     pathParams = listOf(PathParam("boardId", "String", null)),
+                    path = "/boards/{boardId}/widgets.json",
                 ),
             )
         )
 
         assertTrue("suspend fun searchPage(boardId: String, q: String, continuation: String? = null): Page<JsonElement>" in out, out)
-        assertFalse("maxItems" in out.substringAfter("suspend fun searchPage("), out)
+        val sibling = out.substringAfter("suspend fun searchPage(")
+        assertFalse("maxItems" in sibling, out)
+        // The first-page request interpolates the path parameter, as the walk's does.
+        assertTrue("httpGet(\"/boards/\${boardId}/widgets.json\" + qs, operationName = info.operation)" in sibling, out)
+        assertFalse("/boards/{boardId}" in sibling, out)
     }
 
     @Test

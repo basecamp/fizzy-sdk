@@ -49,8 +49,12 @@ describe("page sibling emission", () => {
     const sibling = source.slice(source.indexOf("async listPage("));
     expect(sibling).toContain("return this.requestPage(");
     expect(sibling).toContain('operation: "ListWidgets"');
-    expect(sibling).toContain('this.client.GET("/boards/{boardId}/widgets.json" as never');
+    expect(sibling).toContain('(init) => this.client.GET("/boards/{boardId}/widgets.json" as never');
+    expect(sibling).toContain("      ...init,\n");
     expect(sibling).toContain("options?.continuation,");
+    const walk = source.slice(source.indexOf("async list("), source.indexOf("async listPage("));
+    expect(walk).toContain('() => this.client.GET("/boards/{boardId}/widgets.json" as never');
+    expect(walk).not.toContain("...init");
     expect(sibling).not.toContain("maxItems");
   });
 

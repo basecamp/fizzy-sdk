@@ -38,7 +38,10 @@ func parseNextLink(linkHeader string) string {
 // Fizzy does not emit X-Total-Count headers. Pagination relies solely on Link headers.
 //
 // Security: Link headers are resolved against the current page URL and validated
-// for same-origin against the original request to prevent SSRF and token leakage.
+// for same-origin against the client's configured base URL, to prevent SSRF and
+// token leakage. The anchor is the base URL rather than httpResp.Request.URL:
+// after a redirect that is the redirected request, and a redirect off the
+// configured origin must not let that origin's Link be followed with credentials.
 func (c *Client) FollowPagination(ctx context.Context, httpResp *http.Response, firstPageCount, limit int) ([]json.RawMessage, error) {
 	if httpResp == nil {
 		return nil, nil
@@ -52,15 +55,18 @@ func (c *Client) FollowPagination(ctx context.Context, httpResp *http.Response, 
 		return nil, nil
 	}
 
-	// Require httpResp.Request.URL for same-origin validation.
+	// Require httpResp.Request.URL to resolve a relative Link against.
 	if httpResp.Request == nil || httpResp.Request.URL == nil {
-		return nil, fmt.Errorf("cannot follow pagination: response has no request URL (required for same-origin validation)")
+		return nil, fmt.Errorf("cannot follow pagination: response has no request URL (required to resolve the Link header)")
 	}
-	baseURL := httpResp.Request.URL.String()
+	answeredURL := httpResp.Request.URL.String()
+	// Every page is held to the configured base URL's origin, as a page read's
+	// is (nextPageURL, shared with the page siblings).
+	originURL := c.cfg.BaseURL
 
 	// Resolve the Link against the page it came from and validate same-origin
-	// before making any request (nextPageURL, shared with the page siblings).
-	nextURL, err := nextPageURL(baseURL, baseURL, httpResp.Header.Get("Link"))
+	// before making any request.
+	nextURL, err := nextPageURL(answeredURL, originURL, httpResp.Header.Get("Link"))
 	if err != nil {
 		return nil, err
 	}
@@ -90,9 +96,9 @@ func (c *Client) FollowPagination(ctx context.Context, httpResp *http.Response, 
 			break
 		}
 
-		// Resolved against the URL that answered, held to the first page's
+		// Resolved against the URL that answered, held to the configured
 		// origin; "" ends the walk.
-		nextURL, err = nextPageURL(resp.answeredURL, baseURL, resp.Headers.Get("Link"))
+		nextURL, err = nextPageURL(resp.answeredURL, originURL, resp.Headers.Get("Link"))
 		if err != nil {
 			return nil, err
 		}

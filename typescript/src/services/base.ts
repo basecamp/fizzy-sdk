@@ -35,6 +35,24 @@ const MAX_PAGES = 10_000;
 const CONTINUATION_HINT = "Pass the next string of an earlier Page unchanged.";
 
 /**
+ * Names the operation a continuation request continues, in the request's
+ * openapi-fetch `params` (which every middleware receives). A continuation's
+ * URL need not match any route the retry middleware can map back to an
+ * operation, so it reads the operation from here instead of re-inferring it
+ * from the URL. A symbol key never reaches the wire.
+ */
+export const CONTINUED_OPERATION: unique symbol = Symbol("fizzy.continuedOperation");
+
+/**
+ * The extra request options a page read hands its first request: the Request
+ * constructor openapi-fetch builds the request with, which records the URL
+ * the read asked for.
+ */
+export interface PageRequestInit {
+  Request: typeof Request;
+}
+
+/**
  * Checks a caller-held page continuation before anything is sent: it must
  * parse as an absolute URL (scheme and host) and be same-origin with the
  * configured base URL, so a tampered or foreign continuation never receives
@@ -201,7 +219,7 @@ export abstract class BaseService {
    */
   protected async requestPage<T>(
     info: OperationInfo,
-    fn: () => Promise<FetchResponse<T[]>>,
+    fn: (init: PageRequestInit) => Promise<FetchResponse<T[]>>,
     continuation?: string,
   ): Promise<Page<T>> {
     if (!this.baseUrl) {
@@ -214,9 +232,27 @@ export abstract class BaseService {
       );
     }
     const target = continuation ? continuationTarget(continuation, this.baseUrl) : undefined;
-    const send: () => Promise<FetchResponse<T[]>> = target
-      ? () => this.getContinuation<T[]>(target)
-      : fn;
+    // The URL the request was built for, recorded as openapi-fetch constructs
+    // it, before any middleware runs: a response a middleware synthesizes
+    // (new Response(...), even in place of sending) has an empty url.
+    let requestedUrl: string | undefined;
+    const init: PageRequestInit = {
+      Request: class extends Request {
+        constructor(...args: ConstructorParameters<typeof Request>) {
+          super(...args);
+          requestedUrl = this.url;
+        }
+
+        // openapi-fetch checks what a middleware returns with `instanceof`
+        // this constructor; a middleware's plain new Request(...) must pass.
+        static override [Symbol.hasInstance](value: unknown): boolean {
+          return value instanceof globalThis.Request;
+        }
+      },
+    };
+    const send = target
+      ? () => this.getContinuation<T[]>(target, info.operation, init)
+      : () => fn(init);
 
     const start = performance.now();
     let result: OperationResult = { durationMs: 0 };
@@ -235,8 +271,8 @@ export abstract class BaseService {
 
       // A relative next link resolves against the URL the response answered;
       // a synthesized response with no URL falls back to the URL the request
-      // was sent to.
-      const answeredUrl = response.url || target?.href || this.baseUrl || "";
+      // was built for.
+      const answeredUrl = response.url || requestedUrl || target?.href || "";
       // The next link must stay on the request's origin, which for every page
       // read is the configured base URL's (a continuation is checked against
       // it above). Never the answered URL: fetch follows redirects, so a
@@ -266,14 +302,20 @@ export abstract class BaseService {
    * GETs a validated continuation through the operation's ordinary client, so
    * every middleware (auth, hooks, cache, retry) sees the continuation itself.
    * openapi-fetch appends the path to the per-request `baseUrl` verbatim when
-   * no params are given, so origin + path + query is exactly the continuation.
+   * no path or query params are given, so origin + path + query is exactly the
+   * continuation. The params carry only the continued operation's name
+   * (CONTINUED_OPERATION), so the retry policy is that operation's.
    */
-  private getContinuation<D>(target: URL): Promise<FetchResponse<D>> {
+  private getContinuation<D>(target: URL, operation: string, init: PageRequestInit): Promise<FetchResponse<D>> {
     const get = this.client.GET as unknown as (
       path: string,
-      init: { baseUrl: string },
+      init: PageRequestInit & { baseUrl: string; params: { [CONTINUED_OPERATION]: string } },
     ) => Promise<FetchResponse<D>>;
-    return get(`${target.pathname}${target.search}`, { baseUrl: target.origin });
+    return get(`${target.pathname}${target.search}`, {
+      ...init,
+      baseUrl: target.origin,
+      params: { [CONTINUED_OPERATION]: operation },
+    });
   }
 
   private async followPagination<T>(
@@ -283,12 +325,15 @@ export abstract class BaseService {
   ): Promise<{ items: T[]; truncated: boolean }> {
     const allItems = [...firstPageItems];
     let response = initialResponse;
-    const initialUrl = initialResponse.url;
+    // Links are checked against the configured origin: fetch follows
+    // redirects, so the first page's answered URL can be foreign and must not
+    // vouch for a foreign Link. Only a service with no base URL falls back to it.
+    const origin = this.baseUrl ?? initialResponse.url;
 
     for (let page = 1; page < MAX_PAGES; page++) {
-      // A next link off the first page's origin is not followed: the walk
-      // stops there, reporting the list as truncated.
-      const link = resolveNextLink(response.headers.get("Link"), response.url, initialUrl);
+      // A next link off that origin is not followed: the walk stops there,
+      // reporting the list as truncated.
+      const link = resolveNextLink(response.headers.get("Link"), response.url, origin);
       if (!link || !link.sameOrigin) break;
 
       response = await this.fetchPage(link.url);

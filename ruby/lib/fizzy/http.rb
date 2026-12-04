@@ -141,10 +141,11 @@ module Fizzy
     # @param continuation [String, nil] a previous page's +next+; nil or empty
     #   reads the first page
     # @return [Page] this page's items, continuation and X-Total-Count
-    # @raise [UsageError] when the continuation is not an absolute same-origin URL
+    # @raise [UsageError] when the continuation is not an absolute same-origin
+    #   URL, or when the first page's +path+ is an absolute URL
     def read_page(path, params: {}, continuation: nil)
       if continuation.nil? || continuation == ""
-        url = build_url(path)
+        url = build_url(first_page_path!(path))
         response, items = fetch_page(url, params: params, page: 1)
       else
         url = validate_continuation!(continuation)
@@ -219,6 +220,24 @@ module Fizzy
       end
     rescue URI::Error
       raise Fizzy::UsageError.new("Page continuation is not a valid URL")
+    end
+
+    # The first page's +path+ must be a path on the configured base URL: an
+    # absolute URL would send this client's credentials to whatever host it
+    # names, past the origin check a continuation gets. Only a checked
+    # continuation may be absolute. The message does not echo the path, which
+    # may carry a token.
+    # @return [String] the path, unchanged
+    # @raise [UsageError] when it is not a String or carries a scheme and authority
+    def first_page_path!(path)
+      if !path.is_a?(String) || path.match?(%r{\A[a-z][a-z0-9+.-]*://}i)
+        raise Fizzy::UsageError.new(
+          "Page read path must be a path on the configured base URL, not an absolute URL; " \
+          "pass a page's next as the continuation"
+        )
+      end
+
+      path
     end
 
     # X-Total-Count as a non-negative Integer, or nil when it is absent or not

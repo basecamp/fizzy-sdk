@@ -23,6 +23,8 @@ class ConformanceRunner
     files = Dir.glob(File.join(@tests_dir, "*.json")).sort
     abort "No test files found in #{@tests_dir}" if files.empty?
 
+    self.class.self_check!
+
     files.each { |f| run_file(f) }
 
     puts "\n#{@passed} passed, #{@failed} failed, #{@skipped} skipped"
@@ -462,10 +464,49 @@ class ConformanceRunner
   end
 
   def origin_placeholder(url, base_url)
+    self.class.origin_placeholder(url, base_url)
+  end
+
+  DEFAULT_PORTS = { "http" => 80, "https" => 443 }.freeze
+
+  # +url+ with its origin written as {origin} when that origin is +base_url+'s,
+  # else +url+ unchanged. Origins compare normalised: scheme and host
+  # case-insensitively, and an explicit default port (:80 for http, :443 for
+  # https) the same as none. The rest of +url+ (path, query) is kept verbatim.
+  def self.origin_placeholder(url, base_url)
+    m = url.match(%r{\A([a-z][a-z0-9+.-]*)://([^/?#@]*)(/.*)?\z}im)
     base = URI.parse(base_url)
-    port = base.port && base.port != base.default_port ? ":#{base.port}" : ""
-    origin = "#{base.scheme.downcase}://#{base.host.downcase}#{port}"
-    url.start_with?("#{origin}/") ? "{origin}#{url.delete_prefix(origin)}" : url
+    same = m && m[3] && origin_key(m[1], m[2]) == [ base.scheme.downcase, base.host.downcase, base.port ]
+    same ? "{origin}#{m[3]}" : url
+  end
+
+  # [scheme, host, port] of an authority, the port defaulted from the scheme.
+  def self.origin_key(scheme, authority)
+    host, port = authority.match(/\A(\[[^\]]*\]|[^:]*)(?::(\d*))?\z/)&.captures
+    scheme = scheme.downcase
+    port = port.nil? || port.empty? ? DEFAULT_PORTS[scheme] : port.to_i
+    host && [ scheme, host.downcase, port ]
+  end
+
+  # The runner's own checks of the helpers above, run before any case so a
+  # broken helper fails the conformance run rather than mis-scoring it.
+  ORIGIN_PLACEHOLDER_CHECKS = [
+    [ "https://fizzy.do:443/1/b.json?page=2", "https://fizzy.do", "{origin}/1/b.json?page=2" ],
+    [ "http://localhost:80/1/b.json", "http://localhost", "{origin}/1/b.json" ],
+    [ "HTTP://LocalHost:9876/1/b.json", "http://localhost:9876", "{origin}/1/b.json" ],
+    [ "https://fizzy.do/1/b.json", "https://fizzy.do:443/", "{origin}/1/b.json" ],
+    [ "http://localhost:9877/1/b.json", "http://localhost:9876", "http://localhost:9877/1/b.json" ],
+    [ "https://fizzy.do/1/b.json", "http://fizzy.do", "https://fizzy.do/1/b.json" ],
+    [ "https://fizzy.do.evil.example/1/b.json", "https://fizzy.do", "https://fizzy.do.evil.example/1/b.json" ],
+    [ "https://user@fizzy.do/1/b.json", "https://fizzy.do", "https://user@fizzy.do/1/b.json" ],
+    [ "https://fizzy.do?page=2", "https://fizzy.do", "https://fizzy.do?page=2" ]
+  ].freeze
+
+  def self.self_check!
+    ORIGIN_PLACEHOLDER_CHECKS.each do |url, base_url, expected|
+      actual = origin_placeholder(url, base_url)
+      abort "runner self-check: origin_placeholder(#{url.inspect}, #{base_url.inspect}) = #{actual.inspect}, expected #{expected.inspect}" unless actual == expected
+    end
   end
 
   def symbolize_body(body)

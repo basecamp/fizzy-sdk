@@ -50,7 +50,8 @@ export class TagsService extends BaseService {
         resourceType: "tags",
         isMutation: false,
       },
-      () => this.client.GET("/tags.json" as never, {
+      (init) => this.client.GET("/tags.json" as never, {
+        ...init,
       } as never),
       options?.continuation,
     );

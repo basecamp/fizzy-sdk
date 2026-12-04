@@ -59,7 +59,8 @@ export class NotificationsService extends BaseService {
         resourceType: "notifications",
         isMutation: false,
       },
-      () => this.client.GET("/notifications.json" as never, {
+      (init) => this.client.GET("/notifications.json" as never, {
+        ...init,
       } as never),
       options?.continuation,
     );

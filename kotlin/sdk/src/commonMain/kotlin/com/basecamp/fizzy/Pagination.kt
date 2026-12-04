@@ -70,15 +70,16 @@ class ListResult<T>(
  * }
  * ```
  *
- * A page is an immutable value; iterating it iterates its [items].
+ * A page is an immutable value (it copies the items it is given); iterating it
+ * iterates its [items].
  */
-data class Page<T>(
-    /** This page's items, decoded exactly as the walking method decodes them. */
-    val items: List<T>,
+class Page<T>(
+    items: List<T>,
     /**
      * The continuation for the page after this one: the absolute URL of the
      * response's `Link: rel="next"` target, resolved against the URL the
-     * response answered and already checked to be on the request's origin.
+     * response answered and already checked to be on the configured base URL's
+     * origin.
      * Null on the last page.
      *
      * Treat it as opaque: persist it as a string and hand it back to the page
@@ -89,12 +90,27 @@ data class Page<T>(
      * The `X-Total-Count` header as an integer, or null when the response did
      * not carry one. Fizzy sends none today.
      */
-    val totalCount: Int?,
+    val totalCount: Long?,
 ) : Iterable<T> {
+    /**
+     * This page's items, decoded exactly as the walking method decodes them.
+     * A copy taken at construction, so changing the list passed in does not
+     * change the page.
+     */
+    val items: List<T> = items.toList()
+
     /** True when a further page exists, i.e. [next] is not null. */
     val hasNext: Boolean get() = next != null
 
     override fun iterator(): Iterator<T> = items.iterator()
+
+    override fun equals(other: Any?): Boolean =
+        this === other ||
+            (other is Page<*> && items == other.items && next == other.next && totalCount == other.totalCount)
+
+    override fun hashCode(): Int = (31 * items.hashCode() + next.hashCode()) * 31 + totalCount.hashCode()
+
+    override fun toString(): String = "Page(items=$items, next=$next, totalCount=$totalCount)"
 }
 
 /**
@@ -102,8 +118,8 @@ data class Page<T>(
  * integer (surrounding whitespace trimmed), or null when the header is absent
  * or anything else (a sign, a fraction, an overflow).
  */
-internal fun parsePageTotalCount(value: String?): Int? =
-    value?.trim()?.takeIf { it.isNotEmpty() && it.all { c -> c in '0'..'9' } }?.toIntOrNull()
+internal fun parsePageTotalCount(value: String?): Long? =
+    value?.trim()?.takeIf { it.isNotEmpty() && it.all { c -> c in '0'..'9' } }?.toLongOrNull()
 
 /**
  * Extracts the `rel="next"` URL from a Link header.

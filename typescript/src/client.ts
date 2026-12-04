@@ -16,6 +16,7 @@ import { isLocalhost } from "./security.js";
 import { parseNextLink, resolveURL, isSameOrigin, resolveNextLink } from "./pagination-utils.js";
 import { type AuthStrategy, bearerAuth } from "./auth-strategy.js";
 import { ETagCache } from "./cache/etag-cache.js";
+import { CONTINUED_OPERATION } from "./services/base.js";
 import { BoardsService } from "./generated/services/boards.js";
 import { CardsService } from "./generated/services/cards.js";
 import { ColumnsService } from "./generated/services/columns.js";
@@ -489,10 +490,15 @@ export function normalizeUrlPath(url: string): string {
   return normalizedPath;
 }
 
-function getRetryConfigForRequest(method: string, url: string): RetryConfig {
-  const normalizedPath = normalizeUrlPath(url);
-  const key = `${method.toUpperCase()}:${normalizedPath}`;
-  const operationName = PATH_TO_OPERATION[key];
+/**
+ * The retry policy of the operation a request belongs to: the one a page
+ * read's continuation names in its params (its URL need not map to any
+ * route), else the one its method and path map to.
+ */
+function getRetryConfigForRequest(method: string, url: string, params?: unknown): RetryConfig {
+  const continued = (params as { [CONTINUED_OPERATION]?: string } | undefined)?.[CONTINUED_OPERATION];
+  const operationName = continued
+    ?? PATH_TO_OPERATION[`${method.toUpperCase()}:${normalizeUrlPath(url)}`];
 
   if (operationName) {
     const opMeta = metadata.operations[operationName as keyof typeof metadata.operations];
@@ -525,8 +531,8 @@ function createRetryMiddleware(hooks?: FizzyHooks, authStrategy?: AuthStrategy):
       return request;
     },
 
-    async onResponse({ request, response }) {
-      const retryConfig = getRetryConfigForRequest(request.method, request.url);
+    async onResponse({ request, response, params }) {
+      const retryConfig = getRetryConfigForRequest(request.method, request.url, params);
       const requestId = request.headers.get("X-Request-Id");
       const cleanupBody = () => { if (requestId) bodyCache.delete(requestId); };
 

@@ -628,6 +628,12 @@ func readPages[T any](tc TestCase, call func(continuation string) (*fizzy.Page[T
 // generated page sibling. An unknown page operation fails the case rather
 // than falling through to the generic list path.
 func executePage(ctx context.Context, client *fizzy.Client, tc TestCase) *ExecResult {
+	// A page sibling builds its first request from its own path parameters,
+	// as its list method does; the Go siblings take no filters, so a case's
+	// queryParams would have nowhere to go. Refuse one rather than drop it.
+	if len(tc.QueryParams) > 0 {
+		return &ExecResult{err: fmt.Errorf("page case %q has queryParams, which the Go page dispatch does not pass", tc.Name)}
+	}
 	account := client.ForAccount(paramStr(tc.PathParams["accountId"]))
 	switch tc.Operation {
 	case "ListBoardsPage":

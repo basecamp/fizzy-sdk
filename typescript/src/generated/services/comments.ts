@@ -62,8 +62,9 @@ export class CommentsService extends BaseService {
         resourceType: "comments",
         isMutation: false,
       },
-      () => this.client.GET("/cards/{cardNumber}/comments.json" as never, {
+      (init) => this.client.GET("/cards/{cardNumber}/comments.json" as never, {
         params: { path: { cardNumber } },
+        ...init,
       } as never),
       options?.continuation,
     );

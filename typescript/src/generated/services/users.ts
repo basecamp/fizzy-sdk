@@ -59,7 +59,8 @@ export class UsersService extends BaseService {
         resourceType: "users",
         isMutation: false,
       },
-      () => this.client.GET("/users.json" as never, {
+      (init) => this.client.GET("/users.json" as never, {
+        ...init,
       } as never),
       options?.continuation,
     );

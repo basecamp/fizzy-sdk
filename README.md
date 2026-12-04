@@ -68,7 +68,9 @@ let boards = try await account.boards.list()
 // One page at a time: `next` is a plain String? to persist and pass back
 // (nil or "" reads the first page).
 let page = try await client.boards.listPage(accountId: "12345")
-let more = try await client.boards.listPage(accountId: "12345", continuation: page.next)
+if let next = page.next {
+    let more = try await client.boards.listPage(accountId: "12345", continuation: next)
+}
 ```
 
 ### Kotlin
@@ -124,7 +126,10 @@ develop loop.
 ## Single-page reads
 
 Every list operation the spec marks `Link`-paginated (`x-fizzy-pagination` style
-`link`, thirteen today) walks its pages for you. Each also has a **page sibling** that
+`link`, thirteen today) has a way to read every page: the list method walks them in
+TypeScript, Ruby, Swift and Kotlin, while Go's list method reads one page and
+`GetAll` / `FollowPagination` walk, and Rust's `list()` returns the first `Page`
+for `next_page`, `pages` or `items` to walk on. Each also has a **page sibling** that
 reads exactly one page and hands back a continuation for the next: the seam a
 stale-while-revalidate cache, an infinite-scroll view or an agent reading until it has
 enough needs. The sibling is named after the walking method with `Page` appended in
@@ -180,11 +185,10 @@ END
 - **Hooks.** A page read fires the operation and request hooks, named as the walking
   operation, but never the per-page pagination hook (Ruby's `on_paginate` and its
   equivalents), whether it reads the first page or follows a continuation.
-- **Shared first request and link resolution.** The walk reads its first page with
-  the sibling's request and resolves `Link` the same way. The sibling checks the
-  issued next against the origin it sent the request to; some walks (TypeScript,
-  Kotlin, Go) check against the URL that answered, which differs only after a
-  cross-origin redirect.
+- **One code path.** The walk reads its first page with the sibling's request and
+  follows `Link` with the same resolution and the same origin check, against the
+  origin the request was sent to (the configured base URL's), never a URL a redirect
+  answered from, so the two cannot disagree about what the next page is.
 
 The `page-read` cases in `conformance/tests/pagination.json` hold every SDK to this.
 The same contract, with the same names, is in basecamp-sdk's SPEC.md §8

@@ -377,6 +377,61 @@ func TestWalksShareNextLinkResolution(t *testing.T) {
 	})
 }
 
+// A redirect off the configured origin must not let that origin's Link be
+// followed: the walks hold every page to the origin the walk started on (the
+// configured base URL), not to the URL that answered after the redirect.
+func TestWalksRefuseNextLinkAfterCrossOriginRedirect(t *testing.T) {
+	newRedirect := func(t *testing.T, to string) *httptest.Server {
+		t.Helper()
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, to+r.URL.RequestURI(), http.StatusFound)
+		}))
+		t.Cleanup(s.Close)
+		return s
+	}
+	t.Run("GetAll", func(t *testing.T) {
+		other := newPageServer(t, pageReply{
+			headers: map[string]string{"Link": `<boards.json?page=2>; rel="next"`},
+			body:    "[" + boardJSON + "]",
+		})
+		server := newRedirect(t, other.URL)
+		_, err := pageClient(server.URL).GetAll(context.Background(), "/boards.json")
+		if err == nil || !strings.Contains(err.Error(), "pagination Link header points to different origin") {
+			t.Fatalf("expected the cross-origin Link error, got %v", err)
+		}
+		assertRequests(t, other, "/999/boards.json")
+	})
+	t.Run("FollowPagination", func(t *testing.T) {
+		other := newPageServer(t,
+			pageReply{
+				headers: map[string]string{"Link": `<boards.json?page=2>; rel="next"`},
+				body:    "[" + boardJSON + "]",
+			},
+			pageReply{body: "[" + boardJSON + "]"},
+		)
+		server := newRedirect(t, other.URL)
+		// A real redirected response: Request.URL is the redirected request's.
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, server.URL+"/999/boards.json", nil)
+		if err != nil {
+			t.Fatalf("request: %v", err)
+		}
+		httpResp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("GET: %v", err)
+		}
+		_ = httpResp.Body.Close()
+		if got := httpResp.Request.URL.String(); !strings.HasPrefix(got, other.URL) {
+			t.Fatalf("Request.URL = %q, want the redirect target", got)
+		}
+		account := pageClient(server.URL)
+		items, err := account.parent.FollowPagination(context.Background(), httpResp, 1, 0)
+		if err == nil || !strings.Contains(err.Error(), "pagination Link header points to different origin") {
+			t.Fatalf("expected the cross-origin Link error, got %d items, %v", len(items), err)
+		}
+		assertRequests(t, other, "/999/boards.json")
+	})
+}
+
 func mustParseURL(t *testing.T, raw string) *url.URL {
 	t.Helper()
 	u, err := url.Parse(raw)

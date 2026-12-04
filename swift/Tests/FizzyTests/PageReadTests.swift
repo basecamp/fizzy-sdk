@@ -79,12 +79,13 @@ private final class OperationRecorder: FizzyHooks, @unchecked Sendable {
 }
 
 private func makeClient(
-    _ transport: PageTransport, hooks: (any FizzyHooks)? = nil, enableRetry: Bool = false
+    _ transport: PageTransport, hooks: (any FizzyHooks)? = nil, enableRetry: Bool = false,
+    enableCache: Bool = false
 ) -> FizzyClient {
     FizzyClient(
         tokenProvider: StaticTokenProvider("test-token"),
         userAgent: "test/1.0",
-        config: FizzyConfig(baseURL: origin, enableRetry: enableRetry),
+        config: FizzyConfig(baseURL: origin, enableRetry: enableRetry, enableCache: enableCache),
         hooks: hooks,
         transport: transport
     )
@@ -297,6 +298,85 @@ struct PageReadTests {
             _ = try await boards.listPage(accountId: "999", continuation: "http://localhost:1/999/boards.json?page=2")
         }
         #expect(transport.requests.isEmpty)
+    }
+
+    @Test("Refusal messages never echo the continuation, which may carry a token")
+    func refusalsDoNotEchoContinuation() async {
+        let transport = PageTransport { _, _ in ok([boardJSON(1)]) }
+        let boards = makeClient(transport).boards
+        let secret = "s3cr3t-token-marker"
+        let continuations = [
+            "/999/boards.json?page=2&token=\(secret)",
+            "boards.json?token=\(secret)",
+            "https://evil.example.com/999/\(secret)/boards.json?page=2&token=\(secret)",
+            "https://user:\(secret)@evil.example.com/999/boards.json?page=2",
+            "https://fizzy.do:8443/999/boards.json?token=\(secret)",
+        ]
+        for continuation in continuations {
+            do {
+                _ = try await boards.listPage(accountId: "999", continuation: continuation)
+                Issue.record("expected a usage error for \(continuation)")
+            } catch let error as FizzyError {
+                guard case .usage = error else {
+                    Issue.record("expected .usage, got \(error)")
+                    continue
+                }
+                for text in [error.message, error.hint ?? "", "\(error)", error.localizedDescription] {
+                    #expect(!text.contains(secret), "\(text)")
+                    #expect(!text.contains(continuation), "\(text)")
+                }
+            } catch {
+                Issue.record("expected FizzyError.usage, got \(error)")
+            }
+        }
+        #expect(transport.requests.isEmpty)
+    }
+
+    @Test("A cached 304 keeps the cached page's Link and X-Total-Count")
+    func notModifiedKeepsPageHeaders() async throws {
+        let transport = PageTransport { _, index in
+            if index == 1 {
+                return ok([boardJSON(1)], headers: [
+                    "ETag": "\"v1\"", "Link": "</999/boards.json?page=2>; rel=\"next\"", "X-Total-Count": "42",
+                ])
+            }
+            return ([Any](), 304, ["ETag": "\"v1\""], nil)
+        }
+        let boards = makeClient(transport, enableCache: true).boards
+
+        let first = try await boards.listPage(accountId: "999")
+        let second = try await boards.listPage(accountId: "999")
+
+        #expect(transport.requests.count == 2)
+        #expect(transport.requests[1].value(forHTTPHeaderField: "If-None-Match") == "\"v1\"",
+                "the second read must be answered from the cache")
+        #expect(second.items.map(\.id) == ["1"])
+        #expect(first.next == "\(origin)/999/boards.json?page=2")
+        #expect(second.next == first.next)
+        #expect(second.totalCount == 42)
+    }
+
+    @Test("A 304's own Link and X-Total-Count win over the cached ones")
+    func notModifiedOwnHeadersWin() async throws {
+        let transport = PageTransport { _, index in
+            if index == 1 {
+                return ok([boardJSON(1)], headers: [
+                    "ETag": "\"v1\"", "Link": "</999/boards.json?page=2>; rel=\"next\"", "X-Total-Count": "42",
+                ])
+            }
+            return ([Any](), 304, [
+                "ETag": "\"v1\"", "link": "</999/boards.json?page=3>; rel=\"next\"", "x-total-count": "7",
+            ], nil)
+        }
+        let boards = makeClient(transport, enableCache: true).boards
+
+        _ = try await boards.listPage(accountId: "999")
+        let second = try await boards.listPage(accountId: "999")
+
+        #expect(transport.requests[1].value(forHTTPHeaderField: "If-None-Match") == "\"v1\"")
+        #expect(second.items.map(\.id) == ["1"])
+        #expect(second.next == "\(origin)/999/boards.json?page=3")
+        #expect(second.totalCount == 7)
     }
 
     @Test("Relative continuations are refused with a usage error before any request")

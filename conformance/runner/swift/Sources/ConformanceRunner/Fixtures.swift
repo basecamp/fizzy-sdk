@@ -203,4 +203,20 @@ struct Assertion: Decodable, Sendable {
     let index: Int?
 
     var fieldPath: String { path ?? "" }
+
+    private enum CodingKeys: String, CodingKey {
+        case type, expected, path, min, index
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        type = try container.decode(String.self, forKey: .type)
+        // Synthesized decoding (decodeIfPresent) reads an explicit
+        // `"expected": null` as nil, the same as a missing key. Keep them apart:
+        // present-and-null is `.null`, absent is nil.
+        expected = container.contains(.expected) ? try container.decode(JSON.self, forKey: .expected) : nil
+        path = try container.decodeIfPresent(String.self, forKey: .path)
+        min = try container.decodeIfPresent(Int.self, forKey: .min)
+        index = try container.decodeIfPresent(Int.self, forKey: .index)
+    }
 }

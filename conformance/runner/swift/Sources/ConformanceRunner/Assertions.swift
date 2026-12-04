@@ -297,9 +297,10 @@ func evaluateAssertions(
         case "responseMeta" where dispatch.page != nil:
             // A page read: every key reads the last Page, so an explicit null
             // (next, totalCount) is a value the page reported, never a field
-            // the arm left unset. A JSON null `expected` decodes as nil.
+            // the arm left unset. Only an explicit JSON null asserts absence;
+            // a missing `expected` is refused (see pageMetaMismatch).
             let page = dispatch.page!
-            let expected = assertion.expected.flatMap { $0 == .null ? nil : $0 }
+            let expected: JSON?? = assertion.expected.map { $0 == .null ? nil : $0 }
             let actual: JSON? = switch assertion.fieldPath {
             case "itemCount": .int(Int64(page.itemCount))
             case "hasNext": .bool(page.hasNext)
@@ -310,8 +311,10 @@ func evaluateAssertions(
             if actual == .string("\u{0}unknown") {
                 return .fail("Unknown page response meta field: \(assertion.fieldPath)")
             }
-            if actual != expected {
-                return .fail("Expected meta.\(assertion.fieldPath) = \(expected?.display ?? "null"), got \(actual?.display ?? "null")")
+            if let failure = pageMetaMismatch(
+                assertion.fieldPath, expected: expected, actual: actual, display: { $0?.display ?? "null" }
+            ) {
+                return .fail(failure)
             }
 
         case "responseMeta":

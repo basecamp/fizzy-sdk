@@ -74,7 +74,8 @@ export class BoardsService extends BaseService {
         resourceType: "boards",
         isMutation: false,
       },
-      () => this.client.GET("/boards.json" as never, {
+      (init) => this.client.GET("/boards.json" as never, {
+        ...init,
       } as never),
       options?.continuation,
     );

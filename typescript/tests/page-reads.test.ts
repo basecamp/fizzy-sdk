@@ -227,11 +227,15 @@ describe("boards.listPage", () => {
     ["an unparseable continuation", "not a url"],
   ])("refuses %s with a usage error before any request or hook", async (_label, continuation) => {
     const operations: string[] = [];
+    const requests: string[] = [];
     client = createFizzyClient({
       accessToken: "test-token",
       baseUrl: BASE_URL,
       enableRetry: false,
-      hooks: { onOperationStart: (info) => operations.push(info.operation) },
+      hooks: {
+        onOperationStart: (info) => operations.push(info.operation),
+        onRequestStart: (info) => requests.push(info.url),
+      },
     });
     const seen = serve([() => HttpResponse.json([board(1)])]);
 
@@ -240,6 +244,7 @@ describe("boards.listPage", () => {
     expect(err.code).toBe("usage");
     expect(seen).toHaveLength(0);
     expect(operations).toEqual([]);
+    expect(requests).toEqual([]);
   });
 
   it.each([
@@ -286,6 +291,42 @@ describe("boards.listPage", () => {
     expect(page.items.map((b) => b.id)).toEqual(["2"]);
   });
 
+  it.each([
+    ["in place of sending it", "onRequest"],
+    ["after it was answered", "onResponse"],
+  ] as const)("resolves a relative next link on a response a middleware synthesized %s against the requested URL", async (_label, hook) => {
+    const synthesized = () => {
+      const response = new Response(JSON.stringify([board(1)]), {
+        headers: { "Content-Type": "application/json", Link: `<?page=2>; rel="next"` },
+      });
+      expect(response.url).toBe("");
+      return response;
+    };
+    client.raw.use(hook === "onRequest"
+      ? { onRequest: () => synthesized() }
+      : { onResponse: () => synthesized() });
+    serve([() => HttpResponse.json([board(9)])]);
+
+    const page = await client.boards.listPage();
+
+    expect(page.items.map((b) => b.id)).toEqual(["1"]);
+    expect(page.next).toBe(`${BASE_URL}/boards.json?page=2`);
+  });
+
+  it("retries a continuation with no route mapping under the continued operation's policy", async () => {
+    client = createFizzyClient({ accessToken: "test-token", baseUrl: BASE_URL, enableRetry: true });
+    const continuation = `${BASE_URL}/boards/archive.json?page=2`;
+    const seen = serve([
+      () => HttpResponse.json({ error: "boom" }, { status: 500 }),
+      () => HttpResponse.json([board(2)]),
+    ]);
+
+    const page = await client.boards.listPage({ continuation });
+
+    expect(seen.map((s) => s.url)).toEqual([continuation, continuation]);
+    expect(page.items.map((b) => b.id)).toEqual(["2"]);
+  });
+
   it("resolves a relative next link on a cached 304 against the URL it answered", async () => {
     client = createFizzyClient({ accessToken: "test-token", baseUrl: BASE_URL, enableRetry: false, enableCache: true });
     const link = { Link: `<boards.json?page=2>; rel="next"` };
@@ -300,6 +341,26 @@ describe("boards.listPage", () => {
     expect(seen[1]!.ifNoneMatch).toBe('"v1"');
     expect(cached.items.map((b) => b.id)).toEqual(["1"]);
     expect(cached.next).toBe(`${BASE_URL}/boards.json?page=2`);
+  });
+
+  it("stops the walk at a next link on the origin a redirect answered from", async () => {
+    const seen: string[] = [];
+    server.use(
+      http.all(`${ORIGIN}/*`, ({ request }) => {
+        seen.push(request.url);
+        return new HttpResponse(null, { status: 302, headers: { Location: `${EVIL_ORIGIN}/999/boards.json` } });
+      }),
+      http.all(`${EVIL_ORIGIN}/*`, ({ request }) => {
+        seen.push(request.url);
+        return HttpResponse.json([board(1)], { headers: { Link: `</999/boards.json?page=2>; rel="next"` } });
+      }),
+    );
+
+    const all = await client.boards.list();
+
+    expect(seen).toEqual([`${BASE_URL}/boards.json`, `${EVIL_ORIGIN}/999/boards.json`]);
+    expect(all.map((b) => b.id)).toEqual(["1"]);
+    expect(all.meta.truncated).toBe(true);
   });
 
   it("leaves the walk following the same links and stopping at a cross-origin one", async () => {

@@ -21,6 +21,9 @@ package final class HTTPClient: Sendable {
 
     private static let maxJitterMs: UInt64 = 100
     private static let defaultBaseDelayMs: UInt64 = 1_000
+    /// Headers that describe a cached body and are replayed on a 304 that
+    /// omits them: a page's continuation and its total count.
+    private static let cachedBodyHeaders = ["Link", "X-Total-Count"]
 
     package init(
         transport: any Transport,
@@ -98,17 +101,25 @@ package final class HTTPClient: Sendable {
 
                 let durationMs = Int((CFAbsoluteTimeGetCurrent() - startTime) * 1000)
 
-                // Handle 304 Not Modified -- return cached data with a synthetic 200 response
+                // Handle 304 Not Modified -- return cached data with a synthetic 200 response.
+                // The 304's headers win; a body header it omits (a page's Link or
+                // X-Total-Count) comes from the cached 200, so a repeated page read
+                // still reports the cached page's continuation.
                 if httpResponse.statusCode == 304, let cache, let cached = cache.data(for: url) {
                     safeInvokeHooks {
                         $0.onRequestEnd(info, result: RequestResult(
                             statusCode: 200, durationMs: durationMs, fromCache: true))
                     }
+                    var headerFields = httpResponse.allHeaderFields as? [String: String] ?? [:]
+                    for (name, value) in cache.headers(for: url) ?? [:]
+                    where httpResponse.value(forHTTPHeaderField: name) == nil {
+                        headerFields[name] = value
+                    }
                     let syntheticResponse = HTTPURLResponse(
                         url: httpResponse.url ?? requestURL,
                         statusCode: 200,
                         httpVersion: "HTTP/1.1",
-                        headerFields: httpResponse.allHeaderFields as? [String: String] ?? [:]
+                        headerFields: headerFields
                     )!
                     return (cached, syntheticResponse)
                 }
@@ -116,7 +127,13 @@ package final class HTTPClient: Sendable {
                 // Cache successful GET responses with ETag
                 if method == "GET", httpResponse.statusCode == 200,
                    let cache, let etag = httpResponse.value(forHTTPHeaderField: "ETag") {
-                    cache.store(url: url, data: data, etag: etag)
+                    var bodyHeaders: [String: String] = [:]
+                    for name in Self.cachedBodyHeaders {
+                        if let value = httpResponse.value(forHTTPHeaderField: name) {
+                            bodyHeaders[name] = value
+                        }
+                    }
+                    cache.store(url: url, data: data, etag: etag, headers: bodyHeaders)
                 }
 
                 safeInvokeHooks {

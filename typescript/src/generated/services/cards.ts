@@ -143,8 +143,9 @@ export class CardsService extends BaseService {
         resourceType: "activities",
         isMutation: false,
       },
-      () => this.client.GET("/activities.json" as never, {
+      (init) => this.client.GET("/activities.json" as never, {
         params: { query: { "creator_ids[]": options?.creatorIds, "board_ids[]": options?.boardIds } },
+        ...init,
       } as never),
       options?.continuation,
     );
@@ -187,8 +188,9 @@ export class CardsService extends BaseService {
         resourceType: "closed_cards",
         isMutation: false,
       },
-      () => this.client.GET("/boards/{boardId}/columns/closed.json" as never, {
+      (init) => this.client.GET("/boards/{boardId}/columns/closed.json" as never, {
         params: { path: { boardId } },
+        ...init,
       } as never),
       options?.continuation,
     );
@@ -231,8 +233,9 @@ export class CardsService extends BaseService {
         resourceType: "postponed_cards",
         isMutation: false,
       },
-      () => this.client.GET("/boards/{boardId}/columns/not_now.json" as never, {
+      (init) => this.client.GET("/boards/{boardId}/columns/not_now.json" as never, {
         params: { path: { boardId } },
+        ...init,
       } as never),
       options?.continuation,
     );
@@ -275,8 +278,9 @@ export class CardsService extends BaseService {
         resourceType: "stream_cards",
         isMutation: false,
       },
-      () => this.client.GET("/boards/{boardId}/columns/stream.json" as never, {
+      (init) => this.client.GET("/boards/{boardId}/columns/stream.json" as never, {
         params: { path: { boardId } },
+        ...init,
       } as never),
       options?.continuation,
     );
@@ -319,8 +323,9 @@ export class CardsService extends BaseService {
         resourceType: "column_cards",
         isMutation: false,
       },
-      () => this.client.GET("/boards/{boardId}/columns/{columnId}/cards.json" as never, {
+      (init) => this.client.GET("/boards/{boardId}/columns/{columnId}/cards.json" as never, {
         params: { path: { boardId, columnId } },
+        ...init,
       } as never),
       options?.continuation,
     );
@@ -365,8 +370,9 @@ export class CardsService extends BaseService {
         resourceType: "cards",
         isMutation: false,
       },
-      () => this.client.GET("/cards.json" as never, {
+      (init) => this.client.GET("/cards.json" as never, {
         params: { query: { "board_ids[]": options?.boardIds, "tag_ids[]": options?.tagIds, "assignee_ids[]": options?.assigneeIds, "creator_ids[]": options?.creatorIds, "closer_ids[]": options?.closerIds, "card_ids[]": options?.cardIds, "column_ids[]": options?.columnIds, "indexed_by": options?.indexedBy, "sorted_by": options?.sortedBy, "assignment_status": options?.assignmentStatus, "creation": options?.creation, "closure": options?.closure, "terms[]": options?.terms } },
+        ...init,
       } as never),
       options?.continuation,
     );
@@ -773,8 +779,9 @@ export class CardsService extends BaseService {
         resourceType: "searchcards",
         isMutation: false,
       },
-      () => this.client.GET("/search.json" as never, {
+      (init) => this.client.GET("/search.json" as never, {
         params: { query: { "q": options?.q } },
+        ...init,
       } as never),
       options?.continuation,
     );

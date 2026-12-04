@@ -7,6 +7,8 @@ import com.basecamp.fizzy.generated.services.ListCardsPageOptions
 import com.basecamp.fizzy.services.BaseService
 import io.ktor.client.engine.mock.*
 import io.ktor.http.*
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -86,15 +88,16 @@ class PageReadTest {
 
         val page = client.forAccount("999").boards.listPage()
 
-        assertEquals(42, page.totalCount)
+        assertEquals(42L, page.totalCount)
         assertEquals(1, recorded.urls.size)
         client.close()
     }
 
     @Test
     fun onlyANonNegativeDecimalTotalCountCounts() {
-        assertEquals(42, parsePageTotalCount(" 42 "))
-        assertEquals(0, parsePageTotalCount("0"))
+        assertEquals(42L, parsePageTotalCount(" 42 "))
+        assertEquals(0L, parsePageTotalCount("0"))
+        assertEquals(3_000_000_000L, parsePageTotalCount("3000000000"))
         assertNull(parsePageTotalCount(null))
         assertNull(parsePageTotalCount(""))
         assertNull(parsePageTotalCount("-1"))
@@ -218,6 +221,67 @@ class PageReadTest {
         client.close()
     }
 
+    /** Reaches the streaming walk, which no generated method calls. */
+    private class FlowProbe(client: AccountClient) : BaseService(client) {
+        fun boards(): Flow<String> = requestPaginatedAsFlow(
+            OperationInfo("Boards", "ListBoards", "board", false, null, null),
+            { httpGet("/boards.json", operationName = "ListBoards") },
+        ) { listOf(it) }
+    }
+
+    /** The first request redirects off the base URL's origin; the page there links within its own. */
+    private fun redirectingOffOrigin(recorded: Recorded) = mockClient(recorded) { request ->
+        when (request.url.host) {
+            "fizzy.do" -> respond(
+                content = "",
+                status = HttpStatusCode.Found,
+                headers = headersOf(HttpHeaders.Location, "https://elsewhere.example.com/999/boards.json"),
+            )
+            else -> json("[]", "Link" to """</999/boards.json?page=2>; rel="next"""")
+        }
+    }
+
+    @Test
+    fun theWalkRefusesANextLinkOnTheOriginARedirectLandedOn() = runTest {
+        val recorded = Recorded()
+        val client = redirectingOffOrigin(recorded)
+
+        val error = assertFailsWith<FizzyException.Validation> { client.forAccount("999").boards.list() }
+
+        assertTrue(error.message!!.startsWith("Cross-origin pagination link rejected: https://elsewhere.example.com/999/boards.json?page=2 "), error.message)
+        assertEquals(listOf("$origin/999/boards.json", "https://elsewhere.example.com/999/boards.json"), recorded.urls)
+        client.close()
+    }
+
+    @Test
+    fun theStreamingWalkRefusesANextLinkOnTheOriginARedirectLandedOn() = runTest {
+        val recorded = Recorded()
+        val client = redirectingOffOrigin(recorded)
+
+        val error = assertFailsWith<FizzyException.Validation> { FlowProbe(client.forAccount("999")).boards().toList() }
+
+        assertTrue(error.message!!.startsWith("Cross-origin pagination link rejected: https://elsewhere.example.com/999/boards.json?page=2 "), error.message)
+        assertEquals(listOf("$origin/999/boards.json", "https://elsewhere.example.com/999/boards.json"), recorded.urls)
+        client.close()
+    }
+
+    @Test
+    fun theStreamingWalkFollowsASameOriginNextLink() = runTest {
+        val recorded = Recorded()
+        val client = mockClient(recorded) { request ->
+            when (request.url.parameters["page"]) {
+                null -> json("[1]", "Link" to """<boards.json?page=2>; rel="next"""")
+                else -> json("[2]")
+            }
+        }
+
+        val bodies = FlowProbe(client.forAccount("999")).boards().toList()
+
+        assertEquals(listOf("[1]", "[2]"), bodies)
+        assertEquals(listOf("$origin/999/boards.json", "$origin/999/boards.json?page=2"), recorded.urls)
+        client.close()
+    }
+
     @Test
     fun crossOriginContinuationsAreRefusedBeforeAnyRequest() = runTest {
         val recorded = Recorded()
@@ -293,6 +357,21 @@ class PageReadTest {
         assertEquals(listOf("b1", "b2"), all.map { it.id })
         assertEquals(listOf("$origin/999/boards.json", "$origin/999/boards.json?page=2"), recorded.urls)
         client.close()
+    }
+
+    @Test
+    fun aPageSnapshotsItsItems() {
+        val source = mutableListOf(1, 2)
+        val page = Page(source, null, null)
+
+        source += 3
+        source[0] = 9
+
+        assertEquals(listOf(1, 2), page.items)
+        assertEquals(listOf(1, 2), page.toList())
+        assertEquals(Page(listOf(1, 2), null, null), page)
+        assertEquals(Page(listOf(1, 2), null, null).hashCode(), page.hashCode())
+        assertFalse(Page(listOf(1, 2), "https://fizzy.do/999/boards.json?page=2", null) == page)
     }
 
     @Test

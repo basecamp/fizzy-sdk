@@ -976,7 +976,9 @@ function generateMethodBody(op: ParsedOperation, pageRead?: "requestPage"): stri
   lines.push(`${indent}  },`);
 
   // Build the fetch call
-  lines.push(`${indent}  () => this.client.${op.httpMethod}("${op.path}" as never, {`);
+  // A page read hands its first request the PageRequestInit (the recording
+  // Request constructor) to spread into the request options.
+  lines.push(`${indent}  (${pageRead ? "init" : ""}) => this.client.${op.httpMethod}("${op.path}" as never, {`);
 
   const fetchOpts: string[] = [];
 
@@ -1015,6 +1017,9 @@ function generateMethodBody(op: ParsedOperation, pageRead?: "requestPage"): stri
 
   for (const opt of fetchOpts) {
     lines.push(`${opt},`);
+  }
+  if (pageRead) {
+    lines.push(`${indent}    ...init,`);
   }
 
   lines.push(`${indent}  } as never),`);

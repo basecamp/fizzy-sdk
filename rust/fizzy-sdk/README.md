@@ -161,8 +161,9 @@ cover, `get_all` reads every page as raw JSON.
 Each of those thirteen also has a page sibling, named with `_page` (`boards().list_page`,
 `cards().list_column_cards_page`, …), that sends exactly one request and never follows.
 `Page::next()` is the continuation: the next page's absolute URL as a plain string, to store
-and hand back later. `None` or an empty string reads the first page; a continuation that is
-not an absolute URL on the base URL's origin is refused as a usage error before anything is
+and hand back later; it is `None` on the last page, which is where a caller stops. An absent or
+empty continuation passed to a page sibling reads the first page; a continuation that is not an
+absolute URL on the base URL's origin is refused as a usage error before anything is
 sent, and its filters are ignored, since the continuation carries the query it continues.
 
 ```rust,no_run
