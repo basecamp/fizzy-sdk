@@ -78,6 +78,25 @@ func (s *CardsService) ListActivities(ctx context.Context, path string) ([]gener
 	return result, resp, nil
 }
 
+// ListActivitiesPage reads one page of what ListActivities reads: exactly one request, that page's
+// items, and a continuation for the page after it (README, "Single-page
+// reads"). An empty continuation means the first page: the request
+// ListActivities sends. A non-empty continuation, a previous Page.Next, is fetched
+// verbatim, and path and any filters are ignored. It must be an absolute URL on the
+// client's base-URL origin, or ListActivitiesPage fails with a usage error before any request.
+// For the first page, path must be an API path, not an absolute URL: a URL
+// is read only as a continuation, whose origin is checked.
+func (s *CardsService) ListActivitiesPage(ctx context.Context, path string, continuation string) (*Page[generated.Activity], error) {
+	if continuation == "" {
+		if err := checkPagePath(path); err != nil {
+			return nil, err
+		}
+	}
+	return readPage(ctx, s.client.parent, continuation, func(ctx context.Context) ([]generated.Activity, *Response, error) {
+		return s.ListActivities(ctx, path)
+	})
+}
+
 // List returns cards.
 func (s *CardsService) List(ctx context.Context, path string) ([]generated.Card, *Response, error) {
 	if path == "" {
@@ -94,6 +113,25 @@ func (s *CardsService) List(ctx context.Context, path string) ([]generated.Card,
 	return result, resp, nil
 }
 
+// ListPage reads one page of what List reads: exactly one request, that page's
+// items, and a continuation for the page after it (README, "Single-page
+// reads"). An empty continuation means the first page: the request
+// List sends. A non-empty continuation, a previous Page.Next, is fetched
+// verbatim, and path and any filters are ignored. It must be an absolute URL on the
+// client's base-URL origin, or ListPage fails with a usage error before any request.
+// For the first page, path must be an API path, not an absolute URL: a URL
+// is read only as a continuation, whose origin is checked.
+func (s *CardsService) ListPage(ctx context.Context, path string, continuation string) (*Page[generated.Card], error) {
+	if continuation == "" {
+		if err := checkPagePath(path); err != nil {
+			return nil, err
+		}
+	}
+	return readPage(ctx, s.client.parent, continuation, func(ctx context.Context) ([]generated.Card, *Response, error) {
+		return s.List(ctx, path)
+	})
+}
+
 // ListColumnCards returns cards.
 func (s *CardsService) ListColumnCards(ctx context.Context, boardID string, columnID string, path string) ([]generated.Card, *Response, error) {
 	if path == "" {
@@ -108,6 +146,25 @@ func (s *CardsService) ListColumnCards(ctx context.Context, boardID string, colu
 		return nil, resp, err
 	}
 	return result, resp, nil
+}
+
+// ListColumnCardsPage reads one page of what ListColumnCards reads: exactly one request, that page's
+// items, and a continuation for the page after it (README, "Single-page
+// reads"). An empty continuation means the first page: the request
+// ListColumnCards sends. A non-empty continuation, a previous Page.Next, is fetched
+// verbatim, and boardID, columnID, path and any filters are ignored. It must be an absolute URL on the
+// client's base-URL origin, or ListColumnCardsPage fails with a usage error before any request.
+// For the first page, path must be an API path, not an absolute URL: a URL
+// is read only as a continuation, whose origin is checked.
+func (s *CardsService) ListColumnCardsPage(ctx context.Context, boardID string, columnID string, path string, continuation string) (*Page[generated.Card], error) {
+	if continuation == "" {
+		if err := checkPagePath(path); err != nil {
+			return nil, err
+		}
+	}
+	return readPage(ctx, s.client.parent, continuation, func(ctx context.Context) ([]generated.Card, *Response, error) {
+		return s.ListColumnCards(ctx, boardID, columnID, path)
+	})
 }
 
 // MarkRead performs the MarkRead operation on a card.

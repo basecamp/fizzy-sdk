@@ -61,6 +61,25 @@ func (s *WebhooksService) ListWebhookDeliveries(ctx context.Context, boardID str
 	return result, resp, nil
 }
 
+// ListWebhookDeliveriesPage reads one page of what ListWebhookDeliveries reads: exactly one request, that page's
+// items, and a continuation for the page after it (README, "Single-page
+// reads"). An empty continuation means the first page: the request
+// ListWebhookDeliveries sends. A non-empty continuation, a previous Page.Next, is fetched
+// verbatim, and boardID, webhookID, path and any filters are ignored. It must be an absolute URL on the
+// client's base-URL origin, or ListWebhookDeliveriesPage fails with a usage error before any request.
+// For the first page, path must be an API path, not an absolute URL: a URL
+// is read only as a continuation, whose origin is checked.
+func (s *WebhooksService) ListWebhookDeliveriesPage(ctx context.Context, boardID string, webhookID string, path string, continuation string) (*Page[generated.WebhookDelivery], error) {
+	if continuation == "" {
+		if err := checkPagePath(path); err != nil {
+			return nil, err
+		}
+	}
+	return readPage(ctx, s.client.parent, continuation, func(ctx context.Context) ([]generated.WebhookDelivery, *Response, error) {
+		return s.ListWebhookDeliveries(ctx, boardID, webhookID, path)
+	})
+}
+
 // List returns webhooks.
 func (s *WebhooksService) List(ctx context.Context, boardID string) ([]generated.Webhook, *Response, error) {
 	resp, err := s.client.Get(ctx, fmt.Sprintf("/boards/%s/webhooks.json", boardID))

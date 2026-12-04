@@ -173,3 +173,93 @@ func TestSnakeToCamel(t *testing.T) {
 		}
 	}
 }
+
+func linkListOp(opID, path string) ParsedOp {
+	return ParsedOp{
+		OperationID:     opID,
+		HTTPMethod:      "GET",
+		Path:            path,
+		HasResponseData: true,
+		HasPagination:   true,
+		PaginationStyle: "link",
+		ResponseGoType:  "generated.Board",
+		ResponseIsList:  true,
+	}
+}
+
+func TestGeneratePageSibling_EmitsSibling(t *testing.T) {
+	svc := ServiceDef{Name: "Cards", Operations: []ParsedOp{
+		linkListOp("ListColumnCards", "/{accountId}/boards/{boardId}/columns/{columnId}/cards.json"),
+	}}
+	code := generateServiceFile(svc)
+	for _, want := range []string{
+		"func (s *CardsService) ListColumnCardsPage(ctx context.Context, boardID string, columnID string, path string, continuation string) (*Page[generated.Board], error) {",
+		"An empty continuation means the first page",
+		"boardID, columnID, path and any filters are ignored",
+		"if err := checkPagePath(path); err != nil {",
+		"return readPage(ctx, s.client.parent, continuation, func(ctx context.Context) ([]generated.Board, *Response, error) {",
+		"return s.ListColumnCards(ctx, boardID, columnID, path)",
+	} {
+		if !strings.Contains(code, want) {
+			t.Errorf("missing %q in:\n%s", want, code)
+		}
+	}
+}
+
+func TestGeneratePageSibling_NonListName(t *testing.T) {
+	op := linkListOp("SearchCards", "/{accountId}/search.json")
+	op.QueryParams = []QueryParam{{Name: "q", GoName: "q", SchemaType: "string"}}
+	code := generatePageSibling("Search", op)
+	if !strings.Contains(code, "func (s *SearchService) SearchPage(ctx context.Context, q *string, continuation string) (*Page[generated.Board], error) {") {
+		t.Errorf("unexpected sibling:\n%s", code)
+	}
+	if strings.Contains(code, "checkPagePath") {
+		t.Errorf("a sibling without a path argument must not check one:\n%s", code)
+	}
+}
+
+func TestGeneratePageSibling_NoSiblingWithoutLinkPagination(t *testing.T) {
+	plain := linkListOp("ListWebhooks", "/{accountId}/boards/{boardId}/webhooks.json")
+	plain.HasPagination = false
+	plain.PaginationStyle = ""
+	other := linkListOp("ListBoards", "/{accountId}/boards.json")
+	other.PaginationStyle = "offset"
+	code := generateServiceFile(ServiceDef{Name: "Boards", Operations: []ParsedOp{plain, other}})
+	if strings.Contains(code, "Page(") {
+		t.Errorf("expected no page sibling, got:\n%s", code)
+	}
+}
+
+func TestCheckPageSiblings_RefusesCollisions(t *testing.T) {
+	list := linkListOp("ListBoards", "/{accountId}/boards.json")
+	// ListPageBoards derives the method name ListPage, which is also List's
+	// sibling name. The refusal must not depend on which is emitted first.
+	clash := ParsedOp{OperationID: "ListPageBoards", HTTPMethod: "GET", Path: "/{accountId}/boards/page.json"}
+	for name, ops := range map[string][]ParsedOp{
+		"method after list":  {list, clash},
+		"method before list": {clash, list},
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := checkPageSiblings(map[string]*ServiceDef{"Boards": {Name: "Boards", Operations: ops}})
+			if err == nil || !strings.Contains(err.Error(), "ListPage") {
+				t.Fatalf("expected a ListPage collision, got %v", err)
+			}
+		})
+	}
+
+	t.Run("two siblings with one name", func(t *testing.T) {
+		a := linkListOp("ListBoards", "/{accountId}/boards.json")
+		b := linkListOp("ListBoard", "/{accountId}/board.json")
+		err := checkPageSiblings(map[string]*ServiceDef{"Boards": {Name: "Boards", Operations: []ParsedOp{a, b}}})
+		if err == nil || !strings.Contains(err.Error(), "page sibling of") {
+			t.Fatalf("expected a sibling-sibling collision, got %v", err)
+		}
+	})
+
+	t.Run("no collision", func(t *testing.T) {
+		err := checkPageSiblings(map[string]*ServiceDef{"Boards": {Name: "Boards", Operations: []ParsedOp{list}}})
+		if err != nil {
+			t.Fatalf("unexpected refusal: %v", err)
+		}
+	})
+}

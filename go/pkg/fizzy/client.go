@@ -80,6 +80,12 @@ type Response struct {
 	StatusCode int
 	Headers    http.Header
 	FromCache  bool
+
+	// requestURL is the URL the request was sent to; answeredURL is the URL
+	// that answered it, after any redirect. A next link resolves against the
+	// second and must stay on the first's origin (nextPageURL).
+	requestURL  string
+	answeredURL string
 }
 
 // UnmarshalData unmarshals the response data into the given value.
@@ -342,13 +348,14 @@ func (c *Client) GetAllWithLimit(ctx context.Context, path string, limit int) ([
 			break
 		}
 
-		nextURL := parseNextLink(resp.Headers.Get("Link"))
+		// Resolved against the URL that answered and held to the first
+		// request's origin (nextPageURL, shared with the page siblings).
+		nextURL, err := nextPageURL(resp.answeredURL, baseURL, resp.Headers.Get("Link"))
+		if err != nil {
+			return nil, err
+		}
 		if nextURL == "" {
 			break
-		}
-		nextURL = resolveURL(url, nextURL)
-		if !isSameOrigin(nextURL, baseURL) {
-			return nil, fmt.Errorf("pagination Link header points to different origin: %s", nextURL)
 		}
 		url = nextURL
 	}
@@ -517,6 +524,11 @@ func (c *Client) singleRequest(ctx context.Context, method, url string, body any
 	}
 	defer func() { _ = resp.Body.Close() }()
 
+	answeredURL := url
+	if resp.Request != nil && resp.Request.URL != nil {
+		answeredURL = resp.Request.URL.String()
+	}
+
 	c.logger.Debug("http response", "status", resp.StatusCode)
 
 	requestID := resp.Header.Get("X-Request-Id")
@@ -528,10 +540,12 @@ func (c *Client) singleRequest(ctx context.Context, method, url string, body any
 			cached := c.cache.GetBody(cacheKey)
 			if cached != nil {
 				return &Response{
-					Data:       cached,
-					StatusCode: http.StatusOK,
-					Headers:    resp.Header,
-					FromCache:  true,
+					Data:        cached,
+					StatusCode:  http.StatusOK,
+					Headers:     resp.Header,
+					FromCache:   true,
+					requestURL:  url,
+					answeredURL: answeredURL,
 				}, nil
 			}
 		}
@@ -556,9 +570,11 @@ func (c *Client) singleRequest(ctx context.Context, method, url string, body any
 		}
 
 		return &Response{
-			Data:       respBody,
-			StatusCode: resp.StatusCode,
-			Headers:    resp.Header,
+			Data:        respBody,
+			StatusCode:  resp.StatusCode,
+			Headers:     resp.Header,
+			requestURL:  url,
+			answeredURL: answeredURL,
 		}, nil
 
 	case http.StatusTooManyRequests: // 429

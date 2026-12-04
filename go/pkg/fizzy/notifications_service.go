@@ -62,6 +62,25 @@ func (s *NotificationsService) List(ctx context.Context, path string) ([]generat
 	return result, resp, nil
 }
 
+// ListPage reads one page of what List reads: exactly one request, that page's
+// items, and a continuation for the page after it (README, "Single-page
+// reads"). An empty continuation means the first page: the request
+// List sends. A non-empty continuation, a previous Page.Next, is fetched
+// verbatim, and path and any filters are ignored. It must be an absolute URL on the
+// client's base-URL origin, or ListPage fails with a usage error before any request.
+// For the first page, path must be an API path, not an absolute URL: a URL
+// is read only as a continuation, whose origin is checked.
+func (s *NotificationsService) ListPage(ctx context.Context, path string, continuation string) (*Page[generated.Notification], error) {
+	if continuation == "" {
+		if err := checkPagePath(path); err != nil {
+			return nil, err
+		}
+	}
+	return readPage(ctx, s.client.parent, continuation, func(ctx context.Context) ([]generated.Notification, *Response, error) {
+		return s.List(ctx, path)
+	})
+}
+
 // Read performs the Read operation on a notification.
 func (s *NotificationsService) Read(ctx context.Context, notificationID string) (*Response, error) {
 	resp, err := s.client.Post(WithIdempotent(ctx), fmt.Sprintf("/notifications/%s/reading.json", notificationID), nil)

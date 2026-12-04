@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/url"
 	"strings"
 )
 
@@ -49,8 +48,7 @@ func (c *Client) FollowPagination(ctx context.Context, httpResp *http.Response, 
 		return nil, nil
 	}
 
-	nextLink := parseNextLink(httpResp.Header.Get("Link"))
-	if nextLink == "" {
+	if parseNextLink(httpResp.Header.Get("Link")) == "" {
 		return nil, nil
 	}
 
@@ -60,15 +58,11 @@ func (c *Client) FollowPagination(ctx context.Context, httpResp *http.Response, 
 	}
 	baseURL := httpResp.Request.URL.String()
 
-	nextURL := resolveURL(baseURL, nextLink)
-
-	parsedURL, err := url.Parse(nextURL)
-	if err != nil || !parsedURL.IsAbs() {
-		return nil, fmt.Errorf("failed to resolve Link header URL %q against %q", nextLink, baseURL)
-	}
-
-	if !isSameOrigin(baseURL, nextURL) {
-		return nil, fmt.Errorf("pagination Link header points to different origin: %s", nextURL)
+	// Resolve the Link against the page it came from and validate same-origin
+	// before making any request (nextPageURL, shared with the page siblings).
+	nextURL, err := nextPageURL(baseURL, baseURL, httpResp.Header.Get("Link"))
+	if err != nil {
+		return nil, err
 	}
 
 	var allResults []json.RawMessage
@@ -76,8 +70,6 @@ func (c *Client) FollowPagination(ctx context.Context, httpResp *http.Response, 
 	var page int
 
 	for page = 2; page <= c.httpOpts.MaxPages && nextURL != ""; page++ {
-		currentPageURL := nextURL
-
 		resp, err := c.doRequestURL(ctx, "GET", nextURL, nil)
 		if err != nil {
 			return nil, err
@@ -98,14 +90,14 @@ func (c *Client) FollowPagination(ctx context.Context, httpResp *http.Response, 
 			break
 		}
 
-		nextLink = parseNextLink(resp.Headers.Get("Link"))
-		if nextLink == "" {
-			break
+		// Resolved against the URL that answered, held to the first page's
+		// origin; "" ends the walk.
+		nextURL, err = nextPageURL(resp.answeredURL, baseURL, resp.Headers.Get("Link"))
+		if err != nil {
+			return nil, err
 		}
-		nextURL = resolveURL(currentPageURL, nextLink)
-
-		if !isSameOrigin(baseURL, nextURL) {
-			return nil, fmt.Errorf("pagination Link header points to different origin: %s", nextURL)
+		if nextURL == "" {
+			break
 		}
 	}
 
