@@ -17,7 +17,7 @@
       "requestBody": { "type": "object" },
       "continuation": {
         "type": "string",
-        "description": "Page reads only (operation ids ending in Page; README, Single-page reads): the continuation passed to the FIRST call, verbatim. Absent means the first page."
+        "description": "Page reads only (operation ids ending in Page; README, Single-page reads): the continuation passed to the FIRST call, verbatim, except that {origin} in it stands for the mock server's origin (the client's configured base URL origin). Absent means the first page."
       },
       "followNext": {
         "type": "integer",
@@ -73,7 +73,7 @@
             "index": {
               "type": "integer",
               "minimum": 0,
-              "description": "requestPath only: which recorded request to read, zero-based. Absent means the first."
+              "description": "requestPath and requestQueryParam: which recorded request to read, zero-based. Absent means the first."
             }
           }
         }

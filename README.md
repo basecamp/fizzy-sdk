@@ -156,14 +156,18 @@ produced it should read it.
 ```
 FUNCTION readPage(operation, params, continuation?) -> Page<T>
   1. If continuation is null or empty: request <- the first request the walking
-     method builds from params (path parameters and filters).
+     method builds from params (path parameters and filters). A query parameter
+     the walk requires and params leave out -> usage error, before any request.
   2. Otherwise:
        a. If continuation does not parse as an absolute URL (scheme and host)
           -> usage error.
        b. If its origin is not the configured base URL's origin -> usage error.
-       c. request <- GET continuation, verbatim. Query filters in params are
-          ignored: the continuation carries the query of the read it continues.
-     Both checks run before any request is sent.
+       c. If its path is not the path of the request step 1 would build from
+          params (its query aside) -> usage error.
+       d. request <- GET continuation, verbatim. Query parameters in params,
+          required ones included, are ignored and need not be given: the
+          continuation carries the query of the read it continues.
+     All three checks run before any request is sent.
   3. Send request through the operation's ordinary path: the same auth, headers,
      hooks (the operation info names the walking operation), retry policy and
      error mapping. Exactly one request, plus the retries a GET already gets.
@@ -179,9 +183,26 @@ END
   handing out its continuation would skip the trimmed items for good.
 - **Both ends are checked.** The continuation is server-written when produced and
   caller-held when followed, and a persisted one is input whoever can write the
-  caller's storage controls. Same-origin is the boundary, not same-path: a tampered
-  continuation can name another path on the configured origin, which is a GET the
-  caller's credentials could already make, and it fails decoding as the wrong type.
+  caller's storage controls. Step 5 refuses a `Link` off the request's origin, and
+  step 2 refuses a continuation off the configured base URL's origin, so credentials
+  are never sent anywhere the client was not configured to send them.
+- **A continuation is scoped to its call's path.** Step 2c compares the
+  continuation's path with the path this call's own path parameters build, the
+  account's included, so one saved from one column's cards and passed with another
+  column's parameters, to another operation, or under another account is refused
+  rather than read as if it answered this call. The comparison is exact, on each
+  URL's path as its parser reports it, percent-encoding kept. The path is all an SDK
+  can see: two people on one account share every path, so a caller that persists
+  continuations keys them by identity, operation and path parameters, as it keys the
+  pages themselves. Known limitation: a page that answered from another path after a
+  redirect hands out a continuation on that path, which the original parameters then
+  refuse, so such an endpoint can be read past its first page only by its walk.
+  Fizzy does not redirect API reads. Walks are unaffected: they follow their own next
+  links through step 5, never step 2.
+- **Path parameters stay required.** A page sibling takes its walk's path parameters
+  either way, since step 2c needs them. Its walk's required query parameters (`q` on
+  the search sibling) are optional in the sibling's signature: needed for the first
+  page, ignored with a continuation.
 - **Hooks.** A page read fires the operation and request hooks, named as the walking
   operation, but never the per-page pagination hook (Ruby's `on_paginate` and its
   equivalents), whether it reads the first page or follows a continuation.
