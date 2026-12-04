@@ -554,6 +554,92 @@ func TestCachedPage304StoresLatestContinuation(t *testing.T) {
 	}
 }
 
+// interleavedRevalidation holds the race a 304 write-back must not lose:
+// request A revalidates v1, and while its 304 is in flight request B stores a
+// newer response. The server answers A only after B's read has returned.
+// A must answer from the entry it revalidated (v1's body and page headers,
+// merged with its own 304), and must not store that merge over B's entry; the
+// next read then revalidates B's.
+func interleavedRevalidation(t *testing.T, bReply pageReply, wantCBody, wantCNext string) {
+	t.Helper()
+	var client *AccountClient
+	var mu sync.Mutex
+	var seen []string
+	var bErr error
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seen = append(seen, r.Header.Get("If-None-Match"))
+		idx := len(seen) - 1
+		mu.Unlock()
+		switch idx {
+		case 0:
+			w.Header().Set("ETag", `"v1"`)
+			w.Header().Set("Link", `</999/boards.json?page=2>; rel="next"`)
+			w.Header().Set("X-Total-Count", "7")
+			_, _ = w.Write([]byte("[" + boardJSON + "]"))
+		case 1: // A: B's whole read lands before A's 304 is answered
+			_, bErr = client.Boards().ListPage(r.Context(), "", "")
+			w.Header().Set("X-Total-Count", "8")
+			w.WriteHeader(http.StatusNotModified)
+		case 2: // B
+			for k, v := range bReply.headers {
+				w.Header().Set(k, v)
+			}
+			_, _ = w.Write([]byte(bReply.body))
+		case 3: // C
+			w.WriteHeader(http.StatusNotModified)
+		default:
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	client = cachedPageClient(t, srv.URL)
+
+	readCachedPage(t, client)
+	a := readCachedPage(t, client) // A: Board 1, v1's body
+	if bErr != nil {
+		t.Fatalf("B: %v", bErr)
+	}
+	if want := srv.URL + "/999/boards.json?page=2"; a.Next != want {
+		t.Errorf("A.Next = %q, want v1's %q", a.Next, want)
+	}
+	if a.TotalCount == nil || *a.TotalCount != 8 {
+		t.Errorf("A.TotalCount = %v, want the 304's own 8", a.TotalCount)
+	}
+
+	c, err := client.Boards().ListPage(context.Background(), "", "")
+	if err != nil {
+		t.Fatalf("C: %v", err)
+	}
+	if got := seen[3]; got != bReply.headers["ETag"] {
+		t.Errorf("C's If-None-Match = %q, want B's %q", got, bReply.headers["ETag"])
+	}
+	if len(c.Items) != 1 || c.Items[0].Name != wantCBody {
+		t.Errorf("C items = %+v, want %s from B's entry", c.Items, wantCBody)
+	}
+	if want := srv.URL + wantCNext; c.Next != want {
+		t.Errorf("C.Next = %q, want B's %q", c.Next, want)
+	}
+	if c.TotalCount == nil || *c.TotalCount != 9 {
+		t.Errorf("C.TotalCount = %v, want B's 9", c.TotalCount)
+	}
+}
+
+func TestCachedPage304KeepsANewerEntryStoredMeanwhile(t *testing.T) {
+	board2 := strings.ReplaceAll(strings.ReplaceAll(boardJSON, `"1"`, `"2"`), "Board 1", "Board 2")
+	interleavedRevalidation(t, pageReply{
+		headers: map[string]string{"ETag": `"v2"`, "Link": `</999/boards.json?page=5>; rel="next"`, "X-Total-Count": "9"},
+		body:    "[" + board2 + "]",
+	}, "Board 2", "/999/boards.json?page=5")
+}
+
+func TestCachedPage304KeepsANewerEntryUnderTheSameETag(t *testing.T) {
+	interleavedRevalidation(t, pageReply{
+		headers: map[string]string{"ETag": `"v1"`, "Link": `</999/boards.json?page=5>; rel="next"`, "X-Total-Count": "9"},
+		body:    "[" + boardJSON + "]",
+	}, "Board 1", "/999/boards.json?page=5")
+}
+
 // --- step 2c: a continuation is scoped to its call's path ---
 
 func TestPageRefusesContinuationForAnotherPathBeforeAnyRequest(t *testing.T) {

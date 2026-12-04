@@ -1019,12 +1019,16 @@ impl Client {
         if status == StatusCode::NOT_MODIFIED {
             return match cached {
                 Some((key, entry)) if !entry.etag.is_empty() => {
+                    // Answered from the entry the request revalidated, and stored back only
+                    // over that entry: a response another request stored meanwhile is newer
+                    // than this 304 and keeps its place.
+                    let snapshot = entry.clone();
                     let (headers, refreshed) = revalidated(headers, entry);
                     let body = refreshed.body.clone();
                     if let Some(refreshed) = refreshed.changed
                         && let Some(cache) = self.cacheable(operation)
                     {
-                        cache_set(cache, &key, refreshed).await;
+                        cache_set_if_unchanged(cache, &key, snapshot, refreshed).await;
                     }
                     Ok(Response {
                         status: StatusCode::OK,
@@ -1169,7 +1173,8 @@ struct Revalidated {
 /// `X-Total-Count` the 304's own value wins and the cached one fills in where it sent none,
 /// so a page read off a bare 304 still has its continuation and its count. The merged
 /// headers, and the 304's `ETag` if it sent one, become the entry, so a later 304 restores
-/// the newest continuation rather than the one first stored.
+/// the newest continuation rather than the one first stored; the caller stores it only over
+/// the entry it was made from.
 fn revalidated(mut headers: HeaderMap, entry: CachedResponse) -> (HeaderMap, Revalidated) {
     for (name, cached) in [(&LINK, &entry.link), (&X_TOTAL_COUNT, &entry.total_count)] {
         if !headers.contains_key(name)
@@ -1217,6 +1222,18 @@ async fn cache_set(cache: &Arc<dyn ResponseCache>, key: &str, response: CachedRe
     let cache = cache.clone();
     let key = key.to_string();
     let _ = tokio::task::spawn_blocking(move || cache.set(&key, response)).await;
+}
+
+async fn cache_set_if_unchanged(
+    cache: &Arc<dyn ResponseCache>,
+    key: &str,
+    expected: CachedResponse,
+    response: CachedResponse,
+) {
+    let cache = cache.clone();
+    let key = key.to_string();
+    let _ = tokio::task::spawn_blocking(move || cache.set_if_unchanged(&key, &expected, response))
+        .await;
 }
 
 async fn cache_invalidate(cache: &Arc<dyn ResponseCache>, key: &str) {

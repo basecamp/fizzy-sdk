@@ -459,6 +459,49 @@ describe("boards.listPage", () => {
       expect(third.next).toBe(`${BASE_URL}/boards.json?page=3`);
       expect(third.totalCount).toBeNull();
     });
+
+    // Request A revalidates v1; B's whole read stores a newer entry while A's
+    // 304 is still in flight. A answers from the entry it revalidated, and its
+    // merge must not replace B's: the next read revalidates B's entry.
+    for (const [label, bEtag, bItem] of [
+      ["under a new ETag", '"v2"', 2],
+      ["under the same ETag", '"v1"', 1],
+    ] as const) {
+      it(`keeps a newer entry stored while its 304 was in flight, ${label}`, async () => {
+        client = cachingClient();
+        let bRead: Promise<unknown> | undefined;
+        const seen = serve([
+          () =>
+            HttpResponse.json([board(1)], {
+              headers: { ETag: '"v1"', Link: `</999/boards.json?page=2>; rel="next"`, "X-Total-Count": "7" },
+            }),
+          (async () => {
+            bRead = client.boards.listPage();
+            await bRead;
+            return new HttpResponse(null, { status: 304, headers: { "X-Total-Count": "8" } });
+          }) as unknown as () => Response,
+          () =>
+            HttpResponse.json([board(bItem)], {
+              headers: { ETag: bEtag, Link: `</999/boards.json?page=5>; rel="next"`, "X-Total-Count": "9" },
+            }),
+          () => new HttpResponse(null, { status: 304 }),
+        ]);
+
+        await client.boards.listPage();
+        const a = await client.boards.listPage();
+        await bRead;
+        const c = await client.boards.listPage();
+
+        expect(seen[1]!.ifNoneMatch).toBe('"v1"');
+        expect(a.items.map((b) => b.id)).toEqual(["1"]);
+        expect(a.next).toBe(`${BASE_URL}/boards.json?page=2`);
+        expect(a.totalCount).toBe(8);
+        expect(seen[3]!.ifNoneMatch).toBe(bEtag);
+        expect(c.items.map((b) => b.id)).toEqual([String(bItem)]);
+        expect(c.next).toBe(`${BASE_URL}/boards.json?page=5`);
+        expect(c.totalCount).toBe(9);
+      });
+    }
   });
 
   it("stops the walk at a next link on the origin a redirect answered from", async () => {

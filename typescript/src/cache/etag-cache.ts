@@ -82,6 +82,24 @@ export class ETagCache {
   }
 
   /**
+   * Store a 304's merge of `snapshot`, the entry its request revalidated:
+   * the same body under `etag` and `headers`. Stored only when the merge
+   * changed something, and only while `snapshot` is still the entry held
+   * for the key, compared by identity (every {@link set} stores a new
+   * object): an entry stored since is newer than this 304 and keeps its
+   * place, even under the same ETag. Returns whether it stored.
+   */
+  revalidate(cacheKey: string, snapshot: CacheEntry, etag: string, headers: CachedPageHeaders): boolean {
+    const unchanged =
+      etag === snapshot.etag &&
+      headers.link === snapshot.headers.link &&
+      headers.totalCount === snapshot.headers.totalCount;
+    if (unchanged || this.cache.get(cacheKey) !== snapshot) return false;
+    this.set(cacheKey, etag, snapshot.body, headers);
+    return true;
+  }
+
+  /**
    * Derive a cache key from URL and auth header.
    */
   async getCacheKey(url: string, authHeader: string | null): Promise<string> {

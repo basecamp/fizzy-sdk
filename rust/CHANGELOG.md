@@ -21,6 +21,13 @@ what a Rust consumer needs to know before upgrading.
   build one with `CachedResponse::new(etag, body)` (headers `None`) or add
   `..Default::default()`. A custom `ResponseCache` that stores entries should keep both
   fields; one that drops them still works, but a 304 then reads as a last page.
+- `ResponseCache` has a provided method, `set_if_unchanged(key, expected, response)`: a
+  304 stores its merged `ETag`, `Link` and `X-Total-Count` through it, only while the
+  key still holds the entry the request revalidated, so a newer response stored meanwhile
+  is not rolled back. `InMemoryCache` and `FileCache` check and write under their lock.
+  The default stores nothing; a custom cache that keeps it still answers every 304 from
+  the entry revalidated, but a later 304 restores the first 200's headers rather than the
+  latest. Override it to keep them.
 - **Breaking:** dates and times are [jiff](https://docs.rs/jiff/1)'s, not chrono's.
   chrono is unmaintained ([RUSTSEC-2026-0543](https://rustsec.org/advisories/RUSTSEC-2026-0543)),
   and basecamp-sdk made the same move. `fizzy_sdk::DateTime` is `jiff::Timestamp`

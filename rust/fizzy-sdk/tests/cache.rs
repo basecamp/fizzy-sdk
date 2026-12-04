@@ -6,7 +6,9 @@
 mod support;
 
 use fizzy_sdk::AccountClient;
-use fizzy_sdk::cache::{FileCache, InMemoryCache, ResponseCache};
+use std::sync::{Arc, Mutex};
+
+use fizzy_sdk::cache::{CachedResponse, FileCache, InMemoryCache, ResponseCache};
 use serde_json::json;
 use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -187,6 +189,159 @@ async fn a_later_bare_304_restores_the_newest_continuation_on_disk() {
     ));
     a_later_bare_304_restores_the_newest_continuation(FileCache::new(&directory)).await;
     let _ = std::fs::remove_dir_all(&directory);
+}
+
+/// A cache handed to the client that records the key it was last asked to store, so a
+/// responder can store a newer entry under that key while a request is in flight.
+#[derive(Clone)]
+struct Shared {
+    inner: Arc<dyn ResponseCache>,
+    last_key: Arc<Mutex<Option<String>>>,
+}
+
+impl ResponseCache for Shared {
+    fn get(&self, key: &str) -> Option<CachedResponse> {
+        self.inner.get(key)
+    }
+    fn set(&self, key: &str, response: CachedResponse) {
+        *self.last_key.lock().unwrap() = Some(key.to_string());
+        self.inner.set(key, response);
+    }
+    fn set_if_unchanged(
+        &self,
+        key: &str,
+        expected: &CachedResponse,
+        response: CachedResponse,
+    ) -> bool {
+        self.inner.set_if_unchanged(key, expected, response)
+    }
+    fn invalidate(&self, key: &str) {
+        self.inner.invalidate(key);
+    }
+    fn clear(&self) {
+        self.inner.clear();
+    }
+}
+
+/// Stores `entry` as request B would have, then answers with `response`: B's 200 lands
+/// while this request's 304 is in flight.
+struct StoreThenAnswer {
+    cache: Shared,
+    entry: CachedResponse,
+    response: ResponseTemplate,
+}
+
+impl wiremock::Respond for StoreThenAnswer {
+    fn respond(&self, _request: &wiremock::Request) -> ResponseTemplate {
+        let key = self.cache.last_key.lock().unwrap().clone().unwrap();
+        self.cache.inner.set(&key, self.entry.clone());
+        self.response.clone()
+    }
+}
+
+/// Request A revalidates v1; B stores a newer entry while A's 304 is in flight. A answers
+/// from the entry it revalidated (v1's body and `Link`, with its own `X-Total-Count`), and
+/// its merge must not replace B's: the next read revalidates B's entry and reads its body.
+async fn a_delayed_304_keeps_a_newer_entry(
+    inner: Arc<dyn ResponseCache>,
+    b_etag: &str,
+    b_board: &str,
+) {
+    let server = MockServer::start().await;
+    let cache = Shared {
+        inner,
+        last_key: Arc::new(Mutex::new(None)),
+    };
+    let b_body = json!([{"id": b_board, "name": format!("Board {b_board}"), "all_access": true, "created_at": "2026-01-01T00:00:00Z", "url": "https://fizzy.do/999/boards/2"}]);
+    let b_entry = CachedResponse {
+        etag: b_etag.to_string(),
+        body: serde_json::to_vec(&b_body).unwrap().into(),
+        link: Some(next("/999/boards.json?page=5")),
+        total_count: Some("9".into()),
+    };
+    answer_in_turn(&server, vec![first_answer("/999/boards.json?page=2")]).await;
+    Mock::given(method("GET"))
+        .and(path("/999/boards.json"))
+        .respond_with(StoreThenAnswer {
+            cache: cache.clone(),
+            entry: b_entry,
+            response: ResponseTemplate::new(304).insert_header("X-Total-Count", "8"),
+        })
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/999/boards.json"))
+        .respond_with(ResponseTemplate::new(304))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    let account = cached_account(&server, cache);
+
+    account.boards().list_page(None).await.unwrap();
+    let a = account.boards().list_page(None).await.unwrap();
+    let c = account.boards().list_page(None).await.unwrap();
+
+    let page = |n: u32| format!("{}/999/boards.json?page={n}", server.uri());
+    assert_eq!(a[0].name, "Board 1");
+    assert_eq!(a.next(), Some(page(2).as_str()));
+    assert_eq!(a.total_count(), Some(8));
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests[1].headers.get("if-none-match").unwrap(), "\"v1\"");
+    assert_eq!(requests[2].headers.get("if-none-match").unwrap(), b_etag);
+    assert_eq!(c[0].name, format!("Board {b_board}"));
+    assert_eq!(c.next(), Some(page(5).as_str()));
+    assert_eq!(c.total_count(), Some(9));
+}
+
+fn temp_cache_dir(label: &str) -> std::path::PathBuf {
+    std::env::temp_dir().join(format!(
+        "fizzy-sdk-cache-{label}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ))
+}
+
+#[tokio::test]
+async fn a_delayed_304_keeps_a_newer_entry_in_memory() {
+    a_delayed_304_keeps_a_newer_entry(Arc::new(InMemoryCache::new()), "\"v2\"", "2").await;
+    a_delayed_304_keeps_a_newer_entry(Arc::new(InMemoryCache::new()), "\"v1\"", "1").await;
+}
+
+#[tokio::test]
+async fn a_delayed_304_keeps_a_newer_entry_on_disk() {
+    for (etag, board) in [("\"v2\"", "2"), ("\"v1\"", "1")] {
+        let directory = temp_cache_dir("interleave");
+        a_delayed_304_keeps_a_newer_entry(Arc::new(FileCache::new(&directory)), etag, board).await;
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+}
+
+#[test]
+fn a_cache_that_does_not_override_set_if_unchanged_stores_nothing() {
+    struct Plain(InMemoryCache);
+    impl ResponseCache for Plain {
+        fn get(&self, key: &str) -> Option<CachedResponse> {
+            self.0.get(key)
+        }
+        fn set(&self, key: &str, response: CachedResponse) {
+            self.0.set(key, response);
+        }
+        fn invalidate(&self, key: &str) {
+            self.0.invalidate(key);
+        }
+        fn clear(&self) {
+            self.0.clear();
+        }
+    }
+    let cache = Plain(InMemoryCache::new());
+    let v1 = CachedResponse::new("\"v1\"", "[]");
+    cache.set("k", v1.clone());
+    assert!(!cache.set_if_unchanged("k", &v1, CachedResponse::new("\"v2\"", "[]")));
+    assert_eq!(cache.get("k"), Some(v1));
 }
 
 #[test]

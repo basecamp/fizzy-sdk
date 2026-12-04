@@ -56,6 +56,25 @@ pub trait ResponseCache: Send + Sync {
     fn get(&self, key: &str) -> Option<CachedResponse>;
     /// Holds a response under the key.
     fn set(&self, key: &str, response: CachedResponse);
+    /// Holds `response` under the key only while the key still holds `expected`, checked
+    /// and written as one step; returns whether it did. A 304 stores its merge of the entry
+    /// it revalidated through this, so a newer response another request stored meanwhile
+    /// keeps its place rather than being rolled back to the older body and continuation.
+    ///
+    /// The default stores nothing and returns `false`: a check made by `get` and then a
+    /// `set` could still replace an entry stored between the two, which is the rollback
+    /// this exists to prevent. A cache that does not override it still answers every 304
+    /// from the entry the request revalidated; only a 304's new `ETag`, `Link` or
+    /// `X-Total-Count` is not kept for the next one.
+    fn set_if_unchanged(
+        &self,
+        key: &str,
+        expected: &CachedResponse,
+        response: CachedResponse,
+    ) -> bool {
+        let _ = (key, expected, response);
+        false
+    }
     /// Forgets the key.
     fn invalidate(&self, key: &str);
     /// Forgets everything.
@@ -89,6 +108,23 @@ impl ResponseCache for InMemoryCache {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(key.to_string(), response);
+    }
+
+    fn set_if_unchanged(
+        &self,
+        key: &str,
+        expected: &CachedResponse,
+        response: CachedResponse,
+    ) -> bool {
+        let mut entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let unchanged = entries.get(key) == Some(expected);
+        if unchanged {
+            entries.insert(key.to_string(), response);
+        }
+        unchanged
     }
 
     fn invalidate(&self, key: &str) {
@@ -156,6 +192,23 @@ impl FileCache {
             .filter(|stored| stored.etag == etag)
             .map_or((None, None), |stored| (stored.link, stored.total_count))
     }
+
+    /// Writes an entry; the caller holds the lock.
+    fn write(&self, key: &str, response: CachedResponse) {
+        write_private(&self.body_path(key), &response.body);
+        if response.link.is_none() && response.total_count.is_none() {
+            let _ = fs::remove_file(self.headers_path(key));
+        } else if let Ok(json) = serde_json::to_vec(&StoredHeaders {
+            etag: response.etag.clone(),
+            link: response.link,
+            total_count: response.total_count,
+        }) {
+            write_private(&self.headers_path(key), &json);
+        }
+        let mut etags = self.etags();
+        etags.insert(key.to_string(), response.etag);
+        self.write_etags(&etags);
+    }
 }
 
 impl ResponseCache for FileCache {
@@ -180,19 +233,29 @@ impl ResponseCache for FileCache {
             .lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        write_private(&self.body_path(key), &response.body);
-        if response.link.is_none() && response.total_count.is_none() {
-            let _ = fs::remove_file(self.headers_path(key));
-        } else if let Ok(json) = serde_json::to_vec(&StoredHeaders {
-            etag: response.etag.clone(),
-            link: response.link,
-            total_count: response.total_count,
-        }) {
-            write_private(&self.headers_path(key), &json);
+        self.write(key, response);
+    }
+
+    /// Compares the validator and the headers stored with it, as `get` pairs them, and
+    /// not the body, which the validator stands for; within this process, since another
+    /// writer sharing the directory takes no part in the lock.
+    fn set_if_unchanged(
+        &self,
+        key: &str,
+        expected: &CachedResponse,
+        response: CachedResponse,
+    ) -> bool {
+        let _guard = self
+            .lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let unchanged = self.etags().get(key) == Some(&expected.etag)
+            && self.stored_headers(key, &expected.etag)
+                == (expected.link.clone(), expected.total_count.clone());
+        if unchanged {
+            self.write(key, response);
         }
-        let mut etags = self.etags();
-        etags.insert(key.to_string(), response.etag);
-        self.write_etags(&etags);
+        unchanged
     }
 
     fn invalidate(&self, key: &str) {

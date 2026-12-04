@@ -15,7 +15,7 @@ import { FizzyError } from "./errors.js";
 import { isLocalhost } from "./security.js";
 import { parseNextLink, resolveURL, isSameOrigin, resolveNextLink } from "./pagination-utils.js";
 import { type AuthStrategy, bearerAuth } from "./auth-strategy.js";
-import { ETagCache, type CachedPageHeaders } from "./cache/etag-cache.js";
+import { ETagCache, type CacheEntry, type CachedPageHeaders } from "./cache/etag-cache.js";
 import { CONTINUED_OPERATION } from "./services/base.js";
 import { BoardsService } from "./generated/services/boards.js";
 import { CardsService } from "./generated/services/cards.js";
@@ -357,7 +357,7 @@ function pageHeadersOf(headers: Headers): CachedPageHeaders {
 }
 
 function createCacheMiddleware(cache: ETagCache): Middleware {
-  const cacheKeyStore = new WeakMap<Request, string>();
+  const cacheKeyStore = new WeakMap<Request, { cacheKey: string; entry: CacheEntry | undefined }>();
 
   return {
     async onRequest({ request }) {
@@ -367,37 +367,49 @@ function createCacheMiddleware(cache: ETagCache): Middleware {
         request.url,
         request.headers.get("Authorization") ?? request.headers.get("Cookie"),
       );
-      const etag = cache.getETag(cacheKey);
+      // The entry is read once: the ETag sent and the body and page headers a
+      // 304 is answered with all come from it.
+      const entry = cache.get(cacheKey);
 
-      if (etag) {
-        request.headers.set("If-None-Match", etag);
+      if (entry?.etag) {
+        request.headers.set("If-None-Match", entry.etag);
       }
 
-      cacheKeyStore.set(request, cacheKey);
+      cacheKeyStore.set(request, { cacheKey, entry });
       return request;
     },
 
     async onResponse({ request, response }) {
       if (request.method !== "GET") return response;
 
+      // A cloned Request loses the stored key and entry; recompute the key.
+      const stored = cacheKeyStore.get(request);
       const cacheKey =
-        cacheKeyStore.get(request) ??
+        stored?.cacheKey ??
         await cache.getCacheKey(
           request.url,
           request.headers.get("Authorization") ?? request.headers.get("Cookie"),
         );
 
       if (response.status === 304) {
-        const entry = cache.get(cacheKey);
+        // The entry the request revalidated. Without the stored one (a cloned
+        // Request), take the current entry only while it still carries the
+        // ETag the request sent.
+        const current = cache.get(cacheKey);
+        const entry = stored
+          ? stored.entry
+          : current && current.etag === request.headers.get("If-None-Match") ? current : undefined;
         if (entry) {
           // A 304 may omit Link and X-Total-Count: its own value wins, else
-          // the cached one, and the merge is stored back so a later 304
-          // restores the latest continuation rather than an older one.
+          // the cached one. The merge is stored back so a later 304 restores
+          // the latest continuation rather than an older one, but only over
+          // the entry revalidated: a 200 or 304 stored since is newer than
+          // this one and keeps its place, even under the same ETag.
           const pageHeaders = {
             ...entry.headers,
             ...pageHeadersOf(response.headers),
           };
-          cache.set(cacheKey, response.headers.get("ETag") ?? entry.etag, entry.body, pageHeaders);
+          cache.revalidate(cacheKey, entry, response.headers.get("ETag") || entry.etag, pageHeaders);
 
           const headers = new Headers(response.headers);
           if (pageHeaders.link !== undefined) headers.set("Link", pageHeaders.link);

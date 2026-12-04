@@ -16,14 +16,24 @@ private func boardJSON(_ id: Int) -> [String: Any] {
      "created_at": "2026-01-01T00:00:00Z", "url": "https://fizzy.do/999/boards/\(id)"]
 }
 
+/// A late-bound reference, for a transport closure that calls back into the
+/// client it is built into.
+private final class Box<T>: @unchecked Sendable {
+    var value: T?
+}
+
 /// A transport that records every request and answers with a closure.
 private final class PageTransport: Transport, @unchecked Sendable {
     typealias Responder = @Sendable (URLRequest, Int) throws -> (Any, Int, [String: String], URL?)
     private let lock = NSLock()
     private var _requests: [URLRequest] = []
     private let responder: Responder
+    private let before: (@Sendable (Int) async throws -> Void)?
 
-    init(_ responder: @escaping Responder) {
+    /// - Parameter before: awaited with a request's index before it is
+    ///   answered, so a test can land another read while this one is in flight.
+    init(before: (@Sendable (Int) async throws -> Void)? = nil, _ responder: @escaping Responder) {
+        self.before = before
         self.responder = responder
     }
 
@@ -34,6 +44,7 @@ private final class PageTransport: Transport, @unchecked Sendable {
             _requests.append(request)
             return _requests.count
         }
+        try await before?(index)
         let (body, status, headers, answeredURL) = try responder(request, index)
         let data = try JSONSerialization.data(withJSONObject: body)
         let response = HTTPURLResponse(
@@ -503,6 +514,51 @@ struct PageReadTests {
         #expect(third.items.map(\.id) == ["1"])
         #expect(third.next == "\(origin)/999/boards.json?page=3")
         #expect(third.totalCount == 42)
+    }
+
+    /// Request A revalidates v1; B's whole read stores a newer entry while A's
+    /// 304 is in flight. A answers from the entry it revalidated (v1's body and
+    /// Link, with its own X-Total-Count), and its merge must not replace B's:
+    /// the next read revalidates B's entry and reads B's body.
+    @Test("A delayed 304 keeps a newer entry stored meanwhile", arguments: [("\"v2\"", 2), ("\"v1\"", 1)])
+    func notModifiedKeepsNewerEntry(bETag: String, bBoard: Int) async throws {
+        let client = Box<FizzyClient>()
+        let transport = PageTransport(before: { index in
+            if index == 2 {
+                _ = try await client.value!.boards.listPage(accountId: "999")
+            }
+        }) { _, index in
+            switch index {
+            case 1:
+                return ok([boardJSON(1)], headers: [
+                    "ETag": "\"v1\"", "Link": "</999/boards.json?page=2>; rel=\"next\"", "X-Total-Count": "7",
+                ])
+            case 2:
+                return ([Any](), 304, ["X-Total-Count": "8"], nil)
+            case 3:
+                return ok([boardJSON(bBoard)], headers: [
+                    "ETag": bETag, "Link": "</999/boards.json?page=5>; rel=\"next\"", "X-Total-Count": "9",
+                ])
+            default:
+                return ([Any](), 304, [:], nil)
+            }
+        }
+        client.value = makeClient(transport, enableCache: true)
+        let boards = client.value!.boards
+
+        _ = try await boards.listPage(accountId: "999")
+        let a = try await boards.listPage(accountId: "999")
+        let c = try await boards.listPage(accountId: "999")
+
+        #expect(transport.requests[1].value(forHTTPHeaderField: "If-None-Match") == "\"v1\"")
+        #expect(a.items.map(\.id) == ["1"])
+        #expect(a.next == "\(origin)/999/boards.json?page=2")
+        #expect(a.totalCount == 8)
+        #expect(transport.requests[3].value(forHTTPHeaderField: "If-None-Match") == bETag,
+                "the next read revalidates the entry B stored")
+        #expect(c.items.map(\.id) == ["\(bBoard)"])
+        #expect(c.next == "\(origin)/999/boards.json?page=5")
+        #expect(c.totalCount == 9)
     }
 
     @Test("Relative continuations are refused with a usage error before any request")

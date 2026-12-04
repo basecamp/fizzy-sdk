@@ -546,10 +546,11 @@ func (c *Client) singleRequest(ctx context.Context, method, url string, body any
 		if cached != nil {
 			c.logger.Debug("cache hit", "status", 304)
 			// A 304 need not repeat Link or X-Total-Count; restore them from the
-			// entry (the 304's own win) and store the merge back, so a later 304
-			// restores the latest continuation.
+			// entry the request revalidated (the 304's own win), and store the
+			// merge back over that entry only, so a later 304 restores the latest
+			// continuation without rolling back a newer response stored meanwhile.
 			headers, entry := revalidated(cached, resp.Header)
-			_ = c.cache.Put(cacheKey, entry)
+			_ = c.cache.revalidate(cacheKey, cached, entry)
 			return &Response{
 				Data:        cached.Body,
 				StatusCode:  http.StatusOK,

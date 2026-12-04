@@ -114,7 +114,7 @@ func (c *Cache) Get(key string) *CacheEntry {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 
-	etag, ok := c.readETags()[key]
+	stored, ok := c.storedHeader(key)
 	if !ok {
 		return nil
 	}
@@ -122,15 +122,26 @@ func (c *Cache) Get(key string) *CacheEntry {
 	if err != nil {
 		return nil
 	}
-	entry := &CacheEntry{ETag: etag, Body: body}
+	return &CacheEntry{ETag: stored.ETag, Body: body, Link: stored.Link, TotalCount: stored.TotalCount}
+}
+
+// storedHeader reads a key's validator and the page headers stored with it,
+// as Get pairs them, without the body; ok is false when the key has no
+// validator. The caller holds the lock.
+func (c *Cache) storedHeader(key string) (storedHeaders, bool) {
+	etag, ok := c.readETags()[key]
+	if !ok {
+		return storedHeaders{}, false
+	}
+	header := storedHeaders{ETag: etag}
 	if data, err := os.ReadFile(c.headersPath(key)); err == nil {
 		var stored storedHeaders
 		if json.Unmarshal(data, &stored) == nil && stored.ETag == etag {
-			entry.Link = stored.Link
-			entry.TotalCount = stored.TotalCount
+			header.Link = stored.Link
+			header.TotalCount = stored.TotalCount
 		}
 	}
-	return entry
+	return header, true
 }
 
 // GetETag returns the cached ETag for a key, or empty string if not found.
@@ -161,7 +172,33 @@ func (c *Cache) Set(key string, body []byte, etag string) error {
 func (c *Cache) Put(key string, entry CacheEntry) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.write(key, entry)
+}
 
+// revalidate stores merged, the entry a 304 made of snapshot, but only over
+// snapshot itself, and only when the 304 changed it. snapshot is the entry
+// the conditional request sent the ETag of; another response stored since is
+// newer than this 304, and its body and page headers are not this one's, so
+// it keeps its place. Its ETag alone can't tell: a concurrent 200 or 304 can
+// change Link or X-Total-Count under the same ETag, so the validator and both
+// page headers are compared. The body is not, since an ETag stands for one
+// body. (Within one process; another process sharing the directory can still
+// write between this compare and the write.)
+func (c *Cache) revalidate(key string, snapshot *CacheEntry, merged CacheEntry) error {
+	if merged.ETag == snapshot.ETag && merged.Link == snapshot.Link && merged.TotalCount == snapshot.TotalCount {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	stored, ok := c.storedHeader(key)
+	if !ok || stored != (storedHeaders{ETag: snapshot.ETag, Link: snapshot.Link, TotalCount: snapshot.TotalCount}) {
+		return nil
+	}
+	return c.write(key, merged)
+}
+
+// write publishes an entry; the caller holds the write lock.
+func (c *Cache) write(key string, entry CacheEntry) error {
 	if err := os.MkdirAll(filepath.Join(c.dir, "responses"), 0700); err != nil {
 		return err
 	}
@@ -221,10 +258,11 @@ func newCacheEntry(etag string, body []byte, h http.Header) CacheEntry {
 	}
 }
 
-// revalidated merges a 304 into the cached entry: the 304's own Link and
-// X-Total-Count win, else the cached ones are restored; the 304's ETag
-// replaces the cached one when it sent one. It returns the headers the
-// rebuilt response carries and the entry to store back.
+// revalidated merges a 304 into the cached entry it revalidated: the 304's
+// own Link and X-Total-Count win, else the cached ones are restored; the
+// 304's ETag replaces the cached one when it sent one. It returns the headers
+// the rebuilt response carries and the entry to store back, through
+// Cache.revalidate, over that same entry only.
 func revalidated(cached *CacheEntry, notModified http.Header) (http.Header, CacheEntry) {
 	headers := notModified.Clone()
 	if headers == nil {

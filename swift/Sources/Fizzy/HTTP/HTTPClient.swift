@@ -76,9 +76,12 @@ package final class HTTPClient: Sendable {
         }
         request.httpBody = body
 
-        // ETag cache: add If-None-Match for GET requests
-        if method == "GET", let cache, let etag = cache.etag(for: url) {
-            request.setValue(etag, forHTTPHeaderField: "If-None-Match")
+        // ETag cache: add If-None-Match for GET requests. The entry is read
+        // once, as the snapshot a 304 is answered from: the ETag sent and the
+        // body and page headers restored all come from it.
+        let revalidating = method == "GET" ? cache?.entry(for: url) : nil
+        if let revalidating, !revalidating.etag.isEmpty {
+            request.setValue(revalidating.etag, forHTTPHeaderField: "If-None-Match")
         }
 
         // Retry loop
@@ -104,15 +107,17 @@ package final class HTTPClient: Sendable {
                 // Handle 304 Not Modified -- return cached data with a synthetic 200 response.
                 // The 304's headers win; a body header it omits (a page's Link or
                 // X-Total-Count) comes from the cached entry, so a repeated page read
-                // still reports the cached page's continuation. The cache merges and
-                // stores the result back as one snapshot, so a later 304 restores the
-                // latest continuation.
-                if httpResponse.statusCode == 304, let cache,
-                   let cached = cache.revalidate(
-                       url: url,
-                       etag: httpResponse.value(forHTTPHeaderField: "ETag"),
-                       headerNames: Self.cachedBodyHeaders,
-                       notModifiedValue: { httpResponse.value(forHTTPHeaderField: $0) }) {
+                // still reports the cached page's continuation. The answer is rebuilt
+                // from the entry the request revalidated, and the merge is stored back
+                // only over that entry, so a later 304 restores the latest continuation
+                // without rolling back a newer response stored meanwhile.
+                if httpResponse.statusCode == 304, let cache, let revalidating,
+                   !revalidating.etag.isEmpty {
+                    let cached = cache.revalidate(
+                        url: url, snapshot: revalidating,
+                        etag: httpResponse.value(forHTTPHeaderField: "ETag"),
+                        headerNames: Self.cachedBodyHeaders,
+                        notModifiedValue: { httpResponse.value(forHTTPHeaderField: $0) })
                     safeInvokeHooks {
                         $0.onRequestEnd(info, result: RequestResult(
                             statusCode: 200, durationMs: durationMs, fromCache: true))
