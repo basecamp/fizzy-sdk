@@ -125,9 +125,11 @@ describe("redirects", () => {
     const request = new Request("https://fizzy.do/999/boards", {
       method: "POST", body, duplex: "half",
     } as RequestInit);
-    const ok = async (r: Request) => { await r.body?.cancel(); return new Response("{}", { status: 201 }); };
+    let outgoing: Promise<void> | undefined;
+    const ok = async (r: Request) => { outgoing = r.body?.cancel(); return new Response("{}", { status: 201 }); };
 
     await fetchOnOrigin("https://fizzy.do", request, ok as typeof fetch);
+    await outgoing;
 
     expect(cancelled).toBe(true);
   });

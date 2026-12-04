@@ -34,6 +34,13 @@ module Fizzy
       false
     end
 
+    # Whether url names a user or password, which a redirect must never carry.
+    def self.userinfo?(url)
+      !URI.parse(url).userinfo.nil?
+    rescue URI::InvalidURIError
+      false
+    end
+
     # The origin of url, for an error message: a URL's path and query can be signed.
     def self.origin(url)
       uri = URI.parse(url)

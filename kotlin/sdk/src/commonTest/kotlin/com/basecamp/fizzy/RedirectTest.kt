@@ -287,4 +287,33 @@ class RedirectTest {
         assertFalse(ex.message!!.contains("hunter2") || ex.message!!.contains("someone"), ex.message)
         client.close()
     }
+
+    @Test
+    fun anOpaqueLocationIsRefusedWithoutEchoingIt() = runTest {
+        for (location in listOf("data:text/plain,hunter2", "about:hunter2", "javascript:hunter2()")) {
+            val sent = mutableListOf<HttpRequestData>()
+            val client = FizzyClient {
+                accessToken("t")
+                baseUrl = "https://fizzy.do"
+                engine = redirectingEngine(sent, location)
+            }
+            val ex = assertFailsWith<FizzyException.Usage>(location) { client.forAccount("999").boards.get("abc123") }
+            assertFalse(ex.message!!.contains("hunter2"), "$location: ${ex.message}")
+            assertEquals(1, sent.size, location)
+            client.close()
+        }
+    }
+
+    @Test
+    fun aBlankLocationIsNotFollowed() = runTest {
+        val sent = mutableListOf<HttpRequestData>()
+        val client = FizzyClient {
+            accessToken("t")
+            baseUrl = "https://fizzy.do"
+            engine = redirectingEngine(sent, "   ")
+        }
+        runCatching { client.forAccount("999").boards.get("abc123") }
+        assertEquals(1, sent.size)
+        client.close()
+    }
 }

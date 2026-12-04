@@ -43,7 +43,9 @@ export async function fetchOnOrigin(
     try {
       outcome = await hop(request, replay, hops);
     } finally {
-      if (replay && !replay.bodyUsed) await replay.body?.cancel().catch(() => {});
+      // Not awaited: a tee branch's cancel settles only once the other branch is
+      // done, and a fetch that failed may never read the outgoing one.
+      if (replay && !replay.bodyUsed) void replay.body?.cancel().catch(() => {});
     }
     if (outcome instanceof Response) return outcome;
     request = outcome;

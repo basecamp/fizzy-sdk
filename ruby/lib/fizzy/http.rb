@@ -306,6 +306,8 @@ module Fizzy
       target = Security.resolve_url(url, location) if REDIRECT_STATUSES.include?(response.status) && !location.empty?
       if target && !Security.same_origin?(target, @config.base_url)
         Fizzy::UsageError.new("Redirect off the Fizzy origin to #{Security.origin(target)} refused")
+      elsif target && Security.userinfo?(target)
+        Fizzy::UsageError.new("Redirect to a URL carrying credentials refused")
       end
     end
 

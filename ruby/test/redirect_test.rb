@@ -109,4 +109,15 @@ class FizzyRedirectTest < Minitest::Test
     assert_equal "custom://evil.com", Fizzy::Security.origin("custom://evil.com/secret")
     assert_equal "http://[::1]:8080", Fizzy::Security.origin("http://[::1]:8080/collect")
   end
+
+  def test_a_same_origin_redirect_carrying_userinfo_is_refused
+    api = nil
+    api = listen { |_| found(api.origin.sub("http://", "http://user:hunter2@") + "/moved") }
+    client = Fizzy.client(auth: HeaderAuth.new, base_url: api.origin)
+
+    error = assert_raises(Fizzy::UsageError) { client.boards.delete(account_id: "999", board_id: "abc123") }
+
+    assert_equal 1, api.requests.size
+    refute_includes error.message, "hunter2"
+  end
 end

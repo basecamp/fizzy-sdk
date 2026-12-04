@@ -61,7 +61,7 @@ class ConformanceRunner
     auth = "bearer" if auth.nil?
     fixture_error ||= "configOverrides.auth #{auth.inspect} is not one of #{AUTH_STRATEGIES.inspect}" unless AUTH_STRATEGIES.include?(auth)
     base_url_override = tc.dig("configOverrides", "baseUrl").to_s
-    fixture_error ||= "configOverrides.baseUrl is the foreign origin" if base_url_override.start_with?(FOREIGN_ORIGIN)
+    fixture_error ||= "configOverrides.baseUrl is the foreign origin" if Fizzy::Security.same_origin?(base_url_override, FOREIGN_ORIGIN)
     if fixture_error
       puts "    FIXTURE ERROR: #{fixture_error}"
       @failed += 1

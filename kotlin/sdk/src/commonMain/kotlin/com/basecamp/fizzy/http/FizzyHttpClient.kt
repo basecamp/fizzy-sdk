@@ -81,7 +81,7 @@ internal class FizzyHttpClient(
         while (true) {
             val response = send(target)
             val location = response.headers[HttpHeaders.Location]
-            if (response.status.value !in REDIRECT_STATUS_CODES || location.isNullOrEmpty()) return response
+            if (response.status.value !in REDIRECT_STATUS_CODES || location.isNullOrBlank()) return response
             val next = try {
                 // As Ktor's HttpRedirect resolves it: the hop's query is the Location's own.
                 URLBuilder(target).apply {
@@ -97,7 +97,14 @@ internal class FizzyHttpClient(
                 throw FizzyException.Usage("Redirect to an unparsable Location refused")
             }
             if (!sameOrigin(next, origin)) {
-                throw FizzyException.Usage("Redirect off the Fizzy origin to ${displayOrigin(next.toString())} refused")
+                // Ktor parses an opaque URL (data:, about:) into the host, so only an
+                // http(s) target's origin is safe to name.
+                val shown = if (next.protocol.name.lowercase() in setOf("http", "https")) {
+                    displayOrigin(next.toString())
+                } else {
+                    "a non-HTTP URL"
+                }
+                throw FizzyException.Usage("Redirect off the Fizzy origin to $shown refused")
             }
             if (next.user != null || next.password != null) {
                 throw FizzyException.Usage("Redirect to a Location carrying userinfo refused")
