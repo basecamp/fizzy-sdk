@@ -158,6 +158,22 @@ A `Link` pointing off the configured origin is refused as a usage error rather t
 and a walk stops at the client's page limit (10,000 by default). For a path the model does not
 cover, `get_all` reads every page as raw JSON.
 
+Each of those thirteen also has a page sibling, named with `_page` (`boards().list_page`,
+`cards().list_column_cards_page`, …), that sends exactly one request and never follows.
+`Page::next()` is the continuation: the next page's absolute URL as a plain string, to store
+and hand back later. `None` or an empty string reads the first page; a continuation that is
+not an absolute URL on the base URL's origin is refused as a usage error before anything is
+sent, and its filters are ignored, since the continuation carries the query it continues.
+
+```rust,no_run
+# async fn run(account: fizzy_sdk::AccountClient, saved: Option<String>) -> Result<(), fizzy_sdk::Error> {
+let page = account.boards().list_page(saved.as_deref()).await?;
+println!("{} boards, more: {}", page.len(), page.has_next());
+let saved: Option<String> = page.next().map(str::to_string);   // persist, resume later
+# Ok(())
+# }
+```
+
 ## Errors
 
 Every call answers `Result<_, fizzy_sdk::Error>`. An error carries a code, a message, a hint

@@ -59,10 +59,25 @@ impl<'a> BoardsService<'a> {
     ///
     /// Sent up to 3 times, backing off from 1000 ms, when the answer is 429, 500 or 503.
     ///
-    /// Paginated: the answer is a page with `page` as its cursor, and the next one is read with `next_page`.
+    /// Paginated: the answer is a page with `page` as its cursor, and the next one is read with `next_page`; `list_page` reads one page at a time.
     pub async fn list(&self) -> Result<Page<Vec<Board>>, Error> {
         let operation = self.scope.operation(&routes::LIST_BOARDS, &[])?;
         self.scope.client().send_page(operation).await
+    }
+
+    /// `ListBoards` — one page of [`Self::list`], and the continuation for the next.
+    ///
+    /// Exactly one request, never followed, plus the retries [`Self::list`] gets. With no
+    /// `continuation`, or an empty one, it reads the first page, the request [`Self::list`]
+    /// sends. Otherwise it sends a GET to the continuation verbatim: pass a page's
+    /// [`Page::next`] back here to read the page after it.
+    ///
+    /// A continuation that is not an absolute URL on the client's base URL origin is refused
+    /// with a usage error before anything is sent, and so is a `Link` naming a next page off
+    /// the request's origin.
+    pub async fn list_page(&self, continuation: Option<&str>) -> Result<Page<Vec<Board>>, Error> {
+        let operation = self.scope.operation(&routes::LIST_BOARDS, &[])?;
+        self.scope.client().read_page(operation, continuation).await
     }
 
     /// `ListBoardAccesses` — `GET /{accountId}/boards/{boardId}/accesses.json`.
@@ -85,7 +100,7 @@ impl<'a> BoardsService<'a> {
     ///
     /// Sent up to 3 times, backing off from 1000 ms, when the answer is 429, 500 or 503.
     ///
-    /// Paginated: the answer is a page with `page` as its cursor, and the next one is read with `next_page`.
+    /// Paginated: the answer is a page with `page` as its cursor, and the next one is read with `next_page`; `list_closed_page` reads one page at a time.
     pub async fn list_closed(&self, board_id: &str) -> Result<Page<Vec<Card>>, Error> {
         let mut operation = self
             .scope
@@ -94,11 +109,33 @@ impl<'a> BoardsService<'a> {
         self.scope.client().send_page(operation).await
     }
 
+    /// `ListClosedCards` — one page of [`Self::list_closed`], and the continuation for the next.
+    ///
+    /// Exactly one request, never followed, plus the retries [`Self::list_closed`] gets. With no
+    /// `continuation`, or an empty one, it reads the first page, the request [`Self::list_closed`]
+    /// sends. Otherwise it sends a GET to the continuation verbatim: pass a page's
+    /// [`Page::next`] back here to read the page after it.
+    ///
+    /// A continuation that is not an absolute URL on the client's base URL origin is refused
+    /// with a usage error before anything is sent, and so is a `Link` naming a next page off
+    /// the request's origin.
+    pub async fn list_closed_page(
+        &self,
+        board_id: &str,
+        continuation: Option<&str>,
+    ) -> Result<Page<Vec<Card>>, Error> {
+        let mut operation = self
+            .scope
+            .operation(&routes::LIST_CLOSED_CARDS, &[&board_id])?;
+        operation.resource_id(board_id);
+        self.scope.client().read_page(operation, continuation).await
+    }
+
     /// `ListPostponedCards` — `GET /{accountId}/boards/{boardId}/columns/not_now.json`.
     ///
     /// Sent up to 3 times, backing off from 1000 ms, when the answer is 429, 500 or 503.
     ///
-    /// Paginated: the answer is a page with `page` as its cursor, and the next one is read with `next_page`.
+    /// Paginated: the answer is a page with `page` as its cursor, and the next one is read with `next_page`; `list_postponed_page` reads one page at a time.
     pub async fn list_postponed(&self, board_id: &str) -> Result<Page<Vec<Card>>, Error> {
         let mut operation = self
             .scope
@@ -107,17 +144,61 @@ impl<'a> BoardsService<'a> {
         self.scope.client().send_page(operation).await
     }
 
+    /// `ListPostponedCards` — one page of [`Self::list_postponed`], and the continuation for the next.
+    ///
+    /// Exactly one request, never followed, plus the retries [`Self::list_postponed`] gets. With no
+    /// `continuation`, or an empty one, it reads the first page, the request [`Self::list_postponed`]
+    /// sends. Otherwise it sends a GET to the continuation verbatim: pass a page's
+    /// [`Page::next`] back here to read the page after it.
+    ///
+    /// A continuation that is not an absolute URL on the client's base URL origin is refused
+    /// with a usage error before anything is sent, and so is a `Link` naming a next page off
+    /// the request's origin.
+    pub async fn list_postponed_page(
+        &self,
+        board_id: &str,
+        continuation: Option<&str>,
+    ) -> Result<Page<Vec<Card>>, Error> {
+        let mut operation = self
+            .scope
+            .operation(&routes::LIST_POSTPONED_CARDS, &[&board_id])?;
+        operation.resource_id(board_id);
+        self.scope.client().read_page(operation, continuation).await
+    }
+
     /// `ListStreamCards` — `GET /{accountId}/boards/{boardId}/columns/stream.json`.
     ///
     /// Sent up to 3 times, backing off from 1000 ms, when the answer is 429, 500 or 503.
     ///
-    /// Paginated: the answer is a page with `page` as its cursor, and the next one is read with `next_page`.
+    /// Paginated: the answer is a page with `page` as its cursor, and the next one is read with `next_page`; `list_stream_page` reads one page at a time.
     pub async fn list_stream(&self, board_id: &str) -> Result<Page<Vec<Card>>, Error> {
         let mut operation = self
             .scope
             .operation(&routes::LIST_STREAM_CARDS, &[&board_id])?;
         operation.resource_id(board_id);
         self.scope.client().send_page(operation).await
+    }
+
+    /// `ListStreamCards` — one page of [`Self::list_stream`], and the continuation for the next.
+    ///
+    /// Exactly one request, never followed, plus the retries [`Self::list_stream`] gets. With no
+    /// `continuation`, or an empty one, it reads the first page, the request [`Self::list_stream`]
+    /// sends. Otherwise it sends a GET to the continuation verbatim: pass a page's
+    /// [`Page::next`] back here to read the page after it.
+    ///
+    /// A continuation that is not an absolute URL on the client's base URL origin is refused
+    /// with a usage error before anything is sent, and so is a `Link` naming a next page off
+    /// the request's origin.
+    pub async fn list_stream_page(
+        &self,
+        board_id: &str,
+        continuation: Option<&str>,
+    ) -> Result<Page<Vec<Card>>, Error> {
+        let mut operation = self
+            .scope
+            .operation(&routes::LIST_STREAM_CARDS, &[&board_id])?;
+        operation.resource_id(board_id);
+        self.scope.client().read_page(operation, continuation).await
     }
 
     /// `PublishBoard` — `POST /{accountId}/boards/{boardId}/publication.json`.

@@ -82,3 +82,34 @@ async fn list() {
     assert!(!answer.has_next());
     server.verify().await;
 }
+
+/// `ListWidgets`, one page at a time.
+#[tokio::test]
+async fn list_page() {
+    let server = MockServer::start().await;
+    let expected: Vec<Widget> = Default::default();
+    let params = ListWidgetsParams {
+        tag_ids: Some(vec!["x".into()]),
+        sorted_by: Some("x".into()),
+    };
+    Mock::given(method("GET"))
+        .and(path("/999/widgets.json"))
+        .and(query_param("tag_ids[]", "x"))
+        .and(query_param("sorted_by", "x"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(serde_json::to_value(&expected).unwrap()),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let answer = client(&server)
+        .for_account("999")
+        .unwrap()
+        .widgets()
+        .list_page(&params, None)
+        .await
+        .unwrap();
+    assert_eq!(answer.value(), &expected);
+    assert!(!answer.has_next());
+    server.verify().await;
+}

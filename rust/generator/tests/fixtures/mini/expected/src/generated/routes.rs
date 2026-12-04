@@ -95,7 +95,7 @@ pub static GET_WIDGET: Route = Route {
 ///
 /// Sent up to 3 times, backing off from 1000 ms, when the answer is 429, 500 or 503.
 ///
-/// Paginated: the answer is a page with `page` as its cursor, and the next one is read with `next_page`.
+/// Paginated: the answer is a page with `page` as its cursor, and the next one is read with `next_page`; `list_page` reads one page at a time.
 pub static LIST_WIDGETS: Route = Route {
     id: "ListWidgets",
     service: "Widgets",

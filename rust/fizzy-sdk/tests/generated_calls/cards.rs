@@ -212,6 +212,59 @@ async fn list() {
     server.verify().await;
 }
 
+/// `ListCards`, one page at a time.
+#[tokio::test]
+async fn list_page() {
+    let server = MockServer::start().await;
+    let expected: Vec<Card> = Default::default();
+    let params = ListCardsParams {
+        board_ids: Some(vec!["x".into()]),
+        tag_ids: Some(vec!["x".into()]),
+        assignee_ids: Some(vec!["x".into()]),
+        creator_ids: Some(vec!["x".into()]),
+        closer_ids: Some(vec!["x".into()]),
+        card_ids: Some(vec!["x".into()]),
+        column_ids: Some(vec!["x".into()]),
+        indexed_by: Some("x".into()),
+        sorted_by: Some("x".into()),
+        assignment_status: Some("x".into()),
+        creation: Some("x".into()),
+        closure: Some("x".into()),
+        terms: Some(vec!["x".into()]),
+    };
+    Mock::given(method("GET"))
+        .and(path("/999/cards.json"))
+        .and(query_param("board_ids[]", "x"))
+        .and(query_param("tag_ids[]", "x"))
+        .and(query_param("assignee_ids[]", "x"))
+        .and(query_param("creator_ids[]", "x"))
+        .and(query_param("closer_ids[]", "x"))
+        .and(query_param("card_ids[]", "x"))
+        .and(query_param("column_ids[]", "x"))
+        .and(query_param("indexed_by", "x"))
+        .and(query_param("sorted_by", "x"))
+        .and(query_param("assignment_status", "x"))
+        .and(query_param("creation", "x"))
+        .and(query_param("closure", "x"))
+        .and(query_param("terms[]", "x"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(serde_json::to_value(&expected).unwrap()),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let answer = client(&server)
+        .for_account("999")
+        .unwrap()
+        .cards()
+        .list_page(&params, None)
+        .await
+        .unwrap();
+    assert_eq!(answer.value(), &expected);
+    assert!(!answer.has_next());
+    server.verify().await;
+}
+
 /// `ListActivities`.
 #[tokio::test]
 async fn list_activities() {
@@ -243,6 +296,37 @@ async fn list_activities() {
     server.verify().await;
 }
 
+/// `ListActivities`, one page at a time.
+#[tokio::test]
+async fn list_activities_page() {
+    let server = MockServer::start().await;
+    let expected: Vec<Activity> = Default::default();
+    let params = ListActivitiesParams {
+        creator_ids: Some(vec!["x".into()]),
+        board_ids: Some(vec!["x".into()]),
+    };
+    Mock::given(method("GET"))
+        .and(path("/999/activities.json"))
+        .and(query_param("creator_ids[]", "x"))
+        .and(query_param("board_ids[]", "x"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(serde_json::to_value(&expected).unwrap()),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let answer = client(&server)
+        .for_account("999")
+        .unwrap()
+        .cards()
+        .list_activities_page(&params, None)
+        .await
+        .unwrap();
+    assert_eq!(answer.value(), &expected);
+    assert!(!answer.has_next());
+    server.verify().await;
+}
+
 /// `ListColumnCards`.
 #[tokio::test]
 async fn list_column_cards() {
@@ -263,6 +347,33 @@ async fn list_column_cards() {
         .unwrap()
         .cards()
         .list_column_cards("x-board_id", "x-column_id")
+        .await
+        .unwrap();
+    assert_eq!(answer.value(), &expected);
+    assert!(!answer.has_next());
+    server.verify().await;
+}
+
+/// `ListColumnCards`, one page at a time.
+#[tokio::test]
+async fn list_column_cards_page() {
+    let server = MockServer::start().await;
+    let expected: Vec<Card> = Default::default();
+    Mock::given(method("GET"))
+        .and(path(
+            "/999/boards/x-board_id/columns/x-column_id/cards.json",
+        ))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(serde_json::to_value(&expected).unwrap()),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let answer = client(&server)
+        .for_account("999")
+        .unwrap()
+        .cards()
+        .list_column_cards_page("x-board_id", "x-column_id", None)
         .await
         .unwrap();
     assert_eq!(answer.value(), &expected);

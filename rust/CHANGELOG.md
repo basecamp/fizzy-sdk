@@ -6,6 +6,10 @@ what a Rust consumer needs to know before upgrading.
 
 ## Unreleased
 
+- Single-page reads: each of the thirteen `Link`-paginated list methods has a `_page`
+  sibling (`boards().list_page(continuation)`) that sends one request, and
+  `Page::next()` answers the continuation for the page after it. `X-Total-Count` now
+  reads only as a plain non-negative decimal integer (`+42` reads as no count).
 - **Breaking:** dates and times are [jiff](https://docs.rs/jiff/1)'s, not chrono's.
   chrono is unmaintained ([RUSTSEC-2026-0543](https://rustsec.org/advisories/RUSTSEC-2026-0543)),
   and basecamp-sdk made the same move. `fizzy_sdk::DateTime` is `jiff::Timestamp`

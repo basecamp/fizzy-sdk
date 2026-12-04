@@ -6,7 +6,7 @@
 use std::fmt::Write;
 
 use crate::emit::HEADER;
-use crate::model::{Model, Operation, ParamKind, Response, Service};
+use crate::model::{Model, Operation, ParamKind, Response, Service, page_sibling_name};
 use crate::naming::field_ident;
 
 /// The account every account-scoped test sends under.
@@ -65,15 +65,29 @@ pub fn render_service(service: &Service) -> String {
     out.push_str("use wiremock::{Mock, MockServer, ResponseTemplate};\n\n");
     out.push_str("use crate::client;\n\n");
     for operation in &service.operations {
-        render_test(&mut out, service, operation);
+        render_test(&mut out, service, operation, false);
+        if operation.page_param.is_some() {
+            render_test(&mut out, service, operation, true);
+        }
     }
     out
 }
 
-fn render_test(out: &mut String, service: &Service, operation: &Operation) {
-    let _ = writeln!(out, "/// `{}`.", operation.id);
+/// One operation's test, or, with `sibling`, its page sibling's: with no continuation the
+/// sibling must send exactly the request the walking method sends, once.
+fn render_test(out: &mut String, service: &Service, operation: &Operation, sibling: bool) {
+    let method_name = if sibling {
+        page_sibling_name(operation)
+    } else {
+        operation.method_name.clone()
+    };
+    if sibling {
+        let _ = writeln!(out, "/// `{}`, one page at a time.", operation.id);
+    } else {
+        let _ = writeln!(out, "/// `{}`.", operation.id);
+    }
     out.push_str("#[tokio::test]\n");
-    let _ = writeln!(out, "async fn {}() {{", operation.method_name);
+    let _ = writeln!(out, "async fn {method_name}() {{");
     out.push_str("    let server = MockServer::start().await;\n");
 
     let (status, expected_type) = match &operation.response {
@@ -141,6 +155,9 @@ fn render_test(out: &mut String, service: &Service, operation: &Operation) {
     if operation.body.is_some() {
         arguments.push("&body".to_string());
     }
+    if sibling {
+        arguments.push("None".to_string());
+    }
     let binding = if expected_type.is_some() {
         "let answer = "
     } else {
@@ -148,8 +165,7 @@ fn render_test(out: &mut String, service: &Service, operation: &Operation) {
     };
     let _ = writeln!(
         out,
-        "    {binding}{accessor}\n        .{}({})\n        .await\n        .unwrap();",
-        operation.method_name,
+        "    {binding}{accessor}\n        .{method_name}({})\n        .await\n        .unwrap();",
         arguments.join(", ")
     );
     match (expected_type, operation.page_param.is_some()) {

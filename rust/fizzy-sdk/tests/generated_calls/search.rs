@@ -31,3 +31,29 @@ async fn search() {
     assert!(!answer.has_next());
     server.verify().await;
 }
+
+/// `SearchCards`, one page at a time.
+#[tokio::test]
+async fn search_page() {
+    let server = MockServer::start().await;
+    let expected: Vec<Card> = Default::default();
+    Mock::given(method("GET"))
+        .and(path("/999/search.json"))
+        .and(query_param("q", "x"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(serde_json::to_value(&expected).unwrap()),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let answer = client(&server)
+        .for_account("999")
+        .unwrap()
+        .search()
+        .search_page("x", None)
+        .await
+        .unwrap();
+    assert_eq!(answer.value(), &expected);
+    assert!(!answer.has_next());
+    server.verify().await;
+}

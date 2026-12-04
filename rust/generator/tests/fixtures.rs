@@ -133,6 +133,17 @@ fn the_mini_model_says_what_it_should() {
         "pub async fn get(&self, widget_number: i32, expand: bool) -> Result<Widget, Error>"
     ));
     assert!(widgets.contains("Result<Page<Vec<Widget>>, Error>"));
+
+    // A Link-paginated read gets a single-page sibling: the walking method's arguments plus
+    // a continuation, the same first request, sent through `read_page`.
+    assert!(widgets.contains("pub async fn list_page("));
+    assert!(widgets.contains("continuation: Option<&str>,"));
+    assert!(widgets.contains("self.scope.client().read_page(operation, continuation).await"));
+    assert_eq!(
+        widgets.matches("pub async fn ").count(),
+        widgets.matches("pub async fn list_page(").count() + 3,
+        "one sibling, for the one Link-paginated read"
+    );
     assert!(widgets.contains("pub async fn close(&self, widget_number: i32) -> Result<(), Error>"));
     assert!(sessions.contains("body: &CreateSessionRequestContent,"));
     assert!(
@@ -225,6 +236,44 @@ fn two_operations_landing_on_one_method_fail_generation() {
     let names = "service_suffixes = [{ suffix = \"WidgetJson\", service = \"widgets\" }, { suffix = \"Widget\", service = \"widgets\" }]\n[operation_methods]\nGetWidgetJson = \"get\"\n[resource_types]\nwidgets = \"widget\"\n";
     let error = build(&openapi, behavior, names).err().unwrap();
     assert!(error.contains("both become widgets::get"), "{error}");
+}
+
+const PAGED_BEHAVIOR: &str = r#"{"operations": {"GetWidget": {"retry": {"max": 1}}, "ListWidgets": {"retry": {"max": 1}, "pagination": {"style": "link", "page_param": "page"}}}}"#;
+
+/// `WIDGET_GET` plus a Link-paginated `ListWidgets`, listed before or after `GetWidget`.
+fn with_paged_list(list_first: bool) -> String {
+    let mut openapi: serde_json::Value = serde_json::from_str(WIDGET_GET).unwrap();
+    let get = openapi["paths"].as_object().unwrap().clone();
+    let list = serde_json::json!({"/{accountId}/widgets.json": {"get": {"operationId": "ListWidgets",
+        "parameters": [{"name": "accountId", "in": "path", "schema": {"type": "string"}}],
+        "responses": {"200": {"content": {"application/json": {"schema": {"type": "array", "items": {"$ref": "#/components/schemas/Widget"}}}}}}}}});
+    let list = list.as_object().unwrap().clone();
+    let mut paths = serde_json::Map::new();
+    let (first, second) = if list_first { (list, get) } else { (get, list) };
+    paths.extend(first);
+    paths.extend(second);
+    openapi["paths"] = serde_json::Value::Object(paths);
+    openapi.to_string()
+}
+
+/// A Link-paginated read's page sibling is named after its walking method with `_page`
+/// appended. One that would take another method's name is refused rather than emitted
+/// beside it, which would not compile, or in place of it, which would drop an operation;
+/// and refused whichever of the two the spec lists first.
+#[test]
+fn a_page_sibling_taking_another_methods_name_fails_generation() {
+    let names = "service_suffixes = [{ suffix = \"Widgets\", service = \"widgets\" }, { suffix = \"Widget\", service = \"widgets\" }]\n[operation_methods]\nGetWidget = \"list_page\"\nListWidgets = \"list\"\n[resource_types]\nwidgets = \"widget\"\n";
+    for list_first in [true, false] {
+        let error = build(&with_paged_list(list_first), PAGED_BEHAVIOR, names)
+            .err()
+            .unwrap();
+        assert!(
+            error.contains("ListWidgets's page sibling widgets::list_page collides with GetWidget"),
+            "{error}"
+        );
+    }
+    let fine = names.replace("\"list_page\"", "\"get\"");
+    assert!(build(&with_paged_list(true), PAGED_BEHAVIOR, &fine).is_ok());
 }
 
 #[test]
