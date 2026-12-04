@@ -424,9 +424,15 @@ class ServiceGenerator
     lines << '    # @generated from OpenAPI spec'
     lines << "    class #{service[:class_name]} < BaseService"
 
+    check_page_sibling_names!(service)
+
     service[:operations].each do |op|
       lines << ''
       lines.concat(generate_method(op, service_name: service[:name]))
+      next unless page_sibling?(op)
+
+      lines << ''
+      lines.concat(generate_page_method(op, service_name: service[:name]))
     end
 
     lines << '    end'
@@ -517,6 +523,81 @@ class ServiceGenerator
       lines << '        end'
     end
 
+    lines << '      end'
+    lines
+  end
+
+  # The page sibling's name: the walking method's name with `_page` appended
+  # (README, "Single-page reads").
+  def page_method_name(op)
+    "#{op[:method_name]}_page"
+  end
+
+  # Only operations the spec marks paginated (x-fizzy-pagination) get a page
+  # sibling. A bare-array operation without the trait (ListWebhooks) still
+  # walks, but has no sibling.
+  def page_sibling?(op)
+    op[:has_pagination]
+  end
+
+  # Refuses a service whose page sibling name would collide with any other
+  # method on it -- a generated operation (whichever order the two are emitted
+  # in) or another sibling. Emitting both would leave the later `def` silently
+  # replacing the earlier one, so generation stops instead.
+  def check_page_sibling_names!(service)
+    taken = service[:operations].to_h { |op| [ op[:method_name], op[:operation_id] ] }
+
+    service[:operations].select { |op| page_sibling?(op) }.each do |op|
+      sibling = page_method_name(op)
+      if taken.key?(sibling)
+        raise ArgumentError, "#{op[:operation_id]}: page sibling #{sibling.inspect} collides with " \
+                             "#{taken[sibling]} on #{service[:class_name]}"
+      end
+
+      taken[sibling] = "the page sibling of #{op[:operation_id]}"
+    end
+  end
+
+  # The single-page sibling of a link-paginated operation: the walking
+  # method's parameters plus a continuation. It is eager (one request when
+  # called), so it reports the walking operation through with_operation.
+  def generate_page_method(op, service_name:)
+    lines = []
+    lines << "      # #{op[:description]}"
+    lines << '      #'
+    lines << '      # Reads ONE page with exactly one request (README, "Single-page reads"). Pass'
+    lines << "      # the returned page's #next back as continuation: to read the page after it."
+    lines << '      # With a continuation the request is a GET to it verbatim: the other arguments'
+    lines << '      # (path parameters and filters) are ignored, since the continuation carries the'
+    lines << '      # query of the read it continues.'
+    op[:path_params].each do |p|
+      ruby_name = to_snake_case(p[:name])
+      lines << "      # @param #{ruby_name} [#{p[:type] || 'Integer'}] #{p[:description] || "#{ruby_name.gsub('_', ' ')} ID"}"
+    end
+    op[:query_params].each do |q|
+      ruby_name = to_snake_case(q[:name])
+      type = q[:required] ? (q[:type] || 'String') : "#{q[:type] || 'String'}, nil"
+      lines << "      # @param #{ruby_name} [#{type}] #{q[:description] || ruby_name.gsub('_', ' ')}"
+    end
+    lines << "      # @param continuation [String, nil] a previous page's #next from this method; nil or empty"
+    lines << '      #   reads the first page. It must be an absolute URL on the configured base URL\'s origin,'
+    lines << '      #   or Fizzy::UsageError is raised before any request.'
+    lines << "      # @return [Fizzy::Page] this page's items and the continuation for the next one"
+
+    params = [ build_params(op), 'continuation: nil' ].reject(&:empty?).join(', ')
+    lines << "      def #{page_method_name(op)}(#{params})"
+    lines << "        with_operation(#{build_hook_kwargs(op, service_name)}) do"
+
+    path_expr = build_path_expression(op)
+    if op[:query_params].any?
+      param_names = op[:query_params].map { |q| "#{to_snake_case(q[:name])}: #{to_snake_case(q[:name])}" }
+      lines << "          params = compact_params(#{param_names.join(', ')})"
+      lines << "          read_page(#{path_expr}, params: params, continuation: continuation)"
+    else
+      lines << "          read_page(#{path_expr}, continuation: continuation)"
+    end
+
+    lines << '        end'
     lines << '      end'
     lines
   end

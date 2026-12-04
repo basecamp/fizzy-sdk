@@ -111,6 +111,11 @@ module Fizzy
       def paginate(...)
         @client.paginate(...)
       end
+
+      # Reads one page of a link-paginated list (a page sibling's request)
+      def read_page(...)
+        @client.read_page(...)
+      end
     end
   end
 end

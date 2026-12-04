@@ -121,7 +121,7 @@ class ConformanceRunner
       end
     end
 
-    check_assertions(tc, request_log, result, error, name)
+    check_assertions(tc, request_log, result, error, name, base_url)
   end
 
   def should_paginate?(tc)
@@ -142,6 +142,17 @@ class ConformanceRunner
     account_id = pp["accountId"]&.to_s
 
     case op
+    # Page siblings (README, "Single-page reads"): the first call takes the
+    # case's continuation verbatim; each follow passes the previous page's next
+    # through its string form; assertions read the LAST page.
+    when "ListBoardsPage"
+      follow_pages(tc) { |c| client.boards.list_page(account_id: account_id, continuation: c) }
+    when "ListColumnCardsPage"
+      follow_pages(tc) do |c|
+        client.cards.list_column_cards_page(account_id: account_id, board_id: pp["boardId"], column_id: pp["columnId"],
+          continuation: c)
+      end
+
     # Boards
     when "ListBoards"
       enum = client.boards.list(account_id: account_id)
@@ -425,6 +436,38 @@ class ConformanceRunner
     end
   end
 
+  # Calls a page sibling, then follows its continuation tc["followNext"] times,
+  # stopping early on the last page. The continuation crosses each call as a
+  # String rebuilt from its JSON encoding, so nothing but its string form
+  # carries over.
+  def follow_pages(tc)
+    page = yield tc["continuation"]
+    tc["followNext"].to_i.times do
+      break unless page.has_next?
+
+      page = yield JSON.parse(JSON.generate([ page.next ])).first
+    end
+    page
+  end
+
+  # responseMeta for a page read: itemCount, hasNext, totalCount, and next with
+  # the configured base URL's origin written as {origin}.
+  def page_meta(page, base_url)
+    {
+      "itemCount" => page.items.length,
+      "hasNext" => page.has_next?,
+      "totalCount" => page.total_count,
+      "next" => page.next && origin_placeholder(page.next, base_url)
+    }
+  end
+
+  def origin_placeholder(url, base_url)
+    base = URI.parse(base_url)
+    port = base.port && base.port != base.default_port ? ":#{base.port}" : ""
+    origin = "#{base.scheme.downcase}://#{base.host.downcase}#{port}"
+    url.start_with?("#{origin}/") ? "{origin}#{url.delete_prefix(origin)}" : url
+  end
+
   def symbolize_body(body)
     body.each_with_object({}) do |(key, value), acc|
       raw = key.to_s
@@ -434,8 +477,9 @@ class ConformanceRunner
     end
   end
 
-  def check_assertions(tc, log, result, error, name)
+  def check_assertions(tc, log, result, error, name, base_url)
     assertions = tc["assertions"] || []
+    page_read = (tc["tags"] || []).include?("page-read")
     all_passed = true
     skipped = false
 
@@ -552,13 +596,15 @@ class ConformanceRunner
         end
 
       when "requestPath"
-        if log[:records].empty?
-          puts "    ASSERT FAIL [requestPath]: no requests recorded"
+        index = assertion["index"] || 0
+        record = log[:records][index]
+        if record.nil?
+          puts "    ASSERT FAIL [requestPath]: no request ##{index} recorded (#{log[:records].length} recorded)"
           false
         else
-          actual = log[:records].last[:path]
+          actual = record[:path]
           if actual != expected
-            puts "    ASSERT FAIL [requestPath]: expected #{expected.inspect}, got #{actual.inspect}"
+            puts "    ASSERT FAIL [requestPath]: request ##{index} expected #{expected.inspect}, got #{actual.inspect}"
             false
           else
             true
@@ -587,7 +633,17 @@ class ConformanceRunner
         end
 
       when "urlOrigin"
-        if expected == "rejected"
+        if expected == "rejected" && page_read
+          # A page read must fail, not hand out the cross-origin next link: a
+          # silent stop after one request is exactly that bug.
+          if error.is_a?(Fizzy::Error) && log[:count] <= 1
+            true
+          else
+            puts "    ASSERT FAIL [urlOrigin]: expected the page read to raise a Fizzy::Error after <= 1 request, " \
+                 "got #{error.inspect} after #{log[:count]} requests"
+            false
+          end
+        elsif expected == "rejected"
           # Cross-origin/protocol-downgrade Link rejected: either error or silent stop
           if error || log[:count] <= 1
             true
@@ -603,9 +659,21 @@ class ConformanceRunner
         true
 
       when "responseMeta"
-        # Skip -- Ruby Enumerator doesn't expose X-Total-Count
-        skipped = true
-        nil
+        # Only a page read's result carries response metadata; the walk's
+        # Enumerator exposes none, and no other case asserts it.
+        meta = result.is_a?(Fizzy::Page) ? page_meta(result, base_url) : nil
+        if meta.nil?
+          puts "    ASSERT FAIL [responseMeta]: result is not a Fizzy::Page (#{result.class})"
+          false
+        elsif !meta.key?(path)
+          puts "    ASSERT FAIL [responseMeta]: unknown path #{path.inspect}"
+          false
+        elsif meta[path] != expected
+          puts "    ASSERT FAIL [responseMeta.#{path}]: expected #{expected.inspect}, got #{meta[path].inspect}"
+          false
+        else
+          true
+        end
 
       when "responseBody"
         true

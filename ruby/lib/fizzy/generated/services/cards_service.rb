@@ -19,6 +19,27 @@ module Fizzy
         end
       end
 
+      # list_activities operation
+      #
+      # Reads ONE page with exactly one request (README, "Single-page reads"). Pass
+      # the returned page's #next back as continuation: to read the page after it.
+      # With a continuation the request is a GET to it verbatim: the other arguments
+      # (path parameters and filters) are ignored, since the continuation carries the
+      # query of the read it continues.
+      # @param account_id [String] account id ID
+      # @param creator_ids [Array, nil] creator ids
+      # @param board_ids [Array, nil] board ids
+      # @param continuation [String, nil] a previous page's #next from this method; nil or empty
+      #   reads the first page. It must be an absolute URL on the configured base URL's origin,
+      #   or Fizzy::UsageError is raised before any request.
+      # @return [Fizzy::Page] this page's items and the continuation for the next one
+      def list_activities_page(account_id:, creator_ids: nil, board_ids: nil, continuation: nil)
+        with_operation(service: "cards", operation: "ListActivities", is_mutation: false, resource_id: account_id) do
+          params = compact_params(creator_ids: creator_ids, board_ids: board_ids)
+          read_page("/#{account_id}/activities.json", params: params, continuation: continuation)
+        end
+      end
+
       # list_closed_cards operation
       # @param account_id [String] account id ID
       # @param board_id [String] board id ID
@@ -26,6 +47,25 @@ module Fizzy
       def list_closed_cards(account_id:, board_id:)
         wrap_paginated(service: "cards", operation: "ListClosedCards", is_mutation: false, resource_id: board_id) do
           paginate("/#{account_id}/boards/#{board_id}/columns/closed.json")
+        end
+      end
+
+      # list_closed_cards operation
+      #
+      # Reads ONE page with exactly one request (README, "Single-page reads"). Pass
+      # the returned page's #next back as continuation: to read the page after it.
+      # With a continuation the request is a GET to it verbatim: the other arguments
+      # (path parameters and filters) are ignored, since the continuation carries the
+      # query of the read it continues.
+      # @param account_id [String] account id ID
+      # @param board_id [String] board id ID
+      # @param continuation [String, nil] a previous page's #next from this method; nil or empty
+      #   reads the first page. It must be an absolute URL on the configured base URL's origin,
+      #   or Fizzy::UsageError is raised before any request.
+      # @return [Fizzy::Page] this page's items and the continuation for the next one
+      def list_closed_cards_page(account_id:, board_id:, continuation: nil)
+        with_operation(service: "cards", operation: "ListClosedCards", is_mutation: false, resource_id: board_id) do
+          read_page("/#{account_id}/boards/#{board_id}/columns/closed.json", continuation: continuation)
         end
       end
 
@@ -39,6 +79,25 @@ module Fizzy
         end
       end
 
+      # list_postponed_cards operation
+      #
+      # Reads ONE page with exactly one request (README, "Single-page reads"). Pass
+      # the returned page's #next back as continuation: to read the page after it.
+      # With a continuation the request is a GET to it verbatim: the other arguments
+      # (path parameters and filters) are ignored, since the continuation carries the
+      # query of the read it continues.
+      # @param account_id [String] account id ID
+      # @param board_id [String] board id ID
+      # @param continuation [String, nil] a previous page's #next from this method; nil or empty
+      #   reads the first page. It must be an absolute URL on the configured base URL's origin,
+      #   or Fizzy::UsageError is raised before any request.
+      # @return [Fizzy::Page] this page's items and the continuation for the next one
+      def list_postponed_cards_page(account_id:, board_id:, continuation: nil)
+        with_operation(service: "cards", operation: "ListPostponedCards", is_mutation: false, resource_id: board_id) do
+          read_page("/#{account_id}/boards/#{board_id}/columns/not_now.json", continuation: continuation)
+        end
+      end
+
       # list_stream_cards operation
       # @param account_id [String] account id ID
       # @param board_id [String] board id ID
@@ -46,6 +105,25 @@ module Fizzy
       def list_stream_cards(account_id:, board_id:)
         wrap_paginated(service: "cards", operation: "ListStreamCards", is_mutation: false, resource_id: board_id) do
           paginate("/#{account_id}/boards/#{board_id}/columns/stream.json")
+        end
+      end
+
+      # list_stream_cards operation
+      #
+      # Reads ONE page with exactly one request (README, "Single-page reads"). Pass
+      # the returned page's #next back as continuation: to read the page after it.
+      # With a continuation the request is a GET to it verbatim: the other arguments
+      # (path parameters and filters) are ignored, since the continuation carries the
+      # query of the read it continues.
+      # @param account_id [String] account id ID
+      # @param board_id [String] board id ID
+      # @param continuation [String, nil] a previous page's #next from this method; nil or empty
+      #   reads the first page. It must be an absolute URL on the configured base URL's origin,
+      #   or Fizzy::UsageError is raised before any request.
+      # @return [Fizzy::Page] this page's items and the continuation for the next one
+      def list_stream_cards_page(account_id:, board_id:, continuation: nil)
+        with_operation(service: "cards", operation: "ListStreamCards", is_mutation: false, resource_id: board_id) do
+          read_page("/#{account_id}/boards/#{board_id}/columns/stream.json", continuation: continuation)
         end
       end
 
@@ -57,6 +135,26 @@ module Fizzy
       def list_column_cards(account_id:, board_id:, column_id:)
         wrap_paginated(service: "cards", operation: "ListColumnCards", is_mutation: false, resource_id: column_id) do
           paginate("/#{account_id}/boards/#{board_id}/columns/#{column_id}/cards.json")
+        end
+      end
+
+      # list_column_cards operation
+      #
+      # Reads ONE page with exactly one request (README, "Single-page reads"). Pass
+      # the returned page's #next back as continuation: to read the page after it.
+      # With a continuation the request is a GET to it verbatim: the other arguments
+      # (path parameters and filters) are ignored, since the continuation carries the
+      # query of the read it continues.
+      # @param account_id [String] account id ID
+      # @param board_id [String] board id ID
+      # @param column_id [String] column id ID
+      # @param continuation [String, nil] a previous page's #next from this method; nil or empty
+      #   reads the first page. It must be an absolute URL on the configured base URL's origin,
+      #   or Fizzy::UsageError is raised before any request.
+      # @return [Fizzy::Page] this page's items and the continuation for the next one
+      def list_column_cards_page(account_id:, board_id:, column_id:, continuation: nil)
+        with_operation(service: "cards", operation: "ListColumnCards", is_mutation: false, resource_id: column_id) do
+          read_page("/#{account_id}/boards/#{board_id}/columns/#{column_id}/cards.json", continuation: continuation)
         end
       end
 
@@ -80,6 +178,38 @@ module Fizzy
         wrap_paginated(service: "cards", operation: "ListCards", is_mutation: false, resource_id: account_id) do
           params = compact_params(board_ids: board_ids, tag_ids: tag_ids, assignee_ids: assignee_ids, creator_ids: creator_ids, closer_ids: closer_ids, card_ids: card_ids, column_ids: column_ids, indexed_by: indexed_by, sorted_by: sorted_by, assignment_status: assignment_status, creation: creation, closure: closure, terms: terms)
           paginate("/#{account_id}/cards.json", params: params)
+        end
+      end
+
+      # list operation
+      #
+      # Reads ONE page with exactly one request (README, "Single-page reads"). Pass
+      # the returned page's #next back as continuation: to read the page after it.
+      # With a continuation the request is a GET to it verbatim: the other arguments
+      # (path parameters and filters) are ignored, since the continuation carries the
+      # query of the read it continues.
+      # @param account_id [String] account id ID
+      # @param board_ids [Array, nil] board ids
+      # @param tag_ids [Array, nil] tag ids
+      # @param assignee_ids [Array, nil] assignee ids
+      # @param creator_ids [Array, nil] creator ids
+      # @param closer_ids [Array, nil] closer ids
+      # @param card_ids [Array, nil] card ids
+      # @param column_ids [Array, nil] column ids
+      # @param indexed_by [String, nil] Which cards to list: "all" (default, open cards), "maybe" (awaiting triage), "closed", "not_now", "stalled", "postponing_soon" or "golden". Any other value lists the same cards as "all".
+      # @param sorted_by [String, nil] "latest" (default, most recently active first), "newest" or "oldest" (by creation). Any other value sorts as "latest".
+      # @param assignment_status [String, nil] "unassigned" lists only cards with no assignee; any other value is ignored.
+      # @param creation [String, nil] Created within: "today", "yesterday", "thisweek", "lastweek", "thismonth", "lastmonth", "thisyear" or "lastyear" (TimeWindowParser); any other value is ignored.
+      # @param closure [String, nil] Closed within: "today", "yesterday", "thisweek", "lastweek", "thismonth", "lastmonth", "thisyear" or "lastyear" (TimeWindowParser); any other value is ignored.
+      # @param terms [Array, nil] terms
+      # @param continuation [String, nil] a previous page's #next from this method; nil or empty
+      #   reads the first page. It must be an absolute URL on the configured base URL's origin,
+      #   or Fizzy::UsageError is raised before any request.
+      # @return [Fizzy::Page] this page's items and the continuation for the next one
+      def list_page(account_id:, board_ids: nil, tag_ids: nil, assignee_ids: nil, creator_ids: nil, closer_ids: nil, card_ids: nil, column_ids: nil, indexed_by: nil, sorted_by: nil, assignment_status: nil, creation: nil, closure: nil, terms: nil, continuation: nil)
+        with_operation(service: "cards", operation: "ListCards", is_mutation: false, resource_id: account_id) do
+          params = compact_params(board_ids: board_ids, tag_ids: tag_ids, assignee_ids: assignee_ids, creator_ids: creator_ids, closer_ids: closer_ids, card_ids: card_ids, column_ids: column_ids, indexed_by: indexed_by, sorted_by: sorted_by, assignment_status: assignment_status, creation: creation, closure: closure, terms: terms)
+          read_page("/#{account_id}/cards.json", params: params, continuation: continuation)
         end
       end
 
@@ -331,6 +461,26 @@ module Fizzy
         wrap_paginated(service: "cards", operation: "SearchCards", is_mutation: false, resource_id: account_id) do
           params = compact_params(q: q)
           paginate("/#{account_id}/search.json", params: params)
+        end
+      end
+
+      # search_cards operation
+      #
+      # Reads ONE page with exactly one request (README, "Single-page reads"). Pass
+      # the returned page's #next back as continuation: to read the page after it.
+      # With a continuation the request is a GET to it verbatim: the other arguments
+      # (path parameters and filters) are ignored, since the continuation carries the
+      # query of the read it continues.
+      # @param account_id [String] account id ID
+      # @param q [String] q
+      # @param continuation [String, nil] a previous page's #next from this method; nil or empty
+      #   reads the first page. It must be an absolute URL on the configured base URL's origin,
+      #   or Fizzy::UsageError is raised before any request.
+      # @return [Fizzy::Page] this page's items and the continuation for the next one
+      def search_cards_page(account_id:, q:, continuation: nil)
+        with_operation(service: "cards", operation: "SearchCards", is_mutation: false, resource_id: account_id) do
+          params = compact_params(q: q)
+          read_page("/#{account_id}/search.json", params: params, continuation: continuation)
         end
       end
     end

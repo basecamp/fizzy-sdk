@@ -91,6 +91,10 @@ module Fizzy
     end
 
     # Fetches all pages of a paginated resource.
+    #
+    # Each request goes through the page read's {#fetch_page}, and each Link rel="next" is resolved and origin-checked by the same helper
+    # the page read uses ({#next_page_url}), so the two cannot disagree about
+    # what page 1 or the next page is.
     # @param path [String] initial URL path
     # @param params [Hash] query parameters
     # @yield [Hash] each item from the response
@@ -98,45 +102,129 @@ module Fizzy
     def paginate(path, params: {}, &block)
       return to_enum(:paginate, path, params: params) unless block
 
-      base_url = build_url(path)
-      url = base_url
-      page = 0
+      url = build_url(path)
+      page = 1
+      @hooks.on_paginate(url, page)
+      response, items = fetch_page(url, params: params, page: page)
 
       loop do
-        page += 1
-        break if page > @config.max_pages
-
-        @hooks.on_paginate(url, page)
-        response = get(url, params: page == 1 ? params : {})
-
-        Security.check_body_size!(response.body, Security::MAX_RESPONSE_BODY_BYTES)
-
-        begin
-          items = JSON.parse(response.body)
-        rescue JSON::ParserError => e
-          raise Fizzy::APIError.new(
-            "Failed to parse paginated response (page #{page}): #{Security.truncate(e.message)}"
-          )
-        end
         items.each(&block)
 
-        next_url = parse_next_link(response.headers["Link"])
-        break if next_url.nil?
+        next_url = next_page_url(response, url)
+        break if next_url.nil? || page >= @config.max_pages
 
-        next_url = Security.resolve_url(url, next_url)
-
-        unless Security.same_origin?(next_url, base_url)
-          raise Fizzy::APIError.new(
-            "Cross-origin pagination link rejected; refusing to follow " \
-            "from #{Security.truncate(url.to_s)} to #{Security.truncate(next_url.to_s)}"
-          )
-        end
-
+        page += 1
+        @hooks.on_paginate(next_url, page)
+        response, items = fetch_page(next_url, params: {}, page: page)
         url = next_url
       end
     end
 
+    # Reads ONE page of a link-paginated resource with exactly one request (the
+    # page sibling of {#paginate}; README, "Single-page reads").
+    #
+    # With no continuation (nil or empty) it sends the walk's own first request:
+    # +path+ with +params+. With one, it sends a GET to the continuation
+    # verbatim and ignores +path+ and +params+. A page read never fires
+    # +on_paginate+ (that hook reports a walk following pages); the request
+    # hooks still fire, and the generated sibling's operation hooks name the
+    # walking operation. The
+    # continuation is checked before any request: it must be an absolute URL
+    # (scheme and host) on the configured base URL's origin, or {UsageError} is
+    # raised. The returned page's +next+ is the response's Link rel="next"
+    # target resolved against the request URL; one off the request's origin
+    # raises the same {APIError} the walk raises. The GET gets the walk's retry
+    # policy.
+    #
+    # @param path [String] the walk's initial URL path
+    # @param params [Hash] query parameters of the first request
+    # @param continuation [String, nil] a previous page's +next+; nil or empty
+    #   reads the first page
+    # @return [Page] this page's items, continuation and X-Total-Count
+    # @raise [UsageError] when the continuation is not an absolute same-origin URL
+    def read_page(path, params: {}, continuation: nil)
+      if continuation.nil? || continuation == ""
+        url = build_url(path)
+        response, items = fetch_page(url, params: params, page: 1)
+      else
+        url = validate_continuation!(continuation)
+        response, items = fetch_page(url, params: {}, page: "continued")
+      end
+
+      Page.new(items: items, next_continuation: next_page_url(response, url),
+        total_count: parse_total_count(response.headers))
+    end
+
     private
+
+    # One page's GET (with the GET retry policy) and its parse, shared by the
+    # walk and the page read: both send page 1 as build_url(path) with +params+
+    # and every later page as a bare GET to its URL.
+    # @return [Array(Response, Object)] response, parsed items
+    def fetch_page(url, params:, page:)
+      response = get(url, params: params)
+      Security.check_body_size!(response.body, Security::MAX_RESPONSE_BODY_BYTES)
+
+      begin
+        [ response, JSON.parse(response.body) ]
+      rescue JSON::ParserError => e
+        raise Fizzy::APIError.new(
+          "Failed to parse paginated response (page #{page}): #{Security.truncate(e.message)}"
+        )
+      end
+    end
+
+    # The response's Link rel="next" target resolved against +request_url+ (the
+    # URL that answered: this transport follows no redirects), or nil when there
+    # is none. Shared by the walk (before following it) and the page read
+    # (before handing it out).
+    # @raise [APIError] when the resolved URL is not same-origin with +request_url+
+    def next_page_url(response, request_url)
+      raw = parse_next_link(response.headers["Link"])
+      next_url = raw && Security.resolve_url(request_url, raw)
+
+      if next_url && !Security.same_origin?(next_url, request_url)
+        raise Fizzy::APIError.new(
+          "Cross-origin pagination link rejected; refusing to follow " \
+          "from #{Security.truncate(request_url.to_s)} to #{Security.truncate(next_url.to_s)}"
+        )
+      end
+
+      next_url
+    end
+
+    # A continuation is caller-held input, so it is checked before any request:
+    # an absolute https URL (or http on localhost, as {#build_url} allows) on the
+    # configured base URL's origin. The scheme is matched case-sensitively in
+    # its canonical lowercase form, as {#build_url} sniffs it, so the URL that
+    # passes here is the URL sent.
+    # @return [String] the continuation, unchanged
+    # @raise [UsageError] otherwise
+    def validate_continuation!(continuation)
+      uri = continuation.is_a?(String) ? URI.parse(continuation) : nil
+      # URI.parse downcases the scheme, so the literal prefix is checked too.
+      absolute = uri && continuation.start_with?("https://", "http://") && !uri.host.to_s.empty?
+
+      if absolute && Security.same_origin?(continuation, @config.base_url)
+        continuation
+      else
+        raise Fizzy::UsageError.new(
+          "Page continuation must be an absolute URL on the configured base URL's origin: " \
+          "#{Security.truncate(continuation.to_s)}"
+        )
+      end
+    rescue URI::Error
+      raise Fizzy::UsageError.new("Page continuation is not a valid URL: #{Security.truncate(continuation.to_s)}")
+    end
+
+    # X-Total-Count as a non-negative Integer, or nil when it is absent or not
+    # a plain decimal once surrounding whitespace is trimmed (a page read tells
+    # "absent" from "zero").
+    def parse_total_count(headers)
+      raw = (headers["X-Total-Count"] || headers["x-total-count"])
+      digits = raw.is_a?(String) ? raw.strip : nil
+      digits&.match?(/\A\d+\z/) ? digits.to_i : nil
+    end
 
     def build_faraday_client
       Faraday.new(url: @config.base_url) do |f|
