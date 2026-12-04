@@ -131,6 +131,13 @@ struct TestCase: Decodable, Sendable {
     let configOverrides: ConfigOverrides?
     private let mockResponses: [MockResponse]?
     let assertions: [Assertion]
+    /// A literal continuation for a page sibling's first call ("Single-page
+    /// reads" in the README). Absent reads the first page.
+    let continuation: String?
+    /// How many more times a page-read case calls the sibling after its first
+    /// call, each with the previous page's `next` passed through its string
+    /// form. Absent means none.
+    let followNext: Int?
 
     var fixtureMethod: String { method ?? "" }
     var fixturePath: String { path ?? "" }
@@ -192,6 +199,8 @@ struct Assertion: Decodable, Sendable {
     let expected: JSON?
     private let path: String?
     let min: Int?
+    /// Which captured request a `requestPath` assertion reads; 0 when absent.
+    let index: Int?
 
     var fieldPath: String { path ?? "" }
 }

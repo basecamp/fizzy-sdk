@@ -13,6 +13,16 @@ public struct ListActivitiesCardOptions: Sendable {
     }
 }
 
+public struct ListActivitiesPageCardOptions: Sendable {
+    public var creatorIds: [String]?
+    public var boardIds: [String]?
+
+    public init(creatorIds: [String]? = nil, boardIds: [String]? = nil) {
+        self.creatorIds = creatorIds
+        self.boardIds = boardIds
+    }
+}
+
 public struct ListCardOptions: Sendable {
     public var boardIds: [String]?
     public var tagIds: [String]?
@@ -59,6 +69,52 @@ public struct ListCardOptions: Sendable {
         self.closure = closure
         self.terms = terms
         self.maxItems = maxItems
+    }
+}
+
+public struct ListPageCardOptions: Sendable {
+    public var boardIds: [String]?
+    public var tagIds: [String]?
+    public var assigneeIds: [String]?
+    public var creatorIds: [String]?
+    public var closerIds: [String]?
+    public var cardIds: [String]?
+    public var columnIds: [String]?
+    public var indexedBy: String?
+    public var sortedBy: String?
+    public var assignmentStatus: String?
+    public var creation: String?
+    public var closure: String?
+    public var terms: [String]?
+
+    public init(
+        boardIds: [String]? = nil,
+        tagIds: [String]? = nil,
+        assigneeIds: [String]? = nil,
+        creatorIds: [String]? = nil,
+        closerIds: [String]? = nil,
+        cardIds: [String]? = nil,
+        columnIds: [String]? = nil,
+        indexedBy: String? = nil,
+        sortedBy: String? = nil,
+        assignmentStatus: String? = nil,
+        creation: String? = nil,
+        closure: String? = nil,
+        terms: [String]? = nil
+    ) {
+        self.boardIds = boardIds
+        self.tagIds = tagIds
+        self.assigneeIds = assigneeIds
+        self.creatorIds = creatorIds
+        self.closerIds = closerIds
+        self.cardIds = cardIds
+        self.columnIds = columnIds
+        self.indexedBy = indexedBy
+        self.sortedBy = sortedBy
+        self.assignmentStatus = assignmentStatus
+        self.creation = creation
+        self.closure = closure
+        self.terms = terms
     }
 }
 
@@ -190,6 +246,35 @@ public final class CardsService: BaseService, @unchecked Sendable {
         )
     }
 
+    /// Reads one page of `listActivities` in exactly one request (see
+    /// "Single-page reads" in the README). Pass a returned `next` as
+    /// `continuation` to read the page after it; nil or an empty string reads
+    /// the first page. When `continuation` is set it is fetched verbatim and the
+    /// filters (query parameters) passed here are ignored: the continuation
+    /// carries the query of the read it continues. A continuation that is not an
+    /// absolute URL on the configured base URL's origin fails with
+    /// `FizzyError.usage` before any request is sent.
+    public func listActivitiesPage(accountId: String, options: ListActivitiesPageCardOptions? = nil, continuation: String? = nil) async throws -> Page<Activity> {
+        var queryItems: [URLQueryItem] = []
+        if let creatorIds = options?.creatorIds {
+            for value in creatorIds {
+                queryItems.append(URLQueryItem(name: "creator_ids[]", value: String(value)))
+            }
+        }
+        if let boardIds = options?.boardIds {
+            for value in boardIds {
+                queryItems.append(URLQueryItem(name: "board_ids[]", value: String(value)))
+            }
+        }
+        return try await requestPage(
+            OperationInfo(service: "Cards", operation: "ListActivities", resourceType: "activity", isMutation: false),
+            path: "/\(accountId)/activities.json",
+            queryItems: queryItems.isEmpty ? nil : queryItems,
+            continuation: continuation,
+            retryConfig: Metadata.retryConfig(for: "ListActivities")
+        )
+    }
+
     public func list(accountId: String, options: ListCardOptions? = nil) async throws -> ListResult<Card> {
         var queryItems: [URLQueryItem] = []
         if let boardIds = options?.boardIds {
@@ -256,11 +341,102 @@ public final class CardsService: BaseService, @unchecked Sendable {
         )
     }
 
+    /// Reads one page of `list` in exactly one request (see
+    /// "Single-page reads" in the README). Pass a returned `next` as
+    /// `continuation` to read the page after it; nil or an empty string reads
+    /// the first page. When `continuation` is set it is fetched verbatim and the
+    /// filters (query parameters) passed here are ignored: the continuation
+    /// carries the query of the read it continues. A continuation that is not an
+    /// absolute URL on the configured base URL's origin fails with
+    /// `FizzyError.usage` before any request is sent.
+    public func listPage(accountId: String, options: ListPageCardOptions? = nil, continuation: String? = nil) async throws -> Page<Card> {
+        var queryItems: [URLQueryItem] = []
+        if let boardIds = options?.boardIds {
+            for value in boardIds {
+                queryItems.append(URLQueryItem(name: "board_ids[]", value: String(value)))
+            }
+        }
+        if let tagIds = options?.tagIds {
+            for value in tagIds {
+                queryItems.append(URLQueryItem(name: "tag_ids[]", value: String(value)))
+            }
+        }
+        if let assigneeIds = options?.assigneeIds {
+            for value in assigneeIds {
+                queryItems.append(URLQueryItem(name: "assignee_ids[]", value: String(value)))
+            }
+        }
+        if let creatorIds = options?.creatorIds {
+            for value in creatorIds {
+                queryItems.append(URLQueryItem(name: "creator_ids[]", value: String(value)))
+            }
+        }
+        if let closerIds = options?.closerIds {
+            for value in closerIds {
+                queryItems.append(URLQueryItem(name: "closer_ids[]", value: String(value)))
+            }
+        }
+        if let cardIds = options?.cardIds {
+            for value in cardIds {
+                queryItems.append(URLQueryItem(name: "card_ids[]", value: String(value)))
+            }
+        }
+        if let columnIds = options?.columnIds {
+            for value in columnIds {
+                queryItems.append(URLQueryItem(name: "column_ids[]", value: String(value)))
+            }
+        }
+        if let indexedBy = options?.indexedBy {
+            queryItems.append(URLQueryItem(name: "indexed_by", value: indexedBy))
+        }
+        if let sortedBy = options?.sortedBy {
+            queryItems.append(URLQueryItem(name: "sorted_by", value: sortedBy))
+        }
+        if let assignmentStatus = options?.assignmentStatus {
+            queryItems.append(URLQueryItem(name: "assignment_status", value: assignmentStatus))
+        }
+        if let creation = options?.creation {
+            queryItems.append(URLQueryItem(name: "creation", value: creation))
+        }
+        if let closure = options?.closure {
+            queryItems.append(URLQueryItem(name: "closure", value: closure))
+        }
+        if let terms = options?.terms {
+            for value in terms {
+                queryItems.append(URLQueryItem(name: "terms[]", value: String(value)))
+            }
+        }
+        return try await requestPage(
+            OperationInfo(service: "Cards", operation: "ListCards", resourceType: "card", isMutation: false),
+            path: "/\(accountId)/cards.json",
+            queryItems: queryItems.isEmpty ? nil : queryItems,
+            continuation: continuation,
+            retryConfig: Metadata.retryConfig(for: "ListCards")
+        )
+    }
+
     public func listClosedCards(accountId: String, boardId: String, options: ListClosedCardsCardOptions? = nil) async throws -> ListResult<Card> {
         return try await requestPaginated(
             OperationInfo(service: "Cards", operation: "ListClosedCards", resourceType: "closed_card", isMutation: false),
             path: "/\(accountId)/boards/\(boardId)/columns/closed.json",
             paginationOpts: options.flatMap { PaginationOptions(maxItems: $0.maxItems) },
+            retryConfig: Metadata.retryConfig(for: "ListClosedCards")
+        )
+    }
+
+    /// Reads one page of `listClosedCards` in exactly one request (see
+    /// "Single-page reads" in the README). Pass a returned `next` as
+    /// `continuation` to read the page after it; nil or an empty string reads
+    /// the first page. When `continuation` is set it is fetched verbatim and the
+    /// filters (query parameters) passed here are ignored: the continuation
+    /// carries the query of the read it continues. A continuation that is not an
+    /// absolute URL on the configured base URL's origin fails with
+    /// `FizzyError.usage` before any request is sent.
+    public func listClosedCardsPage(accountId: String, boardId: String, continuation: String? = nil) async throws -> Page<Card> {
+        return try await requestPage(
+            OperationInfo(service: "Cards", operation: "ListClosedCards", resourceType: "closed_card", isMutation: false),
+            path: "/\(accountId)/boards/\(boardId)/columns/closed.json",
+            continuation: continuation,
             retryConfig: Metadata.retryConfig(for: "ListClosedCards")
         )
     }
@@ -274,6 +450,23 @@ public final class CardsService: BaseService, @unchecked Sendable {
         )
     }
 
+    /// Reads one page of `listColumnCards` in exactly one request (see
+    /// "Single-page reads" in the README). Pass a returned `next` as
+    /// `continuation` to read the page after it; nil or an empty string reads
+    /// the first page. When `continuation` is set it is fetched verbatim and the
+    /// filters (query parameters) passed here are ignored: the continuation
+    /// carries the query of the read it continues. A continuation that is not an
+    /// absolute URL on the configured base URL's origin fails with
+    /// `FizzyError.usage` before any request is sent.
+    public func listColumnCardsPage(accountId: String, boardId: String, columnId: String, continuation: String? = nil) async throws -> Page<Card> {
+        return try await requestPage(
+            OperationInfo(service: "Cards", operation: "ListColumnCards", resourceType: "column_card", isMutation: false),
+            path: "/\(accountId)/boards/\(boardId)/columns/\(columnId)/cards.json",
+            continuation: continuation,
+            retryConfig: Metadata.retryConfig(for: "ListColumnCards")
+        )
+    }
+
     public func listPostponedCards(accountId: String, boardId: String, options: ListPostponedCardsCardOptions? = nil) async throws -> ListResult<Card> {
         return try await requestPaginated(
             OperationInfo(service: "Cards", operation: "ListPostponedCards", resourceType: "postponed_card", isMutation: false),
@@ -283,11 +476,45 @@ public final class CardsService: BaseService, @unchecked Sendable {
         )
     }
 
+    /// Reads one page of `listPostponedCards` in exactly one request (see
+    /// "Single-page reads" in the README). Pass a returned `next` as
+    /// `continuation` to read the page after it; nil or an empty string reads
+    /// the first page. When `continuation` is set it is fetched verbatim and the
+    /// filters (query parameters) passed here are ignored: the continuation
+    /// carries the query of the read it continues. A continuation that is not an
+    /// absolute URL on the configured base URL's origin fails with
+    /// `FizzyError.usage` before any request is sent.
+    public func listPostponedCardsPage(accountId: String, boardId: String, continuation: String? = nil) async throws -> Page<Card> {
+        return try await requestPage(
+            OperationInfo(service: "Cards", operation: "ListPostponedCards", resourceType: "postponed_card", isMutation: false),
+            path: "/\(accountId)/boards/\(boardId)/columns/not_now.json",
+            continuation: continuation,
+            retryConfig: Metadata.retryConfig(for: "ListPostponedCards")
+        )
+    }
+
     public func listStreamCards(accountId: String, boardId: String, options: ListStreamCardsCardOptions? = nil) async throws -> ListResult<Card> {
         return try await requestPaginated(
             OperationInfo(service: "Cards", operation: "ListStreamCards", resourceType: "stream_card", isMutation: false),
             path: "/\(accountId)/boards/\(boardId)/columns/stream.json",
             paginationOpts: options.flatMap { PaginationOptions(maxItems: $0.maxItems) },
+            retryConfig: Metadata.retryConfig(for: "ListStreamCards")
+        )
+    }
+
+    /// Reads one page of `listStreamCards` in exactly one request (see
+    /// "Single-page reads" in the README). Pass a returned `next` as
+    /// `continuation` to read the page after it; nil or an empty string reads
+    /// the first page. When `continuation` is set it is fetched verbatim and the
+    /// filters (query parameters) passed here are ignored: the continuation
+    /// carries the query of the read it continues. A continuation that is not an
+    /// absolute URL on the configured base URL's origin fails with
+    /// `FizzyError.usage` before any request is sent.
+    public func listStreamCardsPage(accountId: String, boardId: String, continuation: String? = nil) async throws -> Page<Card> {
+        return try await requestPage(
+            OperationInfo(service: "Cards", operation: "ListStreamCards", resourceType: "stream_card", isMutation: false),
+            path: "/\(accountId)/boards/\(boardId)/columns/stream.json",
+            continuation: continuation,
             retryConfig: Metadata.retryConfig(for: "ListStreamCards")
         )
     }
@@ -346,6 +573,26 @@ public final class CardsService: BaseService, @unchecked Sendable {
             path: "/\(accountId)/search.json",
             queryItems: queryItems.isEmpty ? nil : queryItems,
             paginationOpts: options.flatMap { PaginationOptions(maxItems: $0.maxItems) },
+            retryConfig: Metadata.retryConfig(for: "SearchCards")
+        )
+    }
+
+    /// Reads one page of `search` in exactly one request (see
+    /// "Single-page reads" in the README). Pass a returned `next` as
+    /// `continuation` to read the page after it; nil or an empty string reads
+    /// the first page. When `continuation` is set it is fetched verbatim and the
+    /// filters (query parameters) passed here are ignored: the continuation
+    /// carries the query of the read it continues. A continuation that is not an
+    /// absolute URL on the configured base URL's origin fails with
+    /// `FizzyError.usage` before any request is sent.
+    public func searchPage(accountId: String, q: String, continuation: String? = nil) async throws -> Page<Card> {
+        var queryItems: [URLQueryItem] = []
+        queryItems.append(URLQueryItem(name: "q", value: q))
+        return try await requestPage(
+            OperationInfo(service: "Cards", operation: "SearchCards", resourceType: "card", isMutation: false),
+            path: "/\(accountId)/search.json",
+            queryItems: queryItems.isEmpty ? nil : queryItems,
+            continuation: continuation,
             retryConfig: Metadata.retryConfig(for: "SearchCards")
         )
     }

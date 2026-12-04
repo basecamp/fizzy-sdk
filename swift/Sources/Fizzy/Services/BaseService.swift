@@ -153,24 +153,8 @@ open class BaseService: @unchecked Sendable {
         safeInvokeHooks { $0.onOperationStart(info) }
 
         do {
-            var urlString = accountClient.baseURL + path
-            if let queryItems, !queryItems.isEmpty {
-                var components = URLComponents(string: urlString)
-                components?.queryItems = queryItems
-                urlString = components?.string ?? urlString
-            }
-
-            let (data, response) = try await accountClient.httpClient.performRequest(
-                method: "GET", url: urlString, retryConfig: retryConfig
-            )
-
-            guard response.statusCode >= 200 && response.statusCode < 300 else {
-                throw FizzyError.fromHTTPResponse(
-                    status: response.statusCode, data: data,
-                    headers: response.allHeaderFields as? [String: String] ?? [:],
-                    requestId: response.value(forHTTPHeaderField: "X-Request-Id")
-                )
-            }
+            let urlString = firstPageURL(path, queryItems: queryItems)
+            let (data, response) = try await getPage(url: urlString, retryConfig: retryConfig)
 
             let firstPageItems = try Self.decoder.decode([T].self, from: data)
             let maxItems = paginationOpts?.maxItems
@@ -205,7 +189,146 @@ open class BaseService: @unchecked Sendable {
         }
     }
 
+    // MARK: - Single-Page Reads
+
+    /// Reads exactly one page of a link-paginated list ("Single-page reads" in
+    /// the README) and returns its items with the continuation for the page
+    /// after it.
+    ///
+    /// The walk (`requestPaginated`) and this read build the first request
+    /// with the same `firstPageURL` and send it through the same `getPage`,
+    /// and both resolve and origin-check `Link: rel="next"` with
+    /// `nextPageURL`, so the two cannot disagree about what the next page is.
+    /// This one never follows the link: it resolves it eagerly and hands it
+    /// back as `Page.next`, refusing a cross-origin target with the same error
+    /// the walk raises rather than producing a continuation that names another
+    /// origin.
+    ///
+    /// - Parameters:
+    ///   - info: Operation metadata for hooks (named as the walking operation).
+    ///   - path: URL path relative to the base.
+    ///   - queryItems: Query parameters for the first page. Ignored when
+    ///     `continuation` is given: the continuation carries its own query.
+    ///   - continuation: A `Page.next` from an earlier read. Nil or empty reads
+    ///     the first page. Must be an absolute URL on the configured base URL's
+    ///     origin, or the read fails with `.usage` before any request is sent.
+    ///   - retryConfig: Optional per-operation retry configuration.
+    /// - Returns: The page's items, its continuation and `X-Total-Count`.
+    public func requestPage<T: Decodable & Sendable>(
+        _ info: OperationInfo,
+        path: String,
+        queryItems: [URLQueryItem]? = nil,
+        continuation: String? = nil,
+        retryConfig: RetryConfig? = nil
+    ) async throws -> Page<T> {
+        let startTime = CFAbsoluteTimeGetCurrent()
+
+        safeInvokeHooks { $0.onOperationStart(info) }
+
+        do {
+            let url: String
+            if let continuation, !continuation.isEmpty {
+                url = try continuationURL(continuation)
+            } else {
+                url = firstPageURL(path, queryItems: queryItems)
+            }
+            let (data, response) = try await getPage(url: url, retryConfig: retryConfig)
+            let items = try Self.decoder.decode([T].self, from: data)
+            let page = Page(
+                items,
+                next: try nextPageURL(after: response, requestURL: url),
+                totalCount: parseTotalCountIfPresent(response.value(forHTTPHeaderField: "X-Total-Count")))
+            let durationMs = millisSince(startTime)
+            safeInvokeHooks { $0.onOperationEnd(info, result: OperationResult(durationMs: durationMs)) }
+            return page
+        } catch {
+            let durationMs = millisSince(startTime)
+            safeInvokeHooks { $0.onOperationEnd(info, result: OperationResult(durationMs: durationMs, error: error)) }
+            throw error
+        }
+    }
+
+    /// Validates a caller-held continuation before anything is sent.
+    ///
+    /// A persisted continuation is input whoever can write the caller's storage
+    /// controls, so it must be absolute (a relative one cannot be checked
+    /// against an origin, and is refused rather than resolved against anything)
+    /// and on the configured base URL's origin. Deliberately stricter than the
+    /// transport's own guard, which waves any localhost URL through.
+    private func continuationURL(_ continuation: String) throws -> String {
+        guard let url = URL(string: continuation),
+              let scheme = url.scheme, !scheme.isEmpty,
+              let host = url.host, !host.isEmpty
+        else {
+            throw FizzyError.usage(
+                message: "Page continuation must be an absolute URL: \(continuation)",
+                hint: "Pass the `next` string of a page this operation returned.")
+        }
+        guard isSameOrigin(continuation, accountClient.baseURL) else {
+            throw FizzyError.usage(
+                message: "Page continuation points to a different origin than the configured base URL: \(continuation)",
+                hint: "Pass the `next` string of a page this operation returned.")
+        }
+        return continuation
+    }
+
     // MARK: - Pagination
+
+    /// The URL of a list operation's first page: the base-relative path plus
+    /// the operation's query. Shared by the walk and the page read, so both
+    /// send the same first request.
+    private func firstPageURL(_ path: String, queryItems: [URLQueryItem]?) -> String {
+        var urlString = accountClient.baseURL + path
+        if let queryItems, !queryItems.isEmpty {
+            var components = URLComponents(string: urlString)
+            components?.queryItems = queryItems
+            urlString = components?.string ?? urlString
+        }
+        return urlString
+    }
+
+    /// One GET through the operation's ordinary request path (authentication,
+    /// request hooks, the operation's retry policy) with the non-2xx mapping
+    /// applied. Shared by the walk's first page and every page read.
+    private func getPage(url: String, retryConfig: RetryConfig?) async throws -> (Data, HTTPURLResponse) {
+        let (data, response) = try await accountClient.httpClient.performRequest(
+            method: "GET", url: url, retryConfig: retryConfig
+        )
+
+        guard response.statusCode >= 200 && response.statusCode < 300 else {
+            throw FizzyError.fromHTTPResponse(
+                status: response.statusCode, data: data,
+                headers: response.allHeaderFields as? [String: String] ?? [:],
+                requestId: response.value(forHTTPHeaderField: "X-Request-Id")
+            )
+        }
+        return (data, response)
+    }
+
+    /// The absolute URL of the page after `response`, or nil on the last page.
+    ///
+    /// The `rel="next"` target is resolved against the URL the response
+    /// answered (after any redirect, falling back to `requestURL`) and must
+    /// share `requestURL`'s origin, so a Link header can never steer an
+    /// authenticated request, or a persisted continuation, to another host.
+    /// The walk calls this for a link it is about to follow; a page read calls
+    /// it for every response.
+    func nextPageURL(after response: HTTPURLResponse, requestURL: String) throws -> String? {
+        guard let rawNextURL = parseNextLink(response.value(forHTTPHeaderField: "Link")) else {
+            return nil
+        }
+
+        let nextURL = resolveURL(base: response.url?.absoluteString ?? requestURL, target: rawNextURL)
+
+        // Validate same-origin to prevent SSRF / token leakage
+        guard isSameOrigin(nextURL, requestURL) else {
+            throw FizzyError.api(
+                message: "Pagination Link header points to different origin: \(nextURL)",
+                httpStatus: nil, hint: nil, requestId: nil
+            )
+        }
+        return nextURL
+    }
 
     private func followPagination<T: Decodable>(
         initialURL: String,
@@ -218,18 +341,8 @@ open class BaseService: @unchecked Sendable {
         let maxPages = accountClient.maxPages
 
         for _ in 1..<maxPages {
-            guard let rawNextURL = parseNextLink(response.value(forHTTPHeaderField: "Link")) else {
+            guard let nextURL = try nextPageURL(after: response, requestURL: initialURL) else {
                 break
-            }
-
-            let nextURL = resolveURL(base: response.url?.absoluteString ?? initialURL, target: rawNextURL)
-
-            // Validate same-origin to prevent SSRF / token leakage
-            guard isSameOrigin(nextURL, initialURL) else {
-                throw FizzyError.api(
-                    message: "Pagination Link header points to different origin: \(nextURL)",
-                    httpStatus: nil, hint: nil, requestId: nil
-                )
             }
 
             let (data, nextResponse) = try await accountClient.httpClient.fetchPage(url: nextURL)
