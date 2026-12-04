@@ -42,6 +42,14 @@ fun main(args: Array<String>) {
     val spec = json.parseToJsonElement(openapiFile.readText()) as JsonObject
     val behaviorModel = json.parseToJsonElement(behaviorFile.readText()) as JsonObject
 
+    // Parse, and refuse colliding page siblings before anything on disk is
+    // touched, so a refused run leaves the previous output in place.
+    val api = OpenApiParser(spec)
+    val parser = OperationParser(api)
+    val services = parser.groupOperations()
+    for (service in services.values) PageSiblings.checkMethodNames(service)
+    PageSiblings.checkClassNames(services.values, TYPE_ALIASES.values + findSupportingModels(api).values)
+
     val outputBase = File(outputDir)
     val modelsDir = File(outputBase, "models")
     val servicesDir = File(outputBase, "services")
@@ -54,11 +62,6 @@ fun main(args: Array<String>) {
     servicesDir.listFiles { f -> f.extension == "kt" }?.forEach { it.delete() }
     File(outputBase, "Metadata.kt").delete()
     File(outputBase, "ServiceAccessors.kt").delete()
-
-    // Parse
-    val api = OpenApiParser(spec)
-    val parser = OperationParser(api)
-    val services = parser.groupOperations()
 
     // 1. Generate entity models
     val modelEmitter = ModelEmitter(api)

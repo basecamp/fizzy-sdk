@@ -31,4 +31,30 @@ class TagsService(client: AccountClient) : BaseService(client) {
             json.decodeFromString<List<Tag>>(body)
         }
     }
+
+    /**
+     * list operation -- one page.
+     *
+     * Sends exactly one request and returns that page's items with the
+     * continuation for the next page; [list] walks every page instead.
+     * @param continuation The [Page.next] of a previous page of this operation, or null or
+     *   empty for the first page. When given, it is fetched verbatim. Refused with
+     *   [FizzyException.Usage] before any request unless it is
+     *   an absolute URL on the configured base URL's origin.
+     */
+    suspend fun listPage(continuation: String? = null): Page<Tag> {
+        val info = OperationInfo(
+            service = "Tags",
+            operation = "ListTags",
+            resourceType = "tag",
+            isMutation = false,
+            boardId = null,
+            resourceId = null,
+        )
+        return requestPage(info, continuation, {
+            httpGet("/tags.json", operationName = info.operation)
+        }) { body ->
+            json.decodeFromString<List<Tag>>(body)
+        }
+    }
 }

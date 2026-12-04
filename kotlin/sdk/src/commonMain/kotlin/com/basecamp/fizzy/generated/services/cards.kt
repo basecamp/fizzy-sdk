@@ -37,6 +37,38 @@ class CardsService(client: AccountClient) : BaseService(client) {
     }
 
     /**
+     * listActivities operation -- one page.
+     *
+     * Sends exactly one request and returns that page's items with the
+     * continuation for the next page; [listActivities] walks every page instead.
+     * @param options Optional query parameters for the first page; ignored when [continuation] is given
+     * @param continuation The [Page.next] of a previous page of this operation, or null or
+     *   empty for the first page. When given, it is fetched verbatim and the query
+     *   parameters above are ignored: it already carries the query of the read it
+     *   continues. Refused with [FizzyException.Usage] before any request unless it is
+     *   an absolute URL on the configured base URL's origin.
+     */
+    suspend fun listActivitiesPage(options: ListActivitiesPageOptions? = null, continuation: String? = null): Page<Activity> {
+        val info = OperationInfo(
+            service = "Cards",
+            operation = "ListActivities",
+            resourceType = "activity",
+            isMutation = false,
+            boardId = null,
+            resourceId = null,
+        )
+        val qs = buildQueryString(
+            "creator_ids[]" to options?.creatorIds,
+            "board_ids[]" to options?.boardIds,
+        )
+        return requestPage(info, continuation, {
+            httpGet("/activities.json" + qs, operationName = info.operation)
+        }) { body ->
+            json.decodeFromString<List<Activity>>(body)
+        }
+    }
+
+    /**
      * listClosedCards operation
      * @param boardId The board ID
      * @param options Optional query parameters and pagination control
@@ -51,6 +83,33 @@ class CardsService(client: AccountClient) : BaseService(client) {
             resourceId = null,
         )
         return requestPaginated(info, options, {
+            httpGet("/boards/${boardId}/columns/closed.json", operationName = info.operation)
+        }) { body ->
+            json.decodeFromString<List<Card>>(body)
+        }
+    }
+
+    /**
+     * listClosedCards operation -- one page.
+     *
+     * Sends exactly one request and returns that page's items with the
+     * continuation for the next page; [listClosedCards] walks every page instead.
+     * @param boardId The board ID
+     * @param continuation The [Page.next] of a previous page of this operation, or null or
+     *   empty for the first page. When given, it is fetched verbatim. Refused with
+     *   [FizzyException.Usage] before any request unless it is
+     *   an absolute URL on the configured base URL's origin.
+     */
+    suspend fun listClosedCardsPage(boardId: String, continuation: String? = null): Page<Card> {
+        val info = OperationInfo(
+            service = "Cards",
+            operation = "ListClosedCards",
+            resourceType = "closed_card",
+            isMutation = false,
+            boardId = boardId,
+            resourceId = null,
+        )
+        return requestPage(info, continuation, {
             httpGet("/boards/${boardId}/columns/closed.json", operationName = info.operation)
         }) { body ->
             json.decodeFromString<List<Card>>(body)
@@ -79,6 +138,33 @@ class CardsService(client: AccountClient) : BaseService(client) {
     }
 
     /**
+     * listPostponedCards operation -- one page.
+     *
+     * Sends exactly one request and returns that page's items with the
+     * continuation for the next page; [listPostponedCards] walks every page instead.
+     * @param boardId The board ID
+     * @param continuation The [Page.next] of a previous page of this operation, or null or
+     *   empty for the first page. When given, it is fetched verbatim. Refused with
+     *   [FizzyException.Usage] before any request unless it is
+     *   an absolute URL on the configured base URL's origin.
+     */
+    suspend fun listPostponedCardsPage(boardId: String, continuation: String? = null): Page<Card> {
+        val info = OperationInfo(
+            service = "Cards",
+            operation = "ListPostponedCards",
+            resourceType = "postponed_card",
+            isMutation = false,
+            boardId = boardId,
+            resourceId = null,
+        )
+        return requestPage(info, continuation, {
+            httpGet("/boards/${boardId}/columns/not_now.json", operationName = info.operation)
+        }) { body ->
+            json.decodeFromString<List<Card>>(body)
+        }
+    }
+
+    /**
      * listStreamCards operation
      * @param boardId The board ID
      * @param options Optional query parameters and pagination control
@@ -93,6 +179,33 @@ class CardsService(client: AccountClient) : BaseService(client) {
             resourceId = null,
         )
         return requestPaginated(info, options, {
+            httpGet("/boards/${boardId}/columns/stream.json", operationName = info.operation)
+        }) { body ->
+            json.decodeFromString<List<Card>>(body)
+        }
+    }
+
+    /**
+     * listStreamCards operation -- one page.
+     *
+     * Sends exactly one request and returns that page's items with the
+     * continuation for the next page; [listStreamCards] walks every page instead.
+     * @param boardId The board ID
+     * @param continuation The [Page.next] of a previous page of this operation, or null or
+     *   empty for the first page. When given, it is fetched verbatim. Refused with
+     *   [FizzyException.Usage] before any request unless it is
+     *   an absolute URL on the configured base URL's origin.
+     */
+    suspend fun listStreamCardsPage(boardId: String, continuation: String? = null): Page<Card> {
+        val info = OperationInfo(
+            service = "Cards",
+            operation = "ListStreamCards",
+            resourceType = "stream_card",
+            isMutation = false,
+            boardId = boardId,
+            resourceId = null,
+        )
+        return requestPage(info, continuation, {
             httpGet("/boards/${boardId}/columns/stream.json", operationName = info.operation)
         }) { body ->
             json.decodeFromString<List<Card>>(body)
@@ -115,6 +228,34 @@ class CardsService(client: AccountClient) : BaseService(client) {
             resourceId = columnId,
         )
         return requestPaginated(info, options, {
+            httpGet("/boards/${boardId}/columns/${columnId}/cards.json", operationName = info.operation)
+        }) { body ->
+            json.decodeFromString<List<Card>>(body)
+        }
+    }
+
+    /**
+     * listColumnCards operation -- one page.
+     *
+     * Sends exactly one request and returns that page's items with the
+     * continuation for the next page; [listColumnCards] walks every page instead.
+     * @param boardId The board ID
+     * @param columnId The column ID
+     * @param continuation The [Page.next] of a previous page of this operation, or null or
+     *   empty for the first page. When given, it is fetched verbatim. Refused with
+     *   [FizzyException.Usage] before any request unless it is
+     *   an absolute URL on the configured base URL's origin.
+     */
+    suspend fun listColumnCardsPage(boardId: String, columnId: String, continuation: String? = null): Page<Card> {
+        val info = OperationInfo(
+            service = "Cards",
+            operation = "ListColumnCards",
+            resourceType = "column_card",
+            isMutation = false,
+            boardId = boardId,
+            resourceId = columnId,
+        )
+        return requestPage(info, continuation, {
             httpGet("/boards/${boardId}/columns/${columnId}/cards.json", operationName = info.operation)
         }) { body ->
             json.decodeFromString<List<Card>>(body)
@@ -150,6 +291,49 @@ class CardsService(client: AccountClient) : BaseService(client) {
             "terms[]" to options?.terms,
         )
         return requestPaginated(info, options?.toPaginationOptions(), {
+            httpGet("/cards.json" + qs, operationName = info.operation)
+        }) { body ->
+            json.decodeFromString<List<Card>>(body)
+        }
+    }
+
+    /**
+     * list operation -- one page.
+     *
+     * Sends exactly one request and returns that page's items with the
+     * continuation for the next page; [list] walks every page instead.
+     * @param options Optional query parameters for the first page; ignored when [continuation] is given
+     * @param continuation The [Page.next] of a previous page of this operation, or null or
+     *   empty for the first page. When given, it is fetched verbatim and the query
+     *   parameters above are ignored: it already carries the query of the read it
+     *   continues. Refused with [FizzyException.Usage] before any request unless it is
+     *   an absolute URL on the configured base URL's origin.
+     */
+    suspend fun listPage(options: ListCardsPageOptions? = null, continuation: String? = null): Page<Card> {
+        val info = OperationInfo(
+            service = "Cards",
+            operation = "ListCards",
+            resourceType = "card",
+            isMutation = false,
+            boardId = null,
+            resourceId = null,
+        )
+        val qs = buildQueryString(
+            "board_ids[]" to options?.boardIds,
+            "tag_ids[]" to options?.tagIds,
+            "assignee_ids[]" to options?.assigneeIds,
+            "creator_ids[]" to options?.creatorIds,
+            "closer_ids[]" to options?.closerIds,
+            "card_ids[]" to options?.cardIds,
+            "column_ids[]" to options?.columnIds,
+            "indexed_by" to options?.indexedBy,
+            "sorted_by" to options?.sortedBy,
+            "assignment_status" to options?.assignmentStatus,
+            "creation" to options?.creation,
+            "closure" to options?.closure,
+            "terms[]" to options?.terms,
+        )
+        return requestPage(info, continuation, {
             httpGet("/cards.json" + qs, operationName = info.operation)
         }) { body ->
             json.decodeFromString<List<Card>>(body)
@@ -585,6 +769,37 @@ class CardsService(client: AccountClient) : BaseService(client) {
             "q" to q,
         )
         return requestPaginated(info, options, {
+            httpGet("/search.json" + qs, operationName = info.operation)
+        }) { body ->
+            json.decodeFromString<List<Card>>(body)
+        }
+    }
+
+    /**
+     * search operation -- one page.
+     *
+     * Sends exactly one request and returns that page's items with the
+     * continuation for the next page; [search] walks every page instead.
+     * @param q q; ignored when [continuation] is given
+     * @param continuation The [Page.next] of a previous page of this operation, or null or
+     *   empty for the first page. When given, it is fetched verbatim and the query
+     *   parameters above are ignored: it already carries the query of the read it
+     *   continues. Refused with [FizzyException.Usage] before any request unless it is
+     *   an absolute URL on the configured base URL's origin.
+     */
+    suspend fun searchPage(q: String, continuation: String? = null): Page<Card> {
+        val info = OperationInfo(
+            service = "Cards",
+            operation = "SearchCards",
+            resourceType = "card",
+            isMutation = false,
+            boardId = null,
+            resourceId = null,
+        )
+        val qs = buildQueryString(
+            "q" to q,
+        )
+        return requestPage(info, continuation, {
             httpGet("/search.json" + qs, operationName = info.operation)
         }) { body ->
             json.decodeFromString<List<Card>>(body)

@@ -28,6 +28,14 @@ data class TestCase(
     val mockResponses: List<MockResponse> = emptyList(),
     val assertions: List<Assertion> = emptyList(),
     val tags: List<String> = emptyList(),
+    /** Page reads (README, "Single-page reads"): the continuation passed verbatim to the first call. */
+    val continuation: String? = null,
+    /**
+     * Page reads: how many times to call the page sibling again with the
+     * previous page's `next`, stopping early when it is null. Assertions read
+     * the last page; requestCount counts every request across the chain.
+     */
+    val followNext: Int = 0,
 )
 
 @Serializable
@@ -53,6 +61,8 @@ data class Assertion(
     val expected: JsonElement? = null,
     val path: String? = null,
     val min: Int? = null,
+    /** requestPath only: which recorded request to read, zero-based; absent means the first. */
+    val index: Int? = null,
 )
 
 // ---------------------------------------------------------------------------
@@ -63,6 +73,8 @@ data class ExecResult(
     val value: Any? = null,
     val error: Throwable? = null,
     val lastMockStatus: Int = 0,
+    /** The client's configured base URL origin, which page-read fixtures write as `{origin}`. */
+    val clientOrigin: String = "",
 )
 
 data class RequestRecord(
@@ -231,7 +243,7 @@ fun runTest(tc: TestCase): Pair<ExecResult, List<RequestRecord>> {
         }
     }
 
-    val result = safeExecute(tc, mockEngine)
+    val result = safeExecute(tc, mockEngine).copy(clientOrigin = clientOrigin)
     // If no error, propagate the last success status
     val finalResult = if (result.error == null) {
         result.copy(lastMockStatus = lastResponseStatus)
@@ -323,6 +335,14 @@ suspend fun dispatchOperation(tc: TestCase, account: AccountClient): Any? {
     val pageOpts = singlePageOptions(tc)
 
     return when (tc.operation) {
+        // Page siblings (README, "Single-page reads"). The first call takes the
+        // case's continuation verbatim; each follow passes the previous page's
+        // next through its string form, as a caller persisting it would.
+        "ListBoardsPage" -> followPages(tc) { continuation -> account.boards.listPage(continuation) }
+        "ListColumnCardsPage" -> followPages(tc) { continuation ->
+            account.cards.listColumnCardsPage(pp.string("boardId"), pp.string("columnId"), continuation)
+        }
+
         // Boards
         "ListBoards" -> account.boards.list(pageOpts)
         "CreateBoard" -> account.boards.create(
@@ -672,6 +692,20 @@ suspend fun dispatchOperation(tc: TestCase, account: AccountClient): Any? {
     }
 }
 
+/**
+ * Calls a page sibling with the case's continuation, then again with each
+ * page's next, up to [TestCase.followNext] times or until a page has none.
+ * Returns the last page.
+ */
+private suspend fun followPages(tc: TestCase, read: suspend (String?) -> Page<*>): Page<*> {
+    var page = read(tc.continuation)
+    for (i in 0 until tc.followNext) {
+        val next = page.next ?: break
+        page = read(next.toString())
+    }
+    return page
+}
+
 // ---------------------------------------------------------------------------
 // Assertion checking
 // ---------------------------------------------------------------------------
@@ -815,8 +849,13 @@ fun checkAssertion(
                 println("    ASSERT FAIL [requestPath]: no requests recorded")
                 return AssertResult.FAIL
             }
-            val last = records.last()
-            val actualPath = Url(last.url).encodedPath
+            val index = a.index ?: 0
+            val record = records.getOrNull(index)
+            if (record == null) {
+                println("    ASSERT FAIL [requestPath]: no request at index $index (${records.size} recorded)")
+                return AssertResult.FAIL
+            }
+            val actualPath = Url(record.url).encodedPath
             if (actualPath != expected) {
                 println("    ASSERT FAIL [requestPath]: expected \"$expected\", got \"$actualPath\"")
                 return AssertResult.FAIL
@@ -832,6 +871,47 @@ fun checkAssertion(
                     println("    ASSERT FAIL [urlOrigin]: expected cross-origin Link to not be followed, got ${records.size} requests")
                     return AssertResult.FAIL
                 }
+            }
+            return AssertResult.PASS
+        }
+
+        "responseMeta" -> {
+            // Page reads only: the last page's itemCount, hasNext, next and
+            // totalCount. `next` is compared with the client's origin written
+            // as the literal `{origin}`; a JSON null expects null.
+            val page = result.value as? Page<*>
+            if (page == null) {
+                println("    ASSERT FAIL [responseMeta]: no page read result (error: ${result.error?.message})")
+                return AssertResult.FAIL
+            }
+            val actual: Any? = when (a.path) {
+                "itemCount" -> page.items.size
+                "hasNext" -> page.hasNext
+                "totalCount" -> page.totalCount
+                "next" -> page.next?.let { next ->
+                    if (result.clientOrigin.isNotEmpty() && next.startsWith(result.clientOrigin + "/")) {
+                        "{origin}" + next.removePrefix(result.clientOrigin)
+                    } else {
+                        next
+                    }
+                }
+                else -> {
+                    println("    ASSERT FAIL [responseMeta]: unknown page-read meta field \"${a.path}\"")
+                    return AssertResult.FAIL
+                }
+            }
+            val expected: Any? = when (val e = a.expected) {
+                null, is JsonNull -> null
+                is JsonPrimitive -> if (e.isString) e.content else e.booleanOrNull ?: e.intOrNull ?: e.content
+                else -> e.toString()
+            }
+            val matches = when {
+                expected is String && actual !is String -> false
+                else -> expected == actual
+            }
+            if (!matches) {
+                println("    ASSERT FAIL [responseMeta.${a.path}]: expected $expected, got $actual")
+                return AssertResult.FAIL
             }
             return AssertResult.PASS
         }

@@ -33,6 +33,32 @@ class UsersService(client: AccountClient) : BaseService(client) {
     }
 
     /**
+     * list operation -- one page.
+     *
+     * Sends exactly one request and returns that page's items with the
+     * continuation for the next page; [list] walks every page instead.
+     * @param continuation The [Page.next] of a previous page of this operation, or null or
+     *   empty for the first page. When given, it is fetched verbatim. Refused with
+     *   [FizzyException.Usage] before any request unless it is
+     *   an absolute URL on the configured base URL's origin.
+     */
+    suspend fun listPage(continuation: String? = null): Page<User> {
+        val info = OperationInfo(
+            service = "Users",
+            operation = "ListUsers",
+            resourceType = "user",
+            isMutation = false,
+            boardId = null,
+            resourceId = null,
+        )
+        return requestPage(info, continuation, {
+            httpGet("/users.json", operationName = info.operation)
+        }) { body ->
+            json.decodeFromString<List<User>>(body)
+        }
+    }
+
+    /**
      * get operation
      * @param userId The user ID
      */

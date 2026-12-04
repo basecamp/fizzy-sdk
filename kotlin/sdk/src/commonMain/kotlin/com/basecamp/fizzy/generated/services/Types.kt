@@ -42,6 +42,13 @@ data class ListActivitiesOptions(
     fun toPaginationOptions(): PaginationOptions = PaginationOptions(maxItems = maxItems)
 }
 
+/** Options for the page sibling of ListActivities: its query parameters, with no item cap. */
+data class ListActivitiesPageOptions(
+    val creatorIds: List<String>? = null,
+    val boardIds: List<String>? = null
+) {
+}
+
 /** Options for ListCards. */
 data class ListCardsOptions(
     val boardIds: List<String>? = null,
@@ -60,6 +67,24 @@ data class ListCardsOptions(
     val maxItems: Int? = null
 ) {
     fun toPaginationOptions(): PaginationOptions = PaginationOptions(maxItems = maxItems)
+}
+
+/** Options for the page sibling of ListCards: its query parameters, with no item cap. */
+data class ListCardsPageOptions(
+    val boardIds: List<String>? = null,
+    val tagIds: List<String>? = null,
+    val assigneeIds: List<String>? = null,
+    val creatorIds: List<String>? = null,
+    val closerIds: List<String>? = null,
+    val cardIds: List<String>? = null,
+    val columnIds: List<String>? = null,
+    val indexedBy: String? = null,
+    val sortedBy: String? = null,
+    val assignmentStatus: String? = null,
+    val creation: String? = null,
+    val closure: String? = null,
+    val terms: List<String>? = null
+) {
 }
 
 /** Request body for CreateCard. */

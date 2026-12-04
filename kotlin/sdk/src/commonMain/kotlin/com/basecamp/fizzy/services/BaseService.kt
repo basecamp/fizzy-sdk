@@ -241,18 +241,9 @@ abstract class BaseService(
             val initialUrl = response.request.url.toString()
 
             for (page in 1 until maxPages) {
-                val rawNextUrl = parseNextLink(currentResponse.headers["Link"]) ?: break
-                val nextUrl = resolveUrl(currentResponse.request.url.toString(), rawNextUrl)
-
-                if (!isSameOrigin(nextUrl, initialUrl)) {
-                    throw FizzyException.Validation("Cross-origin pagination link rejected: $nextUrl (initial: $initialUrl)")
-                }
-
-                currentResponse = http.requestWithRetry(HttpMethod.Get, nextUrl, operationName = info.operation)
-
-                if (!currentResponse.status.isSuccess()) {
-                    throw errorFromResponse(currentResponse)
-                }
+                // Resolves the next link and refuses one off the origin (SSRF / token leakage).
+                val nextUrl = nextPageUrl(currentResponse, initialUrl) ?: break
+                currentResponse = fetchPage(info, nextUrl)
 
                 val pageBody = currentResponse.bodyAsText()
                 val pageItems = parseItems(pageBody)
@@ -281,6 +272,115 @@ abstract class BaseService(
             hooks.safeOnOperationEnd(info, OperationResult(duration, e))
             throw e
         }
+    }
+
+    /**
+     * Reads one page of a link-paginated operation: the primitive behind every
+     * generated page sibling (README, "Single-page reads").
+     *
+     * Exactly one request is sent, plus the retries a GET already gets. With no
+     * [continuation] (null or empty) it is [fn], the same first request the
+     * walking method sends; otherwise it is a GET to the continuation,
+     * verbatim, after [checkedContinuation] has refused anything that is not an
+     * absolute URL on the configured base URL's origin. Either way it runs
+     * through the ordinary transport (the same auth, headers, retry policy and
+     * error mapping), and [info] names the walking operation for hooks.
+     *
+     * The items are decoded by [parseItems], exactly as the walk decodes each
+     * page, and [Page.next] comes from [nextPageUrl], the same resolution and
+     * same-origin check the walk uses to follow `Link`, so the two cannot
+     * disagree about what the next page is.
+     */
+    protected suspend fun <T> requestPage(
+        info: OperationInfo,
+        continuation: String?,
+        fn: suspend () -> HttpResponse,
+        parseItems: (String) -> List<T>,
+    ): Page<T> {
+        val startTime = currentTimeMillis()
+
+        hooks.safeOnOperationStart(info)
+
+        try {
+            val response = if (continuation.isNullOrEmpty()) {
+                fn()
+            } else {
+                fetchPage(info, checkedContinuation(continuation))
+            }
+
+            if (!response.status.isSuccess()) {
+                throw errorFromResponse(response)
+            }
+
+            val items = parseItems(response.bodyAsText())
+            val page = Page(
+                items = items,
+                // Resolved against the URL that answered, but checked against
+                // the configured base URL's origin: every page-read request is
+                // on it, and a redirect off it must not let that origin's Link pass.
+                next = nextPageUrl(response, accountClient.parent.config.baseUrl),
+                totalCount = parsePageTotalCount(response.headers["X-Total-Count"]),
+            )
+            val duration = (currentTimeMillis() - startTime).millisToDuration()
+            hooks.safeOnOperationEnd(info, OperationResult(duration))
+            return page
+        } catch (e: Exception) {
+            val duration = (currentTimeMillis() - startTime).millisToDuration()
+            hooks.safeOnOperationEnd(info, OperationResult(duration, e))
+            throw e
+        }
+    }
+
+    /**
+     * A caller-held continuation, refused with [FizzyException.Usage] unless it
+     * is an absolute URL (scheme and host) on the configured base URL's origin.
+     * It runs before any request: a persisted continuation is input whoever can
+     * write the caller's storage controls, and credentials must never follow it
+     * off that origin.
+     */
+    private fun checkedContinuation(continuation: String): String {
+        if (!ABSOLUTE_URL.containsMatchIn(continuation)) {
+            throw FizzyException.Usage(
+                "Page continuation is not an absolute URL: " + FizzyException.truncateMessage(continuation)
+            )
+        }
+        if (!isSameOrigin(continuation, accountClient.parent.config.baseUrl)) {
+            throw FizzyException.Usage(
+                "Page continuation points to a different origin than the base URL: " +
+                    FizzyException.truncateMessage(continuation)
+            )
+        }
+        return continuation
+    }
+
+    /**
+     * GETs a page URL already validated by [nextPageUrl] or
+     * [checkedContinuation], with the operation's GET retry policy, and maps a
+     * non-2xx response to its error. Shared by the walks' follow-up pages and
+     * the page read.
+     */
+    private suspend fun fetchPage(info: OperationInfo, url: String): HttpResponse {
+        val response = http.requestWithRetry(HttpMethod.Get, url, operationName = info.operation)
+        if (!response.status.isSuccess()) {
+            throw errorFromResponse(response)
+        }
+        return response
+    }
+
+    /**
+     * The absolute URL of [response]'s `Link: rel="next"` target, resolved
+     * against the URL the response answered, or null when there is none.
+     * Throws [FizzyException.Validation] when it is not on [originOf]'s origin.
+     * The walks and the page read all go through this, so they agree on the
+     * next page.
+     */
+    private fun nextPageUrl(response: HttpResponse, originOf: String): String? {
+        val raw = parseNextLink(response.headers["Link"]) ?: return null
+        val nextUrl = resolveUrl(response.request.url.toString(), raw)
+        if (!isSameOrigin(nextUrl, originOf)) {
+            throw FizzyException.Validation("Cross-origin pagination link rejected: $nextUrl (initial: $originOf)")
+        }
+        return nextUrl
     }
 
     /**
@@ -321,18 +421,9 @@ abstract class BaseService(
             val initialUrl = currentResponse.request.url.toString()
 
             for (page in 1 until maxPages) {
-                val rawNextUrl = parseNextLink(currentResponse.headers["Link"]) ?: break
-                val nextUrl = resolveUrl(currentResponse.request.url.toString(), rawNextUrl)
-
-                if (!isSameOrigin(nextUrl, initialUrl)) {
-                    throw FizzyException.Validation("Cross-origin pagination link rejected: $nextUrl (initial: $initialUrl)")
-                }
-
-                currentResponse = http.requestWithRetry(HttpMethod.Get, nextUrl, operationName = info.operation)
-
-                if (!currentResponse.status.isSuccess()) {
-                    throw errorFromResponse(currentResponse)
-                }
+                // Resolves the next link and refuses one off the origin (SSRF / token leakage).
+                val nextUrl = nextPageUrl(currentResponse, initialUrl) ?: break
+                currentResponse = fetchPage(info, nextUrl)
 
                 val pageBody = currentResponse.bodyAsText()
                 val pageItems = parseItems(pageBody)
@@ -381,20 +472,68 @@ abstract class BaseService(
     }
 
     companion object {
-        /** Resolve a potentially relative URL against a base URL. */
+        /** An absolute URL: a scheme, then `//` and a non-empty authority. */
+        private val ABSOLUTE_URL = Regex("^[A-Za-z][A-Za-z0-9+.-]*://[^/?#]+")
+
+        /**
+         * Resolves a URI reference against the URL a response answered, as
+         * RFC 3986 section 5.2 does: an absolute reference stands as is, `//host`
+         * takes the base's scheme, `/path` replaces the path, `?query` replaces
+         * the query, and a relative path replaces the base path's last segment
+         * (`boards.json?page=2` against `.../999/boards.json` is
+         * `.../999/boards.json?page=2`). Dot segments are removed. Every
+         * pagination `Link` the SDK follows or hands out as a continuation is
+         * resolved here.
+         */
         internal fun resolveUrl(base: String, relative: String): String {
-            // If it's already absolute, return as-is
-            if (relative.startsWith("http://") || relative.startsWith("https://")) {
-                return relative
-            }
-            // Extract origin from base
+            if (ABSOLUTE_REFERENCE.containsMatchIn(relative)) return relative
             val schemeEnd = base.indexOf("://")
             if (schemeEnd < 0) return relative
-            val afterScheme = schemeEnd + 3
-            val pathStart = base.indexOf('/', afterScheme)
-            val origin = if (pathStart < 0) base else base.substring(0, pathStart)
-            val normalizedPath = if (relative.startsWith("/")) relative else "/$relative"
-            return "$origin$normalizedPath"
+            if (relative.startsWith("//")) return base.substring(0, schemeEnd + 1) + relative
+
+            val pathStart = base.indexOfAny(charArrayOf('/', '?', '#'), schemeEnd + 3)
+                .let { if (it < 0) base.length else it }
+            val origin = base.substring(0, pathStart)
+            val baseNoFragment = base.substring(pathStart).substringBefore('#')
+            val basePath = baseNoFragment.substringBefore('?')
+
+            return when {
+                relative.isEmpty() -> origin + baseNoFragment
+                relative.startsWith("#") -> origin + baseNoFragment + relative
+                relative.startsWith("?") -> origin + basePath + relative
+                else -> {
+                    val splitAt = relative.indexOfAny(charArrayOf('?', '#')).let { if (it < 0) relative.length else it }
+                    val refPath = relative.substring(0, splitAt)
+                    val suffix = relative.substring(splitAt)
+                    val merged = when {
+                        refPath.startsWith("/") -> refPath
+                        basePath.isEmpty() -> "/$refPath"
+                        else -> basePath.substring(0, basePath.lastIndexOf('/') + 1) + refPath
+                    }
+                    origin + removeDotSegments(merged) + suffix
+                }
+            }
+        }
+
+        /** A reference that starts with a scheme (RFC 3986 section 3.1). */
+        private val ABSOLUTE_REFERENCE = Regex("^[A-Za-z][A-Za-z0-9+.-]*:")
+
+        /** RFC 3986 section 5.2.4, for an absolute path. */
+        private fun removeDotSegments(path: String): String {
+            val output = ArrayList<String>()
+            val segments = path.split('/')
+            for ((i, segment) in segments.withIndex()) {
+                val last = i == segments.lastIndex
+                when (segment) {
+                    "." -> if (last) output.add("")
+                    ".." -> {
+                        if (output.size > 1) output.removeAt(output.lastIndex)
+                        if (last) output.add("")
+                    }
+                    else -> output.add(segment)
+                }
+            }
+            return output.joinToString("/").let { if (it.startsWith("/")) it else "/$it" }
         }
     }
 }

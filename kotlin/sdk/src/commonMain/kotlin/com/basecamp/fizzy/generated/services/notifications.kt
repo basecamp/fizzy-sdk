@@ -33,6 +33,32 @@ class NotificationsService(client: AccountClient) : BaseService(client) {
     }
 
     /**
+     * Lists the caller's notifications. It takes no read/unread filter: the first page holds up to 100 unread notifications followed by a page of read ones, and later pages hold read ones only. -- one page.
+     *
+     * Sends exactly one request and returns that page's items with the
+     * continuation for the next page; [list] walks every page instead.
+     * @param continuation The [Page.next] of a previous page of this operation, or null or
+     *   empty for the first page. When given, it is fetched verbatim. Refused with
+     *   [FizzyException.Usage] before any request unless it is
+     *   an absolute URL on the configured base URL's origin.
+     */
+    suspend fun listPage(continuation: String? = null): Page<Notification> {
+        val info = OperationInfo(
+            service = "Notifications",
+            operation = "ListNotifications",
+            resourceType = "notification",
+            isMutation = false,
+            boardId = null,
+            resourceId = null,
+        )
+        return requestPage(info, continuation, {
+            httpGet("/notifications.json", operationName = info.operation)
+        }) { body ->
+            json.decodeFromString<List<Notification>>(body)
+        }
+    }
+
+    /**
      * Marks every unread notification of the caller read. It takes no selection.
      * @param body Request body
      */

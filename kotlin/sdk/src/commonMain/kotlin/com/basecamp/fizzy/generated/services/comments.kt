@@ -34,6 +34,33 @@ class CommentsService(client: AccountClient) : BaseService(client) {
     }
 
     /**
+     * list operation -- one page.
+     *
+     * Sends exactly one request and returns that page's items with the
+     * continuation for the next page; [list] walks every page instead.
+     * @param cardNumber The card number
+     * @param continuation The [Page.next] of a previous page of this operation, or null or
+     *   empty for the first page. When given, it is fetched verbatim. Refused with
+     *   [FizzyException.Usage] before any request unless it is
+     *   an absolute URL on the configured base URL's origin.
+     */
+    suspend fun listPage(cardNumber: Long, continuation: String? = null): Page<Comment> {
+        val info = OperationInfo(
+            service = "Comments",
+            operation = "ListComments",
+            resourceType = "comment",
+            isMutation = false,
+            boardId = null,
+            resourceId = cardNumber,
+        )
+        return requestPage(info, continuation, {
+            httpGet("/cards/${cardNumber}/comments.json", operationName = info.operation)
+        }) { body ->
+            json.decodeFromString<List<Comment>>(body)
+        }
+    }
+
+    /**
      * create operation
      * @param cardNumber The card number
      * @param body Request body

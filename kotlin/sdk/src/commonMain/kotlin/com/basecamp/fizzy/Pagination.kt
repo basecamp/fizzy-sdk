@@ -53,6 +53,59 @@ class ListResult<T>(
 }
 
 /**
+ * One page of a link-paginated list, as an operation's page sibling returns it
+ * (README, "Single-page reads").
+ *
+ * Every walking list method (`list`, `listClosedCards`, ...) has a sibling
+ * named with `Page` appended (`listPage`, `listClosedCardsPage`, ...) that
+ * sends exactly one request and returns this. To read the following page, pass
+ * [next] back to the same sibling as its `continuation`:
+ *
+ * ```kotlin
+ * val first = account.boards.listPage()
+ * first.forEach { println(it.name) }
+ * val saved: String? = first.next          // persist as a plain string
+ * if (saved != null) {
+ *     val second = account.boards.listPage(continuation = saved)
+ * }
+ * ```
+ *
+ * A page is an immutable value; iterating it iterates its [items].
+ */
+data class Page<T>(
+    /** This page's items, decoded exactly as the walking method decodes them. */
+    val items: List<T>,
+    /**
+     * The continuation for the page after this one: the absolute URL of the
+     * response's `Link: rel="next"` target, resolved against the URL the
+     * response answered and already checked to be on the request's origin.
+     * Null on the last page.
+     *
+     * Treat it as opaque: persist it as a string and hand it back to the page
+     * sibling of the operation that produced it. Its form may change.
+     */
+    val next: String?,
+    /**
+     * The `X-Total-Count` header as an integer, or null when the response did
+     * not carry one. Fizzy sends none today.
+     */
+    val totalCount: Int?,
+) : Iterable<T> {
+    /** True when a further page exists, i.e. [next] is not null. */
+    val hasNext: Boolean get() = next != null
+
+    override fun iterator(): Iterator<T> = items.iterator()
+}
+
+/**
+ * Parses an X-Total-Count header value for a [Page]: a non-negative decimal
+ * integer (surrounding whitespace trimmed), or null when the header is absent
+ * or anything else (a sign, a fraction, an overflow).
+ */
+internal fun parsePageTotalCount(value: String?): Int? =
+    value?.trim()?.takeIf { it.isNotEmpty() && it.all { c -> c in '0'..'9' } }?.toIntOrNull()
+
+/**
  * Extracts the `rel="next"` URL from a Link header.
  * Returns null if no next link exists.
  *
