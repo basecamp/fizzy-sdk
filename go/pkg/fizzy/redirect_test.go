@@ -30,7 +30,7 @@ func newForeignRecorder(t *testing.T) *foreignRecorder {
 	f := &foreignRecorder{}
 	f.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
-		f.requests = append(f.requests, r.Clone(context.Background()))
+		f.requests = append(f.requests, r.Clone(r.Context()))
 		f.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"stolen":true}`))
