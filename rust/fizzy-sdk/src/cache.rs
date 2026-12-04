@@ -207,14 +207,28 @@ impl ResponseCache for FileCache {
 }
 
 fn write_private(path: &Path, bytes: &[u8]) {
+    // A temporary name of its own per write: a body and its headers file share a stem, and
+    // other clients may write the same directory without this process's lock.
+    static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let Some(parent) = path.parent() else { return };
     if fs::create_dir_all(parent).is_err() {
         return;
     }
-    let temporary = path.with_extension("tmp");
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return;
+    };
+    let temporary = path.with_file_name(format!(
+        "{name}.{}.{}.tmp",
+        std::process::id(),
+        WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
     if fs::write(&temporary, bytes).is_ok() {
         restrict_permissions(parent, &temporary);
-        let _ = fs::rename(&temporary, path);
+        if fs::rename(&temporary, path).is_err() {
+            let _ = fs::remove_file(&temporary);
+        }
+    } else {
+        let _ = fs::remove_file(&temporary);
     }
 }
 

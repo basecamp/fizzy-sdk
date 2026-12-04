@@ -6,9 +6,8 @@
 import { describe, it, expect, beforeAll, afterAll, afterEach, beforeEach } from "vitest";
 import { setupServer } from "msw/node";
 import { http, HttpResponse } from "msw";
-import { createFizzyClient, FizzyError, type FizzyClient, type FizzyHooks, type Page } from "../src/index.js";
+import { createFizzyClient, ETagCache, FizzyError, type FizzyClient, type FizzyHooks, type Page } from "../src/index.js";
 import { BoardsService } from "../src/generated/services/boards.js";
-
 const ORIGIN = "https://fizzy.example.test";
 const BASE_URL = `${ORIGIN}/999`;
 const EVIL_ORIGIN = "https://evil.example.test";
@@ -468,5 +467,15 @@ describe("cards page siblings", () => {
 
     expect(new URL(seen[0]!.url).searchParams.get("sorted_by")).toBe("closed");
     expect(seen[1]!.url).toBe(continuation);
+  });
+});
+
+describe("ETagCache", () => {
+  it("keeps getBody for existing callers, reading the same entry get returns", () => {
+    const cache = new ETagCache();
+    cache.set("k", '"v1"', "[1]", { link: '<https://x/2>; rel="next"' });
+    expect(cache.getBody("k")).toBe("[1]");
+    expect(cache.get("k")?.body).toBe("[1]");
+    expect(cache.getBody("missing")).toBeUndefined();
   });
 });

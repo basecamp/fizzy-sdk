@@ -57,6 +57,14 @@ export class ETagCache {
   }
 
   /**
+   * Get the stored response body for a URL (if any). Kept for existing
+   * callers; the SDK itself reads whole entries with {@link get}.
+   */
+  getBody(cacheKey: string): string | undefined {
+    return this.cache.get(cacheKey)?.body;
+  }
+
+  /**
    * Get the whole stored entry (ETag, body and page headers) for a URL, as
    * one snapshot.
    */
