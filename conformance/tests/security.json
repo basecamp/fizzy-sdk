@@ -114,5 +114,63 @@
       { "type": "urlOrigin", "expected": "rejected" }
     ],
     "tags": ["security", "pagination"]
+  },
+  {
+    "name": "Redirect off the origin refused with no credential sent there",
+    "description": "A 302 from the API to another origin is refused before anything is sent there, so no credential the auth strategy set (here a Cookie, which every redirect stack but Go's forwards) can follow it. The refusal is a usage error and is not retried.",
+    "operation": "GetBoard",
+    "method": "GET",
+    "path": "/{accountId}/boards/{boardId}",
+    "pathParams": {
+      "accountId": "999",
+      "boardId": "abc123"
+    },
+    "configOverrides": {
+      "auth": "cookie"
+    },
+    "mockResponses": [
+      {
+        "status": 302,
+        "headers": {
+          "Location": "{{foreignOrigin}}/collect?sig=1"
+        }
+      },
+      {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "id": "abc123",
+          "name": "Board",
+          "all_access": true,
+          "created_at": "2026-01-01T00:00:00Z",
+          "url": "https://fizzy.do/999/boards/abc123"
+        }
+      }
+    ],
+    "assertions": [
+      {
+        "type": "foreignRequestCount",
+        "expected": 0
+      },
+      {
+        "type": "requestCount",
+        "expected": 1
+      },
+      {
+        "type": "headerValue",
+        "path": "Cookie",
+        "expected": "session_token=test-token"
+      },
+      {
+        "type": "errorCode",
+        "expected": "usage"
+      }
+    ],
+    "tags": [
+      "security",
+      "redirect"
+    ]
   }
 ]

@@ -12,6 +12,16 @@ WebMock.disable_net_connect!
 
 class ConformanceRunner
   include WebMock::API
+
+  # The second mock origin. {{foreignOrigin}} in a mock response header value
+  # resolves to it; it answers from the same mockResponses queue as the API
+  # origin and records its requests apart, for foreignRequestCount. A host the
+  # API stub's pattern can't match, so a request here is never counted as one
+  # to the API.
+  FOREIGN_ORIGIN = "http://foreign.test"
+  FOREIGN_ORIGIN_TOKEN = "{{foreignOrigin}}"
+
+  AUTH_STRATEGIES = %w[bearer cookie].freeze
   def initialize(tests_dir)
     @tests_dir = tests_dir
     @passed = 0
@@ -40,29 +50,37 @@ class ConformanceRunner
 
   def run_test(tc)
     name = tc["name"]
-    request_log = { count: 0, times: [], records: [] }
+
+    # Fixture errors fail the case before anything runs: a header token left
+    # unresolved would be served literally (a typo'd {{foreignOrigin}} reads as
+    # a same-origin path, and a case counting foreign requests passes having
+    # never named the foreign origin), and an unknown auth would quietly run as
+    # bearer.
+    mock_responses, fixture_error = resolve_mock_responses(tc["mockResponses"] || [])
+    auth = tc.dig("configOverrides", "auth") || "bearer"
+    fixture_error ||= "configOverrides.auth #{auth.inspect} is not one of #{AUTH_STRATEGIES.inspect}" unless AUTH_STRATEGIES.include?(auth)
+    if fixture_error
+      puts "    FIXTURE ERROR: #{fixture_error}"
+      @failed += 1
+      puts "  FAIL  #{name}"
+    else
+      run_case(tc, name, mock_responses, auth)
+    end
+  end
+
+  def run_case(tc, name, mock_responses, auth)
+    # count, times and records are the API origin's requests alone; foreign
+    # holds the second origin's.
+    request_log = { count: 0, times: [], records: [], foreign: [] }
     mock_idx = 0
-    mock_responses = tc["mockResponses"] || []
 
     override_url = tc.dig("configOverrides", "baseUrl")
     base_url = override_url || "http://localhost:9876"
 
     WebMock.reset!
 
-    # Stub all HTTP requests to the base URL host
-    host = URI.parse(base_url).host
-    stub_request(:any, /#{Regexp.escape(host)}/).to_return do |request|
-      request_log[:count] += 1
-      request_log[:times] << Process.clock_gettime(Process::CLOCK_MONOTONIC)
-      parsed_uri = URI.parse(request.uri)
-      request_log[:records] << {
-        method: request.method,
-        path: parsed_uri.path,
-        query: parsed_uri.query,
-        headers: request.headers,
-        body: request.body
-      }
-
+    # Both origins answer from one queue, in order: the next unconsumed response.
+    next_response = lambda do
       if mock_idx < mock_responses.length
         mock = mock_responses[mock_idx]
         mock_idx += 1
@@ -80,6 +98,33 @@ class ConformanceRunner
           { status: 500, body: "" }
         end
       end
+    end
+
+    record = lambda do |records, request|
+      parsed_uri = URI.parse(request.uri)
+      records << {
+        method: request.method,
+        path: parsed_uri.path,
+        query: parsed_uri.query,
+        headers: request.headers,
+        body: request.body
+      }
+    end
+
+    # Stub all HTTP requests to the base URL host
+    host = URI.parse(base_url).host
+    stub_request(:any, /#{Regexp.escape(host)}/).to_return do |request|
+      request_log[:count] += 1
+      request_log[:times] << Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      record.call(request_log[:records], request)
+      next_response.call
+    end
+
+    # The foreign origin: a second host WebMock really serves, so an SDK that
+    # followed a redirect there would reach it and be counted.
+    stub_request(:any, %r{\A#{Regexp.escape(FOREIGN_ORIGIN)}(?=[/?#]|\z)}).to_return do |request|
+      record.call(request_log[:foreign], request)
+      next_response.call
     end
 
     # Create client -- HTTPS enforcement may raise here
@@ -103,7 +148,11 @@ class ConformanceRunner
         max_jitter: max_jitter
       )
       token_provider = Fizzy::StaticTokenProvider.new("test-token")
-      client = Fizzy::Client.new(config: config, token_provider: token_provider)
+      client = if auth == "cookie"
+        Fizzy::Client.new(config: config, auth_strategy: Fizzy::CookieAuth.new("test-token"))
+      else
+        Fizzy::Client.new(config: config, token_provider: token_provider)
+      end
     rescue => e
       config_error = e
     end
@@ -122,6 +171,27 @@ class ConformanceRunner
     end
 
     check_assertions(tc, request_log, result, error, name)
+  end
+
+  # The fixture's mock responses with {{foreignOrigin}} resolved in every header
+  # value, and an error when any other "{{" is left in one.
+  def resolve_mock_responses(mocks)
+    error = nil
+    resolved = mocks.each_with_index.map do |mock, i|
+      if mock["headers"]
+        headers = mock["headers"].to_h do |key, value|
+          value = value.to_s.gsub(FOREIGN_ORIGIN_TOKEN, FOREIGN_ORIGIN)
+          if value.include?("{{")
+            error ||= "mockResponses[#{i}].headers.#{key}: unrecognised header token in #{value.inspect}; only {{foreignOrigin}} is defined (conformance/schema.json)"
+          end
+          [ key, value ]
+        end
+        mock.merge("headers" => headers)
+      else
+        mock
+      end
+    end
+    [ resolved, error ]
   end
 
   def should_paginate?(tc)
@@ -654,6 +724,31 @@ class ConformanceRunner
 
       when "headerInjected"
         true
+
+      when "foreignRequestCount"
+        actual = log[:foreign].length
+        max = assertion["max"]
+        if assertion.key?("expected")
+          if !expected.is_a?(Integer)
+            puts "    ASSERT FAIL [foreignRequestCount]: expected must be an integer, got #{expected.inspect}"
+            false
+          elsif actual != expected
+            puts "    ASSERT FAIL [foreignRequestCount]: expected #{expected}, got #{actual}"
+            false
+          else
+            true
+          end
+        elsif max.is_a?(Integer)
+          if actual > max
+            puts "    ASSERT FAIL [foreignRequestCount]: expected at most #{max}, got #{actual}"
+            false
+          else
+            true
+          end
+        else
+          puts "    ASSERT FAIL [foreignRequestCount]: needs an integer expected or max, got expected=#{expected.inspect} max=#{max.inspect}"
+          false
+        end
 
       when "headerValue"
         if log[:records].empty?

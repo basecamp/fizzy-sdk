@@ -1,5 +1,6 @@
 //! The transport the runner hands the SDK: the shipped reqwest client, wrapped so a request
-//! bound anywhere but the mock server is refused before it leaves the machine and counted.
+//! bound anywhere but the mock server's two origins is refused before it leaves the machine
+//! and counted.
 //! The SDK therefore sees every `Link` exactly as the fixture wrote it — a foreign host, a
 //! downgraded scheme — and a wrong decision to follow one is observed, not enabled.
 
@@ -15,7 +16,7 @@ use url::Url;
 
 pub struct Intercept {
     inner: ReqwestClient,
-    allowed: Option<Url>,
+    allowed: Vec<Url>,
     foreign: Arc<Mutex<usize>>,
 }
 
@@ -31,13 +32,17 @@ impl fmt::Display for ForeignOrigin {
 impl std::error::Error for ForeignOrigin {}
 
 impl Intercept {
-    /// A transport that only reaches `allowed`. With `None`, nothing gets through: the case
-    /// expects the client not to be built at all.
-    pub fn new(allowed: Option<&str>) -> Result<(Intercept, Arc<Mutex<usize>>), Error> {
+    /// A transport that only reaches the `allowed` origins: the mock server's API origin and
+    /// its second, foreign one. With none, nothing gets through: the case expects the client
+    /// not to be built at all.
+    pub fn new(allowed: &[&str]) -> Result<(Intercept, Arc<Mutex<usize>>), Error> {
         let foreign = Arc::new(Mutex::new(0));
         let intercept = Intercept {
             inner: ReqwestClient::with_timeout(Duration::from_secs(30))?,
-            allowed: allowed.and_then(|url| Url::parse(url).ok()),
+            allowed: allowed
+                .iter()
+                .filter_map(|url| Url::parse(url).ok())
+                .collect(),
             foreign: foreign.clone(),
         };
         Ok((intercept, foreign))
@@ -48,14 +53,13 @@ impl Intercept {
 impl HttpClient for Intercept {
     async fn send(&self, request: Request<Bytes>) -> Result<Response<Body>, Error> {
         let target = request.uri().to_string();
-        let permitted = Url::parse(&target)
-            .ok()
-            .zip(self.allowed.as_ref())
-            .is_some_and(|(url, allowed)| {
+        let permitted = Url::parse(&target).is_ok_and(|url| {
+            self.allowed.iter().any(|allowed| {
                 url.scheme() == allowed.scheme()
                     && url.host_str() == allowed.host_str()
                     && url.port_or_known_default() == allowed.port_or_known_default()
-            });
+            })
+        });
         if permitted {
             self.inner.send(request).await
         } else {

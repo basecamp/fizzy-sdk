@@ -12,10 +12,14 @@ use crate::server::RequestRecord;
 pub struct Run<'a> {
     pub case: &'a TestCase,
     pub outcome: &'a Result<Outcome, SdkError>,
+    /// What the API origin saw. `requestCount` and every request assertion read this alone.
     pub recorded: &'a [RequestRecord],
-    /// Requests the transport refused because they were bound anywhere but the mock server.
-    /// Always a failure: no case asks the SDK to leave the configured origin.
-    pub foreign_requests: usize,
+    /// What the mock server's second origin — the one `{{foreignOrigin}}` names — saw, for
+    /// `foreignRequestCount`.
+    pub foreign_origin: &'a [RequestRecord],
+    /// Requests the transport refused because they were bound anywhere but the mock server's
+    /// two origins. Always a failure: no case asks the SDK to go anywhere else.
+    pub refused_requests: usize,
     /// Follow-on requests for a page other than the one the previous `Link` named. Always
     /// a failure, whatever the SDK made of the answer.
     pub wrong_pages: usize,
@@ -25,10 +29,10 @@ pub struct Run<'a> {
 /// assertion type the runner does not know is a failure too: a case is never passed by
 /// being ignored.
 pub fn check_all(run: &Run) -> Result<(), String> {
-    if run.foreign_requests > 0 {
+    if run.refused_requests > 0 {
         return Err(format!(
-            "[origin] the SDK sent {} request(s) to an origin other than the configured one",
-            run.foreign_requests
+            "[origin] the SDK sent {} request(s) to an origin other than the mock server's",
+            run.refused_requests
         ));
     }
     if run.wrong_pages > 0 {
@@ -63,6 +67,7 @@ fn check(run: &Run, assertion: &Assertion) -> Result<(), String> {
         "requestScheme" => check_request_scheme(run, assertion),
         "requestBodyField" => check_request_body_field(run, assertion),
         "requestQueryParam" => check_request_query_param(run, assertion),
+        "foreignRequestCount" => check_foreign_request_count(run.foreign_origin.len(), assertion),
         kind => Err(format!("unknown assertion type {kind:?}")),
     }
 }
@@ -91,6 +96,37 @@ fn check_request_count(run: &Run, assertion: &Assertion) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!("expected {expected} requests, got {actual}"))
+    }
+}
+
+/// How many requests the foreign origin received: exactly `expected`, or with no
+/// `expected`, at most `max`. A bound that is not an integer, or no bound at all, is a
+/// fixture error rather than a pass.
+fn check_foreign_request_count(actual: usize, assertion: &Assertion) -> Result<(), String> {
+    let actual = i64::try_from(actual).unwrap_or(i64::MAX);
+    if !assertion.expected.is_null() {
+        let expected = expected_int(assertion)?;
+        return if actual == expected {
+            Ok(())
+        } else {
+            Err(format!(
+                "expected {expected} requests to the foreign origin, got {actual}"
+            ))
+        };
+    }
+    let max = assertion
+        .max
+        .as_ref()
+        .ok_or("needs an integer expected or max")?;
+    let max = max
+        .as_i64()
+        .ok_or_else(|| format!("max must be an integer, got {}", display(max)))?;
+    if actual <= max {
+        Ok(())
+    } else {
+        Err(format!(
+            "expected at most {max} requests to the foreign origin, got {actual}"
+        ))
     }
 }
 
@@ -619,6 +655,25 @@ mod tests {
     fn lookup_of_an_empty_path_is_the_root() {
         let body = json!([{"id": "b1"}]);
         assert_eq!(lookup(&body, ""), Some(&body));
+    }
+
+    #[test]
+    fn foreign_request_count_is_exact_or_bounded_and_needs_an_integer() {
+        let assertion = |value: Value| -> Assertion { serde_json::from_value(value).unwrap() };
+        let exact = assertion(json!({"type": "foreignRequestCount", "expected": 0}));
+        assert!(check_foreign_request_count(0, &exact).is_ok());
+        assert!(check_foreign_request_count(1, &exact).is_err());
+        let bounded = assertion(json!({"type": "foreignRequestCount", "max": 1}));
+        assert!(check_foreign_request_count(1, &bounded).is_ok());
+        assert!(check_foreign_request_count(2, &bounded).is_err());
+        for bad in [
+            json!({"type": "foreignRequestCount", "expected": 0.5}),
+            json!({"type": "foreignRequestCount", "expected": "0"}),
+            json!({"type": "foreignRequestCount", "max": 1.5}),
+            json!({"type": "foreignRequestCount"}),
+        ] {
+            assert!(check_foreign_request_count(0, &assertion(bad)).is_err());
+        }
     }
 
     #[test]

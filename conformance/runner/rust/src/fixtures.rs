@@ -44,6 +44,9 @@ pub struct ConfigOverrides {
     /// the value this override exists for — "no retries, exactly one attempt" — and a
     /// plain integer would make it indistinguishable from absent.
     pub max_retries: Option<u32>,
+    /// The auth strategy the client is built with over the test token: `bearer` (the
+    /// default) or `cookie`, the SDK's own `CookieAuth`. Anything else is rejected.
+    pub auth: Option<String>,
 }
 
 #[derive(Debug, Default, Clone, Deserialize)]
@@ -63,6 +66,8 @@ pub struct Assertion {
     pub expected: Value,
     pub path: String,
     pub min: i64,
+    /// An upper bound, where an assertion takes one instead of an exact `expected`.
+    pub max: Option<Value>,
 }
 
 impl TestCase {

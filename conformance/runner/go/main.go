@@ -47,6 +47,10 @@ type ConfigOverrides struct {
 	// exactly one attempt" — and an int would make it indistinguishable from
 	// absent, silently restoring the runner default.
 	MaxRetries *int `json:"maxRetries"`
+	// Auth is the strategy the client is built with over the token
+	// "test-token": "bearer" (the default, also when empty) or "cookie", the
+	// SDK's CookieAuth. Anything else is a fixture error.
+	Auth string `json:"auth"`
 }
 
 // MockResponse defines a mock HTTP response.
@@ -63,6 +67,10 @@ type Assertion struct {
 	Expected any    `json:"expected"`
 	Path     string `json:"path"`
 	Min      int    `json:"min"`
+	// Max is foreignRequestCount's upper bound. any, not int: absent has to
+	// differ from 0, and a non-integer has to fail its case rather than the
+	// whole file's decode.
+	Max any `json:"max"`
 }
 
 // ExecResult captures the result of executing a test operation.
@@ -71,6 +79,10 @@ type ExecResult struct {
 	resp     *fizzy.Response
 	items    []json.RawMessage
 	panicMsg string
+	// foreignRequests is how many requests the second mock origin received.
+	foreignRequests int
+	// fixtureErr fails the case before any assertion is read.
+	fixtureErr error
 }
 
 // RequestRecord captures details about a request made to the mock server.
@@ -336,13 +348,53 @@ func rewriteLinkHeaders(headers map[string]string, configBaseURL, serverURL stri
 	return result
 }
 
+// foreignOriginToken, anywhere in a mock response header value, is replaced by
+// the second mock origin (conformance/schema.json).
+const foreignOriginToken = "{{foreignOrigin}}"
+
+// resolveMockHeaders returns the fixture's mock responses with
+// {{foreignOrigin}} replaced in every header value. Any other "{{" left in a
+// value is a fixture error, not a literal: a typo'd {{foreignOrigin}} served
+// verbatim reads as a same-origin path, and a case counting foreign requests
+// would pass having never named the foreign origin.
+func resolveMockHeaders(mocks []MockResponse, foreignOrigin string) ([]MockResponse, error) {
+	resolved := make([]MockResponse, len(mocks))
+	for i, mock := range mocks {
+		resolved[i] = mock
+		if mock.Headers == nil {
+			continue
+		}
+		headers := make(map[string]string, len(mock.Headers))
+		for k, v := range mock.Headers {
+			v = strings.ReplaceAll(v, foreignOriginToken, foreignOrigin)
+			if strings.Contains(v, "{{") {
+				return nil, fmt.Errorf("mockResponses[%d].headers.%s: unrecognised header token in %q; only {{foreignOrigin}} is defined (conformance/schema.json)", i, k, v)
+			}
+			headers[k] = v
+		}
+		resolved[i].Headers = headers
+	}
+	return resolved, nil
+}
+
 // runTest executes a single test case and returns the result and request records.
+// The records are the API origin's alone; the second (foreign) origin's count
+// rides on the result.
 func runTest(tc TestCase) (*ExecResult, []RequestRecord) {
 	var (
-		mu      sync.Mutex
-		records []RequestRecord
-		mockIdx int
+		mu             sync.Mutex
+		records        []RequestRecord
+		foreignRecords []RequestRecord
+		mockIdx        int
 	)
+
+	if tc.ConfigOverrides != nil {
+		switch tc.ConfigOverrides.Auth {
+		case "", "bearer", "cookie":
+		default:
+			return &ExecResult{fixtureErr: fmt.Errorf("configOverrides.auth %q is not bearer or cookie", tc.ConfigOverrides.Auth)}, nil
+		}
+	}
 
 	// Determine the base URL for Link header rewriting.
 	// When configOverrides has a baseUrl, rewrite that origin.
@@ -354,10 +406,14 @@ func runTest(tc TestCase) (*ExecResult, []RequestRecord) {
 		configBaseURL = "https://fizzy.do"
 	}
 
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	var mockResponses []MockResponse
+
+	// serve records the request into *into, then answers it with the next
+	// unconsumed mock response. Both origins share it, and so the one queue.
+	serve := func(into *[]RequestRecord, w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		mu.Lock()
-		records = append(records, RequestRecord{
+		*into = append(*into, RequestRecord{
 			Time:     time.Now(),
 			Method:   r.Method,
 			Path:     r.URL.Path,
@@ -369,8 +425,8 @@ func runTest(tc TestCase) (*ExecResult, []RequestRecord) {
 		mockIdx++
 		mu.Unlock()
 
-		if idx < len(tc.MockResponses) {
-			mock := tc.MockResponses[idx]
+		if idx < len(mockResponses) {
+			mock := mockResponses[idx]
 			if mock.Delay > 0 {
 				time.Sleep(time.Duration(mock.Delay) * time.Millisecond)
 			}
@@ -403,10 +459,30 @@ func runTest(tc TestCase) (*ExecResult, []RequestRecord) {
 				w.WriteHeader(500)
 			}
 		}
+	}
+
+	// The foreign origin is a real second listener, so an SDK that followed a
+	// redirect there would reach it and be counted.
+	foreign := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		serve(&foreignRecords, w, r)
+	}))
+	defer foreign.Close()
+
+	resolved, err := resolveMockHeaders(tc.MockResponses, foreign.URL)
+	if err != nil {
+		return &ExecResult{fixtureErr: err}, nil
+	}
+	mockResponses = resolved
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		serve(&records, w, r)
 	}))
 	defer server.Close()
 
 	result := safeExecute(tc, server.URL)
+	mu.Lock()
+	result.foreignRequests = len(foreignRecords)
+	mu.Unlock()
 	return result, records
 }
 
@@ -460,7 +536,12 @@ func executeOperation(tc TestCase, serverURL string) *ExecResult {
 		)
 	}
 
-	client := fizzy.NewClient(cfg, &fizzy.StaticTokenProvider{Token: "test-token"}, opts...)
+	tokenProvider := &fizzy.StaticTokenProvider{Token: "test-token"}
+	if tc.ConfigOverrides != nil && tc.ConfigOverrides.Auth == "cookie" {
+		opts = append(opts, fizzy.WithAuthStrategy(&fizzy.CookieAuth{TokenProvider: tokenProvider}))
+	}
+
+	client := fizzy.NewClient(cfg, tokenProvider, opts...)
 
 	ctx := context.Background()
 	path := expandPath(tc.Path, tc.PathParams)
@@ -662,6 +743,11 @@ const (
 // checkAssertions validates all assertions for a test case.
 // Returns pass, fail, or skip. A test is skipped only when every assertion was skipped.
 func checkAssertions(tc TestCase, result *ExecResult, records []RequestRecord) assertResult {
+	if result.fixtureErr != nil {
+		fmt.Printf("    FIXTURE ERROR: %v\n", result.fixtureErr)
+		return assertFail
+	}
+
 	anyFailed := false
 	anyEvaluated := false
 
@@ -891,6 +977,31 @@ func checkAssertion(tc TestCase, a Assertion, result *ExecResult, records []Requ
 		}
 		return assertPass
 
+	case "foreignRequestCount":
+		actual := result.foreignRequests
+		if a.Expected != nil {
+			expected, ok := exactInt(a.Expected)
+			if !ok {
+				fmt.Printf("    ASSERT FAIL [foreignRequestCount]: expected must be an integer, got %v\n", a.Expected)
+				return assertFail
+			}
+			if actual != expected {
+				fmt.Printf("    ASSERT FAIL [foreignRequestCount]: expected %d, got %d\n", expected, actual)
+				return assertFail
+			}
+			return assertPass
+		}
+		max, ok := exactInt(a.Max)
+		if !ok {
+			fmt.Printf("    ASSERT FAIL [foreignRequestCount]: needs an integer expected or max, got expected=%v max=%v\n", a.Expected, a.Max)
+			return assertFail
+		}
+		if actual > max {
+			fmt.Printf("    ASSERT FAIL [foreignRequestCount]: expected at most %d, got %d\n", max, actual)
+			return assertFail
+		}
+		return assertPass
+
 	case "requestBodyField":
 		expected := fmt.Sprint(a.Expected)
 		if len(records) == 0 {
@@ -951,6 +1062,21 @@ func toInt(v any) int {
 	default:
 		return 0
 	}
+}
+
+// exactInt converts a JSON integer to int, refusing anything else (a fraction,
+// a string, null), where toInt would read them all as 0.
+func exactInt(v any) (int, bool) {
+	switch n := v.(type) {
+	case json.Number:
+		i, err := n.Int64()
+		return int(i), err == nil
+	case float64:
+		return int(n), n == float64(int(n))
+	case int:
+		return n, true
+	}
+	return 0, false
 }
 
 // mapKeys returns the keys of a map.

@@ -6,6 +6,7 @@ import { setupServer } from "msw/node";
 import { http, HttpResponse } from "msw";
 import {
   createFizzyClient,
+  CookieAuth,
   FizzyError,
   type FizzyClient,
 } from "@37signals/fizzy";
@@ -25,6 +26,7 @@ interface Assertion {
   expected?: unknown;
   path?: string;
   min?: number;
+  max?: unknown;
 }
 
 interface TestCase {
@@ -41,6 +43,7 @@ interface TestCase {
     maxPages?: number;
     maxItems?: number;
     maxRetries?: number;
+    auth?: string;
   };
   mockResponses: MockResponse[];
   assertions: Assertion[];
@@ -61,6 +64,36 @@ interface RequestLog {
 
 function freshLog(): RequestLog {
   return { count: 0, times: [], lastRequest: null, bodies: [], paths: [] };
+}
+
+// ---------------------------------------------------------------------------
+// Foreign origin
+// ---------------------------------------------------------------------------
+
+/**
+ * The runner's second mock origin. MSW serves it with a handler of its own, so a
+ * request the SDK sends there is answered (from the same mockResponses queue) and
+ * logged apart from the API origin's, for foreignRequestCount.
+ */
+const FOREIGN_ORIGIN = "http://foreign.localhost:9877";
+const FOREIGN_ORIGIN_TOKEN = "{{foreignOrigin}}";
+
+/**
+ * Replaces {{foreignOrigin}} anywhere in a mock response header value. Any other
+ * "{{" left behind is a fixture error, thrown rather than served: a typo'd token
+ * served literally reads as a same-origin path, and a case counting foreign
+ * requests would then pass having never named the foreign origin.
+ */
+function resolveHeaders(headers: Record<string, string> | undefined): Record<string, string> {
+  const resolved: Record<string, string> = {};
+  for (const [name, value] of Object.entries(headers ?? {})) {
+    const replaced = value.split(FOREIGN_ORIGIN_TOKEN).join(FOREIGN_ORIGIN);
+    if (replaced.includes("{{")) {
+      throw new Error(`Fixture error: unrecognised header token in ${name}: ${JSON.stringify(value)} (only {{foreignOrigin}} is defined)`);
+    }
+    resolved[name] = replaced;
+  }
+  return resolved;
 }
 
 // ---------------------------------------------------------------------------
@@ -575,6 +608,7 @@ for (const file of testFiles) {
     for (const tc of cases) {
       it(tc.name, async () => {
         const log = freshLog();
+        const foreignLog = freshLog();
         let mockIdx = 0;
 
         // Determine base URL
@@ -603,95 +637,92 @@ for (const file of testFiles) {
             expect(err).toBeInstanceOf(FizzyError);
             const fizzyErr = err as FizzyError;
             for (const assertion of tc.assertions) {
-              checkAssertion(assertion, log, undefined, fizzyErr, undefined);
+              checkAssertion(assertion, log, foreignLog, undefined, fizzyErr, undefined);
             }
           }
           return;
         }
 
+        // Resolve header tokens up front: a fixture error fails the case before
+        // anything is sent.
+        const mockResponses = tc.mockResponses.map((m) => ({ ...m, headers: resolveHeaders(m.headers) }));
+        if (new URL(baseUrl).origin === FOREIGN_ORIGIN) {
+          throw new Error(`Fixture error: baseUrl ${baseUrl} is the runner's foreign origin`);
+        }
+
+        // One queue, answered by whichever origin is asked next.
+        const recordAndRespond = async (request: Request, into: RequestLog, overflow: () => Response) => {
+          into.count++;
+          into.times.push(Date.now());
+          into.lastRequest = request.clone();
+          into.paths.push(new URL(request.url).pathname);
+
+          // Parse body
+          try {
+            const text = await request.clone().text();
+            if (text) {
+              into.bodies.push(JSON.parse(text));
+            } else {
+              into.bodies.push(null);
+            }
+          } catch {
+            into.bodies.push(null);
+          }
+
+          if (mockIdx < mockResponses.length) {
+            const mock = mockResponses[mockIdx++]!;
+            const headers = new Headers(mock.headers);
+            const responseBody =
+              mock.body !== null && mock.body !== undefined
+                ? JSON.stringify(mock.body)
+                : null;
+            return new HttpResponse(responseBody, {
+              status: mock.status,
+              headers,
+            });
+          }
+          return overflow();
+        };
+
+        // Overflow: for pagination tests return empty array, otherwise 500
+        const pageOverflow = () => {
+          const hasLink = mockResponses.some(
+            (m) => m.headers.Link,
+          );
+          if (hasLink) {
+            return HttpResponse.json([], { status: 200 });
+          }
+          return new HttpResponse(null, { status: 500 });
+        };
+        const errorOverflow = () => new HttpResponse(null, { status: 500 });
+
         // Set up MSW handler
         server.use(
-          http.all(`${baseUrl}/*`, async ({ request }) => {
-            log.count++;
-            log.times.push(Date.now());
-            log.lastRequest = request.clone();
-            log.paths.push(new URL(request.url).pathname);
-
-            // Parse body
-            try {
-              const text = await request.clone().text();
-              if (text) {
-                log.bodies.push(JSON.parse(text));
-              } else {
-                log.bodies.push(null);
-              }
-            } catch {
-              log.bodies.push(null);
-            }
-
-            if (mockIdx < tc.mockResponses.length) {
-              const mock = tc.mockResponses[mockIdx++]!;
-              const headers = new Headers(mock.headers ?? {});
-              const responseBody =
-                mock.body !== null && mock.body !== undefined
-                  ? JSON.stringify(mock.body)
-                  : null;
-              return new HttpResponse(responseBody, {
-                status: mock.status,
-                headers,
-              });
-            }
-
-            // Overflow: for pagination tests return empty array, otherwise 500
-            const hasLink = tc.mockResponses.some(
-              (m) => m.headers?.Link,
-            );
-            if (hasLink) {
-              return HttpResponse.json([], { status: 200 });
-            }
-            return new HttpResponse(null, { status: 500 });
-          }),
+          http.all(`${baseUrl}/*`, ({ request }) => recordAndRespond(request, log, pageOverflow)),
         );
 
         // Also handle requests to the base URL root (for non-account-scoped paths like /session.json)
         server.use(
-          http.all(baseUrl, async ({ request }) => {
-            log.count++;
-            log.times.push(Date.now());
-            log.lastRequest = request.clone();
-            log.paths.push(new URL(request.url).pathname);
+          http.all(baseUrl, ({ request }) => recordAndRespond(request, log, errorOverflow)),
+        );
 
-            try {
-              const text = await request.clone().text();
-              if (text) {
-                log.bodies.push(JSON.parse(text));
-              } else {
-                log.bodies.push(null);
-              }
-            } catch {
-              log.bodies.push(null);
-            }
-
-            if (mockIdx < tc.mockResponses.length) {
-              const mock = tc.mockResponses[mockIdx++]!;
-              const headers = new Headers(mock.headers ?? {});
-              const responseBody =
-                mock.body !== null && mock.body !== undefined
-                  ? JSON.stringify(mock.body)
-                  : null;
-              return new HttpResponse(responseBody, {
-                status: mock.status,
-                headers,
-              });
-            }
-            return new HttpResponse(null, { status: 500 });
-          }),
+        // The foreign origin: a real destination the SDK would reach if it followed
+        // a redirect or Link there, logged apart from the API origin.
+        server.use(
+          http.all(`${FOREIGN_ORIGIN}/*`, ({ request }) => recordAndRespond(request, foreignLog, errorOverflow)),
+          http.all(FOREIGN_ORIGIN, ({ request }) => recordAndRespond(request, foreignLog, errorOverflow)),
         );
 
         // Create client
         const accountId = tc.pathParams?.accountId as string | undefined;
+        const authMode = configOverrides.auth ?? "bearer";
+        if (authMode !== "bearer" && authMode !== "cookie") {
+          throw new Error(`Fixture error: unknown configOverrides.auth ${JSON.stringify(authMode)}`);
+        }
         const client = createFizzyClient({
-          accessToken: "test-token",
+          ...(authMode === "cookie"
+            ? { auth: new CookieAuth("session_token=test-token") }
+            : { accessToken: "test-token" }),
           baseUrl: accountId ? `${baseUrl}/${accountId}` : baseUrl,
           enableRetry: shouldEnableRetry(tc, filename),
         });
@@ -701,7 +732,7 @@ for (const file of testFiles) {
 
         // Check assertions
         for (const assertion of tc.assertions) {
-          checkAssertion(assertion, log, data, error, tc);
+          checkAssertion(assertion, log, foreignLog, data, error, tc);
         }
       });
     }
@@ -715,6 +746,7 @@ for (const file of testFiles) {
 function checkAssertion(
   assertion: Assertion,
   log: RequestLog,
+  foreignLog: RequestLog,
   data: unknown,
   error: FizzyError | undefined,
   tc: TestCase | undefined,
@@ -725,6 +757,21 @@ function checkAssertion(
         assertion.expected,
       );
       break;
+
+    case "foreignRequestCount": {
+      // Requests the foreign origin received: an exact "expected", or a "max" bound.
+      const exact = assertion.expected !== undefined;
+      const bound = exact ? assertion.expected : assertion.max;
+      if (!Number.isInteger(bound)) {
+        throw new Error(`Fixture error: foreignRequestCount needs an integer "expected" or "max", got ${JSON.stringify(bound)}`);
+      }
+      if (exact) {
+        expect(foreignLog.count, `foreignRequestCount: expected ${bound}, got ${foreignLog.count}`).toBe(bound);
+      } else {
+        expect(foreignLog.count, `foreignRequestCount: expected at most ${bound}, got ${foreignLog.count}`).toBeLessThanOrEqual(bound as number);
+      }
+      break;
+    }
 
     case "delayBetweenRequests": {
       const min = assertion.min!;

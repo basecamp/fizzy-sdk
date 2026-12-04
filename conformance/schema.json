@@ -21,6 +21,11 @@
           "baseUrl": { "type": "string" },
           "maxPages": { "type": "integer" },
           "maxItems": { "type": "integer" },
+          "auth": {
+            "type": "string",
+            "enum": ["bearer", "cookie"],
+            "description": "The auth strategy the runner builds the client with, over the token test-token. bearer (the default) sends Authorization: Bearer test-token; cookie sends the SDK's CookieAuth, Cookie: session_token=test-token."
+          },
           "maxRetries": {
             "type": "integer",
             "minimum": 0,
@@ -34,7 +39,11 @@
           "type": "object",
           "properties": {
             "status": { "type": "integer" },
-            "headers": { "type": "object", "additionalProperties": { "type": "string" } },
+            "headers": {
+              "type": "object",
+              "additionalProperties": { "type": "string" },
+              "description": "Response headers. {{foreignOrigin}} anywhere in a value is the runner's second mock origin (scheme, host and port, no trailing slash), which answers from the same mockResponses queue and whose requests are counted apart, for foreignRequestCount. requestCount and the request assertions read the API origin's requests alone."
+            },
             "body": {},
             "delay": { "type": "integer", "description": "Delay in milliseconds before responding" }
           }
@@ -55,12 +64,14 @@
                 "requestPath", "urlOrigin",
                 "responseMeta",
                 "responseBody", "errorMessage", "headerInjected",
-                "requestScheme", "requestBodyField", "requestQueryParam"
+                "requestScheme", "requestBodyField", "requestQueryParam",
+                "foreignRequestCount"
               ]
             },
             "expected": {},
             "path": { "type": "string" },
-            "min": { "type": "integer" }
+            "min": { "type": "integer" },
+            "max": { "type": "integer", "description": "foreignRequestCount's upper bound, read when expected is absent." }
           }
         }
       },

@@ -116,21 +116,21 @@ async fn run_case(case: &TestCase) -> Result<(), String> {
             case,
             outcome: &outcome,
             recorded: &[],
-            foreign_requests: 0,
+            foreign_origin: &[],
+            refused_requests: 0,
             wrong_pages: 0,
         });
     }
-    let server = MockServer::start(&case.mock_responses, case.link_origin())
-        .await
-        .map_err(|error| format!("Failed to start the mock server: {error}"))?;
-    let base_url = server.base_url().to_string();
-    let (outcome, foreign_requests) = operations::execute(case, &base_url).await;
+    let server = MockServer::start(&case.mock_responses, case.link_origin()).await?;
+    let (outcome, refused_requests) =
+        operations::execute(case, server.base_url(), server.foreign_url()).await;
     let recorded = server.shutdown();
     assertions::check_all(&Run {
         case,
         outcome: &outcome,
         recorded: &recorded.requests,
-        foreign_requests,
+        foreign_origin: &recorded.foreign,
+        refused_requests,
         wrong_pages: recorded.wrong_pages,
     })
 }

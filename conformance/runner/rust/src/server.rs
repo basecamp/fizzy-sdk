@@ -33,7 +33,10 @@ pub struct RequestRecord {
 
 /// What the server saw once the case ran.
 pub struct Recorded {
+    /// The API origin's requests.
     pub requests: Vec<RequestRecord>,
+    /// The foreign origin's requests, kept apart for `foreignRequestCount`.
+    pub foreign: Vec<RequestRecord>,
     /// Follow-on requests that asked for a page other than the one the previous `Link`
     /// named. Always a failure, whatever the SDK made of the 500 they were answered with.
     pub wrong_pages: usize,
@@ -47,55 +50,82 @@ pub struct Recorded {
 /// A `Link` on any origin other than the configured one is served exactly as the fixture
 /// wrote it; the runner's transport refuses to send there, so the SDK is judged on the URL
 /// the fixture meant and nothing leaves the machine.
+///
+/// A second listener on its own port is the foreign origin a fixture names with
+/// `{{foreignOrigin}}`: a real place the SDK can reach if it wrongly follows a redirect
+/// there. It answers from the same queue and records its requests apart.
 pub struct MockServer {
     base_url: String,
+    foreign_url: String,
     records: Arc<Mutex<Vec<RequestRecord>>>,
+    foreign_records: Arc<Mutex<Vec<RequestRecord>>>,
     wrong_pages: Arc<Mutex<usize>>,
-    server: JoinHandle<()>,
+    servers: [JoinHandle<()>; 2],
 }
 
-struct Mocks {
-    base_url: String,
+/// The responses both origins answer from, in order, whichever origin is asked.
+struct Queue {
     responses: Vec<MockResponse>,
     paginated: bool,
-    records: Arc<Mutex<Vec<RequestRecord>>>,
+    served: Mutex<usize>,
     wrong_pages: Arc<Mutex<usize>>,
 }
+
+/// One origin: its own address and its own record of requests, over the shared queue.
+struct Mocks {
+    base_url: String,
+    queue: Arc<Queue>,
+    records: Arc<Mutex<Vec<RequestRecord>>>,
+}
+
+/// The one token a header value may carry, anywhere in it.
+const FOREIGN_ORIGIN: &str = "{{foreignOrigin}}";
 
 impl MockServer {
     /// Starts the server. `link_origin` is the origin the fixture's `Link` headers are
     /// written against: an absolute link on exactly that origin is rewritten to the server
     /// so a same-origin next page resolves here; every other link — relative, foreign,
     /// another scheme, or merely sharing a prefix — is served as written.
+    ///
+    /// The error is the case's failure message: a listener that would not bind, or a fixture
+    /// header carrying a token the runner does not define.
     pub async fn start(
         responses: &[MockResponse],
         link_origin: &str,
-    ) -> Result<MockServer, io::Error> {
-        let listener = TcpListener::bind("127.0.0.1:0").await?;
-        let base_url = format!("http://{}", listener.local_addr()?);
+    ) -> Result<MockServer, String> {
+        let unbound = |error: io::Error| format!("Failed to start the mock server: {error}");
+        let listener = TcpListener::bind("127.0.0.1:0").await.map_err(unbound)?;
+        let foreign_listener = TcpListener::bind("127.0.0.1:0").await.map_err(unbound)?;
+        let base_url = format!("http://{}", listener.local_addr().map_err(unbound)?);
+        let foreign_url = format!("http://{}", foreign_listener.local_addr().map_err(unbound)?);
         let paginated = responses.iter().any(|mock| header(mock, "link").is_some());
         let responses = responses
             .iter()
-            .map(|mock| rewrite_link(mock, link_origin, &base_url))
-            .collect();
-        let records = Arc::new(Mutex::new(Vec::new()));
+            .map(|mock| {
+                resolve_tokens(mock, &foreign_url)
+                    .map(|mock| rewrite_link(&mock, link_origin, &base_url))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         let wrong_pages = Arc::new(Mutex::new(0));
-        let mocks = Arc::new(Mocks {
-            base_url: base_url.clone(),
+        let queue = Arc::new(Queue {
             responses,
             paginated,
-            records: records.clone(),
+            served: Mutex::new(0),
             wrong_pages: wrong_pages.clone(),
         });
-        let router = Router::new().fallback(answer).with_state(mocks);
-        let server = tokio::spawn(async move {
-            let _ = axum::serve(listener, router).await;
-        });
+        let records = Arc::new(Mutex::new(Vec::new()));
+        let foreign_records = Arc::new(Mutex::new(Vec::new()));
+        let servers = [
+            serve_origin(listener, &base_url, &queue, &records),
+            serve_origin(foreign_listener, &foreign_url, &queue, &foreign_records),
+        ];
         Ok(MockServer {
             base_url,
+            foreign_url,
             records,
+            foreign_records,
             wrong_pages,
-            server,
+            servers,
         })
     }
 
@@ -103,14 +133,25 @@ impl MockServer {
         &self.base_url
     }
 
+    /// The second origin, `scheme://host:port` with no trailing slash, as
+    /// `{{foreignOrigin}}` resolves.
+    pub fn foreign_url(&self) -> &str {
+        &self.foreign_url
+    }
+
     pub fn shutdown(self) -> Recorded {
-        self.server.abort();
-        Recorded {
-            requests: self
-                .records
+        for server in &self.servers {
+            server.abort();
+        }
+        let taken = |records: &Arc<Mutex<Vec<RequestRecord>>>| {
+            records
                 .lock()
                 .map(|records| records.clone())
-                .unwrap_or_default(),
+                .unwrap_or_default()
+        };
+        Recorded {
+            requests: taken(&self.records),
+            foreign: taken(&self.foreign_records),
             wrong_pages: self
                 .wrong_pages
                 .lock()
@@ -118,6 +159,40 @@ impl MockServer {
                 .unwrap_or_default(),
         }
     }
+}
+
+fn serve_origin(
+    listener: TcpListener,
+    base_url: &str,
+    queue: &Arc<Queue>,
+    records: &Arc<Mutex<Vec<RequestRecord>>>,
+) -> JoinHandle<()> {
+    let mocks = Arc::new(Mocks {
+        base_url: base_url.to_string(),
+        queue: queue.clone(),
+        records: records.clone(),
+    });
+    let router = Router::new().fallback(answer).with_state(mocks);
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    })
+}
+
+/// Replaces `{{foreignOrigin}}` anywhere in a header value with the second origin. Any
+/// other `{{` left in a value is a fixture error, not a literal: a typo'd token served as
+/// written would resolve as a same-origin path, and a case counting foreign requests would
+/// pass having never named the foreign origin.
+fn resolve_tokens(mock: &MockResponse, foreign_origin: &str) -> Result<MockResponse, String> {
+    let mut resolved = mock.clone();
+    for (name, value) in &mut resolved.headers {
+        *value = value.replace(FOREIGN_ORIGIN, foreign_origin);
+        if value.contains("{{") {
+            return Err(format!(
+                "fixture error: header {name} carries an unrecognised token in {value:?}; only {FOREIGN_ORIGIN} is defined (conformance/schema.json)"
+            ));
+        }
+    }
+    Ok(resolved)
 }
 
 /// Rewrites a `Link` header's targets whose origin is exactly the fixture origin to the
@@ -196,7 +271,7 @@ fn header<'a>(mock: &'a MockResponse, name: &str) -> Option<&'a str> {
 /// link, or pointed away from this server, which is the client's problem to refuse, not
 /// ours.
 fn expected_page(mocks: &Mocks, index: usize, previous_request: &str) -> Option<String> {
-    let previous = mocks.responses.get(index.checked_sub(1)?)?;
+    let previous = mocks.queue.responses.get(index.checked_sub(1)?)?;
     if !(200..300).contains(&previous.status) {
         return None;
     }
@@ -221,7 +296,12 @@ async fn answer(State(mocks): State<Arc<Mocks>>, request: Request) -> Response<B
         Some(query) => format!("{}?{query}", parts.uri.path()),
         None => parts.uri.path().to_string(),
     };
-    let (index, previous_request) = {
+    // The queue position is taken under the same locks as the record, queue first, so the
+    // two origins draw distinct responses in the order their requests arrived.
+    let (index, position, previous_request) = {
+        let Ok(mut served) = mocks.queue.served.lock() else {
+            return (StatusCode::INTERNAL_SERVER_ERROR, "queue lock poisoned").into_response();
+        };
         let Ok(mut records) = mocks.records.lock() else {
             return (StatusCode::INTERNAL_SERVER_ERROR, "record lock poisoned").into_response();
         };
@@ -246,13 +326,19 @@ async fn answer(State(mocks): State<Arc<Mocks>>, request: Request) -> Response<B
             body: bytes,
             headers: parts.headers.clone(),
         });
-        (records.len() - 1, previous_request.unwrap_or_default())
+        let index = *served;
+        *served += 1;
+        (
+            index,
+            records.len() - 1,
+            previous_request.unwrap_or_default(),
+        )
     };
 
     if let Some(expected) =
         expected_page(&mocks, index, &previous_request).filter(|expected| *expected != requested)
     {
-        if let Ok(mut count) = mocks.wrong_pages.lock() {
+        if let Ok(mut count) = mocks.queue.wrong_pages.lock() {
             *count += 1;
         }
         return (
@@ -262,7 +348,7 @@ async fn answer(State(mocks): State<Arc<Mocks>>, request: Request) -> Response<B
             .into_response();
     }
 
-    match mocks.responses.get(index) {
+    match mocks.queue.responses.get(index) {
         Some(mock) => {
             if mock.delay > 0 {
                 tokio::time::sleep(Duration::from_millis(mock.delay)).await;
@@ -272,13 +358,13 @@ async fn answer(State(mocks): State<Arc<Mocks>>, request: Request) -> Response<B
                 .lock()
                 .ok()
                 .as_deref_mut()
-                .and_then(|records| records.get_mut(index))
+                .and_then(|records| records.get_mut(position))
             {
                 record.served_at = Instant::now();
             }
             serve(mock)
         }
-        None if mocks.paginated => {
+        None if mocks.queue.paginated => {
             (StatusCode::OK, [(CONTENT_TYPE, "application/json")], "[]").into_response()
         }
         None => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
@@ -309,6 +395,81 @@ mod tests {
         let mut mock = MockResponse::default();
         mock.headers.insert("Link".into(), link.into());
         mock
+    }
+
+    fn mocks(responses: Vec<MockResponse>) -> Mocks {
+        Mocks {
+            base_url: SERVER.into(),
+            queue: Arc::new(Queue {
+                responses,
+                paginated: true,
+                served: Mutex::new(0),
+                wrong_pages: Arc::new(Mutex::new(0)),
+            }),
+            records: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    /// The foreign origin is a real listener the transport lets through: a request the SDK
+    /// sent there would land, draw the next response from the shared queue, and be recorded
+    /// apart from the API origin's.
+    #[tokio::test]
+    async fn the_foreign_origin_answers_from_the_same_queue_and_records_apart() {
+        use crate::transport::Intercept;
+        use fizzy_sdk::http::{HttpClient, Request};
+
+        let redirect = MockResponse {
+            status: 302,
+            headers: [("Location".into(), "{{foreignOrigin}}/collect".into())].into(),
+            ..MockResponse::default()
+        };
+        let landed = MockResponse {
+            status: 200,
+            ..MockResponse::default()
+        };
+        let server = MockServer::start(&[redirect, landed], "https://fizzy.do")
+            .await
+            .unwrap();
+        let (transport, refused) =
+            Intercept::new(&[server.base_url(), server.foreign_url()]).unwrap();
+        let get = |url: String| Request::builder().uri(url).body(Bytes::new()).unwrap();
+
+        let first = transport
+            .send(get(format!("{}/999/boards/1", server.base_url())))
+            .await
+            .unwrap();
+        assert_eq!(first.status(), 302);
+        let location = first.headers()["location"].to_str().unwrap().to_string();
+        assert_eq!(location, format!("{}/collect", server.foreign_url()));
+        let second = transport.send(get(location)).await.unwrap();
+        assert_eq!(second.status(), 200);
+
+        let recorded = server.shutdown();
+        assert_eq!(recorded.requests.len(), 1);
+        assert_eq!(recorded.foreign.len(), 1);
+        assert_eq!(recorded.foreign[0].path, "/collect");
+        assert_eq!(*refused.lock().unwrap(), 0);
+    }
+
+    #[test]
+    fn resolves_the_foreign_origin_anywhere_and_refuses_any_other_token() {
+        let mut mock = MockResponse::default();
+        mock.headers
+            .insert("Location".into(), "{{foreignOrigin}}/collect?sig=1".into());
+        let resolved = resolve_tokens(&mock, "http://127.0.0.1:5555").unwrap();
+        assert_eq!(
+            resolved.headers["Location"],
+            "http://127.0.0.1:5555/collect?sig=1"
+        );
+        for stray in [
+            "{{foreignOrign}}/collect",
+            "<{{foreignOrigin}}/a>; rel=\"next\", <{{httpdate+5s}}>",
+            "{{foreignOrigin",
+        ] {
+            let mut mock = MockResponse::default();
+            mock.headers.insert("Link".into(), stray.into());
+            assert!(resolve_tokens(&mock, "http://127.0.0.1:5555").is_err());
+        }
     }
 
     fn page(link: &str) -> MockResponse {
@@ -391,23 +552,17 @@ mod tests {
 
     #[test]
     fn expects_the_page_the_previous_link_named() {
-        let mocks = Mocks {
-            base_url: SERVER.into(),
-            responses: vec![
-                page("</999/boards.json?page=2>; rel=\"next\""),
-                MockResponse::default(),
-                page("<https://evil.example.com/x>; rel=\"next\""),
-                page("</999/boards.json?page=9>; rel=\"next\""),
-                {
-                    let mut retry = linked("</999/boards.json?page=9>; rel=\"next\"");
-                    retry.status = 429;
-                    retry
-                },
-            ],
-            paginated: true,
-            records: Arc::new(Mutex::new(Vec::new())),
-            wrong_pages: Arc::new(Mutex::new(0)),
-        };
+        let mocks = mocks(vec![
+            page("</999/boards.json?page=2>; rel=\"next\""),
+            MockResponse::default(),
+            page("<https://evil.example.com/x>; rel=\"next\""),
+            page("</999/boards.json?page=9>; rel=\"next\""),
+            {
+                let mut retry = linked("</999/boards.json?page=9>; rel=\"next\"");
+                retry.status = 429;
+                retry
+            },
+        ]);
         assert_eq!(expected_page(&mocks, 0, ""), None);
         assert_eq!(
             expected_page(&mocks, 1, "/999/boards.json").as_deref(),
@@ -424,17 +579,11 @@ mod tests {
 
     #[test]
     fn resolves_a_relative_next_page_against_the_previous_request() {
-        let mocks = Mocks {
-            base_url: SERVER.into(),
-            responses: vec![
-                page("<?page=2>; rel=\"next\""),
-                page("<next?page=3>; rel=\"next\""),
-                MockResponse::default(),
-            ],
-            paginated: true,
-            records: Arc::new(Mutex::new(Vec::new())),
-            wrong_pages: Arc::new(Mutex::new(0)),
-        };
+        let mocks = mocks(vec![
+            page("<?page=2>; rel=\"next\""),
+            page("<next?page=3>; rel=\"next\""),
+            MockResponse::default(),
+        ]);
         assert_eq!(
             expected_page(&mocks, 1, "/999/boards.json").as_deref(),
             Some("/999/boards.json?page=2")

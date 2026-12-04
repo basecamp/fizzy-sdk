@@ -278,6 +278,28 @@ func evaluateAssertions(
                 return .fail("Expected the Link to be rejected (1 request), but \(requestCount) requests were made")
             }
 
+        case "foreignRequestCount":
+            // The foreign origin's requests alone; requestCount and the request
+            // assertions above read the API origin's. `expected` is exact, else
+            // `max` bounds it; a bound that is not an integer, or none, is a
+            // fixture error rather than a pass.
+            let bound: ForeignRequestBound
+            switch (assertion.expected, assertion.max) {
+            case (.int(let expected)?, _):
+                bound = .exactly(Int(expected))
+            case (let expected?, _):
+                return .fail("foreignRequestCount expected must be an integer, got \(expected.display)")
+            case (nil, .int(let max)?):
+                bound = .atMost(Int(max))
+            case (nil, let max?):
+                return .fail("foreignRequestCount max must be an integer, got \(max.display)")
+            case (nil, nil):
+                return .fail("foreignRequestCount needs an integer expected or max")
+            }
+            if let failure = checkForeignRequestCount(transport.foreignRequests.count, bound) {
+                return .fail(failure)
+            }
+
         case "responseMeta":
             let fieldPath = assertion.fieldPath
             guard fieldPath == "truncated" else {

@@ -169,6 +169,9 @@ struct ConfigOverrides: Decodable, Sendable {
     /// exposes no numeric cap, so the runner maps it onto `enableRetry`; see
     /// `retryEnabled(forMaxRetries:)`.
     let maxRetries: Int?
+    /// The auth strategy over the test token: `bearer` (absent means the same)
+    /// or `cookie`, the SDK's own `CookieAuth`. Anything else fails the case.
+    let auth: String?
 }
 
 struct MockResponse: Decodable, Sendable {
@@ -192,6 +195,8 @@ struct Assertion: Decodable, Sendable {
     let expected: JSON?
     private let path: String?
     let min: Int?
+    /// An upper bound, where an assertion takes one instead of an exact `expected`.
+    let max: JSON?
 
     var fieldPath: String { path ?? "" }
 }

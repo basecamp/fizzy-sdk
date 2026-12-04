@@ -24,6 +24,8 @@ public struct URLSessionTransport: Transport, Sendable {
 
     public func data(for request: URLRequest) async throws -> (Data, URLResponse) {
         #if canImport(FoundationNetworking)
+        // Not set here: unverified on swift-corelibs-foundation, and no CI runs it.
+        // SECURITY.md names the limit.
         try await session.data(for: request)
         #else
         // A task-level delegate refuses a redirect that leaves the request's origin, so

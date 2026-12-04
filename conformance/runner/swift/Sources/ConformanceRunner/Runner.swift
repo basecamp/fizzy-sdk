@@ -17,7 +17,7 @@ struct Runner {
                 tokenProvider: StaticTokenProvider(testToken),
                 userAgent: runnerUserAgent,
                 config: FizzyConfig(baseURL: CommandLine.arguments[2]),
-                transport: ScriptedTransport(responses: [])
+                transport: try! ScriptedTransport(responses: [])
             )
             exit(0)
         }
@@ -104,7 +104,23 @@ struct Runner {
             return .fail("configOverrides.maxItems is set but \(tc.operation) does not paginate — the cap would be ignored")
         }
 
-        let transport = ScriptedTransport(responses: tc.responses)
+        let auth: any AuthStrategy
+        switch tc.configOverrides?.auth {
+        case nil, "bearer":
+            auth = BearerAuth(tokenProvider: StaticTokenProvider(testToken))
+        case "cookie":
+            // The SDK's own CookieAuth: Cookie: session_token=test-token.
+            auth = CookieAuth(sessionToken: testToken)
+        case let other?:
+            return .fail("configOverrides.auth \"\(other)\" is not an auth strategy (bearer or cookie)")
+        }
+
+        let transport: ScriptedTransport
+        do {
+            transport = try ScriptedTransport(responses: tc.responses)
+        } catch {
+            return .fail("\(error)")
+        }
         // The SDK's own default when the fixture sets none: the fixtures write
         // their Link headers against it, so same-origin links stay same-origin
         // without any rewriting, and the transport never dials anyway.
@@ -130,7 +146,7 @@ struct Runner {
             }
         } else {
             let client = FizzyClient(
-                tokenProvider: StaticTokenProvider(testToken),
+                auth: auth,
                 userAgent: runnerUserAgent,
                 config: FizzyConfig(
                     baseURL: baseURL,
