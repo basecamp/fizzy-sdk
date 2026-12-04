@@ -283,9 +283,9 @@ func TestListPageResolvesNextAgainstRedirectTarget(t *testing.T) {
 	}
 }
 
-// After a redirect to another origin, a next link resolves against the
-// URL that answered but must stay on the origin the read was sent to.
-func TestListPageRefusesNextLinkAfterCrossOriginRedirect(t *testing.T) {
+// A redirect to another origin is refused before anything is sent there
+// (#266), so that origin never answers with a next link to hand out.
+func TestListPageRefusesCrossOriginRedirect(t *testing.T) {
 	other := newPageServer(t, pageReply{
 		headers: map[string]string{"Link": `<boards.json?page=2>; rel="next"`},
 		body:    "[]",
@@ -301,13 +301,13 @@ func TestListPageRefusesNextLinkAfterCrossOriginRedirect(t *testing.T) {
 	defer server.Close()
 
 	_, err := pageClient(server.URL).Boards().ListPage(context.Background(), "", "")
-	if err == nil || !strings.Contains(err.Error(), "pagination Link header points to different origin") {
-		t.Fatalf("expected the cross-origin Link error, got %v", err)
+	if err == nil || !strings.Contains(err.Error(), "redirect off the Fizzy origin") {
+		t.Fatalf("expected the cross-origin redirect refusal, got %v", err)
 	}
 	if len(requests) != 1 || requests[0] != "/999/boards.json" {
 		t.Errorf("requests = %q, want one", requests)
 	}
-	assertRequests(t, other, "/999/boards.json")
+	assertRequests(t, other)
 }
 
 func TestListPageContinuationGetsGETRetries(t *testing.T) {
@@ -382,8 +382,10 @@ func TestWalksShareNextLinkResolution(t *testing.T) {
 }
 
 // A redirect off the configured origin must not let that origin's Link be
-// followed: the walks hold every page to the origin the walk started on (the
-// configured base URL), not to the URL that answered after the redirect.
+// followed. The client refuses the redirect itself (#266), so GetAll never
+// reaches that origin; FollowPagination, handed a response a redirect already
+// answered, holds every page to the origin the walk started on (the configured
+// base URL), not to the URL that answered after the redirect.
 func TestWalksRefuseNextLinkAfterCrossOriginRedirect(t *testing.T) {
 	newRedirect := func(t *testing.T, to string) *httptest.Server {
 		t.Helper()
@@ -400,10 +402,10 @@ func TestWalksRefuseNextLinkAfterCrossOriginRedirect(t *testing.T) {
 		})
 		server := newRedirect(t, other.URL)
 		_, err := pageClient(server.URL).GetAll(context.Background(), "/boards.json")
-		if err == nil || !strings.Contains(err.Error(), "pagination Link header points to different origin") {
-			t.Fatalf("expected the cross-origin Link error, got %v", err)
+		if err == nil || !strings.Contains(err.Error(), "redirect off the Fizzy origin") {
+			t.Fatalf("expected the cross-origin redirect refusal, got %v", err)
 		}
-		assertRequests(t, other, "/999/boards.json")
+		assertRequests(t, other)
 	})
 	t.Run("FollowPagination", func(t *testing.T) {
 		other := newPageServer(t,

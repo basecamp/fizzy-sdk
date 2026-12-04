@@ -23,6 +23,87 @@ public struct URLSessionTransport: Transport, Sendable {
     }
 
     public func data(for request: URLRequest) async throws -> (Data, URLResponse) {
-        try await session.data(for: request)
+        // A task-level delegate refuses a redirect that leaves the request's origin, or
+        // carries userinfo, so the redirect response comes back as the answer and
+        // HTTPClient refuses it. URLSession would otherwise follow it stripping only
+        // Authorization: a Cookie, or any header an AuthStrategy set, went with it. A
+        // task delegate shadows the session delegate only for the callbacks it
+        // implements, so the caller's own still handles auth challenges and pinning.
+        #if canImport(FoundationNetworking)
+        // swift-corelibs-foundation's `data(for:delegate:)` keeps the delegate only for
+        // body and progress callbacks: a redirect consults `task.delegate`, which that
+        // call never sets. So the task is built here and its delegate set before resume,
+        // which corelibs does honour, forwarding what the delegate doesn't implement to
+        // the session's delegate as Darwin does. RedirectTests exercises it on Linux,
+        // but CI runs Swift on macOS only, so a Linux regression shows only when run there.
+        let pending = PendingTask()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let task = session.dataTask(with: request) { data, response, error in
+                    if let error {
+                        continuation.resume(throwing: error)
+                    } else if let response {
+                        continuation.resume(returning: (data ?? Data(), response))
+                    } else {
+                        continuation.resume(throwing: URLError(.badServerResponse))
+                    }
+                }
+                task.delegate = SameOriginRedirectDelegate()
+                pending.resume(task)
+            }
+        } onCancel: {
+            pending.cancel()
+        }
+        #else
+        return try await session.data(for: request, delegate: SameOriginRedirectDelegate())
+        #endif
+    }
+}
+
+#if canImport(FoundationNetworking)
+/// The data task `URLSessionTransport` started, so a cancelled Swift task cancels it,
+/// whichever of the two comes first.
+private final class PendingTask: @unchecked Sendable {
+    private let lock = NSLock()
+    private var task: URLSessionDataTask?
+    private var cancelled = false
+
+    func resume(_ task: URLSessionDataTask) {
+        let cancelled = lock.withLock {
+            self.task = task
+            return self.cancelled
+        }
+        task.resume()
+        if cancelled { task.cancel() }
+    }
+
+    func cancel() {
+        let task = lock.withLock {
+            cancelled = true
+            return self.task
+        }
+        task?.cancel()
+    }
+}
+#endif
+
+/// Follows a redirect only while it stays on the origin of the task's first request
+/// and carries no userinfo.
+private final class SameOriginRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping @Sendable (URLRequest?) -> Void
+    ) {
+        let target = request.url?.absoluteString
+        let original = task.originalRequest?.url?.absoluteString
+        let follows = if let target, let original {
+            isSameOrigin(target, original) && !carriesUserinfo(target)
+        } else {
+            false
+        }
+        completionHandler(follows ? request : nil)
     }
 }

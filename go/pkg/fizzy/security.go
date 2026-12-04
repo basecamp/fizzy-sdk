@@ -76,6 +76,22 @@ func describeOrigin(rawURL string) string {
 	return "a URL with no scheme"
 }
 
+// crossOriginRedirectError is the CheckRedirect refusal of a hop off the API origin.
+// It carries only the target's origin: a redirect's path and query can be signed.
+type crossOriginRedirectError struct {
+	origin string
+	// userinfo marks a hop refused for carrying credentials in its URL, on or
+	// off the origin: net/http would turn them into a Basic Authorization header.
+	userinfo bool
+}
+
+func (e *crossOriginRedirectError) Error() string {
+	if e.userinfo {
+		return "redirect to a URL carrying credentials refused"
+	}
+	return "redirect off the Fizzy origin to " + e.origin + " refused"
+}
+
 // isSameOrigin checks whether two absolute URLs share the same scheme and host.
 // Handles default port normalization (443 for HTTPS, 80 for HTTP).
 func isSameOrigin(a, b string) bool {

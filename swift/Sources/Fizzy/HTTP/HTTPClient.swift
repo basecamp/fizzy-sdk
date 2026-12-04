@@ -153,6 +153,8 @@ package final class HTTPClient: Sendable {
                         statusCode: httpResponse.statusCode, durationMs: durationMs))
                 }
 
+                try refuseOffOriginRedirect(httpResponse, requestURL: requestURL)
+
                 // Check if we should retry
                 let statusCode = httpResponse.statusCode
                 if effectiveConfig.retryOn.contains(statusCode), attempt < maxAttempts {
@@ -247,7 +249,42 @@ package final class HTTPClient: Sendable {
             throw FizzyError.network(message: "Invalid response type", cause: nil)
         }
 
+        try refuseOffOriginRedirect(httpResponse, requestURL: requestURL)
+
         return (data, httpResponse)
+    }
+
+    /// The statuses a Location rides on.
+    private static let redirectStatuses: Set<Int> = [301, 302, 303, 307, 308]
+
+    /// Refuses a redirect off the API origin, or to a URL carrying userinfo, rather
+    /// than read it as the answer. `URLSessionTransport` hands such a redirect back
+    /// unfollowed, and a custom `Transport` may too; Fizzy's API never redirects off
+    /// its origin. The error names only the target's origin, since a redirect's path
+    /// and query can be signed, and never its userinfo.
+    private func refuseOffOriginRedirect(_ response: HTTPURLResponse, requestURL: URL) throws {
+        guard Self.redirectStatuses.contains(response.statusCode),
+              let location = response.value(forHTTPHeaderField: "Location"), !location.isEmpty else { return }
+        guard let target = URL(string: location, relativeTo: response.url ?? requestURL)?.absoluteURL else {
+            throw FizzyError.usage(message: "Redirect to an unparsable Location refused", hint: nil)
+        }
+        if carriesUserinfo(target.absoluteString) {
+            throw FizzyError.usage(message: "Redirect to a URL carrying credentials refused", hint: nil)
+        }
+        if !isSameOrigin(target.absoluteString, config.baseURL) {
+            throw FizzyError.usage(message: "Redirect off the Fizzy origin to \(Self.origin(of: target)) refused", hint: nil)
+        }
+    }
+
+    /// A URL's scheme, host and any non-default port.
+    static func origin(of url: URL) -> String {
+        let scheme = url.scheme?.lowercased() ?? ""
+        let name = url.host?.lowercased() ?? ""
+        // An IPv6 literal is bracketed, or its colons read as the port's.
+        let host = name.contains(":") && !name.hasPrefix("[") ? "[\(name)]" : name
+        let defaultPort = (scheme == "https" && url.port == 443) || (scheme == "http" && url.port == 80)
+        if let port = url.port, !defaultPort { return "\(scheme)://\(host):\(port)" }
+        return "\(scheme)://\(host)"
     }
 
     // MARK: - Transport error projection (SPEC §9)

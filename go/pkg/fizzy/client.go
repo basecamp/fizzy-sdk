@@ -3,6 +3,7 @@ package fizzy
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -172,12 +173,20 @@ func NewClient(cfg *Config, tokenProvider TokenProvider, opts ...ClientOption) *
 		Timeout:   c.httpOpts.Timeout,
 		Transport: transport,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			// A hop off the API origin is refused, not followed with some headers
+			// stripped: net/http copies every header of the first request onto the
+			// hop, so whatever the AuthStrategy set — a header no deny-list names
+			// included — would go with it. Fizzy's API never redirects off its origin.
+			// Checked before the hop limit, so a foreign hop is always the usage
+			// refusal, never the retryable limit error.
+			if !isSameOrigin(req.URL.String(), c.cfg.BaseURL) {
+				return &crossOriginRedirectError{origin: describeOrigin(req.URL.String())}
+			}
+			if req.URL.User != nil {
+				return &crossOriginRedirectError{userinfo: true}
+			}
 			if len(via) >= 10 {
 				return fmt.Errorf("stopped after 10 redirects")
-			}
-			if len(via) > 0 && !isSameOrigin(req.URL.String(), via[0].URL.String()) {
-				req.Header.Del("Authorization")
-				req.Header.Del("Cookie")
 			}
 			return nil
 		},
@@ -528,6 +537,10 @@ func (c *Client) singleRequest(ctx context.Context, method, url string, body any
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
+		var refused *crossOriginRedirectError
+		if errors.As(err, &refused) {
+			return nil, ErrUsage(refused.Error())
+		}
 		return nil, networkError(err, c.trustedOrigin(ctx))
 	}
 	defer func() { _ = resp.Body.Close() }()

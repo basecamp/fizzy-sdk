@@ -12,6 +12,9 @@ module Fizzy
     # Default User-Agent header
     USER_AGENT = "fizzy-sdk-ruby/#{VERSION} (api:#{API_VERSION})".freeze
 
+    # The statuses a Location rides on.
+    REDIRECT_STATUSES = [ 301, 302, 303, 307, 308 ].freeze
+
     # @param config [Config] configuration settings
     # @param token_provider [TokenProvider, nil] token provider (deprecated, use auth_strategy)
     # @param auth_strategy [AuthStrategy, nil] authentication strategy
@@ -339,8 +342,10 @@ module Fizzy
         end
 
         duration = Process.clock_gettime(Process::CLOCK_MONOTONIC) - start_time
-        result = RequestResult.new(status_code: response.status, duration: duration)
+        refusal = off_origin_redirect_refusal(response, url)
+        result = RequestResult.new(status_code: response.status, duration: duration, error: refusal)
         @hooks.on_request_end(info, result)
+        raise refusal if refusal
 
         Response.new(
           body: response.body,
@@ -394,8 +399,10 @@ module Fizzy
         response = @faraday.run_request(method, url, body, headers)
 
         duration = Process.clock_gettime(Process::CLOCK_MONOTONIC) - start_time
-        result = RequestResult.new(status_code: response.status, duration: duration)
+        refusal = off_origin_redirect_refusal(response, url)
+        result = RequestResult.new(status_code: response.status, duration: duration, error: refusal)
         @hooks.on_request_end(info, result)
+        raise refusal if refusal
 
         Response.new(
           body: response.body,
@@ -417,6 +424,23 @@ module Fizzy
         raise error
       rescue Faraday::Error => e
         transport_failure(e, info: info, start_time: start_time)
+      end
+    end
+
+    # Faraday's default stack follows no redirect, so a 3xx comes back as the answer. One
+    # whose Location leaves the API origin is refused, as every other SDK refuses it,
+    # rather than read as an empty success: Fizzy's API never redirects off its origin.
+    # The error names only the target's origin, since a redirect's path and query can
+    # be signed.
+    # The UsageError for a redirect whose Location leaves the API origin, or nil.
+    # Returned rather than raised, so on_request_end sees it as it sees any error.
+    def off_origin_redirect_refusal(response, url)
+      location = response.headers["location"].to_s
+      target = Security.resolve_url(url, location) if REDIRECT_STATUSES.include?(response.status) && !location.empty?
+      if target && !Security.same_origin?(target, @config.base_url)
+        Fizzy::UsageError.new("Redirect off the Fizzy origin to #{Security.origin(target)} refused")
+      elsif target && Security.userinfo?(target)
+        Fizzy::UsageError.new("Redirect to a URL carrying credentials refused")
       end
     end
 

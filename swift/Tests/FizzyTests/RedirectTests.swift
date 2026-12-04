@@ -1,0 +1,281 @@
+import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
+import Testing
+@testable import Fizzy
+
+/// A redirect off the Fizzy origin is refused before anything is sent there, so no
+/// credential the auth strategy set — Authorization, Cookie, or a header of the
+/// caller's own — can follow it. Two real listeners on 127.0.0.1 and the shipped
+/// `URLSessionTransport`, so the redirect is the one URLSession would follow —
+/// on Darwin and on swift-corelibs-foundation alike.
+@Suite("Redirects")
+struct RedirectTests {
+    /// An HTTP/1.1 listener on 127.0.0.1 over plain POSIX sockets, so it runs where
+    /// Network.framework doesn't. Records each request head it is sent and answers
+    /// it with `respond`, one request per connection.
+    final class Listener: @unchecked Sendable {
+        private let fd: Int32
+        private let lock = NSLock()
+        private var heads: [String] = []
+        private var stopped = false
+        private let finished = DispatchSemaphore(value: 0)
+        private let respond: @Sendable (String) -> String
+        let origin: String
+
+        var requests: [String] { lock.withLock { heads } }
+        private var isStopped: Bool { lock.withLock { stopped } }
+
+        init(respond: @escaping @Sendable (String) -> String) throws {
+            #if canImport(Darwin)
+            let fd = socket(AF_INET, SOCK_STREAM, 0)
+            #else
+            let fd = socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
+            #endif
+            guard fd >= 0 else { throw POSIXError(.EIO) }
+            var address = sockaddr_in()
+            #if canImport(Darwin)
+            address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+            #endif
+            address.sin_family = sa_family_t(AF_INET)
+            address.sin_port = 0
+            address.sin_addr.s_addr = inet_addr("127.0.0.1")
+            let bound = withUnsafePointer(to: &address) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                }
+            }
+            var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+            let named = withUnsafeMutablePointer(to: &address) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &length) }
+            }
+            guard bound == 0, named == 0, listen(fd, 16) == 0 else {
+                close(fd)
+                throw POSIXError(.EADDRNOTAVAIL)
+            }
+            self.fd = fd
+            self.respond = respond
+            self.origin = "http://127.0.0.1:\(UInt16(bigEndian: address.sin_port))"
+            let thread = Thread { [self] in acceptLoop() }
+            thread.start()
+        }
+
+        /// Stops accepting and waits for the accept loop to close the socket.
+        func stop() {
+            lock.withLock { stopped = true }
+            finished.wait()
+        }
+
+        private func acceptLoop() {
+            while !isStopped {
+                var ready = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+                if poll(&ready, 1, 50) > 0 {
+                    let connection = accept(fd, nil, nil)
+                    if connection >= 0 { serve(connection) }
+                }
+            }
+            close(fd)
+            finished.signal()
+        }
+
+        private func serve(_ connection: Int32) {
+            #if canImport(Darwin)
+            var on: Int32 = 1
+            setsockopt(connection, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
+            let sendFlags: Int32 = 0
+            #else
+            let sendFlags = Int32(MSG_NOSIGNAL)
+            #endif
+            var received = Data()
+            var buffer = [UInt8](repeating: 0, count: 65536)
+            var head: String?
+            while head == nil {
+                let count = recv(connection, &buffer, buffer.count, 0)
+                if count <= 0 { break }
+                received.append(contentsOf: buffer[0..<count])
+                if let text = String(data: received, encoding: .utf8), text.contains("\r\n\r\n") { head = text }
+            }
+            if let head {
+                lock.withLock { heads.append(head) }
+                let reply = Array(respond(head).utf8)
+                var sent = 0
+                while sent < reply.count {
+                    let count = reply[sent...].withUnsafeBytes { send(connection, $0.baseAddress, $0.count, sendFlags) }
+                    if count <= 0 { break }
+                    sent += count
+                }
+            }
+            close(connection)
+        }
+    }
+
+    /// Hands back one scripted response, unfollowed, the way a custom `Transport`
+    /// may: HTTPClient's own refusal is all that stands between it and the caller.
+    struct ScriptedRedirect: Transport {
+        let location: String
+
+        func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+            let response = HTTPURLResponse(
+                url: request.url!, statusCode: 302, httpVersion: "HTTP/1.1", headerFields: ["Location": location]
+            )!
+            return (Data(), response)
+        }
+    }
+
+    struct HeaderAuth: AuthStrategy {
+        func authenticate(_ request: inout URLRequest) async throws {
+            request.setValue("custom-secret", forHTTPHeaderField: "X-Api-Key")
+        }
+    }
+
+    static let board = #"{"id":"abc123","name":"Board","all_access":true,"created_at":"2026-01-01T00:00:00Z","url":"https://fizzy.do/999/boards/abc123"}"#
+
+    static func ok(_ body: String) -> String {
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
+    }
+
+    static func found(_ location: String) -> String {
+        "HTTP/1.1 302 Found\r\nLocation: \(location)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    }
+
+    static let strategies: [(String, any AuthStrategy)] = [
+        ("bearer", BearerAuth(tokenProvider: StaticTokenProvider("bearer-secret"))),
+        ("cookie", CookieAuth(sessionToken: "session-secret")),
+        ("custom", HeaderAuth()),
+    ]
+
+    /// The Host a request head names, so a reply can point back at its own origin.
+    static func hostHeader(_ head: String) -> String {
+        let line = head.components(separatedBy: "\r\n").first { $0.lowercased().hasPrefix("host:") } ?? "host:"
+        return line.dropFirst(5).trimmingCharacters(in: .whitespaces)
+    }
+
+    /// The usage error a call threw, or a recorded issue naming what it got instead.
+    static func usageMessage(_ call: () async throws -> Void) async -> String? {
+        do {
+            try await call()
+            Issue.record("expected a usage error, got success")
+        } catch FizzyError.usage(let message, _) {
+            return message
+        } catch {
+            Issue.record("expected a usage error, got \(error)")
+        }
+        return nil
+    }
+
+    @Test("A redirect off the origin is refused with nothing sent there", arguments: 0..<3)
+    func refusesARedirectOffTheOrigin(strategy index: Int) async throws {
+        let (name, auth) = Self.strategies[index]
+        let foreign = try Listener { _ in Self.ok(Self.board) }
+        defer { foreign.stop() }
+        let foreignOrigin = foreign.origin
+        let api = try Listener { _ in Self.found("\(foreignOrigin)/collect?sig=1") }
+        defer { api.stop() }
+
+        let client = FizzyClient(auth: auth, userAgent: "redirect-tests/1.0", config: FizzyConfig(baseURL: api.origin))
+        let message = await Self.usageMessage { _ = try await client.boards.get(accountId: "999", boardId: "abc123") }
+
+        #expect(foreign.requests.isEmpty, "\(name): the foreign origin received \(foreign.requests)")
+        #expect(api.requests.count == 1, "\(name): a refused redirect is not retried")
+        #expect(message?.contains(foreignOrigin) == true, "\(name): \(String(describing: message))")
+        #expect(message?.contains("/collect") == false, "\(name): \(String(describing: message))")
+    }
+
+    @Test("A redirect on the same origin is followed with credentials")
+    func followsARedirectOnTheSameOrigin() async throws {
+        let api = try Listener { head in
+            head.hasPrefix("GET /999/boards/abc123 ") ? Self.found("/999/boards/moved") : Self.ok(Self.board)
+        }
+        defer { api.stop() }
+
+        let client = FizzyClient(
+            auth: CookieAuth(sessionToken: "session-secret"),
+            userAgent: "redirect-tests/1.0",
+            config: FizzyConfig(baseURL: api.origin)
+        )
+        let board = try await client.boards.get(accountId: "999", boardId: "abc123")
+
+        #expect(board.id == "abc123")
+        let requests = api.requests
+        #expect(requests.count == 2)
+        #expect(requests.last?.hasPrefix("GET /999/boards/moved ") == true)
+        #expect(requests.last?.lowercased().contains("cookie: session_token=session-secret") == true)
+    }
+
+    @Test("A same-origin redirect carrying userinfo is refused, the userinfo unnamed")
+    func refusesASameOriginRedirectCarryingCredentials() async throws {
+        let api = try Listener { head in
+            head.hasPrefix("GET /999/boards/abc123 ")
+                ? Self.found("http://user:hunter2@\(Self.hostHeader(head))/999/boards/moved")
+                : Self.ok(Self.board)
+        }
+        defer { api.stop() }
+
+        let client = FizzyClient(
+            auth: CookieAuth(sessionToken: "session-secret"),
+            userAgent: "redirect-tests/1.0",
+            config: FizzyConfig(baseURL: api.origin)
+        )
+        let message = await Self.usageMessage { _ = try await client.boards.get(accountId: "999", boardId: "abc123") }
+
+        #expect(api.requests.count == 1, "followed: \(api.requests)")
+        #expect(message?.contains("credentials") == true, "\(String(describing: message))")
+        #expect(message?.contains("off the") == false, "\(String(describing: message))")
+        #expect(message?.contains("user") == false, "\(String(describing: message))")
+        #expect(message?.contains("hunter2") == false, "\(String(describing: message))")
+    }
+
+    @Test("A handed-back redirect carrying userinfo is refused, the userinfo unnamed")
+    func refusesAHandedBackRedirectCarryingCredentials() async throws {
+        let client = FizzyClient(
+            auth: CookieAuth(sessionToken: "session-secret"),
+            userAgent: "redirect-tests/1.0",
+            config: FizzyConfig(baseURL: "https://fizzy.do"),
+            transport: ScriptedRedirect(location: "https://user:hunter2@fizzy.do/999/boards/moved")
+        )
+        let message = await Self.usageMessage { _ = try await client.boards.get(accountId: "999", boardId: "abc123") }
+
+        #expect(message == "Redirect to a URL carrying credentials refused")
+    }
+
+    @Test("A handed-back redirect differing only in case is not refused as off-origin")
+    func treatsOriginCaseInsensitively() async throws {
+        let client = FizzyClient(
+            auth: CookieAuth(sessionToken: "session-secret"),
+            userAgent: "redirect-tests/1.0",
+            config: FizzyConfig(baseURL: "https://fizzy.do"),
+            transport: ScriptedRedirect(location: "HTTPS://FIZZY.DO/999/boards/moved")
+        )
+        do {
+            _ = try await client.boards.get(accountId: "999", boardId: "abc123")
+        } catch FizzyError.usage(let message, _) {
+            Issue.record("refused as a usage error: \(message)")
+        } catch {
+            // Any other verdict on the 302 is the caller's to read: it is not refused.
+        }
+        #expect(isSameOrigin("HTTPS://FIZZY.DO/a", "https://fizzy.do/b"))
+        #expect(isSameOrigin("HTTP://Fizzy.Do:80/a", "http://fizzy.do/b"))
+        #expect(!isSameOrigin("HTTPS://FIZZY.DO:8443/a", "https://fizzy.do/b"))
+    }
+
+    @Test("An off-origin IPv6 target is named with its host bracketed")
+    func bracketsAnIPv6Origin() async throws {
+        #expect(HTTPClient.origin(of: URL(string: "http://[::1]:8080/x?sig=1")!) == "http://[::1]:8080")
+        #expect(HTTPClient.origin(of: URL(string: "https://[2001:DB8::1]/x")!) == "https://[2001:db8::1]")
+
+        let client = FizzyClient(
+            auth: CookieAuth(sessionToken: "session-secret"),
+            userAgent: "redirect-tests/1.0",
+            config: FizzyConfig(baseURL: "https://fizzy.do"),
+            transport: ScriptedRedirect(location: "http://[::1]:8080/collect?sig=1")
+        )
+        let message = await Self.usageMessage { _ = try await client.boards.get(accountId: "999", boardId: "abc123") }
+        #expect(message == "Redirect off the Fizzy origin to http://[::1]:8080 refused")
+    }
+}

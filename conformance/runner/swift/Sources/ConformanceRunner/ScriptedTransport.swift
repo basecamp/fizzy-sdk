@@ -1,3 +1,4 @@
+import ConformanceSupport
 import Fizzy
 import Foundation
 #if canImport(FoundationNetworking)
@@ -41,23 +42,52 @@ struct CapturedRequest: @unchecked Sendable {
 /// the run exercises `HTTPClient` and `BaseService` exactly as a caller would.
 /// The Go, Kotlin and Rust runners do the same through a loopback server or
 /// mock engine; nothing here ever dials.
+///
+/// It serves a second origin too, `foreignOrigin`, which a fixture names with
+/// `{{foreignOrigin}}` in a response header. Because the transport answers any
+/// URL, that origin is somewhere the SDK really could go if it followed a
+/// redirect there: it draws the next response from the same queue, and its
+/// requests are recorded apart from the API's, for `foreignRequestCount`.
+/// Every other URL is recorded with the API's requests, as it always was.
 final class ScriptedTransport: Transport, @unchecked Sendable {
+    /// The second origin. A host of its own, so it can never share an origin
+    /// with a fixture's base URL.
+    static let foreignOrigin = "https://foreign-origin.fizzy-conformance.test"
+
     private let lock = NSLock()
     private let responses: [MockResponse]
+    /// Each response's headers with `{{foreignOrigin}}` resolved.
+    private let headers: [[String: String]]
+    private let foreignURL = URL(string: ScriptedTransport.foreignOrigin)!
     /// When any fixture response carries a Link header the SDK may paginate
     /// past the scripted queue; answer the overflow with an empty terminal page
     /// instead of an error, the rule every other runner applies.
     private let pagesPastTheQueue: Bool
     private var captured: [CapturedRequest] = []
+    private var foreignCaptured: [CapturedRequest] = []
     private var served = 0
 
-    init(responses: [MockResponse]) {
+    /// Throws `UnrecognisedHeaderToken` when a response header carries a
+    /// `{{` other than `{{foreignOrigin}}`: a fixture error the case fails on.
+    init(responses: [MockResponse]) throws {
         self.responses = responses
         self.pagesPastTheQueue = responses.contains(where: \.hasLinkHeader)
+        self.headers = try responses.map { mock in
+            try mock.allHeaders.reduce(into: [String: String]()) { resolved, header in
+                resolved[header.key] = try resolveHeaderValue(
+                    header.value, header: header.key, foreignOrigin: ScriptedTransport.foreignOrigin)
+            }
+        }
     }
 
+    /// The API origin's requests (everything but the foreign origin's).
     var capturedRequests: [CapturedRequest] {
         lock.withLock { captured }
+    }
+
+    /// The foreign origin's requests.
+    var foreignRequests: [CapturedRequest] {
+        lock.withLock { foreignCaptured }
     }
 
     /// The fixture index of the last consumed queue entry, or nil when no
@@ -70,11 +100,17 @@ final class ScriptedTransport: Transport, @unchecked Sendable {
     }
 
     func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+        let foreign = request.url.map { sameOrigin($0, foreignURL) } ?? false
         let index: Int? = lock.withLock {
-            captured.append(CapturedRequest(
+            let record = CapturedRequest(
                 request: request,
                 monotonicMs: DispatchTime.now().uptimeNanoseconds / 1_000_000
-            ))
+            )
+            if foreign {
+                foreignCaptured.append(record)
+            } else {
+                captured.append(record)
+            }
             let i = served
             served += 1
             return i < responses.count ? i : nil
@@ -106,7 +142,7 @@ final class ScriptedTransport: Transport, @unchecked Sendable {
         }
 
         var headerFields = ["Content-Type": "application/json"]
-        for (key, value) in mock.allHeaders {
+        for (key, value) in headers[index] {
             headerFields[key] = value
         }
 

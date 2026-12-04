@@ -13,6 +13,7 @@ import { PATH_TO_OPERATION } from "./generated/path-mapping.js";
 import type { FizzyHooks, RequestInfo, RequestResult } from "./hooks.js";
 import { FizzyError } from "./errors.js";
 import { isLocalhost } from "./security.js";
+import { fetchOnOrigin, sameOriginFetch } from "./redirect.js";
 import { parseNextLink, resolveURL, isSameOrigin, resolveNextLink } from "./pagination-utils.js";
 import { type AuthStrategy, bearerAuth } from "./auth-strategy.js";
 import { ETagCache, type CacheEntry, type CachedPageHeaders } from "./cache/etag-cache.js";
@@ -155,26 +156,28 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
 
   const authStrategy: AuthStrategy = auth ?? bearerAuth(accessToken!);
 
-  // Validate HTTPS (skip for localhost)
-  if (baseUrl) {
-    try {
-      const parsed = new URL(baseUrl);
-      if (parsed.protocol !== "https:" && !isLocalhost(parsed.hostname)) {
-        throw new FizzyError("usage", `Base URL must use HTTPS: ${baseUrl}`);
-      }
-    } catch (err) {
-      if (err instanceof FizzyError) throw err;
-      throw new FizzyError("usage", `Invalid base URL: ${baseUrl}`);
+  // Validate HTTPS (skip for localhost). An empty base URL is invalid too: every
+  // request's redirects are checked against its origin.
+  try {
+    const parsed = new URL(baseUrl);
+    if (parsed.protocol !== "https:" && !isLocalhost(parsed.hostname)) {
+      throw new FizzyError("usage", `Base URL must use HTTPS: ${baseUrl}`);
     }
+  } catch (err) {
+    if (err instanceof FizzyError) throw err;
+    throw new FizzyError("usage", `Invalid base URL: ${baseUrl}`);
   }
 
-  const client = createClient<paths>({ baseUrl });
+  // Every request follows redirects only on the base URL's origin (see redirect.ts).
+  const apiOrigin = new URL(baseUrl).origin;
+  const client = createClient<paths>({ baseUrl, fetch: sameOriginFetch(baseUrl) });
 
   // Apply middleware in order: auth first, then hooks, then cache, then retry
   client.use(createAuthMiddleware(authStrategy, userAgent, requestTimeoutMs));
 
-  if (hooks) {
-    client.use(createHooksMiddleware(hooks));
+  const hooksMiddleware = hooks ? createHooksMiddleware(hooks) : undefined;
+  if (hooksMiddleware) {
+    client.use(hooksMiddleware);
   }
 
   const etagCache = enableCache ? new ETagCache() : undefined;
@@ -183,7 +186,10 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
   }
 
   if (enableRetry) {
-    client.use(createRetryMiddleware(hooks, authStrategy));
+    // A retry that throws (a refused redirect) skips the later middlewares'
+    // onResponse, and openapi-fetch's onError covers only the first fetch, so the
+    // hooks middleware hears of it from here.
+    client.use(createRetryMiddleware(apiOrigin, hooks, authStrategy, hooksMiddleware?.reportFailure));
   }
 
   const enhancedClient = client as FizzyClient;
@@ -218,7 +224,7 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
       Accept: "application/json",
     });
     await authStrategy.authenticate(headers);
-    return fetch(url, { headers });
+    return fetchOnOrigin(apiOrigin, new Request(url, { headers }));
   };
 
   // Lazy-initialized service cache
@@ -290,8 +296,27 @@ interface RequestTiming {
 
 let requestIdCounter = 0;
 
-function createHooksMiddleware(hooks: FizzyHooks): Middleware {
+function createHooksMiddleware(hooks: FizzyHooks): Middleware & { reportFailure: FailureReporter } {
   const timings = new Map<string, RequestTiming>();
+
+  // A request that ended without a response (a refused redirect, a transport
+  // failure) still ends: report it, and drop its timing.
+  const reportFailure: FailureReporter = ({ request, error }) => {
+    const requestId = request.headers.get("X-SDK-Request-Id") ?? "";
+    const timing = timings.get(requestId);
+    timings.delete(requestId);
+
+    const info: RequestInfo = { method: request.method, url: request.url, attempt: timing?.attempt ?? 1 };
+    const result: RequestResult = {
+      statusCode: 0,
+      durationMs: timing ? Math.round(performance.now() - timing.startTime) : 0,
+      fromCache: false,
+      error: error instanceof Error ? error : new Error(String(error)),
+    };
+
+    try { hooks.onRequestEnd?.(info, result); } catch { /* hooks must not interrupt */ }
+  };
+
 
   return {
     async onRequest({ request }) {
@@ -339,6 +364,9 @@ function createHooksMiddleware(hooks: FizzyHooks): Middleware {
       try { hooks.onRequestEnd?.(info, result); } catch { /* hooks must not interrupt */ }
       return response;
     },
+
+    onError: reportFailure,
+    reportFailure,
   };
 }
 
@@ -543,7 +571,14 @@ function getRetryConfigForRequest(method: string, url: string, params?: unknown)
   return DEFAULT_RETRY_CONFIG;
 }
 
-function createRetryMiddleware(hooks?: FizzyHooks, authStrategy?: AuthStrategy): Middleware {
+type FailureReporter = (options: { request: Request; error: unknown }) => void;
+
+function createRetryMiddleware(
+  apiOrigin: string,
+  hooks?: FizzyHooks,
+  authStrategy?: AuthStrategy,
+  onFailure?: FailureReporter,
+): Middleware {
   const bodyCache = new Map<string, ArrayBuffer | null>();
 
   return {
@@ -614,7 +649,7 @@ function createRetryMiddleware(hooks?: FizzyHooks, authStrategy?: AuthStrategy):
             await authStrategy.authenticate(retryHeaders);
           }
 
-          currentResponse = await fetch(new Request(request.url, {
+          currentResponse = await fetchOnOrigin(apiOrigin, new Request(request.url, {
             method: request.method,
             headers: retryHeaders,
             body,
@@ -623,6 +658,9 @@ function createRetryMiddleware(hooks?: FizzyHooks, authStrategy?: AuthStrategy):
         }
 
         return currentResponse;
+      } catch (error) {
+        await onFailure?.({ request, error });
+        throw error;
       } finally {
         cleanupBody();
       }
@@ -718,7 +756,8 @@ export async function* paginateAll<T>(
 
     // The origin is settled only once there is a next link to follow.
     if (!parseNextLink(response.headers.get("Link"))) break;
-    const link = resolveNextLink(response.headers.get("Link"), response.url, walkOrigin(initialResponse, trustedOrigin));
+    const origin = walkOrigin(initialResponse, trustedOrigin);
+    const link = resolveNextLink(response.headers.get("Link"), response.url, origin);
     if (!link) break;
 
     if (!link.sameOrigin) {
@@ -731,7 +770,7 @@ export async function* paginateAll<T>(
       headers["Authorization"] = authHeader;
     }
 
-    response = await fetch(nextUrl, { headers });
+    response = await fetchOnOrigin(new URL(origin).origin, new Request(nextUrl, { headers }));
   }
 }
 

@@ -101,6 +101,14 @@ pub fn validate(case: &TestCase) -> Result<(), String> {
     if case.config_overrides.max_pages.is_some() || case.config_overrides.max_items.is_some() {
         return Err("configOverrides.maxPages/maxItems are not supported by this runner".into());
     }
+    match case.config_overrides.auth.as_deref() {
+        None | Some("bearer" | "cookie") => {}
+        Some(other) => {
+            return Err(format!(
+                "configOverrides.auth {other:?} is not an auth strategy (bearer or cookie)"
+            ));
+        }
+    }
     let method = method(case)?;
     if method != route.method {
         return Err(format!(
@@ -133,15 +141,20 @@ fn method(case: &TestCase) -> Result<Method, String> {
 }
 
 /// The client and the count of requests its transport refused to send off the mock server.
+/// `configOverrides.auth` picks the strategy over the one test token: the SDK's
+/// `CookieAuth` (`Cookie: session_token=test-token`) for `cookie`, bearer otherwise.
 fn build_client(
     case: &TestCase,
     base_url: &str,
-    reachable: Option<&str>,
+    reachable: &[&str],
 ) -> Result<(Client, Arc<Mutex<usize>>), Error> {
     let (transport, foreign) = Intercept::new(reachable)?;
-    let mut builder = ClientBuilder::new(Config::default().with_base_url(base_url))
-        .token_provider(StaticTokenProvider::new(TOKEN))
-        .http_client(transport);
+    let builder = ClientBuilder::new(Config::default().with_base_url(base_url));
+    let mut builder = match case.config_overrides.auth.as_deref() {
+        Some("cookie") => builder.session_token(TOKEN),
+        _ => builder.token_provider(StaticTokenProvider::new(TOKEN)),
+    }
+    .http_client(transport);
     if let Some(max_retries) = case.config_overrides.max_retries {
         builder = builder.max_attempts(max_retries);
     }
@@ -157,17 +170,22 @@ fn build_client(
 /// Builds the client the case configures and reports whether that succeeded, for the
 /// cases that never reach a server.
 pub fn construct_client(case: &TestCase) -> Result<Outcome, Error> {
-    build_client(case, case.link_origin(), None).map(|_| Outcome::Client)
+    build_client(case, case.link_origin(), &[]).map(|_| Outcome::Client)
 }
 
 /// Runs the case against the mock server through the raw verbs, the way the Go,
 /// TypeScript and Ruby runners do: the account-scoped client for a path under an
 /// account, the bare client otherwise.
-/// The outcome, and how many requests the transport refused to send off the mock server —
-/// counted whether the operation then succeeded or failed, since a refused request is
-/// usually why it failed.
-pub async fn execute(case: &TestCase, base_url: &str) -> (Result<Outcome, Error>, usize) {
-    let (client, foreign) = match build_client(case, base_url, Some(base_url)) {
+/// The outcome, and how many requests the transport refused to send off the mock server's
+/// two origins — counted whether the operation then succeeded or failed, since a refused
+/// request is usually why it failed. The foreign origin is reachable, so a request the SDK
+/// sends there lands on a real listener and is counted by what that listener saw.
+pub async fn execute(
+    case: &TestCase,
+    base_url: &str,
+    foreign_url: &str,
+) -> (Result<Outcome, Error>, usize) {
+    let (client, foreign) = match build_client(case, base_url, &[base_url, foreign_url]) {
         Ok(built) => built,
         Err(error) => return (Err(error), 0),
     };

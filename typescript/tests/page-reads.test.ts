@@ -248,7 +248,9 @@ describe("boards.listPage", () => {
     expect(seen.map((s) => s.url)).toEqual([`${BASE_URL}/boards.json`]);
   });
 
-  it("refuses a next link on the origin a redirect answered from", async () => {
+  // The client refuses a redirect off the origin before anything is sent there
+  // (#266), so the foreign origin never answers with a next link to hand out.
+  it("refuses a redirect off the origin before reading a next link there", async () => {
     const seen: string[] = [];
     server.use(
       http.all(`${ORIGIN}/*`, ({ request }) => {
@@ -263,9 +265,9 @@ describe("boards.listPage", () => {
 
     const err = await refusal(client.boards.listPage());
 
-    expect(seen).toEqual([`${BASE_URL}/boards.json`, `${EVIL_ORIGIN}/999/boards.json`]);
-    expect(err.code).toBe("api_error");
-    expect(err.message).toContain(`${EVIL_ORIGIN}/999/boards.json?page=2`);
+    expect(seen).toEqual([`${BASE_URL}/boards.json`]);
+    expect(err.code).toBe("usage");
+    expect(err.message).toBe(`Redirect off the Fizzy origin to ${EVIL_ORIGIN} refused`);
   });
 
   it.each([
@@ -504,7 +506,9 @@ describe("boards.listPage", () => {
     }
   });
 
-  it("stops the walk at a next link on the origin a redirect answered from", async () => {
+  // As for the page read: the redirect itself is refused (#266), so the walk
+  // never reaches a next link on the foreign origin.
+  it("refuses a walk redirected off the origin before following anything there", async () => {
     const seen: string[] = [];
     server.use(
       http.all(`${ORIGIN}/*`, ({ request }) => {
@@ -517,11 +521,11 @@ describe("boards.listPage", () => {
       }),
     );
 
-    const all = await client.boards.list();
+    const err = await refusal(client.boards.list());
 
-    expect(seen).toEqual([`${BASE_URL}/boards.json`, `${EVIL_ORIGIN}/999/boards.json`]);
-    expect(all.map((b) => b.id)).toEqual(["1"]);
-    expect(all.meta.truncated).toBe(true);
+    expect(seen).toEqual([`${BASE_URL}/boards.json`]);
+    expect(err.code).toBe("usage");
+    expect(err.message).toBe(`Redirect off the Fizzy origin to ${EVIL_ORIGIN} refused`);
   });
 
   it("leaves the walk following the same links and stopping at a cross-origin one", async () => {

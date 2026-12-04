@@ -3,8 +3,12 @@ package com.basecamp.fizzy
 import com.basecamp.fizzy.http.FizzyHttpClient
 import io.ktor.client.*
 import io.ktor.client.engine.*
+import io.ktor.client.plugins.HttpRedirect
 import io.ktor.client.plugins.HttpTimeout
+import io.ktor.client.plugins.pluginOrNull
 import io.ktor.http.*
+import kotlinx.coroutines.CompletableJob
+import kotlinx.coroutines.Job
 import kotlinx.serialization.json.Json
 
 /**
@@ -156,7 +160,10 @@ class FizzyClient internal constructor(
     }
 
     internal val httpClient: FizzyHttpClient = FizzyHttpClient(
-        httpClient = externalHttpClient ?: if (engine != null) {
+        // A caller's own client is re-wrapped with redirect following off, as the
+        // SDK's own is: FizzyHttpClient follows redirects itself, on the API origin
+        // only. The wrapper shares the caller's engine, which stays theirs to close.
+        httpClient = externalHttpClient?.let(::wrapCallersClient) ?: if (engine != null) {
             HttpClient(engine) { configureClient() }
         } else {
             HttpClient { configureClient() }
@@ -168,8 +175,46 @@ class FizzyClient internal constructor(
         requestTimeoutMillis = if (externalHttpClient == null) config.timeout.inWholeMilliseconds else null,
     )
 
+    /**
+     * The caller's [HttpClient] with Ktor's redirect following off. followRedirects
+     * = false stops only Ktor's default HttpRedirect; one the caller install()ed
+     * survives config{}, and would follow a redirect off the origin carrying a
+     * Cookie or any header but Authorization, so such a client is refused.
+     */
+    private fun wrapCallersClient(external: HttpClient): HttpClient =
+        external.config { followRedirects = false }.also { wrapper ->
+            if (wrapper.pluginOrNull(HttpRedirect) != null) {
+                releaseCallersWrapper(wrapper)
+                throw IllegalArgumentException(
+                    "The httpClient installs HttpRedirect, which follows redirects off the Fizzy origin " +
+                        "with the request's credentials. Build it without install(HttpRedirect): " +
+                        "FizzyClient follows redirects on the Fizzy origin itself."
+                )
+            }
+        }
+
+    /**
+     * Ends the wrapper around a caller's client as much of HttpClient.close() as is
+     * safe on a client the caller owns: its own job, which is a child of their
+     * engine's and, when config{} carried their engine ownership, holds a reference
+     * on that engine until it ends. Not its plugins: config{} re-ran the caller's
+     * installers, so an instance can hold their objects (HttpCookies.close() closes
+     * the CookiesStorage they configured). Only over an [HttpClientEngineBase],
+     * whose reference count keeps their engine open past the wrapper; over any
+     * other engine an owning wrapper's job would close the engine as it ends, so
+     * that wrapper is left open.
+     */
+    private fun releaseCallersWrapper(wrapper: HttpClient) {
+        if (wrapper.engine is HttpClientEngineBase) {
+            (wrapper.coroutineContext[Job] as? CompletableJob)?.complete()
+        }
+    }
+
     private fun HttpClientConfig<*>.configureClient() {
         expectSuccess = false
+        // FizzyHttpClient follows redirects itself, on the API origin only: Ktor's
+        // HttpRedirect strips only Authorization when a hop leaves the origin.
+        followRedirects = false
         install(HttpTimeout) {
             requestTimeoutMillis = config.timeout.inWholeMilliseconds
             connectTimeoutMillis = config.timeout.inWholeMilliseconds
@@ -193,11 +238,16 @@ class FizzyClient internal constructor(
     /**
      * Shuts down the underlying HTTP client, if the SDK created it.
      * If a caller-provided [HttpClient] was passed to the builder, the SDK
-     * does not close it -- the caller retains ownership.
+     * does not close it -- the caller retains ownership -- but ends the
+     * FizzyClient's own hold on it, so this FizzyClient cannot be used after.
      */
     fun close() {
+        // Not close() on the wrapper around a caller's client: Ktor's config{}
+        // carries the original's engine ownership and plugin configuration.
         if (ownsHttpClient) {
             httpClient.httpClient.close()
+        } else {
+            releaseCallersWrapper(httpClient.httpClient)
         }
     }
 }

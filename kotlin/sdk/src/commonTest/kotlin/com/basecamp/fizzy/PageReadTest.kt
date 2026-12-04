@@ -198,10 +198,10 @@ class PageReadTest {
     }
 
     @Test
-    fun aNextLinkOnTheOriginARedirectLandedOnIsRefused() = runTest {
-        // The first page redirects off the base URL's origin, and the page that
-        // answers there links within its own origin. The link resolves against
-        // the URL that answered, but the origin check is the base URL's.
+    fun aPageReadRedirectedOffTheOriginIsRefused() = runTest {
+        // The first page redirects off the base URL's origin, where a page would
+        // link within its own origin. The client refuses the redirect itself
+        // (#266), so nothing is sent there and no next link is read from it.
         val recorded = Recorded()
         val client = mockClient(recorded) { request ->
             when (request.url.host) {
@@ -214,10 +214,10 @@ class PageReadTest {
             }
         }
 
-        val error = assertFailsWith<FizzyException.Validation> { client.forAccount("999").boards.listPage() }
+        val error = assertFailsWith<FizzyException.Usage> { client.forAccount("999").boards.listPage() }
 
-        assertTrue(error.message!!.startsWith("Cross-origin pagination link rejected: https://elsewhere.example.com/999/boards.json?page=2 "), error.message)
-        assertEquals(listOf("$origin/999/boards.json", "https://elsewhere.example.com/999/boards.json"), recorded.urls)
+        assertEquals("Redirect off the Fizzy origin to https://elsewhere.example.com refused", error.message)
+        assertEquals(listOf("$origin/999/boards.json"), recorded.urls)
         client.close()
     }
 
@@ -229,7 +229,10 @@ class PageReadTest {
         ) { listOf(it) }
     }
 
-    /** The first request redirects off the base URL's origin; the page there links within its own. */
+    /**
+     * The first request redirects off the base URL's origin; the page there would link
+     * within its own. The redirect is refused before anything is sent there (#266).
+     */
     private fun redirectingOffOrigin(recorded: Recorded) = mockClient(recorded) { request ->
         when (request.url.host) {
             "fizzy.do" -> respond(
@@ -242,26 +245,26 @@ class PageReadTest {
     }
 
     @Test
-    fun theWalkRefusesANextLinkOnTheOriginARedirectLandedOn() = runTest {
+    fun theWalkRefusesARedirectOffTheOrigin() = runTest {
         val recorded = Recorded()
         val client = redirectingOffOrigin(recorded)
 
-        val error = assertFailsWith<FizzyException.Validation> { client.forAccount("999").boards.list() }
+        val error = assertFailsWith<FizzyException.Usage> { client.forAccount("999").boards.list() }
 
-        assertTrue(error.message!!.startsWith("Cross-origin pagination link rejected: https://elsewhere.example.com/999/boards.json?page=2 "), error.message)
-        assertEquals(listOf("$origin/999/boards.json", "https://elsewhere.example.com/999/boards.json"), recorded.urls)
+        assertEquals("Redirect off the Fizzy origin to https://elsewhere.example.com refused", error.message)
+        assertEquals(listOf("$origin/999/boards.json"), recorded.urls)
         client.close()
     }
 
     @Test
-    fun theStreamingWalkRefusesANextLinkOnTheOriginARedirectLandedOn() = runTest {
+    fun theStreamingWalkRefusesARedirectOffTheOrigin() = runTest {
         val recorded = Recorded()
         val client = redirectingOffOrigin(recorded)
 
-        val error = assertFailsWith<FizzyException.Validation> { FlowProbe(client.forAccount("999")).boards().toList() }
+        val error = assertFailsWith<FizzyException.Usage> { FlowProbe(client.forAccount("999")).boards().toList() }
 
-        assertTrue(error.message!!.startsWith("Cross-origin pagination link rejected: https://elsewhere.example.com/999/boards.json?page=2 "), error.message)
-        assertEquals(listOf("$origin/999/boards.json", "https://elsewhere.example.com/999/boards.json"), recorded.urls)
+        assertEquals("Redirect off the Fizzy origin to https://elsewhere.example.com refused", error.message)
+        assertEquals(listOf("$origin/999/boards.json"), recorded.urls)
         client.close()
     }
 

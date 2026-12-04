@@ -1,6 +1,7 @@
 package com.basecamp.fizzy.conformance
 
 import com.basecamp.fizzy.*
+import com.basecamp.fizzy.auth.CookieAuth
 import com.basecamp.fizzy.generated.*
 import com.basecamp.fizzy.generated.services.*
 import io.ktor.client.engine.mock.*
@@ -49,6 +50,8 @@ data class ConfigOverrides(
     val maxItems: Int? = null,
     /** Overrides the client-wide retry cap as a TOTAL attempt count. */
     val maxRetries: Int? = null,
+    /** "bearer" (the default) or "cookie": the auth strategy over the token test-token. */
+    val auth: String? = null,
 )
 
 @Serializable
@@ -65,6 +68,7 @@ data class Assertion(
     val expected: JsonElement? = null,
     val path: String? = null,
     val min: Int? = null,
+    val max: JsonElement? = null,
     /** requestPath and requestQueryParam: which recorded request to read, zero-based; absent means the first. */
     val index: Int? = null,
 )
@@ -127,8 +131,15 @@ fun main() {
         println("\n=== ${file.name} (${cases.size} tests) ===")
 
         for (tc in cases) {
-            val (result, records) = runTest(tc)
-            when (checkAssertions(tc, result, records)) {
+            val (result, records, foreignRecords) = try {
+                runTest(tc)
+            } catch (e: FixtureError) {
+                println("    FIXTURE ERROR: ${e.message}")
+                println("  FAIL  ${tc.name}")
+                failed++
+                continue
+            }
+            when (checkAssertions(tc, result, records, foreignRecords)) {
                 AssertResult.PASS -> {
                     println("  PASS  ${tc.name}")
                     passed++
@@ -169,6 +180,39 @@ private fun rewriteLinkHeaders(
     return headers + ("Link" to newLink)
 }
 
+/** A fixture the runner cannot run as written: the case fails, it is never passed. */
+class FixtureError(message: String) : Exception(message)
+
+/**
+ * The runner's second mock origin. The MockEngine answers it from the same
+ * mockResponses queue as the API origin and records its requests apart, for
+ * foreignRequestCount; every other assertion reads the API origin's alone.
+ */
+private const val FOREIGN_ORIGIN = "http://foreign.localhost:9877"
+private const val FOREIGN_ORIGIN_TOKEN = "{{foreignOrigin}}"
+
+/**
+ * Replaces {{foreignOrigin}} anywhere in a header value. Any other "{{" left
+ * behind is a fixture error: a typo'd token served literally resolves as a
+ * same-origin path, and a case counting foreign requests would then pass having
+ * never named the foreign origin.
+ */
+private fun resolveHeaders(headers: Map<String, String>): Map<String, String> =
+    headers.mapValues { (name, value) ->
+        val resolved = value.replace(FOREIGN_ORIGIN_TOKEN, FOREIGN_ORIGIN)
+        if ("{{" in resolved) {
+            throw FixtureError("unrecognised header token in $name: \"$value\" (only {{foreignOrigin}} is defined)")
+        }
+        resolved
+    }
+
+private fun isForeign(url: Url): Boolean {
+    val foreign = Url(FOREIGN_ORIGIN)
+    return url.protocol.name.equals(foreign.protocol.name, ignoreCase = true) &&
+        url.host.equals(foreign.host, ignoreCase = true) &&
+        url.port == foreign.port
+}
+
 private fun extractOrigin(url: String): String {
     val schemeEnd = url.indexOf("://")
     if (schemeEnd < 0) return url
@@ -177,8 +221,9 @@ private fun extractOrigin(url: String): String {
     return if (pathStart < 0) url else url.substring(0, pathStart)
 }
 
-fun runTest(tc: TestCase): Pair<ExecResult, List<RequestRecord>> {
+fun runTest(tc: TestCase): Triple<ExecResult, List<RequestRecord>, List<RequestRecord>> {
     val records = mutableListOf<RequestRecord>()
+    val foreignRecords = mutableListOf<RequestRecord>()
     var mockIdx = 0
     var lastResponseStatus = 0
 
@@ -187,12 +232,23 @@ fun runTest(tc: TestCase): Pair<ExecResult, List<RequestRecord>> {
     val clientBaseUrl = tc.configOverrides?.baseUrl ?: "http://localhost:9876"
     val fixtureOrigin = extractOrigin(fixtureBaseUrl)
     val clientOrigin = extractOrigin(clientBaseUrl)
+    if (isForeign(Url(clientBaseUrl))) throw FixtureError("baseUrl $clientBaseUrl is the runner's foreign origin")
+    when (tc.configOverrides?.auth) {
+        null, "bearer", "cookie" -> {}
+        else -> throw FixtureError("unknown configOverrides.auth \"${tc.configOverrides.auth}\"")
+    }
+    // Resolved up front, so a fixture error fails the case before anything is sent.
+    val mockHeaders = tc.mockResponses.map { resolveHeaders(it.headers) }
 
     val mockEngine = MockEngine { request ->
         val bodyBytes = request.body.toByteArray()
         val bodyText = bodyBytes.decodeToString()
+        // One queue, answered by whichever origin is asked next; the foreign
+        // origin's requests are recorded apart.
+        val log = if (isForeign(request.url)) foreignRecords else records
 
         if (mockIdx < tc.mockResponses.size) {
+            val headers = mockHeaders[mockIdx]
             val mock = tc.mockResponses[mockIdx++]
             if (mock.delay != null && mock.delay > 0) {
                 Thread.sleep(mock.delay.toLong())
@@ -201,12 +257,12 @@ fun runTest(tc: TestCase): Pair<ExecResult, List<RequestRecord>> {
                 mock.body == null || mock.body is JsonNull -> ""
                 else -> Json.encodeToString(JsonElement.serializer(), mock.body)
             }
-            val rewrittenHeaders = rewriteLinkHeaders(mock.headers, fixtureOrigin, clientOrigin)
+            val rewrittenHeaders = rewriteLinkHeaders(headers, fixtureOrigin, clientOrigin)
             val mockHeaders = headersOf(
                 *rewrittenHeaders.map { (k, v) -> k to listOf(v) }.toTypedArray()
             )
             lastResponseStatus = mock.status
-            records.add(
+            log.add(
                 RequestRecord(
                     timeMs = System.currentTimeMillis(),
                     method = request.method.value,
@@ -225,7 +281,7 @@ fun runTest(tc: TestCase): Pair<ExecResult, List<RequestRecord>> {
             val hasLink = tc.mockResponses.any { "Link" in it.headers }
             val overflowStatus = if (hasLink) 200 else 500
             lastResponseStatus = overflowStatus
-            records.add(
+            log.add(
                 RequestRecord(
                     timeMs = System.currentTimeMillis(),
                     method = request.method.value,
@@ -254,7 +310,7 @@ fun runTest(tc: TestCase): Pair<ExecResult, List<RequestRecord>> {
     } else {
         result
     }
-    return finalResult to records
+    return Triple(finalResult, records, foreignRecords)
 }
 
 fun safeExecute(tc: TestCase, engine: MockEngine): ExecResult {
@@ -277,7 +333,7 @@ fun executeOperation(tc: TestCase, engine: MockEngine): ExecResult {
     val baseUrl = tc.configOverrides?.baseUrl ?: "http://localhost:9876"
 
     val client = FizzyClient {
-        accessToken("test-token")
+        if (tc.configOverrides?.auth == "cookie") auth(CookieAuth("test-token")) else accessToken("test-token")
         this.baseUrl = baseUrl
         this.engine = engine
         enableRetry = true
@@ -729,11 +785,16 @@ private suspend fun followPages(tc: TestCase, read: suspend (String?) -> Page<*>
 
 enum class AssertResult { PASS, FAIL, SKIP }
 
-fun checkAssertions(tc: TestCase, result: ExecResult, records: List<RequestRecord>): AssertResult {
+fun checkAssertions(
+    tc: TestCase,
+    result: ExecResult,
+    records: List<RequestRecord>,
+    foreignRecords: List<RequestRecord>,
+): AssertResult {
     var anyFailed = false
     var anyEvaluated = false
     for (a in tc.assertions) {
-        when (checkAssertion(tc, a, result, records)) {
+        when (checkAssertion(tc, a, result, records, foreignRecords)) {
             AssertResult.FAIL -> { anyFailed = true; anyEvaluated = true }
             AssertResult.PASS -> { anyEvaluated = true }
             AssertResult.SKIP -> {}
@@ -751,8 +812,29 @@ fun checkAssertion(
     a: Assertion,
     result: ExecResult,
     records: List<RequestRecord>,
+    foreignRecords: List<RequestRecord>,
 ): AssertResult {
     when (a.type) {
+        "foreignRequestCount" -> {
+            // An exact "expected", or a "max" upper bound; anything but an integer
+            // is a fixture error.
+            val exact = a.expected != null
+            val bound = (if (exact) a.expected else a.max)
+                ?.let { it as? JsonPrimitive }
+                ?.takeUnless { it.isString }
+                ?.intOrNull
+            if (bound == null) {
+                println("    ASSERT FAIL [foreignRequestCount]: fixture error: needs an integer \"expected\" or \"max\", got ${a.expected ?: a.max}")
+                return AssertResult.FAIL
+            }
+            val actual = foreignRecords.size
+            if (if (exact) actual != bound else actual > bound) {
+                println("    ASSERT FAIL [foreignRequestCount]: expected ${if (exact) "" else "at most "}$bound, got $actual")
+                return AssertResult.FAIL
+            }
+            return AssertResult.PASS
+        }
+
         "requestCount" -> {
             val expected = a.expected.asInt()
             val actual = records.size
@@ -855,6 +937,21 @@ fun checkAssertion(
             val last = records.last()
             if (last.headers[headerName] == null) {
                 println("    ASSERT FAIL [headerPresent]: header \"$headerName\" not present")
+                return AssertResult.FAIL
+            }
+            return AssertResult.PASS
+        }
+
+        "headerValue" -> {
+            val headerName = a.path ?: ""
+            val expected = a.expected.asString()
+            if (records.isEmpty()) {
+                println("    ASSERT FAIL [headerValue]: no requests recorded")
+                return AssertResult.FAIL
+            }
+            val actual = records.last().headers[headerName]
+            if (actual != expected) {
+                println("    ASSERT FAIL [headerValue]: header \"$headerName\" expected \"$expected\", got \"$actual\"")
                 return AssertResult.FAIL
             }
             return AssertResult.PASS

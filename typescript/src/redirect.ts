@@ -1,0 +1,106 @@
+/**
+ * Redirects, followed by the SDK rather than by fetch.
+ *
+ * fetch's own redirect handling copies every header of the request onto the next
+ * hop. Off the origin undici drops Authorization and Cookie, but any other header an
+ * auth strategy sets goes along, and a browser keeps them all. So every request the
+ * SDK sends goes out with `redirect: "manual"` and the SDK follows a redirect itself
+ * only while it stays on the origin the credentials belong to. A hop off that origin
+ * is refused before anything is sent there: Fizzy's API never redirects off its
+ * origin.
+ *
+ * A browser hands a manual redirect back as an `opaqueredirect` that hides its
+ * target, so the SDK cannot tell where it leads. Every request it sends carries
+ * credentials, so it fails closed there rather than let the browser follow.
+ */
+
+import { FizzyError } from "./errors.js";
+
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
+/** How many redirects one request may go through before the SDK gives up on it. */
+export const MAX_REDIRECTS = 10;
+
+/** Headers that describe a body, dropped when a redirect turns the request into a GET. */
+const BODY_HEADERS = ["content-type", "content-length", "content-encoding", "content-language", "content-location"];
+
+/**
+ * Sends `request` and follows the redirects it is answered with, as long as each one
+ * stays on `origin`. Refuses a hop anywhere else with a usage error naming only the
+ * target's origin, since a redirect's path and query can be signed.
+ */
+export async function fetchOnOrigin(
+  origin: string,
+  input: Request,
+  fetchImpl: typeof fetch = globalThis.fetch,
+): Promise<Response> {
+  let request = input;
+  for (let hops = 0; ; hops++) {
+    // A 307 or 308 sends the body again, so keep a copy before this hop spends it,
+    // and release the copy on every way out of the hop that leaves it unread.
+    const replay = request.body ? request.clone() : null;
+    let outcome: Response | Request;
+    try {
+      outcome = await hop(request, replay, hops);
+    } finally {
+      // Not awaited: a tee branch's cancel settles only once the other branch is
+      // done, and a fetch that failed may never read the outgoing one.
+      if (replay && !replay.bodyUsed) void replay.body?.cancel().catch(() => {});
+    }
+    if (outcome instanceof Response) return outcome;
+    request = outcome;
+  }
+
+  /** Sends one hop: the response to hand back, or the request for the next hop. */
+  async function hop(request: Request, replay: Request | null, hops: number): Promise<Response | Request> {
+    const response = await fetchImpl(new Request(request, { redirect: "manual" }));
+
+    if (response.type === "opaqueredirect") {
+      throw new FizzyError(
+        "usage",
+        "Redirect not followed: the browser hides where it leads, so the credentials on this request could leave the Fizzy origin",
+      );
+    }
+    if (!REDIRECT_STATUSES.has(response.status)) return response;
+    const location = response.headers.get("Location");
+    if (!location) return response;
+
+    await response.body?.cancel().catch(() => {});
+
+    let next: URL;
+    try {
+      next = new URL(location, request.url);
+    } catch {
+      throw new FizzyError("usage", "Redirect to an unparsable Location refused");
+    }
+    if (next.origin !== origin) {
+      throw new FizzyError("usage", `Redirect off the Fizzy origin to ${next.origin} refused`);
+    }
+    if (next.username || next.password) {
+      throw new FizzyError("usage", "Redirect to a URL carrying credentials refused");
+    }
+    if (hops >= MAX_REDIRECTS) {
+      throw new FizzyError("network", `Redirected more than ${MAX_REDIRECTS} times`, { retryable: true });
+    }
+
+    // The fetch standard's method rewrite: a 303, and a 301 or 302 answering a
+    // POST, become a GET without the body.
+    const status = response.status;
+    const method = request.method.toUpperCase();
+    const toGet = status === 303 ? method !== "GET" && method !== "HEAD" : (status === 301 || status === 302) && method === "POST";
+    const headers = new Headers(request.headers);
+    if (toGet) for (const name of BODY_HEADERS) headers.delete(name);
+    return new Request(next, {
+      method: toGet ? "GET" : request.method,
+      headers,
+      body: toGet || !replay ? null : await replay.arrayBuffer(),
+      signal: request.signal,
+    });
+  }
+}
+
+/** A fetch that keeps every redirect on `baseUrl`'s origin, for openapi-fetch and the SDK's own calls. */
+export function sameOriginFetch(baseUrl: string, fetchImpl?: typeof fetch): (input: Request) => Promise<Response> {
+  const origin = new URL(baseUrl).origin;
+  return (input) => fetchOnOrigin(origin, input, fetchImpl);
+}
