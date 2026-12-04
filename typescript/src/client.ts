@@ -174,8 +174,9 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
   // Apply middleware in order: auth first, then hooks, then cache, then retry
   client.use(createAuthMiddleware(authStrategy, userAgent, requestTimeoutMs));
 
-  if (hooks) {
-    client.use(createHooksMiddleware(hooks));
+  const hooksMiddleware = hooks ? createHooksMiddleware(hooks) : undefined;
+  if (hooksMiddleware) {
+    client.use(hooksMiddleware);
   }
 
   const etagCache = enableCache ? new ETagCache() : undefined;
@@ -184,7 +185,10 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
   }
 
   if (enableRetry) {
-    client.use(createRetryMiddleware(apiOrigin, hooks, authStrategy));
+    // A retry that throws (a refused redirect) skips the later middlewares'
+    // onResponse, and openapi-fetch's onError covers only the first fetch, so the
+    // hooks middleware hears of it from here.
+    client.use(createRetryMiddleware(apiOrigin, hooks, authStrategy, hooksMiddleware?.reportFailure));
   }
 
   const enhancedClient = client as FizzyClient;
@@ -289,8 +293,27 @@ interface RequestTiming {
 
 let requestIdCounter = 0;
 
-function createHooksMiddleware(hooks: FizzyHooks): Middleware {
+function createHooksMiddleware(hooks: FizzyHooks): Middleware & { reportFailure: FailureReporter } {
   const timings = new Map<string, RequestTiming>();
+
+  // A request that ended without a response (a refused redirect, a transport
+  // failure) still ends: report it, and drop its timing.
+  const reportFailure: FailureReporter = ({ request, error }) => {
+    const requestId = request.headers.get("X-SDK-Request-Id") ?? "";
+    const timing = timings.get(requestId);
+    timings.delete(requestId);
+
+    const info: RequestInfo = { method: request.method, url: request.url, attempt: timing?.attempt ?? 1 };
+    const result: RequestResult = {
+      statusCode: 0,
+      durationMs: timing ? Math.round(performance.now() - timing.startTime) : 0,
+      fromCache: false,
+      error: error instanceof Error ? error : new Error(String(error)),
+    };
+
+    try { hooks.onRequestEnd?.(info, result); } catch { /* hooks must not interrupt */ }
+  };
+
 
   return {
     async onRequest({ request }) {
@@ -339,23 +362,8 @@ function createHooksMiddleware(hooks: FizzyHooks): Middleware {
       return response;
     },
 
-    // A request that ended without a response (a refused redirect, a transport
-    // failure) still ends: report it, and drop its timing.
-    async onError({ request, error }) {
-      const requestId = request.headers.get("X-SDK-Request-Id") ?? "";
-      const timing = timings.get(requestId);
-      timings.delete(requestId);
-
-      const info: RequestInfo = { method: request.method, url: request.url, attempt: timing?.attempt ?? 1 };
-      const result: RequestResult = {
-        statusCode: 0,
-        durationMs: timing ? Math.round(performance.now() - timing.startTime) : 0,
-        fromCache: false,
-        error: error instanceof Error ? error : new Error(String(error)),
-      };
-
-      try { hooks.onRequestEnd?.(info, result); } catch { /* hooks must not interrupt */ }
-    },
+    onError: reportFailure,
+    reportFailure,
   };
 }
 
@@ -518,7 +526,14 @@ function getRetryConfigForRequest(method: string, url: string): RetryConfig {
   return DEFAULT_RETRY_CONFIG;
 }
 
-function createRetryMiddleware(apiOrigin: string, hooks?: FizzyHooks, authStrategy?: AuthStrategy): Middleware {
+type FailureReporter = (options: { request: Request; error: unknown }) => void;
+
+function createRetryMiddleware(
+  apiOrigin: string,
+  hooks?: FizzyHooks,
+  authStrategy?: AuthStrategy,
+  onFailure?: FailureReporter,
+): Middleware {
   const bodyCache = new Map<string, ArrayBuffer | null>();
 
   return {
@@ -604,6 +619,9 @@ function createRetryMiddleware(apiOrigin: string, hooks?: FizzyHooks, authStrate
         }
 
         return currentResponse;
+      } catch (error) {
+        await onFailure?.({ request, error });
+        throw error;
       } finally {
         cleanupBody();
       }

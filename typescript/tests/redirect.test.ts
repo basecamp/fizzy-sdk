@@ -109,6 +109,33 @@ describe("redirects", () => {
     expect((ends[0]!.error as FizzyError).code).toBe("usage");
   });
 
+  it("reports a refusal met on a retry to onRequestEnd", async () => {
+    const foreignOrigin = await listen((_req, res) => res.end("{}"));
+    let apiRequests = 0;
+    const apiOrigin = await listen((_req, res) => {
+      apiRequests++;
+      if (apiRequests === 1) {
+        res.statusCode = 503;
+        res.setHeader("Retry-After", "0");
+      } else {
+        res.statusCode = 302;
+        res.setHeader("Location", `${foreignOrigin}/collect`);
+      }
+      res.end();
+    });
+    const ends: RequestResult[] = [];
+    const client = createFizzyClient({
+      auth: strategies.custom!, baseUrl: `${apiOrigin}/999`,
+      hooks: { onRequestEnd: (_info, result) => { ends.push(result); } },
+    });
+
+    const error = await client.boards.get("abc123").then(() => null, (e: unknown) => e);
+
+    expect(apiRequests).toBe(2);
+    expect((error as FizzyError).code).toBe("usage");
+    expect(ends.at(-1)?.error).toBe(error);
+  });
+
   it("rejects an empty base URL as a usage error", () => {
     let error: unknown;
     try { createFizzyClient({ accessToken: "t", baseUrl: "" }); } catch (e) { error = e; }
