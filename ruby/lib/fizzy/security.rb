@@ -34,6 +34,19 @@ module Fizzy
       false
     end
 
+    # The origin of url, for an error message: a URL's path and query can be signed.
+    def self.origin(url)
+      uri = URI.parse(url)
+      if uri.scheme && uri.host
+        default_port = (uri.scheme.downcase == "https" && uri.port == 443) || (uri.scheme.downcase == "http" && uri.port == 80)
+        default_port ? "#{uri.scheme.downcase}://#{uri.host.downcase}" : "#{uri.scheme.downcase}://#{uri.host.downcase}:#{uri.port}"
+      else
+        "an unparsable URL"
+      end
+    rescue URI::InvalidURIError
+      "an unparsable URL"
+    end
+
     def self.resolve_url(base, target)
       URI.join(base, target).to_s
     rescue URI::InvalidURIError

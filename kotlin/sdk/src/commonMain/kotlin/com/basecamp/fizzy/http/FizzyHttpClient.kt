@@ -39,9 +39,9 @@ internal class FizzyHttpClient(
         method: HttpMethod,
         url: String,
         body: String? = null,
-    ): HttpResponse {
-        return try {
-            httpClient.request(url) {
+    ): HttpResponse = followOnOrigin(method, url) { target ->
+        try {
+            httpClient.request(target) {
                 this.method = method
                 authStrategy.authenticate(this)
                 header(HttpHeaders.UserAgent, config.userAgent)
@@ -55,6 +55,50 @@ internal class FizzyHttpClient(
             // External HttpClient with expectSuccess=true throws on non-2xx.
             // Return the response so the SDK's error classification runs.
             e.response
+        }
+    }
+
+    /**
+     * Sends [send] to [url], following redirects only while they stay on the API
+     * origin. Ktor's own redirect following is off on every client the SDK uses
+     * (see FizzyClient): it strips only Authorization when a hop changes authority,
+     * so a Cookie or any header an [AuthStrategy] set rode along to the new origin.
+     *
+     * Follows what Ktor's HttpRedirect followed — GET and HEAD, on 301, 302, 303,
+     * 307 and 308 with a Location — re-sending through [send], which authenticates
+     * each hop afresh. A redirect off the origin, on any method, is refused with a
+     * usage error naming only the target's origin (a redirect's path and query can be
+     * signed) before anything is sent there; it is not retried.
+     */
+    private suspend fun followOnOrigin(
+        method: HttpMethod,
+        url: String,
+        send: suspend (String) -> HttpResponse,
+    ): HttpResponse {
+        val origin = Url(config.baseUrl)
+        var target = url
+        var hops = 0
+        while (true) {
+            val response = send(target)
+            val location = response.headers[HttpHeaders.Location]
+            if (response.status.value !in REDIRECT_STATUS_CODES || location.isNullOrEmpty()) return response
+            val next = try {
+                // As Ktor's HttpRedirect resolves it: the hop's query is the Location's own.
+                URLBuilder(target).apply {
+                    parameters.clear()
+                    takeFrom(location)
+                }.build()
+            } catch (e: Exception) {
+                throw FizzyException.Usage("Redirect to an unparsable Location refused")
+            }
+            if (!sameOrigin(next, origin) || next.user != null) {
+                throw FizzyException.Usage("Redirect off the Fizzy origin to ${displayOrigin(next.toString())} refused")
+            }
+            if (method != HttpMethod.Get && method != HttpMethod.Head) return response
+            if (++hops > MAX_REDIRECTS) {
+                throw FizzyException.Network("Stopped after $MAX_REDIRECTS redirects")
+            }
+            target = next.toString()
         }
     }
 
@@ -78,6 +122,14 @@ internal class FizzyHttpClient(
         try {
             response = request(method, url, body)
         } catch (e: CancellationException) {
+            throw e
+        } catch (e: FizzyException) {
+            // A refused redirect: the SDK's own verdict, already URL-free.
+            hooks.safeOnRequestEnd(info, RequestResult(
+                statusCode = 0,
+                duration = (currentTimeMillis() - startTime).millisToDuration(),
+                error = e,
+            ))
             throw e
         } catch (e: Exception) {
             // Projected once, before the request-end hook, so hooks and the
@@ -145,9 +197,9 @@ internal class FizzyHttpClient(
         url: String,
         data: ByteArray,
         contentType: String,
-    ): HttpResponse {
-        return try {
-            httpClient.request(url) {
+    ): HttpResponse = followOnOrigin(method, url) { target ->
+        try {
+            httpClient.request(target) {
                 this.method = method
                 authStrategy.authenticate(this)
                 header(HttpHeaders.UserAgent, config.userAgent)
@@ -179,6 +231,14 @@ internal class FizzyHttpClient(
             response = requestBinary(method, url, data, contentType)
         } catch (e: CancellationException) {
             throw e
+        } catch (e: FizzyException) {
+            // A refused redirect: the SDK's own verdict, already URL-free.
+            hooks.safeOnRequestEnd(info, RequestResult(
+                statusCode = 0,
+                duration = (currentTimeMillis() - startTime).millisToDuration(),
+                error = e,
+            ))
+            throw e
         } catch (e: Exception) {
             // Projected once, before the request-end hook, so hooks and the
             // caller see the same URL-free shape.
@@ -206,6 +266,17 @@ internal class FizzyHttpClient(
     }
 
     companion object {
+        /** Statuses a Location rides on. */
+        val REDIRECT_STATUS_CODES = setOf(301, 302, 303, 307, 308)
+
+        /** Hops followed on the API origin before giving up. */
+        const val MAX_REDIRECTS = 10
+
+        private fun sameOrigin(a: Url, b: Url): Boolean =
+            a.protocol.name.equals(b.protocol.name, ignoreCase = true) &&
+                a.host.equals(b.host, ignoreCase = true) &&
+                a.port == b.port
+
         /** Status codes that trigger automatic retry. */
         val RETRYABLE_STATUS_CODES = setOf(429, 500, 503)
 

@@ -12,6 +12,9 @@ module Fizzy
     # Default User-Agent header
     USER_AGENT = "fizzy-sdk-ruby/#{VERSION} (api:#{API_VERSION})".freeze
 
+    # The statuses a Location rides on.
+    REDIRECT_STATUSES = [ 301, 302, 303, 307, 308 ].freeze
+
     # @param config [Config] configuration settings
     # @param token_provider [TokenProvider, nil] token provider (deprecated, use auth_strategy)
     # @param auth_strategy [AuthStrategy, nil] authentication strategy
@@ -208,6 +211,7 @@ module Fizzy
         duration = Process.clock_gettime(Process::CLOCK_MONOTONIC) - start_time
         result = RequestResult.new(status_code: response.status, duration: duration)
         @hooks.on_request_end(info, result)
+        refuse_off_origin_redirect!(response, url)
 
         Response.new(
           body: response.body,
@@ -263,6 +267,7 @@ module Fizzy
         duration = Process.clock_gettime(Process::CLOCK_MONOTONIC) - start_time
         result = RequestResult.new(status_code: response.status, duration: duration)
         @hooks.on_request_end(info, result)
+        refuse_off_origin_redirect!(response, url)
 
         Response.new(
           body: response.body,
@@ -284,6 +289,21 @@ module Fizzy
         raise error
       rescue Faraday::Error => e
         transport_failure(e, info: info, start_time: start_time)
+      end
+    end
+
+    # Faraday's default stack follows no redirect, so a 3xx comes back as the answer. One
+    # whose Location leaves the API origin is refused, as every other SDK refuses it,
+    # rather than read as an empty success: Fizzy's API never redirects off its origin.
+    # The error names only the target's origin, since a redirect's path and query can
+    # be signed.
+    def refuse_off_origin_redirect!(response, url)
+      location = response.headers["location"].to_s
+      if REDIRECT_STATUSES.include?(response.status) && !location.empty?
+        target = Security.resolve_url(url, location)
+        unless Security.same_origin?(target, @config.base_url)
+          raise Fizzy::UsageError.new("Redirect off the Fizzy origin to #{Security.origin(target)} refused")
+        end
       end
     end
 

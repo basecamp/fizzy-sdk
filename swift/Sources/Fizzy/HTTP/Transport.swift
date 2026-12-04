@@ -23,6 +23,37 @@ public struct URLSessionTransport: Transport, Sendable {
     }
 
     public func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+        #if canImport(FoundationNetworking)
         try await session.data(for: request)
+        #else
+        // A task-level delegate refuses a redirect that leaves the request's origin, so
+        // the redirect response comes back as the answer and HTTPClient refuses it.
+        // URLSession would otherwise follow it stripping only Authorization: a Cookie, or
+        // any header an AuthStrategy set, went with it. A task delegate shadows the
+        // session delegate only for the callbacks it implements, so the caller's own
+        // still handles auth challenges, pinning and metrics.
+        try await session.data(for: request, delegate: SameOriginRedirectDelegate())
+        #endif
     }
 }
+
+#if !canImport(FoundationNetworking)
+/// Follows a redirect only while it stays on the origin of the task's first request.
+private final class SameOriginRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        guard let target = request.url?.absoluteString,
+              let original = task.originalRequest?.url?.absoluteString,
+              isSameOrigin(target, original) else {
+            completionHandler(nil)
+            return
+        }
+        completionHandler(request)
+    }
+}
+#endif

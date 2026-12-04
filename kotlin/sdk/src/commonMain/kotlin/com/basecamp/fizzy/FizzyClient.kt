@@ -156,7 +156,10 @@ class FizzyClient internal constructor(
     }
 
     internal val httpClient: FizzyHttpClient = FizzyHttpClient(
-        httpClient = externalHttpClient ?: if (engine != null) {
+        // A caller's own client is re-wrapped with redirect following off, as the
+        // SDK's own is: FizzyHttpClient follows redirects itself, on the API origin
+        // only. The wrapper shares the caller's engine, which stays theirs to close.
+        httpClient = externalHttpClient?.config { followRedirects = false } ?: if (engine != null) {
             HttpClient(engine) { configureClient() }
         } else {
             HttpClient { configureClient() }
@@ -170,6 +173,9 @@ class FizzyClient internal constructor(
 
     private fun HttpClientConfig<*>.configureClient() {
         expectSuccess = false
+        // FizzyHttpClient follows redirects itself, on the API origin only: Ktor's
+        // HttpRedirect strips only Authorization when a hop leaves the origin.
+        followRedirects = false
         install(HttpTimeout) {
             requestTimeoutMillis = config.timeout.inWholeMilliseconds
             connectTimeoutMillis = config.timeout.inWholeMilliseconds
@@ -196,6 +202,8 @@ class FizzyClient internal constructor(
      * does not close it -- the caller retains ownership.
      */
     fun close() {
+        // Not the wrapper around a caller's client either: Ktor's config{} carries
+        // the original's engine ownership, so closing it could close their engine.
         if (ownsHttpClient) {
             httpClient.httpClient.close()
         }

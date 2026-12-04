@@ -13,6 +13,7 @@ import { PATH_TO_OPERATION } from "./generated/path-mapping.js";
 import type { FizzyHooks, RequestInfo, RequestResult } from "./hooks.js";
 import { FizzyError } from "./errors.js";
 import { isLocalhost } from "./security.js";
+import { fetchOnOrigin, sameOriginFetch } from "./redirect.js";
 import { parseNextLink, resolveURL, isSameOrigin } from "./pagination-utils.js";
 import { type AuthStrategy, bearerAuth } from "./auth-strategy.js";
 import { ETagCache } from "./cache/etag-cache.js";
@@ -167,7 +168,9 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
     }
   }
 
-  const client = createClient<paths>({ baseUrl });
+  // Every request follows redirects only on the base URL's origin (see redirect.ts).
+  const apiOrigin = new URL(baseUrl).origin;
+  const client = createClient<paths>({ baseUrl, fetch: sameOriginFetch(baseUrl) });
 
   // Apply middleware in order: auth first, then hooks, then cache, then retry
   client.use(createAuthMiddleware(authStrategy, userAgent, requestTimeoutMs));
@@ -182,7 +185,7 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
   }
 
   if (enableRetry) {
-    client.use(createRetryMiddleware(hooks, authStrategy));
+    client.use(createRetryMiddleware(apiOrigin, hooks, authStrategy));
   }
 
   const enhancedClient = client as FizzyClient;
@@ -217,7 +220,7 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
       Accept: "application/json",
     });
     await authStrategy.authenticate(headers);
-    return fetch(url, { headers });
+    return fetchOnOrigin(apiOrigin, new Request(url, { headers }));
   };
 
   // Lazy-initialized service cache
@@ -498,7 +501,7 @@ function getRetryConfigForRequest(method: string, url: string): RetryConfig {
   return DEFAULT_RETRY_CONFIG;
 }
 
-function createRetryMiddleware(hooks?: FizzyHooks, authStrategy?: AuthStrategy): Middleware {
+function createRetryMiddleware(apiOrigin: string, hooks?: FizzyHooks, authStrategy?: AuthStrategy): Middleware {
   const bodyCache = new Map<string, ArrayBuffer | null>();
 
   return {
@@ -569,7 +572,7 @@ function createRetryMiddleware(hooks?: FizzyHooks, authStrategy?: AuthStrategy):
             await authStrategy.authenticate(retryHeaders);
           }
 
-          currentResponse = await fetch(new Request(request.url, {
+          currentResponse = await fetchOnOrigin(apiOrigin, new Request(request.url, {
             method: request.method,
             headers: retryHeaders,
             body,
@@ -642,7 +645,7 @@ export async function fetchAllPages<T>(
       headers["Authorization"] = authHeader;
     }
 
-    response = await fetch(nextUrl, { headers });
+    response = await fetchOnOrigin(new URL(initialResponse.url).origin, new Request(nextUrl, { headers }));
   }
 
   return results;
@@ -676,7 +679,7 @@ export async function* paginateAll<T>(
       headers["Authorization"] = authHeader;
     }
 
-    response = await fetch(nextUrl, { headers });
+    response = await fetchOnOrigin(new URL(initialResponse.url).origin, new Request(nextUrl, { headers }));
   }
 }
 
