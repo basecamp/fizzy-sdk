@@ -321,6 +321,50 @@ class PageReadTest {
         client.close()
     }
 
+    @Test
+    fun continuationsTheUrlParserRefusesAreNotAbsoluteUrls() = runTest {
+        val recorded = Recorded()
+        val client = mockClient(recorded) { json("[]") }
+        val boards = client.forAccount("999").boards
+
+        val continuation = "https://fizzy.do:badport/999/boards.json"
+        val error = assertFailsWith<FizzyException.Usage> { boards.listPage(continuation) }
+        assertEquals("usage", error.code)
+        assertTrue(error.message!!.contains("not an absolute URL"), error.message)
+        assertEquals(emptyList(), recorded.urls)
+        client.close()
+    }
+
+    @Test
+    fun aContinuationWithAnEmptyHostIsRefusedBeforeAnyRequest() = runTest {
+        // Ktor's Url reads an empty host as localhost, so this is refused as a
+        // foreign origin rather than as not absolute; either way, unsent.
+        val recorded = Recorded()
+        val client = mockClient(recorded) { json("[]") }
+        val continuation = "https://:443/999/boards.json"
+        val error = assertFailsWith<FizzyException.Usage> { client.forAccount("999").boards.listPage(continuation) }
+        assertEquals("usage", error.code)
+        assertEquals(emptyList(), recorded.urls)
+        client.close()
+    }
+
+    @Test
+    fun aCrossOriginRefusalNamesTheParsedOriginOnly() = runTest {
+        val recorded = Recorded()
+        val client = mockClient(recorded) { json("[]") }
+        val boards = client.forAccount("999").boards
+        val continuation = "https://alice:hunter2@evil.example.com/999/SENTINELPATH/boards.json?token=SENTINELQUERY#SENTINELFRAG"
+
+        val error = assertFailsWith<FizzyException.Usage> { boards.listPage(continuation) }
+        val message = error.message!!
+        assertEquals("Page continuation points to a different origin than the base URL: https://evil.example.com:443", message)
+        for (secret in listOf("SENTINEL", "alice", "hunter2", "@")) {
+            assertFalse(message.contains(secret), message)
+        }
+        assertEquals(emptyList(), recorded.urls)
+        client.close()
+    }
+
 // README, "Single-page reads", step 2c: a continuation is scoped to the
     // path its call's own path parameters build.
 

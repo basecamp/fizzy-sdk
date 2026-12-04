@@ -483,3 +483,28 @@ async fn a_next_link_in_a_later_link_field_is_read() {
         Some(format!("{}/999/boards.json?page=2", server.uri()).as_str())
     );
 }
+
+/// A `Link` field that is not text is skipped rather than hiding the rest: a non-ASCII
+/// first field leaves the `rel="next"` in the second one readable.
+#[tokio::test]
+async fn a_link_field_that_is_not_text_does_not_hide_a_later_next_link() {
+    let server = MockServer::start().await;
+    mount_first(
+        &server,
+        ResponseTemplate::new(200)
+            .set_body_json(json!([board("1")]))
+            .append_header(
+                "Link",
+                http::HeaderValue::from_bytes(b"</999/caf\xE9.json>; rel=\"first\"").unwrap(),
+            )
+            .append_header("Link", "</999/boards.json?page=2>; rel=\"next\""),
+    )
+    .await;
+
+    let page = account(&server).boards().list_page(None).await.unwrap();
+
+    assert_eq!(
+        page.next(),
+        Some(format!("{}/999/boards.json?page=2", server.uri()).as_str())
+    );
+}

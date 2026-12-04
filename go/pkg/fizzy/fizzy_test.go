@@ -745,6 +745,79 @@ func TestCacheKeySeparatesCookieSessions(t *testing.T) {
 	}
 }
 
+// twoCookieAuth sends its session in a second Cookie header field, after an
+// unrelated one, as a custom AuthStrategy may.
+type twoCookieAuth struct{ session string }
+
+func (a twoCookieAuth) Authenticate(_ context.Context, req *http.Request) error {
+	req.Header.Add("Cookie", "pref=dark")
+	req.Header.Add("Cookie", "session_token="+a.session)
+	return nil
+}
+
+// A session carried in a second Cookie field still keys the cache: two such
+// sessions get separate entries, so neither's 304 replays the other's body.
+func TestCacheKeySeparatesSessionsInSecondCookieField(t *testing.T) {
+	var mu sync.Mutex
+	var seen []string // session + " " + If-None-Match, per request
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cookie, err := r.Cookie("session_token")
+		if err != nil {
+			t.Errorf("no session_token cookie: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		seen = append(seen, cookie.Value+" "+r.Header.Get("If-None-Match"))
+		mu.Unlock()
+		if r.Header.Get("If-None-Match") == `"v1"` {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("ETag", `"v1"`)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[{"id":"1","name":"Board of ` + cookie.Value + `","all_access":true,"created_at":"2026-01-01T00:00:00Z","url":"https://fizzy.do/999/boards/1"}]`))
+	}))
+	t.Cleanup(srv.Close)
+
+	cache := NewCache(t.TempDir())
+	session := func(token string) *AccountClient {
+		return NewClient(&Config{BaseURL: srv.URL}, nil,
+			WithAuthStrategy(twoCookieAuth{session: token}),
+			WithCache(cache), WithMaxRetries(1)).ForAccount("999")
+	}
+	read := func(c *AccountClient) string {
+		t.Helper()
+		boards, _, err := c.Boards().List(context.Background(), "")
+		if err != nil {
+			t.Fatalf("List: %v", err)
+		}
+		if len(boards) != 1 {
+			t.Fatalf("boards = %+v", boards)
+		}
+		return boards[0].Name
+	}
+
+	alice, bob := session("alice"), session("bob")
+	for i, tc := range []struct {
+		client *AccountClient
+		want   string
+	}{
+		{alice, "Board of alice"},
+		{bob, "Board of bob"},
+		{alice, "Board of alice"},
+		{bob, "Board of bob"},
+	} {
+		if got := read(tc.client); got != tc.want {
+			t.Errorf("read %d = %q, want %q", i, got, tc.want)
+		}
+	}
+	want := []string{`alice `, `bob `, `alice "v1"`, `bob "v1"`}
+	if !slices.Equal(seen, want) {
+		t.Errorf("requests (session, If-None-Match) = %q, want %q", seen, want)
+	}
+}
+
 // --- atomic cache writes ---
 
 // Concurrent writers to one file each write through a temporary file of their

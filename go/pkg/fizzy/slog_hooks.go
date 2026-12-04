@@ -74,7 +74,7 @@ func (h *SlogHooks) OnOperationEnd(ctx context.Context, op OperationInfo, err er
 func (h *SlogHooks) OnRequestStart(ctx context.Context, info RequestInfo) context.Context {
 	h.logger.Log(ctx, h.level, "fizzy request start",
 		slog.String("method", info.Method),
-		slog.String("url", info.URL),
+		slog.String("url", logURL(info.URL)),
 		slog.Int("attempt", info.Attempt),
 	)
 	return ctx
@@ -84,7 +84,7 @@ func (h *SlogHooks) OnRequestStart(ctx context.Context, info RequestInfo) contex
 func (h *SlogHooks) OnRequestEnd(ctx context.Context, info RequestInfo, result RequestResult) {
 	attrs := []slog.Attr{
 		slog.String("method", info.Method),
-		slog.String("url", info.URL),
+		slog.String("url", logURL(info.URL)),
 		slog.Duration("duration", result.Duration),
 	}
 
@@ -107,8 +107,15 @@ func (h *SlogHooks) OnRequestEnd(ctx context.Context, info RequestInfo, result R
 func (h *SlogHooks) OnRetry(ctx context.Context, info RequestInfo, attempt int, err error) {
 	h.logger.Log(ctx, h.level, "fizzy request retry",
 		slog.String("method", info.Method),
-		slog.String("url", info.URL),
+		slog.String("url", logURL(info.URL)),
 		slog.Int("attempt", attempt),
 		slog.Any("error", err),
 	)
+}
+
+// logURL is a request URL as SlogHooks logs it: scheme, host and path, with
+// the query and fragment dropped, since a page continuation's query may carry
+// a token. RequestInfo.URL itself is left whole for other hooks.
+func logURL(rawURL string) string {
+	return projectURL(rawURL, true)
 }

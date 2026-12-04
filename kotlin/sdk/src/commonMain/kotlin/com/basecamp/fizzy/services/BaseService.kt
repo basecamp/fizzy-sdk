@@ -495,7 +495,6 @@ abstract class BaseService(
     }
 
     companion object {
-        /** An absolute URL: a scheme, then `//` and a non-empty authority. */
         /**
          * Resolves a URI reference against the URL a response answered, as
          * RFC 3986 section 5.2 does: an absolute reference stands as is, `//host`

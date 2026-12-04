@@ -761,3 +761,31 @@ func TestDebugLogOmitsContinuationQuery(t *testing.T) {
 		t.Errorf("debug log carries the continuation's query:\n%s", out)
 	}
 }
+
+// --- SlogHooks keep a continuation's query out of the log ---
+
+func TestSlogHooksOmitContinuationQuery(t *testing.T) {
+	ps := newPageServer(t,
+		pageReply{status: http.StatusServiceUnavailable, body: "{}"},
+		pageReply{body: "[" + boardJSON + "]"},
+	)
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	client := NewClient(&Config{BaseURL: ps.URL}, &StaticTokenProvider{Token: "test"},
+		WithHooks(NewSlogHooks(logger)),
+		WithMaxRetries(3), WithBaseDelay(time.Millisecond), WithMaxJitter(time.Millisecond)).
+		ForAccount("999")
+	if _, err := client.Boards().ListPage(context.Background(), "", ps.URL+"/999/boards.json?page=2&token=s3cret#frag"); err != nil {
+		t.Fatalf("ListPage: %v", err)
+	}
+	assertRequests(t, ps, "/999/boards.json?page=2&token=s3cret", "/999/boards.json?page=2&token=s3cret")
+	out := buf.String()
+	for _, msg := range []string{"fizzy request start", "fizzy request retry", "fizzy request complete", "/999/boards.json"} {
+		if !strings.Contains(out, msg) {
+			t.Fatalf("expected %q in the log, got:\n%s", msg, out)
+		}
+	}
+	if strings.Contains(out, "s3cret") || strings.Contains(out, "page=2") || strings.Contains(out, "frag") {
+		t.Errorf("SlogHooks log carries the continuation's query:\n%s", out)
+	}
+}
