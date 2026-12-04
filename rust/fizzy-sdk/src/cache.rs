@@ -8,14 +8,46 @@ use std::sync::Mutex;
 use bytes::Bytes;
 use sha2::{Digest, Sha256};
 
-/// A response the cache holds for a URL: the validator Fizzy sent with it, and the body it
-/// validates.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A response the cache holds for a URL: the validator Fizzy sent with it, the body it
+/// validates, and the pagination headers that came with that body. All of it is one entry,
+/// stored and read together, so a 304 rebuilt from it never pairs one response's body with
+/// another's continuation.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CachedResponse {
     /// The `ETag` the server sent.
     pub etag: String,
     /// The body it validates.
     pub body: Bytes,
+    /// The response's `Link` header, when it carried one: a 304 that omits it is answered
+    /// with this, so a page read still knows its next page.
+    pub link: Option<String>,
+    /// The response's `X-Total-Count` header, when it carried one, kept for the same reason.
+    pub total_count: Option<String>,
+}
+
+impl CachedResponse {
+    /// An entry with no pagination headers: what a [`ResponseCache`] that keeps only the
+    /// validator and the body rebuilds. Set `link` and `total_count` on it to keep those
+    /// too, so a 304 that omits them still answers a page read with its next page.
+    pub fn new(etag: impl Into<String>, body: impl Into<Bytes>) -> CachedResponse {
+        CachedResponse {
+            etag: etag.into(),
+            body: body.into(),
+            link: None,
+            total_count: None,
+        }
+    }
+}
+
+/// What `FileCache` keeps beside a body: the headers, and the validator they were stored
+/// with, so headers left from another writer's entry are never paired with a newer body.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+struct StoredHeaders {
+    etag: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    link: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    total_count: Option<String>,
 }
 
 /// Stores JSON responses by `ETag` so a repeated read can be answered from a 304.
@@ -24,6 +56,25 @@ pub trait ResponseCache: Send + Sync {
     fn get(&self, key: &str) -> Option<CachedResponse>;
     /// Holds a response under the key.
     fn set(&self, key: &str, response: CachedResponse);
+    /// Holds `response` under the key only while the key still holds `expected`, checked
+    /// and written as one step; returns whether it did. A 304 stores its merge of the entry
+    /// it revalidated through this, so a newer response another request stored meanwhile
+    /// keeps its place rather than being rolled back to the older body and continuation.
+    ///
+    /// The default stores nothing and returns `false`: a check made by `get` and then a
+    /// `set` could still replace an entry stored between the two, which is the rollback
+    /// this exists to prevent. A cache that does not override it still answers every 304
+    /// from the entry the request revalidated; only a 304's new `ETag`, `Link` or
+    /// `X-Total-Count` is not kept for the next one.
+    fn set_if_unchanged(
+        &self,
+        key: &str,
+        expected: &CachedResponse,
+        response: CachedResponse,
+    ) -> bool {
+        let _ = (key, expected, response);
+        false
+    }
     /// Forgets the key.
     fn invalidate(&self, key: &str);
     /// Forgets everything.
@@ -59,6 +110,23 @@ impl ResponseCache for InMemoryCache {
             .insert(key.to_string(), response);
     }
 
+    fn set_if_unchanged(
+        &self,
+        key: &str,
+        expected: &CachedResponse,
+        response: CachedResponse,
+    ) -> bool {
+        let mut entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let unchanged = entries.get(key) == Some(expected);
+        if unchanged {
+            entries.insert(key.to_string(), response);
+        }
+        unchanged
+    }
+
     fn invalidate(&self, key: &str) {
         self.entries
             .lock()
@@ -75,8 +143,10 @@ impl ResponseCache for InMemoryCache {
 }
 
 /// Keeps cached responses on disk, the same layout the Go SDK uses: `etags.json` maps
-/// keys to validators and `responses/<key>.body` holds the bodies. Anything that goes
-/// wrong on disk is treated as a miss.
+/// keys to validators and `responses/<key>.body` holds the bodies. The pagination headers
+/// go in `responses/<key>.headers`, beside the body, with the validator they belong to;
+/// headers whose validator is not the entry's are ignored. Anything that goes wrong on disk
+/// is treated as a miss.
 #[derive(Debug)]
 pub struct FileCache {
     directory: PathBuf,
@@ -108,6 +178,37 @@ impl FileCache {
     fn body_path(&self, key: &str) -> PathBuf {
         self.directory.join("responses").join(format!("{key}.body"))
     }
+
+    fn headers_path(&self, key: &str) -> PathBuf {
+        self.directory
+            .join("responses")
+            .join(format!("{key}.headers"))
+    }
+
+    fn stored_headers(&self, key: &str, etag: &str) -> (Option<String>, Option<String>) {
+        fs::read(self.headers_path(key))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<StoredHeaders>(&bytes).ok())
+            .filter(|stored| stored.etag == etag)
+            .map_or((None, None), |stored| (stored.link, stored.total_count))
+    }
+
+    /// Writes an entry; the caller holds the lock.
+    fn write(&self, key: &str, response: CachedResponse) {
+        write_private(&self.body_path(key), &response.body);
+        if response.link.is_none() && response.total_count.is_none() {
+            let _ = fs::remove_file(self.headers_path(key));
+        } else if let Ok(json) = serde_json::to_vec(&StoredHeaders {
+            etag: response.etag.clone(),
+            link: response.link,
+            total_count: response.total_count,
+        }) {
+            write_private(&self.headers_path(key), &json);
+        }
+        let mut etags = self.etags();
+        etags.insert(key.to_string(), response.etag);
+        self.write_etags(&etags);
+    }
 }
 
 impl ResponseCache for FileCache {
@@ -118,9 +219,12 @@ impl ResponseCache for FileCache {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let etag = self.etags().get(key).cloned()?;
         let body = fs::read(self.body_path(key)).ok()?;
+        let (link, total_count) = self.stored_headers(key, &etag);
         Some(CachedResponse {
             etag,
             body: Bytes::from(body),
+            link,
+            total_count,
         })
     }
 
@@ -129,10 +233,29 @@ impl ResponseCache for FileCache {
             .lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        write_private(&self.body_path(key), &response.body);
-        let mut etags = self.etags();
-        etags.insert(key.to_string(), response.etag);
-        self.write_etags(&etags);
+        self.write(key, response);
+    }
+
+    /// Compares the validator and the headers stored with it, as `get` pairs them, and
+    /// not the body, which the validator stands for; within this process, since another
+    /// writer sharing the directory takes no part in the lock.
+    fn set_if_unchanged(
+        &self,
+        key: &str,
+        expected: &CachedResponse,
+        response: CachedResponse,
+    ) -> bool {
+        let _guard = self
+            .lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let unchanged = self.etags().get(key) == Some(&expected.etag)
+            && self.stored_headers(key, &expected.etag)
+                == (expected.link.clone(), expected.total_count.clone());
+        if unchanged {
+            self.write(key, response);
+        }
+        unchanged
     }
 
     fn invalidate(&self, key: &str) {
@@ -141,6 +264,7 @@ impl ResponseCache for FileCache {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _ = fs::remove_file(self.body_path(key));
+        let _ = fs::remove_file(self.headers_path(key));
         let mut etags = self.etags();
         etags.remove(key);
         self.write_etags(&etags);
@@ -160,14 +284,28 @@ impl ResponseCache for FileCache {
 }
 
 fn write_private(path: &Path, bytes: &[u8]) {
+    // A temporary name of its own per write: a body and its headers file share a stem, and
+    // other clients may write the same directory without this process's lock.
+    static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let Some(parent) = path.parent() else { return };
     if fs::create_dir_all(parent).is_err() {
         return;
     }
-    let temporary = path.with_extension("tmp");
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return;
+    };
+    let temporary = path.with_file_name(format!(
+        "{name}.{}.{}.tmp",
+        std::process::id(),
+        WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
     if fs::write(&temporary, bytes).is_ok() {
         restrict_permissions(parent, &temporary);
-        let _ = fs::rename(&temporary, path);
+        if fs::rename(&temporary, path).is_err() {
+            let _ = fs::remove_file(&temporary);
+        }
+    } else {
+        let _ = fs::remove_file(&temporary);
     }
 }
 

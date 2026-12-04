@@ -14,9 +14,10 @@ import type { FizzyHooks, RequestInfo, RequestResult } from "./hooks.js";
 import { FizzyError } from "./errors.js";
 import { isLocalhost } from "./security.js";
 import { fetchOnOrigin, sameOriginFetch } from "./redirect.js";
-import { parseNextLink, resolveURL, isSameOrigin } from "./pagination-utils.js";
+import { parseNextLink, resolveURL, isSameOrigin, resolveNextLink } from "./pagination-utils.js";
 import { type AuthStrategy, bearerAuth } from "./auth-strategy.js";
-import { ETagCache } from "./cache/etag-cache.js";
+import { ETagCache, type CacheEntry, type CachedPageHeaders } from "./cache/etag-cache.js";
+import { CONTINUED_OPERATION } from "./services/base.js";
 import { BoardsService } from "./generated/services/boards.js";
 import { CardsService } from "./generated/services/cards.js";
 import { ColumnsService } from "./generated/services/columns.js";
@@ -244,7 +245,9 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
   (enhancedClient as unknown as Record<string, unknown>).__hooks = hooks;
 
   // Register all generated services as lazy accessors
-  registerServices(defineService, enhancedClient, fetchPage, hooks);
+  // Every service receives baseUrl: a page sibling checks a caller-held
+  // continuation against the configured origin before sending it.
+  registerServices(defineService, enhancedClient, fetchPage, baseUrl, hooks);
 
   return enhancedClient;
 }
@@ -371,8 +374,18 @@ function createHooksMiddleware(hooks: FizzyHooks): Middleware & { reportFailure:
 // Cache Middleware (ETag-based)
 // =============================================================================
 
+/** The Link and X-Total-Count a response carries (Headers reads are case-insensitive). */
+function pageHeadersOf(headers: Headers): CachedPageHeaders {
+  const link = headers.get("Link");
+  const totalCount = headers.get("X-Total-Count");
+  return {
+    ...(link !== null ? { link } : {}),
+    ...(totalCount !== null ? { totalCount } : {}),
+  };
+}
+
 function createCacheMiddleware(cache: ETagCache): Middleware {
-  const cacheKeyStore = new WeakMap<Request, string>();
+  const cacheKeyStore = new WeakMap<Request, { cacheKey: string; entry: CacheEntry | undefined }>();
 
   return {
     async onRequest({ request }) {
@@ -382,32 +395,59 @@ function createCacheMiddleware(cache: ETagCache): Middleware {
         request.url,
         request.headers.get("Authorization") ?? request.headers.get("Cookie"),
       );
-      const etag = cache.getETag(cacheKey);
+      // The entry is read once: the ETag sent and the body and page headers a
+      // 304 is answered with all come from it.
+      const entry = cache.get(cacheKey);
 
-      if (etag) {
-        request.headers.set("If-None-Match", etag);
+      if (entry?.etag) {
+        request.headers.set("If-None-Match", entry.etag);
       }
 
-      cacheKeyStore.set(request, cacheKey);
+      cacheKeyStore.set(request, { cacheKey, entry });
       return request;
     },
 
     async onResponse({ request, response }) {
       if (request.method !== "GET") return response;
 
+      // A cloned Request loses the stored key and entry; recompute the key.
+      const stored = cacheKeyStore.get(request);
       const cacheKey =
-        cacheKeyStore.get(request) ??
+        stored?.cacheKey ??
         await cache.getCacheKey(
           request.url,
           request.headers.get("Authorization") ?? request.headers.get("Cookie"),
         );
 
       if (response.status === 304) {
-        const body = cache.getBody(cacheKey);
-        if (body) {
+        // The entry the request revalidated. Without the stored one (a cloned
+        // Request), take the current entry only while it still carries the
+        // ETag the request sent.
+        const current = cache.get(cacheKey);
+        const entry = stored
+          ? stored.entry
+          : current && current.etag === request.headers.get("If-None-Match") ? current : undefined;
+        if (entry) {
+          // A 304 may omit Link and X-Total-Count: its own value wins, else
+          // the cached one. The merge is stored back so a later 304 restores
+          // the latest continuation rather than an older one, but only over
+          // the entry revalidated: a 200 or 304 stored since is newer than
+          // this one and keeps its place, even under the same ETag.
+          const pageHeaders = {
+            ...entry.headers,
+            ...pageHeadersOf(response.headers),
+          };
+          cache.revalidate(cacheKey, entry, response.headers.get("ETag") || entry.etag, pageHeaders);
+
           const headers = new Headers(response.headers);
+          if (pageHeaders.link !== undefined) headers.set("Link", pageHeaders.link);
+          if (pageHeaders.totalCount !== undefined) headers.set("X-Total-Count", pageHeaders.totalCount);
           headers.set("X-From-Cache", "1");
-          return new Response(body, { status: 200, headers });
+          const cached = new Response(entry.body, { status: 200, headers });
+          // A constructed Response has an empty url. Keep the one the server
+          // answered, which a relative Link target resolves against.
+          Object.defineProperty(cached, "url", { value: response.url });
+          return cached;
         }
       }
 
@@ -415,7 +455,7 @@ function createCacheMiddleware(cache: ETagCache): Middleware {
         const etag = response.headers.get("ETag");
         if (etag) {
           const body = await response.clone().text();
-          cache.set(cacheKey, etag, body);
+          cache.set(cacheKey, etag, body, pageHeadersOf(response.headers));
         }
       }
 
@@ -511,10 +551,15 @@ export function normalizeUrlPath(url: string): string {
   return normalizedPath;
 }
 
-function getRetryConfigForRequest(method: string, url: string): RetryConfig {
-  const normalizedPath = normalizeUrlPath(url);
-  const key = `${method.toUpperCase()}:${normalizedPath}`;
-  const operationName = PATH_TO_OPERATION[key];
+/**
+ * The retry policy of the operation a request belongs to: the one a page
+ * read's continuation names in its params (its URL need not map to any
+ * route), else the one its method and path map to.
+ */
+function getRetryConfigForRequest(method: string, url: string, params?: unknown): RetryConfig {
+  const continued = (params as { [CONTINUED_OPERATION]?: string } | undefined)?.[CONTINUED_OPERATION];
+  const operationName = continued
+    ?? PATH_TO_OPERATION[`${method.toUpperCase()}:${normalizeUrlPath(url)}`];
 
   if (operationName) {
     const opMeta = metadata.operations[operationName as keyof typeof metadata.operations];
@@ -554,14 +599,8 @@ function createRetryMiddleware(
       return request;
     },
 
-    // No response, so onResponse never runs to drop the cached body.
-    async onError({ request }) {
-      const requestId = request.headers.get("X-Request-Id");
-      if (requestId) bodyCache.delete(requestId);
-    },
-
-    async onResponse({ request, response }) {
-      const retryConfig = getRetryConfigForRequest(request.method, request.url);
+    async onResponse({ request, response, params }) {
+      const retryConfig = getRetryConfigForRequest(request.method, request.url, params);
       const requestId = request.headers.get("X-Request-Id");
       const cleanupBody = () => { if (requestId) bodyCache.delete(requestId); };
 
@@ -658,47 +697,56 @@ function sleep(ms: number): Promise<void> {
 // =============================================================================
 
 /**
+ * The origin a hand-driven walk may follow next links on and send
+ * `authHeader` to: `trustedOrigin`'s when given, else the first response's.
+ * A first response that a redirect answered can't vouch for its own origin
+ * (fetch follows redirects, so it may be foreign, and the original request's
+ * URL is not on the Response), so without `trustedOrigin` such a walk is
+ * refused before it follows anything.
+ */
+function walkOrigin(initialResponse: Response, trustedOrigin: string | undefined): string {
+  if (trustedOrigin !== undefined) return trustedOrigin;
+  if (initialResponse.redirected) {
+    throw new FizzyError(
+      "usage",
+      "Cannot follow pagination from a redirected response without a trusted origin",
+      { hint: "Pass the client's base URL as trustedOrigin." },
+    );
+  }
+  return initialResponse.url;
+}
+
+/**
  * Fetches all pages of a paginated resource using Link header pagination.
+ *
+ * Next links are followed, with `authHeader`, only on `trustedOrigin`'s
+ * origin (the client's base URL, say). Without it the first response's
+ * origin is trusted, unless a redirect answered it: then the walk is refused
+ * with a `usage` FizzyError when there is a next page to follow.
  */
 export async function fetchAllPages<T>(
   initialResponse: Response,
   parse: (response: Response) => Promise<T[]>,
-  authHeader?: string
+  authHeader?: string,
+  trustedOrigin?: string,
 ): Promise<T[]> {
   const results: T[] = [];
-  let response = initialResponse;
-
-  while (true) {
-    const items = await parse(response.clone());
+  for await (const items of paginateAll(initialResponse, parse, authHeader, trustedOrigin)) {
     results.push(...items);
-
-    const rawNextUrl = parseNextLink(response.headers.get("Link"));
-    if (!rawNextUrl) break;
-
-    const nextUrl = resolveURL(response.url, rawNextUrl);
-
-    if (!isSameOrigin(nextUrl, initialResponse.url)) {
-      throw new Error(`Pagination Link header points to different origin: ${nextUrl}`);
-    }
-
-    const headers: Record<string, string> = { Accept: "application/json" };
-    if (authHeader) {
-      headers["Authorization"] = authHeader;
-    }
-
-    response = await fetchOnOrigin(new URL(initialResponse.url).origin, new Request(nextUrl, { headers }));
   }
-
   return results;
 }
 
 /**
  * Async generator that yields pages of results one at a time.
+ *
+ * Follows next links as {@link fetchAllPages} does, under the same origin rule.
  */
 export async function* paginateAll<T>(
   initialResponse: Response,
   parse: (response: Response) => Promise<T[]>,
-  authHeader?: string
+  authHeader?: string,
+  trustedOrigin?: string,
 ): AsyncGenerator<T[], void, unknown> {
   let response = initialResponse;
 
@@ -706,21 +754,23 @@ export async function* paginateAll<T>(
     const items = await parse(response.clone());
     yield items;
 
-    const rawNextUrl = parseNextLink(response.headers.get("Link"));
-    if (!rawNextUrl) break;
+    // The origin is settled only once there is a next link to follow.
+    if (!parseNextLink(response.headers.get("Link"))) break;
+    const origin = walkOrigin(initialResponse, trustedOrigin);
+    const link = resolveNextLink(response.headers.get("Link"), response.url, origin);
+    if (!link) break;
 
-    const nextUrl = resolveURL(response.url, rawNextUrl);
-
-    if (!isSameOrigin(nextUrl, initialResponse.url)) {
-      throw new Error(`Pagination Link header points to different origin: ${nextUrl}`);
+    if (!link.sameOrigin) {
+      throw new Error(`Pagination Link header points to different origin: ${link.url}`);
     }
+    const nextUrl = link.url;
 
     const headers: Record<string, string> = { Accept: "application/json" };
     if (authHeader) {
       headers["Authorization"] = authHeader;
     }
 
-    response = await fetchOnOrigin(new URL(initialResponse.url).origin, new Request(nextUrl, { headers }));
+    response = await fetchOnOrigin(new URL(origin).origin, new Request(nextUrl, { headers }));
   }
 }
 
@@ -735,22 +785,23 @@ function registerServices(
   defineService: <T>(name: string, factory: () => T) => void,
   client: RawClient,
   fetchPage: (url: string) => Promise<Response>,
+  baseUrl: string,
   hooks?: FizzyHooks,
 ) {
-  defineService("boards", () => new BoardsService(client, hooks, fetchPage));
-  defineService("cards", () => new CardsService(client, hooks, fetchPage));
-  defineService("columns", () => new ColumnsService(client, hooks, fetchPage));
-  defineService("comments", () => new CommentsService(client, hooks, fetchPage));
-  defineService("devices", () => new DevicesService(client, hooks, fetchPage));
-  defineService("identity", () => new IdentityService(client, hooks, fetchPage));
-  defineService("notifications", () => new NotificationsService(client, hooks, fetchPage));
-  defineService("pins", () => new PinsService(client, hooks, fetchPage));
-  defineService("reactions", () => new ReactionsService(client, hooks, fetchPage));
-  defineService("sessions", () => new SessionsService(client, hooks, fetchPage));
-  defineService("steps", () => new StepsService(client, hooks, fetchPage));
-  defineService("tags", () => new TagsService(client, hooks, fetchPage));
-  defineService("uploads", () => new UploadsService(client, hooks, fetchPage));
-  defineService("users", () => new UsersService(client, hooks, fetchPage));
-  defineService("webhooks", () => new WebhooksService(client, hooks, fetchPage));
-  defineService("miscellaneous", () => new MiscellaneousService(client, hooks, fetchPage));
+  defineService("boards", () => new BoardsService(client, hooks, fetchPage, baseUrl));
+  defineService("cards", () => new CardsService(client, hooks, fetchPage, baseUrl));
+  defineService("columns", () => new ColumnsService(client, hooks, fetchPage, baseUrl));
+  defineService("comments", () => new CommentsService(client, hooks, fetchPage, baseUrl));
+  defineService("devices", () => new DevicesService(client, hooks, fetchPage, baseUrl));
+  defineService("identity", () => new IdentityService(client, hooks, fetchPage, baseUrl));
+  defineService("notifications", () => new NotificationsService(client, hooks, fetchPage, baseUrl));
+  defineService("pins", () => new PinsService(client, hooks, fetchPage, baseUrl));
+  defineService("reactions", () => new ReactionsService(client, hooks, fetchPage, baseUrl));
+  defineService("sessions", () => new SessionsService(client, hooks, fetchPage, baseUrl));
+  defineService("steps", () => new StepsService(client, hooks, fetchPage, baseUrl));
+  defineService("tags", () => new TagsService(client, hooks, fetchPage, baseUrl));
+  defineService("uploads", () => new UploadsService(client, hooks, fetchPage, baseUrl));
+  defineService("users", () => new UsersService(client, hooks, fetchPage, baseUrl));
+  defineService("webhooks", () => new WebhooksService(client, hooks, fetchPage, baseUrl));
+  defineService("miscellaneous", () => new MiscellaneousService(client, hooks, fetchPage, baseUrl));
 }

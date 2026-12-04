@@ -30,3 +30,28 @@ async fn list() {
     assert!(!answer.has_next());
     server.verify().await;
 }
+
+/// `ListTags`, one page at a time.
+#[tokio::test]
+async fn list_page() {
+    let server = MockServer::start().await;
+    let expected: Vec<Tag> = Default::default();
+    Mock::given(method("GET"))
+        .and(path("/999/tags.json"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(serde_json::to_value(&expected).unwrap()),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let answer = client(&server)
+        .for_account("999")
+        .unwrap()
+        .tags()
+        .list_page(None)
+        .await
+        .unwrap();
+    assert_eq!(answer.value(), &expected);
+    assert!(!answer.has_next());
+    server.verify().await;
+}

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/url"
 	"strings"
 )
 
@@ -39,7 +38,10 @@ func parseNextLink(linkHeader string) string {
 // Fizzy does not emit X-Total-Count headers. Pagination relies solely on Link headers.
 //
 // Security: Link headers are resolved against the current page URL and validated
-// for same-origin against the original request to prevent SSRF and token leakage.
+// for same-origin against the client's configured base URL, to prevent SSRF and
+// token leakage. The anchor is the base URL rather than httpResp.Request.URL:
+// after a redirect that is the redirected request, and a redirect off the
+// configured origin must not let that origin's Link be followed with credentials.
 func (c *Client) FollowPagination(ctx context.Context, httpResp *http.Response, firstPageCount, limit int) ([]json.RawMessage, error) {
 	if httpResp == nil {
 		return nil, nil
@@ -49,26 +51,24 @@ func (c *Client) FollowPagination(ctx context.Context, httpResp *http.Response, 
 		return nil, nil
 	}
 
-	nextLink := parseNextLink(httpResp.Header.Get("Link"))
-	if nextLink == "" {
+	if parseNextLink(linkHeader(httpResp.Header)) == "" {
 		return nil, nil
 	}
 
-	// Require httpResp.Request.URL for same-origin validation.
+	// Require httpResp.Request.URL to resolve a relative Link against.
 	if httpResp.Request == nil || httpResp.Request.URL == nil {
-		return nil, fmt.Errorf("cannot follow pagination: response has no request URL (required for same-origin validation)")
+		return nil, fmt.Errorf("cannot follow pagination: response has no request URL (required to resolve the Link header)")
 	}
-	baseURL := httpResp.Request.URL.String()
+	answeredURL := httpResp.Request.URL.String()
+	// Every page is held to the configured base URL's origin, as a page read's
+	// is (nextPageURL, shared with the page siblings).
+	originURL := c.cfg.BaseURL
 
-	nextURL := resolveURL(baseURL, nextLink)
-
-	parsedURL, err := url.Parse(nextURL)
-	if err != nil || !parsedURL.IsAbs() {
-		return nil, fmt.Errorf("failed to resolve Link header URL %q against %q", nextLink, baseURL)
-	}
-
-	if !isSameOrigin(baseURL, nextURL) {
-		return nil, fmt.Errorf("pagination Link header points to different origin: %s", nextURL)
+	// Resolve the Link against the page it came from and validate same-origin
+	// before making any request.
+	nextURL, err := nextPageURL(answeredURL, originURL, linkHeader(httpResp.Header))
+	if err != nil {
+		return nil, err
 	}
 
 	var allResults []json.RawMessage
@@ -76,8 +76,6 @@ func (c *Client) FollowPagination(ctx context.Context, httpResp *http.Response, 
 	var page int
 
 	for page = 2; page <= c.httpOpts.MaxPages && nextURL != ""; page++ {
-		currentPageURL := nextURL
-
 		resp, err := c.doRequestURL(ctx, "GET", nextURL, nil)
 		if err != nil {
 			return nil, err
@@ -98,14 +96,14 @@ func (c *Client) FollowPagination(ctx context.Context, httpResp *http.Response, 
 			break
 		}
 
-		nextLink = parseNextLink(resp.Headers.Get("Link"))
-		if nextLink == "" {
-			break
+		// Resolved against the URL that answered, held to the configured
+		// origin; "" ends the walk.
+		nextURL, err = nextPageURL(resp.answeredURL, originURL, linkHeader(resp.Headers))
+		if err != nil {
+			return nil, err
 		}
-		nextURL = resolveURL(currentPageURL, nextLink)
-
-		if !isSameOrigin(baseURL, nextURL) {
-			return nil, fmt.Errorf("pagination Link header points to different origin: %s", nextURL)
+		if nextURL == "" {
+			break
 		}
 	}
 

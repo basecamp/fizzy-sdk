@@ -53,7 +53,8 @@ pub fn operation_doc(operation: &Operation) -> String {
     if let Some(page_param) = &operation.page_param {
         let _ = write!(
             doc,
-            "\n\nPaginated: the answer is a page with `{page_param}` as its cursor, and the next one is read with `next_page`."
+            "\n\nPaginated: the answer is a page with `{page_param}` as its cursor, and the next one is read with `next_page`; `{}_page` reads one page at a time.",
+            operation.method_name
         );
     }
     doc

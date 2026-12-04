@@ -56,6 +56,8 @@ Refusing, rather than following with credentials stripped, is deliberate: each p
 - **Kotlin** turns Ktor's redirect following off, on a caller-supplied `HttpClient` too, and follows same-origin `GET`/`HEAD` hops itself as Ktor did. A caller's `HttpClient` that installs `HttpRedirect` explicitly is refused at construction, since that plugin would follow off the origin. An engine the caller configures to follow redirects itself (the Java engine's `followRedirects`, a preconfigured OkHttp client) acts below the SDK and is not covered; Ktor's engines follow none by default.
 - **Rust** builds its client with no redirect policy and refuses a cross-origin hop in its own redirect loop.
 
+A single-page read's continuation (see "Single-page reads" in the README) is checked at both ends: a `Link` off the request's origin is refused before it becomes a continuation, and a continuation passed back in must be an absolute URL on the configured base URL's origin, on the path the call's own path parameters build, or the read fails with a usage error before any request is sent. A persisted continuation is caller-held input, so it is never trusted to choose where credentials go.
+
 ## Concurrency Safety
 
 Each language implementation provides concurrency-safe client instances:

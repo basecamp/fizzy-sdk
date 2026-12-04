@@ -7,6 +7,7 @@
 
 import { BaseService, type FetchResponse } from "../../services/base.js";
 import { ListResult, type PaginationOptions } from "../../pagination.js";
+import type { Page, PageReadOptions } from "../../pagination.js";
 import type { components } from "../schema.js";
 
 export type Notification = components["schemas"]["Notification"];
@@ -36,6 +37,33 @@ export class NotificationsService extends BaseService {
       () => this.client.GET("/notifications.json" as never, {
       } as never),
       options,
+    );
+  }
+
+  /**
+   * Lists the caller's notifications. It takes no read/unread filter: the first page holds up to 100 unread notifications followed by a page of read ones, and later pages hold read ones only. — one page.
+   *
+   * The single-page read of {@link list}: exactly one request, no Link
+   * following. Pass the returned `next` back as `options.continuation` to read
+   * the page after it. An absent or empty continuation reads the first page.
+   * With a continuation set, the request is a GET to exactly that URL.
+   *
+   * @throws {FizzyError} `usage`, before any request is sent, for a continuation
+   * that is not an absolute URL on the configured origin or whose path is not
+   * the one this call's path parameters build (the account's included)
+   */
+  async listPage(options?: PageReadOptions): Promise<Page<Notification>> {
+    return this.requestPage(
+      {
+        service: "Notifications",
+        operation: "ListNotifications",
+        resourceType: "notifications",
+        isMutation: false,
+      },
+      (init) => this.client.GET("/notifications.json" as never, {
+        ...init,
+      } as never),
+      options?.continuation,
     );
   }
 

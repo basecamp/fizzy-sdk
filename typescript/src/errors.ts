@@ -7,7 +7,7 @@
 
 const MAX_ERROR_MESSAGE_LENGTH = 500;
 
-function truncateErrorMessage(s: string, maxLen: number = MAX_ERROR_MESSAGE_LENGTH): string {
+export function truncateErrorMessage(s: string, maxLen: number = MAX_ERROR_MESSAGE_LENGTH): string {
   if (s.length <= maxLen) return s;
   return s.slice(0, maxLen - 3) + "...";
 }

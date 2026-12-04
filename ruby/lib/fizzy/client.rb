@@ -117,6 +117,16 @@ module Fizzy
       @http.paginate(path, params: params, &)
     end
 
+    # Reads one page of a paginated resource with exactly one request (README,
+    # "Single-page reads").
+    # @param path [String] URL path of the first page
+    # @param params [Hash] query parameters of the first request
+    # @param continuation [String, nil] a previous page's +next+; nil or empty reads the first page
+    # @return [Page]
+    def read_page(path, params: {}, continuation: nil)
+      @http.read_page(path, params: params, continuation: continuation)
+    end
+
     # @!group Services
 
     # @return [Services::IdentityService]

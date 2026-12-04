@@ -23,6 +23,9 @@ pub struct Run<'a> {
     /// Follow-on requests for a page other than the one the previous `Link` named. Always
     /// a failure, whatever the SDK made of the answer.
     pub wrong_pages: usize,
+    /// The base URL the client was configured with: the mock server's, whose origin a
+    /// `responseMeta` expectation writes as `{origin}`.
+    pub base_url: &'a str,
 }
 
 /// Every assertion in the case, in order; the first failure is the case's failure. An
@@ -172,7 +175,7 @@ fn check_status_code(run: &Run, assertion: &Assertion) -> Result<(), String> {
             ));
         }
         Ok(Outcome::Response { status, .. }) => i64::from(*status),
-        Ok(Outcome::Items(_)) => {
+        Ok(Outcome::Items(_) | Outcome::Page { .. }) => {
             return Err(format!(
                 "expected status {expected}, but a paginated fetch has no single response"
             ));
@@ -271,11 +274,18 @@ fn check_header_value(run: &Run, assertion: &Assertion) -> Result<(), String> {
     }
 }
 
-/// The first request's path, matched exactly. Fizzy serves some routes with `.json` and
-/// some without, and the fixtures spell each one the way the API takes it.
+/// The path of the request at `index` (the first when absent), matched exactly. Fizzy
+/// serves some routes with `.json` and some without, and the fixtures spell each one the
+/// way the API takes it.
 fn check_request_path(run: &Run, assertion: &Assertion) -> Result<(), String> {
     let expected = expected_string(assertion)?;
-    let record = first_request(run)?;
+    let index = assertion.index.unwrap_or(0);
+    let record = run.recorded.get(index).ok_or_else(|| {
+        format!(
+            "expected a request at index {index}, got {} request(s)",
+            run.recorded.len()
+        )
+    })?;
     if record.path == expected {
         Ok(())
     } else {
@@ -334,6 +344,9 @@ fn check_url_origin(run: &Run, assertion: &Assertion) -> Result<(), String> {
 }
 
 fn check_response_meta(run: &Run, assertion: &Assertion) -> Result<(), String> {
+    if let Ok(Outcome::Page { meta, .. }) = run.outcome {
+        return check_page_meta(run, meta, assertion);
+    }
     let Ok(Outcome::Response { headers, .. }) = run.outcome else {
         return Err(format!(
             "expected a response to read responseMeta.{} from",
@@ -359,6 +372,38 @@ fn check_response_meta(run: &Run, assertion: &Assertion) -> Result<(), String> {
             }
         }
         path => Err(format!("unknown responseMeta path {path:?}")),
+    }
+}
+
+/// What a page read reported, against the expectation with `{origin}` standing for the
+/// configured base URL's origin. `null` compares as null.
+fn check_page_meta(
+    run: &Run,
+    meta: &std::collections::BTreeMap<String, Value>,
+    assertion: &Assertion,
+) -> Result<(), String> {
+    let actual = meta
+        .get(&assertion.path)
+        .ok_or_else(|| format!("unknown responseMeta path {:?}", assertion.path))?;
+    let expected = match &assertion.expected {
+        Value::String(text) => {
+            let origin = Url::parse(run.base_url)
+                .map_err(|error| format!("bad base URL {:?}: {error}", run.base_url))?
+                .origin()
+                .ascii_serialization();
+            Value::String(text.replace("{origin}", &origin))
+        }
+        other => other.clone(),
+    };
+    if values_match(&expected, actual) {
+        Ok(())
+    } else {
+        Err(format!(
+            "expected {} {}, got {}",
+            assertion.path,
+            display(&expected),
+            display(actual)
+        ))
     }
 }
 
@@ -447,10 +492,16 @@ fn check_request_body_field(run: &Run, assertion: &Assertion) -> Result<(), Stri
     }
 }
 
-/// The first request's query, so a retry cannot stand in for the request under test.
-/// An array expectation wants every repeated value, in order.
+/// The query of the request at `index` (the first when absent, so a retry cannot stand in
+/// for the request under test). An array expectation wants every repeated value, in order.
 fn check_request_query_param(run: &Run, assertion: &Assertion) -> Result<(), String> {
-    let record = first_request(run)?;
+    let index = assertion.index.unwrap_or(0);
+    let record = run.recorded.get(index).ok_or_else(|| {
+        format!(
+            "expected a request at index {index}, got {} request(s)",
+            run.recorded.len()
+        )
+    })?;
     let actual: Vec<&str> = record
         .query
         .iter()

@@ -1299,7 +1299,7 @@ pub static LIST_ACCESS_TOKENS: Route = Route {
 ///
 /// Sent up to 3 times, backing off from 1000 ms, when the answer is 429, 500 or 503.
 ///
-/// Paginated: the answer is a page with `page` as its cursor, and the next one is read with `next_page`.
+/// Paginated: the answer is a page with `page` as its cursor, and the next one is read with `next_page`; `list_activities_page` reads one page at a time.
 pub static LIST_ACTIVITIES: Route = Route {
     id: "ListActivities",
     service: "Cards",
@@ -1349,7 +1349,7 @@ pub static LIST_BOARD_ACCESSES: Route = Route {
 ///
 /// Sent up to 3 times, backing off from 1000 ms, when the answer is 429, 500 or 503.
 ///
-/// Paginated: the answer is a page with `page` as its cursor, and the next one is read with `next_page`.
+/// Paginated: the answer is a page with `page` as its cursor, and the next one is read with `next_page`; `list_page` reads one page at a time.
 pub static LIST_BOARDS: Route = Route {
     id: "ListBoards",
     service: "Boards",
@@ -1399,7 +1399,7 @@ pub static LIST_CARD_REACTIONS: Route = Route {
 ///
 /// Sent up to 3 times, backing off from 1000 ms, when the answer is 429, 500 or 503.
 ///
-/// Paginated: the answer is a page with `page` as its cursor, and the next one is read with `next_page`.
+/// Paginated: the answer is a page with `page` as its cursor, and the next one is read with `next_page`; `list_page` reads one page at a time.
 pub static LIST_CARDS: Route = Route {
     id: "ListCards",
     service: "Cards",
@@ -1423,7 +1423,7 @@ pub static LIST_CARDS: Route = Route {
 ///
 /// Sent up to 3 times, backing off from 1000 ms, when the answer is 429, 500 or 503.
 ///
-/// Paginated: the answer is a page with `page` as its cursor, and the next one is read with `next_page`.
+/// Paginated: the answer is a page with `page` as its cursor, and the next one is read with `next_page`; `list_closed_page` reads one page at a time.
 pub static LIST_CLOSED_CARDS: Route = Route {
     id: "ListClosedCards",
     service: "Boards",
@@ -1451,7 +1451,7 @@ pub static LIST_CLOSED_CARDS: Route = Route {
 ///
 /// Sent up to 3 times, backing off from 1000 ms, when the answer is 429, 500 or 503.
 ///
-/// Paginated: the answer is a page with `page` as its cursor, and the next one is read with `next_page`.
+/// Paginated: the answer is a page with `page` as its cursor, and the next one is read with `next_page`; `list_column_cards_page` reads one page at a time.
 pub static LIST_COLUMN_CARDS: Route = Route {
     id: "ListColumnCards",
     service: "Cards",
@@ -1545,7 +1545,7 @@ pub static LIST_COMMENT_REACTIONS: Route = Route {
 ///
 /// Sent up to 3 times, backing off from 1000 ms, when the answer is 429, 500 or 503.
 ///
-/// Paginated: the answer is a page with `page` as its cursor, and the next one is read with `next_page`.
+/// Paginated: the answer is a page with `page` as its cursor, and the next one is read with `next_page`; `list_page` reads one page at a time.
 pub static LIST_COMMENTS: Route = Route {
     id: "ListComments",
     service: "Comments",
@@ -1573,7 +1573,7 @@ pub static LIST_COMMENTS: Route = Route {
 ///
 /// Sent up to 3 times, backing off from 1000 ms, when the answer is 429, 500 or 503.
 ///
-/// Paginated: the answer is a page with `page` as its cursor, and the next one is read with `next_page`.
+/// Paginated: the answer is a page with `page` as its cursor, and the next one is read with `next_page`; `list_page` reads one page at a time.
 pub static LIST_NOTIFICATIONS: Route = Route {
     id: "ListNotifications",
     service: "Notifications",
@@ -1619,7 +1619,7 @@ pub static LIST_PINS: Route = Route {
 ///
 /// Sent up to 3 times, backing off from 1000 ms, when the answer is 429, 500 or 503.
 ///
-/// Paginated: the answer is a page with `page` as its cursor, and the next one is read with `next_page`.
+/// Paginated: the answer is a page with `page` as its cursor, and the next one is read with `next_page`; `list_postponed_page` reads one page at a time.
 pub static LIST_POSTPONED_CARDS: Route = Route {
     id: "ListPostponedCards",
     service: "Boards",
@@ -1673,7 +1673,7 @@ pub static LIST_STEPS: Route = Route {
 ///
 /// Sent up to 3 times, backing off from 1000 ms, when the answer is 429, 500 or 503.
 ///
-/// Paginated: the answer is a page with `page` as its cursor, and the next one is read with `next_page`.
+/// Paginated: the answer is a page with `page` as its cursor, and the next one is read with `next_page`; `list_stream_page` reads one page at a time.
 pub static LIST_STREAM_CARDS: Route = Route {
     id: "ListStreamCards",
     service: "Boards",
@@ -1701,7 +1701,7 @@ pub static LIST_STREAM_CARDS: Route = Route {
 ///
 /// Sent up to 3 times, backing off from 1000 ms, when the answer is 429, 500 or 503.
 ///
-/// Paginated: the answer is a page with `page` as its cursor, and the next one is read with `next_page`.
+/// Paginated: the answer is a page with `page` as its cursor, and the next one is read with `next_page`; `list_page` reads one page at a time.
 pub static LIST_TAGS: Route = Route {
     id: "ListTags",
     service: "Tags",
@@ -1725,7 +1725,7 @@ pub static LIST_TAGS: Route = Route {
 ///
 /// Sent up to 3 times, backing off from 1000 ms, when the answer is 429, 500 or 503.
 ///
-/// Paginated: the answer is a page with `page` as its cursor, and the next one is read with `next_page`.
+/// Paginated: the answer is a page with `page` as its cursor, and the next one is read with `next_page`; `list_page` reads one page at a time.
 pub static LIST_USERS: Route = Route {
     id: "ListUsers",
     service: "Users",
@@ -1749,7 +1749,7 @@ pub static LIST_USERS: Route = Route {
 ///
 /// Sent up to 3 times, backing off from 1000 ms, when the answer is 429, 500 or 503.
 ///
-/// Paginated: the answer is a page with `page` as its cursor, and the next one is read with `next_page`.
+/// Paginated: the answer is a page with `page` as its cursor, and the next one is read with `next_page`; `list_webhook_deliveries_page` reads one page at a time.
 pub static LIST_WEBHOOK_DELIVERIES: Route = Route {
     id: "ListWebhookDeliveries",
     service: "Webhooks",
@@ -2156,7 +2156,7 @@ pub static RESET_JOIN_CODE: Route = Route {
 ///
 /// Sent up to 3 times, backing off from 1000 ms, when the answer is 429, 500 or 503.
 ///
-/// Paginated: the answer is a page with `page` as its cursor, and the next one is read with `next_page`.
+/// Paginated: the answer is a page with `page` as its cursor, and the next one is read with `next_page`; `search_page` reads one page at a time.
 pub static SEARCH_CARDS: Route = Route {
     id: "SearchCards",
     service: "Search",

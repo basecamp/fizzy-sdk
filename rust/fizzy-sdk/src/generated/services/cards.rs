@@ -139,7 +139,7 @@ impl<'a> CardsService<'a> {
     ///
     /// Sent up to 3 times, backing off from 1000 ms, when the answer is 429, 500 or 503.
     ///
-    /// Paginated: the answer is a page with `page` as its cursor, and the next one is read with `next_page`.
+    /// Paginated: the answer is a page with `page` as its cursor, and the next one is read with `next_page`; `list_page` reads one page at a time.
     pub async fn list(&self, params: &ListCardsParams) -> Result<Page<Vec<Card>>, Error> {
         let mut operation = self.scope.operation(&routes::LIST_CARDS, &[])?;
         operation.query_all_optional("board_ids[]", params.board_ids.as_deref());
@@ -158,11 +158,46 @@ impl<'a> CardsService<'a> {
         self.scope.client().send_page(operation).await
     }
 
+    /// `ListCards` — one page of [`Self::list`], and the continuation for the next.
+    ///
+    /// Exactly one request, never followed, plus the retries [`Self::list`] gets. With no
+    /// `continuation`, or an empty one, it reads the first page, the request [`Self::list`]
+    /// sends. Otherwise it sends a GET to the continuation verbatim: pass a page's
+    /// [`Page::next`] back here to read the page after it.
+    /// The query parameters are ignored then, required ones included: the continuation
+    /// carries the query of the read it continues.
+    ///
+    /// A continuation that is not an absolute URL on the client's base URL origin, or whose
+    /// path is not the one this call's account and path parameters build, is refused with a
+    /// usage error before anything is sent, and so is a `Link` naming a next page off the
+    /// request's origin.
+    pub async fn list_page(
+        &self,
+        params: &ListCardsParams,
+        continuation: Option<&str>,
+    ) -> Result<Page<Vec<Card>>, Error> {
+        let mut operation = self.scope.operation(&routes::LIST_CARDS, &[])?;
+        operation.query_all_optional("board_ids[]", params.board_ids.as_deref());
+        operation.query_all_optional("tag_ids[]", params.tag_ids.as_deref());
+        operation.query_all_optional("assignee_ids[]", params.assignee_ids.as_deref());
+        operation.query_all_optional("creator_ids[]", params.creator_ids.as_deref());
+        operation.query_all_optional("closer_ids[]", params.closer_ids.as_deref());
+        operation.query_all_optional("card_ids[]", params.card_ids.as_deref());
+        operation.query_all_optional("column_ids[]", params.column_ids.as_deref());
+        operation.query_optional("indexed_by", params.indexed_by.as_ref());
+        operation.query_optional("sorted_by", params.sorted_by.as_ref());
+        operation.query_optional("assignment_status", params.assignment_status.as_ref());
+        operation.query_optional("creation", params.creation.as_ref());
+        operation.query_optional("closure", params.closure.as_ref());
+        operation.query_all_optional("terms[]", params.terms.as_deref());
+        self.scope.client().read_page(operation, continuation).await
+    }
+
     /// `ListActivities` — `GET /{accountId}/activities.json`.
     ///
     /// Sent up to 3 times, backing off from 1000 ms, when the answer is 429, 500 or 503.
     ///
-    /// Paginated: the answer is a page with `page` as its cursor, and the next one is read with `next_page`.
+    /// Paginated: the answer is a page with `page` as its cursor, and the next one is read with `next_page`; `list_activities_page` reads one page at a time.
     pub async fn list_activities(
         &self,
         params: &ListActivitiesParams,
@@ -173,11 +208,35 @@ impl<'a> CardsService<'a> {
         self.scope.client().send_page(operation).await
     }
 
+    /// `ListActivities` — one page of [`Self::list_activities`], and the continuation for the next.
+    ///
+    /// Exactly one request, never followed, plus the retries [`Self::list_activities`] gets. With no
+    /// `continuation`, or an empty one, it reads the first page, the request [`Self::list_activities`]
+    /// sends. Otherwise it sends a GET to the continuation verbatim: pass a page's
+    /// [`Page::next`] back here to read the page after it.
+    /// The query parameters are ignored then, required ones included: the continuation
+    /// carries the query of the read it continues.
+    ///
+    /// A continuation that is not an absolute URL on the client's base URL origin, or whose
+    /// path is not the one this call's account and path parameters build, is refused with a
+    /// usage error before anything is sent, and so is a `Link` naming a next page off the
+    /// request's origin.
+    pub async fn list_activities_page(
+        &self,
+        params: &ListActivitiesParams,
+        continuation: Option<&str>,
+    ) -> Result<Page<Vec<Activity>>, Error> {
+        let mut operation = self.scope.operation(&routes::LIST_ACTIVITIES, &[])?;
+        operation.query_all_optional("creator_ids[]", params.creator_ids.as_deref());
+        operation.query_all_optional("board_ids[]", params.board_ids.as_deref());
+        self.scope.client().read_page(operation, continuation).await
+    }
+
     /// `ListColumnCards` — `GET /{accountId}/boards/{boardId}/columns/{columnId}/cards.json`.
     ///
     /// Sent up to 3 times, backing off from 1000 ms, when the answer is 429, 500 or 503.
     ///
-    /// Paginated: the answer is a page with `page` as its cursor, and the next one is read with `next_page`.
+    /// Paginated: the answer is a page with `page` as its cursor, and the next one is read with `next_page`; `list_column_cards_page` reads one page at a time.
     pub async fn list_column_cards(
         &self,
         board_id: &str,
@@ -188,6 +247,30 @@ impl<'a> CardsService<'a> {
             .operation(&routes::LIST_COLUMN_CARDS, &[&board_id, &column_id])?;
         operation.resource_id(board_id);
         self.scope.client().send_page(operation).await
+    }
+
+    /// `ListColumnCards` — one page of [`Self::list_column_cards`], and the continuation for the next.
+    ///
+    /// Exactly one request, never followed, plus the retries [`Self::list_column_cards`] gets. With no
+    /// `continuation`, or an empty one, it reads the first page, the request [`Self::list_column_cards`]
+    /// sends. Otherwise it sends a GET to the continuation verbatim: pass a page's
+    /// [`Page::next`] back here to read the page after it.
+    ///
+    /// A continuation that is not an absolute URL on the client's base URL origin, or whose
+    /// path is not the one this call's account and path parameters build, is refused with a
+    /// usage error before anything is sent, and so is a `Link` naming a next page off the
+    /// request's origin.
+    pub async fn list_column_cards_page(
+        &self,
+        board_id: &str,
+        column_id: &str,
+        continuation: Option<&str>,
+    ) -> Result<Page<Vec<Card>>, Error> {
+        let mut operation = self
+            .scope
+            .operation(&routes::LIST_COLUMN_CARDS, &[&board_id, &column_id])?;
+        operation.resource_id(board_id);
+        self.scope.client().read_page(operation, continuation).await
     }
 
     /// `MarkCardRead` — `POST /{accountId}/cards/{cardNumber}/reading.json`.

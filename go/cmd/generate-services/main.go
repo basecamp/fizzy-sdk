@@ -42,10 +42,17 @@ type Operation struct {
 	Pagination *json.RawMessage       `json:"x-fizzy-pagination"`
 }
 
+// PaginationTrait is the x-fizzy-pagination extension: the style of a
+// paginated operation ("link" for Link rel="next" pagination).
+type PaginationTrait struct {
+	Style string `json:"style"`
+}
+
 type Parameter struct {
-	Name   string `json:"name"`
-	In     string `json:"in"`
-	Schema struct {
+	Name     string `json:"name"`
+	In       string `json:"in"`
+	Required bool   `json:"required"`
+	Schema   struct {
 		Type string `json:"type"`
 	} `json:"schema"`
 }
@@ -55,6 +62,7 @@ type QueryParam struct {
 	Name       string // original name from spec, e.g. "include_read"
 	GoName     string // Go parameter name, e.g. "includeRead"
 	SchemaType string // JSON schema type, e.g. "boolean", "string", "integer"
+	Required   bool   // the operation requires it (a page sibling needs it only without a continuation)
 }
 
 type ResponseDef struct {
@@ -99,8 +107,9 @@ type ParsedOp struct {
 	ResponseGoType  string // e.g. "generated.Board" (resolved at parse time)
 	ResponseIsList  bool   // true for []generated.Board
 	HasPagination   bool
-	NoRetry         bool // true for non-POST operations with retry_on: null
-	IdempotentPost  bool // true for POST operations marked idempotent in behavior model
+	PaginationStyle string // x-fizzy-pagination style, e.g. "link"
+	NoRetry         bool   // true for non-POST operations with retry_on: null
+	IdempotentPost  bool   // true for POST operations marked idempotent in behavior model
 }
 
 // SchemaDef is a minimal representation of a JSON Schema definition used
@@ -568,6 +577,10 @@ func generateServiceFile(svc ServiceDef) string {
 	for _, op := range ops {
 		buf.WriteString("\n")
 		buf.WriteString(generateMethod(svc.Name, op))
+		if hasPageSibling(op) {
+			buf.WriteString("\n")
+			buf.WriteString(generatePageSibling(svc.Name, op))
+		}
 	}
 
 	return buf.String()
@@ -611,35 +624,13 @@ func generateMethod(serviceName string, op ParsedOp) string {
 	}
 
 	// Build method signature
-	sigParams := []string{"ctx context.Context"}
-
-	// For paginated List methods, use the path-string pattern.
-	// If the paginated list also has path params (e.g. ListComments needs cardNumber),
-	// include those params before the path param.
-	isPaginatedList := op.HasPagination && strings.HasPrefix(methodName, "List")
-	if isPaginatedList {
-		for _, gp := range goParams {
-			sigParams = append(sigParams, gp+" string")
-		}
-		sigParams = append(sigParams, "path string")
-	} else {
-		for _, gp := range goParams {
-			sigParams = append(sigParams, gp+" string")
-		}
+	params := methodParams(serviceName, op)
+	sigParams := make([]string, 0, len(params)+1)
+	sigParams = append(sigParams, "ctx context.Context")
+	for _, p := range params {
+		sigParams = append(sigParams, p.Name+" "+p.Type)
 	}
-
-	// Query parameters (only for non-paginated operations; paginated use path string)
-	if !isPaginatedList && len(op.QueryParams) > 0 {
-		for _, qp := range op.QueryParams {
-			sigParams = append(sigParams, qp.GoName+" "+queryParamGoType(qp.SchemaType))
-		}
-	}
-
-	// Request body parameter
-	if op.HasRequestBody && op.BodyRefName != "" {
-		reqType := requestTypeName(op.BodyRefName)
-		sigParams = append(sigParams, "req *generated."+reqType)
-	}
+	isPaginatedList := isPaginatedListMethod(serviceName, op)
 
 	var returnType string
 	if returnsData && op.ResponseGoType != "" {
@@ -672,6 +663,220 @@ func generateMethod(serviceName string, op ParsedOp) string {
 
 	buf.WriteString("}\n")
 	return buf.String()
+}
+
+// goParam is one parameter of a generated method, after ctx.
+type goParam struct {
+	Name string
+	Type string
+}
+
+// isPaginatedListMethod reports whether op is generated with the path-string
+// pattern: a paginated operation whose method name starts with "List".
+func isPaginatedListMethod(serviceName string, op ParsedOp) bool {
+	return op.HasPagination && strings.HasPrefix(deriveMethodName(op.OperationID, serviceName), "List")
+}
+
+// methodParams returns the parameters of op's generated method after ctx, in
+// order. Both the method and its page sibling are built from it, so the
+// sibling's arguments are the list method's, plus a continuation.
+func methodParams(serviceName string, op ParsedOp) []goParam {
+	path := op.Path
+	skipParams := map[string]bool{}
+	if isAccountScoped(serviceName) {
+		path = stripAccountPrefix(path)
+		skipParams["accountId"] = true
+	}
+	_, pathParamNames := goFormatPath(path, skipParams)
+
+	params := make([]goParam, 0, len(pathParamNames)+len(op.QueryParams)+2)
+	for _, p := range pathParamNames {
+		params = append(params, goParam{Name: paramToGoName(p), Type: "string"})
+	}
+
+	// For paginated List methods, use the path-string pattern, after any path
+	// params (e.g. ListComments needs cardNumber). Query parameters are only
+	// for the other operations; paginated lists carry them in the path string.
+	if isPaginatedListMethod(serviceName, op) {
+		params = append(params, goParam{Name: "path", Type: "string"})
+	} else {
+		for _, qp := range op.QueryParams {
+			params = append(params, goParam{Name: qp.GoName, Type: queryParamGoType(qp.SchemaType)})
+		}
+	}
+
+	if op.HasRequestBody && op.BodyRefName != "" {
+		params = append(params, goParam{Name: "req", Type: "*generated." + requestTypeName(op.BodyRefName)})
+	}
+	return params
+}
+
+// ---------------------------------------------------------------------------
+// Page siblings (README, "Single-page reads")
+// ---------------------------------------------------------------------------
+
+// hasPageSibling reports whether op gets a page sibling: a GET whose
+// x-fizzy-pagination style is "link" and whose response is a typed list.
+func hasPageSibling(op ParsedOp) bool {
+	return op.PaginationStyle == "link" && op.HTTPMethod == "GET" &&
+		op.ResponseIsList && op.ResponseGoType != ""
+}
+
+// pageSiblingName is the page sibling's method name: the list method's name
+// with "Page" appended.
+func pageSiblingName(serviceName string, op ParsedOp) string {
+	return deriveMethodName(op.OperationID, serviceName) + "Page"
+}
+
+// checkPageSiblings refuses generation when a page sibling's name collides
+// with any other method of its service, generated method or sibling. Every
+// name is collected before any is compared, so the result does not depend on
+// the order operations are emitted in.
+func checkPageSiblings(services map[string]*ServiceDef) error {
+	names := make([]string, 0, len(services))
+	for name := range services {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	for _, svcName := range names {
+		svc := services[svcName]
+		methods := map[string]string{}
+		for _, op := range svc.Operations {
+			methods[deriveMethodName(op.OperationID, svcName)] = op.OperationID
+		}
+		siblings := map[string]string{}
+		ops := make([]ParsedOp, len(svc.Operations))
+		copy(ops, svc.Operations)
+		sort.Slice(ops, func(i, j int) bool { return ops[i].OperationID < ops[j].OperationID })
+		for _, op := range ops {
+			if !hasPageSibling(op) {
+				continue
+			}
+			sibling := pageSiblingName(svcName, op)
+			if other, ok := methods[sibling]; ok {
+				return fmt.Errorf("%sService: page sibling %s of %s collides with the method %s generates",
+					svcName, sibling, op.OperationID, other)
+			}
+			if other, ok := siblings[sibling]; ok {
+				return fmt.Errorf("%sService: page sibling %s of %s collides with the page sibling of %s",
+					svcName, sibling, op.OperationID, other)
+			}
+			siblings[sibling] = op.OperationID
+		}
+	}
+	return nil
+}
+
+// generatePageSibling emits op's page sibling: the list method's arguments
+// plus a continuation, returning one *Page of the list's item type.
+func generatePageSibling(serviceName string, op ParsedOp) string {
+	var buf strings.Builder
+
+	methodName := deriveMethodName(op.OperationID, serviceName)
+	sibling := pageSiblingName(serviceName, op)
+	params := methodParams(serviceName, op)
+	hasPath := isPaginatedListMethod(serviceName, op)
+
+	sigParams := make([]string, 0, len(params)+2)
+	sigParams = append(sigParams, "ctx context.Context")
+	callArgs := make([]string, 0, len(params)+1)
+	callArgs = append(callArgs, "ctx")
+	for _, p := range params {
+		sigParams = append(sigParams, p.Name+" "+p.Type)
+		callArgs = append(callArgs, p.Name)
+	}
+	sigParams = append(sigParams, "continuation string")
+
+	// The walk's required query parameters. Each is a pointer in both
+	// signatures, so optional in the sibling's; the sibling needs it only for
+	// the first page, where the walk's own request carries it.
+	var required []QueryParam
+	if !hasPath {
+		for _, qp := range op.QueryParams {
+			if qp.Required {
+				required = append(required, qp)
+			}
+		}
+	}
+	var pathArgs []string
+	for _, p := range params {
+		if p.Type == "string" {
+			pathArgs = append(pathArgs, p.Name)
+		}
+	}
+	builtFrom := "this call's account"
+	if !isAccountScoped(serviceName) {
+		builtFrom = "this call"
+	}
+	if len(pathArgs) > 0 {
+		builtFrom += " and " + joinWords(pathArgs)
+	}
+
+	fmt.Fprintf(&buf, "// %s reads one page of what %s reads: exactly one request, that page's\n", sibling, methodName)
+	buf.WriteString("// items, and a continuation for the page after it (README, \"Single-page\n")
+	buf.WriteString("// reads\"). An empty continuation means the first page: the request\n")
+	fmt.Fprintf(&buf, "// %s sends. A non-empty continuation, a previous Page.Next, is fetched\n", methodName)
+	buf.WriteString("// verbatim, its own query standing in for any filters. It must be an\n")
+	buf.WriteString("// absolute URL on the client's base-URL origin whose path is the path of\n")
+	fmt.Fprintf(&buf, "// the first page's request, built from %s (query aside):\n", builtFrom)
+	buf.WriteString("// a continuation whose path is not the one these arguments build (another\n")
+	fmt.Fprintf(&buf, "// list, operation or account) is refused. %s fails either way with a\n", sibling)
+	buf.WriteString("// usage error before any request.\n")
+	if len(required) > 0 {
+		names := make([]string, len(required))
+		for i, qp := range required {
+			names[i] = qp.GoName
+		}
+		verb := "is"
+		if len(names) > 1 {
+			verb = "are"
+		}
+		ignored := "it is"
+		if len(names) > 1 {
+			ignored = "they are"
+		}
+		fmt.Fprintf(&buf, "// %s %s required only without a continuation: nil there is a usage error\n", joinWords(names), verb)
+		fmt.Fprintf(&buf, "// before any request; with a continuation %s ignored.\n", ignored)
+	}
+	if hasPath {
+		buf.WriteString("// path must be an API path, not an absolute URL, continuation or not: a URL\n")
+		buf.WriteString("// is read only as a continuation, whose origin and path are checked.\n")
+	}
+
+	clientExpr := "s.client"
+	if isAccountScoped(serviceName) {
+		clientExpr = "s.client.parent"
+	}
+	itemType := op.ResponseGoType
+
+	fmt.Fprintf(&buf, "func (s *%sService) %s(%s) (*Page[%s], error) {\n",
+		serviceName, sibling, strings.Join(sigParams, ", "), itemType)
+	if hasPath {
+		buf.WriteString("\tif err := checkPagePath(path); err != nil {\n\t\treturn nil, err\n\t}\n")
+	}
+	for _, qp := range required {
+		fmt.Fprintf(&buf, "\tif continuation == \"\" && %s == nil {\n", qp.GoName)
+		fmt.Fprintf(&buf, "\t\treturn nil, ErrUsage(%q)\n", sibling+": "+qp.GoName+" is required without a continuation")
+		buf.WriteString("\t}\n")
+	}
+	if op.NoRetry {
+		buf.WriteString("\tctx = WithNoRetry(ctx)\n")
+	}
+	fmt.Fprintf(&buf, "\treturn readPage(ctx, %s, continuation, func(ctx context.Context) ([]%s, *Response, error) {\n",
+		clientExpr, itemType)
+	fmt.Fprintf(&buf, "\t\treturn s.%s(%s)\n", methodName, strings.Join(callArgs, ", "))
+	buf.WriteString("\t})\n")
+	buf.WriteString("}\n")
+	return buf.String()
+}
+
+// joinWords joins names as prose: "a", "a and b", "a, b and c".
+func joinWords(names []string) string {
+	if len(names) <= 1 {
+		return strings.Join(names, "")
+	}
+	return strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1]
 }
 
 func generateDocComment(methodName, serviceName string, op ParsedOp) string {
@@ -1030,6 +1235,7 @@ func main() {
 						Name:       p.Name,
 						GoName:     snakeToCamel(p.Name),
 						SchemaType: p.Schema.Type,
+						Required:   p.Required,
 					})
 				}
 			}
@@ -1068,6 +1274,13 @@ func main() {
 
 			// Pagination
 			parsed.HasPagination = op.Pagination != nil
+			if op.Pagination != nil {
+				var trait PaginationTrait
+				if err := json.Unmarshal(*op.Pagination, &trait); err != nil {
+					log.Fatalf("parsing x-fizzy-pagination of %s: %v", op.OperationID, err)
+				}
+				parsed.PaginationStyle = trait.Style
+			}
 
 			// NoRetry: non-POST operations with retry_on: null in behavior model
 			if parsed.HTTPMethod != "POST" {
@@ -1092,6 +1305,11 @@ func main() {
 			}
 			services[svcName].Operations = append(services[svcName].Operations, parsed)
 		}
+	}
+
+	// Refuse a page sibling whose name collides before writing any file.
+	if err := checkPageSiblings(services); err != nil {
+		log.Fatalf("page siblings: %v", err)
 	}
 
 	// Generate service files

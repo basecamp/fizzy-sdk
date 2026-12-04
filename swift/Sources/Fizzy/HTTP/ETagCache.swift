@@ -7,9 +7,12 @@ import Foundation
 package final class ETagCache: Sendable {
     package static let defaultMaxEntries = 1000
 
-    private struct Entry: Sendable {
-        let etag: String
-        let data: Data
+    /// One cached response: its ETag, body and the body-describing headers
+    /// (`Link`, `X-Total-Count`), always read and written together.
+    package struct Entry: Sendable, Equatable {
+        package let etag: String
+        package let data: Data
+        package let headers: [String: String]
     }
 
     private let lock = NSLock()
@@ -36,8 +39,51 @@ package final class ETagCache: Sendable {
         }
     }
 
-    /// Stores a response with its ETag for a URL.
-    package func store(url: String, data: Data, etag: String) {
+    /// Returns the whole cached entry for a URL (ETag, body and headers as
+    /// one snapshot), or nil if not cached.
+    package func entry(for url: String) -> Entry? {
+        lock.withLock {
+            entries[url]
+        }
+    }
+
+    /// Revalidates `snapshot`, the entry a conditional GET sent the ETag of,
+    /// on its 304: each of `headerNames` takes the 304's value when it sent
+    /// one, else keeps the snapshot's; a non-empty ETag likewise. Returns the
+    /// merge, which answers the request. A merge that changed anything is
+    /// stored back, so a later 304 restores the latest continuation rather
+    /// than the first 200's, but only over the snapshot itself: an entry a
+    /// concurrent 200 or 304 stored since is newer than this 304 and keeps its
+    /// place, even under the same ETag, so the whole entry is compared.
+    ///
+    /// - Parameter notModifiedValue: the 304's own value for a header name
+    ///   (looked up case-insensitively by the caller), or nil.
+    package func revalidate(
+        url: String, snapshot: Entry, etag: String?, headerNames: [String],
+        notModifiedValue: (String) -> String?
+    ) -> Entry {
+        var headers: [String: String] = [:]
+        for name in headerNames {
+            if let value = notModifiedValue(name) ?? snapshot.headers[name] {
+                headers[name] = value
+            }
+        }
+        let freshETag = etag.flatMap { $0.isEmpty ? nil : $0 }
+        let merged = Entry(etag: freshETag ?? snapshot.etag, data: snapshot.data, headers: headers)
+        if merged != snapshot {
+            lock.withLock {
+                if entries[url] == snapshot {
+                    entries[url] = merged
+                }
+            }
+        }
+        return merged
+    }
+
+    /// Stores a response with its ETag for a URL, plus any headers that
+    /// describe the body (`Link`, `X-Total-Count`) so a 304 that omits them
+    /// can still be read as the page it stands for.
+    package func store(url: String, data: Data, etag: String, headers: [String: String] = [:]) {
         lock.withLock {
             let isUpdate = entries[url] != nil
 
@@ -52,7 +98,7 @@ package final class ETagCache: Sendable {
                 insertionOrder.removeFirst()
             }
 
-            entries[url] = Entry(etag: etag, data: data)
+            entries[url] = Entry(etag: etag, data: data, headers: headers)
             insertionOrder.append(url)
         }
     }

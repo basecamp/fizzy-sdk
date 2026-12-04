@@ -221,9 +221,11 @@ func (t *loggingTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	}()
 
 	if t.client.logger != nil {
+		// The log line never carries the query: a continuation's can hold a
+		// token. The hooks see displayURL, unchanged.
 		t.client.logger.Debug("http request",
 			"method", req.Method,
-			"url", displayURL)
+			"url", projectURL(displayURL, !projected))
 	}
 
 	resp, err := t.inner.RoundTrip(req)

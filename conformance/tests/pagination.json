@@ -57,5 +57,792 @@
       { "type": "noError" }
     ],
     "tags": ["pagination", "link-header"]
+  },
+  {
+    "name": "A page read issues one request and returns the next continuation",
+    "description": "The page sibling of a link-paginated list sends exactly one request, does not follow Link rel=next, and hands back the next page's absolute URL, resolved against the response URL, as its continuation. Fizzy sends no X-Total-Count, so totalCount is null (README, Single-page reads).",
+    "operation": "ListBoardsPage",
+    "method": "GET",
+    "path": "/{accountId}/boards.json",
+    "pathParams": { "accountId": "999" },
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": { "Content-Type": "application/json", "Link": "</999/boards.json?page=2>; rel=\"next\"" },
+        "body": [
+          {
+            "id": "1",
+            "name": "Board 1",
+            "all_access": true,
+            "created_at": "2026-01-01T00:00:00Z",
+            "url": "https://fizzy.do/999/boards/1"
+          },
+          {
+            "id": "2",
+            "name": "Board 2",
+            "all_access": true,
+            "created_at": "2026-01-01T00:00:00Z",
+            "url": "https://fizzy.do/999/boards/2"
+          }
+        ]
+      },
+      {
+        "status": 200,
+        "headers": { "Content-Type": "application/json" },
+        "body": [
+          {
+            "id": "1",
+            "name": "Board 1",
+            "all_access": true,
+            "created_at": "2026-01-01T00:00:00Z",
+            "url": "https://fizzy.do/999/boards/1"
+          }
+        ]
+      }
+    ],
+    "assertions": [
+      { "type": "requestCount", "expected": 1 },
+      { "type": "noError" },
+      { "type": "responseMeta", "path": "itemCount", "expected": 2 },
+      { "type": "responseMeta", "path": "hasNext", "expected": true },
+      { "type": "responseMeta", "path": "next", "expected": "{origin}/999/boards.json?page=2" },
+      { "type": "responseMeta", "path": "totalCount", "expected": null }
+    ],
+    "tags": ["pagination", "page-read", "link-header", "continuation"]
+  },
+  {
+    "name": "A relative next link resolves against the response URL",
+    "description": "A Link target with no leading slash resolves against the URL the response answered, as RFC 3986 reference resolution does, so the continuation is the sibling path, not a path under the origin root.",
+    "operation": "ListBoardsPage",
+    "method": "GET",
+    "path": "/{accountId}/boards.json",
+    "pathParams": { "accountId": "999" },
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": { "Content-Type": "application/json", "Link": "<boards.json?page=2>; rel=\"next\"" },
+        "body": [
+          {
+            "id": "1",
+            "name": "Board 1",
+            "all_access": true,
+            "created_at": "2026-01-01T00:00:00Z",
+            "url": "https://fizzy.do/999/boards/1"
+          }
+        ]
+      }
+    ],
+    "assertions": [
+      { "type": "requestCount", "expected": 1 },
+      { "type": "noError" },
+      { "type": "responseMeta", "path": "next", "expected": "{origin}/999/boards.json?page=2" }
+    ],
+    "tags": ["pagination", "page-read", "link-header", "continuation"]
+  },
+  {
+    "name": "A page read of the last page has no continuation",
+    "description": "With no Link rel=next the page read reports no next page.",
+    "operation": "ListBoardsPage",
+    "method": "GET",
+    "path": "/{accountId}/boards.json",
+    "pathParams": { "accountId": "999" },
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": { "Content-Type": "application/json" },
+        "body": [
+          {
+            "id": "1",
+            "name": "Board 1",
+            "all_access": true,
+            "created_at": "2026-01-01T00:00:00Z",
+            "url": "https://fizzy.do/999/boards/1"
+          }
+        ]
+      }
+    ],
+    "assertions": [
+      { "type": "requestCount", "expected": 1 },
+      { "type": "noError" },
+      { "type": "responseMeta", "path": "itemCount", "expected": 1 },
+      { "type": "responseMeta", "path": "hasNext", "expected": false },
+      { "type": "responseMeta", "path": "next", "expected": null },
+      { "type": "responseMeta", "path": "totalCount", "expected": null }
+    ],
+    "tags": ["pagination", "page-read", "continuation"]
+  },
+  {
+    "name": "A page read reports X-Total-Count when the response carries one",
+    "description": "Fizzy does not send X-Total-Count today. When a response does carry one, the page read reports it as totalCount, so the page has the same shape as the other 37signals SDKs' pages.",
+    "operation": "ListBoardsPage",
+    "method": "GET",
+    "path": "/{accountId}/boards.json",
+    "pathParams": { "accountId": "999" },
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": { "Content-Type": "application/json", "X-Total-Count": "42" },
+        "body": [
+          {
+            "id": "1",
+            "name": "Board 1",
+            "all_access": true,
+            "created_at": "2026-01-01T00:00:00Z",
+            "url": "https://fizzy.do/999/boards/1"
+          }
+        ]
+      }
+    ],
+    "assertions": [
+      { "type": "requestCount", "expected": 1 },
+      { "type": "noError" },
+      { "type": "responseMeta", "path": "totalCount", "expected": 42 }
+    ],
+    "tags": ["pagination", "page-read", "total-count"]
+  },
+  {
+    "name": "Following a continuation fetches the page it names",
+    "description": "The runner reads the first page, then calls the page sibling once more with the first page's continuation passed through its string form. The second request goes to the continuation's path, and its query is the continuation's own: a page number the walk's own counter would not produce next, so a continuation rebuilt from the operation's parameters, or sent without its query, fails (README, Single-page reads).",
+    "operation": "ListBoardsPage",
+    "method": "GET",
+    "path": "/{accountId}/boards.json",
+    "pathParams": { "accountId": "999" },
+    "followNext": 1,
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": { "Content-Type": "application/json", "Link": "</999/boards.json?page=7>; rel=\"next\"" },
+        "body": [
+          {
+            "id": "1",
+            "name": "Board 1",
+            "all_access": true,
+            "created_at": "2026-01-01T00:00:00Z",
+            "url": "https://fizzy.do/999/boards/1"
+          },
+          {
+            "id": "2",
+            "name": "Board 2",
+            "all_access": true,
+            "created_at": "2026-01-01T00:00:00Z",
+            "url": "https://fizzy.do/999/boards/2"
+          }
+        ]
+      },
+      {
+        "status": 200,
+        "headers": { "Content-Type": "application/json" },
+        "body": [
+          {
+            "id": "1",
+            "name": "Board 1",
+            "all_access": true,
+            "created_at": "2026-01-01T00:00:00Z",
+            "url": "https://fizzy.do/999/boards/1"
+          }
+        ]
+      }
+    ],
+    "assertions": [
+      { "type": "requestCount", "expected": 2 },
+      { "type": "noError" },
+      { "type": "requestPath", "index": 0, "expected": "/999/boards.json" },
+      { "type": "requestPath", "index": 1, "expected": "/999/boards.json" },
+      { "type": "requestQueryParam", "index": 1, "path": "page", "expected": "7" },
+      { "type": "responseMeta", "path": "itemCount", "expected": 1 },
+      { "type": "responseMeta", "path": "hasNext", "expected": false }
+    ],
+    "tags": ["pagination", "page-read", "continuation"]
+  },
+  {
+    "name": "A page read of an operation with path parameters builds its first request from them",
+    "description": "With no continuation, the page sibling sends the same first request its walking method would, path parameters included.",
+    "operation": "ListColumnCardsPage",
+    "method": "GET",
+    "path": "/{accountId}/boards/{boardId}/columns/{columnId}/cards.json",
+    "pathParams": { "accountId": "999", "boardId": "b1", "columnId": "c1" },
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json",
+          "Link": "</999/boards/b1/columns/c1/cards.json?page=2>; rel=\"next\""
+        },
+        "body": []
+      }
+    ],
+    "assertions": [
+      { "type": "requestCount", "expected": 1 },
+      { "type": "noError" },
+      { "type": "requestPath", "index": 0, "expected": "/999/boards/b1/columns/c1/cards.json" },
+      { "type": "responseMeta", "path": "itemCount", "expected": 0 },
+      { "type": "responseMeta", "path": "hasNext", "expected": true },
+      {
+        "type": "responseMeta",
+        "path": "next",
+        "expected": "{origin}/999/boards/b1/columns/c1/cards.json?page=2"
+      }
+    ],
+    "tags": ["pagination", "page-read", "continuation"]
+  },
+  {
+    "name": "A page read refuses a cross-origin next link",
+    "description": "A Link rel=next off the request's origin is refused when the continuation is produced, as the walk refuses to follow it, so no continuation a caller persists can name another origin. The error is the one each SDK's walk raises for a cross-origin Link, which the fixture does not pin; each SDK's own tests assert that the read fails.",
+    "operation": "ListBoardsPage",
+    "method": "GET",
+    "path": "/{accountId}/boards.json",
+    "pathParams": { "accountId": "999" },
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json",
+          "Link": "<https://evil.example.com/999/boards.json?page=2>; rel=\"next\""
+        },
+        "body": [
+          {
+            "id": "1",
+            "name": "Board 1",
+            "all_access": true,
+            "created_at": "2026-01-01T00:00:00Z",
+            "url": "https://fizzy.do/999/boards/1"
+          }
+        ]
+      }
+    ],
+    "assertions": [{ "type": "requestCount", "expected": 1 }, { "type": "urlOrigin", "expected": "rejected" }],
+    "tags": ["pagination", "page-read", "security", "cross-origin"]
+  },
+  {
+    "name": "A cross-origin continuation is refused before any request",
+    "description": "A persisted continuation is caller-held input. One whose origin is not the configured base URL's is refused with a usage error before any request is sent, so credentials never leave for it.",
+    "operation": "ListBoardsPage",
+    "method": "GET",
+    "path": "/{accountId}/boards.json",
+    "pathParams": { "accountId": "999" },
+    "continuation": "https://evil.example.com/999/boards.json?page=2",
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": { "Content-Type": "application/json" },
+        "body": [
+          {
+            "id": "1",
+            "name": "Board 1",
+            "all_access": true,
+            "created_at": "2026-01-01T00:00:00Z",
+            "url": "https://fizzy.do/999/boards/1"
+          }
+        ]
+      }
+    ],
+    "assertions": [{ "type": "requestCount", "expected": 0 }, { "type": "errorCode", "expected": "usage" }],
+    "tags": ["pagination", "page-read", "security", "cross-origin", "continuation"]
+  },
+  {
+    "name": "A relative continuation is refused before any request",
+    "description": "A continuation is an absolute URL. One with no scheme or host cannot be checked against the configured origin, so it is refused with a usage error before any request rather than resolved against anything.",
+    "operation": "ListBoardsPage",
+    "method": "GET",
+    "path": "/{accountId}/boards.json",
+    "pathParams": { "accountId": "999" },
+    "continuation": "/999/boards.json?page=2",
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": { "Content-Type": "application/json" },
+        "body": [
+          {
+            "id": "1",
+            "name": "Board 1",
+            "all_access": true,
+            "created_at": "2026-01-01T00:00:00Z",
+            "url": "https://fizzy.do/999/boards/1"
+          }
+        ]
+      }
+    ],
+    "assertions": [{ "type": "requestCount", "expected": 0 }, { "type": "errorCode", "expected": "usage" }],
+    "tags": ["pagination", "page-read", "security", "continuation"]
+  },
+  {
+    "name": "A continuation on another local origin is refused before any request",
+    "description": "Same-origin compares scheme, host and port. A continuation on the configured host but another port is another origin, so it is refused with a usage error before any request is sent.",
+    "operation": "ListBoardsPage",
+    "method": "GET",
+    "path": "/{accountId}/boards.json",
+    "pathParams": { "accountId": "999" },
+    "continuation": "http://localhost:1/999/boards.json?page=2",
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": { "Content-Type": "application/json" },
+        "body": [
+          {
+            "id": "1",
+            "name": "Board 1",
+            "all_access": true,
+            "created_at": "2026-01-01T00:00:00Z",
+            "url": "https://fizzy.do/999/boards/1"
+          }
+        ]
+      }
+    ],
+    "assertions": [{ "type": "requestCount", "expected": 0 }, { "type": "errorCode", "expected": "usage" }],
+    "tags": ["pagination", "page-read", "security", "cross-origin", "continuation"]
+  },
+  {
+    "name": "An empty continuation reads the first page",
+    "description": "An empty continuation is the same as none: the page sibling sends the first request the walking operation sends, and returns that page.",
+    "operation": "ListBoardsPage",
+    "method": "GET",
+    "path": "/{accountId}/boards.json",
+    "pathParams": { "accountId": "999" },
+    "continuation": "",
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": { "Content-Type": "application/json" },
+        "body": [
+          {
+            "id": "1",
+            "name": "Board 1",
+            "all_access": true,
+            "created_at": "2026-01-01T00:00:00Z",
+            "url": "https://fizzy.do/999/boards/1"
+          }
+        ]
+      }
+    ],
+    "assertions": [
+      { "type": "requestCount", "expected": 1 },
+      { "type": "noError" },
+      { "type": "requestPath", "index": 0, "expected": "/999/boards.json" },
+      { "type": "responseMeta", "path": "hasNext", "expected": false }
+    ],
+    "tags": ["pagination", "page-read", "continuation"]
+  },
+  {
+    "name": "A next link to another path is refused when it is followed",
+    "description": "The continuation a page read hands out is followed only on the path the call's own parameters build. A next link naming another path on the same origin is handed out as the response gave it, and refused with a usage error, before any request, when it is passed back with the same parameters (README, Single-page reads, step 2c).",
+    "operation": "ListBoardsPage",
+    "method": "GET",
+    "path": "/{accountId}/boards.json",
+    "pathParams": {
+      "accountId": "999"
+    },
+    "followNext": 1,
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json",
+          "Link": "</999/boards/archive.json?page=2>; rel=\"next\""
+        },
+        "body": [
+          {
+            "id": "1",
+            "name": "Board 1",
+            "all_access": true,
+            "created_at": "2026-01-01T00:00:00Z",
+            "url": "https://fizzy.do/999/boards/1"
+          }
+        ]
+      },
+      {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": [
+          {
+            "id": "1",
+            "name": "Board 1",
+            "all_access": true,
+            "created_at": "2026-01-01T00:00:00Z",
+            "url": "https://fizzy.do/999/boards/1"
+          }
+        ]
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 1
+      },
+      {
+        "type": "errorCode",
+        "expected": "usage"
+      }
+    ],
+    "tags": [
+      "pagination",
+      "page-read",
+      "security",
+      "continuation"
+    ]
+  },
+  {
+    "name": "A continuation from another operation is refused before any request",
+    "description": "A continuation on the configured origin whose path is another operation's (cards, passed to the boards page sibling) is refused with a usage error and no request, rather than read and decoded as this operation's page. {origin} in the continuation stands for the mock server's origin.",
+    "operation": "ListBoardsPage",
+    "method": "GET",
+    "path": "/{accountId}/boards.json",
+    "pathParams": {
+      "accountId": "999"
+    },
+    "continuation": "{origin}/999/cards.json?page=2",
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": [
+          {
+            "id": "1",
+            "name": "Board 1",
+            "all_access": true,
+            "created_at": "2026-01-01T00:00:00Z",
+            "url": "https://fizzy.do/999/boards/1"
+          }
+        ]
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 0
+      },
+      {
+        "type": "errorCode",
+        "expected": "usage"
+      }
+    ],
+    "tags": [
+      "pagination",
+      "page-read",
+      "security",
+      "continuation"
+    ]
+  },
+  {
+    "name": "A continuation from another account is refused before any request",
+    "description": "The account id is part of the path, so a continuation saved under one account and passed to a client for another is refused with a usage error and no request.",
+    "operation": "ListBoardsPage",
+    "method": "GET",
+    "path": "/{accountId}/boards.json",
+    "pathParams": {
+      "accountId": "999"
+    },
+    "continuation": "{origin}/1000/boards.json?page=2",
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": [
+          {
+            "id": "1",
+            "name": "Board 1",
+            "all_access": true,
+            "created_at": "2026-01-01T00:00:00Z",
+            "url": "https://fizzy.do/999/boards/1"
+          }
+        ]
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 0
+      },
+      {
+        "type": "errorCode",
+        "expected": "usage"
+      }
+    ],
+    "tags": [
+      "pagination",
+      "page-read",
+      "security",
+      "continuation"
+    ]
+  },
+  {
+    "name": "A continuation for another column is refused before any request",
+    "description": "A continuation saved from one column's cards and passed with another column's path parameters is refused with a usage error and no request: the path the call's own path parameters build is the one a continuation must name.",
+    "operation": "ListColumnCardsPage",
+    "method": "GET",
+    "path": "/{accountId}/boards/{boardId}/columns/{columnId}/cards.json",
+    "pathParams": {
+      "accountId": "999",
+      "boardId": "b1",
+      "columnId": "c1"
+    },
+    "continuation": "{origin}/999/boards/b1/columns/c2/cards.json?page=2",
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": []
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 0
+      },
+      {
+        "type": "errorCode",
+        "expected": "usage"
+      }
+    ],
+    "tags": [
+      "pagination",
+      "page-read",
+      "security",
+      "continuation"
+    ]
+  },
+  {
+    "name": "A continuation on the path the call's parameters build is followed",
+    "description": "The same column's continuation, passed with its own path parameters, is sent verbatim, query included.",
+    "operation": "ListColumnCardsPage",
+    "method": "GET",
+    "path": "/{accountId}/boards/{boardId}/columns/{columnId}/cards.json",
+    "pathParams": {
+      "accountId": "999",
+      "boardId": "b1",
+      "columnId": "c1"
+    },
+    "continuation": "{origin}/999/boards/b1/columns/c1/cards.json?page=3",
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": []
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 1
+      },
+      {
+        "type": "noError"
+      },
+      {
+        "type": "requestPath",
+        "index": 0,
+        "expected": "/999/boards/b1/columns/c1/cards.json"
+      },
+      {
+        "type": "requestQueryParam",
+        "index": 0,
+        "path": "page",
+        "expected": "3"
+      },
+      {
+        "type": "responseMeta",
+        "path": "hasNext",
+        "expected": false
+      }
+    ],
+    "tags": [
+      "pagination",
+      "page-read",
+      "continuation"
+    ]
+  },
+  {
+    "name": "A search page read resumes from a continuation without its query",
+    "description": "With a continuation, a page sibling needs none of its walk's required query parameters: the continuation carries the query of the walk it continues. The runner passes no q, only the continuation, and the request is the continuation's own path and query.",
+    "operation": "SearchCardsPage",
+    "method": "GET",
+    "path": "/{accountId}/search.json",
+    "pathParams": {
+      "accountId": "999"
+    },
+    "continuation": "{origin}/999/search.json?q=bug&page=2",
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": []
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 1
+      },
+      {
+        "type": "noError"
+      },
+      {
+        "type": "requestPath",
+        "index": 0,
+        "expected": "/999/search.json"
+      },
+      {
+        "type": "requestQueryParam",
+        "index": 0,
+        "path": "q",
+        "expected": "bug"
+      },
+      {
+        "type": "requestQueryParam",
+        "index": 0,
+        "path": "page",
+        "expected": "2"
+      }
+    ],
+    "tags": [
+      "pagination",
+      "page-read",
+      "continuation"
+    ]
+  },
+  {
+    "name": "A search page read without a continuation still needs its query",
+    "description": "Without a continuation, the first page is the walk's first request, so a required query parameter the call left out is refused with a usage error before any request.",
+    "operation": "SearchCardsPage",
+    "method": "GET",
+    "path": "/{accountId}/search.json",
+    "pathParams": {
+      "accountId": "999"
+    },
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": []
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 0
+      },
+      {
+        "type": "errorCode",
+        "expected": "usage"
+      }
+    ],
+    "tags": [
+      "pagination",
+      "page-read",
+      "validation"
+    ]
+  },
+  {
+    "name": "A next link to another path is handed out as the response gave it",
+    "description": "Step 5 checks a next link's origin, not its path, so a same-origin next link to another path is handed out unchanged; the path is checked only when the continuation is followed (step 2c).",
+    "operation": "ListBoardsPage",
+    "method": "GET",
+    "path": "/{accountId}/boards.json",
+    "pathParams": {
+      "accountId": "999"
+    },
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json",
+          "Link": "</999/boards/archive.json?page=2>; rel=\"next\""
+        },
+        "body": [
+          {
+            "id": "1",
+            "name": "Board 1",
+            "all_access": true,
+            "created_at": "2026-01-01T00:00:00Z",
+            "url": "https://fizzy.do/999/boards/1"
+          }
+        ]
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 1
+      },
+      {
+        "type": "noError"
+      },
+      {
+        "type": "responseMeta",
+        "path": "next",
+        "expected": "{origin}/999/boards/archive.json?page=2"
+      }
+    ],
+    "tags": [
+      "pagination",
+      "page-read",
+      "continuation"
+    ]
+  },
+  {
+    "name": "A literal continuation on the call's own path is followed",
+    "description": "A continuation written by the fixture, {origin} standing for the mock server's origin, on the path this call builds, is sent verbatim, so the refusals beside it fail on their path rather than on the substitution.",
+    "operation": "ListBoardsPage",
+    "method": "GET",
+    "path": "/{accountId}/boards.json",
+    "pathParams": {
+      "accountId": "999"
+    },
+    "continuation": "{origin}/999/boards.json?page=4",
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": [
+          {
+            "id": "1",
+            "name": "Board 1",
+            "all_access": true,
+            "created_at": "2026-01-01T00:00:00Z",
+            "url": "https://fizzy.do/999/boards/1"
+          }
+        ]
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 1
+      },
+      {
+        "type": "noError"
+      },
+      {
+        "type": "requestPath",
+        "index": 0,
+        "expected": "/999/boards.json"
+      },
+      {
+        "type": "requestQueryParam",
+        "index": 0,
+        "path": "page",
+        "expected": "4"
+      }
+    ],
+    "tags": [
+      "pagination",
+      "page-read",
+      "continuation"
+    ]
   }
 ]

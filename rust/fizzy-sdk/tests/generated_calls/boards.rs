@@ -102,6 +102,31 @@ async fn list() {
     server.verify().await;
 }
 
+/// `ListBoards`, one page at a time.
+#[tokio::test]
+async fn list_page() {
+    let server = MockServer::start().await;
+    let expected: Vec<Board> = Default::default();
+    Mock::given(method("GET"))
+        .and(path("/999/boards.json"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(serde_json::to_value(&expected).unwrap()),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let answer = client(&server)
+        .for_account("999")
+        .unwrap()
+        .boards()
+        .list_page(None)
+        .await
+        .unwrap();
+    assert_eq!(answer.value(), &expected);
+    assert!(!answer.has_next());
+    server.verify().await;
+}
+
 /// `ListBoardAccesses`.
 #[tokio::test]
 async fn list_board_accesses() {
@@ -153,6 +178,31 @@ async fn list_closed() {
     server.verify().await;
 }
 
+/// `ListClosedCards`, one page at a time.
+#[tokio::test]
+async fn list_closed_page() {
+    let server = MockServer::start().await;
+    let expected: Vec<Card> = Default::default();
+    Mock::given(method("GET"))
+        .and(path("/999/boards/x-board_id/columns/closed.json"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(serde_json::to_value(&expected).unwrap()),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let answer = client(&server)
+        .for_account("999")
+        .unwrap()
+        .boards()
+        .list_closed_page("x-board_id", None)
+        .await
+        .unwrap();
+    assert_eq!(answer.value(), &expected);
+    assert!(!answer.has_next());
+    server.verify().await;
+}
+
 /// `ListPostponedCards`.
 #[tokio::test]
 async fn list_postponed() {
@@ -178,6 +228,31 @@ async fn list_postponed() {
     server.verify().await;
 }
 
+/// `ListPostponedCards`, one page at a time.
+#[tokio::test]
+async fn list_postponed_page() {
+    let server = MockServer::start().await;
+    let expected: Vec<Card> = Default::default();
+    Mock::given(method("GET"))
+        .and(path("/999/boards/x-board_id/columns/not_now.json"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(serde_json::to_value(&expected).unwrap()),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let answer = client(&server)
+        .for_account("999")
+        .unwrap()
+        .boards()
+        .list_postponed_page("x-board_id", None)
+        .await
+        .unwrap();
+    assert_eq!(answer.value(), &expected);
+    assert!(!answer.has_next());
+    server.verify().await;
+}
+
 /// `ListStreamCards`.
 #[tokio::test]
 async fn list_stream() {
@@ -196,6 +271,31 @@ async fn list_stream() {
         .unwrap()
         .boards()
         .list_stream("x-board_id")
+        .await
+        .unwrap();
+    assert_eq!(answer.value(), &expected);
+    assert!(!answer.has_next());
+    server.verify().await;
+}
+
+/// `ListStreamCards`, one page at a time.
+#[tokio::test]
+async fn list_stream_page() {
+    let server = MockServer::start().await;
+    let expected: Vec<Card> = Default::default();
+    Mock::given(method("GET"))
+        .and(path("/999/boards/x-board_id/columns/stream.json"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(serde_json::to_value(&expected).unwrap()),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let answer = client(&server)
+        .for_account("999")
+        .unwrap()
+        .boards()
+        .list_stream_page("x-board_id", None)
         .await
         .unwrap();
     assert_eq!(answer.value(), &expected);

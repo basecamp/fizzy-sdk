@@ -33,7 +33,7 @@ let package = Package(
         ),
         .testTarget(
             name: "FizzyTests",
-            dependencies: ["Fizzy"],
+            dependencies: ["Fizzy", "FizzyGenerator"],
             path: "Tests/FizzyTests",
             swiftSettings: [
                 .swiftLanguageMode(.v6),

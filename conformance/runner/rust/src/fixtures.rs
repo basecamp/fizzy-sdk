@@ -30,6 +30,13 @@ pub struct TestCase {
     #[serde(default)]
     pub mock_responses: Vec<MockResponse>,
     pub assertions: Vec<Assertion>,
+    /// A page read's first continuation, passed to its page sibling verbatim.
+    #[serde(default)]
+    pub continuation: Option<String>,
+    /// How many more times a page read is called with the previous page's `next`,
+    /// stopping early on the last page.
+    #[serde(default)]
+    pub follow_next: Option<u64>,
 }
 
 /// `maxPages` and `maxItems` are in the schema but no fixture sets them; the runner
@@ -68,6 +75,8 @@ pub struct Assertion {
     pub min: i64,
     /// An upper bound, where an assertion takes one instead of an exact `expected`.
     pub max: Option<Value>,
+    /// Which recorded request a `requestPath` reads; the first when absent.
+    pub index: Option<usize>,
 }
 
 impl TestCase {

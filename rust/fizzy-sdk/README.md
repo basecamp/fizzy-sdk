@@ -158,6 +158,23 @@ A `Link` pointing off the configured origin is refused as a usage error rather t
 and a walk stops at the client's page limit (10,000 by default). For a path the model does not
 cover, `get_all` reads every page as raw JSON.
 
+Each of those thirteen also has a page sibling, named with `_page` (`boards().list_page`,
+`cards().list_column_cards_page`, …), that sends exactly one request and never follows.
+`Page::next()` is the continuation: the next page's absolute URL as a plain string, to store
+and hand back later; it is `None` on the last page, which is where a caller stops. An absent or
+empty continuation passed to a page sibling reads the first page; a continuation that is not an
+absolute URL on the base URL's origin is refused as a usage error before anything is
+sent, and its filters are ignored, since the continuation carries the query it continues.
+
+```rust,no_run
+# async fn run(account: fizzy_sdk::AccountClient, saved: Option<String>) -> Result<(), fizzy_sdk::Error> {
+let page = account.boards().list_page(saved.as_deref()).await?;
+println!("{} boards, more: {}", page.len(), page.has_next());
+let saved: Option<String> = page.next().map(str::to_string);   // persist, resume later
+# Ok(())
+# }
+```
+
 ## Errors
 
 Every call answers `Result<_, fizzy_sdk::Error>`. An error carries a code, a message, a hint
@@ -241,7 +258,9 @@ each resend is a debug event on that span with the attempt number. Subscribe wit
 ## Caching
 
 Reads can be cached by `ETag`: a repeat request sends `If-None-Match`, and a 304 answers from
-the cache without a body on the wire. `Config::default().with_env().with_cache_enabled(true)`
+the cache without a body on the wire. An entry keeps the response's `Link` and `X-Total-Count`
+with its body, so a page answered by a 304 that omits them still reports its next page and
+count; a 304 that sends its own wins, and becomes what the entry holds. `Config::default().with_env().with_cache_enabled(true)`
 turns it on with the file cache in the directory `FIZZY_CACHE_DIR` names — `with_env` is what
 reads the variable; without it the platform default directory is used, or
 `Config::with_cache_dir` sets one. `ClientBuilder::cache` takes any `ResponseCache`, and

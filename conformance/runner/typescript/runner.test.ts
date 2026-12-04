@@ -9,6 +9,7 @@ import {
   CookieAuth,
   FizzyError,
   type FizzyClient,
+  type Page,
 } from "@37signals/fizzy";
 
 // ---------------------------------------------------------------------------
@@ -27,6 +28,8 @@ interface Assertion {
   path?: string;
   min?: number;
   max?: unknown;
+  /** requestPath and requestQueryParam: which recorded request to check (default 0, the first). */
+  index?: number;
 }
 
 interface TestCase {
@@ -48,6 +51,14 @@ interface TestCase {
   mockResponses: MockResponse[];
   assertions: Assertion[];
   tags?: string[];
+  /** Page reads: a literal continuation for the first call; {origin} stands for the mock server's origin. */
+  continuation?: string;
+  /**
+   * Page reads: how many more times to call after the first, each with the
+   * previous page's `next` passed through its string form. Stops early when a
+   * page has no next. Assertions read the last page.
+   */
+  followNext?: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -60,10 +71,17 @@ interface RequestLog {
   lastRequest: Request | null;
   bodies: (Record<string, unknown> | null)[];
   paths: string[];
+  /** Every request's full URL, in order. */
+  urls: string[];
 }
 
 function freshLog(): RequestLog {
-  return { count: 0, times: [], lastRequest: null, bodies: [], paths: [] };
+  return { count: 0, times: [], lastRequest: null, bodies: [], paths: [], urls: [] };
+}
+
+/** The mock server's origin: the configured base URL's, which `{origin}` in a case stands for. */
+function mockOrigin(tc: TestCase | undefined): string {
+  return new URL(tc?.configOverrides?.baseUrl ?? "http://localhost:9876").origin;
 }
 
 // ---------------------------------------------------------------------------
@@ -151,6 +169,36 @@ function stringArray(value: unknown): string[] | undefined {
   return [String(value)];
 }
 
+/**
+ * Drives a page-read case: the first call takes the case's literal
+ * `continuation` (if any), then `followNext` more calls each take the previous
+ * page's `next`, through its string form — a JSON round trip, as a caller
+ * persisting it would. Stops early on a page with no next. Returns the last.
+ */
+async function readPageChain(
+  tc: TestCase,
+  read: (continuation: string | undefined) => Promise<Page<unknown>>,
+): Promise<Page<unknown>> {
+  // A case's literal continuation names the mock server as {origin}.
+  let page = await read(tc.continuation?.replaceAll("{origin}", mockOrigin(tc)));
+  for (let i = 0; i < (tc.followNext ?? 0); i++) {
+    if (page.next === null) break;
+    const stored = JSON.parse(JSON.stringify(page.next)) as string;
+    page = await read(stored);
+  }
+  return page;
+}
+
+/** The responseMeta keys a page-read case asserts, read off its last Page. */
+function pageMeta(page: Page<unknown>): Record<string, unknown> {
+  return {
+    itemCount: page.items.length,
+    hasNext: page.hasNext,
+    next: page.next,
+    totalCount: page.totalCount,
+  };
+}
+
 async function dispatch(
   client: FizzyClient,
   tc: TestCase,
@@ -166,6 +214,28 @@ async function dispatch(
       case "ListBoards":
         data = await (client as any).boards.list();
         break;
+      case "ListBoardsPage":
+        data = pageMeta(await readPageChain(tc, (continuation) =>
+          client.boards.listPage(continuation === undefined ? undefined : { continuation })));
+        break;
+      case "ListColumnCardsPage":
+        data = pageMeta(await readPageChain(tc, (continuation) =>
+          client.cards.listColumnCardsPage(
+            String(p.boardId),
+            String(p.columnId),
+            continuation === undefined ? undefined : { continuation },
+          )));
+        break;
+      case "SearchCardsPage": {
+        const q = tc.queryParams?.q;
+        data = pageMeta(await readPageChain(tc, (continuation) => {
+          const options: { q?: string; continuation?: string } = {};
+          if (q !== undefined) options.q = String(q);
+          if (continuation !== undefined) options.continuation = continuation;
+          return client.cards.searchCardsPage(options);
+        }));
+        break;
+      }
       case "CreateBoard":
         data = await (client as any).boards.create(body);
         break;
@@ -631,7 +701,11 @@ for (const file of testFiles) {
           throw new Error(`Fixture error: unknown configOverrides.auth ${JSON.stringify(authMode)}`);
         }
 
-        if (hasUsageErrorAssertion && hasZeroRequestAssertion) {
+        // A page-read case with a continuation expects the read, not client
+        // creation, to fail: it is dispatched like any other case.
+        // A page read refusing a call (a missing required query parameter)
+        // is dispatched too.
+        if (hasUsageErrorAssertion && hasZeroRequestAssertion && tc.continuation === undefined && !tc.operation.endsWith("Page")) {
           // This test expects client creation to fail
           try {
             createFizzyClient({
@@ -661,6 +735,7 @@ for (const file of testFiles) {
           into.times.push(Date.now());
           into.lastRequest = request.clone();
           into.paths.push(new URL(request.url).pathname);
+          into.urls.push(request.url);
 
           // Parse body
           try {
@@ -839,14 +914,19 @@ function checkAssertion(
 
     case "requestPath": {
       const expectedPath = assertion.expected as string;
-      expect(log.paths.length, `requestPath: no requests captured`).toBeGreaterThan(0);
-      // Check the first request path (the initial API call)
-      expect(log.paths[0], `requestPath`).toBe(expectedPath);
+      const index = assertion.index ?? 0;
+      expect(log.paths.length, `requestPath: no request at index ${index}`).toBeGreaterThan(index);
+      expect(log.paths[index], `requestPath[${index}]`).toBe(expectedPath);
       break;
     }
 
     case "urlOrigin": {
-      if (assertion.expected === "rejected") {
+      if (assertion.expected === "rejected" && tc?.operation.endsWith("Page")) {
+        // A page read must fail, not hand out the cross-origin next link: a
+        // silent stop after one request is exactly that bug.
+        expect(error, `urlOrigin rejected: a page read must raise an error`).toBeDefined();
+        expect(log.count, `urlOrigin rejected: at most one request`).toBeLessThanOrEqual(1);
+      } else if (assertion.expected === "rejected") {
         // Cross-origin or protocol-downgrade Link was not followed.
         // Either the SDK threw an error or silently stopped paginating — both are valid.
         if (!error) {
@@ -858,6 +938,16 @@ function checkAssertion(
 
     case "responseMeta": {
       expect(data, `responseMeta: expected data`).toBeDefined();
+      const metaPath = assertion.path!;
+      const meta = data as Record<string, unknown>;
+      expect(metaPath in meta, `responseMeta: unknown path ${metaPath}`).toBe(true);
+      // `{origin}` stands for the mock server's origin: the client's
+      // configured base URL's.
+      const origin = mockOrigin(tc);
+      const expected = typeof assertion.expected === "string"
+        ? assertion.expected.replaceAll("{origin}", origin)
+        : assertion.expected;
+      expect(meta[metaPath], `responseMeta ${metaPath}`).toEqual(expected);
       break;
     }
 
@@ -891,8 +981,9 @@ function checkAssertion(
     }
 
     case "requestQueryParam": {
-      expect(log.lastRequest, `requestQueryParam: no request captured`).not.toBeNull();
-      const url = new URL(log.lastRequest!.url);
+      const index = assertion.index ?? 0;
+      expect(log.urls.length, `requestQueryParam: no request at index ${index}`).toBeGreaterThan(index);
+      const url = new URL(log.urls[index]!);
       const paramName = assertion.path!;
       if (Array.isArray(assertion.expected)) {
         const expected = (assertion.expected as unknown[]).map(String);

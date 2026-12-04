@@ -63,13 +63,36 @@ impl<'a> CommentsService<'a> {
     ///
     /// Sent up to 3 times, backing off from 1000 ms, when the answer is 429, 500 or 503.
     ///
-    /// Paginated: the answer is a page with `page` as its cursor, and the next one is read with `next_page`.
+    /// Paginated: the answer is a page with `page` as its cursor, and the next one is read with `next_page`; `list_page` reads one page at a time.
     pub async fn list(&self, card_number: i32) -> Result<Page<Vec<Comment>>, Error> {
         let mut operation = self
             .scope
             .operation(&routes::LIST_COMMENTS, &[&card_number])?;
         operation.resource_id(card_number);
         self.scope.client().send_page(operation).await
+    }
+
+    /// `ListComments` — one page of [`Self::list`], and the continuation for the next.
+    ///
+    /// Exactly one request, never followed, plus the retries [`Self::list`] gets. With no
+    /// `continuation`, or an empty one, it reads the first page, the request [`Self::list`]
+    /// sends. Otherwise it sends a GET to the continuation verbatim: pass a page's
+    /// [`Page::next`] back here to read the page after it.
+    ///
+    /// A continuation that is not an absolute URL on the client's base URL origin, or whose
+    /// path is not the one this call's account and path parameters build, is refused with a
+    /// usage error before anything is sent, and so is a `Link` naming a next page off the
+    /// request's origin.
+    pub async fn list_page(
+        &self,
+        card_number: i32,
+        continuation: Option<&str>,
+    ) -> Result<Page<Vec<Comment>>, Error> {
+        let mut operation = self
+            .scope
+            .operation(&routes::LIST_COMMENTS, &[&card_number])?;
+        operation.resource_id(card_number);
+        self.scope.client().read_page(operation, continuation).await
     }
 
     /// `UpdateComment` — `PATCH /{accountId}/cards/{cardNumber}/comments/{commentId}`.

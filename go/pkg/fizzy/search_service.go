@@ -27,3 +27,24 @@ func (s *SearchService) Search(ctx context.Context, q *string) ([]generated.Card
 	}
 	return result, resp, nil
 }
+
+// SearchPage reads one page of what Search reads: exactly one request, that page's
+// items, and a continuation for the page after it (README, "Single-page
+// reads"). An empty continuation means the first page: the request
+// Search sends. A non-empty continuation, a previous Page.Next, is fetched
+// verbatim, its own query standing in for any filters. It must be an
+// absolute URL on the client's base-URL origin whose path is the path of
+// the first page's request, built from this call's account (query aside):
+// a continuation whose path is not the one these arguments build (another
+// list, operation or account) is refused. SearchPage fails either way with a
+// usage error before any request.
+// q is required only without a continuation: nil there is a usage error
+// before any request; with a continuation it is ignored.
+func (s *SearchService) SearchPage(ctx context.Context, q *string, continuation string) (*Page[generated.Card], error) {
+	if continuation == "" && q == nil {
+		return nil, ErrUsage("SearchPage: q is required without a continuation")
+	}
+	return readPage(ctx, s.client.parent, continuation, func(ctx context.Context) ([]generated.Card, *Response, error) {
+		return s.Search(ctx, q)
+	})
+}

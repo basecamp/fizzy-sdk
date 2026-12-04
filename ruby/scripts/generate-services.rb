@@ -424,9 +424,15 @@ class ServiceGenerator
     lines << '    # @generated from OpenAPI spec'
     lines << "    class #{service[:class_name]} < BaseService"
 
+    check_page_sibling_names!(service)
+
     service[:operations].each do |op|
       lines << ''
       lines.concat(generate_method(op, service_name: service[:name]))
+      next unless page_sibling?(op)
+
+      lines << ''
+      lines.concat(generate_page_method(op, service_name: service[:name]))
     end
 
     lines << '    end'
@@ -519,6 +525,103 @@ class ServiceGenerator
 
     lines << '      end'
     lines
+  end
+
+  # The page sibling's name: the walking method's name with `_page` appended
+  # (README, "Single-page reads").
+  def page_method_name(op)
+    "#{op[:method_name]}_page"
+  end
+
+  # Only operations the spec marks paginated (x-fizzy-pagination) get a page
+  # sibling. A bare-array operation without the trait (ListWebhooks) still
+  # walks, but has no sibling.
+  def page_sibling?(op)
+    op[:has_pagination]
+  end
+
+  # Refuses a service whose page sibling name would collide with any other
+  # method on it -- a generated operation (whichever order the two are emitted
+  # in) or another sibling. Emitting both would leave the later `def` silently
+  # replacing the earlier one, so generation stops instead.
+  def check_page_sibling_names!(service)
+    taken = service[:operations].to_h { |op| [ op[:method_name], op[:operation_id] ] }
+
+    service[:operations].select { |op| page_sibling?(op) }.each do |op|
+      sibling = page_method_name(op)
+      if taken.key?(sibling)
+        raise ArgumentError, "#{op[:operation_id]}: page sibling #{sibling.inspect} collides with " \
+                             "#{taken[sibling]} on #{service[:class_name]}"
+      end
+
+      taken[sibling] = "the page sibling of #{op[:operation_id]}"
+    end
+  end
+
+  # The single-page sibling of a link-paginated operation: the walking
+  # method's parameters plus a continuation. It is eager (one request when
+  # called), so it reports the walking operation through with_operation.
+  def generate_page_method(op, service_name:)
+    lines = []
+    lines << "      # #{op[:description]}"
+    lines << '      #'
+    lines << '      # Reads ONE page with exactly one request (README, "Single-page reads"). Pass'
+    lines << "      # the returned page's #next back as continuation: to read the page after it."
+    lines << '      # With a continuation the request is a GET to it verbatim and the query'
+    lines << '      # parameters are ignored, since the continuation carries the query of the read'
+    lines << '      # it continues; a continuation whose path is not the one these path parameters'
+    lines << '      # build is refused with Fizzy::UsageError before any request.'
+    op[:path_params].each do |p|
+      ruby_name = to_snake_case(p[:name])
+      lines << "      # @param #{ruby_name} [#{p[:type] || 'Integer'}] #{p[:description] || "#{ruby_name.gsub('_', ' ')} ID"}"
+    end
+    op[:query_params].each do |q|
+      ruby_name = to_snake_case(q[:name])
+      desc = q[:description] || ruby_name.gsub('_', ' ')
+      desc = "#{desc} (required without a continuation; ignored with one)" if q[:required]
+      lines << "      # @param #{ruby_name} [#{q[:type] || 'String'}, nil] #{desc}"
+    end
+    lines << "      # @param continuation [String, nil] a previous page's #next from this method; nil or empty"
+    lines << '      #   reads the first page. It must be an absolute URL on the configured base URL\'s origin,'
+    lines << '      #   on the path these path parameters build, or Fizzy::UsageError is raised before any request.'
+    lines << "      # @return [Fizzy::Page] this page's items and the continuation for the next one"
+
+    params = [ build_page_params(op), 'continuation: nil' ].reject(&:empty?).join(', ')
+    lines << "      def #{page_method_name(op)}(#{params})"
+    lines << "        with_operation(#{build_hook_kwargs(op, service_name)}) do"
+
+    required_query = op[:query_params].select { |q| q[:required] }
+    if required_query.any?
+      names = required_query.map { |q| "#{to_snake_case(q[:name])}: #{to_snake_case(q[:name])}" }
+      lines << "          require_first_page_params!(continuation, #{names.join(', ')})"
+    end
+
+    path_expr = build_path_expression(op)
+    if op[:query_params].any?
+      param_names = op[:query_params].map { |q| "#{to_snake_case(q[:name])}: #{to_snake_case(q[:name])}" }
+      lines << "          params = compact_params(#{param_names.join(', ')})"
+      lines << "          read_page(#{path_expr}, params: params, continuation: continuation)"
+    else
+      lines << "          read_page(#{path_expr}, continuation: continuation)"
+    end
+
+    lines << '        end'
+    lines << '      end'
+    lines
+  end
+
+  # A page sibling's parameters: the walk's path parameters, still required
+  # (step 2c needs them), and every query parameter optional, the walk's
+  # required ones included: they are needed only for the first page, and the
+  # sibling checks that at call time (README, "Single-page reads").
+  def build_page_params(op)
+    params = op[:path_params].map { |p| "#{to_snake_case(p[:name])}:" }
+    required_query_params = op[:query_params].select { |q| q[:required] }
+    optional_query_params = op[:query_params].reject { |q| q[:required] }
+    (required_query_params + optional_query_params).each do |q|
+      params << "#{to_snake_case(q[:name])}: nil"
+    end
+    params.join(', ')
   end
 
   def build_hook_kwargs(op, service_name)

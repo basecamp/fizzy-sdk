@@ -33,6 +33,34 @@ class BoardsService(client: AccountClient) : BaseService(client) {
     }
 
     /**
+     * list operation -- one page.
+     *
+     * Sends exactly one request and returns that page's items with the
+     * continuation for the next page; [list] walks every page instead.
+     * @param continuation The [Page.next] of a previous page of this operation, or null or
+     *   empty for the first page. When given, it is fetched verbatim. Refused with
+     *   [FizzyException.Usage] before any request unless it is
+     *   an absolute URL on the configured base URL's origin whose path is the one
+     *   this call's path parameters build: a continuation saved from another list,
+     *   operation or account is refused, not read as this one.
+     */
+    suspend fun listPage(continuation: String? = null): Page<Board> {
+        val info = OperationInfo(
+            service = "Boards",
+            operation = "ListBoards",
+            resourceType = "board",
+            isMutation = false,
+            boardId = null,
+            resourceId = null,
+        )
+        return requestPage(info, continuation, accountUrl("/boards.json"), {
+            httpGet("/boards.json", operationName = info.operation)
+        }) { body ->
+            json.decodeFromString<List<Board>>(body)
+        }
+    }
+
+    /**
      * create operation
      * @param body Request body
      */

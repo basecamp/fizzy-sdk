@@ -119,6 +119,7 @@ async fn run_case(case: &TestCase) -> Result<(), String> {
             foreign_origin: &[],
             refused_requests: 0,
             wrong_pages: 0,
+            base_url: "",
         });
     }
     let server = MockServer::start(&case.mock_responses, case.link_origin()).await?;
@@ -132,5 +133,6 @@ async fn run_case(case: &TestCase) -> Result<(), String> {
         foreign_origin: &recorded.foreign,
         refused_requests,
         wrong_pages: recorded.wrong_pages,
+        base_url: &base_url,
     })
 }

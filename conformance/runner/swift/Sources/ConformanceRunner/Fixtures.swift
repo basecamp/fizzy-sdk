@@ -131,6 +131,13 @@ struct TestCase: Decodable, Sendable {
     let configOverrides: ConfigOverrides?
     private let mockResponses: [MockResponse]?
     let assertions: [Assertion]
+    /// A literal continuation for a page sibling's first call ("Single-page
+    /// reads" in the README). Absent reads the first page.
+    let continuation: String?
+    /// How many more times a page-read case calls the sibling after its first
+    /// call, each with the previous page's `next` passed through its string
+    /// form. Absent means none.
+    let followNext: Int?
 
     var fixtureMethod: String { method ?? "" }
     var fixturePath: String { path ?? "" }
@@ -197,6 +204,25 @@ struct Assertion: Decodable, Sendable {
     let min: Int?
     /// An upper bound, where an assertion takes one instead of an exact `expected`.
     let max: JSON?
+    /// Which captured request a `requestPath` assertion reads; 0 when absent.
+    let index: Int?
 
     var fieldPath: String { path ?? "" }
+
+    private enum CodingKeys: String, CodingKey {
+        case type, expected, path, min, max, index
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        type = try container.decode(String.self, forKey: .type)
+        // Synthesized decoding (decodeIfPresent) reads an explicit
+        // `"expected": null` as nil, the same as a missing key. Keep them apart:
+        // present-and-null is `.null`, absent is nil.
+        expected = container.contains(.expected) ? try container.decode(JSON.self, forKey: .expected) : nil
+        path = try container.decodeIfPresent(String.self, forKey: .path)
+        min = try container.decodeIfPresent(Int.self, forKey: .min)
+        max = try container.decodeIfPresent(JSON.self, forKey: .max)
+        index = try container.decodeIfPresent(Int.self, forKey: .index)
+    }
 }

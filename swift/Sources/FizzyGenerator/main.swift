@@ -85,6 +85,17 @@ func run() throws {
     print("Found \(entitySchemaNames.count) entity schemas, \(requestSchemaNames.count) request schemas")
     print("Loaded \(retryConfigs.count) retry configurations")
 
+    // Page siblings ("Single-page reads" in the README) are named after their
+    // walking methods; one that would collide is refused here, before any
+    // generated file is removed or rendered.
+    let pageProblems = pageSiblingProblems(Array(services.values), schemas: schemas)
+    if !pageProblems.isEmpty {
+        for problem in pageProblems {
+            printError("Error: \(problem)\n")
+        }
+        exit(1)
+    }
+
     // MARK: - Clean + create output directories
 
     let modelsDir = resolvedOutput + "/Models"
