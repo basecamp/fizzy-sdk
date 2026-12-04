@@ -898,7 +898,7 @@ function checkAssertion(
       // configured base URL's.
       const origin = mockOrigin(tc);
       const expected = typeof assertion.expected === "string"
-        ? assertion.expected.replace("{origin}", origin)
+        ? assertion.expected.replaceAll("{origin}", origin)
         : assertion.expected;
       expect(meta[metaPath], `responseMeta ${metaPath}`).toEqual(expected);
       break;

@@ -218,3 +218,106 @@ fn file_cache_ignores_headers_stored_under_another_validator() {
     assert_eq!(entry.total_count, None);
     let _ = std::fs::remove_dir_all(&directory);
 }
+
+/// Sends its session in a second `Cookie` field, after an unrelated one, as a custom
+/// strategy may.
+struct TwoCookieAuth(&'static str);
+
+#[async_trait::async_trait]
+impl fizzy_sdk::AuthStrategy for TwoCookieAuth {
+    async fn authenticate(
+        &self,
+        request: &mut http::Request<bytes::Bytes>,
+    ) -> Result<(), fizzy_sdk::Error> {
+        let headers = request.headers_mut();
+        headers.append(
+            http::header::COOKIE,
+            http::HeaderValue::from_static("pref=dark"),
+        );
+        headers.append(
+            http::header::COOKIE,
+            http::HeaderValue::from_str(&format!("session_token={}", self.0)).unwrap(),
+        );
+        Ok(())
+    }
+}
+
+/// Answers 304 to `If-None-Match: "v1"`, else a board named for the request's session.
+struct BoardOfSession;
+
+impl wiremock::Respond for BoardOfSession {
+    fn respond(&self, request: &wiremock::Request) -> ResponseTemplate {
+        if request
+            .headers
+            .get("if-none-match")
+            .is_some_and(|value| value == "\"v1\"")
+        {
+            return ResponseTemplate::new(304);
+        }
+        let session = request
+            .headers
+            .get_all("cookie")
+            .iter()
+            .flat_map(|value| value.to_str().unwrap().split("; "))
+            .find_map(|pair| pair.strip_prefix("session_token="))
+            .unwrap()
+            .to_string();
+        ResponseTemplate::new(200)
+            .insert_header("ETag", "\"v1\"")
+            .set_body_json(json!([{"id": "1", "name": format!("Board of {session}")}]))
+    }
+}
+
+/// A session carried in a second `Cookie` field still keys the cache: two such sessions
+/// get separate entries, so neither's 304 replays the other's body.
+#[tokio::test]
+async fn a_session_in_a_second_cookie_field_keys_the_cache() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/999/boards.json"))
+        .respond_with(BoardOfSession)
+        .mount(&server)
+        .await;
+    let directory = std::env::temp_dir().join(format!(
+        "fizzy-sdk-cache-cookies-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let session = |token: &'static str| {
+        fizzy_sdk::Client::builder(fizzy_sdk::Config::default().with_base_url(server.uri()))
+            .auth_strategy(TwoCookieAuth(token))
+            .cache(FileCache::new(&directory))
+            .build()
+            .unwrap()
+            .for_account("999")
+            .unwrap()
+    };
+    let (alice, bob) = (session("alice"), session("bob"));
+
+    for (account, want) in [
+        (&alice, "Board of alice"),
+        (&bob, "Board of bob"),
+        (&alice, "Board of alice"),
+        (&bob, "Board of bob"),
+    ] {
+        let response = account.get("/boards.json").await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&response.body).unwrap();
+        assert_eq!(body[0]["name"], want);
+    }
+    let requests = server.received_requests().await.unwrap();
+    let seen = requests
+        .iter()
+        .map(|request| {
+            request
+                .headers
+                .get("if-none-match")
+                .map(|value| value.to_str().unwrap().to_string())
+        })
+        .collect::<Vec<_>>();
+    let v1 = Some("\"v1\"".to_string());
+    assert_eq!(seen, [None, None, v1.clone(), v1]);
+    let _ = std::fs::remove_dir_all(&directory);
+}

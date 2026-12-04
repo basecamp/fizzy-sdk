@@ -337,13 +337,38 @@ class PageReadTest {
 
     @Test
     fun aContinuationWithAnEmptyHostIsRefusedBeforeAnyRequest() = runTest {
-        // Ktor's Url reads an empty host as localhost, so this is refused as a
-        // foreign origin rather than as not absolute; either way, unsent.
+        // Ktor's Url reads an empty host as localhost, so against a localhost
+        // base URL a hostless continuation would pass as same-origin and be
+        // sent. The raw authority's host is checked before Url() runs.
+        for ((baseUrl, continuation) in listOf(
+            "https://fizzy.do" to "https://:443/999/boards.json",
+            "https://localhost" to "https://:443/999/boards.json",
+            "http://localhost:9876" to "http://:9876/999/boards.json",
+            "http://localhost" to "http://@/999/boards.json",
+            "http://localhost" to "http://user:pass@:80/999/boards.json",
+        )) {
+            val recorded = Recorded()
+            val client = mockClient(recorded, baseUrl) { json("[]") }
+            val error = assertFailsWith<FizzyException.Usage>("$baseUrl $continuation") {
+                client.forAccount("999").boards.listPage(continuation)
+            }
+            assertEquals("usage", error.code)
+            assertTrue(error.message!!.contains("not an absolute URL"), "$continuation: ${error.message}")
+            assertEquals(emptyList(), recorded.urls, continuation)
+            client.close()
+        }
+    }
+
+    @Test
+    fun aContinuationOnABracketedIpv6HostIsStillParsed() = runTest {
+        // The port strip must not eat a bracketed IPv6 host: [::1]:8080 is a
+        // host, so this is refused as a foreign origin, not as not absolute.
         val recorded = Recorded()
         val client = mockClient(recorded) { json("[]") }
-        val continuation = "https://:443/999/boards.json"
-        val error = assertFailsWith<FizzyException.Usage> { client.forAccount("999").boards.listPage(continuation) }
-        assertEquals("usage", error.code)
+        val error = assertFailsWith<FizzyException.Usage> {
+            client.forAccount("999").boards.listPage("http://[::1]:8080/999/boards.json")
+        }
+        assertTrue(error.message!!.contains("different origin"), error.message)
         assertEquals(emptyList(), recorded.urls)
         client.close()
     }

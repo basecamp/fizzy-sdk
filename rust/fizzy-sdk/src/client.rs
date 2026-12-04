@@ -1129,13 +1129,19 @@ struct Answered {
     retry_after: Option<u64>,
 }
 
-/// The credential a request carries, for keying the cache: the bearer token or the cookie.
+/// The credential a request carries, for keying the cache: the bearer token, else every
+/// `Cookie` field joined, since a custom strategy may put the session in any of them.
+/// `None`, so the read is not cached, when there is neither or a `Cookie` value is not text.
 fn credential(headers: &HeaderMap) -> Option<String> {
-    headers
-        .get(AUTHORIZATION)
-        .or_else(|| headers.get(COOKIE))
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_string)
+    if let Some(value) = headers.get(AUTHORIZATION) {
+        return value.to_str().ok().map(str::to_string);
+    }
+    let cookies = headers
+        .get_all(COOKIE)
+        .iter()
+        .map(|value| value.to_str().ok())
+        .collect::<Option<Vec<_>>>()?;
+    (!cookies.is_empty()).then(|| cookies.join("; "))
 }
 
 const X_TOTAL_COUNT: HeaderName = HeaderName::from_static("x-total-count");

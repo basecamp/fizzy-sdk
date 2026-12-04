@@ -176,16 +176,35 @@ private val ABSOLUTE_URL_PREFIX = Regex("^[A-Za-z][A-Za-z0-9+.-]*://[^/?#]")
 /**
  * Parses [url] with Ktor's URL parser when it is an absolute URL with a scheme
  * and a host, else null. Ktor reads a relative or schemeless string as a URL
- * on `localhost`, so the explicit prefix check is what refuses those.
+ * on `localhost`, so the explicit prefix check is what refuses those; it reads
+ * an empty host in the authority (`https://:443/`, `http://@/`) as
+ * `localhost` too, so the raw host is checked before the parser runs.
  */
 internal fun parseAbsoluteUrl(url: String): Url? {
     if (!ABSOLUTE_URL_PREFIX.containsMatchIn(url)) return null
+    if (rawHost(url).isEmpty()) return null
     val parsed = try {
         Url(url)
     } catch (_: Exception) {
         return null
     }
     return parsed.takeIf { it.host.isNotEmpty() }
+}
+
+/**
+ * The host of [url]'s authority as written: the text between `://` and the
+ * first `/`, `?` or `#`, less any userinfo up to the last `@` and any
+ * trailing `:port`. A bracketed IPv6 host (`[::1]:8080`) keeps its brackets.
+ */
+private fun rawHost(url: String): String {
+    val rest = url.substringAfter("://")
+    val end = rest.indexOfAny(charArrayOf('/', '?', '#')).let { if (it < 0) rest.length else it }
+    val hostPort = rest.substring(0, end).substringAfterLast('@')
+    return if (hostPort.startsWith("[")) {
+        hostPort.substringBefore(']') + "]"
+    } else {
+        hostPort.substringBefore(':')
+    }
 }
 
 private data class Origin(val scheme: String, val host: String, val port: Int, val user: String?, val password: String?)

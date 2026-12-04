@@ -358,8 +358,9 @@ abstract class BaseService(
         // No message echoes the continuation: a stored URL may carry a token
         // into logs. The cross-origin refusal names its origin only, with any
         // userinfo dropped.
-        // One parse serves all three checks, so a string the URL parser
-        // refuses is "not an absolute URL", never a foreign origin.
+        // The absolute-URL check runs first, so a string the URL parser
+        // refuses is "not an absolute URL", never a foreign origin; the
+        // origin check then parses both sides again with the same parser.
         val parsed = parseAbsoluteUrl(continuation)
             ?: throw FizzyException.Usage("Page continuation is not an absolute URL")
         if (!isSameOrigin(continuation, accountClient.parent.config.baseUrl)) {

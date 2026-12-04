@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -786,6 +787,45 @@ func TestSlogHooksOmitContinuationQuery(t *testing.T) {
 		}
 	}
 	if strings.Contains(out, "s3cret") || strings.Contains(out, "page=2") || strings.Contains(out, "frag") {
+		t.Errorf("SlogHooks log carries the continuation's query:\n%s", out)
+	}
+}
+
+// failOnceTransport fails its first round trip with a *url.Error naming the
+// request's whole URL, as a custom RoundTripper may, then defers to inner.
+type failOnceTransport struct {
+	inner  http.RoundTripper
+	failed atomic.Bool
+}
+
+func (f *failOnceTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if f.failed.CompareAndSwap(false, true) {
+		return nil, &url.Error{Op: "Get", URL: req.URL.String(), Err: errors.New("boom")}
+	}
+	return f.inner.RoundTrip(req)
+}
+
+// A custom transport's *url.Error carries the continuation's query in its URL;
+// SlogHooks logs that error with the URL reduced as the url attribute is.
+func TestSlogHooksOmitContinuationQueryFromTransportErrors(t *testing.T) {
+	ps := newPageServer(t, pageReply{body: "[" + boardJSON + "]"})
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	client := NewClient(&Config{BaseURL: ps.URL}, &StaticTokenProvider{Token: "test"},
+		WithHooks(NewSlogHooks(logger)),
+		WithTransport(&failOnceTransport{inner: http.DefaultTransport}),
+		WithMaxRetries(3), WithBaseDelay(time.Millisecond), WithMaxJitter(time.Millisecond)).
+		ForAccount("999")
+	if _, err := client.Boards().ListPage(context.Background(), "", ps.URL+"/999/boards.json?page=2&token=s3cret"); err != nil {
+		t.Fatalf("ListPage: %v", err)
+	}
+	out := buf.String()
+	for _, msg := range []string{"fizzy request failed", "fizzy request retry", "boom", "/999/boards.json"} {
+		if !strings.Contains(out, msg) {
+			t.Fatalf("expected %q in the log, got:\n%s", msg, out)
+		}
+	}
+	if strings.Contains(out, "s3cret") || strings.Contains(out, "page=2") {
 		t.Errorf("SlogHooks log carries the continuation's query:\n%s", out)
 	}
 }
