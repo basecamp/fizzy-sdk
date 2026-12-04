@@ -258,7 +258,9 @@ each resend is a debug event on that span with the attempt number. Subscribe wit
 ## Caching
 
 Reads can be cached by `ETag`: a repeat request sends `If-None-Match`, and a 304 answers from
-the cache without a body on the wire. `Config::default().with_env().with_cache_enabled(true)`
+the cache without a body on the wire. An entry keeps the response's `Link` and `X-Total-Count`
+with its body, so a page answered by a 304 that omits them still reports its next page and
+count; a 304 that sends its own wins, and becomes what the entry holds. `Config::default().with_env().with_cache_enabled(true)`
 turns it on with the file cache in the directory `FIZZY_CACHE_DIR` names — `with_env` is what
 reads the variable; without it the platform default directory is used, or
 `Config::with_cache_dir` sets one. `ClientBuilder::cache` takes any `ResponseCache`, and

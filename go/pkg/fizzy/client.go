@@ -503,12 +503,16 @@ func (c *Client) singleRequest(ctx context.Context, method, url string, body any
 	req.Header.Set("Accept", "application/json")
 
 	// Add ETag for cached GET requests
+	// The entry is read once, as one snapshot: the ETag sent and the body and
+	// page headers a 304 restores all come from the same cached response.
 	var cacheKey string
+	var cached *CacheEntry
 	if method == "GET" && c.cache != nil {
 		cacheKey = c.cache.Key(url, "", req.Header.Get("Authorization"))
-		if etag := c.cache.GetETag(cacheKey); etag != "" {
-			req.Header.Set("If-None-Match", etag)
-			c.logger.Debug("cache conditional request", "etag", etag)
+		cached = c.cache.Get(cacheKey)
+		if cached != nil && cached.ETag != "" {
+			req.Header.Set("If-None-Match", cached.ETag)
+			c.logger.Debug("cache conditional request", "etag", cached.ETag)
 		}
 	}
 
@@ -535,19 +539,21 @@ func (c *Client) singleRequest(ctx context.Context, method, url string, body any
 
 	switch resp.StatusCode {
 	case http.StatusNotModified: // 304
-		if cacheKey != "" {
+		if cached != nil {
 			c.logger.Debug("cache hit", "status", 304)
-			cached := c.cache.GetBody(cacheKey)
-			if cached != nil {
-				return &Response{
-					Data:        cached,
-					StatusCode:  http.StatusOK,
-					Headers:     resp.Header,
-					FromCache:   true,
-					requestURL:  url,
-					answeredURL: answeredURL,
-				}, nil
-			}
+			// A 304 need not repeat Link or X-Total-Count; restore them from the
+			// entry (the 304's own win) and store the merge back, so a later 304
+			// restores the latest continuation.
+			headers, entry := revalidated(cached, resp.Header)
+			_ = c.cache.Put(cacheKey, entry)
+			return &Response{
+				Data:        cached.Body,
+				StatusCode:  http.StatusOK,
+				Headers:     headers,
+				FromCache:   true,
+				requestURL:  url,
+				answeredURL: answeredURL,
+			}, nil
 		}
 		return nil, ErrAPI(304, "304 received but no cached response available")
 
@@ -564,7 +570,7 @@ func (c *Client) singleRequest(ctx context.Context, method, url string, body any
 		// Cache GET responses with ETag
 		if method == "GET" && cacheKey != "" {
 			if etag := resp.Header.Get("ETag"); etag != "" {
-				_ = c.cache.Set(cacheKey, respBody, etag)
+				_ = c.cache.Put(cacheKey, newCacheEntry(etag, respBody, resp.Header))
 				c.logger.Debug("cache stored", "etag", etag)
 			}
 		}

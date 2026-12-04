@@ -440,3 +440,112 @@ func mustParseURL(t *testing.T, raw string) *url.URL {
 	}
 	return u
 }
+
+// --- 304 revalidation keeps the page headers ---
+
+// cachedPageClient is pageClient with an ETag cache in a temp dir.
+func cachedPageClient(t *testing.T, baseURL string) *AccountClient {
+	t.Helper()
+	return NewClient(&Config{BaseURL: baseURL}, &StaticTokenProvider{Token: "test"},
+		WithCache(NewCache(t.TempDir())),
+		WithMaxRetries(1), WithBaseDelay(time.Millisecond), WithMaxJitter(time.Millisecond)).
+		ForAccount("999")
+}
+
+// ifNoneMatchServer answers from replies like pageServer and records each
+// request's If-None-Match.
+func ifNoneMatchServer(t *testing.T, replies ...pageReply) (*httptest.Server, *[]string) {
+	t.Helper()
+	var mu sync.Mutex
+	var seen []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seen = append(seen, r.Header.Get("If-None-Match"))
+		idx := len(seen) - 1
+		mu.Unlock()
+		if idx >= len(replies) {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		reply := replies[idx]
+		for k, v := range reply.headers {
+			w.Header()[k] = []string{v} // raw name: exercise case-insensitivity
+		}
+		status := reply.status
+		if status == 0 {
+			status = http.StatusOK
+		}
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(reply.body))
+	}))
+	t.Cleanup(srv.Close)
+	return srv, &seen
+}
+
+func readCachedPage(t *testing.T, client *AccountClient) *Page[generated.Board] {
+	t.Helper()
+	page, err := client.Boards().ListPage(context.Background(), "", "")
+	if err != nil {
+		t.Fatalf("ListPage: %v", err)
+	}
+	if len(page.Items) != 1 || page.Items[0].Name != "Board 1" {
+		t.Fatalf("items = %+v, want the cached board", page.Items)
+	}
+	return page
+}
+
+func TestCachedPageRestoresHeadersOn304(t *testing.T) {
+	srv, seen := ifNoneMatchServer(t,
+		pageReply{headers: map[string]string{"ETag": `"v1"`, "Link": `</999/boards.json?page=2>; rel="next"`, "X-Total-Count": "7"}, body: "[" + boardJSON + "]"},
+		pageReply{status: http.StatusNotModified},
+	)
+	client := cachedPageClient(t, srv.URL)
+	readCachedPage(t, client)
+	page := readCachedPage(t, client)
+
+	if want := srv.URL + "/999/boards.json?page=2"; page.Next != want {
+		t.Errorf("Next = %q, want %q", page.Next, want)
+	}
+	if page.TotalCount == nil || *page.TotalCount != 7 {
+		t.Errorf("TotalCount = %v, want 7", page.TotalCount)
+	}
+	if got := (*seen)[1]; got != `"v1"` {
+		t.Errorf("If-None-Match = %q, want %q", got, `"v1"`)
+	}
+}
+
+func TestCachedPage304OwnHeadersWin(t *testing.T) {
+	srv, _ := ifNoneMatchServer(t,
+		pageReply{headers: map[string]string{"ETag": `"v1"`, "Link": `</999/boards.json?page=2>; rel="next"`, "X-Total-Count": "7"}, body: "[" + boardJSON + "]"},
+		pageReply{status: http.StatusNotModified, headers: map[string]string{"link": `</999/boards.json?page=3>; rel="next"`, "x-total-count": "9"}},
+	)
+	client := cachedPageClient(t, srv.URL)
+	readCachedPage(t, client)
+	page := readCachedPage(t, client)
+
+	if want := srv.URL + "/999/boards.json?page=3"; page.Next != want {
+		t.Errorf("Next = %q, want %q", page.Next, want)
+	}
+	if page.TotalCount == nil || *page.TotalCount != 9 {
+		t.Errorf("TotalCount = %v, want 9", page.TotalCount)
+	}
+}
+
+func TestCachedPage304StoresLatestContinuation(t *testing.T) {
+	srv, seen := ifNoneMatchServer(t,
+		pageReply{headers: map[string]string{"ETag": `"v1"`, "Link": `</999/boards.json?page=2>; rel="next"`}, body: "[" + boardJSON + "]"},
+		pageReply{status: http.StatusNotModified, headers: map[string]string{"ETag": `"v2"`, "Link": `</999/boards.json?page=3>; rel="next"`}},
+		pageReply{status: http.StatusNotModified},
+	)
+	client := cachedPageClient(t, srv.URL)
+	readCachedPage(t, client)
+	readCachedPage(t, client)
+	page := readCachedPage(t, client)
+
+	if want := srv.URL + "/999/boards.json?page=3"; page.Next != want {
+		t.Errorf("Next = %q, want %q", page.Next, want)
+	}
+	if got := (*seen)[2]; got != `"v2"` {
+		t.Errorf("third If-None-Match = %q, want the 304's ETag %q", got, `"v2"`)
+	}
+}

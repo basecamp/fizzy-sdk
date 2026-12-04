@@ -15,7 +15,7 @@ import { FizzyError } from "./errors.js";
 import { isLocalhost } from "./security.js";
 import { parseNextLink, resolveURL, isSameOrigin, resolveNextLink } from "./pagination-utils.js";
 import { type AuthStrategy, bearerAuth } from "./auth-strategy.js";
-import { ETagCache } from "./cache/etag-cache.js";
+import { ETagCache, type CachedPageHeaders } from "./cache/etag-cache.js";
 import { CONTINUED_OPERATION } from "./services/base.js";
 import { BoardsService } from "./generated/services/boards.js";
 import { CardsService } from "./generated/services/cards.js";
@@ -346,6 +346,16 @@ function createHooksMiddleware(hooks: FizzyHooks): Middleware {
 // Cache Middleware (ETag-based)
 // =============================================================================
 
+/** The Link and X-Total-Count a response carries (Headers reads are case-insensitive). */
+function pageHeadersOf(headers: Headers): CachedPageHeaders {
+  const link = headers.get("Link");
+  const totalCount = headers.get("X-Total-Count");
+  return {
+    ...(link !== null ? { link } : {}),
+    ...(totalCount !== null ? { totalCount } : {}),
+  };
+}
+
 function createCacheMiddleware(cache: ETagCache): Middleware {
   const cacheKeyStore = new WeakMap<Request, string>();
 
@@ -378,11 +388,22 @@ function createCacheMiddleware(cache: ETagCache): Middleware {
         );
 
       if (response.status === 304) {
-        const body = cache.getBody(cacheKey);
-        if (body) {
+        const entry = cache.get(cacheKey);
+        if (entry) {
+          // A 304 may omit Link and X-Total-Count: its own value wins, else
+          // the cached one, and the merge is stored back so a later 304
+          // restores the latest continuation rather than an older one.
+          const pageHeaders = {
+            ...entry.headers,
+            ...pageHeadersOf(response.headers),
+          };
+          cache.set(cacheKey, response.headers.get("ETag") ?? entry.etag, entry.body, pageHeaders);
+
           const headers = new Headers(response.headers);
+          if (pageHeaders.link !== undefined) headers.set("Link", pageHeaders.link);
+          if (pageHeaders.totalCount !== undefined) headers.set("X-Total-Count", pageHeaders.totalCount);
           headers.set("X-From-Cache", "1");
-          const cached = new Response(body, { status: 200, headers });
+          const cached = new Response(entry.body, { status: 200, headers });
           // A constructed Response has an empty url. Keep the one the server
           // answered, which a relative Link target resolves against.
           Object.defineProperty(cached, "url", { value: response.url });
@@ -394,7 +415,7 @@ function createCacheMiddleware(cache: ETagCache): Middleware {
         const etag = response.headers.get("ETag");
         if (etag) {
           const body = await response.clone().text();
-          cache.set(cacheKey, etag, body);
+          cache.set(cacheKey, etag, body, pageHeadersOf(response.headers));
         }
       }
 

@@ -8,14 +8,32 @@ use std::sync::Mutex;
 use bytes::Bytes;
 use sha2::{Digest, Sha256};
 
-/// A response the cache holds for a URL: the validator Fizzy sent with it, and the body it
-/// validates.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A response the cache holds for a URL: the validator Fizzy sent with it, the body it
+/// validates, and the pagination headers that came with that body. All of it is one entry,
+/// stored and read together, so a 304 rebuilt from it never pairs one response's body with
+/// another's continuation.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CachedResponse {
     /// The `ETag` the server sent.
     pub etag: String,
     /// The body it validates.
     pub body: Bytes,
+    /// The response's `Link` header, when it carried one: a 304 that omits it is answered
+    /// with this, so a page read still knows its next page.
+    pub link: Option<String>,
+    /// The response's `X-Total-Count` header, when it carried one, kept for the same reason.
+    pub total_count: Option<String>,
+}
+
+/// What `FileCache` keeps beside a body: the headers, and the validator they were stored
+/// with, so headers left from another writer's entry are never paired with a newer body.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+struct StoredHeaders {
+    etag: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    link: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    total_count: Option<String>,
 }
 
 /// Stores JSON responses by `ETag` so a repeated read can be answered from a 304.
@@ -75,8 +93,10 @@ impl ResponseCache for InMemoryCache {
 }
 
 /// Keeps cached responses on disk, the same layout the Go SDK uses: `etags.json` maps
-/// keys to validators and `responses/<key>.body` holds the bodies. Anything that goes
-/// wrong on disk is treated as a miss.
+/// keys to validators and `responses/<key>.body` holds the bodies. The pagination headers
+/// go in `responses/<key>.headers`, beside the body, with the validator they belong to;
+/// headers whose validator is not the entry's are ignored. Anything that goes wrong on disk
+/// is treated as a miss.
 #[derive(Debug)]
 pub struct FileCache {
     directory: PathBuf,
@@ -108,6 +128,20 @@ impl FileCache {
     fn body_path(&self, key: &str) -> PathBuf {
         self.directory.join("responses").join(format!("{key}.body"))
     }
+
+    fn headers_path(&self, key: &str) -> PathBuf {
+        self.directory
+            .join("responses")
+            .join(format!("{key}.headers"))
+    }
+
+    fn stored_headers(&self, key: &str, etag: &str) -> (Option<String>, Option<String>) {
+        fs::read(self.headers_path(key))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<StoredHeaders>(&bytes).ok())
+            .filter(|stored| stored.etag == etag)
+            .map_or((None, None), |stored| (stored.link, stored.total_count))
+    }
 }
 
 impl ResponseCache for FileCache {
@@ -118,9 +152,12 @@ impl ResponseCache for FileCache {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let etag = self.etags().get(key).cloned()?;
         let body = fs::read(self.body_path(key)).ok()?;
+        let (link, total_count) = self.stored_headers(key, &etag);
         Some(CachedResponse {
             etag,
             body: Bytes::from(body),
+            link,
+            total_count,
         })
     }
 
@@ -130,6 +167,15 @@ impl ResponseCache for FileCache {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         write_private(&self.body_path(key), &response.body);
+        if response.link.is_none() && response.total_count.is_none() {
+            let _ = fs::remove_file(self.headers_path(key));
+        } else if let Ok(json) = serde_json::to_vec(&StoredHeaders {
+            etag: response.etag.clone(),
+            link: response.link,
+            total_count: response.total_count,
+        }) {
+            write_private(&self.headers_path(key), &json);
+        }
         let mut etags = self.etags();
         etags.insert(key.to_string(), response.etag);
         self.write_etags(&etags);
@@ -141,6 +187,7 @@ impl ResponseCache for FileCache {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _ = fs::remove_file(self.body_path(key));
+        let _ = fs::remove_file(self.headers_path(key));
         let mut etags = self.etags();
         etags.remove(key);
         self.write_etags(&etags);

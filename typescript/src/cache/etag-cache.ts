@@ -6,9 +6,24 @@
  * different auth contexts.
  */
 
-interface CacheEntry {
-  etag: string;
-  body: string;
+/**
+ * The pagination headers a cache entry keeps beside its body, so a 304 that
+ * omits them still yields the page's continuation and total count.
+ */
+export interface CachedPageHeaders {
+  link?: string;
+  totalCount?: string;
+}
+
+/**
+ * One cached response: ETag, body and page headers, stored and read as a
+ * single value so a reader never pairs one response's body with another's
+ * headers.
+ */
+export interface CacheEntry {
+  readonly etag: string;
+  readonly body: string;
+  readonly headers: Readonly<CachedPageHeaders>;
 }
 
 export interface ETagCacheOptions {
@@ -42,18 +57,20 @@ export class ETagCache {
   }
 
   /**
-   * Get the stored response body for a URL (if any).
+   * Get the whole stored entry (ETag, body and page headers) for a URL, as
+   * one snapshot.
    */
-  getBody(cacheKey: string): string | undefined {
-    return this.cache.get(cacheKey)?.body;
+  get(cacheKey: string): CacheEntry | undefined {
+    return this.cache.get(cacheKey);
   }
 
   /**
-   * Store an ETag and response body.
+   * Store an ETag, response body and page headers as one entry.
    */
-  set(cacheKey: string, etag: string, body: string): void {
-    this.evictOldest();
-    this.cache.set(cacheKey, { etag, body });
+  set(cacheKey: string, etag: string, body: string, headers: CachedPageHeaders = {}): void {
+    if (!this.cache.has(cacheKey)) this.evictOldest();
+    this.cache.delete(cacheKey);
+    this.cache.set(cacheKey, Object.freeze({ etag, body, headers: Object.freeze({ ...headers }) }));
   }
 
   /**

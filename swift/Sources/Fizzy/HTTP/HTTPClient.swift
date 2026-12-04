@@ -103,15 +103,22 @@ package final class HTTPClient: Sendable {
 
                 // Handle 304 Not Modified -- return cached data with a synthetic 200 response.
                 // The 304's headers win; a body header it omits (a page's Link or
-                // X-Total-Count) comes from the cached 200, so a repeated page read
-                // still reports the cached page's continuation.
-                if httpResponse.statusCode == 304, let cache, let cached = cache.data(for: url) {
+                // X-Total-Count) comes from the cached entry, so a repeated page read
+                // still reports the cached page's continuation. The cache merges and
+                // stores the result back as one snapshot, so a later 304 restores the
+                // latest continuation.
+                if httpResponse.statusCode == 304, let cache,
+                   let cached = cache.revalidate(
+                       url: url,
+                       etag: httpResponse.value(forHTTPHeaderField: "ETag"),
+                       headerNames: Self.cachedBodyHeaders,
+                       notModifiedValue: { httpResponse.value(forHTTPHeaderField: $0) }) {
                     safeInvokeHooks {
                         $0.onRequestEnd(info, result: RequestResult(
                             statusCode: 200, durationMs: durationMs, fromCache: true))
                     }
                     var headerFields = httpResponse.allHeaderFields as? [String: String] ?? [:]
-                    for (name, value) in cache.headers(for: url) ?? [:]
+                    for (name, value) in cached.headers
                     where httpResponse.value(forHTTPHeaderField: name) == nil {
                         headerFields[name] = value
                     }
@@ -121,7 +128,7 @@ package final class HTTPClient: Sendable {
                         httpVersion: "HTTP/1.1",
                         headerFields: headerFields
                     )!
-                    return (cached, syntheticResponse)
+                    return (cached.data, syntheticResponse)
                 }
 
                 // Cache successful GET responses with ETag

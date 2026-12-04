@@ -343,6 +343,71 @@ describe("boards.listPage", () => {
     expect(cached.next).toBe(`${BASE_URL}/boards.json?page=2`);
   });
 
+  describe("on a cached 304", () => {
+    const cachingClient = () =>
+      createFizzyClient({ accessToken: "test-token", baseUrl: BASE_URL, enableRetry: false, enableCache: true });
+
+    it("restores the cached Link and X-Total-Count when the 304 carries neither", async () => {
+      client = cachingClient();
+      const seen = serve([
+        () =>
+          HttpResponse.json([board(1)], {
+            headers: { ETag: '"v1"', Link: `</999/boards.json?page=2>; rel="next"`, "X-Total-Count": "7" },
+          }),
+        () => new HttpResponse(null, { status: 304, headers: { ETag: '"v1"' } }),
+      ]);
+
+      await client.boards.listPage();
+      const cached = await client.boards.listPage();
+
+      expect(seen[1]!.ifNoneMatch).toBe('"v1"');
+      expect(cached.items.map((b) => b.id)).toEqual(["1"]);
+      expect(cached.next).toBe(`${BASE_URL}/boards.json?page=2`);
+      expect(cached.totalCount).toBe(7);
+    });
+
+    it("prefers the 304's own Link and X-Total-Count, matched case-insensitively", async () => {
+      client = cachingClient();
+      serve([
+        () =>
+          HttpResponse.json([board(1)], {
+            headers: { ETag: '"v1"', Link: `</999/boards.json?page=2>; rel="next"`, "X-Total-Count": "7" },
+          }),
+        () =>
+          new HttpResponse(null, {
+            status: 304,
+            headers: { etag: '"v1"', link: `</999/boards.json?page=5>; rel="next"`, "x-total-count": "9" },
+          }),
+      ]);
+
+      await client.boards.listPage();
+      const cached = await client.boards.listPage();
+
+      expect(cached.next).toBe(`${BASE_URL}/boards.json?page=5`);
+      expect(cached.totalCount).toBe(9);
+    });
+
+    it("stores a 304's headers back, so a later bare 304 restores the latest continuation", async () => {
+      client = cachingClient();
+      const seen = serve([
+        () => HttpResponse.json([board(1)], { headers: { ETag: '"v1"', Link: `</999/boards.json?page=2>; rel="next"` } }),
+        () =>
+          new HttpResponse(null, { status: 304, headers: { ETag: '"v2"', Link: `</999/boards.json?page=3>; rel="next"` } }),
+        () => new HttpResponse(null, { status: 304 }),
+      ]);
+
+      await client.boards.listPage();
+      const second = await client.boards.listPage();
+      const third = await client.boards.listPage();
+
+      expect(second.next).toBe(`${BASE_URL}/boards.json?page=3`);
+      expect(seen[2]!.ifNoneMatch).toBe('"v2"');
+      expect(third.items.map((b) => b.id)).toEqual(["1"]);
+      expect(third.next).toBe(`${BASE_URL}/boards.json?page=3`);
+      expect(third.totalCount).toBeNull();
+    });
+  });
+
   it("stops the walk at a next link on the origin a redirect answered from", async () => {
     const seen: string[] = [];
     server.use(

@@ -379,6 +379,36 @@ struct PageReadTests {
         #expect(second.totalCount == 7)
     }
 
+    @Test("A 304's Link is stored back: a later bare 304 restores the latest continuation")
+    func notModifiedStoresMergedHeadersBack() async throws {
+        let transport = PageTransport { _, index in
+            switch index {
+            case 1:
+                return ok([boardJSON(1)], headers: [
+                    "ETag": "\"v1\"", "Link": "</999/boards.json?page=2>; rel=\"next\"", "X-Total-Count": "42",
+                ])
+            case 2:
+                return ([Any](), 304, [
+                    "ETag": "\"v2\"", "Link": "</999/boards.json?page=3>; rel=\"next\"",
+                ], nil)
+            default:
+                return ([Any](), 304, [:], nil)
+            }
+        }
+        let boards = makeClient(transport, enableCache: true).boards
+
+        _ = try await boards.listPage(accountId: "999")
+        let second = try await boards.listPage(accountId: "999")
+        let third = try await boards.listPage(accountId: "999")
+
+        #expect(second.next == "\(origin)/999/boards.json?page=3")
+        #expect(transport.requests[2].value(forHTTPHeaderField: "If-None-Match") == "\"v2\"",
+                "the 304's ETag is stored back with its headers")
+        #expect(third.items.map(\.id) == ["1"])
+        #expect(third.next == "\(origin)/999/boards.json?page=3")
+        #expect(third.totalCount == 42)
+    }
+
     @Test("Relative continuations are refused with a usage error before any request")
     func relativeContinuation() async {
         let transport = PageTransport { _, _ in ok([boardJSON(1)]) }

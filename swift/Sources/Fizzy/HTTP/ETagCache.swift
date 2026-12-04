@@ -7,10 +7,12 @@ import Foundation
 package final class ETagCache: Sendable {
     package static let defaultMaxEntries = 1000
 
-    private struct Entry: Sendable {
-        let etag: String
-        let data: Data
-        let headers: [String: String]
+    /// One cached response: its ETag, body and the body-describing headers
+    /// (`Link`, `X-Total-Count`), always read and written together.
+    package struct Entry: Sendable, Equatable {
+        package let etag: String
+        package let data: Data
+        package let headers: [String: String]
     }
 
     private let lock = NSLock()
@@ -37,11 +39,37 @@ package final class ETagCache: Sendable {
         }
     }
 
-    /// Returns the response headers stored with the cached data for a URL
-    /// (empty when none were stored, or nil if not cached).
-    package func headers(for url: String) -> [String: String]? {
+    /// Returns the whole cached entry for a URL (ETag, body and headers as
+    /// one snapshot), or nil if not cached.
+    package func entry(for url: String) -> Entry? {
         lock.withLock {
-            entries[url]?.headers
+            entries[url]
+        }
+    }
+
+    /// Revalidates the entry for a URL on a 304, under one lock: each of
+    /// `headerNames` takes the 304's value when it sent one, else keeps the
+    /// cached one; the ETag likewise. The merged entry is stored back, so a
+    /// later 304 restores the latest continuation rather than an older one,
+    /// and is returned. Nil when nothing is cached for the URL.
+    ///
+    /// - Parameter notModifiedValue: the 304's own value for a header name
+    ///   (looked up case-insensitively by the caller), or nil.
+    package func revalidate(
+        url: String, etag: String?, headerNames: [String],
+        notModifiedValue: (String) -> String?
+    ) -> Entry? {
+        lock.withLock {
+            guard let cached = entries[url] else { return nil }
+            var headers: [String: String] = [:]
+            for name in headerNames {
+                if let value = notModifiedValue(name) ?? cached.headers[name] {
+                    headers[name] = value
+                }
+            }
+            let merged = Entry(etag: etag ?? cached.etag, data: cached.data, headers: headers)
+            entries[url] = merged
+            return merged
         }
     }
 
