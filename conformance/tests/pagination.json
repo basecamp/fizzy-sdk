@@ -363,5 +363,31 @@
     ],
     "assertions": [{ "type": "requestCount", "expected": 0 }, { "type": "errorCode", "expected": "usage" }],
     "tags": ["pagination", "page-read", "security", "continuation"]
+  },
+  {
+    "name": "A continuation on another local origin is refused before any request",
+    "description": "Same-origin compares scheme, host and port. A continuation on the configured host but another port is another origin, so it is refused with a usage error before any request is sent.",
+    "operation": "ListBoardsPage",
+    "method": "GET",
+    "path": "/{accountId}/boards.json",
+    "pathParams": { "accountId": "999" },
+    "continuation": "http://localhost:1/999/boards.json?page=2",
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": { "Content-Type": "application/json" },
+        "body": [
+          {
+            "id": "1",
+            "name": "Board 1",
+            "all_access": true,
+            "created_at": "2026-01-01T00:00:00Z",
+            "url": "https://fizzy.do/999/boards/1"
+          }
+        ]
+      }
+    ],
+    "assertions": [{ "type": "requestCount", "expected": 0 }, { "type": "errorCode", "expected": "usage" }],
+    "tags": ["pagination", "page-read", "security", "cross-origin", "continuation"]
   }
 ]

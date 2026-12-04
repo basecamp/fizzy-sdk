@@ -12,7 +12,13 @@ import "github.com/basecamp/fizzy-sdk/go/pkg/fizzy"
 client := fizzy.NewClient(cfg, fizzy.NewStaticTokenProvider(token))
 account := client.ForAccount("12345")
 
-boards, err := account.Boards.List(ctx, nil)
+boards, _, err := account.Boards().List(ctx, "")
+
+// One page at a time: persist page.Next and pass it back to resume.
+page, err := account.Boards().ListPage(ctx, "", "")
+for err == nil && page.HasNext() {
+	page, err = account.Boards().ListPage(ctx, "", page.Next)
+}
 ```
 
 ### TypeScript
@@ -24,6 +30,10 @@ const client = createFizzyClient({ accessToken: "tok_..." });
 const account = client.forAccount("12345");
 
 const boards = await account.boards.list();
+
+// One page at a time: page.next is a plain string to persist and pass back.
+const page = await account.boards.listPage();
+const more = page.next ? await account.boards.listPage({ continuation: page.next }) : null;
 ```
 
 ### Ruby
@@ -37,6 +47,14 @@ account = client.for_account("12345")
 boards = account.boards.list
 ```
 
+One page at a time (`Fizzy::Page`; an empty `continuation:` reads the first page):
+
+```ruby
+page = client.boards.list_page(account_id: "12345")
+page.each { |board| puts board["name"] }
+later = client.boards.list_page(account_id: "12345", continuation: page.next) if page.has_next?
+```
+
 ### Swift
 
 ```swift
@@ -46,6 +64,11 @@ let client = FizzyClient(accessToken: "tok_...", userAgent: "MyApp/1.0")
 let account = client.forAccount("12345")
 
 let boards = try await account.boards.list()
+
+// One page at a time: `next` is a plain String? to persist and pass back
+// (nil or "" reads the first page).
+let page = try await client.boards.listPage(accountId: "12345")
+let more = try await client.boards.listPage(accountId: "12345", continuation: page.next)
 ```
 
 ### Kotlin
@@ -57,6 +80,14 @@ val client = FizzyClient {
 val account = client.forAccount("12345")
 
 val boards = account.boards.list()
+```
+
+One page at a time (`Page<T>`; a null or empty `continuation` reads the first page):
+
+```kotlin
+val page = account.boards.listPage()
+page.forEach { println(it.name) }
+val later = page.next?.let { account.boards.listPage(continuation = it) }
 ```
 
 ### Rust
@@ -105,7 +136,8 @@ service.
 RECORD Page<T>
   items       : List<T>    -- this page's items, decoded as the walk decodes them
   next        : String?    -- the continuation for the page after this one; null on the last page
-  total_count : Integer?   -- X-Total-Count; null when absent (Fizzy sends none today)
+  total_count : Integer?   -- X-Total-Count as a non-negative decimal integer; null when absent
+                           -- or anything else (Fizzy sends none today)
   has_next    : Boolean    -- next != null
 END
 ```
@@ -134,7 +166,7 @@ FUNCTION readPage(operation, params, continuation?) -> Page<T>
   5. If the response has a Link rel="next": next <- that target resolved against
      the response URL; if next's origin differs from the request's, fail as the
      walk fails for a cross-origin Link. Otherwise next <- null.
-  6. total_count <- X-Total-Count as an integer, or null.
+  6. total_count <- X-Total-Count if it is a non-negative decimal integer, else null.
 END
 ```
 
@@ -145,13 +177,19 @@ END
   caller's storage controls. Same-origin is the boundary, not same-path: a tampered
   continuation can name another path on the configured origin, which is a GET the
   caller's credentials could already make, and it fails decoding as the wrong type.
+- **Hooks.** A page read fires the operation and request hooks, named as the walking
+  operation, but never the per-page pagination hook (Ruby's `on_paginate` and its
+  equivalents), whether it reads the first page or follows a continuation.
 - **One code path.** The walk reads its first page with the sibling's request and
   follows `Link` with the same resolution and origin check, so the two cannot
   disagree about what the next page is.
 
 The `page-read` cases in `conformance/tests/pagination.json` hold every SDK to this.
 The same contract, with the same names, is in basecamp-sdk's SPEC.md §8
-"Single-Page Reads".
+"Single-Page Reads". One name differs: basecamp-sdk's Rust calls the
+record `PageRead<T>`, because its `Page<T>` is the walk's cursor. Fizzy's Rust
+`Page<T>` already was a single page, so it gains `next()` and the `*_page` siblings
+rather than a second type.
 
 ## License
 
