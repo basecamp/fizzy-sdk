@@ -48,7 +48,7 @@ export { MagicLinkFlow, type MagicLinkFlowOptions, type MagicLinkRequestResult, 
 export { fetchAllPages, paginateAll } from "./client.js";
 
 // Pagination types and utilities
-export { ListResult, type ListMeta, type PaginationOptions } from "./pagination.js";
+export { ListResult, type ListMeta, type PaginationOptions, type Page, type PageReadOptions } from "./pagination.js";
 export { parseNextLink, resolveURL, isSameOrigin } from "./pagination-utils.js";
 
 // Errors
@@ -112,6 +112,9 @@ export {
   type MoveCardRequest,
   type AssignCardRequest,
   type TagCardRequest,
+  type ListActivitiesPageActivitiesOptions,
+  type ListPageCardsOptions,
+  type SearchCardsPageSearchcardsOptions,
 } from "./generated/services/cards.js";
 
 export {

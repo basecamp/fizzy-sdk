@@ -8,6 +8,7 @@ import {
   createFizzyClient,
   FizzyError,
   type FizzyClient,
+  type Page,
 } from "@37signals/fizzy";
 
 // ---------------------------------------------------------------------------
@@ -25,6 +26,8 @@ interface Assertion {
   expected?: unknown;
   path?: string;
   min?: number;
+  /** requestPath: which recorded request to check (default 0). */
+  index?: number;
 }
 
 interface TestCase {
@@ -45,6 +48,14 @@ interface TestCase {
   mockResponses: MockResponse[];
   assertions: Assertion[];
   tags?: string[];
+  /** Page reads: a literal continuation for the first call. */
+  continuation?: string;
+  /**
+   * Page reads: how many more times to call after the first, each with the
+   * previous page's `next` passed through its string form. Stops early when a
+   * page has no next. Assertions read the last page.
+   */
+  followNext?: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -118,6 +129,35 @@ function stringArray(value: unknown): string[] | undefined {
   return [String(value)];
 }
 
+/**
+ * Drives a page-read case: the first call takes the case's literal
+ * `continuation` (if any), then `followNext` more calls each take the previous
+ * page's `next`, through its string form — a JSON round trip, as a caller
+ * persisting it would. Stops early on a page with no next. Returns the last.
+ */
+async function readPageChain(
+  tc: TestCase,
+  read: (continuation: string | undefined) => Promise<Page<unknown>>,
+): Promise<Page<unknown>> {
+  let page = await read(tc.continuation);
+  for (let i = 0; i < (tc.followNext ?? 0); i++) {
+    if (page.next === null) break;
+    const stored = JSON.parse(JSON.stringify(page.next)) as string;
+    page = await read(stored);
+  }
+  return page;
+}
+
+/** The responseMeta keys a page-read case asserts, read off its last Page. */
+function pageMeta(page: Page<unknown>): Record<string, unknown> {
+  return {
+    itemCount: page.items.length,
+    hasNext: page.hasNext,
+    next: page.next,
+    totalCount: page.totalCount,
+  };
+}
+
 async function dispatch(
   client: FizzyClient,
   tc: TestCase,
@@ -132,6 +172,18 @@ async function dispatch(
       // Boards
       case "ListBoards":
         data = await (client as any).boards.list();
+        break;
+      case "ListBoardsPage":
+        data = pageMeta(await readPageChain(tc, (continuation) =>
+          client.boards.listPage(continuation === undefined ? undefined : { continuation })));
+        break;
+      case "ListColumnCardsPage":
+        data = pageMeta(await readPageChain(tc, (continuation) =>
+          client.cards.listColumnCardsPage(
+            String(p.boardId),
+            String(p.columnId),
+            continuation === undefined ? undefined : { continuation },
+          )));
         break;
       case "CreateBoard":
         data = await (client as any).boards.create(body);
@@ -589,7 +641,9 @@ for (const file of testFiles) {
           (a) => a.type === "requestCount" && a.expected === 0,
         );
 
-        if (hasUsageErrorAssertion && hasZeroRequestAssertion) {
+        // A page-read case with a continuation expects the read, not client
+        // creation, to fail: it is dispatched like any other case.
+        if (hasUsageErrorAssertion && hasZeroRequestAssertion && tc.continuation === undefined) {
           // This test expects client creation to fail
           try {
             createFizzyClient({
@@ -791,9 +845,9 @@ function checkAssertion(
 
     case "requestPath": {
       const expectedPath = assertion.expected as string;
-      expect(log.paths.length, `requestPath: no requests captured`).toBeGreaterThan(0);
-      // Check the first request path (the initial API call)
-      expect(log.paths[0], `requestPath`).toBe(expectedPath);
+      const index = assertion.index ?? 0;
+      expect(log.paths.length, `requestPath: no request at index ${index}`).toBeGreaterThan(index);
+      expect(log.paths[index], `requestPath[${index}]`).toBe(expectedPath);
       break;
     }
 
@@ -810,6 +864,16 @@ function checkAssertion(
 
     case "responseMeta": {
       expect(data, `responseMeta: expected data`).toBeDefined();
+      const metaPath = assertion.path!;
+      const meta = data as Record<string, unknown>;
+      expect(metaPath in meta, `responseMeta: unknown path ${metaPath}`).toBe(true);
+      // `{origin}` stands for the mock server's origin: the client's
+      // configured base URL's.
+      const origin = new URL(tc?.configOverrides?.baseUrl ?? "http://localhost:9876").origin;
+      const expected = typeof assertion.expected === "string"
+        ? assertion.expected.replace("{origin}", origin)
+        : assertion.expected;
+      expect(meta[metaPath], `responseMeta ${metaPath}`).toEqual(expected);
       break;
     }
 

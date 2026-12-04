@@ -7,6 +7,7 @@
 
 import { BaseService, type FetchResponse } from "../../services/base.js";
 import { ListResult, type PaginationOptions } from "../../pagination.js";
+import type { Page, PageReadOptions } from "../../pagination.js";
 import type { components } from "../schema.js";
 
 export type Webhook = components["schemas"]["Webhook"];
@@ -147,6 +148,32 @@ export class WebhooksService extends BaseService {
         params: { path: { boardId, webhookId } },
       } as never),
       options,
+    );
+  }
+
+  /**
+   * ListWebhookDeliveries — one page.
+   *
+   * The single-page read of {@link listWebhookDeliveries}: exactly one request, no Link
+   * following. Pass the returned `next` back as `options.continuation` to read
+   * the page after it. An absent or empty continuation reads the first page.
+   * With a continuation set, the request is a GET to exactly that URL.
+   *
+   * @throws {FizzyError} `usage` for a continuation that is not an absolute URL on
+   * the configured origin, before any request is sent
+   */
+  async listWebhookDeliveriesPage(boardId: string, webhookId: string, options?: PageReadOptions): Promise<Page<components["schemas"]["WebhookDelivery"]>> {
+    return this.requestPage(
+      {
+        service: "Webhook deliveries",
+        operation: "ListWebhookDeliveries",
+        resourceType: "webhook_deliveries",
+        isMutation: false,
+      },
+      () => this.client.GET("/boards/{boardId}/webhooks/{webhookId}/deliveries.json" as never, {
+        params: { path: { boardId, webhookId } },
+      } as never),
+      options?.continuation,
     );
   }
 }

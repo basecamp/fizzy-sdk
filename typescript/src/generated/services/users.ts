@@ -7,6 +7,7 @@
 
 import { BaseService, type FetchResponse } from "../../services/base.js";
 import { ListResult, type PaginationOptions } from "../../pagination.js";
+import type { Page, PageReadOptions } from "../../pagination.js";
 import type { components } from "../schema.js";
 
 export type User = components["schemas"]["User"];
@@ -36,6 +37,31 @@ export class UsersService extends BaseService {
       () => this.client.GET("/users.json" as never, {
       } as never),
       options,
+    );
+  }
+
+  /**
+   * ListUsers — one page.
+   *
+   * The single-page read of {@link list}: exactly one request, no Link
+   * following. Pass the returned `next` back as `options.continuation` to read
+   * the page after it. An absent or empty continuation reads the first page.
+   * With a continuation set, the request is a GET to exactly that URL.
+   *
+   * @throws {FizzyError} `usage` for a continuation that is not an absolute URL on
+   * the configured origin, before any request is sent
+   */
+  async listPage(options?: PageReadOptions): Promise<Page<User>> {
+    return this.requestPage(
+      {
+        service: "Users",
+        operation: "ListUsers",
+        resourceType: "users",
+        isMutation: false,
+      },
+      () => this.client.GET("/users.json" as never, {
+      } as never),
+      options?.continuation,
     );
   }
 

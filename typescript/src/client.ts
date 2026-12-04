@@ -13,7 +13,7 @@ import { PATH_TO_OPERATION } from "./generated/path-mapping.js";
 import type { FizzyHooks, RequestInfo, RequestResult } from "./hooks.js";
 import { FizzyError } from "./errors.js";
 import { isLocalhost } from "./security.js";
-import { parseNextLink, resolveURL, isSameOrigin } from "./pagination-utils.js";
+import { parseNextLink, resolveURL, isSameOrigin, resolveNextLink } from "./pagination-utils.js";
 import { type AuthStrategy, bearerAuth } from "./auth-strategy.js";
 import { ETagCache } from "./cache/etag-cache.js";
 import { BoardsService } from "./generated/services/boards.js";
@@ -238,7 +238,9 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
   (enhancedClient as unknown as Record<string, unknown>).__hooks = hooks;
 
   // Register all generated services as lazy accessors
-  registerServices(defineService, enhancedClient, fetchPage, hooks);
+  // Every service receives baseUrl: a page sibling checks a caller-held
+  // continuation against the configured origin before sending it.
+  registerServices(defineService, enhancedClient, fetchPage, baseUrl, hooks);
 
   return enhancedClient;
 }
@@ -379,7 +381,11 @@ function createCacheMiddleware(cache: ETagCache): Middleware {
         if (body) {
           const headers = new Headers(response.headers);
           headers.set("X-From-Cache", "1");
-          return new Response(body, { status: 200, headers });
+          const cached = new Response(body, { status: 200, headers });
+          // A constructed Response has an empty url. Keep the one the server
+          // answered, which a relative Link target resolves against.
+          Object.defineProperty(cached, "url", { value: response.url });
+          return cached;
         }
       }
 
@@ -628,14 +634,13 @@ export async function fetchAllPages<T>(
     const items = await parse(response.clone());
     results.push(...items);
 
-    const rawNextUrl = parseNextLink(response.headers.get("Link"));
-    if (!rawNextUrl) break;
+    const link = resolveNextLink(response.headers.get("Link"), response.url, initialResponse.url);
+    if (!link) break;
 
-    const nextUrl = resolveURL(response.url, rawNextUrl);
-
-    if (!isSameOrigin(nextUrl, initialResponse.url)) {
-      throw new Error(`Pagination Link header points to different origin: ${nextUrl}`);
+    if (!link.sameOrigin) {
+      throw new Error(`Pagination Link header points to different origin: ${link.url}`);
     }
+    const nextUrl = link.url;
 
     const headers: Record<string, string> = { Accept: "application/json" };
     if (authHeader) {
@@ -662,14 +667,13 @@ export async function* paginateAll<T>(
     const items = await parse(response.clone());
     yield items;
 
-    const rawNextUrl = parseNextLink(response.headers.get("Link"));
-    if (!rawNextUrl) break;
+    const link = resolveNextLink(response.headers.get("Link"), response.url, initialResponse.url);
+    if (!link) break;
 
-    const nextUrl = resolveURL(response.url, rawNextUrl);
-
-    if (!isSameOrigin(nextUrl, initialResponse.url)) {
-      throw new Error(`Pagination Link header points to different origin: ${nextUrl}`);
+    if (!link.sameOrigin) {
+      throw new Error(`Pagination Link header points to different origin: ${link.url}`);
     }
+    const nextUrl = link.url;
 
     const headers: Record<string, string> = { Accept: "application/json" };
     if (authHeader) {
@@ -691,22 +695,23 @@ function registerServices(
   defineService: <T>(name: string, factory: () => T) => void,
   client: RawClient,
   fetchPage: (url: string) => Promise<Response>,
+  baseUrl: string,
   hooks?: FizzyHooks,
 ) {
-  defineService("boards", () => new BoardsService(client, hooks, fetchPage));
-  defineService("cards", () => new CardsService(client, hooks, fetchPage));
-  defineService("columns", () => new ColumnsService(client, hooks, fetchPage));
-  defineService("comments", () => new CommentsService(client, hooks, fetchPage));
-  defineService("devices", () => new DevicesService(client, hooks, fetchPage));
-  defineService("identity", () => new IdentityService(client, hooks, fetchPage));
-  defineService("notifications", () => new NotificationsService(client, hooks, fetchPage));
-  defineService("pins", () => new PinsService(client, hooks, fetchPage));
-  defineService("reactions", () => new ReactionsService(client, hooks, fetchPage));
-  defineService("sessions", () => new SessionsService(client, hooks, fetchPage));
-  defineService("steps", () => new StepsService(client, hooks, fetchPage));
-  defineService("tags", () => new TagsService(client, hooks, fetchPage));
-  defineService("uploads", () => new UploadsService(client, hooks, fetchPage));
-  defineService("users", () => new UsersService(client, hooks, fetchPage));
-  defineService("webhooks", () => new WebhooksService(client, hooks, fetchPage));
-  defineService("miscellaneous", () => new MiscellaneousService(client, hooks, fetchPage));
+  defineService("boards", () => new BoardsService(client, hooks, fetchPage, baseUrl));
+  defineService("cards", () => new CardsService(client, hooks, fetchPage, baseUrl));
+  defineService("columns", () => new ColumnsService(client, hooks, fetchPage, baseUrl));
+  defineService("comments", () => new CommentsService(client, hooks, fetchPage, baseUrl));
+  defineService("devices", () => new DevicesService(client, hooks, fetchPage, baseUrl));
+  defineService("identity", () => new IdentityService(client, hooks, fetchPage, baseUrl));
+  defineService("notifications", () => new NotificationsService(client, hooks, fetchPage, baseUrl));
+  defineService("pins", () => new PinsService(client, hooks, fetchPage, baseUrl));
+  defineService("reactions", () => new ReactionsService(client, hooks, fetchPage, baseUrl));
+  defineService("sessions", () => new SessionsService(client, hooks, fetchPage, baseUrl));
+  defineService("steps", () => new StepsService(client, hooks, fetchPage, baseUrl));
+  defineService("tags", () => new TagsService(client, hooks, fetchPage, baseUrl));
+  defineService("uploads", () => new UploadsService(client, hooks, fetchPage, baseUrl));
+  defineService("users", () => new UsersService(client, hooks, fetchPage, baseUrl));
+  defineService("webhooks", () => new WebhooksService(client, hooks, fetchPage, baseUrl));
+  defineService("miscellaneous", () => new MiscellaneousService(client, hooks, fetchPage, baseUrl));
 }

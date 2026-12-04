@@ -13,6 +13,7 @@
 
 import * as fs from "fs";
 import * as path from "path";
+import { pathToFileURL } from "url";
 
 // =============================================================================
 // Types
@@ -98,6 +99,8 @@ interface ParsedOperation {
   isMutation: boolean;
   resourceType: string;
   hasPagination: boolean;
+  /** x-fizzy-pagination style ("link" for Link-header pagination), when paginated. */
+  paginationStyle?: string;
 }
 
 interface PathParam {
@@ -598,6 +601,7 @@ function parseOperation(
     isMutation,
     resourceType: extractResourceType(operationId),
     hasPagination,
+    paginationStyle: operation["x-fizzy-pagination"]?.style,
   };
 }
 
@@ -688,10 +692,17 @@ function generateServiceFile(service: ServiceDefinition): string {
   lines.push(" * Run `npm run generate` to regenerate.");
   lines.push(" */");
   lines.push("");
+  // Page siblings: refused before any output when a sibling's method or
+  // options name collides with any other name the service declares.
+  assertNoPageSiblingCollisions(service);
+
   lines.push('import { BaseService, type FetchResponse } from "../../services/base.js";');
   const needsPagination = service.operations.some(op => op.hasPagination || op.returnsArray);
   if (needsPagination) {
     lines.push('import { ListResult, type PaginationOptions } from "../../pagination.js";');
+  }
+  if (service.operations.some(hasPageSibling)) {
+    lines.push('import type { Page, PageReadOptions } from "../../pagination.js";');
   }
   lines.push('import type { components } from "../schema.js";');
   lines.push("");
@@ -717,6 +728,17 @@ function generateServiceFile(service: ServiceDefinition): string {
       }
       lines.push("}");
       lines.push("");
+
+      // The page sibling's options: the walk's, less the item cap a page read
+      // does not take, plus the continuation.
+      if (hasPageSibling(op)) {
+        lines.push("/**");
+        lines.push(` * Options for ${pageSiblingName(op)}: those of ${op.methodName} without \`maxItems\`, plus`);
+        lines.push(" * the continuation from an earlier page.");
+        lines.push(" */");
+        lines.push(`export interface ${makePageOptionsName(op)} extends Omit<${optionsName}, "maxItems">, PageReadOptions {}`);
+        lines.push("");
+      }
     }
 
     // Body properties -> Request interface
@@ -755,6 +777,11 @@ function generateServiceFile(service: ServiceDefinition): string {
     lines.push(`  ${methodSig} {`);
     lines.push(methodBody);
     lines.push("  }");
+
+    if (hasPageSibling(op)) {
+      lines.push("");
+      lines.push(...generatePageSiblingMethod(op, service.types));
+    }
   }
 
   lines.push("}");
@@ -765,6 +792,109 @@ function generateServiceFile(service: ServiceDefinition): string {
 
 function makeOptionsName(op: ParsedOperation): string {
   return `${capitalize(op.methodName)}${capitalize(op.resourceType.replace(/_/g, ""))}Options`;
+}
+
+// =============================================================================
+// Page siblings (README "Single-page reads")
+// =============================================================================
+
+/**
+ * Whether an operation gets a page sibling: every Link-paginated operation.
+ * Fizzy's are all bare arrays; a Link-paginated operation that is not has no
+ * shape a page could take, and is refused rather than silently left without one.
+ */
+function hasPageSibling(op: ParsedOperation): boolean {
+  if (!op.hasPagination || op.paginationStyle !== "link") return false;
+  if (op.returnsArray) return true;
+  throw new Error(
+    `${op.operationId}: Link-paginated operation does not return an array, so no page sibling can be generated`,
+  );
+}
+
+/** The page sibling's method name: the walking method's, with "Page" appended. */
+function pageSiblingName(op: ParsedOperation): string {
+  return `${op.methodName}Page`;
+}
+
+/** The page sibling's options type, named as makeOptionsName names the walk's. */
+function makePageOptionsName(op: ParsedOperation): string {
+  return makeOptionsName({ ...op, methodName: pageSiblingName(op) });
+}
+
+/**
+ * Refuses a service where a page sibling's method name, or its options type
+ * name, collides with anything else the service declares — any operation's
+ * method, any options/request/entity type, or another sibling's names. Every
+ * name the service declares is collected first, so the check holds whichever
+ * order the operations are emitted in. A collision would otherwise emit a
+ * duplicate class member or interface, or silently merge two interfaces.
+ */
+function assertNoPageSiblingCollisions(service: ServiceDefinition): void {
+  const methods = new Map<string, string>();
+  const types = new Map<string, string>();
+  for (const op of service.operations) {
+    methods.set(op.methodName, `the method of ${op.operationId}`);
+    if (op.queryParams.length > 0) types.set(makeOptionsName(op), `the options of ${op.operationId}`);
+    if (op.bodyProperties.length > 0) types.set(makeRequestName(op), `the request of ${op.operationId}`);
+  }
+  for (const typeDef of service.types.values()) {
+    types.set(typeDef.name, `the entity type ${typeDef.name}`);
+  }
+  for (const op of service.operations) {
+    if (!hasPageSibling(op)) continue;
+    const name = pageSiblingName(op);
+    const methodOwner = methods.get(name);
+    if (methodOwner !== undefined) {
+      throw new Error(`${op.operationId}: page sibling ${name} collides with ${methodOwner} in the ${service.name} service`);
+    }
+    methods.set(name, `the page sibling of ${op.operationId}`);
+    if (op.queryParams.length > 0) {
+      const optionsName = makePageOptionsName(op);
+      const typeOwner = types.get(optionsName);
+      if (typeOwner !== undefined) {
+        throw new Error(`${op.operationId}: page sibling options ${optionsName} collides with ${typeOwner} in the ${service.name} service`);
+      }
+      types.set(optionsName, `the page sibling options of ${op.operationId}`);
+    }
+  }
+}
+
+/**
+ * The page sibling of a Link-paginated operation: the walking method's path
+ * parameters, its options less `maxItems` plus a `continuation`, exactly one
+ * request, and a Page. Its first request is the walk's (generateMethodBody
+ * emits both), and its hooks name the walking operation.
+ */
+function generatePageSiblingMethod(op: ParsedOperation, localTypes: Map<string, TypeDefinition>): string[] {
+  const lines: string[] = [];
+  const name = pageSiblingName(op);
+  const params = op.pathParams.map((pp) => `${toCamelCase(pp.name)}: ${pp.type}`);
+  params.push(`options?: ${op.queryParams.length > 0 ? makePageOptionsName(op) : "PageReadOptions"}`);
+  const element = op.responseSchemaRef && localTypes.has(op.responseSchemaRef)
+    ? localTypes.get(op.responseSchemaRef)!.name
+    : `components["schemas"]["${op.responseSchemaRef}"]`;
+
+  lines.push("  /**");
+  lines.push(`   * ${op.description.split("\n")[0]} — one page.`);
+  lines.push("   *");
+  lines.push(`   * The single-page read of {@link ${op.methodName}}: exactly one request, no Link`);
+  lines.push("   * following. Pass the returned `next` back as `options.continuation` to read");
+  lines.push("   * the page after it. An absent or empty continuation reads the first page.");
+  if (op.queryParams.length > 0) {
+    lines.push("   * With a continuation set, the request is a GET to exactly that URL and the");
+    lines.push("   * filter options are ignored: the continuation carries the query of the read");
+    lines.push("   * it continues.");
+  } else {
+    lines.push("   * With a continuation set, the request is a GET to exactly that URL.");
+  }
+  lines.push("   *");
+  lines.push("   * @throws {FizzyError} `usage` for a continuation that is not an absolute URL on");
+  lines.push("   * the configured origin, before any request is sent");
+  lines.push("   */");
+  lines.push(`  async ${name}(${params.join(", ")}): Promise<Page<${element}>> {`);
+  lines.push(generateMethodBody(op, "requestPage"));
+  lines.push("  }");
+  return lines;
 }
 
 function makeRequestName(op: ParsedOperation): string {
@@ -826,7 +956,7 @@ function generateMethodSignature(op: ParsedOperation, localTypes: Map<string, Ty
   return `async ${op.methodName}(${params.join(", ")}): ${returnType}`;
 }
 
-function generateMethodBody(op: ParsedOperation): string {
+function generateMethodBody(op: ParsedOperation, pageRead?: "requestPage"): string {
   const lines: string[] = [];
   const indent = "    ";
 
@@ -835,7 +965,7 @@ function generateMethodBody(op: ParsedOperation): string {
   const opName = capitalize(op.methodName);
 
   // Determine request method
-  const methodFn = op.returnsArray && op.hasPagination ? "requestPaginated" : "request";
+  const methodFn = pageRead ?? (op.returnsArray && op.hasPagination ? "requestPaginated" : "request");
 
   lines.push(`${indent}return this.${methodFn}(`);
   lines.push(`${indent}  {`);
@@ -889,8 +1019,10 @@ function generateMethodBody(op: ParsedOperation): string {
 
   lines.push(`${indent}  } as never),`);
 
-  // Pagination options
-  if (op.hasPagination) {
+  // Pagination options (a page read passes only its continuation)
+  if (pageRead) {
+    lines.push(`${indent}  options?.continuation,`);
+  } else if (op.hasPagination) {
     lines.push(`${indent}  options,`);
   }
 
@@ -922,7 +1054,7 @@ function toKebabCase(name: string): string {
 // Main
 // =============================================================================
 
-function main() {
+function main(): void {
   const args = process.argv.slice(2);
   let openapiPath = path.resolve("src/generated/openapi-stripped.json");
   let outputDir = path.resolve("src/generated/services");
@@ -993,4 +1125,19 @@ function main() {
   console.log("  index.ts (barrel)");
 }
 
-main();
+// Runs only as a script, so tests can import the generator's functions.
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main();
+}
+
+export {
+  parseOperation,
+  generateServiceFile,
+  generatePageSiblingMethod,
+  assertNoPageSiblingCollisions,
+  hasPageSibling,
+  pageSiblingName,
+  makePageOptionsName,
+};
+export type { Operation, ParsedOperation, ServiceDefinition, TypeDefinition };
+

@@ -39,6 +39,40 @@ export function resolveURL(base: string, target: string): string {
 }
 
 /**
+ * The `rel="next"` target of a response's Link header, resolved.
+ *
+ * `url` is the target resolved against `answeredUrl`, the URL the response
+ * answered (after any redirect), so a relative target lands where RFC 3986
+ * reference resolution puts it. `sameOrigin` says whether it shares
+ * `originUrl`'s origin: a next link off that origin must never be followed or
+ * handed out, since it would carry the caller's credentials elsewhere.
+ */
+export interface NextLink {
+  readonly url: string;
+  readonly sameOrigin: boolean;
+}
+
+/**
+ * Resolves the next page of a Link-paginated response, or returns null when
+ * the response names none.
+ *
+ * The one next-link step the SDK has: the walking methods' follow loop and
+ * the page siblings both call it, so they cannot disagree about what the next
+ * page is. Each decides what a cross-origin link means for it: the walk stops,
+ * a page read refuses.
+ */
+export function resolveNextLink(
+  linkHeader: string | null,
+  answeredUrl: string,
+  originUrl: string,
+): NextLink | null {
+  const raw = parseNextLink(linkHeader);
+  if (!raw) return null;
+  const url = resolveURL(answeredUrl, raw);
+  return { url, sameOrigin: isSameOrigin(url, originUrl) };
+}
+
+/**
  * Checks whether two absolute URLs share the same origin (scheme + host + port).
  */
 export function isSameOrigin(a: string, b: string): boolean {

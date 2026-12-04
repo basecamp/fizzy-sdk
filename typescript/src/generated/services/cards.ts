@@ -7,6 +7,7 @@
 
 import { BaseService, type FetchResponse } from "../../services/base.js";
 import { ListResult, type PaginationOptions } from "../../pagination.js";
+import type { Page, PageReadOptions } from "../../pagination.js";
 import type { components } from "../schema.js";
 
 export type Card = components["schemas"]["Card"];
@@ -15,6 +16,12 @@ export interface ListActivitiesActivitiesOptions extends PaginationOptions {
   creatorIds?: string[];
   boardIds?: string[];
 }
+
+/**
+ * Options for listActivitiesPage: those of listActivities without `maxItems`, plus
+ * the continuation from an earlier page.
+ */
+export interface ListActivitiesPageActivitiesOptions extends Omit<ListActivitiesActivitiesOptions, "maxItems">, PageReadOptions {}
 
 export interface ListCardsOptions extends PaginationOptions {
   boardIds?: string[];
@@ -36,6 +43,12 @@ export interface ListCardsOptions extends PaginationOptions {
   closure?: string;
   terms?: string[];
 }
+
+/**
+ * Options for listPage: those of list without `maxItems`, plus
+ * the continuation from an earlier page.
+ */
+export interface ListPageCardsOptions extends Omit<ListCardsOptions, "maxItems">, PageReadOptions {}
 
 export interface CreateCardRequest {
   /** Title */
@@ -83,6 +96,12 @@ export interface SearchCardsSearchcardsOptions extends PaginationOptions {
   q: string;
 }
 
+/**
+ * Options for searchCardsPage: those of searchCards without `maxItems`, plus
+ * the continuation from an earlier page.
+ */
+export interface SearchCardsPageSearchcardsOptions extends Omit<SearchCardsSearchcardsOptions, "maxItems">, PageReadOptions {}
+
 export class CardsService extends BaseService {
 
   /**
@@ -100,6 +119,34 @@ export class CardsService extends BaseService {
         params: { query: { "creator_ids[]": options?.creatorIds, "board_ids[]": options?.boardIds } },
       } as never),
       options,
+    );
+  }
+
+  /**
+   * ListActivities — one page.
+   *
+   * The single-page read of {@link listActivities}: exactly one request, no Link
+   * following. Pass the returned `next` back as `options.continuation` to read
+   * the page after it. An absent or empty continuation reads the first page.
+   * With a continuation set, the request is a GET to exactly that URL and the
+   * filter options are ignored: the continuation carries the query of the read
+   * it continues.
+   *
+   * @throws {FizzyError} `usage` for a continuation that is not an absolute URL on
+   * the configured origin, before any request is sent
+   */
+  async listActivitiesPage(options?: ListActivitiesPageActivitiesOptions): Promise<Page<components["schemas"]["Activity"]>> {
+    return this.requestPage(
+      {
+        service: "Activities",
+        operation: "ListActivities",
+        resourceType: "activities",
+        isMutation: false,
+      },
+      () => this.client.GET("/activities.json" as never, {
+        params: { query: { "creator_ids[]": options?.creatorIds, "board_ids[]": options?.boardIds } },
+      } as never),
+      options?.continuation,
     );
   }
 
@@ -122,6 +169,32 @@ export class CardsService extends BaseService {
   }
 
   /**
+   * ListClosedCards — one page.
+   *
+   * The single-page read of {@link listClosedCards}: exactly one request, no Link
+   * following. Pass the returned `next` back as `options.continuation` to read
+   * the page after it. An absent or empty continuation reads the first page.
+   * With a continuation set, the request is a GET to exactly that URL.
+   *
+   * @throws {FizzyError} `usage` for a continuation that is not an absolute URL on
+   * the configured origin, before any request is sent
+   */
+  async listClosedCardsPage(boardId: string, options?: PageReadOptions): Promise<Page<Card>> {
+    return this.requestPage(
+      {
+        service: "Closed cards",
+        operation: "ListClosedCards",
+        resourceType: "closed_cards",
+        isMutation: false,
+      },
+      () => this.client.GET("/boards/{boardId}/columns/closed.json" as never, {
+        params: { path: { boardId } },
+      } as never),
+      options?.continuation,
+    );
+  }
+
+  /**
    * ListPostponedCards
    */
   async listPostponedCards(boardId: string, options?: PaginationOptions): Promise<ListResult<Card>> {
@@ -136,6 +209,32 @@ export class CardsService extends BaseService {
         params: { path: { boardId } },
       } as never),
       options,
+    );
+  }
+
+  /**
+   * ListPostponedCards — one page.
+   *
+   * The single-page read of {@link listPostponedCards}: exactly one request, no Link
+   * following. Pass the returned `next` back as `options.continuation` to read
+   * the page after it. An absent or empty continuation reads the first page.
+   * With a continuation set, the request is a GET to exactly that URL.
+   *
+   * @throws {FizzyError} `usage` for a continuation that is not an absolute URL on
+   * the configured origin, before any request is sent
+   */
+  async listPostponedCardsPage(boardId: string, options?: PageReadOptions): Promise<Page<Card>> {
+    return this.requestPage(
+      {
+        service: "Postponed cards",
+        operation: "ListPostponedCards",
+        resourceType: "postponed_cards",
+        isMutation: false,
+      },
+      () => this.client.GET("/boards/{boardId}/columns/not_now.json" as never, {
+        params: { path: { boardId } },
+      } as never),
+      options?.continuation,
     );
   }
 
@@ -158,6 +257,32 @@ export class CardsService extends BaseService {
   }
 
   /**
+   * ListStreamCards — one page.
+   *
+   * The single-page read of {@link listStreamCards}: exactly one request, no Link
+   * following. Pass the returned `next` back as `options.continuation` to read
+   * the page after it. An absent or empty continuation reads the first page.
+   * With a continuation set, the request is a GET to exactly that URL.
+   *
+   * @throws {FizzyError} `usage` for a continuation that is not an absolute URL on
+   * the configured origin, before any request is sent
+   */
+  async listStreamCardsPage(boardId: string, options?: PageReadOptions): Promise<Page<Card>> {
+    return this.requestPage(
+      {
+        service: "Stream cards",
+        operation: "ListStreamCards",
+        resourceType: "stream_cards",
+        isMutation: false,
+      },
+      () => this.client.GET("/boards/{boardId}/columns/stream.json" as never, {
+        params: { path: { boardId } },
+      } as never),
+      options?.continuation,
+    );
+  }
+
+  /**
    * ListColumnCards
    */
   async listColumnCards(boardId: string, columnId: string, options?: PaginationOptions): Promise<ListResult<Card>> {
@@ -176,6 +301,32 @@ export class CardsService extends BaseService {
   }
 
   /**
+   * ListColumnCards — one page.
+   *
+   * The single-page read of {@link listColumnCards}: exactly one request, no Link
+   * following. Pass the returned `next` back as `options.continuation` to read
+   * the page after it. An absent or empty continuation reads the first page.
+   * With a continuation set, the request is a GET to exactly that URL.
+   *
+   * @throws {FizzyError} `usage` for a continuation that is not an absolute URL on
+   * the configured origin, before any request is sent
+   */
+  async listColumnCardsPage(boardId: string, columnId: string, options?: PageReadOptions): Promise<Page<Card>> {
+    return this.requestPage(
+      {
+        service: "Column cards",
+        operation: "ListColumnCards",
+        resourceType: "column_cards",
+        isMutation: false,
+      },
+      () => this.client.GET("/boards/{boardId}/columns/{columnId}/cards.json" as never, {
+        params: { path: { boardId, columnId } },
+      } as never),
+      options?.continuation,
+    );
+  }
+
+  /**
    * ListCards
    */
   async list(options?: ListCardsOptions): Promise<ListResult<Card>> {
@@ -190,6 +341,34 @@ export class CardsService extends BaseService {
         params: { query: { "board_ids[]": options?.boardIds, "tag_ids[]": options?.tagIds, "assignee_ids[]": options?.assigneeIds, "creator_ids[]": options?.creatorIds, "closer_ids[]": options?.closerIds, "card_ids[]": options?.cardIds, "column_ids[]": options?.columnIds, "indexed_by": options?.indexedBy, "sorted_by": options?.sortedBy, "assignment_status": options?.assignmentStatus, "creation": options?.creation, "closure": options?.closure, "terms[]": options?.terms } },
       } as never),
       options,
+    );
+  }
+
+  /**
+   * ListCards — one page.
+   *
+   * The single-page read of {@link list}: exactly one request, no Link
+   * following. Pass the returned `next` back as `options.continuation` to read
+   * the page after it. An absent or empty continuation reads the first page.
+   * With a continuation set, the request is a GET to exactly that URL and the
+   * filter options are ignored: the continuation carries the query of the read
+   * it continues.
+   *
+   * @throws {FizzyError} `usage` for a continuation that is not an absolute URL on
+   * the configured origin, before any request is sent
+   */
+  async listPage(options?: ListPageCardsOptions): Promise<Page<Card>> {
+    return this.requestPage(
+      {
+        service: "Cards",
+        operation: "ListCards",
+        resourceType: "cards",
+        isMutation: false,
+      },
+      () => this.client.GET("/cards.json" as never, {
+        params: { query: { "board_ids[]": options?.boardIds, "tag_ids[]": options?.tagIds, "assignee_ids[]": options?.assigneeIds, "creator_ids[]": options?.creatorIds, "closer_ids[]": options?.closerIds, "card_ids[]": options?.cardIds, "column_ids[]": options?.columnIds, "indexed_by": options?.indexedBy, "sorted_by": options?.sortedBy, "assignment_status": options?.assignmentStatus, "creation": options?.creation, "closure": options?.closure, "terms[]": options?.terms } },
+      } as never),
+      options?.continuation,
     );
   }
 
@@ -570,6 +749,34 @@ export class CardsService extends BaseService {
         params: { query: { "q": options?.q } },
       } as never),
       options,
+    );
+  }
+
+  /**
+   * SearchCards — one page.
+   *
+   * The single-page read of {@link searchCards}: exactly one request, no Link
+   * following. Pass the returned `next` back as `options.continuation` to read
+   * the page after it. An absent or empty continuation reads the first page.
+   * With a continuation set, the request is a GET to exactly that URL and the
+   * filter options are ignored: the continuation carries the query of the read
+   * it continues.
+   *
+   * @throws {FizzyError} `usage` for a continuation that is not an absolute URL on
+   * the configured origin, before any request is sent
+   */
+  async searchCardsPage(options?: SearchCardsPageSearchcardsOptions): Promise<Page<Card>> {
+    return this.requestPage(
+      {
+        service: "Searchcards",
+        operation: "SearchCards",
+        resourceType: "searchcards",
+        isMutation: false,
+      },
+      () => this.client.GET("/search.json" as never, {
+        params: { query: { "q": options?.q } },
+      } as never),
+      options?.continuation,
     );
   }
 }

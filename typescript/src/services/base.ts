@@ -5,12 +5,13 @@
  * - Error handling with typed FizzyError
  * - Hooks integration for observability
  * - Automatic pagination via Link headers
+ * - Single-page reads (page siblings) over the same Link resolution
  */
 
 import type { FizzyHooks, OperationInfo, OperationResult } from "../hooks.js";
-import { FizzyError, errorFromResponse } from "../errors.js";
-import { ListResult, type PaginationOptions } from "../pagination.js";
-import { parseNextLink, resolveURL, isSameOrigin } from "../pagination-utils.js";
+import { FizzyError, errorFromResponse, truncateErrorMessage } from "../errors.js";
+import { ListResult, makePage, parseOptionalTotalCount, type Page, type PaginationOptions } from "../pagination.js";
+import { parseNextLink, resolveNextLink, isSameOrigin } from "../pagination-utils.js";
 import type { paths } from "../generated/schema.js";
 import type createClient from "openapi-fetch";
 
@@ -31,6 +32,49 @@ export interface FetchResponse<T> {
 /** Maximum pages to follow as a safety cap against infinite loops. */
 const MAX_PAGES = 10_000;
 
+const CONTINUATION_HINT = "Pass the next string of an earlier Page unchanged.";
+
+/**
+ * Checks a caller-held page continuation before anything is sent: it must
+ * parse as an absolute URL (scheme and host) and be same-origin with the
+ * configured base URL, so a tampered or foreign continuation never receives
+ * credentials. Every refusal is a `usage` error.
+ */
+function continuationTarget(continuation: string, configuredBaseUrl: string | undefined): URL {
+  let url: URL;
+  try {
+    url = new URL(continuation);
+  } catch {
+    throw new FizzyError(
+      "usage",
+      `Page continuation is not an absolute URL: ${truncateErrorMessage(continuation)}`,
+      { hint: CONTINUATION_HINT },
+    );
+  }
+  if (!url.host) {
+    throw new FizzyError(
+      "usage",
+      `Page continuation has no host: ${truncateErrorMessage(continuation)}`,
+      { hint: CONTINUATION_HINT },
+    );
+  }
+  if (!configuredBaseUrl) {
+    throw new FizzyError(
+      "usage",
+      "Cannot follow a page continuation: this service has no configured base URL to check its origin against",
+      { hint: "Use a service from createFizzyClient(), or pass baseUrl when constructing it." },
+    );
+  }
+  if (!isSameOrigin(url.href, configuredBaseUrl)) {
+    throw new FizzyError(
+      "usage",
+      `Page continuation is not on the configured origin: ${truncateErrorMessage(continuation)}`,
+      { hint: "A continuation is only valid on the client that produced it." },
+    );
+  }
+  return url;
+}
+
 /**
  * Abstract base class for all Fizzy API services.
  */
@@ -44,14 +88,23 @@ export abstract class BaseService {
    */
   protected readonly fetchPage: (url: string) => Promise<Response>;
 
+  /**
+   * The client's configured base URL. A page sibling checks a caller-held
+   * continuation against its origin before sending it; without one, every
+   * continuation is refused.
+   */
+  protected readonly baseUrl?: string;
+
   constructor(
     client: RawClient,
     hooks?: FizzyHooks,
     fetchPage?: (url: string) => Promise<Response>,
+    baseUrl?: string,
   ) {
     this.client = client;
     this.hooks = hooks;
     this.fetchPage = fetchPage ?? ((url) => fetch(url, { headers: { Accept: "application/json" } }));
+    this.baseUrl = baseUrl;
   }
 
   /**
@@ -146,6 +199,87 @@ export abstract class BaseService {
     }
   }
 
+  /**
+   * Reads ONE page of a Link-paginated operation: exactly one request, no
+   * Link following.
+   *
+   * Without a continuation (absent or empty), `fn` is sent — the same first
+   * request the walking method builds. With one, the continuation is checked
+   * (absolute, on the configured origin; `usage` otherwise, before anything
+   * is sent or any hook runs) and a GET to it goes through the same client, so
+   * the same auth, middleware, retry policy and error mapping apply, and the
+   * hooks see `info`, which names the walking operation.
+   */
+  protected async requestPage<T>(
+    info: OperationInfo,
+    fn: () => Promise<FetchResponse<T[]>>,
+    continuation?: string,
+  ): Promise<Page<T>> {
+    const target = continuation ? continuationTarget(continuation, this.baseUrl) : undefined;
+    const send: () => Promise<FetchResponse<T[]>> = target
+      ? () => this.getContinuation<T[]>(target)
+      : fn;
+
+    const start = performance.now();
+    let result: OperationResult = { durationMs: 0 };
+
+    try { this.hooks?.onOperationStart?.(info); } catch { /* hooks must not interrupt */ }
+
+    try {
+      const { data, error, response } = await send();
+      result.durationMs = Math.round(performance.now() - start);
+
+      if (!response.ok || error) {
+        const fizzyError = await this.handleError(response, error);
+        result.error = fizzyError;
+        throw fizzyError;
+      }
+
+      // A relative next link resolves against the URL the response answered;
+      // a synthesized response with no URL falls back to the URL the request
+      // was sent to.
+      const answeredUrl = response.url || target?.href || this.baseUrl || "";
+      // The next link must stay on the request's origin, which for every page
+      // read is the configured base URL's (a continuation is checked against
+      // it above). Never the answered URL: fetch follows redirects, so a
+      // request redirected off-origin would otherwise vouch for an off-origin
+      // Link. A service built without a base URL can follow no continuation,
+      // and checks its first page's link against the URL that answered.
+      const originUrl = this.baseUrl ?? answeredUrl;
+      const link = resolveNextLink(response.headers.get("Link"), answeredUrl, originUrl);
+      if (link && !link.sameOrigin) {
+        throw new FizzyError(
+          "api_error",
+          `Pagination Link header points to different origin: ${link.url}`,
+        );
+      }
+
+      return makePage(data ?? [], link?.url ?? null, parseOptionalTotalCount(response));
+    } catch (err) {
+      result.durationMs = Math.round(performance.now() - start);
+      if (err instanceof Error) {
+        result.error = err;
+      }
+      throw err;
+    } finally {
+      try { this.hooks?.onOperationEnd?.(info, result); } catch { /* hooks must not interrupt */ }
+    }
+  }
+
+  /**
+   * GETs a validated continuation through the operation's ordinary client, so
+   * every middleware (auth, hooks, cache, retry) sees the continuation itself.
+   * openapi-fetch appends the path to the per-request `baseUrl` verbatim when
+   * no params are given, so origin + path + query is exactly the continuation.
+   */
+  private getContinuation<D>(target: URL): Promise<FetchResponse<D>> {
+    const get = this.client.GET as unknown as (
+      path: string,
+      init: { baseUrl: string },
+    ) => Promise<FetchResponse<D>>;
+    return get(`${target.pathname}${target.search}`, { baseUrl: target.origin });
+  }
+
   private async followPagination<T>(
     initialResponse: Response,
     firstPageItems: T[],
@@ -156,16 +290,12 @@ export abstract class BaseService {
     const initialUrl = initialResponse.url;
 
     for (let page = 1; page < MAX_PAGES; page++) {
-      const rawNextUrl = parseNextLink(response.headers.get("Link"));
-      if (!rawNextUrl) break;
+      // A next link off the first page's origin is not followed: the walk
+      // stops there, reporting the list as truncated.
+      const link = resolveNextLink(response.headers.get("Link"), response.url, initialUrl);
+      if (!link || !link.sameOrigin) break;
 
-      const nextUrl = resolveURL(response.url, rawNextUrl);
-
-      if (!isSameOrigin(nextUrl, initialUrl)) {
-        break;
-      }
-
-      response = await this.fetchPage(nextUrl);
+      response = await this.fetchPage(link.url);
 
       if (!response.ok) {
         throw await errorFromResponse(response, response.headers.get("X-Request-Id") ?? undefined);
