@@ -9,7 +9,7 @@
  */
 
 import type { FizzyHooks, OperationInfo, OperationResult } from "../hooks.js";
-import { FizzyError, errorFromResponse, truncateErrorMessage } from "../errors.js";
+import { FizzyError, errorFromResponse } from "../errors.js";
 import { ListResult, makePage, parseOptionalTotalCount, type Page, type PaginationOptions } from "../pagination.js";
 import { parseNextLink, resolveNextLink, isSameOrigin } from "../pagination-utils.js";
 import type { paths } from "../generated/schema.js";
@@ -40,35 +40,22 @@ const CONTINUATION_HINT = "Pass the next string of an earlier Page unchanged.";
  * configured base URL, so a tampered or foreign continuation never receives
  * credentials. Every refusal is a `usage` error.
  */
-function continuationTarget(continuation: string, configuredBaseUrl: string | undefined): URL {
+function continuationTarget(continuation: string, configuredBaseUrl: string): URL {
+  // No message echoes the continuation: a stored URL may carry a token into
+  // logs. The cross-origin refusal names its origin only.
   let url: URL;
   try {
     url = new URL(continuation);
   } catch {
-    throw new FizzyError(
-      "usage",
-      `Page continuation is not an absolute URL: ${truncateErrorMessage(continuation)}`,
-      { hint: CONTINUATION_HINT },
-    );
+    throw new FizzyError("usage", "Page continuation is not an absolute URL", { hint: CONTINUATION_HINT });
   }
   if (!url.host) {
-    throw new FizzyError(
-      "usage",
-      `Page continuation has no host: ${truncateErrorMessage(continuation)}`,
-      { hint: CONTINUATION_HINT },
-    );
-  }
-  if (!configuredBaseUrl) {
-    throw new FizzyError(
-      "usage",
-      "Cannot follow a page continuation: this service has no configured base URL to check its origin against",
-      { hint: "Use a service from createFizzyClient(), or pass baseUrl when constructing it." },
-    );
+    throw new FizzyError("usage", "Page continuation has no host", { hint: CONTINUATION_HINT });
   }
   if (!isSameOrigin(url.href, configuredBaseUrl)) {
     throw new FizzyError(
       "usage",
-      `Page continuation is not on the configured origin: ${truncateErrorMessage(continuation)}`,
+      `Page continuation is not on the configured origin: ${url.protocol}//${url.host}`,
       { hint: "A continuation is only valid on the client that produced it." },
     );
   }
@@ -208,13 +195,24 @@ export abstract class BaseService {
    * (absolute, on the configured origin; `usage` otherwise, before anything
    * is sent or any hook runs) and a GET to it goes through the same client, so
    * the same auth, middleware, retry policy and error mapping apply, and the
-   * hooks see `info`, which names the walking operation.
+   * hooks see `info`, which names the walking operation. A service with no
+   * configured base URL has no origin to check the issued next against, so
+   * every page read on it is a `usage` error before anything is sent.
    */
   protected async requestPage<T>(
     info: OperationInfo,
     fn: () => Promise<FetchResponse<T[]>>,
     continuation?: string,
   ): Promise<Page<T>> {
+    if (!this.baseUrl) {
+      // The issued next is checked against the configured origin; without one
+      // there is nothing to check it against.
+      throw new FizzyError(
+        "usage",
+        "Cannot read a page: this service has no configured base URL to check page links against",
+        { hint: "Use a service from createFizzyClient(), or pass baseUrl when constructing it." },
+      );
+    }
     const target = continuation ? continuationTarget(continuation, this.baseUrl) : undefined;
     const send: () => Promise<FetchResponse<T[]>> = target
       ? () => this.getContinuation<T[]>(target)
@@ -243,10 +241,8 @@ export abstract class BaseService {
       // read is the configured base URL's (a continuation is checked against
       // it above). Never the answered URL: fetch follows redirects, so a
       // request redirected off-origin would otherwise vouch for an off-origin
-      // Link. A service built without a base URL can follow no continuation,
-      // and checks its first page's link against the URL that answered.
-      const originUrl = this.baseUrl ?? answeredUrl;
-      const link = resolveNextLink(response.headers.get("Link"), answeredUrl, originUrl);
+      // Link.
+      const link = resolveNextLink(response.headers.get("Link"), answeredUrl, this.baseUrl);
       if (link && !link.sameOrigin) {
         throw new FizzyError(
           "api_error",

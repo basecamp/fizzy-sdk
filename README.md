@@ -180,9 +180,11 @@ END
 - **Hooks.** A page read fires the operation and request hooks, named as the walking
   operation, but never the per-page pagination hook (Ruby's `on_paginate` and its
   equivalents), whether it reads the first page or follows a continuation.
-- **One code path.** The walk reads its first page with the sibling's request and
-  follows `Link` with the same resolution and origin check, so the two cannot
-  disagree about what the next page is.
+- **Shared first request and link resolution.** The walk reads its first page with
+  the sibling's request and resolves `Link` the same way. The sibling checks the
+  issued next against the origin it sent the request to; some walks (TypeScript,
+  Kotlin, Go) check against the URL that answered, which differs only after a
+  cross-origin redirect.
 
 The `page-read` cases in `conformance/tests/pagination.json` hold every SDK to this.
 The same contract, with the same names, is in basecamp-sdk's SPEC.md §8

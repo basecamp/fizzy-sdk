@@ -219,10 +219,19 @@ class FizzyPageReadTest < Minitest::Test
         http.read_page("/1/boards.json", continuation: continuation)
       end
       assert_equal "usage", error.code
+      refute_includes error.message, "boards.json", "#{continuation.inspect} echoed in #{error.message.inspect}"
     end
 
     assert_raises(Fizzy::UsageError) { http.read_page("/1/boards.json", continuation: 42) }
     assert_empty @requests
+  end
+
+  def test_a_cross_origin_refusal_names_only_the_origin
+    error = assert_raises(Fizzy::UsageError) do
+      build_http.read_page("/1/boards.json", continuation: "https://evil.example.com:8443/1/boards.json?token=secret")
+    end
+    assert_includes error.message, "https://evil.example.com:8443"
+    refute_includes error.message, "token=secret"
   end
 
   def test_empty_continuation_reads_the_first_page

@@ -852,7 +852,12 @@ function checkAssertion(
     }
 
     case "urlOrigin": {
-      if (assertion.expected === "rejected") {
+      if (assertion.expected === "rejected" && tc?.operation.endsWith("Page")) {
+        // A page read must fail, not hand out the cross-origin next link: a
+        // silent stop after one request is exactly that bug.
+        expect(error, `urlOrigin rejected: a page read must raise an error`).toBeDefined();
+        expect(log.count, `urlOrigin rejected: at most one request`).toBeLessThanOrEqual(1);
+      } else if (assertion.expected === "rejected") {
         // Cross-origin or protocol-downgrade Link was not followed.
         // Either the SDK threw an error or silently stopped paginating — both are valid.
         if (!error) {

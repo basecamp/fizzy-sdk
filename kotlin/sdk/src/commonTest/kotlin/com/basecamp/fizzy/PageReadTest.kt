@@ -233,6 +233,9 @@ class PageReadTest {
         )) {
             val error = assertFailsWith<FizzyException.Usage>(continuation) { boards.listPage(continuation) }
             assertEquals("usage", error.code)
+            // Only the origin is named: never the path, query or userinfo.
+            assertFalse(error.message!!.contains("boards.json"), error.message)
+            assertFalse(error.message!!.contains("fizzy.do@"), error.message)
         }
         assertEquals(emptyList(), recorded.urls)
         assertEquals(5, recorded.operations.size, "operation hooks still fire for a refused read")
@@ -248,6 +251,7 @@ class PageReadTest {
         for (continuation in listOf("/999/boards.json?page=2", "boards.json?page=2", "//fizzy.do/999/boards.json", "https://")) {
             val error = assertFailsWith<FizzyException.Usage>(continuation) { boards.listPage(continuation) }
             assertEquals("usage", error.code)
+            assertFalse(error.message!!.contains("boards.json"), error.message)
         }
         assertEquals(emptyList(), recorded.urls)
         client.close()

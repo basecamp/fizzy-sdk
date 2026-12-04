@@ -389,5 +389,36 @@
     ],
     "assertions": [{ "type": "requestCount", "expected": 0 }, { "type": "errorCode", "expected": "usage" }],
     "tags": ["pagination", "page-read", "security", "cross-origin", "continuation"]
+  },
+  {
+    "name": "An empty continuation reads the first page",
+    "description": "An empty continuation is the same as none: the page sibling sends the first request the walking operation sends, and returns that page.",
+    "operation": "ListBoardsPage",
+    "method": "GET",
+    "path": "/{accountId}/boards.json",
+    "pathParams": { "accountId": "999" },
+    "continuation": "",
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": { "Content-Type": "application/json" },
+        "body": [
+          {
+            "id": "1",
+            "name": "Board 1",
+            "all_access": true,
+            "created_at": "2026-01-01T00:00:00Z",
+            "url": "https://fizzy.do/999/boards/1"
+          }
+        ]
+      }
+    ],
+    "assertions": [
+      { "type": "requestCount", "expected": 1 },
+      { "type": "noError" },
+      { "type": "requestPath", "index": 0, "expected": "/999/boards.json" },
+      { "type": "responseMeta", "path": "hasNext", "expected": false }
+    ],
+    "tags": ["pagination", "page-read", "continuation"]
   }
 ]

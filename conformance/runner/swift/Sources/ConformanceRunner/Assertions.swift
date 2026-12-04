@@ -282,6 +282,13 @@ func evaluateAssertions(
                 return .fail("Expected field \"\(field)\" in request body, got keys \(body.keys.sorted())")
             }
 
+        case "urlOrigin" where tc.operation.hasSuffix("Page"):
+            // A page read must fail, not hand out the cross-origin next link:
+            // a silent stop after one request is exactly that bug.
+            if assertion.expected?.stringValue == "rejected", caughtError == nil || requestCount > 1 {
+                return .fail("Expected the page read to raise an error after <= 1 request, got \(caughtError.map { conformanceCode($0) } ?? "no error") after \(requestCount) requests")
+            }
+
         case "urlOrigin":
             if assertion.expected?.stringValue == "rejected", requestCount > 1 {
                 return .fail("Expected the Link to be rejected (1 request), but \(requestCount) requests were made")

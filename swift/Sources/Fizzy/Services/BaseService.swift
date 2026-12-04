@@ -256,17 +256,20 @@ open class BaseService: @unchecked Sendable {
     /// and on the configured base URL's origin. Deliberately stricter than the
     /// transport's own guard, which waves any localhost URL through.
     private func continuationURL(_ continuation: String) throws -> String {
+        // No message echoes the continuation: a stored URL may carry a token
+        // into logs. The cross-origin refusal names its origin only.
         guard let url = URL(string: continuation),
               let scheme = url.scheme, !scheme.isEmpty,
               let host = url.host, !host.isEmpty
         else {
             throw FizzyError.usage(
-                message: "Page continuation must be an absolute URL: \(continuation)",
+                message: "Page continuation must be an absolute URL",
                 hint: "Pass the `next` string of a page this operation returned.")
         }
         guard isSameOrigin(continuation, accountClient.baseURL) else {
+            let origin = "\(scheme)://\(host)" + (url.port.map { ":\($0)" } ?? "")
             throw FizzyError.usage(
-                message: "Page continuation points to a different origin than the configured base URL: \(continuation)",
+                message: "Page continuation points to a different origin than the configured base URL: \(origin)",
                 hint: "Pass the `next` string of a page this operation returned.")
         }
         return continuation

@@ -242,14 +242,26 @@ describe("boards.listPage", () => {
     expect(operations).toEqual([]);
   });
 
-  it("fails closed on a continuation when the service has no configured base URL", async () => {
+  it.each([
+    ["a continuation", { continuation: `${BASE_URL}/boards.json?page=2` }],
+    ["the first page", undefined],
+  ])("fails closed reading %s when the service has no configured base URL", async (_label, options) => {
     const seen = serve([() => HttpResponse.json([board(1)])]);
     const direct = new BoardsService(client.raw);
 
-    const err = await refusal(direct.listPage({ continuation: `${BASE_URL}/boards.json?page=2` }));
+    const err = await refusal(direct.listPage(options));
 
     expect(err.code).toBe("usage");
     expect(seen).toHaveLength(0);
+  });
+
+  it("names only the origin of a refused cross-origin continuation", async () => {
+    const err = await refusal(client.boards.listPage({ continuation: `${EVIL_ORIGIN}/999/boards.json?page=2&token=secret` }));
+
+    expect(err.code).toBe("usage");
+    expect(err.message).toContain(EVIL_ORIGIN);
+    expect(err.message).not.toContain("token=secret");
+    expect(err.message).not.toContain("/999/boards.json");
   });
 
   it("maps an error response through the operation's error mapping", async () => {

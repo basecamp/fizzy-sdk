@@ -109,6 +109,11 @@ impl<T> Page<T> {
     /// as is and hand it back to the page sibling of the read that produced it
     /// (`list_page` for `list`, ...) to read exactly that page. It is opaque: its form may
     /// change, and nothing but that sibling should read it. `None` on the last page.
+    ///
+    /// On a page from a `*_page` sibling it has already been checked against the origin
+    /// the request was sent to; on a page from the walking `list` it has not. Either way,
+    /// any continuation is checked again (absolute, on the configured base URL's origin)
+    /// when it is passed to a sibling, before anything is sent.
     pub fn next(&self) -> Option<&str> {
         self.next_url.as_ref().map(Url::as_str)
     }

@@ -865,7 +865,14 @@ fun checkAssertion(
 
         "urlOrigin" -> {
             val expected = a.expected.asString()
-            if (expected == "rejected") {
+            if (expected == "rejected" && tc.operation.endsWith("Page")) {
+                // A page read must fail, not hand out the cross-origin next
+                // link: a silent stop after one request is exactly that bug.
+                if (result.error == null || records.size > 1) {
+                    println("    ASSERT FAIL [urlOrigin]: expected the page read to raise an error after <= 1 request, got ${result.error?.message ?: "no error"} after ${records.size} requests")
+                    return AssertResult.FAIL
+                }
+            } else if (expected == "rejected") {
                 // Cross-origin/protocol-downgrade Link rejected: either error or silent stop
                 if (result.error == null && records.size > 1) {
                     println("    ASSERT FAIL [urlOrigin]: expected cross-origin Link to not be followed, got ${records.size} requests")

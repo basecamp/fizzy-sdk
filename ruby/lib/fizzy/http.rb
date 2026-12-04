@@ -205,16 +205,20 @@ module Fizzy
       # URI.parse downcases the scheme, so the literal prefix is checked too.
       absolute = uri && continuation.start_with?("https://", "http://") && !uri.host.to_s.empty?
 
-      if absolute && Security.same_origin?(continuation, @config.base_url)
-        continuation
-      else
+      # No message echoes the continuation: a stored URL may carry a token into
+      # logs. The cross-origin refusal names its origin only.
+      if !absolute
+        raise Fizzy::UsageError.new("Page continuation must be an absolute http(s) URL")
+      elsif !Security.same_origin?(continuation, @config.base_url)
+        port = uri.port == uri.default_port ? "" : ":#{uri.port}"
         raise Fizzy::UsageError.new(
-          "Page continuation must be an absolute URL on the configured base URL's origin: " \
-          "#{Security.truncate(continuation.to_s)}"
+          "Page continuation is not on the configured base URL's origin: #{uri.scheme}://#{uri.host}#{port}"
         )
+      else
+        continuation
       end
     rescue URI::Error
-      raise Fizzy::UsageError.new("Page continuation is not a valid URL: #{Security.truncate(continuation.to_s)}")
+      raise Fizzy::UsageError.new("Page continuation is not a valid URL")
     end
 
     # X-Total-Count as a non-negative Integer, or nil when it is absent or not

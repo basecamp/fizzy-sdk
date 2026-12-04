@@ -339,15 +339,16 @@ abstract class BaseService(
      * off that origin.
      */
     private fun checkedContinuation(continuation: String): String {
-        if (!ABSOLUTE_URL.containsMatchIn(continuation)) {
-            throw FizzyException.Usage(
-                "Page continuation is not an absolute URL: " + FizzyException.truncateMessage(continuation)
-            )
-        }
+        // No message echoes the continuation: a stored URL may carry a token
+        // into logs. The cross-origin refusal names its origin only, with any
+        // userinfo dropped.
+        val absolute = ABSOLUTE_URL.find(continuation)
+            ?: throw FizzyException.Usage("Page continuation is not an absolute URL")
         if (!isSameOrigin(continuation, accountClient.parent.config.baseUrl)) {
+            val scheme = absolute.groupValues[1]
+            val hostPort = absolute.groupValues[2].substringAfterLast('@')
             throw FizzyException.Usage(
-                "Page continuation points to a different origin than the base URL: " +
-                    FizzyException.truncateMessage(continuation)
+                "Page continuation points to a different origin than the base URL: $scheme://$hostPort"
             )
         }
         return continuation
@@ -473,7 +474,7 @@ abstract class BaseService(
 
     companion object {
         /** An absolute URL: a scheme, then `//` and a non-empty authority. */
-        private val ABSOLUTE_URL = Regex("^[A-Za-z][A-Za-z0-9+.-]*://[^/?#]+")
+        private val ABSOLUTE_URL = Regex("^([A-Za-z][A-Za-z0-9+.-]*)://([^/?#]+)")
 
         /**
          * Resolves a URI reference against the URL a response answered, as
