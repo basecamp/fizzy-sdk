@@ -43,6 +43,8 @@ Incoming webhook payloads can be verified using HMAC-SHA256 signatures. The SDK 
 
 When following `Link` header URLs for pagination, the SDK validates that each URL shares the same origin (scheme, host, port) as the configured base URL. This prevents open-redirect attacks where a malicious server could direct the client to an attacker-controlled endpoint.
 
+A single-page read's continuation (see "Single-page reads" in the README) is checked at both ends: a `Link` off the request's origin is refused before it becomes a continuation, and a continuation passed back in must be an absolute URL on the configured base URL's origin, or the read fails with a usage error before any request is sent. A persisted continuation is caller-held input, so it is never trusted to choose where credentials go.
+
 ## Concurrency Safety
 
 Each language implementation provides concurrency-safe client instances:
