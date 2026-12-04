@@ -52,7 +52,14 @@ func evaluateAssertions(
     //
     // An EMPTY queue is the deliberate no-request case: the HTTPS-enforcement
     // fixture makes no call at all, and says so with requestCount 0.
-    if !tc.responses.isEmpty, captured.isEmpty {
+    //
+    // A fixture that ASSERTS `requestCount: 0` says the same thing explicitly
+    // about a queued response: the page-read refusals queue a page the SDK must
+    // never fetch, and the exact count assertion below holds them to zero.
+    let assertsNoRequest = tc.assertions.contains {
+        $0.type == "requestCount" && $0.expected?.intValue == 0
+    }
+    if !tc.responses.isEmpty, captured.isEmpty, !assertsNoRequest {
         return .fail("fixture queues \(tc.responses.count) mock response(s) but the operation made no request — it never reached the transport")
     }
 
@@ -225,26 +232,31 @@ func evaluateAssertions(
             }
 
         case "requestPath":
-            // The FIRST request: the initial request, not a retry or a
-            // followed link. Exact, .json and all — the implicit invariant
-            // above already allowed the suffix on every hop; this is the
-            // fixture pinning the spelling.
+            // The request at `index` (default 0, the initial request — not a
+            // retry or a followed link). Exact, .json and all — the implicit
+            // invariant above already allowed the suffix on every hop; this is
+            // the fixture pinning the spelling.
             guard let expected = assertion.expected?.stringValue else {
                 return .fail("requestPath assertion missing expected value")
             }
-            guard let first = captured.first else {
-                return .fail("requestPath: no requests recorded")
+            let index = assertion.index ?? 0
+            guard index >= 0, index < captured.count else {
+                return .fail("requestPath: no request at index \(index) (\(captured.count) recorded)")
             }
-            if first.path != expected {
-                return .fail("Expected request path \"\(expected)\", got \"\(first.path)\"")
+            let actual = captured[index].path
+            if actual != expected {
+                return .fail("Expected request \(index) path \"\(expected)\", got \"\(actual)\"")
             }
 
         case "requestQueryParam":
+            // The request at `index` (default 0, the first request), as
+            // requestPath reads it.
             let name = assertion.fieldPath
-            guard let first = captured.first else {
-                return .fail("requestQueryParam \(name): no requests recorded")
+            let index = assertion.index ?? 0
+            guard index >= 0, index < captured.count else {
+                return .fail("requestQueryParam \(name): no request at index \(index) (\(captured.count) recorded)")
             }
-            let actual = first.queryItems.filter { $0.name == name }.map { $0.value ?? "" }
+            let actual = captured[index].queryItems.filter { $0.name == name }.map { $0.value ?? "" }
             if let expectedList = assertion.expected?.arrayValue {
                 let expected = expectedList.compactMap(\.wireString)
                 if actual != expected {
@@ -273,9 +285,39 @@ func evaluateAssertions(
                 return .fail("Expected field \"\(field)\" in request body, got keys \(body.keys.sorted())")
             }
 
+        case "urlOrigin" where tc.operation.hasSuffix("Page"):
+            // A page read must fail, not hand out the cross-origin next link:
+            // a silent stop after one request is exactly that bug.
+            if assertion.expected?.stringValue == "rejected", caughtError == nil || requestCount > 1 {
+                return .fail("Expected the page read to raise an error after <= 1 request, got \(caughtError.map { conformanceCode($0) } ?? "no error") after \(requestCount) requests")
+            }
+
         case "urlOrigin":
             if assertion.expected?.stringValue == "rejected", requestCount > 1 {
                 return .fail("Expected the Link to be rejected (1 request), but \(requestCount) requests were made")
+            }
+
+        case "responseMeta" where dispatch.page != nil:
+            // A page read: every key reads the last Page, so an explicit null
+            // (next, totalCount) is a value the page reported, never a field
+            // the arm left unset. Only an explicit JSON null asserts absence;
+            // a missing `expected` is refused (see pageMetaMismatch).
+            let page = dispatch.page!
+            let expected: JSON?? = assertion.expected.map { $0 == .null ? nil : $0 }
+            let actual: JSON? = switch assertion.fieldPath {
+            case "itemCount": .int(Int64(page.itemCount))
+            case "hasNext": .bool(page.hasNext)
+            case "next": page.next.map(JSON.string)
+            case "totalCount": page.totalCount.map { .int(Int64($0)) }
+            default: .string("\u{0}unknown")
+            }
+            if actual == .string("\u{0}unknown") {
+                return .fail("Unknown page response meta field: \(assertion.fieldPath)")
+            }
+            if let failure = pageMetaMismatch(
+                assertion.fieldPath, expected: expected, actual: actual, display: { $0?.display ?? "null" }
+            ) {
+                return .fail(failure)
             }
 
         case "responseMeta":

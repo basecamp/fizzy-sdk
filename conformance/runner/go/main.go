@@ -35,6 +35,14 @@ type TestCase struct {
 	MockResponses   []MockResponse   `json:"mockResponses"`
 	Assertions      []Assertion      `json:"assertions"`
 	Tags            []string         `json:"tags"`
+	// Continuation is passed verbatim to the first call of a page sibling
+	// (README, "Single-page reads"), except that "{origin}" in it stands for
+	// the mock server's origin; absent means the first page.
+	Continuation *string `json:"continuation"`
+	// FollowNext is how many more times a page sibling is called after the
+	// first, each with the previous page's continuation, stopping early on the
+	// last page. Assertions read the last page.
+	FollowNext int `json:"followNext"`
 }
 
 // ConfigOverrides allows test cases to override client configuration.
@@ -63,6 +71,9 @@ type Assertion struct {
 	Expected any    `json:"expected"`
 	Path     string `json:"path"`
 	Min      int    `json:"min"`
+	// Index selects the recorded request a requestPath or requestQueryParam
+	// assertion reads (default 0, the first request).
+	Index int `json:"index"`
 }
 
 // ExecResult captures the result of executing a test operation.
@@ -71,6 +82,11 @@ type ExecResult struct {
 	resp     *fizzy.Response
 	items    []json.RawMessage
 	panicMsg string
+	// meta is a page read's portable metadata, for responseMeta assertions.
+	meta map[string]any
+	// origin is the client's configured base-URL origin, substituted for
+	// "{origin}" in expected responseMeta values.
+	origin string
 }
 
 // RequestRecord captures details about a request made to the mock server.
@@ -485,6 +501,13 @@ func executeOperation(tc TestCase, serverURL string) *ExecResult {
 		accountID = paramStr(v)
 	}
 
+	if strings.HasSuffix(tc.Operation, "Page") {
+		origin := strings.TrimSuffix(baseURL, "/")
+		result := executePage(ctx, client, tc, origin)
+		result.origin = origin
+		return result
+	}
+
 	isList := strings.HasPrefix(tc.Operation, "List")
 
 	if isList {
@@ -542,6 +565,104 @@ func executeList(ctx context.Context, client *fizzy.Client, tc TestCase, path st
 	}
 	resp, err := client.Get(ctx, path)
 	return &ExecResult{resp: resp, err: err}
+}
+
+// followPages drives a page sibling the way the page-read cases ask (README,
+// "Single-page reads"): one call with the case's continuation, then up to
+// FollowNext more, each passed the previous page's continuation through its
+// string form, stopping early on the last page. read returns that page's
+// continuation ("" on the last page). "{origin}" in the case's continuation
+// is the mock server's origin.
+func followPages(tc TestCase, origin string, read func(continuation string) (string, error)) error {
+	continuation := ""
+	if tc.Continuation != nil {
+		continuation = strings.ReplaceAll(*tc.Continuation, "{origin}", origin)
+	}
+	next, err := read(continuation)
+	if err != nil {
+		return err
+	}
+	for i := 0; i < tc.FollowNext && next != ""; i++ {
+		if next, err = read(next); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// pageMeta exposes a page's portable metadata for responseMeta assertions.
+// Absent next and totalCount are a bare nil, so "expected": null compares.
+func pageMeta[T any](page *fizzy.Page[T]) map[string]any {
+	var next any
+	if page.Next != "" {
+		next = page.Next
+	}
+	var totalCount any
+	if page.TotalCount != nil {
+		totalCount = *page.TotalCount
+	}
+	return map[string]any{
+		"itemCount":  len(page.Items),
+		"hasNext":    page.HasNext(),
+		"next":       next,
+		"totalCount": totalCount,
+	}
+}
+
+// readPages calls a page sibling as followPages directs and returns the last
+// page's metadata.
+func readPages[T any](tc TestCase, origin string, call func(continuation string) (*fizzy.Page[T], error)) *ExecResult {
+	var last *fizzy.Page[T]
+	err := followPages(tc, origin, func(continuation string) (string, error) {
+		page, err := call(continuation)
+		if err != nil {
+			return "", err
+		}
+		last = page
+		return page.Next, nil
+	})
+	if err != nil {
+		return &ExecResult{err: err}
+	}
+	return &ExecResult{meta: pageMeta(last)}
+}
+
+// executePage dispatches a page-read case (operation id + "Page") to the
+// generated page sibling. An unknown page operation fails the case rather
+// than falling through to the generic list path.
+func executePage(ctx context.Context, client *fizzy.Client, tc TestCase, origin string) *ExecResult {
+	// A page sibling builds its first request from its own path parameters,
+	// as its list method does. The path-string siblings take no filters, so a
+	// case's queryParams would have nowhere to go: only the search sibling's
+	// q is passed, and any other is refused rather than dropped.
+	var q *string
+	for name, value := range tc.QueryParams {
+		if tc.Operation == "SearchCardsPage" && name == "q" {
+			s := paramStr(value)
+			q = &s
+			continue
+		}
+		return &ExecResult{err: fmt.Errorf("page case %q has queryParams %q, which the Go page dispatch does not pass", tc.Name, name)}
+	}
+	account := client.ForAccount(paramStr(tc.PathParams["accountId"]))
+	switch tc.Operation {
+	case "SearchCardsPage":
+		return readPages(tc, origin, func(continuation string) (*fizzy.Page[generated.Card], error) {
+			return account.Search().SearchPage(ctx, q, continuation)
+		})
+	case "ListBoardsPage":
+		return readPages(tc, origin, func(continuation string) (*fizzy.Page[generated.Board], error) {
+			return account.Boards().ListPage(ctx, "", continuation)
+		})
+	case "ListColumnCardsPage":
+		boardID := paramStr(tc.PathParams["boardId"])
+		columnID := paramStr(tc.PathParams["columnId"])
+		return readPages(tc, origin, func(continuation string) (*fizzy.Page[generated.Card], error) {
+			return account.Cards().ListColumnCardsPage(ctx, boardID, columnID, "", continuation)
+		})
+	default:
+		return &ExecResult{err: fmt.Errorf("no page sibling dispatch for operation %q", tc.Operation)}
+	}
 }
 
 // typedRequestBodies are the operations whose fixture body the runner sends
@@ -816,10 +937,14 @@ func checkAssertion(tc TestCase, a Assertion, result *ExecResult, records []Requ
 			fmt.Printf("    ASSERT FAIL [requestPath]: no requests recorded\n")
 			return assertFail
 		}
-		// Use the first request for path assertion (the initial request, not retries)
-		first := records[0]
-		if first.Path != expected {
-			fmt.Printf("    ASSERT FAIL [requestPath]: expected %q, got %q\n", expected, first.Path)
+		// index selects the request (default 0: the initial request, not retries)
+		if a.Index < 0 || a.Index >= len(records) {
+			fmt.Printf("    ASSERT FAIL [requestPath]: no request at index %d (%d recorded)\n", a.Index, len(records))
+			return assertFail
+		}
+		got := records[a.Index]
+		if got.Path != expected {
+			fmt.Printf("    ASSERT FAIL [requestPath]: request %d expected %q, got %q\n", a.Index, expected, got.Path)
 			return assertFail
 		}
 		return assertPass
@@ -830,8 +955,12 @@ func checkAssertion(tc TestCase, a Assertion, result *ExecResult, records []Requ
 			fmt.Printf("    ASSERT FAIL [requestQueryParam]: no requests recorded\n")
 			return assertFail
 		}
-		first := records[0]
-		vals, _ := url.ParseQuery(first.RawQuery)
+		// index selects the request (default 0: the first request)
+		if a.Index < 0 || a.Index >= len(records) {
+			fmt.Printf("    ASSERT FAIL [requestQueryParam]: no request at index %d (%d recorded)\n", a.Index, len(records))
+			return assertFail
+		}
+		vals, _ := url.ParseQuery(records[a.Index].RawQuery)
 		if arr, ok := a.Expected.([]any); ok {
 			expected := make([]string, len(arr))
 			for i, item := range arr {
@@ -864,6 +993,19 @@ func checkAssertion(tc TestCase, a Assertion, result *ExecResult, records []Requ
 		return assertPass
 
 	case "responseMeta":
+		if result.meta == nil {
+			fmt.Printf("    ASSERT FAIL [responseMeta]: no page metadata (err=%v)\n", result.err)
+			return assertFail
+		}
+		actual, ok := result.meta[a.Path]
+		if !ok {
+			fmt.Printf("    ASSERT FAIL [responseMeta]: unknown path %q\n", a.Path)
+			return assertFail
+		}
+		if !metaEqual(a.Expected, actual, result.origin) {
+			fmt.Printf("    ASSERT FAIL [responseMeta]: %s expected %v, got %v\n", a.Path, a.Expected, actual)
+			return assertFail
+		}
 		return assertPass
 
 	case "responseBody":
@@ -912,6 +1054,28 @@ func checkAssertion(tc TestCase, a Assertion, result *ExecResult, records []Requ
 	default:
 		fmt.Printf("    ASSERT SKIP [%s]: unsupported assertion type\n", a.Type)
 		return assertSkip
+	}
+}
+
+// metaEqual compares an expected responseMeta value from a fixture with the
+// SDK's: null only matches a bare nil, numbers compare as integers, and
+// "{origin}" in an expected string is the client's configured origin.
+func metaEqual(expected, actual any, origin string) bool {
+	switch exp := expected.(type) {
+	case nil:
+		return actual == nil
+	case json.Number:
+		want, err := exp.Int64()
+		got, ok := actual.(int)
+		return err == nil && ok && int64(got) == want
+	case bool:
+		got, ok := actual.(bool)
+		return ok && got == exp
+	case string:
+		got, ok := actual.(string)
+		return ok && got == strings.ReplaceAll(exp, "{origin}", origin)
+	default:
+		return false
 	}
 }
 

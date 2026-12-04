@@ -279,7 +279,7 @@ kt-build:
 
 kt-test:
 	@echo "==> Running Kotlin tests..."
-	cd kotlin && ./gradlew :fizzy-sdk:check
+	cd kotlin && ./gradlew :fizzy-sdk:check :generator:test
 
 kt-check: kt-test
 	@echo "==> Kotlin SDK checks passed"

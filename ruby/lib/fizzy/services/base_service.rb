@@ -111,6 +111,28 @@ module Fizzy
       def paginate(...)
         @client.paginate(...)
       end
+
+      # Reads one page of a link-paginated list (a page sibling's request)
+      def read_page(...)
+        @client.read_page(...)
+      end
+
+      # A page sibling's check of the query parameters its walk requires
+      # (README, "Single-page reads", step 1): without a continuation (nil or
+      # empty, as read_page reads it) the first request needs each of them, so
+      # a missing one is a usage error before any request. With a continuation
+      # they are ignored, so none is needed.
+      # @param continuation [String, nil] the sibling's continuation argument
+      # @param required [Hash] each walk-required query parameter by name
+      # @raise [UsageError] when there is no continuation and one is nil
+      def require_first_page_params!(continuation, **required)
+        missing = required.select { |_, value| value.nil? }.keys
+        if (continuation.nil? || continuation == "") && missing.any?
+          raise Fizzy::UsageError.new(
+            "#{missing.join(", ")} required to read the first page (no continuation given)"
+          )
+        end
+      end
     end
   end
 end

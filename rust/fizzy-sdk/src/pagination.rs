@@ -49,12 +49,18 @@ impl<T> Page<T> {
         info: OperationInfo,
         retry: Option<RetryPolicy>,
     ) -> Page<T> {
-        let next_url = response
-            .headers
-            .get("link")
-            .and_then(|value| value.to_str().ok())
-            .and_then(next_link)
-            .and_then(|target| response.url.join(&target).ok());
+        let next_url = next_target(response).and_then(Result::ok);
+        Page::with_next(value, next_url, response, info, retry)
+    }
+
+    /// A page whose next URL has already been read off the response, and checked.
+    fn with_next(
+        value: T,
+        next_url: Option<Url>,
+        response: &Response,
+        info: OperationInfo,
+        retry: Option<RetryPolicy>,
+    ) -> Page<T> {
         let next_cursor = next_url.as_ref().and_then(|url| {
             url.query_pairs()
                 .find(|(name, _)| name == "page")
@@ -64,7 +70,7 @@ impl<T> Page<T> {
             .headers
             .get("x-total-count")
             .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.trim().parse().ok());
+            .and_then(total_count_of);
         Page {
             value,
             next_url,
@@ -96,6 +102,20 @@ impl<T> Page<T> {
     /// The opaque cursor for the page after this one, to pass as `page` on the same read.
     pub fn next_page(&self) -> Option<&str> {
         self.next_cursor.as_deref()
+    }
+
+    /// The continuation for the page after this one: the absolute URL Fizzy's `Link`
+    /// header named, resolved against the URL that answered, as a plain string. Persist it
+    /// as is and hand it back to the page sibling of the read that produced it
+    /// (`list_page` for `list`, ...) to read exactly that page. It is opaque: its form may
+    /// change, and nothing but that sibling should read it. `None` on the last page.
+    ///
+    /// On a page from a `*_page` sibling it has already been checked against the origin
+    /// the request was sent to; on a page from the walking `list` it has not. Either way,
+    /// any continuation is checked again (absolute, on the configured base URL's origin)
+    /// when it is passed to a sibling, before anything is sent.
+    pub fn next(&self) -> Option<&str> {
+        self.next_url.as_ref().map(Url::as_str)
     }
 
     /// The URL of the page after this one, as Fizzy's `Link` header named it.
@@ -152,10 +172,8 @@ impl Client {
     ) -> Result<Option<Page<T>>, Error> {
         match &cursor.next_url {
             None => Ok(None),
-            Some(next) if !is_same_origin(next, self.base_url()) => Err(Error::usage(format!(
-                "pagination Link header points to a different origin: {next}"
-            ))),
             Some(next) => {
+                require_same_origin_next(next, self.base_url())?;
                 let mut operation = Operation::at(Method::GET, next.clone());
                 operation.info(cursor.info.clone());
                 if let Some(retry) = &cursor.retry {
@@ -278,21 +296,130 @@ impl Client {
     /// The page after this one, as the `Link` header named it, resolved against the answer
     /// it came in. A target off the origin the walk started on is refused rather than
     /// followed: the header is the server's to write, and following it would carry the
-    /// credentials somewhere they were never meant to go.
+    /// credentials somewhere they were never meant to go. The walk in [`Client::get_all`]
+    /// and the page siblings both read the next page here, so they cannot disagree about it.
     fn next_page_url(response: &Response, started_at: &Url) -> Result<Option<Url>, Error> {
-        match response.header("link").and_then(next_link) {
+        match next_target(response) {
             None => Ok(None),
-            Some(target) => {
-                let next = response.url.join(&target)?;
-                if is_same_origin(&next, started_at) {
-                    Ok(Some(next))
-                } else {
-                    Err(Error::usage(format!(
-                        "pagination Link header points to a different origin: {next}"
-                    )))
-                }
+            Some(next) => {
+                let next = next?;
+                require_same_origin_next(&next, started_at)?;
+                Ok(Some(next))
             }
         }
+    }
+
+    /// One page of a `Link`-paginated read, and the continuation for the page after it:
+    /// what every generated `*_page` sibling sends through. Exactly one request, never
+    /// followed, plus the retries its policy allows.
+    ///
+    /// With no continuation, or an empty one, it sends `operation`: the first request the
+    /// walking method sends. With one, it sends a GET to the continuation verbatim instead,
+    /// announced as `operation` and under its retry policy; `operation`'s query is not
+    /// carried over, since the continuation holds the query of the read it continues, so a
+    /// required query parameter the sibling was not given is refused only on a first page.
+    /// A continuation that is not an absolute URL on the configured base URL's origin, or
+    /// whose path is not the path of `operation`'s own first request, is refused with a
+    /// usage error before anything is sent, and so is a `Link` naming a next page that does
+    /// not resolve or resolves off the request's origin.
+    pub(crate) async fn read_page<T: DeserializeOwned>(
+        &self,
+        operation: Operation,
+        continuation: Option<&str>,
+    ) -> Result<Page<T>, Error> {
+        let operation = self.continue_at(operation, continuation)?;
+        let requested = self.url_for(&operation)?;
+        let info = operation.info.clone();
+        let retry = Some(self.policy_for(&operation));
+        let response = self.execute(operation).await?;
+        let next_url = Client::next_page_url(&response, &requested)?;
+        Ok(Page::with_next(
+            response.json()?,
+            next_url,
+            &response,
+            info,
+            retry,
+        ))
+    }
+
+    /// The request a page read sends: `operation` itself for the first page, or a GET to
+    /// the continuation once it has been checked as an absolute URL on the configured origin
+    /// whose path is the path of `operation`'s own first request.
+    fn continue_at(
+        &self,
+        operation: Operation,
+        continuation: Option<&str>,
+    ) -> Result<Operation, Error> {
+        match continuation.filter(|continuation| !continuation.is_empty()) {
+            None if !operation.missing_query.is_empty() => Err(Error::usage(format!(
+                "{} needs {} for its first page; pass a continuation to read a later one",
+                operation.id,
+                operation.missing_query.join(", ")
+            ))),
+            None => Ok(operation),
+            Some(continuation) => {
+                let url = Url::parse(continuation)
+                    .ok()
+                    .filter(Url::has_host)
+                    .ok_or_else(|| Error::usage("page continuation is not an absolute URL"))?;
+                if !is_same_origin(&url, self.base_url()) {
+                    return Err(Error::usage(format!(
+                        "page continuation points to a different origin than the base URL: {}",
+                        url.origin().ascii_serialization()
+                    )));
+                }
+                // The first request this call would send, built by the code that sends it: a
+                // continuation saved from another operation, another account or another
+                // record names another path, and is not read as if it answered this call.
+                // The paths compare as the URL parser serializes them, percent-encoding kept.
+                // Neither path goes into the message: a continuation is the caller's to keep.
+                let first = self.url_for(&operation)?;
+                if url.path() != first.path() {
+                    return Err(Error::usage(format!(
+                        "page continuation is for another path than the one {} builds from these parameters",
+                        operation.id
+                    )));
+                }
+                let mut next = Operation::at(Method::GET, url);
+                next.info(operation.info.clone());
+                next.retry(self.policy_for(&operation));
+                Ok(next)
+            }
+        }
+    }
+}
+
+/// `X-Total-Count` as a count: a non-negative decimal integer once surrounding whitespace is
+/// trimmed. Anything else (a sign, a fraction, a value past `u64`) reads as no count.
+fn total_count_of(value: &str) -> Option<u64> {
+    let value = value.trim();
+    if !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()) {
+        value.parse().ok()
+    } else {
+        None
+    }
+}
+
+/// The response's `rel="next"` target, resolved against the URL that answered (after any
+/// redirect); an error when the target does not resolve. Every reader of a next page
+/// starts here.
+fn next_target(response: &Response) -> Option<Result<Url, Error>> {
+    crate::client::joined(&response.headers, &crate::http::header::LINK)
+        .as_deref()
+        .and_then(next_link)
+        .map(|target| response.url.join(&target).map_err(Error::from))
+}
+
+/// A next page off the origin it is checked against (another host, another port, or
+/// another scheme) is refused, whether a walk is about to follow it or a page read is about
+/// to hand it out.
+fn require_same_origin_next(next: &Url, origin: &Url) -> Result<(), Error> {
+    if is_same_origin(next, origin) {
+        Ok(())
+    } else {
+        Err(Error::usage(format!(
+            "pagination Link header points to a different origin: {next}"
+        )))
     }
 }
 
@@ -354,6 +481,23 @@ mod tests {
             Some("/p2")
         );
         assert_eq!(next_link(r#"</p9>; rel="last", </p1>; rel="first""#), None);
+    }
+
+    #[test]
+    fn total_count_reads_only_plain_decimal_integers() {
+        assert_eq!(total_count_of(" 42 "), Some(42));
+        assert_eq!(total_count_of("0"), Some(0));
+        for value in [
+            "",
+            "+42",
+            "-1",
+            "4.2",
+            "42abc",
+            "0x2a",
+            "99999999999999999999999",
+        ] {
+            assert_eq!(total_count_of(value), None, "{value:?}");
+        }
     }
 
     #[test]

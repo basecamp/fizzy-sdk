@@ -11,6 +11,8 @@ class TypeEmitter {
      * Returns the Kotlin source for a single file containing all types.
      */
     fun generateTypes(services: Map<String, ServiceDefinition>): String {
+        PageSiblings.checkClassNames(services.values)
+
         val sb = StringBuilder()
 
         sb.appendLine("package com.basecamp.fizzy.generated.services")
@@ -57,6 +59,18 @@ class TypeEmitter {
                         sb.appendLine()
                     }
                 }
+
+                // The page sibling's options (README, "Single-page reads"): the
+                // same optional query parameters with no item cap, because a
+                // page read never trims the page whose continuation it hands
+                // out. PageSiblings.checkClassNames has already refused a name
+                // any other generated class takes.
+                val pageClassName = if (PageSiblings.hasSibling(op)) PageSiblings.optionsClassName(op) else null
+                if (pageClassName != null && pageClassName !in generatedOptions) {
+                    generatedOptions += pageClassName
+                    sb.append(generateOptionsClass(op, pageClassName, hasPagination = false, pageSibling = true))
+                    sb.appendLine()
+                }
             }
         }
 
@@ -82,11 +96,20 @@ class TypeEmitter {
         return sb.toString()
     }
 
-    private fun generateOptionsClass(op: ParsedOperation, className: String, hasPagination: Boolean): String {
+    private fun generateOptionsClass(
+        op: ParsedOperation,
+        className: String,
+        hasPagination: Boolean,
+        pageSibling: Boolean = false,
+    ): String {
         val sb = StringBuilder()
         val optionalParams = op.queryParams.filter { !it.required }
 
-        sb.appendLine("/** Options for ${op.operationId}. */")
+        if (pageSibling) {
+            sb.appendLine("/** Options for the page sibling of ${op.operationId}: its query parameters, with no item cap. */")
+        } else {
+            sb.appendLine("/** Options for ${op.operationId}. */")
+        }
         sb.appendLine("data class $className(")
 
         val lines = mutableListOf<String>()

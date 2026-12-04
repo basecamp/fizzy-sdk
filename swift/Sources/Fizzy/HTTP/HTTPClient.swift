@@ -21,6 +21,9 @@ package final class HTTPClient: Sendable {
 
     private static let maxJitterMs: UInt64 = 100
     private static let defaultBaseDelayMs: UInt64 = 1_000
+    /// Headers that describe a cached body and are replayed on a 304 that
+    /// omits them: a page's continuation and its total count.
+    private static let cachedBodyHeaders = ["Link", "X-Total-Count"]
 
     package init(
         transport: any Transport,
@@ -73,9 +76,12 @@ package final class HTTPClient: Sendable {
         }
         request.httpBody = body
 
-        // ETag cache: add If-None-Match for GET requests
-        if method == "GET", let cache, let etag = cache.etag(for: url) {
-            request.setValue(etag, forHTTPHeaderField: "If-None-Match")
+        // ETag cache: add If-None-Match for GET requests. The entry is read
+        // once, as the snapshot a 304 is answered from: the ETag sent and the
+        // body and page headers restored all come from it.
+        let revalidating = method == "GET" ? cache?.entry(for: url) : nil
+        if let revalidating, !revalidating.etag.isEmpty {
+            request.setValue(revalidating.etag, forHTTPHeaderField: "If-None-Match")
         }
 
         // Retry loop
@@ -98,25 +104,48 @@ package final class HTTPClient: Sendable {
 
                 let durationMs = Int((CFAbsoluteTimeGetCurrent() - startTime) * 1000)
 
-                // Handle 304 Not Modified -- return cached data with a synthetic 200 response
-                if httpResponse.statusCode == 304, let cache, let cached = cache.data(for: url) {
+                // Handle 304 Not Modified -- return cached data with a synthetic 200 response.
+                // The 304's headers win; a body header it omits (a page's Link or
+                // X-Total-Count) comes from the cached entry, so a repeated page read
+                // still reports the cached page's continuation. The answer is rebuilt
+                // from the entry the request revalidated, and the merge is stored back
+                // only over that entry, so a later 304 restores the latest continuation
+                // without rolling back a newer response stored meanwhile.
+                if httpResponse.statusCode == 304, let cache, let revalidating,
+                   !revalidating.etag.isEmpty {
+                    let cached = cache.revalidate(
+                        url: url, snapshot: revalidating,
+                        etag: httpResponse.value(forHTTPHeaderField: "ETag"),
+                        headerNames: Self.cachedBodyHeaders,
+                        notModifiedValue: { httpResponse.value(forHTTPHeaderField: $0) })
                     safeInvokeHooks {
                         $0.onRequestEnd(info, result: RequestResult(
                             statusCode: 200, durationMs: durationMs, fromCache: true))
+                    }
+                    var headerFields = httpResponse.allHeaderFields as? [String: String] ?? [:]
+                    for (name, value) in cached.headers
+                    where httpResponse.value(forHTTPHeaderField: name) == nil {
+                        headerFields[name] = value
                     }
                     let syntheticResponse = HTTPURLResponse(
                         url: httpResponse.url ?? requestURL,
                         statusCode: 200,
                         httpVersion: "HTTP/1.1",
-                        headerFields: httpResponse.allHeaderFields as? [String: String] ?? [:]
+                        headerFields: headerFields
                     )!
-                    return (cached, syntheticResponse)
+                    return (cached.data, syntheticResponse)
                 }
 
                 // Cache successful GET responses with ETag
                 if method == "GET", httpResponse.statusCode == 200,
                    let cache, let etag = httpResponse.value(forHTTPHeaderField: "ETag") {
-                    cache.store(url: url, data: data, etag: etag)
+                    var bodyHeaders: [String: String] = [:]
+                    for name in Self.cachedBodyHeaders {
+                        if let value = httpResponse.value(forHTTPHeaderField: name) {
+                            bodyHeaders[name] = value
+                        }
+                    }
+                    cache.store(url: url, data: data, etag: etag, headers: bodyHeaders)
                 }
 
                 safeInvokeHooks {

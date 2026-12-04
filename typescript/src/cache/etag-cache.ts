@@ -6,9 +6,24 @@
  * different auth contexts.
  */
 
-interface CacheEntry {
-  etag: string;
-  body: string;
+/**
+ * The pagination headers a cache entry keeps beside its body, so a 304 that
+ * omits them still yields the page's continuation and total count.
+ */
+export interface CachedPageHeaders {
+  link?: string;
+  totalCount?: string;
+}
+
+/**
+ * One cached response: ETag, body and page headers, stored and read as a
+ * single value so a reader never pairs one response's body with another's
+ * headers.
+ */
+export interface CacheEntry {
+  readonly etag: string;
+  readonly body: string;
+  readonly headers: Readonly<CachedPageHeaders>;
 }
 
 export interface ETagCacheOptions {
@@ -42,18 +57,46 @@ export class ETagCache {
   }
 
   /**
-   * Get the stored response body for a URL (if any).
+   * Get the stored response body for a URL (if any). Kept for existing
+   * callers; the SDK itself reads whole entries with {@link get}.
    */
   getBody(cacheKey: string): string | undefined {
     return this.cache.get(cacheKey)?.body;
   }
 
   /**
-   * Store an ETag and response body.
+   * Get the whole stored entry (ETag, body and page headers) for a URL, as
+   * one snapshot.
    */
-  set(cacheKey: string, etag: string, body: string): void {
-    this.evictOldest();
-    this.cache.set(cacheKey, { etag, body });
+  get(cacheKey: string): CacheEntry | undefined {
+    return this.cache.get(cacheKey);
+  }
+
+  /**
+   * Store an ETag, response body and page headers as one entry.
+   */
+  set(cacheKey: string, etag: string, body: string, headers: CachedPageHeaders = {}): void {
+    if (!this.cache.has(cacheKey)) this.evictOldest();
+    this.cache.delete(cacheKey);
+    this.cache.set(cacheKey, Object.freeze({ etag, body, headers: Object.freeze({ ...headers }) }));
+  }
+
+  /**
+   * Store a 304's merge of `snapshot`, the entry its request revalidated:
+   * the same body under `etag` and `headers`. Stored only when the merge
+   * changed something, and only while `snapshot` is still the entry held
+   * for the key, compared by identity (every {@link set} stores a new
+   * object): an entry stored since is newer than this 304 and keeps its
+   * place, even under the same ETag. Returns whether it stored.
+   */
+  revalidate(cacheKey: string, snapshot: CacheEntry, etag: string, headers: CachedPageHeaders): boolean {
+    const unchanged =
+      etag === snapshot.etag &&
+      headers.link === snapshot.headers.link &&
+      headers.totalCount === snapshot.headers.totalCount;
+    if (unchanged || this.cache.get(cacheKey) !== snapshot) return false;
+    this.set(cacheKey, etag, snapshot.body, headers);
+    return true;
   }
 
   /**

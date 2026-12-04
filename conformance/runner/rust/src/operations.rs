@@ -2,13 +2,15 @@
 //! raw verbs, and reading errors back. The rest of the runner sees `Outcome` and the
 //! accessor functions here, so an SDK API change lands in one file.
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use fizzy_sdk::http::Method;
 use fizzy_sdk::routes::{Pagination, Route};
 use fizzy_sdk::{
-    Client, ClientBuilder, Config, Error, RequestOptions, Response, StaticTokenProvider, routes,
+    AccountClient, Client, ClientBuilder, Config, Error, Page, RequestOptions, Response,
+    StaticTokenProvider, routes,
 };
 use serde_json::Value;
 
@@ -29,6 +31,12 @@ pub enum Outcome {
     },
     /// Every item across every page, from `get_all`, as one JSON array.
     Items(Value),
+    /// The last page a page sibling read: what it reports (`itemCount`, `hasNext`,
+    /// `next`, `totalCount`) and its items.
+    Page {
+        meta: BTreeMap<String, Value>,
+        items: Value,
+    },
     /// A client built without a request, for the construction-failure cases.
     Client,
 }
@@ -36,7 +44,9 @@ pub enum Outcome {
 impl Outcome {
     pub fn body(&self) -> Option<&Value> {
         match self {
-            Outcome::Response { body, .. } | Outcome::Items(body) => Some(body),
+            Outcome::Response { body, .. }
+            | Outcome::Items(body)
+            | Outcome::Page { items: body, .. } => Some(body),
             Outcome::Client => None,
         }
     }
@@ -57,11 +67,29 @@ pub fn request_id_of(error: &Error) -> Option<String> {
 /// The route the case names. An operation the SDK does not know is a failure: a fixture
 /// can only test what the model describes.
 fn route(case: &TestCase) -> Result<&'static Route, String> {
+    let find = |id: &str| routes::ROUTES.iter().find(|route| route.id == id).copied();
+    find(&case.operation)
+        .or_else(|| page_read_route(case))
+        .ok_or_else(|| format!("unknown operation {:?}", case.operation))
+}
+
+/// The page siblings [`page_read`] dispatches. Every `Link`-paginated route has one in the
+/// SDK, but a case naming any other is an unknown operation here, so it fails validation
+/// by name rather than passing it and then failing at dispatch.
+const DISPATCHED_PAGE_READS: [&str; 3] =
+    ["ListBoardsPage", "ListColumnCardsPage", "SearchCardsPage"];
+
+/// The walking route of a page-read case: `ListBoardsPage` names the page sibling of
+/// `ListBoards`, which only a `Link`-paginated route has.
+fn page_read_route(case: &TestCase) -> Option<&'static Route> {
+    if !DISPATCHED_PAGE_READS.contains(&case.operation.as_str()) {
+        return None;
+    }
+    let walking = case.operation.strip_suffix("Page")?;
     routes::ROUTES
         .iter()
-        .find(|route| route.id == case.operation)
+        .find(|route| route.id == walking && matches!(route.pagination, Pagination::Link { .. }))
         .copied()
-        .ok_or_else(|| format!("unknown operation {:?}", case.operation))
 }
 
 /// A case must agree with the generated route it names: same method, same path template
@@ -149,6 +177,9 @@ pub async fn execute(case: &TestCase, base_url: &str) -> (Result<Outcome, Error>
 }
 
 async fn dispatch(client: &Client, case: &TestCase) -> Result<Outcome, Error> {
+    if page_read_route(case).is_some() {
+        return page_read(client, case).await;
+    }
     let route = route(case).map_err(Error::usage)?;
     let method = method(case).map_err(Error::usage)?;
     let full_path = case.request_path().map_err(Error::usage)?;
@@ -208,6 +239,104 @@ async fn dispatch(client: &Client, case: &TestCase) -> Result<Outcome, Error> {
     Ok(outcome(&response))
 }
 
+/// The case's continuation with `{origin}` written as the client's configured origin, the
+/// mock server's: the inverse of what `responseMeta` does to `next`.
+fn continuation_with_origin(account: &AccountClient, case: &TestCase) -> Option<String> {
+    let origin = account.client().base_url().origin().ascii_serialization();
+    case.continuation
+        .as_deref()
+        .map(|continuation| continuation.replace("{origin}", &origin))
+}
+
+/// Reads one page through the operation's generated page sibling, with the case's
+/// continuation, then follows `followNext` times with the previous page's `next` passed
+/// through its string form, stopping early on the last page. The last page is the outcome.
+async fn page_read(client: &Client, case: &TestCase) -> Result<Outcome, Error> {
+    let account = client.for_account(
+        case.account_id()
+            .ok_or_else(|| Error::usage("a page-read case needs an accountId"))?,
+    )?;
+    let account: &AccountClient = &account;
+    let param = |name: &str| {
+        case.path_params
+            .get(name)
+            .map(crate::fixtures::param_string)
+            .ok_or_else(|| Error::usage(format!("a page-read case needs {name}")))
+    };
+    match case.operation.as_str() {
+        "ListBoardsPage" => {
+            follow(account, case, |continuation| async move {
+                account.boards().list_page(continuation.as_deref()).await
+            })
+            .await
+        }
+        "ListColumnCardsPage" => {
+            let (board, column) = (param("boardId")?, param("columnId")?);
+            let (board, column) = (&board, &column);
+            follow(account, case, |continuation| async move {
+                account
+                    .cards()
+                    .list_column_cards_page(board, column, continuation.as_deref())
+                    .await
+            })
+            .await
+        }
+        // `q` only when the case gives one: the no-`q` cases are the point.
+        "SearchCardsPage" => {
+            let q = case
+                .query_params
+                .get("q")
+                .map(crate::fixtures::param_string);
+            let q = q.as_deref();
+            follow(account, case, |continuation| async move {
+                account
+                    .search()
+                    .search_page(q, continuation.as_deref())
+                    .await
+            })
+            .await
+        }
+        other => Err(Error::usage(format!(
+            "no page sibling dispatch for {other}"
+        ))),
+    }
+}
+
+async fn follow<T, F, Fut>(
+    account: &AccountClient,
+    case: &TestCase,
+    read: F,
+) -> Result<Outcome, Error>
+where
+    T: serde::Serialize,
+    F: Fn(Option<String>) -> Fut,
+    Fut: std::future::Future<Output = Result<Page<Vec<T>>, Error>>,
+{
+    let mut page = read(continuation_with_origin(account, case)).await?;
+    for _ in 0..case.follow_next.unwrap_or(0) {
+        let Some(next) = page.next().map(str::to_string) else {
+            break;
+        };
+        page = read(Some(next)).await?;
+    }
+    let meta = BTreeMap::from([
+        ("itemCount".to_string(), Value::from(page.len())),
+        ("hasNext".to_string(), Value::from(page.has_next())),
+        (
+            "next".to_string(),
+            page.next().map_or(Value::Null, Value::from),
+        ),
+        (
+            "totalCount".to_string(),
+            page.total_count().map_or(Value::Null, Value::from),
+        ),
+    ]);
+    Ok(Outcome::Page {
+        meta,
+        items: serde_json::to_value(page.value()).unwrap_or(Value::Null),
+    })
+}
+
 /// A write with no body — `CloseCard`, `MarkCardRead` — sent as the raw verbs cannot:
 /// they always encode a body. `Client::request` is the same raw entry point without one,
 /// so the path carries its account prefix already.
@@ -237,5 +366,34 @@ fn outcome(response: &Response) -> Outcome {
         status: response.status.as_u16(),
         headers: response.headers.clone(),
         body,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn case(operation: &str) -> TestCase {
+        serde_json::from_value(serde_json::json!({
+            "name": "t",
+            "operation": operation,
+            "path": "",
+            "assertions": [],
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn recognises_only_the_page_reads_it_dispatches() {
+        assert!(validate(&case("ListBoardsPage")).is_ok());
+        assert!(validate(&case("ListColumnCardsPage")).is_ok());
+        assert!(validate(&case("SearchCardsPage")).is_ok());
+        // ListCards is Link-paginated, so its sibling exists in the SDK, but nothing here
+        // dispatches it: refused at validation, by name.
+        let refused = validate(&case("ListCardsPage")).unwrap_err();
+        assert!(refused.contains("unknown operation"), "{refused}");
+        for operation in DISPATCHED_PAGE_READS {
+            assert!(page_read_route(&case(operation)).is_some(), "{operation}");
+        }
     }
 }

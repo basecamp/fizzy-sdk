@@ -80,6 +80,12 @@ type Response struct {
 	StatusCode int
 	Headers    http.Header
 	FromCache  bool
+
+	// requestURL is the URL the request was sent to; answeredURL is the URL
+	// that answered it, after any redirect. A next link resolves against the
+	// second and must stay on the first's origin (nextPageURL).
+	requestURL  string
+	answeredURL string
 }
 
 // UnmarshalData unmarshals the response data into the given value.
@@ -342,13 +348,14 @@ func (c *Client) GetAllWithLimit(ctx context.Context, path string, limit int) ([
 			break
 		}
 
-		nextURL := parseNextLink(resp.Headers.Get("Link"))
+		// Resolved against the URL that answered and held to the first
+		// request's origin (nextPageURL, shared with the page siblings).
+		nextURL, err := nextPageURL(resp.answeredURL, baseURL, linkHeader(resp.Headers))
+		if err != nil {
+			return nil, err
+		}
 		if nextURL == "" {
 			break
-		}
-		nextURL = resolveURL(url, nextURL)
-		if !isSameOrigin(nextURL, baseURL) {
-			return nil, fmt.Errorf("pagination Link header points to different origin: %s", nextURL)
 		}
 		url = nextURL
 	}
@@ -364,6 +371,12 @@ func (c *Client) doRequest(ctx context.Context, method, path string, body any) (
 	url, err := c.buildURL(path)
 	if err != nil {
 		return nil, err
+	}
+	// A page sibling's path probe (checkContinuationPath): the URL is what
+	// this request would be sent to, and nothing is sent.
+	if probe, ok := probedURL(ctx); ok {
+		*probe = url
+		return nil, errPathProbed
 	}
 	return c.doRequestURL(markCallerURL(ctx, path), method, url, body)
 }
@@ -496,19 +509,21 @@ func (c *Client) singleRequest(ctx context.Context, method, url string, body any
 	req.Header.Set("Accept", "application/json")
 
 	// Add ETag for cached GET requests
+	// The entry is read once, as one snapshot: the ETag sent and the body and
+	// page headers a 304 restores all come from the same cached response.
 	var cacheKey string
+	var cached *CacheEntry
 	if method == "GET" && c.cache != nil {
-		cacheKey = c.cache.Key(url, "", req.Header.Get("Authorization"))
-		if etag := c.cache.GetETag(cacheKey); etag != "" {
-			req.Header.Set("If-None-Match", etag)
-			c.logger.Debug("cache conditional request", "etag", etag)
+		cacheKey = c.cache.Key(url, "", requestCredential(req))
+		cached = c.cache.Get(cacheKey)
+		if cached != nil && cached.ETag != "" {
+			req.Header.Set("If-None-Match", cached.ETag)
+			c.logger.Debug("cache conditional request", "etag", cached.ETag)
 		}
 	}
 
-	logURL := url
-	if isProjectedRequest(ctx) {
-		logURL = projectURL(url, false)
-	}
+	// The log line never carries the query: a continuation's can hold a token.
+	logURL := projectURL(url, !isProjectedRequest(ctx))
 	c.logger.Debug("http request", "method", method, "url", logURL, "attempt", attempt)
 
 	resp, err := c.httpClient.Do(req)
@@ -517,23 +532,33 @@ func (c *Client) singleRequest(ctx context.Context, method, url string, body any
 	}
 	defer func() { _ = resp.Body.Close() }()
 
+	answeredURL := url
+	if resp.Request != nil && resp.Request.URL != nil {
+		answeredURL = resp.Request.URL.String()
+	}
+
 	c.logger.Debug("http response", "status", resp.StatusCode)
 
 	requestID := resp.Header.Get("X-Request-Id")
 
 	switch resp.StatusCode {
 	case http.StatusNotModified: // 304
-		if cacheKey != "" {
+		if cached != nil {
 			c.logger.Debug("cache hit", "status", 304)
-			cached := c.cache.GetBody(cacheKey)
-			if cached != nil {
-				return &Response{
-					Data:       cached,
-					StatusCode: http.StatusOK,
-					Headers:    resp.Header,
-					FromCache:  true,
-				}, nil
-			}
+			// A 304 need not repeat Link or X-Total-Count; restore them from the
+			// entry the request revalidated (the 304's own win), and store the
+			// merge back over that entry only, so a later 304 restores the latest
+			// continuation without rolling back a newer response stored meanwhile.
+			headers, entry := revalidated(cached, resp.Header)
+			_ = c.cache.revalidate(cacheKey, cached, entry)
+			return &Response{
+				Data:        cached.Body,
+				StatusCode:  http.StatusOK,
+				Headers:     headers,
+				FromCache:   true,
+				requestURL:  url,
+				answeredURL: answeredURL,
+			}, nil
 		}
 		return nil, ErrAPI(304, "304 received but no cached response available")
 
@@ -550,15 +575,17 @@ func (c *Client) singleRequest(ctx context.Context, method, url string, body any
 		// Cache GET responses with ETag
 		if method == "GET" && cacheKey != "" {
 			if etag := resp.Header.Get("ETag"); etag != "" {
-				_ = c.cache.Set(cacheKey, respBody, etag)
+				_ = c.cache.Put(cacheKey, newCacheEntry(etag, respBody, resp.Header))
 				c.logger.Debug("cache stored", "etag", etag)
 			}
 		}
 
 		return &Response{
-			Data:       respBody,
-			StatusCode: resp.StatusCode,
-			Headers:    resp.Header,
+			Data:        respBody,
+			StatusCode:  resp.StatusCode,
+			Headers:     resp.Header,
+			requestURL:  url,
+			answeredURL: answeredURL,
 		}, nil
 
 	case http.StatusTooManyRequests: // 429
@@ -631,6 +658,16 @@ func (c *Client) singleRequest(ctx context.Context, method, url string, body any
 		}
 		return nil, &Error{Code: CodeAPI, Message: fmt.Sprintf("Request failed (HTTP %d)", resp.StatusCode), HTTPStatus: resp.StatusCode, RequestID: requestID}
 	}
+}
+
+// requestCredential is the credential header the outgoing request carries, so
+// a cache entry is keyed to whoever it was fetched for: Authorization when set
+// (BearerAuth), else Cookie (CookieAuth's session_token).
+func requestCredential(req *http.Request) string {
+	if auth := req.Header.Get("Authorization"); auth != "" {
+		return auth
+	}
+	return strings.Join(req.Header.Values("Cookie"), "; ")
 }
 
 func (c *Client) buildURL(path string) (string, error) {

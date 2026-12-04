@@ -15,6 +15,15 @@
       "pathParams": { "type": "object", "additionalProperties": true },
       "queryParams": { "type": "object", "additionalProperties": true },
       "requestBody": { "type": "object" },
+      "continuation": {
+        "type": "string",
+        "description": "Page reads only (operation ids ending in Page; README, Single-page reads): the continuation passed to the FIRST call, verbatim, except that {origin} in it stands for the mock server's origin (the client's configured base URL origin). Absent means the first page."
+      },
+      "followNext": {
+        "type": "integer",
+        "minimum": 0,
+        "description": "Page reads only: after the first call, call the same page sibling this many more times, each with the previous page's next continuation passed through its string form. Assertions read the last page. A page with no next ends the chain early."
+      },
       "configOverrides": {
         "type": "object",
         "properties": {
@@ -60,7 +69,12 @@
             },
             "expected": {},
             "path": { "type": "string" },
-            "min": { "type": "integer" }
+            "min": { "type": "integer" },
+            "index": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "requestPath and requestQueryParam: which recorded request to read, zero-based. Absent means the first."
+            }
           }
         }
       },
@@ -68,6 +82,12 @@
         "type": "array",
         "items": { "type": "string" }
       }
+    },
+    "if": {
+      "anyOf": [{ "required": ["continuation"] }, { "required": ["followNext"] }]
+    },
+    "then": {
+      "properties": { "operation": { "pattern": "Page$" } }
     }
   }
 }

@@ -209,6 +209,31 @@ async fn list() {
     server.verify().await;
 }
 
+/// `ListUsers`, one page at a time.
+#[tokio::test]
+async fn list_page() {
+    let server = MockServer::start().await;
+    let expected: Vec<User> = Default::default();
+    Mock::given(method("GET"))
+        .and(path("/999/users.json"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(serde_json::to_value(&expected).unwrap()),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let answer = client(&server)
+        .for_account("999")
+        .unwrap()
+        .users()
+        .list_page(None)
+        .await
+        .unwrap();
+    assert_eq!(answer.value(), &expected);
+    assert!(!answer.has_next());
+    server.verify().await;
+}
+
 /// `RequestEmailAddressChange`.
 #[tokio::test]
 async fn request_email_address_change() {

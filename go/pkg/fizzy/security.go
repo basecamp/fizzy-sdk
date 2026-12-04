@@ -109,7 +109,9 @@ func resolveURL(base, target string) string {
 }
 
 // normalizeHost returns the host with default ports stripped
-// (port 443 for https, port 80 for http).
+// (port 443 for https, port 80 for http). A remaining port is joined with
+// net.JoinHostPort, which brackets an IPv6 literal again, so
+// [2001:db8::1]:8080 never equals the bare host [2001:db8::1:8080].
 func normalizeHost(u *url.URL) string {
 	host := u.Hostname()
 	port := u.Port()
@@ -120,7 +122,7 @@ func normalizeHost(u *url.URL) string {
 		(strings.EqualFold(u.Scheme, "http") && port == "80") {
 		return host
 	}
-	return host + ":" + port
+	return net.JoinHostPort(host, port)
 }
 
 // isLocalhost checks if a URL points to localhost (for test environments).

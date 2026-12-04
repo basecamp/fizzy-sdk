@@ -15,7 +15,8 @@ use crate::cache::{CachedResponse, FileCache, ResponseCache, cache_key};
 use crate::config::Config;
 use crate::error::{Error, ErrorCode, MAX_ERROR_BODY_BYTES, retry_after_seconds};
 use crate::http::header::{
-    ACCEPT, AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE, COOKIE, IF_NONE_MATCH, USER_AGENT,
+    ACCEPT, AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE, COOKIE, ETAG, HeaderName, IF_NONE_MATCH,
+    LINK, USER_AGENT,
 };
 use crate::http::{
     Body, HeaderMap, HeaderValue, HttpClient, Method, Request, Response as HttpResponse, StatusCode,
@@ -927,13 +928,7 @@ impl Client {
                 cache_invalidate(cache, key).await;
                 None
             }
-            None => Some((
-                key.to_string(),
-                CachedResponse {
-                    etag: String::new(),
-                    body: Bytes::new(),
-                },
-            )),
+            None => Some((key.to_string(), CachedResponse::default())),
         }
     }
 
@@ -1023,13 +1018,26 @@ impl Client {
 
         if status == StatusCode::NOT_MODIFIED {
             return match cached {
-                Some((_, entry)) if !entry.etag.is_empty() => Ok(Response {
-                    status: StatusCode::OK,
-                    headers,
-                    body: entry.body,
-                    url: final_url,
-                    from_cache: true,
-                }),
+                Some((key, entry)) if !entry.etag.is_empty() => {
+                    // Answered from the entry the request revalidated, and stored back only
+                    // over that entry: a response another request stored meanwhile is newer
+                    // than this 304 and keeps its place.
+                    let snapshot = entry.clone();
+                    let (headers, refreshed) = revalidated(headers, entry);
+                    let body = refreshed.body.clone();
+                    if let Some(refreshed) = refreshed.changed
+                        && let Some(cache) = self.cacheable(operation)
+                    {
+                        cache_set_if_unchanged(cache, &key, snapshot, refreshed).await;
+                    }
+                    Ok(Response {
+                        status: StatusCode::OK,
+                        headers,
+                        body,
+                        url: final_url,
+                        from_cache: true,
+                    })
+                }
                 _ => Err(Error::api(
                     304,
                     "304 received but no cached response available",
@@ -1039,7 +1047,7 @@ impl Client {
 
         if status.is_success() {
             if let (Some((key, _)), Some(cache)) = (cached, self.cacheable(operation))
-                && let Some(etag) = headers.get("etag").and_then(|value| value.to_str().ok())
+                && let Some(etag) = headers.get(ETAG).and_then(|value| value.to_str().ok())
             {
                 cache_set(
                     cache,
@@ -1047,6 +1055,8 @@ impl Client {
                     CachedResponse {
                         etag: etag.to_string(),
                         body: body.clone(),
+                        link: joined(&headers, &LINK),
+                        total_count: joined(&headers, &X_TOTAL_COUNT),
                     },
                 )
                 .await;
@@ -1123,13 +1133,76 @@ struct Answered {
     retry_after: Option<u64>,
 }
 
-/// The credential a request carries, for keying the cache: the bearer token or the cookie.
+/// The credential a request carries, for keying the cache: the bearer token, else every
+/// `Cookie` field joined, since a custom strategy may put the session in any of them.
+/// `None`, so the read is not cached, when there is neither or a `Cookie` value is not text.
 fn credential(headers: &HeaderMap) -> Option<String> {
-    headers
-        .get(AUTHORIZATION)
-        .or_else(|| headers.get(COOKIE))
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_string)
+    if let Some(value) = headers.get(AUTHORIZATION) {
+        return value.to_str().ok().map(str::to_string);
+    }
+    let cookies = headers
+        .get_all(COOKIE)
+        .iter()
+        .map(|value| value.to_str().ok())
+        .collect::<Option<Vec<_>>>()?;
+    (!cookies.is_empty()).then(|| cookies.join("; "))
+}
+
+const X_TOTAL_COUNT: HeaderName = HeaderName::from_static("x-total-count");
+
+/// A header's values as one, the way HTTP lets repeated fields be combined; `None` when it
+/// is absent or no value is text. A value that is not text is skipped, so one unreadable
+/// field cannot hide the others (a `rel="next"` in a later `Link` field, say).
+pub(crate) fn joined(headers: &HeaderMap, name: &HeaderName) -> Option<String> {
+    let values = headers
+        .get_all(name)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .collect::<Vec<_>>();
+    (!values.is_empty()).then(|| values.join(", "))
+}
+
+/// What a 304 is answered with, and what the cache should hold after it.
+struct Revalidated {
+    body: Bytes,
+    /// The entry to store back, when the 304 moved anything in it.
+    changed: Option<CachedResponse>,
+}
+
+/// Rebuilds a 304 from the cached entry. The body is the cached one. For `Link` and
+/// `X-Total-Count` the 304's own value wins and the cached one fills in where it sent none,
+/// so a page read off a bare 304 still has its continuation and its count. The merged
+/// headers, and the 304's `ETag` if it sent one, become the entry, so a later 304 restores
+/// the newest continuation rather than the one first stored; the caller stores it only over
+/// the entry it was made from.
+fn revalidated(mut headers: HeaderMap, entry: CachedResponse) -> (HeaderMap, Revalidated) {
+    for (name, cached) in [(&LINK, &entry.link), (&X_TOTAL_COUNT, &entry.total_count)] {
+        if !headers.contains_key(name)
+            && let Some(value) = cached
+                .as_deref()
+                .and_then(|v| HeaderValue::from_str(v).ok())
+        {
+            headers.insert(name.clone(), value);
+        }
+    }
+    let refreshed = CachedResponse {
+        etag: headers
+            .get(ETAG)
+            .and_then(|value| value.to_str().ok())
+            .filter(|etag| !etag.is_empty())
+            .map_or_else(|| entry.etag.clone(), str::to_string),
+        body: entry.body.clone(),
+        link: joined(&headers, &LINK).or_else(|| entry.link.clone()),
+        total_count: joined(&headers, &X_TOTAL_COUNT).or_else(|| entry.total_count.clone()),
+    };
+    let changed = (refreshed != entry).then_some(refreshed);
+    (
+        headers,
+        Revalidated {
+            body: entry.body,
+            changed,
+        },
+    )
 }
 
 /// The cache is whatever the caller supplied, and the one the SDK ships keeps its entries in
@@ -1149,6 +1222,18 @@ async fn cache_set(cache: &Arc<dyn ResponseCache>, key: &str, response: CachedRe
     let cache = cache.clone();
     let key = key.to_string();
     let _ = tokio::task::spawn_blocking(move || cache.set(&key, response)).await;
+}
+
+async fn cache_set_if_unchanged(
+    cache: &Arc<dyn ResponseCache>,
+    key: &str,
+    expected: CachedResponse,
+    response: CachedResponse,
+) {
+    let cache = cache.clone();
+    let key = key.to_string();
+    let _ = tokio::task::spawn_blocking(move || cache.set_if_unchanged(&key, &expected, response))
+        .await;
 }
 
 async fn cache_invalidate(cache: &Arc<dyn ResponseCache>, key: &str) {

@@ -4,6 +4,13 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -234,6 +241,25 @@ func TestIsSameOrigin(t *testing.T) {
 	}
 	if !isSameOrigin("https://fizzy.do:443/a", "https://fizzy.do/b") {
 		t.Fatal("default port should be normalized")
+	}
+}
+
+// An IPv6 literal's port is not part of its address: [2001:db8::1]:8080 is
+// another origin than the bare address [2001:db8::1:8080].
+func TestIsSameOriginIPv6Port(t *testing.T) {
+	for _, tc := range []struct {
+		a, b string
+		same bool
+	}{
+		{"https://[2001:db8::1]:8080/a", "https://[2001:db8::1:8080]/b", false},
+		{"https://[2001:db8::1:8080]/a", "https://[2001:db8::1]:8080/b", false},
+		{"https://[2001:db8::1]:8080/a", "https://[2001:db8::1]:8080/b", true},
+		{"https://[2001:db8::1]:443/a", "https://[2001:db8::1]/b", true},
+		{"https://[2001:db8::1]:8443/a", "https://[2001:db8::1]/b", false},
+	} {
+		if got := isSameOrigin(tc.a, tc.b); got != tc.same {
+			t.Errorf("isSameOrigin(%q, %q) = %v, want %v", tc.a, tc.b, got, tc.same)
+		}
 	}
 }
 
@@ -655,5 +681,185 @@ func TestRateLimiterTokens(t *testing.T) {
 	rl.Allow()
 	if rl.Tokens() != 4 {
 		t.Fatalf("Tokens() = %f after Allow(), want 4", rl.Tokens())
+	}
+}
+
+// --- cache keys follow the credential on the request ---
+
+// Two cookie sessions get separate cache entries: the second session's first
+// read sends no validator, so a 304 cannot replay the first session's body,
+// and each session's own 304 replays its own body.
+func TestCacheKeySeparatesCookieSessions(t *testing.T) {
+	var mu sync.Mutex
+	var seen []string // cookie + " " + If-None-Match, per request
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cookie, _ := r.Cookie("session_token")
+		mu.Lock()
+		seen = append(seen, cookie.Value+" "+r.Header.Get("If-None-Match"))
+		mu.Unlock()
+		if r.Header.Get("If-None-Match") == `"v1"` {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("ETag", `"v1"`)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[{"id":"1","name":"Board of ` + cookie.Value + `","all_access":true,"created_at":"2026-01-01T00:00:00Z","url":"https://fizzy.do/999/boards/1"}]`))
+	}))
+	t.Cleanup(srv.Close)
+
+	cache := NewCache(t.TempDir())
+	session := func(token string) *AccountClient {
+		return NewClient(&Config{BaseURL: srv.URL}, nil,
+			WithAuthStrategy(&CookieAuth{TokenProvider: &StaticTokenProvider{Token: token}}),
+			WithCache(cache), WithMaxRetries(1)).ForAccount("999")
+	}
+	read := func(c *AccountClient) string {
+		t.Helper()
+		boards, _, err := c.Boards().List(context.Background(), "")
+		if err != nil {
+			t.Fatalf("List: %v", err)
+		}
+		if len(boards) != 1 {
+			t.Fatalf("boards = %+v", boards)
+		}
+		return boards[0].Name
+	}
+
+	alice, bob := session("alice"), session("bob")
+	for i, tc := range []struct {
+		client *AccountClient
+		want   string
+	}{
+		{alice, "Board of alice"},
+		{bob, "Board of bob"},
+		{alice, "Board of alice"},
+		{bob, "Board of bob"},
+	} {
+		if got := read(tc.client); got != tc.want {
+			t.Errorf("read %d = %q, want %q", i, got, tc.want)
+		}
+	}
+	want := []string{`alice `, `bob `, `alice "v1"`, `bob "v1"`}
+	if !slices.Equal(seen, want) {
+		t.Errorf("requests (cookie, If-None-Match) = %q, want %q", seen, want)
+	}
+}
+
+// twoCookieAuth sends its session in a second Cookie header field, after an
+// unrelated one, as a custom AuthStrategy may.
+type twoCookieAuth struct{ session string }
+
+func (a twoCookieAuth) Authenticate(_ context.Context, req *http.Request) error {
+	req.Header.Add("Cookie", "pref=dark")
+	req.Header.Add("Cookie", "session_token="+a.session)
+	return nil
+}
+
+// A session carried in a second Cookie field still keys the cache: two such
+// sessions get separate entries, so neither's 304 replays the other's body.
+func TestCacheKeySeparatesSessionsInSecondCookieField(t *testing.T) {
+	var mu sync.Mutex
+	var seen []string // session + " " + If-None-Match, per request
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cookie, err := r.Cookie("session_token")
+		if err != nil {
+			t.Errorf("no session_token cookie: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		seen = append(seen, cookie.Value+" "+r.Header.Get("If-None-Match"))
+		mu.Unlock()
+		if r.Header.Get("If-None-Match") == `"v1"` {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("ETag", `"v1"`)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[{"id":"1","name":"Board of ` + cookie.Value + `","all_access":true,"created_at":"2026-01-01T00:00:00Z","url":"https://fizzy.do/999/boards/1"}]`))
+	}))
+	t.Cleanup(srv.Close)
+
+	cache := NewCache(t.TempDir())
+	session := func(token string) *AccountClient {
+		return NewClient(&Config{BaseURL: srv.URL}, nil,
+			WithAuthStrategy(twoCookieAuth{session: token}),
+			WithCache(cache), WithMaxRetries(1)).ForAccount("999")
+	}
+	read := func(c *AccountClient) string {
+		t.Helper()
+		boards, _, err := c.Boards().List(context.Background(), "")
+		if err != nil {
+			t.Fatalf("List: %v", err)
+		}
+		if len(boards) != 1 {
+			t.Fatalf("boards = %+v", boards)
+		}
+		return boards[0].Name
+	}
+
+	alice, bob := session("alice"), session("bob")
+	for i, tc := range []struct {
+		client *AccountClient
+		want   string
+	}{
+		{alice, "Board of alice"},
+		{bob, "Board of bob"},
+		{alice, "Board of alice"},
+		{bob, "Board of bob"},
+	} {
+		if got := read(tc.client); got != tc.want {
+			t.Errorf("read %d = %q, want %q", i, got, tc.want)
+		}
+	}
+	want := []string{`alice `, `bob `, `alice "v1"`, `bob "v1"`}
+	if !slices.Equal(seen, want) {
+		t.Errorf("requests (session, If-None-Match) = %q, want %q", seen, want)
+	}
+}
+
+// --- atomic cache writes ---
+
+// Concurrent writers to one file each write through a temporary file of their
+// own: none fails, the file ends whole, and no temporary file is left.
+func TestWriteFileAtomicConcurrentWriters(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "etags.json")
+	var wg sync.WaitGroup
+	errs := make(chan error, 16*25)
+	for w := 0; w < 16; w++ {
+		wg.Add(1)
+		go func(w int) {
+			defer wg.Done()
+			data := []byte(strings.Repeat(strconv.Itoa(w%10), 4096))
+			for i := 0; i < 25; i++ {
+				if err := writeFileAtomic(path, data); err != nil {
+					errs <- err
+				}
+			}
+		}(w)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Errorf("writeFileAtomic: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if len(data) != 4096 || strings.Count(string(data), string(data[:1])) != 4096 {
+		t.Errorf("file is not one writer's whole content (%d bytes)", len(data))
+	}
+	entries, _ := os.ReadDir(dir)
+	if len(entries) != 1 {
+		names := make([]string, len(entries))
+		for i, e := range entries {
+			names[i] = e.Name()
+		}
+		t.Errorf("dir holds %q, want only etags.json", names)
+	}
+	if info, err := os.Stat(path); err == nil && info.Mode().Perm() != 0o600 {
+		t.Errorf("mode = %v, want 0600", info.Mode().Perm())
 	}
 }

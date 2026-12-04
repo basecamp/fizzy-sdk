@@ -6,6 +6,8 @@ package com.basecamp.fizzy.generator
 class ServiceEmitter(private val api: OpenApiParser) {
 
     fun generateService(service: ServiceDefinition): String {
+        PageSiblings.checkMethodNames(service)
+
         val sb = StringBuilder()
 
         // Header
@@ -26,6 +28,10 @@ class ServiceEmitter(private val api: OpenApiParser) {
         for (op in service.operations) {
             sb.appendLine()
             sb.append(generateMethod(op, service.name))
+            if (PageSiblings.hasSibling(op)) {
+                sb.appendLine()
+                sb.append(generatePageSibling(op, service.name))
+            }
         }
 
         sb.appendLine("}")
@@ -64,20 +70,7 @@ class ServiceEmitter(private val api: OpenApiParser) {
         // Method signature
         sb.appendLine("    suspend fun ${op.methodName}($params): $returnType {")
 
-        // Build OperationInfo
-        val boardParam = op.pathParams.find { it.name == "boardId" }
-        val resourceParam = op.pathParams.find { it.name != "boardId" && it.name.endsWith("Id") || it.name == "cardNumber" }
-        val boardArg = if (boardParam != null) "boardId" else "null"
-        val resourceArg = if (resourceParam != null) resourceParam.name.snakeToCamelCase() else "null"
-
-        sb.appendLine("        val info = OperationInfo(")
-        sb.appendLine("            service = \"$serviceName\",")
-        sb.appendLine("            operation = \"${op.operationId}\",")
-        sb.appendLine("            resourceType = \"${op.resourceType}\",")
-        sb.appendLine("            isMutation = ${op.isMutation},")
-        sb.appendLine("            boardId = $boardArg,")
-        sb.appendLine("            resourceId = $resourceArg,")
-        sb.appendLine("        )")
+        appendOperationInfo(sb, op, serviceName)
 
         // Build path with interpolated params
         val pathExpr = buildPathExpression(op)
@@ -127,6 +120,105 @@ class ServiceEmitter(private val api: OpenApiParser) {
 
         sb.appendLine("    }")
 
+        return sb.toString()
+    }
+
+    private fun appendOperationInfo(sb: StringBuilder, op: ParsedOperation, serviceName: String) {
+        val boardParam = op.pathParams.find { it.name == "boardId" }
+        val resourceParam = op.pathParams.find { it.name != "boardId" && it.name.endsWith("Id") || it.name == "cardNumber" }
+        val boardArg = if (boardParam != null) "boardId" else "null"
+        val resourceArg = if (resourceParam != null) resourceParam.name.snakeToCamelCase() else "null"
+
+        sb.appendLine("        val info = OperationInfo(")
+        sb.appendLine("            service = \"$serviceName\",")
+        sb.appendLine("            operation = \"${op.operationId}\",")
+        sb.appendLine("            resourceType = \"${op.resourceType}\",")
+        sb.appendLine("            isMutation = ${op.isMutation},")
+        sb.appendLine("            boardId = $boardArg,")
+        sb.appendLine("            resourceId = $resourceArg,")
+        sb.appendLine("        )")
+    }
+
+    /**
+     * Emits the page sibling of a link-paginated operation (README,
+     * "Single-page reads"): the walking method's name with `Page` appended,
+     * the walking method's path parameters, its required query parameters made
+     * optional (a continuation stands in for them; without one, a missing one
+     * is a usage error before any request), its optional query parameters in a
+     * `<OperationId>PageOptions` that carries no item cap, and a trailing
+     * `continuation`. It reads one page through `requestPage` with the same
+     * first request the walk sends, the URL that request's path builds (for
+     * the continuation's path check), and the same OperationInfo, so hooks
+     * name the walking operation.
+     */
+    private fun generatePageSibling(op: ParsedOperation, serviceName: String): String {
+        val sb = StringBuilder()
+        val name = PageSiblings.methodName(op)
+        val description = enrichDescription(op.description.lines().first())
+        val entitySchema = op.responseSchemaRef?.let { api.findUnderlyingEntitySchema(it) }
+        val entityType = entitySchema?.let { TYPE_ALIASES[it] } ?: "JsonElement"
+        val optionsClass = PageSiblings.optionsClassName(op)
+
+        val parts = mutableListOf<String>()
+        for (p in op.pathParams) parts += "${p.name.snakeToCamelCase()}: ${p.type}"
+        val requiredQuery = op.queryParams.filter { it.required }
+        for (q in requiredQuery) parts += "${q.name.snakeToCamelCase()}: ${q.type}? = null"
+        if (optionsClass != null) parts += "options: $optionsClass? = null"
+        parts += "continuation: String? = null"
+
+        sb.appendLine("    /**")
+        sb.appendLine("     * $description -- one page.")
+        sb.appendLine("     *")
+        sb.appendLine("     * Sends exactly one request and returns that page's items with the")
+        sb.appendLine("     * continuation for the next page; [${op.methodName}] walks every page instead.")
+        for (p in op.pathParams) {
+            sb.appendLine("     * @param ${p.name.snakeToCamelCase()} ${p.description ?: "The ${p.name.toHumanReadable()}"}")
+        }
+        for (q in requiredQuery) {
+            sb.appendLine("     * @param ${q.name.snakeToCamelCase()} ${q.description ?: q.name.toHumanReadable()}; required for the first page")
+            sb.appendLine("     *   (a usage error before any request without it), ignored when [continuation] is given")
+        }
+        if (optionsClass != null) {
+            sb.appendLine("     * @param options Optional query parameters for the first page; ignored when [continuation] is given")
+        }
+        sb.appendLine("     * @param continuation The [Page.next] of a previous page of this operation, or null or")
+        if (op.queryParams.isNotEmpty()) {
+            sb.appendLine("     *   empty for the first page. When given, it is fetched verbatim and the query")
+            sb.appendLine("     *   parameters above, required ones included, are ignored and need not be given:")
+            sb.appendLine("     *   it already carries the query of the read it continues. Refused with")
+            sb.appendLine("     *   [FizzyException.Usage] before any request unless it is")
+        } else {
+            sb.appendLine("     *   empty for the first page. When given, it is fetched verbatim. Refused with")
+            sb.appendLine("     *   [FizzyException.Usage] before any request unless it is")
+        }
+        sb.appendLine("     *   an absolute URL on the configured base URL's origin whose path is the one")
+        sb.appendLine("     *   this call's path parameters build: a continuation saved from another list,")
+        sb.appendLine("     *   operation or account is refused, not read as this one.")
+        sb.appendLine("     */")
+        sb.appendLine("    suspend fun $name(${parts.joinToString(", ")}): Page<$entityType> {")
+        appendOperationInfo(sb, op, serviceName)
+
+        val pathExpr = buildPathExpression(op)
+        val hasQueryParams = op.queryParams.isNotEmpty()
+        if (hasQueryParams) {
+            sb.append(generateQueryBuilding(op))
+        }
+        val pathWithQuery = if (hasQueryParams) "$pathExpr + qs" else pathExpr
+        val suffix = if (op.isAccountScoped) "" else "Root"
+
+        val urlBuilder = if (op.isAccountScoped) "accountUrl" else "rootUrl"
+        sb.appendLine("        return requestPage(info, continuation, $urlBuilder($pathExpr), {")
+        for (q in requiredQuery) {
+            val camelName = q.name.snakeToCamelCase()
+            sb.appendLine("            if ($camelName == null) {")
+            sb.appendLine("                throw FizzyException.Usage(\"$name requires $camelName unless a continuation is given\")")
+            sb.appendLine("            }")
+        }
+        sb.appendLine("            httpGet$suffix($pathWithQuery, operationName = info.operation)")
+        sb.appendLine("        }) { body ->")
+        sb.appendLine("            json.decodeFromString<List<$entityType>>(body)")
+        sb.appendLine("        }")
+        sb.appendLine("    }")
         return sb.toString()
     }
 

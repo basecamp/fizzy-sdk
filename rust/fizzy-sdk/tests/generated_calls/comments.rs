@@ -101,6 +101,31 @@ async fn list() {
     server.verify().await;
 }
 
+/// `ListComments`, one page at a time.
+#[tokio::test]
+async fn list_page() {
+    let server = MockServer::start().await;
+    let expected: Vec<Comment> = Default::default();
+    Mock::given(method("GET"))
+        .and(path("/999/cards/7/comments.json"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(serde_json::to_value(&expected).unwrap()),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let answer = client(&server)
+        .for_account("999")
+        .unwrap()
+        .comments()
+        .list_page(7, None)
+        .await
+        .unwrap();
+    assert_eq!(answer.value(), &expected);
+    assert!(!answer.has_next());
+    server.verify().await;
+}
+
 /// `UpdateComment`.
 #[tokio::test]
 async fn update() {

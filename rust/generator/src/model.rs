@@ -491,9 +491,35 @@ fn build_services(
                 ));
             }
         }
+        check_page_siblings(&name, &operations)?;
         result.push(Service { name, operations });
     }
     Ok(result)
+}
+
+/// Every `Link`-paginated operation gets a single-page sibling named after its walking
+/// method with `_page` appended. A sibling that would take the name of another method of
+/// the same service, whichever of the two sorts first, is refused rather than emitted
+/// beside it (which would not compile) or in place of it (which would drop an operation).
+fn check_page_siblings(service: &str, operations: &[Operation]) -> Result<(), String> {
+    for operation in operations
+        .iter()
+        .filter(|operation| operation.page_param.is_some())
+    {
+        let sibling = page_sibling_name(operation);
+        if let Some(other) = operations.iter().find(|other| other.method_name == sibling) {
+            return Err(format!(
+                "{}'s page sibling {service}::{sibling} collides with {}; add an [operation_methods] override to names.toml",
+                operation.id, other.id
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The method name of a `Link`-paginated operation's single-page sibling.
+pub fn page_sibling_name(operation: &Operation) -> String {
+    format!("{}_page", operation.method_name)
 }
 
 fn is_http_method(name: &str) -> bool {
