@@ -7,7 +7,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { inspect } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
-import { createFizzyClient } from "../src/client.js";
+import { createFizzyClient, fetchAllPages } from "../src/client.js";
 import { cookieAuth } from "../src/auth/cookie-auth.js";
 import type { AuthStrategy } from "../src/auth-strategy.js";
 import { FizzyError } from "../src/errors.js";
@@ -76,6 +76,32 @@ describe("a credential Headers refuses", () => {
       expect(api.requests()).toBe(0);
     });
   }
+
+  // Only a refused header write becomes the header error: a provider's own
+  // TypeError (a failed fetch of the token, say) reaches the caller as it was.
+  const failing: Record<string, () => { accessToken: () => Promise<string> } | { auth: AuthStrategy }> = {
+    bearer: () => ({ accessToken: async () => { throw new TypeError("fetch failed"); } }),
+    cookie: () => ({ auth: cookieAuth(async () => { throw new TypeError("fetch failed"); }) }),
+  };
+  for (const [name, credential] of Object.entries(failing)) {
+    it(`passes a provider's own TypeError through (${name})`, async () => {
+      const api = await listen();
+      const client = createFizzyClient({ ...credential(), baseUrl: `${api.origin}/999`, enableRetry: false } as Parameters<typeof createFizzyClient>[0]);
+      const error = await client.boards.get("abc123").then(() => null, (e: unknown) => e);
+      expect(error).toBeInstanceOf(TypeError);
+      expect((error as Error).message).toBe("fetch failed");
+    });
+  }
+
+  it("refuses a caller's authHeader without its value in fetchAllPages", async () => {
+    const api = await listen();
+    const first = new Response("[]", { headers: { Link: `<${api.origin}/999/boards?page=2>; rel="next"` } });
+    const error = await fetchAllPages(first, async () => [], `Bearer x\n${SECRET}`, api.origin)
+      .then(() => null, (e: unknown) => e);
+    expect(error).toBeInstanceOf(FizzyError);
+    expect(renderings(error)).not.toContain(SECRET);
+    expect(api.requests()).toBe(0);
+  });
 
   // A provider can hand back a refused value on the retry after a 503, which
   // re-authenticates the request; that refusal must be scrubbed too.

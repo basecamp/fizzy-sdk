@@ -259,12 +259,28 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
 /**
  * Runs the auth strategy on a request's headers. Headers refuses a value carrying
  * CR, LF or NUL with a TypeError that quotes the value, and a credential is exactly
- * what a strategy sets, so the refusal is passed on without it, and without the
- * TypeError as its cause.
+ * what a strategy sets, so the strategy writes through a guard that passes the
+ * refusal on without it, and without the TypeError as its cause. Only the header
+ * writes are guarded: anything else the strategy throws, such as a token provider's
+ * failed fetch, reaches the caller as it was.
  */
 async function authenticate(authStrategy: AuthStrategy, headers: Headers): Promise<void> {
+  const guarded = new Proxy(headers, {
+    get(target, prop) {
+      if (prop === "set" || prop === "append") {
+        return (name: string, value: string) => withoutRefusedValue(() => target[prop](name, value));
+      }
+      const member = Reflect.get(target, prop, target);
+      return typeof member === "function" ? member.bind(target) : member;
+    },
+  });
+  await authStrategy.authenticate(guarded);
+}
+
+/** Runs a header write, refusing a value Headers would quote in its TypeError without it. */
+function withoutRefusedValue<T>(write: () => T): T {
   try {
-    await authStrategy.authenticate(headers);
+    return write();
   } catch (error) {
     if (error instanceof TypeError) {
       throw new FizzyError("auth_required", "auth strategy set a header that is not a valid header value");
@@ -787,7 +803,9 @@ export async function* paginateAll<T>(
       headers["Authorization"] = authHeader;
     }
 
-    response = await fetchOnOrigin(new URL(origin).origin, new Request(nextUrl, { headers }));
+    // A caller's authHeader that Headers refuses is refused without its value.
+    const request = withoutRefusedValue(() => new Request(nextUrl, { headers }));
+    response = await fetchOnOrigin(new URL(origin).origin, request);
   }
 }
 

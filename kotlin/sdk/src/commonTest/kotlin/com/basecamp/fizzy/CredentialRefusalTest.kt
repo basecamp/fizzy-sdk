@@ -77,4 +77,20 @@ class CredentialRefusalTest {
             client.close()
         }
     }
+
+    @Test
+    fun aProvidersOwnFailureIsNotTakenForARefusedHeader() = runTest {
+        val client = FizzyClient {
+            accessToken { throw IllegalArgumentException("provider failed") }
+            baseUrl = "http://localhost:3000"
+            enableRetry = false
+            engine = MockEngine { respond("[]", HttpStatusCode.OK) }
+        }
+
+        val e = assertFailsWith<Throwable> {
+            client.httpClient.requestWithRetry(HttpMethod.Get, "http://localhost:3000/boards")
+        }
+        assertFalse(e is FizzyException.Auth, "a provider's failure is not a refused header: $e")
+        client.close()
+    }
 }
