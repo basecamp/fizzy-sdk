@@ -69,6 +69,24 @@ class FizzyErrorScrubTest < Minitest::Test
   end
   Faraday::Adapter.register_middleware(fizzy_scrub_env_carrying: EnvCarryingAdapter)
 
+  # A transport failure wrapping an error raised while a request-bearing one
+  # was being rescued: the wrapped error's own cause holds the request.
+  class NestedFailureAdapter < Faraday::Adapter
+    def call(env)
+      super
+      begin
+        raise Faraday::ConnectionFailed.new("inner", { status: nil, request: { headers: env.request_headers.to_h } })
+      rescue Faraday::ConnectionFailed
+        begin
+          raise IOError, "reset"
+        rescue IOError => e
+          raise Faraday::ConnectionFailed, e
+        end
+      end
+    end
+  end
+  Faraday::Adapter.register_middleware(fizzy_scrub_nested: NestedFailureAdapter)
+
   def teardown
     @listeners&.each(&:stop)
   end
@@ -212,6 +230,20 @@ class FizzyErrorScrubTest < Minitest::Test
     assert_scrubbed(Fizzy::NotFoundError) { client.boards.get(account_id: "999", board_id: "abc123") }
   end
 
+  # -- a credential the transport refuses --
+
+  # Net::HTTP refuses a header value carrying CR or LF with an ArgumentError
+  # that quotes the value, so a token or session read with a stray newline
+  # would reach the caller, and its logs, in the message.
+  def test_a_credential_the_transport_refuses
+    { Fizzy::BearerAuth.new(Fizzy::StaticTokenProvider.new("x\n#{TOKEN}")) => "Bearer",
+      Fizzy::CookieAuth.new("x\r#{SESSION}") => "Cookie" }.each do |auth, name|
+      origin = listen(200)
+      error = assert_scrubbed(Fizzy::AuthError) { http(origin, auth: auth).get("/thing.json") }
+      assert_nil error.cause, name
+    end
+  end
+
   # -- transport failures --
 
   def test_transport_failure
@@ -241,5 +273,27 @@ class FizzyErrorScrubTest < Minitest::Test
     end
   ensure
     Faraday.default_adapter = default
+  end
+
+  def test_transport_failure_wrapping_a_request_bearing_chain
+    default = Faraday.default_adapter
+    Faraday.default_adapter = :fizzy_scrub_nested
+    auths.each_value do |auth|
+      error = assert_scrubbed(Fizzy::NetworkError) { http("http://127.0.0.1:1", auth: auth).get("/thing.json") }
+      assert_kind_of Faraday::ConnectionFailed, error.cause
+      assert_equal "reset", error.cause.message
+    end
+  ensure
+    Faraday.default_adapter = default
+  end
+
+  # The stand-in is built only for a Faraday error, so an error built before
+  # Faraday is loaded (Zeitwerk loads Http, which requires it, on first use)
+  # must not need it.
+  def test_an_error_built_before_faraday_is_loaded
+    lib = File.expand_path("../lib", __dir__)
+    out = IO.popen([ RbConfig.ruby, "-I", lib, "-e", 'require "fizzy"; print Fizzy::UsageError.new("x").message' ],
+      err: [ :child, :out ], &:read)
+    assert_equal "x", out
   end
 end

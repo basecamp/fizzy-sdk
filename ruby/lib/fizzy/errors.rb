@@ -98,7 +98,7 @@ module Fizzy
     # @param exception [Exception, nil]
     # @return [Exception, nil]
     def self.scrubbed_cause(exception)
-      if exception.is_a?(::Faraday::Error)
+      if defined?(::Faraday::Error) && exception.is_a?(::Faraday::Error)
         stand_in = exception.class.allocate
         Exception.instance_method(:initialize).bind_call(stand_in, exception.message)
         stand_in.instance_variable_set(:@wrapped_exception, nil)

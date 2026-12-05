@@ -377,6 +377,13 @@ module Fizzy
         "Accept" => "application/json"
       }
       @auth_strategy.authenticate(headers)
+      # Net::HTTP refuses a header value carrying CR or LF with an ArgumentError
+      # that quotes the value, and a credential is exactly what a strategy sets,
+      # so the refusal is raised here, without it.
+      if headers.each_value.any? { |value| value.to_s.match?(/[\r\n]/) }
+        raise Fizzy::AuthError.new("auth strategy set a header that is not a valid header value")
+      end
+
       headers
     end
 
