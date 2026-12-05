@@ -103,6 +103,43 @@ describe("a credential Headers refuses", () => {
     expect(api.requests()).toBe(0);
   });
 
+  // The strategy holds only the guarded Headers: neither a forEach callback's
+  // third argument nor valueOf() hands it an unguarded one to write through.
+  const throughOtherReferences: Record<string, AuthStrategy> = {
+    "forEach's third argument": {
+      async authenticate(headers) {
+        headers.set("Cookie", "a=b");
+        headers.forEach((_value, _name, parent) => parent.set("Cookie", `x\n${SECRET}`));
+      },
+    },
+    "valueOf()": {
+      async authenticate(headers) { (headers.valueOf() as Headers).set("Cookie", `x\n${SECRET}`); },
+    },
+  };
+  for (const [name, auth] of Object.entries(throughOtherReferences)) {
+    it(`is refused when written through ${name}`, async () => {
+      const api = await listen();
+      const client = createFizzyClient({ auth, baseUrl: `${api.origin}/999`, enableRetry: false });
+      const error = await client.boards.get("abc123").then(() => null, (e: unknown) => e);
+      expect(error).toBeInstanceOf(FizzyError);
+      expect((error as FizzyError).code).toBe("auth_required");
+      expect(renderings(error)).not.toContain(SECRET);
+      expect(api.requests()).toBe(0);
+    });
+  }
+
+  // Only the authHeader is judged in fetchAllPages: a next link Request itself
+  // refuses (userinfo in the URL) keeps its own error, not an auth error.
+  it("leaves a next link Request refuses to its own error in fetchAllPages", async () => {
+    const api = await listen();
+    const next = api.origin.replace("http://", "http://user:password@");
+    const first = new Response("[]", { headers: { Link: `<${next}/999/boards?page=2>; rel="next"` } });
+    const error = await fetchAllPages(first, async () => [], "Bearer good", api.origin).then(() => null, (e: unknown) => e);
+    expect(error).not.toBeNull();
+    expect((error as FizzyError).code).not.toBe("auth_required");
+    expect(api.requests()).toBe(0);
+  });
+
   // A provider can hand back a refused value on the retry after a 503, which
   // re-authenticates the request; that refusal must be scrubbed too.
   const turning: Record<string, (tokens: string[]) => { accessToken: () => Promise<string> } | { auth: AuthStrategy }> = {
