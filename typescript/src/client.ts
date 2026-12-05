@@ -223,7 +223,7 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
       "User-Agent": userAgent,
       Accept: "application/json",
     });
-    await authStrategy.authenticate(headers);
+    await authenticate(authStrategy, headers);
     return fetchOnOrigin(apiOrigin, new Request(url, { headers }));
   };
 
@@ -256,10 +256,43 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
 // Auth Middleware
 // =============================================================================
 
+/**
+ * Runs the auth strategy on a request's headers. Headers refuses a value carrying
+ * CR, LF or NUL with a TypeError that quotes the value, and a credential is exactly
+ * what a strategy sets, so the strategy writes through a guard that passes the
+ * refusal on without it, and without the TypeError as its cause. Only the header
+ * writes are guarded: anything else the strategy throws, such as a token provider's
+ * failed fetch, reaches the caller as it was.
+ */
+async function authenticate(authStrategy: AuthStrategy, headers: Headers): Promise<void> {
+  const guarded = new Proxy(headers, {
+    get(target, prop) {
+      if (prop === "set" || prop === "append") {
+        return (name: string, value: string) => withoutRefusedValue(() => target[prop](name, value));
+      }
+      const member = Reflect.get(target, prop, target);
+      return typeof member === "function" ? member.bind(target) : member;
+    },
+  });
+  await authStrategy.authenticate(guarded);
+}
+
+/** Runs a header write, refusing a value Headers would quote in its TypeError without it. */
+function withoutRefusedValue<T>(write: () => T): T {
+  try {
+    return write();
+  } catch (error) {
+    if (error instanceof TypeError) {
+      throw new FizzyError("auth_required", "auth strategy set a header that is not a valid header value");
+    }
+    throw error;
+  }
+}
+
 function createAuthMiddleware(authStrategy: AuthStrategy, userAgent: string, requestTimeoutMs: number): Middleware {
   return {
     async onRequest({ request }) {
-      await authStrategy.authenticate(request.headers);
+      await authenticate(authStrategy, request.headers);
       request.headers.set("User-Agent", userAgent);
       if (!request.headers.has("Content-Type")) {
         request.headers.set("Content-Type", "application/json");
@@ -646,7 +679,7 @@ function createRetryMiddleware(
           retryHeaders.set("X-Retry-Attempt", String(attempt));
 
           if (authStrategy) {
-            await authStrategy.authenticate(retryHeaders);
+            await authenticate(authStrategy, retryHeaders);
           }
 
           currentResponse = await fetchOnOrigin(apiOrigin, new Request(request.url, {
@@ -770,7 +803,9 @@ export async function* paginateAll<T>(
       headers["Authorization"] = authHeader;
     }
 
-    response = await fetchOnOrigin(new URL(origin).origin, new Request(nextUrl, { headers }));
+    // A caller's authHeader that Headers refuses is refused without its value.
+    const request = withoutRefusedValue(() => new Request(nextUrl, { headers }));
+    response = await fetchOnOrigin(new URL(origin).origin, request);
   }
 }
 

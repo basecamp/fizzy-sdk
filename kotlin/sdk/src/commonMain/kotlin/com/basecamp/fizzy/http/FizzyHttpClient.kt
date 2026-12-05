@@ -31,6 +31,21 @@ internal class FizzyHttpClient(
     private val requestTimeoutMillis: Long? = null,
 ) {
     /**
+     * Runs the auth strategy on [request]. Ktor refuses a header value carrying a control
+     * character with an IllegalHeaderValueException that keeps the value and quotes it in its
+     * message, and a credential is exactly what a strategy sets, so the refusal is passed on
+     * without it, and without the exception as its cause. Only that refusal: anything else
+     * the strategy or its token provider throws goes on as it was.
+     */
+    private suspend fun authenticate(request: HttpRequestBuilder) {
+        try {
+            authStrategy.authenticate(request)
+        } catch (refused: IllegalHeaderValueException) {
+            throw FizzyException.Auth("auth strategy set a header that is not a valid header value")
+        }
+    }
+
+    /**
      * Executes an HTTP request with authentication, returning the raw [HttpResponse].
      *
      * Auth headers and User-Agent are injected automatically.
@@ -43,7 +58,7 @@ internal class FizzyHttpClient(
         try {
             httpClient.request(target) {
                 this.method = method
-                authStrategy.authenticate(this)
+                authenticate(this)
                 header(HttpHeaders.UserAgent, config.userAgent)
                 header(HttpHeaders.Accept, "application/json")
                 if (body != null) {
@@ -216,7 +231,7 @@ internal class FizzyHttpClient(
         try {
             httpClient.request(target) {
                 this.method = method
-                authStrategy.authenticate(this)
+                authenticate(this)
                 header(HttpHeaders.UserAgent, config.userAgent)
                 header(HttpHeaders.Accept, "application/json")
                 header(HttpHeaders.ContentType, contentType)
