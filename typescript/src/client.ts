@@ -663,7 +663,7 @@ function createRetryMiddleware(
           retryHeaders.set("X-Retry-Attempt", String(attempt));
 
           if (authStrategy) {
-            await authStrategy.authenticate(retryHeaders);
+            await authenticate(authStrategy, retryHeaders);
           }
 
           currentResponse = await fetchOnOrigin(apiOrigin, new Request(request.url, {

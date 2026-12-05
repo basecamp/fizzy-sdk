@@ -76,4 +76,41 @@ describe("a credential Headers refuses", () => {
       expect(api.requests()).toBe(0);
     });
   }
+
+  // A provider can hand back a refused value on the retry after a 503, which
+  // re-authenticates the request; that refusal must be scrubbed too.
+  const turning: Record<string, (tokens: string[]) => { accessToken: () => Promise<string> } | { auth: AuthStrategy }> = {
+    bearer: (tokens) => ({ accessToken: async () => tokens.shift()! }),
+    cookie: (tokens) => ({ auth: cookieAuth(async () => `session_token=${tokens.shift()!}`) }),
+  };
+  for (const [name, credential] of Object.entries(turning)) {
+    it(`is refused without its value on a retry (${name})`, async () => {
+      let requests = 0;
+      const server = createServer((_req, res) => {
+        requests++;
+        res.statusCode = 503;
+        res.setHeader("Retry-After", "1");
+        res.end("{}");
+      });
+      servers.push(server);
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      const seen: unknown[] = [];
+      const client = createFizzyClient({
+        ...credential(["good", `x\n${SECRET}`]),
+        baseUrl: `${origin}/999`,
+        hooks: {
+          onRequestEnd: (_info, result) => { seen.push(result.error); },
+          onOperationEnd: (_info, result) => { seen.push(result.error); },
+        },
+      } as Parameters<typeof createFizzyClient>[0]);
+
+      const error = await client.boards.get("abc123").then(() => null, (e: unknown) => e);
+      expect(error).toBeInstanceOf(FizzyError);
+      expect((error as FizzyError).code).toBe("auth_required");
+      expect(renderings(error)).not.toContain(SECRET);
+      for (const e of seen) expect(renderings(e)).not.toContain(SECRET);
+      expect(requests).toBe(1);
+    }, 10_000);
+  }
 });
