@@ -336,7 +336,8 @@ module Fizzy
 
       start_time = Process.clock_gettime(Process::CLOCK_MONOTONIC)
 
-      begin
+      failure = nil
+      result = begin
         response = @faraday.run_request(method, url, body, request_headers) do |req|
           req.params.merge!(params) if params.any?
         end
@@ -352,30 +353,21 @@ module Fizzy
           status: response.status,
           headers: response.headers
         )
-      rescue Faraday::TimeoutError => e
-        # Faraday::TimeoutError < Faraday::ServerError: named before the status
-        # clause, or a stalled read classifies as a status-less api_error.
-        transport_failure(e, info: info, start_time: start_time)
-      rescue Faraday::ServerError, Faraday::ClientError => e
-        duration = Process.clock_gettime(Process::CLOCK_MONOTONIC) - start_time
-        error = handle_error(e)
-        result = RequestResult.new(
-          status_code: e.response&.dig(:status),
-          duration: duration,
-          error: error,
-          retry_after: error.respond_to?(:retry_after) ? error.retry_after : nil
-        )
-        @hooks.on_request_end(info, result)
-
-        # After a successful token refresh on 401, retry the request once
-        if error.is_a?(Fizzy::AuthError) && error.http_status == 401 && retry_count < 1 && @token_refreshed
-          @token_refreshed = false
-          return single_request(method, url, params: params, body: body, attempt: attempt, retry_count: retry_count + 1)
-        end
-
-        raise error
       rescue Faraday::Error => e
-        transport_failure(e, info: info, start_time: start_time)
+        # Only kept: see faraday_failure.
+        failure = e
+      end
+
+      if failure.nil?
+        result
+      else
+        error = faraday_failure(failure, info: info, start_time: start_time)
+        # After a successful token refresh on 401, retry the request once
+        if retry_count < 1 && replay_after_refresh?(error)
+          single_request(method, url, params: params, body: body, attempt: attempt, retry_count: retry_count + 1)
+        else
+          raise error, cause: error.cause
+        end
       end
     end
 
@@ -394,7 +386,8 @@ module Fizzy
 
       start_time = Process.clock_gettime(Process::CLOCK_MONOTONIC)
 
-      begin
+      failure = nil
+      result = begin
         headers = request_headers.merge("Content-Type" => content_type)
         response = @faraday.run_request(method, url, body, headers)
 
@@ -409,21 +402,16 @@ module Fizzy
           status: response.status,
           headers: response.headers
         )
-      rescue Faraday::TimeoutError => e
-        transport_failure(e, info: info, start_time: start_time)
-      rescue Faraday::ServerError, Faraday::ClientError => e
-        duration = Process.clock_gettime(Process::CLOCK_MONOTONIC) - start_time
-        error = handle_error(e)
-        result = RequestResult.new(
-          status_code: e.response&.dig(:status),
-          duration: duration,
-          error: error,
-          retry_after: error.respond_to?(:retry_after) ? error.retry_after : nil
-        )
-        @hooks.on_request_end(info, result)
-        raise error
       rescue Faraday::Error => e
-        transport_failure(e, info: info, start_time: start_time)
+        # Only kept: see faraday_failure.
+        failure = e
+      end
+
+      if failure.nil?
+        result
+      else
+        error = faraday_failure(failure, info: info, start_time: start_time)
+        raise error, cause: error.cause
       end
     end
 
@@ -444,15 +432,53 @@ module Fizzy
       end
     end
 
+    # The Faraday error a request ended in, as the SDK error the caller raises,
+    # with the request's end reported to the hooks: a status error through
+    # handle_error, anything else as a transport failure.
+    #
+    # Called after the rescue that caught the Faraday error, never inside it,
+    # and the caller raises with cause: error.cause. A Faraday error holds the
+    # request it failed on, Authorization or Cookie header and body included,
+    # and anything raised inside that rescue would take it as Ruby's own
+    # cause: the mapped error, a token provider's error from the refresh a 401
+    # runs, anything the replay after that refresh raises.
+    def faraday_failure(exception, info:, start_time:)
+      # Faraday::TimeoutError < Faraday::ServerError: named first, or a
+      # stalled read classifies as a status-less api_error.
+      if exception.is_a?(Faraday::TimeoutError) || \
+          !(exception.is_a?(Faraday::ServerError) || exception.is_a?(Faraday::ClientError))
+        transport_failure(exception, info: info, start_time: start_time)
+      else
+        duration = Process.clock_gettime(Process::CLOCK_MONOTONIC) - start_time
+        error = handle_error(exception)
+        @hooks.on_request_end(info, RequestResult.new(
+          status_code: exception.response&.dig(:status),
+          duration: duration,
+          error: error,
+          retry_after: error.respond_to?(:retry_after) ? error.retry_after : nil
+        ))
+        error
+      end
+    end
+
+    # Whether a 401 handle_error just refreshed for is sent again, once, with
+    # the refreshed token; spends the refresh when it is.
+    def replay_after_refresh?(error)
+      replay = error.is_a?(Fizzy::AuthError) && error.http_status == 401 && @token_refreshed
+      @token_refreshed = false if replay
+      replay
+    end
+
     # A transport failure — no HTTP response, so no status to map — as the
     # network error the caller and on_request_end both see: a timeout by name,
-    # anything else as a connection failure, both retryable.
+    # anything else as a connection failure, both retryable. Its cause is the
+    # Faraday error's scrubbed stand-in ({Error.scrubbed_cause}).
     def transport_failure(exception, info:, start_time:)
       duration = Process.clock_gettime(Process::CLOCK_MONOTONIC) - start_time
       message = exception.is_a?(Faraday::TimeoutError) ? "Request timed out" : "Connection failed"
       error = Fizzy::NetworkError.new(message, cause: exception)
       @hooks.on_request_end(info, RequestResult.new(duration: duration, error: error))
-      raise error
+      error
     end
 
     def handle_error(error)
