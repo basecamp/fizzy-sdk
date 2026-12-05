@@ -223,7 +223,7 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
       "User-Agent": userAgent,
       Accept: "application/json",
     });
-    await authStrategy.authenticate(headers);
+    await authenticate(authStrategy, headers);
     return fetchOnOrigin(apiOrigin, new Request(url, { headers }));
   };
 
@@ -256,10 +256,27 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
 // Auth Middleware
 // =============================================================================
 
+/**
+ * Runs the auth strategy on a request's headers. Headers refuses a value carrying
+ * CR, LF or NUL with a TypeError that quotes the value, and a credential is exactly
+ * what a strategy sets, so the refusal is passed on without it, and without the
+ * TypeError as its cause.
+ */
+async function authenticate(authStrategy: AuthStrategy, headers: Headers): Promise<void> {
+  try {
+    await authStrategy.authenticate(headers);
+  } catch (error) {
+    if (error instanceof TypeError) {
+      throw new FizzyError("auth_required", "auth strategy set a header that is not a valid header value");
+    }
+    throw error;
+  }
+}
+
 function createAuthMiddleware(authStrategy: AuthStrategy, userAgent: string, requestTimeoutMs: number): Middleware {
   return {
     async onRequest({ request }) {
-      await authStrategy.authenticate(request.headers);
+      await authenticate(authStrategy, request.headers);
       request.headers.set("User-Agent", userAgent);
       if (!request.headers.has("Content-Type")) {
         request.headers.set("Content-Type", "application/json");

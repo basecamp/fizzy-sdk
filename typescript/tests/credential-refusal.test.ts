@@ -1,0 +1,79 @@
+/**
+ * A credential that Headers refuses must not reach the error. Headers.set throws a
+ * TypeError that quotes the whole value, so a token or session cookie with a stray
+ * CR or LF inside it reached the caller, the hooks, and any log or trace they feed.
+ */
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { inspect } from "node:util";
+import { afterEach, describe, expect, it } from "vitest";
+import { createFizzyClient } from "../src/client.js";
+import { cookieAuth } from "../src/auth/cookie-auth.js";
+import type { AuthStrategy } from "../src/auth-strategy.js";
+import { FizzyError } from "../src/errors.js";
+
+const SECRET = "SECRETVALUE";
+
+const servers: Server[] = [];
+afterEach(async () => {
+  await Promise.all(servers.splice(0).map((s) => new Promise((r) => s.close(r))));
+});
+
+async function listen(): Promise<{ origin: string; requests: () => number }> {
+  let requests = 0;
+  const server = createServer((_req, res) => {
+    requests++;
+    res.setHeader("Content-Type", "application/json");
+    res.end("{}");
+  });
+  servers.push(server);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return { origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, requests: () => requests };
+}
+
+function renderings(value: unknown): string {
+  const parts: string[] = [];
+  for (let e = value, depth = 0; e && depth < 8; e = (e as { cause?: unknown }).cause, depth++) {
+    parts.push(String(e), inspect(e, { depth: Infinity, showHidden: true }));
+    if (e instanceof Error) parts.push(e.message, e.stack ?? "");
+  }
+  return parts.join("\n");
+}
+
+const strategies: Record<string, () => { accessToken: string } | { auth: AuthStrategy }> = {
+  bearer: () => ({ accessToken: `x\n${SECRET}` }),
+  cookie: () => ({ auth: cookieAuth(`session_token=x\r\n${SECRET}`) }),
+};
+
+describe("a credential Headers refuses", () => {
+  for (const [name, credential] of Object.entries(strategies)) {
+    it(`is refused without its value (${name})`, async () => {
+      const api = await listen();
+      const seen: unknown[] = [];
+      const client = createFizzyClient({
+        ...credential(),
+        baseUrl: `${api.origin}/999`,
+        enableRetry: false,
+        hooks: {
+          onRequestEnd: (_info, result) => { seen.push(result.error); },
+          onOperationEnd: (_info, result) => { seen.push(result.error); },
+        },
+      } as Parameters<typeof createFizzyClient>[0]);
+
+      const error = await client.boards.get("abc123").then(() => null, (e: unknown) => e);
+      expect(error).toBeInstanceOf(FizzyError);
+      expect((error as FizzyError).code).toBe("auth_required");
+      expect((error as FizzyError).cause).toBeUndefined();
+      expect(renderings(error)).not.toContain(SECRET);
+      for (const e of seen) expect(renderings(e)).not.toContain(SECRET);
+
+      // The pagination closure authenticates each next page the same way.
+      const fetchPage = (client as unknown as { __fetchPage: (url: string) => Promise<Response> }).__fetchPage;
+      const pageError = await fetchPage(`${api.origin}/999/boards?page=2`).then(() => null, (e: unknown) => e);
+      expect(pageError).toBeInstanceOf(FizzyError);
+      expect(renderings(pageError)).not.toContain(SECRET);
+
+      expect(api.requests()).toBe(0);
+    });
+  }
+});
