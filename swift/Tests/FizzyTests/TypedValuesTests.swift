@@ -338,7 +338,9 @@ struct InstantTests {
             }
         }
         var specInstants: Set<String> = []
-        for (name, value) in try openAPISchemas() {
+        // Request bodies keep string timestamps (the caller's spelling is sent as
+        // written), so only response models are expected to code instants.
+        for (name, value) in try openAPISchemas() where !name.hasSuffix("RequestContent") {
             let properties = (value as? [String: Any])?["properties"] as? [String: Any] ?? [:]
             if properties.values.contains(where: { ($0 as? [String: Any])?["format"] as? String == "date-time" }) {
                 specInstants.insert(name)

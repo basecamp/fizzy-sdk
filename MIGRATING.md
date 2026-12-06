@@ -1,0 +1,142 @@
+# Migrating
+
+Upgrade notes for consumers of the Fizzy SDKs. One section per release that
+breaks something, newest first. Read the section for your version range before
+you upgrade, not after.
+
+---
+
+# Unreleased
+
+## Typed instants and open enums
+
+`openapi.json` now says which strings are instants and which status and role
+fields are enums, and every SDK types them from that instead of from field
+names.
+
+- **Instants.** 29 members carry `format: date-time`: every `created_at`,
+  `updated_at`, `last_active_at` and `read_at` Fizzy renders, plus the
+  `created_at` (and CreateCard's `last_active_at`) a caller may send on
+  CreateCard, UpdateCard and CreateComment.
+- **Open enums.** Seven response-side sets, each from the Fizzy model that
+  declares it:
+
+  | Enum | Values | Fields |
+  |---|---|---|
+  | `CardStatus` | drafted, published | `Card.status`, `ActivityEventable.status`, `NotificationCard.status` |
+  | `UserRole` | owner, admin, member, system | `User.role`, `BoardAccessUser.role` |
+  | `BoardInvolvement` | access_only, watching | `BoardAccessUser.involvement` |
+  | `ExportStatus` | pending, processing, completed, failed | `DataExport.status`, `AccountExport.status` |
+  | `WebhookDeliveryState` | pending, in_progress, completed, errored | `WebhookDelivery.state` |
+  | `AccessTokenPermission` | read, write | `AccessToken.permission` |
+  | `BundleEmailFrequency` | never, every_few_hours, daily, weekly | `NotificationSettings.bundle_email_frequency` |
+
+  Open means a value Fizzy adds later still decodes, keeps its exact string,
+  and is sent back unchanged, in every SDK. Code that switches over one needs a
+  default branch.
+- **Unchanged:** request inputs that take one of these values (`role`,
+  `permission`, `involvement`, `bundle_email_frequency`) stay strings.
+- **For readers of `openapi.json`:** each enum schema is written as
+  `anyOf: [{type: string, enum: [...]}, {type: string}]` with
+  `x-fizzy-open-enum: true`, so third-party generators decode an unknown
+  value. A tool that read a top-level `enum` off a schema will find it inside
+  the first `anyOf` branch.
+
+### Go
+
+- Every instant on a response model changes from `string` to `time.Time`
+  (`CreatedAt`, `UpdatedAt`, `LastActiveAt`, `ReadAt`). Use the value
+  directly; for the old string, `t.Format(time.RFC3339Nano)`.
+- Optional instants (`Card.LastActiveAt`, `Notification.ReadAt`,
+  `Webhook.UpdatedAt`, `ActivityEventable.CreatedAt/UpdatedAt/LastActiveAt`)
+  are the zero `time.Time` when absent or null. Replace `x == ""` with
+  `x.IsZero()`. They are tagged `omitzero`, so they re-encode as absent, never
+  as `0001-01-01T00:00:00Z`.
+- `CreateCardRequestContent.CreatedAt`/`LastActiveAt`,
+  `UpdateCardRequestContent.CreatedAt` and
+  `CreateCommentRequestContent.CreatedAt` change from `string` to
+  `time.Time`; an unset one is left out of the body.
+- A malformed instant in a response now fails the read with the JSON decode
+  error (`*time.ParseError`). Before, it decoded as a string.
+- The enum fields change from `string` to named string types in
+  `generated` (`generated.CardStatus`, …), with `<Type><Value>` constants
+  (`generated.CardStatusPublished`) and `Valid()`. Comparing with an untyped
+  literal (`card.Status == "published"`) still compiles; a typed `string`
+  variable needs a conversion: `generated.CardStatus(s)` or
+  `string(card.Status)`.
+
+### TypeScript
+
+- Instants stay ISO 8601 strings.
+- The enum fields go from `string` to open unions, e.g.
+  `"drafted" | "published" | (string & {})`. Reading into a `string` and
+  comparing with literals still compile. Constants are exported from the
+  package root (`CardStatus.Published`, `UserRole.Admin`, …).
+- `RawClient` is typed over `WirePaths` (open enums as plain `string`)
+  instead of `paths`. If you build your own openapi-fetch client, write
+  `createClient<WirePaths>`: openapi-fetch turns the widened unions in
+  `paths` into objects carrying String's methods, which don't assign to
+  `string` or to the SDK's models.
+
+### Ruby
+
+- Service responses are unchanged: Hashes, with instants and enum values as
+  the strings the server sent.
+- `Fizzy::Types::<Type>.from_json` now decodes every `format: date-time`
+  member to `Time` (was `String`), request types included, and raises
+  `ArgumentError` on a malformed instant (it used to pass the value through).
+  Drop your own `Time.parse`; use `x.created_at.iso8601` where you need the
+  string.
+- New constants modules `Fizzy::Types::CardStatus`, `UserRole`, … with one
+  constant per value plus `ALL`. Members stay Strings:
+  `card.status == Fizzy::Types::CardStatus::PUBLISHED`.
+- New `Type#to_wire` (a Hash in JSON form, nil members left out) and
+  `Type#to_json`, which write instants as RFC 3339.
+
+### Swift
+
+- Instants are `Date` (`Date?` when optional) on 25 response members, coded
+  by each model itself with a strict RFC 3339 parser, whatever date strategy
+  your `JSONDecoder` sets. Re-encoded models write UTC with milliseconds
+  (`2026-03-25T03:30:00.123Z`), not the server's spelling.
+- A malformed instant in a response now throws `DecodingError.dataCorrupted`
+  naming the key.
+- The enum fields are `RawRepresentable` structs (`CardStatus`, …) with a
+  `static let` per known value, `isKnown`/`isUnknown`, and an
+  `init(rawValue:)` that never fails. Compare with constants
+  (`card.status == .published`) or read `.rawValue`;
+  `card.status == "published"` no longer compiles.
+- Memberwise initializers of these models take `Date` and the enum types.
+- Request bodies are unchanged: their `createdAt` stays `String`.
+
+### Kotlin
+
+- Response instants are `kotlin.time.Instant` (`Instant?` when optional),
+  read through `WireInstantSerializer`. On the JVM, `.toJavaInstant()` gives
+  `java.time.Instant`; `toString()` is UTC with `Z`.
+- The enum fields are final classes (`CardStatus`, …) with `@JvmField`
+  constants (`CardStatus.PUBLISHED`), `isKnown`, and `.value` for the raw
+  string. Build one with `CardStatus("x")` in Kotlin or `CardStatus.of("x")`
+  in Java. Use `when` with an `else`.
+- A 2xx body the models can't read (malformed JSON, a missing required member,
+  a malformed instant) now throws `FizzyException.Api` with the response's
+  status and the `SerializationException` as its `cause`. It used to throw
+  the raw `SerializationException`.
+- Reads that returned `JsonElement` now return models:
+  `listAccessTokens()` → `List<AccessToken>`, `createAccessToken()` →
+  `AccessToken`, `createAccountExport()`/`accountExport()` →
+  `AccountExport`, `accountSettings()`/`updateAccountEntropy()` →
+  `AccountSettings`, `notificationSettings()` → `NotificationSettings`.
+- Request bodies are unchanged: their `createdAt` stays `String`.
+
+### Rust
+
+- A field is `DateTime` (`jiff::Timestamp`) because `openapi.json` says
+  `format: date-time`, no longer because its name ends in `_at`. Every field
+  that was `DateTime` still is.
+- The enum fields change from `String` to `#[non_exhaustive]` enums with a
+  variant per value and `Unknown(String)` (`ActivityEventable::status` and
+  `BoardAccessUser::involvement` are `Option<…>`). Match with a `_` arm, or
+  use `.as_str()` where you compared strings; `is_known()`,
+  `From<&str>`/`From<String>`, `Display` (the wire value) and `Default`
+  (`Unknown("")`) are provided.
