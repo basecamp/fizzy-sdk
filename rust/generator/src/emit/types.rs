@@ -4,7 +4,7 @@ use std::fmt::Write;
 
 use crate::emit::{HEADER, doc_comment};
 use crate::model::{FieldType, Model, Schema, Shape};
-use crate::naming::field_ident;
+use crate::naming::{field_ident, variant_name};
 
 /// Renders every schema.
 pub fn render(model: &Model) -> String {
@@ -20,6 +20,7 @@ pub fn render(model: &Model) -> String {
 
 fn render_schema(out: &mut String, schema: &Schema) {
     match &schema.shape {
+        Shape::Enum(values) => render_enum(out, schema, values),
         Shape::Alias(kind) => {
             out.push_str(&doc_comment(
                 &format!("`{}`, as the model names it.", schema.name),
@@ -98,7 +99,8 @@ fn required_default(kind: &FieldType) -> RequiredDefault {
         | FieldType::Int32
         | FieldType::Int64
         | FieldType::List(_)
-        | FieldType::Map(_) => RequiredDefault::NullOrMissing,
+        | FieldType::Map(_)
+        | FieldType::Enum(_) => RequiredDefault::NullOrMissing,
         FieldType::DateTime => RequiredDefault::None,
         FieldType::Json | FieldType::Named(_) => RequiredDefault::Missing,
     }
@@ -115,8 +117,91 @@ pub fn rust_type(kind: &FieldType, recursive: bool) -> String {
         FieldType::Int64 => "i64".into(),
         FieldType::Json => "serde_json::Value".into(),
         FieldType::Named(name) if recursive => format!("::std::boxed::Box<{name}>"),
-        FieldType::Named(name) => name.clone(),
+        FieldType::Named(name) | FieldType::Enum(name) => name.clone(),
         FieldType::List(inner) => format!("Vec<{}>", rust_type(inner, false)),
         FieldType::Map(inner) => format!("BTreeMap<String, {}>", rust_type(inner, false)),
     }
+}
+
+/// An open enum: a variant per declared value and `Unknown(String)` for any other, which
+/// keeps the string as sent so a read-modify-write sends it back unchanged.
+fn render_enum(out: &mut String, schema: &Schema, values: &[String]) {
+    let name = &schema.name;
+    out.push_str(&doc_comment(
+        &format!(
+            "`{name}`: the values Fizzy declares, and `Unknown` for one it adds later. Open, so a\nnew value decodes rather than failing the response, keeps its exact string, and is sent\nback unchanged."
+        ),
+        "",
+    ));
+    out.push_str("#[derive(Debug, Clone, PartialEq, Eq, Hash)]\n#[non_exhaustive]\n");
+    let _ = writeln!(out, "pub enum {name} {{");
+    for value in values {
+        let _ = writeln!(out, "    /// `{value}`.\n    {},", variant_name(value));
+    }
+    out.push_str("    /// A value this SDK does not list, kept as Fizzy sent it.\n    Unknown(String),\n}\n\n");
+
+    let _ = writeln!(out, "impl {name} {{");
+    out.push_str("    /// The value as Fizzy spells it.\n    pub fn as_str(&self) -> &str {\n        match self {\n");
+    for value in values {
+        let _ = writeln!(
+            out,
+            "            {name}::{} => {value:?},",
+            variant_name(value)
+        );
+    }
+    let _ = writeln!(out, "            {name}::Unknown(value) => value,");
+    out.push_str("        }\n    }\n\n");
+    out.push_str("    /// Whether this is a value the SDK lists: false only for `Unknown`. Every declared\n    /// value decodes, and converts, to its own variant, so an `Unknown` holding a declared\n    /// spelling arises only by building one by hand.\n");
+    let _ = writeln!(
+        out,
+        "    pub fn is_known(&self) -> bool {{\n        !matches!(self, {name}::Unknown(_))\n    }}\n}}\n"
+    );
+
+    let _ = writeln!(out, "impl From<&str> for {name} {{");
+    out.push_str("    fn from(value: &str) -> Self {\n        match value {\n");
+    for value in values {
+        let _ = writeln!(
+            out,
+            "            {value:?} => {name}::{},",
+            variant_name(value)
+        );
+    }
+    let _ = writeln!(
+        out,
+        "            other => {name}::Unknown(other.to_string()),"
+    );
+    out.push_str("        }\n    }\n}\n\n");
+
+    // An owned string becomes an unknown value without a second allocation.
+    let _ = writeln!(out, "impl From<String> for {name} {{");
+    out.push_str("    fn from(value: String) -> Self {\n        match value.as_str() {\n");
+    for value in values {
+        let _ = writeln!(
+            out,
+            "            {value:?} => {name}::{},",
+            variant_name(value)
+        );
+    }
+    let _ = writeln!(out, "            _ => {name}::Unknown(value),");
+    out.push_str("        }\n    }\n}\n\n");
+
+    // No declared value is a better default than another, and the first would be sent as if
+    // the caller had chosen it: the default is the empty unknown value, the `\"\"` a required
+    // string field defaulted to before it was an enum.
+    let _ = writeln!(
+        out,
+        "impl Default for {name} {{\n    /// The empty, unknown value (`\"\"`), not any value Fizzy declares.\n    fn default() -> Self {{\n        Self::Unknown(String::new())\n    }}\n}}\n"
+    );
+    let _ = writeln!(
+        out,
+        "impl std::fmt::Display for {name} {{\n    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {{\n        f.write_str(self.as_str())\n    }}\n}}\n"
+    );
+    let _ = writeln!(
+        out,
+        "impl Serialize for {name} {{\n    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {{\n        serializer.serialize_str(self.as_str())\n    }}\n}}\n"
+    );
+    let _ = writeln!(
+        out,
+        "impl<'de> Deserialize<'de> for {name} {{\n    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {{\n        Ok(Self::from(String::deserialize(deserializer)?))\n    }}\n}}\n"
+    );
 }

@@ -115,6 +115,17 @@ pub fn service_label(service: &str) -> String {
     service.to_pascal_case()
 }
 
+/// The Rust variant an open enum's value becomes: `in_progress` is `InProgress`, and a
+/// value that would start with a digit gains a `V`.
+pub fn variant_name(value: &str) -> String {
+    let name = value.to_pascal_case();
+    if name.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+        format!("V{name}")
+    } else {
+        name
+    }
+}
+
 /// The Rust field for a wire name: snake_cased, brackets dropped (`column_ids[]` ->
 /// `column_ids`), keywords escaped.
 pub fn field_ident(wire_name: &str) -> String {

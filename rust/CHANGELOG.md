@@ -6,6 +6,27 @@ what a Rust consumer needs to know before upgrading.
 
 ## Unreleased
 
+- **Breaking:** a field is an instant (`DateTime`) when `openapi.json` says
+  `format: date-time`, not because its name ends in `_at`. Every response instant keeps
+  `DateTime`; the request bodies' timestamps, which carry no format, become the string
+  the caller writes and are sent as written: `CreateCardRequestContent::created_at` and
+  `last_active_at`, `UpdateCardRequestContent::created_at` and
+  `CreateCommentRequestContent::created_at` are `Option<String>` (were
+  `Option<DateTime>`). Pass `Some(timestamp.to_string())` where you passed
+  `Some(timestamp)`.
+- **Breaking:** the seven value sets Fizzy declares are open enums, not `String`:
+  `CardStatus` (`Card::status`, `NotificationCard::status`, `ActivityEventable::status`),
+  `UserRole` (`User::role`, `BoardAccessUser::role`), `BoardInvolvement`
+  (`BoardAccessUser::involvement`), `ExportStatus` (`AccountExport::status`,
+  `DataExport::status`), `WebhookDeliveryState` (`WebhookDelivery::state`),
+  `AccessTokenPermission` (`AccessToken::permission`) and `BundleEmailFrequency`
+  (`NotificationSettings::bundle_email_frequency`). Each is `#[non_exhaustive]`, with a
+  variant per declared value and `Unknown(String)` for a value Fizzy adds later, which
+  keeps its exact string and serializes back unchanged. Match on the variants (with a
+  `_` arm), or read `.as_str()` where you compared strings; `is_known()` tells the two
+  apart, `From<&str>`/`From<String>` build one, `Display` prints the wire value, and
+  `Default` is `Unknown("")`. Request fields that take these values (`role`,
+  `permission`, `involvement`, `bundle_email_frequency`) stay `String`.
 - Single-page reads: each of the thirteen `Link`-paginated list methods has a `_page`
   sibling (`boards().list_page(continuation)`) that sends one request, and
   `Page::next()` answers the continuation for the page after it. `X-Total-Count` now

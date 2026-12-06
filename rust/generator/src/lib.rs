@@ -7,6 +7,7 @@
 pub mod emit;
 pub mod model;
 pub mod naming;
+mod open_enum;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
