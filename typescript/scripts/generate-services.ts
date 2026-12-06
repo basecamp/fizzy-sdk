@@ -1111,8 +1111,14 @@ function main(): void {
 
   // The default input, openapi-stripped.json, is already collapsed; --openapi may
   // name the raw document, so read it through the same collapse and refusal.
-  const spec: OpenAPISpec = collapseOpenEnums(JSON.parse(fs.readFileSync(openapiPath, "utf-8")));
-  refuseUnmappedFormats(spec);
+  let spec: OpenAPISpec;
+  try {
+    spec = collapseOpenEnums(JSON.parse(fs.readFileSync(openapiPath, "utf-8")) as OpenAPISpec);
+    refuseUnmappedFormats(spec);
+  } catch (e) {
+    console.error(`ERROR: generate-services.ts: ${(e as Error).message}`);
+    process.exit(1);
+  }
   setSchemas(spec.components?.schemas ?? {});
 
   // Parse all operations
