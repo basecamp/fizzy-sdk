@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 use fizzy_sdk::DateTime;
 use fizzy_sdk::models::{
     AccessTokenPermission, BoardInvolvement, BundleEmailFrequency, Card, CardStatus, ExportStatus,
-    NotificationSettings, User, UserRole, WebhookDeliveryState,
+    Notification, NotificationSettings, User, UserRole, WebhookDeliveryState,
 };
 use serde_json::{Value, json};
 
@@ -238,6 +238,32 @@ fn a_model_instant_re_encodes_as_the_same_moment_in_utc() {
     assert_eq!(out["created_at"], json!("2026-03-25T03:30:00.123Z"));
     assert_eq!(out["last_active_at"], json!("2026-03-25T15:11:04Z"));
     assert_eq!(out["creator"]["created_at"], json!("2026-01-01T00:00:00Z"));
+}
+
+/// An optional instant reads `null` and absence as `None`, and a value as the moment it names.
+#[test]
+fn an_optional_instant_reads_null_and_absence_as_none() {
+    let notification = |read_at: Option<Value>| -> Notification {
+        let mut body = json!({"id": "n1", "read": false, "created_at": "2026-01-01T00:00:00Z"});
+        if let Some(read_at) = read_at {
+            body["read_at"] = read_at;
+        }
+        serde_json::from_value(body).unwrap()
+    };
+    assert_eq!(notification(None).read_at, None);
+    assert_eq!(notification(Some(Value::Null)).read_at, None);
+    assert_eq!(
+        notification(Some(json!("2026-01-01T05:30:00.5+05:30"))).read_at,
+        Some(instant("2026-01-01T00:00:00.5Z"))
+    );
+    let out = serde_json::to_value(notification(None)).unwrap();
+    assert!(out.get("read_at").is_none());
+    assert!(
+        serde_json::from_value::<Notification>(json!({
+            "id": "n1", "created_at": "2026-01-01T00:00:00Z", "read_at": "soon"
+        }))
+        .is_err()
+    );
 }
 
 /// A malformed instant fails the response the way any body that does not read as the model

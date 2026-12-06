@@ -53,7 +53,7 @@ what a Rust consumer needs to know before upgrading.
   chrono is unmaintained ([RUSTSEC-2026-0543](https://rustsec.org/advisories/RUSTSEC-2026-0543)),
   and basecamp-sdk made the same move. `fizzy_sdk::DateTime` is `jiff::Timestamp`
   (was `chrono::DateTime<Utc>`), and `fizzy_sdk::jiff` re-exports the crate. Every
-  generated `*_at` field changes type with it.
+  generated instant field changes type with it.
 - Reading is unchanged for the timestamps Fizzy sends: RFC 3339 with any offset reads to
   the same instant. Writing is in UTC with `Z` as before, but at the shortest precision
   that keeps the value, so `.100Z` is now written `.1Z`. `Display` prints RFC 3339
