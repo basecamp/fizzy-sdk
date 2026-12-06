@@ -309,7 +309,10 @@ func TestInstants_FormatDateTimeIsTimeTime(t *testing.T) {
 			key := schema + "." + prop
 			got, ok := fields[key]
 			if !ok {
-				continue // a schema oapi-codegen aliases rather than declares
+				if p.Format == "date-time" {
+					t.Errorf("%s is format: date-time but types.gen.go has no field for it", key)
+				}
+				continue
 			}
 			if p.Format == "date-time" {
 				instants++
