@@ -472,6 +472,45 @@ func TestTypedValues_ThroughTheService(t *testing.T) {
 	}
 }
 
+// Through the service, over HTTP: a request's time.Time goes out as RFC 3339
+// for the same instant, and an unset one is left out of the body rather than
+// sent as year 1.
+func TestInstants_RequestBodyThroughTheService(t *testing.T) {
+	var sent map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&sent); err != nil {
+			t.Errorf("request body: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(cardJSON("2026-01-01T00:00:00.100Z", "")))
+	}))
+	t.Cleanup(server.Close)
+	account := NewClient(&Config{BaseURL: server.URL}, &StaticTokenProvider{Token: "test"}).ForAccount("999")
+
+	ist := time.FixedZone("", 5*3600+30*60)
+	at := time.Date(2026, 1, 1, 5, 30, 0, 100_000_000, ist)
+	card, _, err := account.Cards().Create(context.Background(), &generated.CreateCardRequest{
+		BoardId: "1", Title: "Imported", CreatedAt: at,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire, ok := sent["created_at"].(string)
+	if !ok {
+		t.Fatalf("created_at sent as %#v, want an RFC 3339 string", sent["created_at"])
+	}
+	got, err := time.Parse(time.RFC3339Nano, wire)
+	if err != nil || !got.Equal(at) {
+		t.Errorf("created_at sent as %q (%v), want the instant %s", wire, err, at.UTC().Format(time.RFC3339Nano))
+	}
+	if _, present := sent["last_active_at"]; present {
+		t.Errorf("unset last_active_at was sent as %#v; want it left out", sent["last_active_at"])
+	}
+	if !card.CreatedAt.Equal(time.Date(2026, 1, 1, 0, 0, 0, 100_000_000, time.UTC)) {
+		t.Errorf("answer created_at = %s", card.CreatedAt)
+	}
+}
+
 // A malformed instant in a response fails the read the way any undecodable
 // body does: the service returns the decode error and no model.
 func TestInstants_MalformedFailsTheRead(t *testing.T) {
