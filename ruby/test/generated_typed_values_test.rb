@@ -192,7 +192,8 @@ class GeneratedTypedValuesTest < Minitest::Test
   end
 
   def test_a_malformed_instant_fails_the_decode
-    [ "2022-11-22", "2022-11-22T17:56:27", "2022-11-22 17:56:27Z", "2022-13-01T00:00:00Z", "yesterday", "", 1_669_139_787 ]
+    [ "2022-11-22", "2022-11-22T17:56:27", "2022-11-22 17:56:27Z", "2022-13-01T00:00:00Z", "2026-02-30T12:00:00Z",
+      "2022-11-22T24:00:00Z", "2022-11-22T17:56:27+05:60", "yesterday", "", 1_669_139_787 ]
       .each do |wire|
         error = assert_raises(ArgumentError, wire.inspect) { types::Card.from_json("created_at" => wire) }
         assert_equal "Card.created_at: not an RFC 3339 instant: #{wire.inspect}", error.message

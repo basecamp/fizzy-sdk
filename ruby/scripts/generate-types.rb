@@ -117,7 +117,10 @@ class TypeGenerator
       # Decoding and encoding helpers the generated types share.
       module TypeHelpers
         # RFC 3339: a full date, a time with an optional fraction, and an offset.
-        INSTANT = /\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})\z/i
+        # Every field is range-checked before parsing (the day against its
+        # month below): Time.iso8601 rolls an out-of-range day, hour or offset
+        # minute over into the next one.
+        INSTANT = /\A(\d{4})-(\d{2})-(\d{2})T(?:[01]\d|2[0-3]):[0-5]\d:(?:[0-5]\d|60)(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)\z/i
 
         module_function
 
@@ -127,7 +130,8 @@ class TypeGenerator
         def parse_instant(value, member)
           return value if value.nil? || value.is_a?(Time)
 
-          instant = value.is_a?(String) && INSTANT.match?(value) && begin
+          match = value.is_a?(String) && INSTANT.match(value)
+          instant = match && Date.valid_date?(match[1].to_i, match[2].to_i, match[3].to_i, Date::GREGORIAN) && begin
             Time.iso8601(value)
           rescue ArgumentError
             nil # in shape but out of range, e.g. month 13

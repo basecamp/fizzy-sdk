@@ -32,7 +32,8 @@ names.
   | `BundleEmailFrequency` | never, every_few_hours, daily, weekly | `NotificationSettings.bundle_email_frequency` |
 
   Open means a value Fizzy adds later still decodes, keeps its exact string,
-  and is sent back unchanged, in every SDK. Code that switches over one needs a
+  and is sent back unchanged, in every SDK. (Go leaves an empty value of an
+  optional enum out on re-encode, as it does any empty optional string.) Code that switches over one needs a
   default branch.
 - **Unchanged:** request inputs that take one of these values (`role`,
   `permission`, `involvement`, `bundle_email_frequency`) stay strings.
@@ -85,8 +86,8 @@ names.
 - `Fizzy::Types::<Type>.from_json` now decodes every `format: date-time`
   member to `Time` (was `String`), request types included, and raises
   `ArgumentError` on a malformed instant (it used to pass the value through).
-  Drop your own `Time.parse`; use `x.created_at.iso8601` where you need the
-  string.
+  Drop your own `Time.parse`; use `x.created_at.iso8601(3)` where you need the
+  string (plain `iso8601` drops the milliseconds).
 - New constants modules `Fizzy::Types::CardStatus`, `UserRole`, … with one
   constant per value plus `ALL`. Members stay Strings:
   `card.status == Fizzy::Types::CardStatus::PUBLISHED`.
