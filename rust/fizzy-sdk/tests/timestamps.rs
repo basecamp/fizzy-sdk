@@ -4,7 +4,6 @@
 
 #![allow(clippy::unwrap_used)]
 
-use fizzy_sdk::jiff::Timestamp;
 use fizzy_sdk::models::CreateCardRequestContent;
 
 #[test]
@@ -27,6 +26,7 @@ fn a_card_body_sends_its_timestamps_as_written() {
 async fn a_created_card_sends_its_timestamp_and_reads_the_answer_as_an_instant() {
     use std::time::Duration;
 
+    use fizzy_sdk::jiff::Timestamp;
     use fizzy_sdk::models::Card;
     use fizzy_sdk::{Client, Config};
     use wiremock::matchers::{body_partial_json, method, path};
