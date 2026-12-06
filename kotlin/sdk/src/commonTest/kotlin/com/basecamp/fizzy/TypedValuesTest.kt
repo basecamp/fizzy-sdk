@@ -42,6 +42,7 @@ import kotlin.time.Instant
 class TypedValuesTest {
 
     private val plain = Json { ignoreUnknownKeys = true }
+    private val withDefaults = Json { encodeDefaults = true }
 
     private fun cardJson(status: String = "published", createdAt: String = "2026-03-25T09:00:00.123+05:30", lastActiveAt: String = "2026-03-25T15:11:04Z") = """{
         "id": "c1", "number": 7, "title": "Ship it", "status": "$status",
@@ -95,8 +96,9 @@ class TypedValuesTest {
             userJson("member").trimEnd().dropLast(1) + """, "has_access": true, "involvement": "obsessed"}""",
         )
         assertSame(UserRole.MEMBER, access.role)
-        assertEquals("obsessed", access.involvement!!.value)
-        assertFalse(access.involvement!!.isKnown)
+        val involvement = access.involvement!!
+        assertEquals("obsessed", involvement.value)
+        assertFalse(involvement.isKnown)
         assertEquals("obsessed", reencoded(BoardAccessUser.serializer(), access)["involvement"]!!.jsonPrimitive.content)
 
         val export = plain.decodeFromString(DataExport.serializer(), """{"id": "e1", "status": "expired", "created_at": "2026-02-01T12:00:00.000Z"}""")
@@ -187,7 +189,7 @@ class TypedValuesTest {
         val read = plain.decodeFromString(Notification.serializer(), "$base, \"read_at\": \"2026-01-02T00:00:00.5+01:00\"}")
         assertEquals(Instant.parse("2026-01-01T23:00:00.5Z"), read.readAt)
         val absent = plain.decodeFromString(Notification.serializer(), "$base}")
-        assertEquals(JsonNull, Json { encodeDefaults = true }.encodeToJsonElement(Notification.serializer(), absent).jsonObject["read_at"])
+        assertEquals(JsonNull, withDefaults.encodeToJsonElement(Notification.serializer(), absent).jsonObject["read_at"])
     }
 
     // -- Through the client --

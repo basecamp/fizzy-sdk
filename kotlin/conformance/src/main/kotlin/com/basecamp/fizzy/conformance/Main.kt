@@ -1142,10 +1142,7 @@ internal fun encodeResult(value: Any?): JsonElement = when (value) {
     is String -> JsonPrimitive(value)
     is Number -> JsonPrimitive(value)
     is Boolean -> JsonPrimitive(value)
-    else -> @Suppress("UNCHECKED_CAST") resultJson.encodeToJsonElement(
-        kotlinx.serialization.serializer(value.javaClass) as kotlinx.serialization.KSerializer<Any>,
-        value,
-    )
+    else -> resultJson.encodeToJsonElement(kotlinx.serialization.serializer(value.javaClass), value)
 }
 
 /** The element at a dot-separated path (a number indexes an array); the whole body for no path; null when absent. */
