@@ -1,7 +1,10 @@
+@file:kotlinx.serialization.UseSerializers(com.basecamp.fizzy.serialization.WireInstantSerializer::class)
+
 package com.basecamp.fizzy.generated.models
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlin.time.Instant
 
 /**
  * Comment entity from the Fizzy API.
@@ -11,8 +14,8 @@ import kotlinx.serialization.Serializable
 @Serializable
 data class Comment(
     val id: String,
-    @SerialName("created_at") val createdAt: String,
-    @SerialName("updated_at") val updatedAt: String,
+    @SerialName("created_at") val createdAt: Instant,
+    @SerialName("updated_at") val updatedAt: Instant,
     val body: RichTextBody,
     val creator: User,
     val url: String,

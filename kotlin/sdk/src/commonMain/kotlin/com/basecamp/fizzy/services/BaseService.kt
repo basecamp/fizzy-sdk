@@ -8,6 +8,7 @@ import io.ktor.client.statement.*
 import io.ktor.http.*
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -176,7 +177,7 @@ abstract class BaseService(
             }
 
             val bodyText = response.bodyAsText()
-            val result = parse(bodyText)
+            val result = decoding(response) { parse(bodyText) }
             hooks.safeOnOperationEnd(info, OperationResult(duration))
             return result
         } catch (e: FizzyException) {
@@ -223,7 +224,7 @@ abstract class BaseService(
             }
 
             val bodyText = response.bodyAsText()
-            val firstPageItems = parseItems(bodyText)
+            val firstPageItems = decoding(response) { parseItems(bodyText) }
 
             // Check if maxItems is satisfied by the first page
             if (maxItems != null && maxItems > 0 && firstPageItems.size >= maxItems) {
@@ -247,7 +248,7 @@ abstract class BaseService(
                 currentResponse = fetchPage(info, nextUrl)
 
                 val pageBody = currentResponse.bodyAsText()
-                val pageItems = parseItems(pageBody)
+                val pageItems = decoding(currentResponse) { parseItems(pageBody) }
                 allItems.addAll(pageItems)
 
                 // Check maxItems cap
@@ -322,7 +323,8 @@ abstract class BaseService(
                 throw errorFromResponse(response)
             }
 
-            val items = parseItems(response.bodyAsText())
+            val pageText = response.bodyAsText()
+            val items = decoding(response) { parseItems(pageText) }
             val page = Page(
                 items = items,
                 // Resolved against the URL that answered, but checked against
@@ -440,7 +442,7 @@ abstract class BaseService(
             }
 
             val bodyText = currentResponse.bodyAsText()
-            val firstPageItems = parseItems(bodyText)
+            val firstPageItems = decoding(currentResponse) { parseItems(bodyText) }
             for (item in firstPageItems) emit(item)
 
             for (page in 1 until maxPages) {
@@ -450,7 +452,7 @@ abstract class BaseService(
                 currentResponse = fetchPage(info, nextUrl)
 
                 val pageBody = currentResponse.bodyAsText()
-                val pageItems = parseItems(pageBody)
+                val pageItems = decoding(currentResponse) { parseItems(pageBody) }
                 for (item in pageItems) emit(item)
             }
 
@@ -462,6 +464,30 @@ abstract class BaseService(
             throw e
         }
     }
+
+    /**
+     * Decodes a successful response's body, so that a body the models cannot
+     * read (malformed JSON, a missing required member, a malformed
+     * `format: date-time` value) fails as [FizzyException.Api] rather than a
+     * raw [SerializationException]. Only [SerializationException] is mapped:
+     * every generated decoder, WireInstantSerializer included, fails that way,
+     * and mapping its supertype IllegalArgumentException would swallow every
+     * `require()` in reach. The message is fixed, so no body text lands in it;
+     * the decoder's own failure is the cause.
+     */
+    private inline fun <R> decoding(response: HttpResponse, decode: () -> R): R =
+        try {
+            decode()
+        } catch (e: SerializationException) {
+            throw FizzyException.Api(
+                message = "Malformed response body (HTTP ${response.status.value})",
+                httpStatus = response.status.value,
+                hint = "The response did not match the SDK's models",
+                retryable = false,
+                requestId = response.headers["X-Request-Id"],
+                cause = e,
+            )
+        }
 
     /** Converts an HTTP error response to a [FizzyException]. */
     private suspend fun errorFromResponse(response: HttpResponse): FizzyException {

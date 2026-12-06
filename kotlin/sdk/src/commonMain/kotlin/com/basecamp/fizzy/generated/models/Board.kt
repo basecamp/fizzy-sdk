@@ -1,7 +1,10 @@
+@file:kotlinx.serialization.UseSerializers(com.basecamp.fizzy.serialization.WireInstantSerializer::class)
+
 package com.basecamp.fizzy.generated.models
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlin.time.Instant
 
 /**
  * Board entity from the Fizzy API.
@@ -13,7 +16,7 @@ data class Board(
     val id: String,
     val name: String,
     @SerialName("all_access") val allAccess: Boolean,
-    @SerialName("created_at") val createdAt: String,
+    @SerialName("created_at") val createdAt: Instant,
     val url: String,
     @SerialName("auto_postpone_period_in_days") val autoPostponePeriodInDays: Int = 0,
     @SerialName("public_description") val publicDescription: String? = null,

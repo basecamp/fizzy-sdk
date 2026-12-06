@@ -39,7 +39,9 @@ fun main(args: Array<String>) {
     require(behaviorFile.exists()) { "Behavior model file not found: ${behaviorFile.absolutePath}" }
 
     val json = Json { ignoreUnknownKeys = true }
-    val spec = json.parseToJsonElement(openapiFile.readText()) as JsonObject
+    // openapi.json writes each open enum as anyOf [{type, enum}, {type}]; this
+    // generator reads it back as one enum (conformance/open-enum-collapse.json).
+    val spec = collapseOpenEnums(json.parseToJsonElement(openapiFile.readText()) as JsonObject)
     val behaviorModel = json.parseToJsonElement(behaviorFile.readText()) as JsonObject
 
     // Parse, and refuse colliding page siblings before anything on disk is
@@ -48,7 +50,15 @@ fun main(args: Array<String>) {
     val parser = OperationParser(api)
     val services = parser.groupOperations()
     for (service in services.values) PageSiblings.checkMethodNames(service)
-    PageSiblings.checkClassNames(services.values, TYPE_ALIASES.values + findSupportingModels(api).values)
+    // Every open enum is rendered here too, so a malformed or colliding one is
+    // refused before the output directories are cleaned.
+    val enumEmitter = EnumEmitter(api)
+    val openEnums = api.openEnumSchemas()
+    val renderedEnums = openEnums.map { (name, values) -> name to enumEmitter.generateEnum(name, values) }
+    PageSiblings.checkClassNames(
+        services.values,
+        TYPE_ALIASES.values + findSupportingModels(api).values + openEnums.map { it.first },
+    )
 
     val outputBase = File(outputDir)
     val modelsDir = File(outputBase, "models")
@@ -88,6 +98,13 @@ fun main(args: Array<String>) {
     }
 
     println("Generated $modelCount models")
+
+    // Open enums: one final class per x-fizzy-open-enum component.
+    for ((enumName, code) in renderedEnums) {
+        File(modelsDir, "$enumName.kt").writeText(code)
+        println("  enum: $enumName.kt")
+    }
+    println("Generated ${renderedEnums.size} open enums")
 
     // 2. Generate service classes
     val serviceEmitter = ServiceEmitter(api)

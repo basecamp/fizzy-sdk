@@ -2,6 +2,9 @@ package com.basecamp.fizzy.generator
 
 import kotlinx.serialization.json.*
 
+/** The marker a date-or-date-time member would carry (basecamp-sdk's FlexibleTime). */
+internal const val DATE_OR_DATE_TIME = "x-fizzy-date-or-date-time"
+
 /**
  * Parses the OpenAPI spec JSON into structured data.
  */
@@ -41,6 +44,60 @@ class OpenApiParser(private val root: JsonObject) {
         }
 
         return null
+    }
+
+    /**
+     * Whether a component is an open enum: a string `enum` list carrying
+     * `x-fizzy-open-enum: true` (basecamp-sdk SPEC.md §10, Open Enums). An enum
+     * component WITHOUT the marker is refused by [openEnumSchemas] rather than
+     * read here as closed: the mapper stamps every enum shape, so a missing
+     * marker means the spec pipeline changed under this generator.
+     */
+    fun isOpenEnum(name: String): Boolean {
+        val schema = getSchema(name) ?: return false
+        return schema["enum"] is JsonArray &&
+            (schema[OPEN_ENUM] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull == true
+    }
+
+    /**
+     * Every open-enum component as name -> its known values, in spec order,
+     * sorted by name. Refuses an enum component that is not marked open, or
+     * whose values are not all strings.
+     */
+    fun openEnumSchemas(): List<Pair<String, List<String>>> =
+        schemas.entries.mapNotNull { (name, value) ->
+            val schema = value as? JsonObject ?: return@mapNotNull null
+            val values = schema["enum"] as? JsonArray ?: return@mapNotNull null
+            require(isOpenEnum(name)) {
+                "enum component $name lacks $OPEN_ENUM: true; every enum is open"
+            }
+            name to values.map { v ->
+                require(v is JsonPrimitive && v.isString) { "enum component $name has a non-string value $v" }
+                v.content
+            }
+        }.sortedBy { it.first }
+
+    /**
+     * The Kotlin type for a string schema in a response model, keyed on
+     * `format` alone: `date-time` is the stdlib's [kotlin.time.Instant];
+     * anything without a format stays a String.
+     *
+     * `format: date` and the date-or-instant marker are refused rather than
+     * read as a String: Fizzy renders no such member today, and a silent String
+     * would ship a typed-looking field untyped. When one appears, port
+     * basecamp-sdk's CalendarDate (or FlexibleTime) along with it.
+     */
+    fun stringFormatType(schema: JsonObject): String {
+        require((schema[DATE_OR_DATE_TIME] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull != true) {
+            "$DATE_OR_DATE_TIME has no Kotlin mapping yet; port basecamp-sdk's FlexibleTime when Fizzy renders one"
+        }
+        return when ((schema["format"] as? JsonPrimitive)?.contentOrNull) {
+            "date-time" -> "Instant"
+            "date" -> throw IllegalArgumentException(
+                "format: date has no Kotlin mapping yet; port basecamp-sdk's CalendarDate when Fizzy renders one"
+            )
+            else -> "String"
+        }
     }
 
     /**

@@ -15,7 +15,7 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
     /**
      * listAccessTokens operation
      */
-    suspend fun listAccessTokens(): JsonElement {
+    suspend fun listAccessTokens(): List<AccessToken> {
         val info = OperationInfo(
             service = "Miscellaneous",
             operation = "ListAccessTokens",
@@ -27,7 +27,7 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
         return request(info, {
             httpGetRoot("/my/access_tokens.json", operationName = info.operation)
         }) { body ->
-            json.decodeFromString<JsonElement>(body)
+            json.decodeFromString<List<AccessToken>>(body)
         }
     }
 
@@ -35,7 +35,7 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
      * createAccessToken operation
      * @param body Request body
      */
-    suspend fun createAccessToken(body: CreateAccessTokenBody): JsonElement {
+    suspend fun createAccessToken(body: CreateAccessTokenBody): AccessToken {
         val info = OperationInfo(
             service = "Miscellaneous",
             operation = "CreateAccessToken",
@@ -50,7 +50,7 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
                 put("permission", kotlinx.serialization.json.JsonPrimitive(body.permission))
             }), operationName = info.operation)
         }) { body ->
-            json.decodeFromString<JsonElement>(body)
+            json.decodeFromString<AccessToken>(body)
         }
     }
 
@@ -76,7 +76,7 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
      * updateAccountEntropy operation
      * @param body Request body
      */
-    suspend fun updateAccountEntropy(body: UpdateAccountEntropyBody): JsonElement {
+    suspend fun updateAccountEntropy(body: UpdateAccountEntropyBody): AccountSettings {
         val info = OperationInfo(
             service = "Miscellaneous",
             operation = "UpdateAccountEntropy",
@@ -90,14 +90,14 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
                 put("auto_postpone_period_in_days", kotlinx.serialization.json.JsonPrimitive(body.autoPostponePeriodInDays))
             }), operationName = info.operation)
         }) { body ->
-            json.decodeFromString<JsonElement>(body)
+            json.decodeFromString<AccountSettings>(body)
         }
     }
 
     /**
      * createAccountExport operation
      */
-    suspend fun createAccountExport(): JsonElement {
+    suspend fun createAccountExport(): AccountExport {
         val info = OperationInfo(
             service = "Miscellaneous",
             operation = "CreateAccountExport",
@@ -109,7 +109,7 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
         return request(info, {
             httpPost("/account/exports.json", operationName = info.operation)
         }) { body ->
-            json.decodeFromString<JsonElement>(body)
+            json.decodeFromString<AccountExport>(body)
         }
     }
 
@@ -117,7 +117,7 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
      * accountExport operation
      * @param exportId The export ID
      */
-    suspend fun accountExport(exportId: String): JsonElement {
+    suspend fun accountExport(exportId: String): AccountExport {
         val info = OperationInfo(
             service = "Miscellaneous",
             operation = "GetAccountExport",
@@ -129,7 +129,7 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
         return request(info, {
             httpGet("/account/exports/${exportId}", operationName = info.operation)
         }) { body ->
-            json.decodeFromString<JsonElement>(body)
+            json.decodeFromString<AccountExport>(body)
         }
     }
 
@@ -192,7 +192,7 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
     /**
      * accountSettings operation
      */
-    suspend fun accountSettings(): JsonElement {
+    suspend fun accountSettings(): AccountSettings {
         val info = OperationInfo(
             service = "Miscellaneous",
             operation = "GetAccountSettings",
@@ -204,7 +204,7 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
         return request(info, {
             httpGet("/account/settings.json", operationName = info.operation)
         }) { body ->
-            json.decodeFromString<JsonElement>(body)
+            json.decodeFromString<AccountSettings>(body)
         }
     }
 
@@ -347,7 +347,7 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
     /**
      * notificationSettings operation
      */
-    suspend fun notificationSettings(): JsonElement {
+    suspend fun notificationSettings(): NotificationSettings {
         val info = OperationInfo(
             service = "Miscellaneous",
             operation = "GetNotificationSettings",
@@ -359,7 +359,7 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
         return request(info, {
             httpGet("/notifications/settings.json", operationName = info.operation)
         }) { body ->
-            json.decodeFromString<JsonElement>(body)
+            json.decodeFromString<NotificationSettings>(body)
         }
     }
 

@@ -13,7 +13,7 @@ data class NotificationCard(
     val id: String,
     val number: Int,
     val title: String,
-    val status: String,
+    val status: CardStatus,
     val closed: Boolean,
     val postponed: Boolean,
     val url: String,
