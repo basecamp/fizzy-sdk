@@ -1,7 +1,10 @@
+@file:kotlinx.serialization.UseSerializers(com.basecamp.fizzy.serialization.WireInstantSerializer::class)
+
 package com.basecamp.fizzy.generated.models
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlin.time.Instant
 
 /**
  * ActivityEventable entity from the Fizzy API.
@@ -14,7 +17,7 @@ data class ActivityEventable(
     val url: String,
     val number: Int = 0,
     val title: String? = null,
-    val status: String? = null,
+    val status: CardStatus? = null,
     val description: String? = null,
     @SerialName("description_html") val descriptionHtml: String? = null,
     @SerialName("image_url") val imageUrl: String? = null,
@@ -23,9 +26,9 @@ data class ActivityEventable(
     val closed: Boolean = false,
     val postponed: Boolean = false,
     val golden: Boolean = false,
-    @SerialName("last_active_at") val lastActiveAt: String? = null,
-    @SerialName("created_at") val createdAt: String? = null,
-    @SerialName("updated_at") val updatedAt: String? = null,
+    @SerialName("last_active_at") val lastActiveAt: Instant? = null,
+    @SerialName("created_at") val createdAt: Instant? = null,
+    @SerialName("updated_at") val updatedAt: Instant? = null,
     val body: RichTextBody? = null,
     val creator: User? = null,
     val card: CardRef? = null,

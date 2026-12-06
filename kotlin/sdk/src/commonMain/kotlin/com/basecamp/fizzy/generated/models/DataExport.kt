@@ -1,7 +1,10 @@
+@file:kotlinx.serialization.UseSerializers(com.basecamp.fizzy.serialization.WireInstantSerializer::class)
+
 package com.basecamp.fizzy.generated.models
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlin.time.Instant
 
 /**
  * DataExport entity from the Fizzy API.
@@ -11,7 +14,7 @@ import kotlinx.serialization.Serializable
 @Serializable
 data class DataExport(
     val id: String,
-    val status: String,
-    @SerialName("created_at") val createdAt: String,
+    val status: ExportStatus,
+    @SerialName("created_at") val createdAt: Instant,
     @SerialName("download_url") val downloadUrl: String? = null
 )
