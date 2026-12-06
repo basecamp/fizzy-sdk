@@ -9,6 +9,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /**
  * A credential Ktor refuses as a header value must not reach the error. Ktor's
@@ -43,7 +44,9 @@ class CredentialRefusalTest {
     }
 
     private fun strategies(): List<Pair<String, FizzyClientBuilder.() -> Unit>> = listOf(
-        "bearer" to { accessToken("x\n$secret") },
+        "bearer LF" to { accessToken("x\n$secret") },
+        "bearer NUL" to { accessToken("x\u0000$secret") },
+        "bearer SOH" to { accessToken("x\u0001$secret") },
         "cookie" to { auth(CookieAuth("x\r\n$secret")) },
     )
 
@@ -64,6 +67,7 @@ class CredentialRefusalTest {
                 client.httpClient.requestWithRetry(HttpMethod.Get, "http://localhost:3000/boards")
             }
             assertNull(e.cause, "$name: the refusal keeps no cause")
+            assertNull(e.httpStatus, "$name: nothing was sent, so there is no status")
             assertNoSecret(e, "$name: thrown error")
             spy.errors.forEach { assertNoSecret(it, "$name: RequestResult.error") }
 
@@ -91,6 +95,27 @@ class CredentialRefusalTest {
             client.httpClient.requestWithRetry(HttpMethod.Get, "http://localhost:3000/boards")
         }
         assertFalse(e is FizzyException.Auth, "a provider's failure is not a refused header: $e")
+        client.close()
+    }
+
+    // A provider whose own request Ktor refused is not taken for a refused
+    // credential either: only BearerAuth's header write is judged, so the
+    // provider's failure reaches the caller as any other provider failure does.
+    @Test
+    fun aProvidersOwnKtorRefusalIsNotTakenForARefusedHeader() = runTest {
+        val own = IllegalHeaderValueException("provider's own", 0)
+        val client = FizzyClient {
+            accessToken { throw own }
+            baseUrl = "http://localhost:3000"
+            enableRetry = false
+            engine = MockEngine { respond("[]", HttpStatusCode.OK) }
+        }
+
+        val e = assertFailsWith<Throwable> {
+            client.httpClient.requestWithRetry(HttpMethod.Get, "http://localhost:3000/boards")
+        }
+        assertFalse(e is FizzyException.Auth, "a provider's failure is not a refused header: $e")
+        assertTrue(e === own || e.cause === own, "the provider's own failure goes on as it was: $e")
         client.close()
     }
 }

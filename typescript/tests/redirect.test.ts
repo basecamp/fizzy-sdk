@@ -160,4 +160,46 @@ describe("redirects", () => {
 
     expect(cancelled).toBe(true);
   });
+
+  // https to http on the same host is a different origin, so it is refused on any
+  // hop, before a 307 or 308 could resend the body in plaintext
+  // (basecamp/basecamp-sdk#1178).
+  for (const status of [301, 302, 303, 307, 308]) {
+    for (const laterHop of [false, true]) {
+      it(`refuses a ${status} down to http${laterHop ? " on a later hop" : ""}`, async () => {
+        const sent: string[] = [];
+        const answer = async (r: Request) => {
+          sent.push(r.url);
+          const location = laterHop && sent.length === 1 ? "/999/boards/moved" : "http://fizzy.do/999/boards?sig=SECRETVALUE";
+          return new Response(null, { status, headers: { Location: location } });
+        };
+        const request = new Request("https://fizzy.do/999/boards", { method: "POST", body: "{}" });
+
+        const error = await fetchOnOrigin("https://fizzy.do", request, answer as typeof fetch).then(() => null, (e: unknown) => e);
+
+        expect(error).toBeInstanceOf(FizzyError);
+        expect((error as FizzyError).code).toBe("usage");
+        expect((error as FizzyError).retryable).toBe(false);
+        expect((error as FizzyError).message).toContain("http://fizzy.do");
+        expect((error as FizzyError).message).not.toContain("SECRETVALUE");
+        expect(sent.every((url) => url.startsWith("https:"))).toBe(true);
+        expect(sent).toHaveLength(laterHop ? 2 : 1);
+      });
+    }
+  }
+
+  it("refuses an unparsable Location without its text", async () => {
+    const sent: string[] = [];
+    const answer = async (r: Request) => {
+      sent.push(r.url);
+      return new Response(null, { status: 302, headers: { Location: "http://[::1/x?sig=SECRETVALUE" } });
+    };
+    const error = await fetchOnOrigin("https://fizzy.do", new Request("https://fizzy.do/999/boards"), answer as typeof fetch)
+      .then(() => null, (e: unknown) => e);
+
+    expect(error).toBeInstanceOf(FizzyError);
+    expect((error as FizzyError).code).toBe("usage");
+    expect(String(error)).not.toContain("SECRETVALUE");
+    expect(sent).toHaveLength(1);
+  });
 });

@@ -278,4 +278,22 @@ struct RedirectTests {
         let message = await Self.usageMessage { _ = try await client.boards.get(accountId: "999", boardId: "abc123") }
         #expect(message == "Redirect off the Fizzy origin to http://[::1]:8080 refused")
     }
+
+    /// https to http on the same host is a different origin, so both the redirect
+    /// delegate and the client refuse it, before a 307 or 308 could resend the body in
+    /// plaintext (basecamp/basecamp-sdk#1178).
+    @Test("A redirect down to http is refused")
+    func refusesADowngrade() async throws {
+        #expect(!isSameOrigin("http://fizzy.do/999/boards", "https://fizzy.do/999/boards"))
+        #expect(!isSameOrigin("HTTP://FIZZY.DO/a", "https://fizzy.do/b"))
+
+        let client = FizzyClient(
+            auth: CookieAuth(sessionToken: "session-secret"),
+            userAgent: "redirect-tests/1.0",
+            config: FizzyConfig(baseURL: "https://fizzy.do"),
+            transport: ScriptedRedirect(location: "http://fizzy.do/999/boards/abc123?sig=1")
+        )
+        let message = await Self.usageMessage { _ = try await client.boards.get(accountId: "999", boardId: "abc123") }
+        #expect(message == "Redirect off the Fizzy origin to http://fizzy.do refused")
+    }
 }

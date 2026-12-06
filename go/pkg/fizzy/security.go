@@ -83,13 +83,49 @@ type crossOriginRedirectError struct {
 	// userinfo marks a hop refused for carrying credentials in its URL, on or
 	// off the origin: net/http would turn them into a Basic Authorization header.
 	userinfo bool
+	// unparsable marks a redirect whose Location net/http cannot parse; see
+	// refuseUnparsableRedirect.
+	unparsable bool
 }
 
 func (e *crossOriginRedirectError) Error() string {
+	if e.unparsable {
+		return "redirect to an unparsable Location refused"
+	}
 	if e.userinfo {
 		return "redirect to a URL carrying credentials refused"
 	}
 	return "redirect off the Fizzy origin to " + e.origin + " refused"
+}
+
+// refuseUnparsableRedirect answers, at the wire, a redirect whose Location
+// net/http cannot parse. http.Client.Do parses the Location of a 301, 302, 303,
+// 307 or 308 before CheckRedirect runs; on failure it discards the response and
+// returns a *url.Error quoting the whole header, which may carry a signed URL,
+// and the SDK retried that as a network error with the text in its hint. The
+// response is refused here instead, with net/http's own test, as the usage
+// error the other SDKs give an unparsable Location; its body, which a redirect
+// page commonly fills with the Location, is closed unread. Ported from
+// basecamp/basecamp-sdk#1189, which strips the Location and lets the 3xx through
+// instead.
+func refuseUnparsableRedirect(req *http.Request, resp *http.Response) error {
+	switch resp.StatusCode {
+	case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther,
+		http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
+	default:
+		return nil
+	}
+	loc := resp.Header.Get("Location")
+	if loc == "" {
+		return nil
+	}
+	if _, err := req.URL.Parse(loc); err == nil {
+		return nil
+	}
+	if resp.Body != nil {
+		_ = resp.Body.Close()
+	}
+	return &crossOriginRedirectError{unparsable: true}
 }
 
 // isSameOrigin checks whether two absolute URLs share the same scheme and host.

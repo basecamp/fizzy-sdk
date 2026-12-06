@@ -42,6 +42,8 @@ function renderings(value: unknown): string {
 
 const strategies: Record<string, () => { accessToken: string } | { auth: AuthStrategy }> = {
   bearer: () => ({ accessToken: `x\n${SECRET}` }),
+  "bearer NUL": () => ({ accessToken: `x\0${SECRET}` }),
+  "bearer above U+00FF": () => ({ accessToken: `x\u0100${SECRET}` }),
   cookie: () => ({ auth: cookieAuth(`session_token=x\r\n${SECRET}`) }),
 };
 
@@ -64,6 +66,8 @@ describe("a credential Headers refuses", () => {
       expect(error).toBeInstanceOf(FizzyError);
       expect((error as FizzyError).code).toBe("auth_required");
       expect((error as FizzyError).cause).toBeUndefined();
+      // Nothing was sent, so there is no status to take for a 401.
+      expect((error as FizzyError).httpStatus).toBeUndefined();
       expect(renderings(error)).not.toContain(SECRET);
       for (const e of seen) expect(renderings(e)).not.toContain(SECRET);
 

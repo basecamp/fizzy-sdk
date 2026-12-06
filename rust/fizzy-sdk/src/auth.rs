@@ -28,9 +28,15 @@ const COOKIE_VALUE: &AsciiSet = &NON_ALPHANUMERIC
 pub(crate) fn cookie_header(name: &str, value: &str) -> Result<HeaderValue, Error> {
     let encoded = utf8_percent_encode(value, COOKIE_VALUE);
     let mut header = HeaderValue::from_str(&format!("{name}={encoded}"))
-        .map_err(|_| Error::auth(format!("{name} is not a valid cookie value")))?;
+        .map_err(|_| refused(format!("{name} is not a valid cookie value")))?;
     header.set_sensitive(true);
     Ok(header)
+}
+
+/// A credential refused before it was sent: `auth_required`, naming no value, and with no
+/// HTTP status, since nothing was sent and there is no 401 to take it for.
+fn refused(message: impl Into<String>) -> Error {
+    Error::new(crate::ErrorCode::AuthRequired, message)
 }
 
 /// Supplies the token each request goes out with.
@@ -93,7 +99,7 @@ impl<P: TokenProvider> AuthStrategy for BearerAuth<P> {
     async fn authenticate(&self, request: &mut Request<Bytes>) -> Result<(), Error> {
         let token = self.provider.access_token().await?;
         let mut value = HeaderValue::from_str(&format!("Bearer {token}"))
-            .map_err(|_| Error::auth("access token is not a valid header value"))?;
+            .map_err(|_| refused("access token is not a valid header value"))?;
         value.set_sensitive(true);
         request.headers_mut().insert(AUTHORIZATION, value);
         Ok(())

@@ -229,6 +229,11 @@ func (t *loggingTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	}
 
 	resp, err := t.inner.RoundTrip(req)
+	if err == nil {
+		if refused := refuseUnparsableRedirect(req, resp); refused != nil {
+			resp, err = nil, refused
+		}
+	}
 
 	if err != nil {
 		result.Error = err
