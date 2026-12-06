@@ -1,6 +1,8 @@
 package com.basecamp.fizzy
 
 import com.basecamp.fizzy.generated.cards
+import com.basecamp.fizzy.generated.miscellaneous
+import com.basecamp.fizzy.generated.models.AccessToken
 import com.basecamp.fizzy.generated.models.AccessTokenPermission
 import com.basecamp.fizzy.generated.models.BoardAccessUser
 import com.basecamp.fizzy.generated.models.BoardInvolvement
@@ -192,7 +194,45 @@ class TypedValuesTest {
         assertEquals(JsonNull, withDefaults.encodeToJsonElement(Notification.serializer(), absent).jsonObject["read_at"])
     }
 
+    @Test
+    fun anAccessTokenKeepsAnUnknownPermission() {
+        val token = plain.decodeFromString(
+            AccessToken.serializer(),
+            """{"id": "t1", "description": "CI", "permission": "admin", "created_at": "2026-01-01T00:00:00Z"}""",
+        )
+        assertEquals("admin", token.permission.value)
+        assertFalse(token.permission.isKnown)
+        assertNull(token.token)
+        assertEquals("admin", reencoded(AccessToken.serializer(), token)["permission"]!!.jsonPrimitive.content)
+    }
+
     // -- Through the client --
+
+    private fun clientAnswering(body: String) = FizzyClient {
+        accessToken("test-token")
+        baseUrl = "https://fizzy.do"
+        engine = MockEngine { respond(body, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json")) }
+        enableRetry = false
+    }
+
+    @Test
+    fun anAccountExportReadIsTypedAndKeepsAnUnknownStatus() = runTest {
+        val client = clientAnswering("""{"id": "e1", "status": "expired", "created_at": "2026-02-01T12:00:00.000Z"}""")
+        val export = client.forAccount("999").miscellaneous.accountExport("e1")
+        assertEquals(ExportStatus("expired"), export.status)
+        assertFalse(export.status.isKnown)
+        assertEquals(Instant.parse("2026-02-01T12:00:00Z"), export.createdAt)
+        client.close()
+    }
+
+    @Test
+    fun theNotificationSettingsReadIsTypedAndKeepsAnUnknownFrequency() = runTest {
+        val client = clientAnswering("""{"bundle_email_frequency": "monthly"}""")
+        val settings = client.forAccount("999").miscellaneous.notificationSettings()
+        assertEquals("monthly", settings.bundleEmailFrequency.value)
+        assertFalse(settings.bundleEmailFrequency.isKnown)
+        client.close()
+    }
 
     @Test
     fun aCardReadDecodesAnUnknownStatusAndTypedInstants() = runTest {
