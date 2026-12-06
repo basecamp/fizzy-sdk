@@ -15,6 +15,7 @@ export type Comment = components["schemas"]["Comment"];
 export interface CreateCommentRequest {
   /** Body content (Markdown or HTML) */
   body: string;
+  /**  (format: RFC3339) */
   createdAt?: string;
 }
 

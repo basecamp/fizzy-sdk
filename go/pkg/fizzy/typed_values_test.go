@@ -327,10 +327,11 @@ func TestInstants_FormatDateTimeIsTimeTime(t *testing.T) {
 	if instants == 0 {
 		t.Fatal("no format: date-time member found; the reader is broken")
 	}
-	// Request-side created_at carries no format and stays the string the caller writes.
-	for _, key := range []string{"CreateCardRequestContent.created_at", "UpdateCardRequestContent.created_at", "CreateCommentRequestContent.created_at"} {
-		if fields[key][0] != "string" {
-			t.Errorf("%s generated %q, want string", key, fields[key][0])
+	// The request bodies' timestamps carry format: date-time too, so a caller
+	// sends a time.Time and an unset one is left out of the body.
+	for _, key := range []string{"CreateCardRequestContent.created_at", "CreateCardRequestContent.last_active_at", "UpdateCardRequestContent.created_at", "CreateCommentRequestContent.created_at"} {
+		if fields[key][0] != "time.Time" {
+			t.Errorf("%s generated %q, want time.Time", key, fields[key][0])
 		}
 	}
 }

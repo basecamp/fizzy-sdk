@@ -1067,10 +1067,10 @@ pub struct CreateCardRequestContent {
     pub image: Option<String>,
     /// `created_at`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub created_at: Option<String>,
+    pub created_at: Option<DateTime>,
     /// `last_active_at`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_active_at: Option<String>,
+    pub last_active_at: Option<DateTime>,
 }
 
 /// `CreateCardResponseContent`, as the model names it.
@@ -1118,7 +1118,7 @@ pub struct CreateCommentRequestContent {
     pub body: String,
     /// `created_at`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub created_at: Option<String>,
+    pub created_at: Option<DateTime>,
 }
 
 /// `CreateCommentResponseContent`, as the model names it.
@@ -2051,7 +2051,7 @@ pub struct UpdateCardRequestContent {
     pub image: Option<String>,
     /// `created_at`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub created_at: Option<String>,
+    pub created_at: Option<DateTime>,
 }
 
 /// `UpdateCardResponseContent`, as the model names it.

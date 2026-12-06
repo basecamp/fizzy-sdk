@@ -944,6 +944,10 @@ module Fizzy
 
     # @generated
     CreateCardRequestContent = Data.define(:title, :board_id, :description, :image, :created_at, :last_active_at) do
+      # @!attribute [r] created_at
+      #   @return [Time, nil] instant (format: date-time, RFC 3339 on the wire)
+      # @!attribute [r] last_active_at
+      #   @return [Time, nil] instant (format: date-time, RFC 3339 on the wire)
       # @param data [Hash] raw JSON response
       def self.from_json(data)
         new(
@@ -951,8 +955,8 @@ module Fizzy
           board_id: data["board_id"],
           description: data["description"],
           image: data["image"],
-          created_at: data["created_at"],
-          last_active_at: data["last_active_at"]
+          created_at: TypeHelpers.parse_instant(data["created_at"], "CreateCardRequestContent.created_at"),
+          last_active_at: TypeHelpers.parse_instant(data["last_active_at"], "CreateCardRequestContent.last_active_at")
         )
       end
 
@@ -1034,11 +1038,13 @@ module Fizzy
 
     # @generated
     CreateCommentRequestContent = Data.define(:body, :created_at) do
+      # @!attribute [r] created_at
+      #   @return [Time, nil] instant (format: date-time, RFC 3339 on the wire)
       # @param data [Hash] raw JSON response
       def self.from_json(data)
         new(
           body: data["body"],
-          created_at: data["created_at"]
+          created_at: TypeHelpers.parse_instant(data["created_at"], "CreateCommentRequestContent.created_at")
         )
       end
 
@@ -2185,13 +2191,15 @@ module Fizzy
 
     # @generated
     UpdateCardRequestContent = Data.define(:title, :description, :image, :created_at) do
+      # @!attribute [r] created_at
+      #   @return [Time, nil] instant (format: date-time, RFC 3339 on the wire)
       # @param data [Hash] raw JSON response
       def self.from_json(data)
         new(
           title: data["title"],
           description: data["description"],
           image: data["image"],
-          created_at: data["created_at"]
+          created_at: TypeHelpers.parse_instant(data["created_at"], "UpdateCardRequestContent.created_at")
         )
       end
 

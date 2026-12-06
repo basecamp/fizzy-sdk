@@ -135,13 +135,13 @@ class GeneratedTypedValuesTest < Minitest::Test
       end
     end
 
-    assert_equal 25, instants.length, instants.inspect
+    assert_equal 29, instants.length, instants.inspect
     assert_includes instants, "Notification.read_at"
-    refute_includes instants, "CreateCardRequestContent.created_at"
+    assert_includes instants, "CreateCardRequestContent.created_at"
   end
 
-  def test_request_side_created_at_stays_a_string
-    assert_equal "2026-01-01T00:00:00Z",
+  def test_request_side_created_at_is_an_instant_too
+    assert_equal Time.utc(2026, 1, 1),
                  types::CreateCardRequestContent.from_json("created_at" => "2026-01-01T00:00:00Z").created_at
   end
 

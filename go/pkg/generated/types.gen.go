@@ -462,14 +462,14 @@ type CreateCardReactionResponseContent = Reaction
 // CreateCardRequestContent defines model for CreateCardRequestContent.
 type CreateCardRequestContent struct {
 	// BoardId The board to create the card on. Required: CardsController finds it unconditionally.
-	BoardId     string `json:"board_id"`
-	CreatedAt   string `json:"created_at,omitempty"`
-	Description string `json:"description,omitempty"`
+	BoardId     string    `json:"board_id"`
+	CreatedAt   time.Time `json:"created_at,omitzero"`
+	Description string    `json:"description,omitempty"`
 
 	// Image The signed blob id of an image uploaded with CreateDirectUpload. A caller that can't make the upload has no value to send here.
-	Image        string `json:"image,omitempty"`
-	LastActiveAt string `json:"last_active_at,omitempty"`
-	Title        string `json:"title"`
+	Image        string    `json:"image,omitempty"`
+	LastActiveAt time.Time `json:"last_active_at,omitzero"`
+	Title        string    `json:"title"`
 }
 
 // CreateCardResponseContent defines model for CreateCardResponseContent.
@@ -495,8 +495,8 @@ type CreateCommentReactionResponseContent = Reaction
 
 // CreateCommentRequestContent defines model for CreateCommentRequestContent.
 type CreateCommentRequestContent struct {
-	Body      string `json:"body"`
-	CreatedAt string `json:"created_at,omitempty"`
+	Body      string    `json:"body"`
+	CreatedAt time.Time `json:"created_at,omitzero"`
 }
 
 // CreateCommentResponseContent defines model for CreateCommentResponseContent.
@@ -917,8 +917,8 @@ type UpdateBoardResponseContent = Board
 
 // UpdateCardRequestContent defines model for UpdateCardRequestContent.
 type UpdateCardRequestContent struct {
-	CreatedAt   string `json:"created_at,omitempty"`
-	Description string `json:"description,omitempty"`
+	CreatedAt   time.Time `json:"created_at,omitzero"`
+	Description string    `json:"description,omitempty"`
 
 	// Image The signed blob id of an image uploaded with CreateDirectUpload. A caller that can't make the upload has no value to send here.
 	Image string `json:"image,omitempty"`

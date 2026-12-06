@@ -225,8 +225,8 @@ module Fizzy
       # @param board_id [String] The board to create the card on. Required: CardsController finds it unconditionally.
       # @param description [String, nil] description
       # @param image [String, nil] The signed blob id of an image uploaded with CreateDirectUpload. A caller that can't make the upload has no value to send here.
-      # @param created_at [String, nil] created at
-      # @param last_active_at [String, nil] last active at
+      # @param created_at [String, nil] created at (RFC3339 (e.g., 2024-12-15T09:00:00Z))
+      # @param last_active_at [String, nil] last active at (RFC3339 (e.g., 2024-12-15T09:00:00Z))
       # @return [Hash] response data
       def create(account_id:, title:, board_id:, description: nil, image: nil, created_at: nil, last_active_at: nil)
         with_operation(service: "cards", operation: "CreateCard", is_mutation: true, resource_id: account_id) do
@@ -250,7 +250,7 @@ module Fizzy
       # @param title [String, nil] title
       # @param description [String, nil] description
       # @param image [String, nil] The signed blob id of an image uploaded with CreateDirectUpload. A caller that can't make the upload has no value to send here.
-      # @param created_at [String, nil] created at
+      # @param created_at [String, nil] created at (RFC3339 (e.g., 2024-12-15T09:00:00Z))
       # @return [Hash] response data
       def update(account_id:, card_number:, title: nil, description: nil, image: nil, created_at: nil)
         with_operation(service: "cards", operation: "UpdateCard", is_mutation: true, resource_id: card_number) do

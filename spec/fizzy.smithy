@@ -1778,9 +1778,9 @@ structure CreateCardInput {
     /// The signed blob id of an image uploaded with CreateDirectUpload. A caller that can't make the upload has no value to send here.
     image: String
 
-    created_at: String
+    created_at: ISO8601Timestamp
 
-    last_active_at: String
+    last_active_at: ISO8601Timestamp
 }
 
 list StringList {
@@ -1844,7 +1844,7 @@ structure UpdateCardInput {
     /// The signed blob id of an image uploaded with CreateDirectUpload. A caller that can't make the upload has no value to send here.
     image: String
 
-    created_at: String
+    created_at: ISO8601Timestamp
 }
 
 structure UpdateCardOutput {
@@ -2176,7 +2176,7 @@ structure CreateCommentInput {
     @required
     body: String
 
-    created_at: String
+    created_at: ISO8601Timestamp
 }
 
 structure CreateCommentOutput {

@@ -59,7 +59,9 @@ export interface CreateCardRequest {
   description?: string;
   /** The signed blob id of an image uploaded with CreateDirectUpload. A caller that can't make the upload has no value to send here. */
   image?: string;
+  /**  (format: RFC3339) */
   createdAt?: string;
+  /**  (format: RFC3339) */
   lastActiveAt?: string;
 }
 
@@ -70,6 +72,7 @@ export interface UpdateCardRequest {
   description?: string;
   /** The signed blob id of an image uploaded with CreateDirectUpload. A caller that can't make the upload has no value to send here. */
   image?: string;
+  /**  (format: RFC3339) */
   createdAt?: string;
 }
 

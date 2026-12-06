@@ -6,14 +6,10 @@ what a Rust consumer needs to know before upgrading.
 
 ## Unreleased
 
-- **Breaking:** a field is an instant (`DateTime`) when `openapi.json` says
-  `format: date-time`, not because its name ends in `_at`. Every response instant keeps
-  `DateTime`; the request bodies' timestamps, which carry no format, become the string
-  the caller writes and are sent as written: `CreateCardRequestContent::created_at` and
-  `last_active_at`, `UpdateCardRequestContent::created_at` and
-  `CreateCommentRequestContent::created_at` are `Option<String>` (were
-  `Option<DateTime>`). Pass `Some(timestamp.to_string())` where you passed
-  `Some(timestamp)`.
+- A field is an instant (`DateTime`) when `openapi.json` says `format: date-time`,
+  not because its name ends in `_at`. Every field that was `DateTime` still is, the
+  request bodies' `created_at`/`last_active_at` included: the spec now marks those
+  `format: date-time` too.
 - **Breaking:** the seven value sets Fizzy declares are open enums, not `String`:
   `CardStatus` (`Card::status`, `NotificationCard::status`, `ActivityEventable::status`),
   `UserRole` (`User::role`, `BoardAccessUser::role`), `BoardInvolvement`

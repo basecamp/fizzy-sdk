@@ -1516,7 +1516,9 @@ export interface components {
             description?: string;
             /** @description The signed blob id of an image uploaded with CreateDirectUpload. A caller that can't make the upload has no value to send here. */
             image?: string;
+            /** Format: date-time */
             created_at?: string;
+            /** Format: date-time */
             last_active_at?: string;
         };
         CreateCardResponseContent: components["schemas"]["Card"];
@@ -1532,6 +1534,7 @@ export interface components {
         CreateCommentReactionResponseContent: components["schemas"]["Reaction"];
         CreateCommentRequestContent: {
             body: string;
+            /** Format: date-time */
             created_at?: string;
         };
         CreateCommentResponseContent: components["schemas"]["Comment"];
@@ -1798,6 +1801,7 @@ export interface components {
             description?: string;
             /** @description The signed blob id of an image uploaded with CreateDirectUpload. A caller that can't make the upload has no value to send here. */
             image?: string;
+            /** Format: date-time */
             created_at?: string;
         };
         UpdateCardResponseContent: components["schemas"]["Card"];

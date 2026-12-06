@@ -12791,10 +12791,12 @@
             "description": "The signed blob id of an image uploaded with CreateDirectUpload. A caller that can't make the upload has no value to send here."
           },
           "created_at": {
-            "type": "string"
+            "type": "string",
+            "format": "date-time"
           },
           "last_active_at": {
-            "type": "string"
+            "type": "string",
+            "format": "date-time"
           }
         },
         "required": [
@@ -12844,7 +12846,8 @@
             "type": "string"
           },
           "created_at": {
-            "type": "string"
+            "type": "string",
+            "format": "date-time"
           }
         },
         "required": [
@@ -13747,7 +13750,8 @@
             "description": "The signed blob id of an image uploaded with CreateDirectUpload. A caller that can't make the upload has no value to send here."
           },
           "created_at": {
-            "type": "string"
+            "type": "string",
+            "format": "date-time"
           }
         }
       },
