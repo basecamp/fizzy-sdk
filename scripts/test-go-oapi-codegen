@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+#
+# The two steps scripts/go-oapi-codegen takes before oapi-codegen reads
+# openapi.json:
+#   - scripts/collapse-open-enums meets conformance/open-enum-collapse.json,
+#     the contract every generator's open-enum collapse meets: wrapped
+#     collapses to collapsed exactly (key order included), collapsed is left as
+#     it is, and every refused shape is refused, naming its schema.
+#   - the wire-format check refuses format: date and x-fizzy-date-or-date-time,
+#     which have no Go mapping yet, and accepts format: date-time and the
+#     current openapi.json.
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+CONTRACT="$ROOT/conformance/open-enum-collapse.json"
+COLLAPSE="$ROOT/scripts/collapse-open-enums"
+CODEGEN="$ROOT/scripts/go-oapi-codegen"
+work="$(mktemp -d)"
+trap 'rm -rf "${work:?}"' EXIT
+fail=0
+
+jq '.wrapped' "$CONTRACT" > "$work/wrapped.json"
+jq '.collapsed' "$CONTRACT" > "$work/collapsed.json"
+
+"$COLLAPSE" "$work/wrapped.json" "$work/out.json"
+if [[ "$(jq -c . "$work/out.json")" != "$(jq -c . "$work/collapsed.json")" ]]; then
+  echo "FAIL: wrapped does not collapse to collapsed (key order included)" >&2; fail=1
+fi
+"$COLLAPSE" "$work/collapsed.json" "$work/again.json"
+if [[ "$(jq -c . "$work/again.json")" != "$(jq -c . "$work/collapsed.json")" ]]; then
+  echo "FAIL: the collapsed form is not left as it is" >&2; fail=1
+fi
+
+count=$(jq '.refused | length' "$CONTRACT")
+[[ "$count" -gt 0 ]] || { echo "FAIL: the contract refuses nothing" >&2; exit 1; }
+for i in $(seq 0 $((count - 1))); do
+  why=$(jq -r ".refused[$i].why" "$CONTRACT")
+  jq ".refused[$i].schema" "$CONTRACT" > "$work/bad.json"
+  if out=$("$COLLAPSE" --schema "$work/bad.json" 2>&1); then
+    echo "FAIL: accepted a malformed wrapper ($why)" >&2; fail=1
+  elif [[ "$out" != *Bad* ]]; then
+    echo "FAIL: refusal does not name the schema ($why): $out" >&2; fail=1
+  fi
+done
+
+# The real document collapses, and every open enum in it comes out collapsed.
+"$COLLAPSE" "$ROOT/openapi.json" "$work/openapi.json"
+wrapped_left=$(jq '[.components.schemas[] | select(.["x-fizzy-open-enum"] == true and (has("anyOf") or (.enum | length) == 0))] | length' "$work/openapi.json")
+open_enums=$(jq '[.components.schemas[] | select(.["x-fizzy-open-enum"] == true)] | length' "$work/openapi.json")
+if [[ "$wrapped_left" -ne 0 || "$open_enums" -eq 0 ]]; then
+  echo "FAIL: openapi.json collapsed to $open_enums open enums, $wrapped_left still wrapped" >&2; fail=1
+fi
+
+# Wire formats.
+doc() { # $1: a property schema, as JSON
+  jq -n --argjson p "$1" '{openapi: "3.1.0", paths: {}, components: {schemas: {Thing: {type: "object", properties: {when: $p}}}}}'
+}
+doc '{"type": "string", "format": "date-time"}' > "$work/instant.json"
+if ! "$CODEGEN" --check-formats "$work/instant.json" 2>/dev/null; then
+  echo "FAIL: refused format: date-time" >&2; fail=1
+fi
+if ! "$CODEGEN" --check-formats "$ROOT/openapi.json"; then
+  echo "FAIL: refused the current openapi.json" >&2; fail=1
+fi
+refuse() { # $1: label, $2: document, $3: text the refusal must carry, $4: where
+  if out=$("$CODEGEN" --check-formats "$2" 2>&1); then
+    echo "FAIL: accepted $1" >&2; fail=1
+  elif [[ "$out" != *"$3"* || "$out" != *"$4"* ]]; then
+    echo "FAIL: refusal of $1 does not say why and where: $out" >&2; fail=1
+  fi
+}
+doc '{"type": "string", "format": "date"}' > "$work/date.json"
+refuse "format: date" "$work/date.json" "format: date has no Go mapping yet" "components.schemas.Thing.properties.when"
+doc '{"type": "string", "x-fizzy-date-or-date-time": true}' > "$work/either.json"
+refuse "x-fizzy-date-or-date-time" "$work/either.json" "x-fizzy-date-or-date-time has no Go mapping yet" "components.schemas.Thing.properties.when"
+jq '.paths["/things"].get.parameters = [{name: "on", in: "query", schema: {type: "string", format: "date"}}] | .components.schemas.Thing.properties.when = {type: "string"}' "$work/date.json" > "$work/param.json"
+refuse "format: date on a query parameter" "$work/param.json" "format: date has no Go mapping yet" "paths./things.get.parameters.0.schema"
+# The full entry point refuses before oapi-codegen runs.
+if out=$("$CODEGEN" /dev/null "$work/date.json" 2>&1); then
+  echo "FAIL: go-oapi-codegen ran over format: date" >&2; fail=1
+elif [[ "$out" != *"format: date has no Go mapping yet"* ]]; then
+  echo "FAIL: go-oapi-codegen refused format: date without saying why: $out" >&2; fail=1
+fi
+
+[[ $fail -eq 0 ]] && echo "go-oapi-codegen: collapse meets the contract ($count refusals); wire formats refused as they should be"
+exit $fail

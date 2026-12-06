@@ -24,3 +24,15 @@ actions:
     update:
       x-omitempty: false
       x-omitzero: true
+  - target: $.components.schemas.*.properties[?(@.format == 'date-time')]
+    description: >-
+      Tag every instant omitzero instead of omitempty. format: date-time is time.Time,
+      and prefer-skip-optional-pointer makes an optional one a plain time.Time, which
+      omitempty never drops: an absent last_active_at or read_at would re-marshal as
+      0001-01-01T00:00:00Z. omitzero drops the zero time, so absent stays absent, and a
+      JSON null (which time.Time decodes as the zero time) re-marshals as absent too.
+      Required instants take it as well (the filter can't see the parent's required
+      set); the server always sends them.
+    update:
+      x-omitempty: false
+      x-omitzero: true

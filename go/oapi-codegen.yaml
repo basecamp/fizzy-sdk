@@ -9,6 +9,11 @@ generate:
   client: false
   models: true
   embedded-spec: false
+compatibility:
+  # Every enum constant is <Type><Value> (generated.CardStatusPublished,
+  # generated.UserRoleAdmin), so values two enums share never collide and a
+  # value added later never renames an existing constant.
+  always-prefix-enum-values: true
 output-options:
   skip-fmt: false
   skip-prune: false

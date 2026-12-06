@@ -125,11 +125,16 @@ sync-status:
 # Go SDK (delegates to go/Makefile)
 #---
 
-.PHONY: go-generate-services go-test go-lint go-check go-clean go-check-drift
+.PHONY: go-generate-services go-codegen-test go-test go-lint go-check go-clean go-check-drift
 
 go-generate-services:
 	@echo "==> Generating Go services..."
 	cd go && go run ./cmd/generate-services/
+
+# The open-enum collapse and wire-format refusal go generate runs before oapi-codegen.
+go-codegen-test:
+	@echo "==> Testing Go codegen inputs..."
+	./scripts/test-go-oapi-codegen
 
 go-test:
 	@$(MAKE) -C go test
@@ -137,7 +142,7 @@ go-test:
 go-lint:
 	@$(MAKE) -C go lint
 
-go-check:
+go-check: go-codegen-test
 	@$(MAKE) -C go check
 
 go-clean:
@@ -497,6 +502,7 @@ help:
 	@echo "  go-generate-services Generate service files from openapi.json"
 	@echo "  go-test              Run Go tests"
 	@echo "  go-lint              Run Go linter"
+	@echo "  go-codegen-test      Test the open-enum collapse and wire-format refusal before oapi-codegen"
 	@echo "  go-check             Run all Go checks"
 	@echo "  go-check-drift       Check service layer drift vs generated client"
 	@echo "  go-clean             Remove Go build artifacts"
