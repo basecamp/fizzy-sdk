@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -99,6 +100,9 @@ type ExecResult struct {
 	// origin is the client's configured base-URL origin, substituted for
 	// "{origin}" in expected responseMeta values.
 	origin string
+	// decoded is the SDK's typed result, for responseBody assertions; nil
+	// when the case was not run through a typed read.
+	decoded any
 }
 
 // RequestRecord captures details about a request made to the mock server.
@@ -582,6 +586,10 @@ func executeOperation(tc TestCase, serverURL string) *ExecResult {
 		accountID = paramStr(v)
 	}
 
+	if hasResponseBodyAssertions(tc) {
+		return executeTyped(ctx, client, tc, accountID)
+	}
+
 	if strings.HasSuffix(tc.Operation, "Page") {
 		origin := strings.TrimSuffix(baseURL, "/")
 		result := executePage(ctx, client, tc, origin)
@@ -772,6 +780,133 @@ func typedBody(raw map[string]any, dst any) (any, error) {
 		return nil, fmt.Errorf("request body doesn't fit %T: %w", dst, err)
 	}
 	return dst, nil
+}
+
+// hasResponseBodyAssertions reports whether a case reads the SDK's decoded
+// result, which only a typed read produces.
+func hasResponseBodyAssertions(tc TestCase) bool {
+	for _, a := range tc.Assertions {
+		if a.Type == "responseBody" {
+			return true
+		}
+	}
+	return false
+}
+
+// typedReads run an operation through its generated service method, so a
+// responseBody assertion sees what the SDK's model decoded rather than the
+// raw body. A case asserting responseBody on an operation missing here fails.
+var typedReads = map[string]func(ctx context.Context, account *fizzy.AccountClient, p map[string]any) (any, *fizzy.Response, error){
+	"GetCard": func(ctx context.Context, account *fizzy.AccountClient, p map[string]any) (any, *fizzy.Response, error) {
+		return account.Cards().Get(ctx, paramStr(p["cardNumber"]))
+	},
+	"GetUser": func(ctx context.Context, account *fizzy.AccountClient, p map[string]any) (any, *fizzy.Response, error) {
+		return account.Users().Get(ctx, paramStr(p["userId"]))
+	},
+	"GetAccountExport": func(ctx context.Context, account *fizzy.AccountClient, p map[string]any) (any, *fizzy.Response, error) {
+		return account.Account().GetExport(ctx, paramStr(p["exportId"]))
+	},
+	"GetNotificationSettings": func(ctx context.Context, account *fizzy.AccountClient, _ map[string]any) (any, *fizzy.Response, error) {
+		return account.Notifications().GetSettings(ctx)
+	},
+}
+
+// executeTyped runs a case through typedReads and keeps the decoded model.
+func executeTyped(ctx context.Context, client *fizzy.Client, tc TestCase, accountID string) *ExecResult {
+	read, ok := typedReads[tc.Operation]
+	if !ok {
+		return &ExecResult{fixtureErr: fmt.Errorf("responseBody needs a typed read; the Go runner has none for %q (add it to typedReads)", tc.Operation)}
+	}
+	if accountID == "" {
+		return &ExecResult{fixtureErr: fmt.Errorf("typed read %q needs an accountId path parameter", tc.Operation)}
+	}
+	if noRetryOps[tc.Operation] {
+		ctx = fizzy.WithNoRetry(ctx)
+	}
+	decoded, resp, err := read(ctx, client.ForAccount(accountID), tc.PathParams)
+	if err != nil {
+		return &ExecResult{resp: resp, err: err}
+	}
+	return &ExecResult{resp: resp, decoded: decoded}
+}
+
+// responseBodyAt re-serializes the decoded result to JSON and reads the
+// dot-separated path in it (a number indexes an array).
+func responseBodyAt(decoded any, path string) (any, error) {
+	encoded, err := json.Marshal(decoded)
+	if err != nil {
+		return nil, fmt.Errorf("re-encode the decoded result: %w", err)
+	}
+	var cur any
+	if err := json.Unmarshal(encoded, &cur); err != nil {
+		return nil, err
+	}
+	if path == "" {
+		return cur, nil
+	}
+	for _, key := range strings.Split(path, ".") {
+		switch node := cur.(type) {
+		case map[string]any:
+			v, ok := node[key]
+			if !ok {
+				return nil, fmt.Errorf("%q: no key %q in the re-encoded result", path, key)
+			}
+			cur = v
+		case []any:
+			var i int
+			if _, err := fmt.Sscanf(key, "%d", &i); err != nil || i < 0 || i >= len(node) || fmt.Sprint(i) != key {
+				return nil, fmt.Errorf("%q: %q is not an index of a %d-element array", path, key, len(node))
+			}
+			cur = node[i]
+		default:
+			return nil, fmt.Errorf("%q: %q reads into a %T", path, key, cur)
+		}
+	}
+	return cur, nil
+}
+
+// bodyValueEqual compares a responseBody value with its expectation. Two
+// RFC 3339 strings compare as instants, since the Go SDK decodes instants
+// into time.Time and re-encodes them in its own spelling of the same moment
+// (Z for +00:00, no .000). Anything else compares as JSON values.
+func bodyValueEqual(expected, actual any) bool {
+	if es, ok := expected.(string); ok {
+		if as, ok := actual.(string); ok {
+			et, eerr := time.Parse(time.RFC3339Nano, es)
+			at, aerr := time.Parse(time.RFC3339Nano, as)
+			if eerr == nil && aerr == nil {
+				return et.Equal(at)
+			}
+		}
+	}
+	return reflect.DeepEqual(normalizeNumbers(expected), normalizeNumbers(actual))
+}
+
+// normalizeNumbers makes every JSON number a float64, so json.Number and
+// float64 decodings of the same number compare equal.
+func normalizeNumbers(v any) any {
+	switch x := v.(type) {
+	case json.Number:
+		f, err := x.Float64()
+		if err != nil {
+			return x.String()
+		}
+		return f
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, e := range x {
+			out[k] = normalizeNumbers(e)
+		}
+		return out
+	case []any:
+		out := make([]any, len(x))
+		for i, e := range x {
+			out[i] = normalizeNumbers(e)
+		}
+		return out
+	default:
+		return v
+	}
 }
 
 // executeSingle handles non-list operations (GET, POST, PATCH, PUT, DELETE).
@@ -1095,6 +1230,19 @@ func checkAssertion(tc TestCase, a Assertion, result *ExecResult, records []Requ
 		return assertPass
 
 	case "responseBody":
+		if result.decoded == nil {
+			fmt.Printf("    ASSERT FAIL [responseBody]: no decoded result (err=%v)\n", result.err)
+			return assertFail
+		}
+		actual, err := responseBodyAt(result.decoded, a.Path)
+		if err != nil {
+			fmt.Printf("    ASSERT FAIL [responseBody]: %v\n", err)
+			return assertFail
+		}
+		if !bodyValueEqual(a.Expected, actual) {
+			fmt.Printf("    ASSERT FAIL [responseBody]: %s expected %v, got %v\n", a.Path, a.Expected, actual)
+			return assertFail
+		}
 		return assertPass
 
 	case "errorMessage":

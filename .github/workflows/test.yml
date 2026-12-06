@@ -27,6 +27,8 @@ jobs:
           go-version-file: 'go/go.mod'
       - name: Check service drift
         run: ./scripts/check-service-drift.sh
+      - name: Test codegen inputs (open-enum collapse, wire formats)
+        run: ./scripts/test-go-oapi-codegen
       - name: Check type freshness
         run: |
           cd go && go generate ./...
