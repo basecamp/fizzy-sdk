@@ -377,6 +377,39 @@ fn a_date_or_instant_is_refused_until_it_has_a_rust_type() {
     );
 }
 
+/// A query parameter or a request member is refused as surely as a model field: the
+/// document is walked whole before anything is built.
+#[test]
+fn an_unmapped_format_is_found_anywhere_in_the_document() {
+    let doc: serde_json::Value = serde_json::json!({
+        "paths": {"/cards.json": {"get": {"parameters": [
+            {"name": "since", "in": "query", "schema": {"type": "string", "format": "date"}}
+        ]}}},
+        "components": {"schemas": {"CreateThingRequestContent": {"properties": {
+            "due": {"type": "string", "x-fizzy-date-or-date-time": true},
+            "at": {"type": "string", "format": "date-time"}
+        }}}}
+    });
+    let mut problems = Vec::new();
+    fizzy_sdk_generator::model::unmapped_wire_formats(&doc, "", &mut problems);
+    assert_eq!(problems.len(), 2, "{problems:?}");
+    assert!(
+        problems[0].starts_with(
+            "components.schemas.CreateThingRequestContent.properties.due: x-fizzy-date-or-date-time"
+        ),
+        "{}",
+        problems[0]
+    );
+    assert!(
+        problems[1].starts_with(
+            "paths./cards.json.get.parameters[0].schema: format: date has no Rust mapping"
+        ),
+        "{}",
+        problems[1]
+    );
+    assert!(fizzy_sdk_generator::model::refuse_unmapped_wire_formats(&doc).is_err());
+}
+
 #[test]
 fn an_instant_is_read_from_the_format_alone() {
     let model = build(

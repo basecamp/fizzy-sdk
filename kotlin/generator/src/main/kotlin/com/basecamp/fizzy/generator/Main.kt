@@ -41,7 +41,12 @@ fun main(args: Array<String>) {
     val json = Json { ignoreUnknownKeys = true }
     // openapi.json writes each open enum as anyOf [{type, enum}, {type}]; this
     // generator reads it back as one enum (conformance/open-enum-collapse.json).
-    val spec = collapseOpenEnums(json.parseToJsonElement(openapiFile.readText()) as JsonObject)
+    val document = json.parseToJsonElement(openapiFile.readText()) as JsonObject
+    // A date or date-or-instant anywhere in the document has no Kotlin mapping
+    // yet; refuse it before anything is parsed or any output is cleaned.
+    val formatProblems = wireFormatProblems(document)
+    require(formatProblems.isEmpty()) { formatProblems.joinToString("\n") }
+    val spec = collapseOpenEnums(document)
     val behaviorModel = json.parseToJsonElement(behaviorFile.readText()) as JsonObject
 
     // Parse, and refuse colliding page siblings before anything on disk is

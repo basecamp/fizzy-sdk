@@ -42,6 +42,32 @@ module WireFormats
     end
   end
 
+  # Every place in the document that carries a wire format with no Ruby
+  # mapping, as one "location: problem" line each; empty when there is none.
+  # The whole document is walked (component schemas, request bodies and
+  # inline parameter schemas alike), so a query parameter or a request member
+  # can't slip through as a String where only response models are checked.
+  # Both generators stop on any before they write a file.
+  def unmapped_wire_formats(doc, location = "")
+    case doc
+    when Array
+      doc.each_with_index.flat_map { |item, i| unmapped_wire_formats(item, "#{location}[#{i}]") }
+    when Hash
+      own = (problem = unmapped_wire_format(doc)) ? [ "#{location}: #{problem}" ] : []
+      own + doc.keys.sort.flat_map do |key|
+        unmapped_wire_formats(doc[key], location.empty? ? key : "#{location}.#{key}")
+      end
+    else
+      []
+    end
+  end
+
+  # Raises ArgumentError listing every unmapped wire format in the document.
+  def refuse_unmapped_wire_formats(doc)
+    problems = unmapped_wire_formats(doc)
+    raise ArgumentError, problems.join("\n") unless problems.empty?
+  end
+
   # The document with every component open enum read back as one enum.
   # openapi.json writes an open enum as `anyOf: [{type, enum}, {type}]` beside
   # `x-fizzy-open-enum: true`, the form generators outside this repo decode a

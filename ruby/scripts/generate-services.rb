@@ -127,7 +127,11 @@ class ServiceGenerator
   def initialize(openapi_path, behavior_model_path: nil)
     # Open enums read back as one enum, whichever form openapi.json writes them
     # in (WireFormats.collapse_open_enums); a malformed wrapper raises.
-    @openapi = WireFormats.collapse_open_enums(JSON.parse(File.read(openapi_path)))
+    doc = JSON.parse(File.read(openapi_path))
+    # A date or date-or-instant anywhere in the document has no Ruby mapping
+    # yet; refuse it before anything is written.
+    WireFormats.refuse_unmapped_wire_formats(doc)
+    @openapi = WireFormats.collapse_open_enums(doc)
     @schemas = @openapi.dig('components', 'schemas') || {}
     behavior_model_path ||= File.join(File.dirname(openapi_path), 'behavior-model.json')
     @behavior_model = File.exist?(behavior_model_path) ? JSON.parse(File.read(behavior_model_path)) : {}

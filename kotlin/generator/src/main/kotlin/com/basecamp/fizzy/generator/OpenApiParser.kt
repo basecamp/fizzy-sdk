@@ -6,6 +6,30 @@ import kotlinx.serialization.json.*
 internal const val DATE_OR_DATE_TIME = "x-fizzy-date-or-date-time"
 
 /**
+ * Every place in the document that carries a wire format with no Kotlin mapping
+ * (`format: date`, or the date-or-instant marker), as one "location: problem"
+ * line each; empty when there is none. The whole document is walked (component
+ * schemas, request bodies and inline parameter schemas alike), so a query
+ * parameter can't slip through as a String where only response models are
+ * checked. Main stops on any before it parses or cleans anything.
+ */
+internal fun wireFormatProblems(element: JsonElement, location: String = ""): List<String> = when (element) {
+    is JsonArray -> element.flatMapIndexed { i, item -> wireFormatProblems(item, "$location[$i]") }
+    is JsonObject -> buildList {
+        if ((element["format"] as? JsonPrimitive)?.takeIf { it.isString }?.content == "date") {
+            add("$location: format: date has no Kotlin mapping yet; port basecamp-sdk's CalendarDate when Fizzy renders one")
+        }
+        if (element.containsKey(DATE_OR_DATE_TIME)) {
+            add("$location: $DATE_OR_DATE_TIME has no Kotlin mapping yet; port basecamp-sdk's FlexibleTime when Fizzy renders one")
+        }
+        for (key in element.keys.sorted()) {
+            addAll(wireFormatProblems(element.getValue(key), if (location.isEmpty()) key else "$location.$key"))
+        }
+    }
+    else -> emptyList()
+}
+
+/**
  * Parses the OpenAPI spec JSON into structured data.
  */
 class OpenApiParser(private val root: JsonObject) {

@@ -442,6 +442,55 @@ fn field_type(name: &str, property: &Value, naming: &Naming) -> Result<FieldType
 /// field-name suffix, so a request's unformatted `created_at` stays the string the caller
 /// wrote. A calendar date and a date-or-instant have no Rust type here yet, since Fizzy
 /// renders neither; one arriving is refused rather than read as a plain string.
+/// Every place in the document that carries a wire format with no Rust mapping
+/// (`format: date`, or `x-fizzy-date-or-date-time`), as one "location: problem" line each.
+/// The whole document is walked (component schemas, request bodies and inline parameter
+/// schemas alike), so a query parameter can't slip through as a `String` where only
+/// model fields are checked. `render_inputs` stops on any before it builds anything.
+pub fn unmapped_wire_formats(value: &Value, location: &str, problems: &mut Vec<String>) {
+    match value {
+        Value::Array(items) => {
+            for (i, item) in items.iter().enumerate() {
+                unmapped_wire_formats(item, &format!("{location}[{i}]"), problems);
+            }
+        }
+        Value::Object(object) => {
+            if object.get("format").and_then(Value::as_str) == Some("date") {
+                problems.push(format!(
+                    "{location}: format: date has no Rust mapping yet; port basecamp-sdk's CalendarDate when Fizzy renders one"
+                ));
+            }
+            if object.contains_key("x-fizzy-date-or-date-time") {
+                problems.push(format!(
+                    "{location}: x-fizzy-date-or-date-time has no Rust mapping yet; port basecamp-sdk's FlexibleTime when Fizzy renders one"
+                ));
+            }
+            let mut keys: Vec<&String> = object.keys().collect();
+            keys.sort();
+            for key in keys {
+                let next = if location.is_empty() {
+                    key.clone()
+                } else {
+                    format!("{location}.{key}")
+                };
+                unmapped_wire_formats(&object[key], &next, problems);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Refuses a document carrying any wire format with no Rust mapping, naming every place.
+pub fn refuse_unmapped_wire_formats(openapi: &Value) -> Result<(), String> {
+    let mut problems = Vec::new();
+    unmapped_wire_formats(openapi, "", &mut problems);
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems.join("\n"))
+    }
+}
+
 fn string_type(name: &str, property: &Value, format: Option<&str>) -> Result<FieldType, String> {
     if property.get("x-fizzy-sensitive").is_some() || format == Some("password") {
         Ok(FieldType::SensitiveString)

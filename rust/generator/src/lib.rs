@@ -79,6 +79,7 @@ pub fn render_inputs(
     names: &Path,
 ) -> Result<BTreeMap<PathBuf, String>, String> {
     let openapi = read_json(openapi)?;
+    model::refuse_unmapped_wire_formats(&openapi)?;
     let behavior = read_json(behavior)?;
     let names = read(names)?;
     let naming = Naming::parse(&names)?;

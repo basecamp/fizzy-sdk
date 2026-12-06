@@ -32,6 +32,30 @@ class WireFormatsTest < Minitest::Test
     assert_nil WireFormats.unmapped_wire_format("type" => "string")
   end
 
+  # A query parameter or a request member is refused as surely as a response
+  # model's member: the walk covers the whole document.
+  def test_unmapped_formats_are_found_anywhere_in_the_document
+    doc = {
+      "paths" => { "/cards.json" => { "get" => { "parameters" => [
+        { "name" => "since", "in" => "query", "schema" => { "type" => "string", "format" => "date" } }
+      ] } } },
+      "components" => { "schemas" => {
+        "CreateThingRequestContent" => { "properties" => {
+          "due" => { "type" => "string", "x-fizzy-date-or-date-time" => true },
+          "at" => { "type" => "string", "format" => "date-time" }
+        } }
+      } }
+    }
+
+    problems = WireFormats.unmapped_wire_formats(doc)
+
+    assert_equal 2, problems.length, problems.inspect
+    assert_match(/\Acomponents\.schemas\.CreateThingRequestContent\.properties\.due: x-fizzy-date-or-date-time/, problems[0])
+    assert_match(%r{\Apaths\./cards\.json\.get\.parameters\[0\]\.schema: format: date has no Ruby mapping}, problems[1])
+    assert_raises(ArgumentError) { WireFormats.refuse_unmapped_wire_formats(doc) }
+    assert_empty WireFormats.unmapped_wire_formats(JSON.parse(File.read(File.expand_path("../../openapi.json", __dir__))))
+  end
+
   def test_enum_ref_name_resolves_only_enum_components
     schemas = {
       "CardStatus" => { "type" => "string", "enum" => %w[drafted] },

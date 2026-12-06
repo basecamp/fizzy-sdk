@@ -159,7 +159,9 @@ class OpenEnumTest {
         var dir: File? = File("").absoluteFile
         while (dir != null && !File(dir, "openapi.json").isFile) dir = dir.parentFile
         requireNotNull(dir) { "openapi.json not found above the working directory" }
-        val spec = collapseOpenEnums(Json.parseToJsonElement(File(dir, "openapi.json").readText()).jsonObject)
+        val document = Json.parseToJsonElement(File(dir, "openapi.json").readText()).jsonObject
+        assertEquals(emptyList(), wireFormatProblems(document))
+        val spec = collapseOpenEnums(document)
         val a = OpenApiParser(spec)
         val enums = a.openEnumSchemas().map { it.first }
         assertEquals(
@@ -176,4 +178,38 @@ class OpenEnumTest {
         val notification = ModelEmitter(a).generateModel("Notification", "Notification")!!
         assertTrue("@SerialName(\"read_at\") val readAt: Instant? = null" in notification, notification)
     }
+
+    @Test
+    fun aDateFormatAnywhereInTheDocumentIsFound() {
+        val doc = buildJsonObject {
+            putJsonObject("paths") {
+                putJsonObject("/cards.json") {
+                    putJsonObject("get") {
+                        putJsonArray("parameters") {
+                            addJsonObject {
+                                put("name", "since")
+                                put("in", "query")
+                                putJsonObject("schema") { put("type", "string"); put("format", "date") }
+                            }
+                        }
+                    }
+                }
+            }
+            putJsonObject("components") {
+                putJsonObject("schemas") {
+                    putJsonObject("CreateThingRequestContent") {
+                        putJsonObject("properties") {
+                            putJsonObject("due") { put("type", "string"); put(DATE_OR_DATE_TIME, true) }
+                            putJsonObject("at") { put("type", "string"); put("format", "date-time") }
+                        }
+                    }
+                }
+            }
+        }
+        val problems = wireFormatProblems(doc)
+        assertEquals(2, problems.size, problems.toString())
+        assertTrue(problems[0].startsWith("components.schemas.CreateThingRequestContent.properties.due: $DATE_OR_DATE_TIME"), problems[0])
+        assertTrue(problems[1].startsWith("paths./cards.json.get.parameters[0].schema: format: date has no Kotlin mapping"), problems[1])
+    }
+
 }
