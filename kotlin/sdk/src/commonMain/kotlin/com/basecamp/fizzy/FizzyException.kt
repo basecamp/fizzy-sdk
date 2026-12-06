@@ -42,6 +42,13 @@ sealed class FizzyException(
 
     /** Authentication error (401), or a credential refused before it was sent (no status). */
     class Auth : FizzyException {
+        /**
+         * Kept explicit: the primary constructor this class had, all of whose parameters
+         * had defaults, gave JVM callers a no-argument constructor, and a secondary
+         * constructor does not.
+         */
+        constructor() : this("Authentication required")
+
         constructor(
             message: String = "Authentication required",
             hint: String? = "Check your access token or session cookie",

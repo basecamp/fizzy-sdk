@@ -336,9 +336,9 @@ module Fizzy
 
       start_time = Process.clock_gettime(Process::CLOCK_MONOTONIC)
 
-      headers = authenticated_headers(info, start_time)
       failure = nil
       result = begin
+        headers = authenticated_headers(info, start_time)
         response = @faraday.run_request(method, url, body, headers) do |req|
           req.params.merge!(params) if params.any?
         end
@@ -374,9 +374,14 @@ module Fizzy
 
     # request_headers, with a failure to build them (the SDK's refusal of a
     # value, a token provider's own error) reported to on_request_end, so the
-    # request's start is always paired with its end. Re-raised as it was.
+    # request's start is paired with its end. Re-raised as it was. A Faraday
+    # error (a provider fetching its token over Faraday) is left to the
+    # caller's rescue, which maps, scrubs and reports it as it maps any
+    # transport failure of the request.
     def authenticated_headers(info, start_time)
       request_headers
+    rescue Faraday::Error
+      raise
     rescue StandardError => e
       duration = Process.clock_gettime(Process::CLOCK_MONOTONIC) - start_time
       @hooks.on_request_end(info, RequestResult.new(duration: duration, error: e))
@@ -396,12 +401,20 @@ module Fizzy
       # that carries CR, LF or NUL is refused here first, as an auth error that
       # names no value, keeps no cause and has no status: nothing was sent, so
       # there is no 401 to refresh on.
-      if headers.any? { |name, value| before[name] != value && value.to_s.b.match?(UNSENDABLE_VALUE) }
+      # An array is judged as Faraday sends it, joined.
+      if headers.any? { |name, value| before[name] != value && sent_form(value).b.match?(UNSENDABLE_VALUE) }
+        # cause: nil, or a refusal raised while the caller rescues something
+        # would take that as Ruby's own cause.
         raise Fizzy::AuthError.new("auth strategy set a header that is not a valid header value", \
-          hint: "Check the access token or session value for a stray control character", http_status: nil)
+          hint: "Check the access token or session value for a stray control character", http_status: nil), cause: nil
       end
 
       headers
+    end
+
+    # A header value as Faraday writes it: an array joined with ", ".
+    def sent_form(value)
+      value.respond_to?(:to_ary) ? value.to_ary.join(", ") : value.to_s
     end
 
     # What request_headers refuses in a value the auth strategy set.
@@ -413,9 +426,9 @@ module Fizzy
 
       start_time = Process.clock_gettime(Process::CLOCK_MONOTONIC)
 
-      headers = authenticated_headers(info, start_time).merge("Content-Type" => content_type)
       failure = nil
       result = begin
+        headers = authenticated_headers(info, start_time).merge("Content-Type" => content_type)
         response = @faraday.run_request(method, url, body, headers)
 
         duration = Process.clock_gettime(Process::CLOCK_MONOTONIC) - start_time

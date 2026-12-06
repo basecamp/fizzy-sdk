@@ -153,6 +153,44 @@ class FizzyCredentialRefusalTest < Minitest::Test
     assert_equal "provider failed", error.message
   end
 
+  # A strategy may set an array, which Faraday joins; the joined value is judged.
+  def test_an_array_value_is_judged_as_it_is_sent
+    arrays = Class.new do
+      include Fizzy::AuthStrategy
+
+      def authenticate(headers) = headers["Cookie"] = [ "a=b", "c=x\0#{SECRET}" ]
+    end
+    assert_refused assert_raises(Exception) { http(auth: arrays.new).get("/999/boards.json") }, "array"
+    assert_equal 0, @listener.requests
+  end
+
+  # Raised while the caller is rescuing something, the refusal still keeps no
+  # cause: Ruby would otherwise attach the error being rescued.
+  def test_the_refusal_takes_no_cause_from_the_callers_rescue
+    client = http(auth: Fizzy::BearerAuth.new(Provider.new("x\n#{SECRET}")))
+    error = begin
+      raise ArgumentError, "the caller's own"
+    rescue ArgumentError
+      assert_raises(Exception) { client.get("/999/boards.json") }
+    end
+    assert_refused error, "under a rescue"
+  end
+
+  # A provider that fetches its token over Faraday and fails is a transport
+  # failure of the request, mapped and scrubbed as it was before this check
+  # moved: not a raw Faraday error carrying the provider's own request.
+  def test_a_providers_faraday_failure_is_still_a_network_error
+    provider = Provider.new(lambda {
+      raise Faraday::ConnectionFailed.new("refused", { request: { headers: { "Authorization" => "Basic #{SECRET}" } } })
+    })
+    hooks = Recorder.new
+
+    error = assert_raises(Fizzy::NetworkError) { http(auth: Fizzy::BearerAuth.new(provider), hooks: hooks).get("/999/boards.json") }
+
+    refute_includes renderings(error), SECRET
+    assert_equal hooks.starts, hooks.ends.size
+  end
+
   def test_a_sendable_credential_is_sent
     response = http(auth: Fizzy::BearerAuth.new(Provider.new("abc"))).get("/999/boards.json")
 

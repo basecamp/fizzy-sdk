@@ -231,6 +231,8 @@ func (t *loggingTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	resp, err := t.inner.RoundTrip(req)
 	if err == nil {
 		if refused := refuseUnparsableRedirect(req, resp); refused != nil {
+			// The hooks still see the status the server answered with.
+			result.StatusCode = resp.StatusCode
 			resp, err = nil, refused
 		}
 	}

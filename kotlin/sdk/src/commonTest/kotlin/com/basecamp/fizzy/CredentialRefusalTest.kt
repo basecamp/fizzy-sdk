@@ -9,7 +9,6 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
-import kotlin.test.assertTrue
 
 /**
  * A credential Ktor refuses as a header value must not reach the error. Ktor's
@@ -100,22 +99,35 @@ class CredentialRefusalTest {
 
     // A provider whose own request Ktor refused is not taken for a refused
     // credential either: only BearerAuth's header write is judged, so the
-    // provider's failure reaches the caller as any other provider failure does.
+    // provider's failure is classified as any other provider failure is. Its
+    // header may be a credential of the provider's own, so Ktor's quoting of it
+    // reaches neither the error nor the hooks.
     @Test
     fun aProvidersOwnKtorRefusalIsNotTakenForARefusedHeader() = runTest {
-        val own = IllegalHeaderValueException("provider's own", 0)
+        val spy = EndSpy()
         val client = FizzyClient {
-            accessToken { throw own }
+            accessToken { throw IllegalHeaderValueException("Basic x\n$secret", 7) }
             baseUrl = "http://localhost:3000"
             enableRetry = false
+            hooks = spy
             engine = MockEngine { respond("[]", HttpStatusCode.OK) }
         }
 
-        val e = assertFailsWith<Throwable> {
+        val e = assertFailsWith<FizzyException> {
             client.httpClient.requestWithRetry(HttpMethod.Get, "http://localhost:3000/boards")
         }
         assertFalse(e is FizzyException.Auth, "a provider's failure is not a refused header: $e")
-        assertTrue(e === own || e.cause === own, "the provider's own failure goes on as it was: $e")
+        assertNoSecret(e, "thrown error")
+        assertEquals(1, spy.errors.size)
+        spy.errors.forEach { assertNoSecret(it, "RequestResult.error") }
         client.close()
+    }
+
+    // The public no-argument constructor JVM callers had is still there.
+    @Test
+    fun authKeepsItsNoArgumentConstructor() {
+        val e = FizzyException.Auth()
+        assertEquals("Authentication required", e.message)
+        assertEquals(401, e.httpStatus)
     }
 }
