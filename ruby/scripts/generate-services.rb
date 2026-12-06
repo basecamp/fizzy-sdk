@@ -13,6 +13,7 @@
 
 require 'json'
 require 'fileutils'
+require_relative 'wire_formats'
 
 # Service generator for Ruby SDK
 class ServiceGenerator
@@ -124,7 +125,9 @@ class ServiceGenerator
   ].freeze
 
   def initialize(openapi_path, behavior_model_path: nil)
-    @openapi = JSON.parse(File.read(openapi_path))
+    # Open enums read back as one enum, whichever form openapi.json writes them
+    # in (WireFormats.collapse_open_enums); a malformed wrapper raises.
+    @openapi = WireFormats.collapse_open_enums(JSON.parse(File.read(openapi_path)))
     @schemas = @openapi.dig('components', 'schemas') || {}
     behavior_model_path ||= File.join(File.dirname(openapi_path), 'behavior-model.json')
     @behavior_model = File.exist?(behavior_model_path) ? JSON.parse(File.read(behavior_model_path)) : {}

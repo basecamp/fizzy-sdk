@@ -5,72 +5,214 @@
 # These types provide structured access to API response data.
 # Each type is a Data.define (Ruby 3.2+) with keyword initialization.
 
+require "json"
+require "time"
+
 module Fizzy
   module Types
+    # Decoding and encoding helpers the generated types share.
+    module TypeHelpers
+      # RFC 3339: a full date, a time with an optional fraction, and an offset.
+      INSTANT = /\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})\z/i
+
+      module_function
+
+      # A format: date-time member as a Time, keeping its fraction and its
+      # offset. nil stays nil and a Time passes through; anything that is not
+      # an RFC 3339 instant raises ArgumentError naming the member.
+      def parse_instant(value, member)
+        return value if value.nil? || value.is_a?(Time)
+
+        instant = value.is_a?(String) && INSTANT.match?(value) && begin
+          Time.iso8601(value)
+        rescue ArgumentError
+          nil # in shape but out of range, e.g. month 13
+        end
+        instant || raise(ArgumentError, "#{member}: not an RFC 3339 instant: #{value.inspect}")
+      end
+
+      # A Time as RFC 3339 in its own offset, with as many fraction digits
+      # (none, 3, 6 or 9) as it needs.
+      def format_instant(time)
+        digits = [ 0, 3, 6 ].find { |d| (time.subsec * (10**d)).denominator == 1 } || 9
+        time.iso8601(digits)
+      end
+
+      # A decoded value back in its JSON form.
+      def wire(value)
+        case value
+        when Time then format_instant(value)
+        when Array then value.map { |item| wire(item) }
+        else value.respond_to?(:to_wire) ? value.to_wire : value
+        end
+      end
+    end
+
     # @generated
     AccessToken = Data.define(:id, :description, :permission, :created_at, :token) do
+      # @!attribute [r] permission
+      #   @return [String, nil] one of AccessTokenPermission::ALL, or a value Fizzy added since (open enum: kept as sent)
+      # @!attribute [r] created_at
+      #   @return [Time, nil] instant (format: date-time, RFC 3339 on the wire)
       # @param data [Hash] raw JSON response
       def self.from_json(data)
         new(
           id: data["id"],
           description: data["description"],
           permission: data["permission"],
-          created_at: data["created_at"],
+          created_at: TypeHelpers.parse_instant(data["created_at"], "AccessToken.created_at"),
           token: data["token"]
         )
       end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "id" => TypeHelpers.wire(id),
+          "description" => TypeHelpers.wire(description),
+          "permission" => TypeHelpers.wire(permission),
+          "created_at" => TypeHelpers.wire(created_at),
+          "token" => TypeHelpers.wire(token)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
+      end
+    end
+
+    # What an access token may do. Values from fizzy
+    # app/models/identity/access_token.rb (`enum :permission`).
+    # Open: Fizzy can add a value. A value this SDK does not list still decodes,
+    # keeps its exact string, and is sent back unchanged.
+    #
+    # Open enum (x-fizzy-open-enum): the values this SDK knows. A member
+    # holding one stays a String, so a value Fizzy adds later is kept as sent.
+    # @generated
+    module AccessTokenPermission
+      READ = "read"
+      WRITE = "write"
+
+      # Every value this SDK knows, in spec order.
+      ALL = [
+        READ,
+        WRITE,
+      ].freeze
     end
 
     # @generated
     Account = Data.define(:id, :name, :slug, :created_at, :url, :user) do
+      # @!attribute [r] created_at
+      #   @return [Time, nil] instant (format: date-time, RFC 3339 on the wire)
       # @param data [Hash] raw JSON response
       def self.from_json(data)
         new(
           id: data["id"],
           name: data["name"],
           slug: data["slug"],
-          created_at: data["created_at"],
+          created_at: TypeHelpers.parse_instant(data["created_at"], "Account.created_at"),
           url: data["url"],
           user: data["user"] && User.from_json(data["user"])
         )
+      end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "id" => TypeHelpers.wire(id),
+          "name" => TypeHelpers.wire(name),
+          "slug" => TypeHelpers.wire(slug),
+          "created_at" => TypeHelpers.wire(created_at),
+          "url" => TypeHelpers.wire(url),
+          "user" => TypeHelpers.wire(user)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
       end
     end
 
     # @generated
     AccountExport = Data.define(:id, :status, :created_at, :download_url) do
+      # @!attribute [r] status
+      #   @return [String, nil] one of ExportStatus::ALL, or a value Fizzy added since (open enum: kept as sent)
+      # @!attribute [r] created_at
+      #   @return [Time, nil] instant (format: date-time, RFC 3339 on the wire)
       # @param data [Hash] raw JSON response
       def self.from_json(data)
         new(
           id: data["id"],
           status: data["status"],
-          created_at: data["created_at"],
+          created_at: TypeHelpers.parse_instant(data["created_at"], "AccountExport.created_at"),
           download_url: data["download_url"]
         )
+      end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "id" => TypeHelpers.wire(id),
+          "status" => TypeHelpers.wire(status),
+          "created_at" => TypeHelpers.wire(created_at),
+          "download_url" => TypeHelpers.wire(download_url)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
       end
     end
 
     # @generated
     AccountSettings = Data.define(:id, :name, :cards_count, :created_at, :auto_postpone_period_in_days) do
+      # @!attribute [r] created_at
+      #   @return [Time, nil] instant (format: date-time, RFC 3339 on the wire)
       # @param data [Hash] raw JSON response
       def self.from_json(data)
         new(
           id: data["id"],
           name: data["name"],
           cards_count: data["cards_count"],
-          created_at: data["created_at"],
+          created_at: TypeHelpers.parse_instant(data["created_at"], "AccountSettings.created_at"),
           auto_postpone_period_in_days: data["auto_postpone_period_in_days"]
         )
+      end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "id" => TypeHelpers.wire(id),
+          "name" => TypeHelpers.wire(name),
+          "cards_count" => TypeHelpers.wire(cards_count),
+          "created_at" => TypeHelpers.wire(created_at),
+          "auto_postpone_period_in_days" => TypeHelpers.wire(auto_postpone_period_in_days)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
       end
     end
 
     # @generated
     Activity = Data.define(:id, :action, :created_at, :description, :particulars, :url, :eventable_type, :eventable, :board, :creator) do
+      # @!attribute [r] created_at
+      #   @return [Time, nil] instant (format: date-time, RFC 3339 on the wire)
       # @param data [Hash] raw JSON response
       def self.from_json(data)
         new(
           id: data["id"],
           action: data["action"],
-          created_at: data["created_at"],
+          created_at: TypeHelpers.parse_instant(data["created_at"], "Activity.created_at"),
           description: data["description"],
           particulars: data["particulars"] && ActivityParticulars.from_json(data["particulars"]),
           url: data["url"],
@@ -80,10 +222,40 @@ module Fizzy
           creator: data["creator"] && User.from_json(data["creator"])
         )
       end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "id" => TypeHelpers.wire(id),
+          "action" => TypeHelpers.wire(action),
+          "created_at" => TypeHelpers.wire(created_at),
+          "description" => TypeHelpers.wire(description),
+          "particulars" => TypeHelpers.wire(particulars),
+          "url" => TypeHelpers.wire(url),
+          "eventable_type" => TypeHelpers.wire(eventable_type),
+          "eventable" => TypeHelpers.wire(eventable),
+          "board" => TypeHelpers.wire(board),
+          "creator" => TypeHelpers.wire(creator)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
+      end
     end
 
     # @generated
     ActivityEventable = Data.define(:id, :number, :title, :status, :description, :description_html, :image_url, :has_attachments, :tags, :closed, :postponed, :golden, :last_active_at, :created_at, :updated_at, :body, :creator, :card, :board, :column, :assignees, :has_more_assignees, :comments_url, :reactions_url, :steps, :url) do
+      # @!attribute [r] status
+      #   @return [String, nil] one of CardStatus::ALL, or a value Fizzy added since (open enum: kept as sent)
+      # @!attribute [r] last_active_at
+      #   @return [Time, nil] instant (format: date-time, RFC 3339 on the wire)
+      # @!attribute [r] created_at
+      #   @return [Time, nil] instant (format: date-time, RFC 3339 on the wire)
+      # @!attribute [r] updated_at
+      #   @return [Time, nil] instant (format: date-time, RFC 3339 on the wire)
       # @param data [Hash] raw JSON response
       def self.from_json(data)
         new(
@@ -99,9 +271,9 @@ module Fizzy
           closed: data["closed"],
           postponed: data["postponed"],
           golden: data["golden"],
-          last_active_at: data["last_active_at"],
-          created_at: data["created_at"],
-          updated_at: data["updated_at"],
+          last_active_at: TypeHelpers.parse_instant(data["last_active_at"], "ActivityEventable.last_active_at"),
+          created_at: TypeHelpers.parse_instant(data["created_at"], "ActivityEventable.created_at"),
+          updated_at: TypeHelpers.parse_instant(data["updated_at"], "ActivityEventable.updated_at"),
           body: data["body"] && RichTextBody.from_json(data["body"]),
           creator: data["creator"] && User.from_json(data["creator"]),
           card: data["card"] && CardRef.from_json(data["card"]),
@@ -114,6 +286,44 @@ module Fizzy
           steps: data["steps"]&.map { |item| Step.from_json(item) },
           url: data["url"]
         )
+      end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "id" => TypeHelpers.wire(id),
+          "number" => TypeHelpers.wire(number),
+          "title" => TypeHelpers.wire(title),
+          "status" => TypeHelpers.wire(status),
+          "description" => TypeHelpers.wire(description),
+          "description_html" => TypeHelpers.wire(description_html),
+          "image_url" => TypeHelpers.wire(image_url),
+          "has_attachments" => TypeHelpers.wire(has_attachments),
+          "tags" => TypeHelpers.wire(tags),
+          "closed" => TypeHelpers.wire(closed),
+          "postponed" => TypeHelpers.wire(postponed),
+          "golden" => TypeHelpers.wire(golden),
+          "last_active_at" => TypeHelpers.wire(last_active_at),
+          "created_at" => TypeHelpers.wire(created_at),
+          "updated_at" => TypeHelpers.wire(updated_at),
+          "body" => TypeHelpers.wire(body),
+          "creator" => TypeHelpers.wire(creator),
+          "card" => TypeHelpers.wire(card),
+          "board" => TypeHelpers.wire(board),
+          "column" => TypeHelpers.wire(column),
+          "assignees" => TypeHelpers.wire(assignees),
+          "has_more_assignees" => TypeHelpers.wire(has_more_assignees),
+          "comments_url" => TypeHelpers.wire(comments_url),
+          "reactions_url" => TypeHelpers.wire(reactions_url),
+          "steps" => TypeHelpers.wire(steps),
+          "url" => TypeHelpers.wire(url)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
       end
     end
 
@@ -130,6 +340,24 @@ module Fizzy
           column: data["column"]
         )
       end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "assignee_ids" => TypeHelpers.wire(assignee_ids),
+          "old_board" => TypeHelpers.wire(old_board),
+          "new_board" => TypeHelpers.wire(new_board),
+          "old_title" => TypeHelpers.wire(old_title),
+          "new_title" => TypeHelpers.wire(new_title),
+          "column" => TypeHelpers.wire(column)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
+      end
     end
 
     # @generated
@@ -139,6 +367,19 @@ module Fizzy
         new(
           assignee_id: data["assignee_id"]
         )
+      end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "assignee_id" => TypeHelpers.wire(assignee_id)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
       end
     end
 
@@ -150,17 +391,32 @@ module Fizzy
           message: data["message"]
         )
       end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "message" => TypeHelpers.wire(message)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
+      end
     end
 
     # @generated
     Board = Data.define(:id, :name, :all_access, :created_at, :auto_postpone_period_in_days, :public_description, :public_description_html, :public_url, :user_ids, :url, :creator) do
+      # @!attribute [r] created_at
+      #   @return [Time, nil] instant (format: date-time, RFC 3339 on the wire)
       # @param data [Hash] raw JSON response
       def self.from_json(data)
         new(
           id: data["id"],
           name: data["name"],
           all_access: data["all_access"],
-          created_at: data["created_at"],
+          created_at: TypeHelpers.parse_instant(data["created_at"], "Board.created_at"),
           auto_postpone_period_in_days: data["auto_postpone_period_in_days"],
           public_description: data["public_description"],
           public_description_html: data["public_description_html"],
@@ -170,10 +426,39 @@ module Fizzy
           creator: data["creator"] && User.from_json(data["creator"])
         )
       end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "id" => TypeHelpers.wire(id),
+          "name" => TypeHelpers.wire(name),
+          "all_access" => TypeHelpers.wire(all_access),
+          "created_at" => TypeHelpers.wire(created_at),
+          "auto_postpone_period_in_days" => TypeHelpers.wire(auto_postpone_period_in_days),
+          "public_description" => TypeHelpers.wire(public_description),
+          "public_description_html" => TypeHelpers.wire(public_description_html),
+          "public_url" => TypeHelpers.wire(public_url),
+          "user_ids" => TypeHelpers.wire(user_ids),
+          "url" => TypeHelpers.wire(url),
+          "creator" => TypeHelpers.wire(creator)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
+      end
     end
 
     # @generated
     BoardAccessUser = Data.define(:id, :name, :role, :active, :email_address, :created_at, :url, :avatar_url, :has_access, :involvement) do
+      # @!attribute [r] role
+      #   @return [String, nil] one of UserRole::ALL, or a value Fizzy added since (open enum: kept as sent)
+      # @!attribute [r] created_at
+      #   @return [Time, nil] instant (format: date-time, RFC 3339 on the wire)
+      # @!attribute [r] involvement
+      #   @return [String, nil] one of BoardInvolvement::ALL, or a value Fizzy added since (open enum: kept as sent)
       # @param data [Hash] raw JSON response
       def self.from_json(data)
         new(
@@ -182,12 +467,34 @@ module Fizzy
           role: data["role"],
           active: data["active"],
           email_address: data["email_address"],
-          created_at: data["created_at"],
+          created_at: TypeHelpers.parse_instant(data["created_at"], "BoardAccessUser.created_at"),
           url: data["url"],
           avatar_url: data["avatar_url"],
           has_access: data["has_access"],
           involvement: data["involvement"]
         )
+      end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "id" => TypeHelpers.wire(id),
+          "name" => TypeHelpers.wire(name),
+          "role" => TypeHelpers.wire(role),
+          "active" => TypeHelpers.wire(active),
+          "email_address" => TypeHelpers.wire(email_address),
+          "created_at" => TypeHelpers.wire(created_at),
+          "url" => TypeHelpers.wire(url),
+          "avatar_url" => TypeHelpers.wire(avatar_url),
+          "has_access" => TypeHelpers.wire(has_access),
+          "involvement" => TypeHelpers.wire(involvement)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
       end
     end
 
@@ -201,6 +508,40 @@ module Fizzy
           users: data["users"]&.map { |item| BoardAccessUser.from_json(item) }
         )
       end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "board_id" => TypeHelpers.wire(board_id),
+          "all_access" => TypeHelpers.wire(all_access),
+          "users" => TypeHelpers.wire(users)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
+      end
+    end
+
+    # How a user follows a board they can access. Values from fizzy
+    # app/models/access.rb (`enum :involvement`).
+    # Open: Fizzy can add a value. A value this SDK does not list still decodes,
+    # keeps its exact string, and is sent back unchanged.
+    #
+    # Open enum (x-fizzy-open-enum): the values this SDK knows. A member
+    # holding one stays a String, so a value Fizzy adds later is kept as sent.
+    # @generated
+    module BoardInvolvement
+      ACCESS_ONLY = "access_only"
+      WATCHING = "watching"
+
+      # Every value this SDK knows, in spec order.
+      ALL = [
+        ACCESS_ONLY,
+        WATCHING,
+      ].freeze
     end
 
     # @generated
@@ -211,10 +552,52 @@ module Fizzy
           notification_ids: data["notification_ids"]
         )
       end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "notification_ids" => TypeHelpers.wire(notification_ids)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
+      end
+    end
+
+    # How often notification emails are bundled. Values from fizzy
+    # app/models/user/settings.rb (`enum :bundle_email_frequency`).
+    # Open: Fizzy can add a value. A value this SDK does not list still decodes,
+    # keeps its exact string, and is sent back unchanged.
+    #
+    # Open enum (x-fizzy-open-enum): the values this SDK knows. A member
+    # holding one stays a String, so a value Fizzy adds later is kept as sent.
+    # @generated
+    module BundleEmailFrequency
+      NEVER = "never"
+      EVERY_FEW_HOURS = "every_few_hours"
+      DAILY = "daily"
+      WEEKLY = "weekly"
+
+      # Every value this SDK knows, in spec order.
+      ALL = [
+        NEVER,
+        EVERY_FEW_HOURS,
+        DAILY,
+        WEEKLY,
+      ].freeze
     end
 
     # @generated
     Card = Data.define(:id, :number, :title, :status, :description, :description_html, :image_url, :has_attachments, :tags, :closed, :postponed, :golden, :last_active_at, :created_at, :url, :board, :column, :creator, :assignees, :has_more_assignees, :comments_url, :reactions_url, :steps) do
+      # @!attribute [r] status
+      #   @return [String, nil] one of CardStatus::ALL, or a value Fizzy added since (open enum: kept as sent)
+      # @!attribute [r] last_active_at
+      #   @return [Time, nil] instant (format: date-time, RFC 3339 on the wire)
+      # @!attribute [r] created_at
+      #   @return [Time, nil] instant (format: date-time, RFC 3339 on the wire)
       # @param data [Hash] raw JSON response
       def self.from_json(data)
         new(
@@ -230,8 +613,8 @@ module Fizzy
           closed: data["closed"],
           postponed: data["postponed"],
           golden: data["golden"],
-          last_active_at: data["last_active_at"],
-          created_at: data["created_at"],
+          last_active_at: TypeHelpers.parse_instant(data["last_active_at"], "Card.last_active_at"),
+          created_at: TypeHelpers.parse_instant(data["created_at"], "Card.created_at"),
           url: data["url"],
           board: data["board"] && Board.from_json(data["board"]),
           column: data["column"] && Column.from_json(data["column"]),
@@ -242,6 +625,41 @@ module Fizzy
           reactions_url: data["reactions_url"],
           steps: data["steps"]&.map { |item| Step.from_json(item) }
         )
+      end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "id" => TypeHelpers.wire(id),
+          "number" => TypeHelpers.wire(number),
+          "title" => TypeHelpers.wire(title),
+          "status" => TypeHelpers.wire(status),
+          "description" => TypeHelpers.wire(description),
+          "description_html" => TypeHelpers.wire(description_html),
+          "image_url" => TypeHelpers.wire(image_url),
+          "has_attachments" => TypeHelpers.wire(has_attachments),
+          "tags" => TypeHelpers.wire(tags),
+          "closed" => TypeHelpers.wire(closed),
+          "postponed" => TypeHelpers.wire(postponed),
+          "golden" => TypeHelpers.wire(golden),
+          "last_active_at" => TypeHelpers.wire(last_active_at),
+          "created_at" => TypeHelpers.wire(created_at),
+          "url" => TypeHelpers.wire(url),
+          "board" => TypeHelpers.wire(board),
+          "column" => TypeHelpers.wire(column),
+          "creator" => TypeHelpers.wire(creator),
+          "assignees" => TypeHelpers.wire(assignees),
+          "has_more_assignees" => TypeHelpers.wire(has_more_assignees),
+          "comments_url" => TypeHelpers.wire(comments_url),
+          "reactions_url" => TypeHelpers.wire(reactions_url),
+          "steps" => TypeHelpers.wire(steps)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
       end
     end
 
@@ -254,6 +672,40 @@ module Fizzy
           url: data["url"]
         )
       end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "id" => TypeHelpers.wire(id),
+          "url" => TypeHelpers.wire(url)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
+      end
+    end
+
+    # A card's publication state. Values from fizzy app/models/card/statuses.rb
+    # (`enum :status`). Whether a card is closed or postponed is its `closed` and
+    # `postponed` flags, not this field.
+    # Open: Fizzy can add a value. A value this SDK does not list still decodes,
+    # keeps its exact string, and is sent back unchanged.
+    #
+    # Open enum (x-fizzy-open-enum): the values this SDK knows. A member
+    # holding one stays a String, so a value Fizzy adds later is kept as sent.
+    # @generated
+    module CardStatus
+      DRAFTED = "drafted"
+      PUBLISHED = "published"
+
+      # Every value this SDK knows, in spec order.
+      ALL = [
+        DRAFTED,
+        PUBLISHED,
+      ].freeze
     end
 
     # @generated
@@ -265,36 +717,93 @@ module Fizzy
           value: data["value"]
         )
       end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "name" => TypeHelpers.wire(name),
+          "value" => TypeHelpers.wire(value)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
+      end
     end
 
     # @generated
     Column = Data.define(:id, :name, :color, :created_at, :cards_url) do
+      # @!attribute [r] created_at
+      #   @return [Time, nil] instant (format: date-time, RFC 3339 on the wire)
       # @param data [Hash] raw JSON response
       def self.from_json(data)
         new(
           id: data["id"],
           name: data["name"],
           color: data["color"] && Color.from_json(data["color"]),
-          created_at: data["created_at"],
+          created_at: TypeHelpers.parse_instant(data["created_at"], "Column.created_at"),
           cards_url: data["cards_url"]
         )
+      end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "id" => TypeHelpers.wire(id),
+          "name" => TypeHelpers.wire(name),
+          "color" => TypeHelpers.wire(color),
+          "created_at" => TypeHelpers.wire(created_at),
+          "cards_url" => TypeHelpers.wire(cards_url)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
       end
     end
 
     # @generated
     Comment = Data.define(:id, :created_at, :updated_at, :body, :creator, :card, :reactions_url, :url) do
+      # @!attribute [r] created_at
+      #   @return [Time, nil] instant (format: date-time, RFC 3339 on the wire)
+      # @!attribute [r] updated_at
+      #   @return [Time, nil] instant (format: date-time, RFC 3339 on the wire)
       # @param data [Hash] raw JSON response
       def self.from_json(data)
         new(
           id: data["id"],
-          created_at: data["created_at"],
-          updated_at: data["updated_at"],
+          created_at: TypeHelpers.parse_instant(data["created_at"], "Comment.created_at"),
+          updated_at: TypeHelpers.parse_instant(data["updated_at"], "Comment.updated_at"),
           body: data["body"] && RichTextBody.from_json(data["body"]),
           creator: data["creator"] && User.from_json(data["creator"]),
           card: data["card"] && CardRef.from_json(data["card"]),
           reactions_url: data["reactions_url"],
           url: data["url"]
         )
+      end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "id" => TypeHelpers.wire(id),
+          "created_at" => TypeHelpers.wire(created_at),
+          "updated_at" => TypeHelpers.wire(updated_at),
+          "body" => TypeHelpers.wire(body),
+          "creator" => TypeHelpers.wire(creator),
+          "card" => TypeHelpers.wire(card),
+          "reactions_url" => TypeHelpers.wire(reactions_url),
+          "url" => TypeHelpers.wire(url)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
       end
     end
 
@@ -306,6 +815,19 @@ module Fizzy
           name: data["name"]
         )
       end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "name" => TypeHelpers.wire(name)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
+      end
     end
 
     # @generated
@@ -315,6 +837,19 @@ module Fizzy
         new(
           full_name: data["full_name"]
         )
+      end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "full_name" => TypeHelpers.wire(full_name)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
       end
     end
 
@@ -326,6 +861,20 @@ module Fizzy
           description: data["description"],
           permission: data["permission"]
         )
+      end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "description" => TypeHelpers.wire(description),
+          "permission" => TypeHelpers.wire(permission)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
       end
     end
 
@@ -346,6 +895,22 @@ module Fizzy
           public_description: data["public_description"]
         )
       end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "name" => TypeHelpers.wire(name),
+          "all_access" => TypeHelpers.wire(all_access),
+          "auto_postpone_period_in_days" => TypeHelpers.wire(auto_postpone_period_in_days),
+          "public_description" => TypeHelpers.wire(public_description)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
+      end
     end
 
     # @generated
@@ -358,6 +923,19 @@ module Fizzy
         new(
           content: data["content"]
         )
+      end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "content" => TypeHelpers.wire(content)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
       end
     end
 
@@ -377,6 +955,24 @@ module Fizzy
           last_active_at: data["last_active_at"]
         )
       end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "title" => TypeHelpers.wire(title),
+          "board_id" => TypeHelpers.wire(board_id),
+          "description" => TypeHelpers.wire(description),
+          "image" => TypeHelpers.wire(image),
+          "created_at" => TypeHelpers.wire(created_at),
+          "last_active_at" => TypeHelpers.wire(last_active_at)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
+      end
     end
 
     # @generated
@@ -391,6 +987,20 @@ module Fizzy
           color: data["color"]
         )
       end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "name" => TypeHelpers.wire(name),
+          "color" => TypeHelpers.wire(color)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
+      end
     end
 
     # @generated
@@ -403,6 +1013,19 @@ module Fizzy
         new(
           content: data["content"]
         )
+      end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "content" => TypeHelpers.wire(content)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
       end
     end
 
@@ -417,6 +1040,20 @@ module Fizzy
           body: data["body"],
           created_at: data["created_at"]
         )
+      end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "body" => TypeHelpers.wire(body),
+          "created_at" => TypeHelpers.wire(created_at)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
       end
     end
 
@@ -434,6 +1071,22 @@ module Fizzy
           checksum: data["checksum"]
         )
       end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "filename" => TypeHelpers.wire(filename),
+          "content_type" => TypeHelpers.wire(content_type),
+          "byte_size" => TypeHelpers.wire(byte_size),
+          "checksum" => TypeHelpers.wire(checksum)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
+      end
     end
 
     # @generated
@@ -449,6 +1102,21 @@ module Fizzy
           auth_key: data["auth_key"]
         )
       end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "endpoint" => TypeHelpers.wire(endpoint),
+          "p256dh_key" => TypeHelpers.wire(p256dh_key),
+          "auth_key" => TypeHelpers.wire(auth_key)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
+      end
     end
 
     # @generated
@@ -458,6 +1126,19 @@ module Fizzy
         new(
           email_address: data["email_address"]
         )
+      end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "email_address" => TypeHelpers.wire(email_address)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
       end
     end
 
@@ -472,6 +1153,20 @@ module Fizzy
           content: data["content"],
           completed: data["completed"]
         )
+      end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "content" => TypeHelpers.wire(content),
+          "completed" => TypeHelpers.wire(completed)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
       end
     end
 
@@ -491,6 +1186,21 @@ module Fizzy
           subscribed_actions: data["subscribed_actions"]
         )
       end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "name" => TypeHelpers.wire(name),
+          "url" => TypeHelpers.wire(url),
+          "subscribed_actions" => TypeHelpers.wire(subscribed_actions)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
+      end
     end
 
     # @generated
@@ -498,14 +1208,34 @@ module Fizzy
 
     # @generated
     DataExport = Data.define(:id, :status, :created_at, :download_url) do
+      # @!attribute [r] status
+      #   @return [String, nil] one of ExportStatus::ALL, or a value Fizzy added since (open enum: kept as sent)
+      # @!attribute [r] created_at
+      #   @return [Time, nil] instant (format: date-time, RFC 3339 on the wire)
       # @param data [Hash] raw JSON response
       def self.from_json(data)
         new(
           id: data["id"],
           status: data["status"],
-          created_at: data["created_at"],
+          created_at: TypeHelpers.parse_instant(data["created_at"], "DataExport.created_at"),
           download_url: data["download_url"]
         )
+      end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "id" => TypeHelpers.wire(id),
+          "status" => TypeHelpers.wire(status),
+          "created_at" => TypeHelpers.wire(created_at),
+          "download_url" => TypeHelpers.wire(download_url)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
       end
     end
 
@@ -523,6 +1253,25 @@ module Fizzy
           direct_upload: data["direct_upload"] && DirectUploadMetadata.from_json(data["direct_upload"])
         )
       end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "id" => TypeHelpers.wire(id),
+          "key" => TypeHelpers.wire(key),
+          "filename" => TypeHelpers.wire(filename),
+          "content_type" => TypeHelpers.wire(content_type),
+          "byte_size" => TypeHelpers.wire(byte_size),
+          "checksum" => TypeHelpers.wire(checksum),
+          "direct_upload" => TypeHelpers.wire(direct_upload)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
+      end
     end
 
     # @generated
@@ -533,6 +1282,20 @@ module Fizzy
           content_type: data["Content_Type"],
           content_md5: data["Content_MD5"]
         )
+      end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "Content_Type" => TypeHelpers.wire(content_type),
+          "Content_MD5" => TypeHelpers.wire(content_md5)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
       end
     end
 
@@ -545,6 +1308,43 @@ module Fizzy
           headers: data["headers"] && DirectUploadHeaders.from_json(data["headers"])
         )
       end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "url" => TypeHelpers.wire(url),
+          "headers" => TypeHelpers.wire(headers)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
+      end
+    end
+
+    # An export's progress. Values from fizzy app/models/export.rb
+    # (`enum :status`), shared by Account::Export and User::DataExport.
+    # Open: Fizzy can add a value. A value this SDK does not list still decodes,
+    # keeps its exact string, and is sent back unchanged.
+    #
+    # Open enum (x-fizzy-open-enum): the values this SDK knows. A member
+    # holding one stays a String, so a value Fizzy adds later is kept as sent.
+    # @generated
+    module ExportStatus
+      PENDING = "pending"
+      PROCESSING = "processing"
+      COMPLETED = "completed"
+      FAILED = "failed"
+
+      # Every value this SDK knows, in spec order.
+      ALL = [
+        PENDING,
+        PROCESSING,
+        COMPLETED,
+        FAILED,
+      ].freeze
     end
 
     # @generated
@@ -554,6 +1354,19 @@ module Fizzy
         new(
           message: data["message"]
         )
+      end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "message" => TypeHelpers.wire(message)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
       end
     end
 
@@ -610,6 +1423,22 @@ module Fizzy
           accounts: data["accounts"]&.map { |item| Account.from_json(item) }
         )
       end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "id" => TypeHelpers.wire(id),
+          "name" => TypeHelpers.wire(name),
+          "email_address" => TypeHelpers.wire(email_address),
+          "accounts" => TypeHelpers.wire(accounts)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
+      end
     end
 
     # @generated
@@ -619,6 +1448,19 @@ module Fizzy
         new(
           message: data["message"]
         )
+      end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "message" => TypeHelpers.wire(message)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
       end
     end
 
@@ -633,6 +1475,23 @@ module Fizzy
           usage_limit: data["usage_limit"],
           active: data["active"]
         )
+      end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "code" => TypeHelpers.wire(code),
+          "url" => TypeHelpers.wire(url),
+          "usage_count" => TypeHelpers.wire(usage_count),
+          "usage_limit" => TypeHelpers.wire(usage_limit),
+          "active" => TypeHelpers.wire(active)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
       end
     end
 
@@ -704,6 +1563,19 @@ module Fizzy
           board_id: data["board_id"]
         )
       end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "board_id" => TypeHelpers.wire(board_id)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
+      end
     end
 
     # @generated
@@ -717,18 +1589,35 @@ module Fizzy
           message: data["message"]
         )
       end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "message" => TypeHelpers.wire(message)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
+      end
     end
 
     # @generated
     Notification = Data.define(:id, :unread_count, :read, :read_at, :created_at, :source_type, :title, :body, :creator, :card, :url) do
+      # @!attribute [r] read_at
+      #   @return [Time, nil] instant (format: date-time, RFC 3339 on the wire)
+      # @!attribute [r] created_at
+      #   @return [Time, nil] instant (format: date-time, RFC 3339 on the wire)
       # @param data [Hash] raw JSON response
       def self.from_json(data)
         new(
           id: data["id"],
           unread_count: data["unread_count"],
           read: data["read"],
-          read_at: data["read_at"],
-          created_at: data["created_at"],
+          read_at: TypeHelpers.parse_instant(data["read_at"], "Notification.read_at"),
+          created_at: TypeHelpers.parse_instant(data["created_at"], "Notification.created_at"),
           source_type: data["source_type"],
           title: data["title"],
           body: data["body"],
@@ -737,10 +1626,35 @@ module Fizzy
           url: data["url"]
         )
       end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "id" => TypeHelpers.wire(id),
+          "unread_count" => TypeHelpers.wire(unread_count),
+          "read" => TypeHelpers.wire(read),
+          "read_at" => TypeHelpers.wire(read_at),
+          "created_at" => TypeHelpers.wire(created_at),
+          "source_type" => TypeHelpers.wire(source_type),
+          "title" => TypeHelpers.wire(title),
+          "body" => TypeHelpers.wire(body),
+          "creator" => TypeHelpers.wire(creator),
+          "card" => TypeHelpers.wire(card),
+          "url" => TypeHelpers.wire(url)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
+      end
     end
 
     # @generated
     NotificationCard = Data.define(:id, :number, :title, :status, :board_name, :closed, :postponed, :url, :column) do
+      # @!attribute [r] status
+      #   @return [String, nil] one of CardStatus::ALL, or a value Fizzy added since (open enum: kept as sent)
       # @param data [Hash] raw JSON response
       def self.from_json(data)
         new(
@@ -755,15 +1669,51 @@ module Fizzy
           column: data["column"] && Column.from_json(data["column"])
         )
       end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "id" => TypeHelpers.wire(id),
+          "number" => TypeHelpers.wire(number),
+          "title" => TypeHelpers.wire(title),
+          "status" => TypeHelpers.wire(status),
+          "board_name" => TypeHelpers.wire(board_name),
+          "closed" => TypeHelpers.wire(closed),
+          "postponed" => TypeHelpers.wire(postponed),
+          "url" => TypeHelpers.wire(url),
+          "column" => TypeHelpers.wire(column)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
+      end
     end
 
     # @generated
     NotificationSettings = Data.define(:bundle_email_frequency) do
+      # @!attribute [r] bundle_email_frequency
+      #   @return [String, nil] one of BundleEmailFrequency::ALL, or a value Fizzy added since (open enum: kept as sent)
       # @param data [Hash] raw JSON response
       def self.from_json(data)
         new(
           bundle_email_frequency: data["bundle_email_frequency"]
         )
+      end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "bundle_email_frequency" => TypeHelpers.wire(bundle_email_frequency)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
       end
     end
 
@@ -775,6 +1725,19 @@ module Fizzy
           pending_authentication_token: data["pending_authentication_token"]
         )
       end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "pending_authentication_token" => TypeHelpers.wire(pending_authentication_token)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
+      end
     end
 
     # @generated
@@ -784,6 +1747,19 @@ module Fizzy
         new(
           message: data["message"]
         )
+      end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "message" => TypeHelpers.wire(message)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
       end
     end
 
@@ -798,6 +1774,22 @@ module Fizzy
           url: data["url"]
         )
       end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "id" => TypeHelpers.wire(id),
+          "content" => TypeHelpers.wire(content),
+          "reacter" => TypeHelpers.wire(reacter),
+          "url" => TypeHelpers.wire(url)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
+      end
     end
 
     # @generated
@@ -807,6 +1799,19 @@ module Fizzy
         new(
           code: data["code"]
         )
+      end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "code" => TypeHelpers.wire(code)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
       end
     end
 
@@ -823,6 +1828,21 @@ module Fizzy
           name: data["name"]
         )
       end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "token" => TypeHelpers.wire(token),
+          "platform" => TypeHelpers.wire(platform),
+          "name" => TypeHelpers.wire(name)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
+      end
     end
 
     # @generated
@@ -832,6 +1852,19 @@ module Fizzy
         new(
           email_address: data["email_address"]
         )
+      end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "email_address" => TypeHelpers.wire(email_address)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
       end
     end
 
@@ -843,6 +1876,20 @@ module Fizzy
           plain_text: data["plain_text"],
           html: data["html"]
         )
+      end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "plain_text" => TypeHelpers.wire(plain_text),
+          "html" => TypeHelpers.wire(html)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
       end
     end
 
@@ -858,6 +1905,20 @@ module Fizzy
           requires_signup_completion: data["requires_signup_completion"]
         )
       end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "session_token" => TypeHelpers.wire(session_token),
+          "requires_signup_completion" => TypeHelpers.wire(requires_signup_completion)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
+      end
     end
 
     # @generated
@@ -870,6 +1931,21 @@ module Fizzy
           completed: data["completed"]
         )
       end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "id" => TypeHelpers.wire(id),
+          "content" => TypeHelpers.wire(content),
+          "completed" => TypeHelpers.wire(completed)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
+      end
     end
 
     # @generated
@@ -877,14 +1953,32 @@ module Fizzy
 
     # @generated
     Tag = Data.define(:id, :title, :created_at, :url) do
+      # @!attribute [r] created_at
+      #   @return [Time, nil] instant (format: date-time, RFC 3339 on the wire)
       # @param data [Hash] raw JSON response
       def self.from_json(data)
         new(
           id: data["id"],
           title: data["title"],
-          created_at: data["created_at"],
+          created_at: TypeHelpers.parse_instant(data["created_at"], "Tag.created_at"),
           url: data["url"]
         )
+      end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "id" => TypeHelpers.wire(id),
+          "title" => TypeHelpers.wire(title),
+          "created_at" => TypeHelpers.wire(created_at),
+          "url" => TypeHelpers.wire(url)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
       end
     end
 
@@ -896,6 +1990,19 @@ module Fizzy
           tag_title: data["tag_title"]
         )
       end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "tag_title" => TypeHelpers.wire(tag_title)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
+      end
     end
 
     # @generated
@@ -905,6 +2012,19 @@ module Fizzy
         new(
           column_id: data["column_id"]
         )
+      end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "column_id" => TypeHelpers.wire(column_id)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
       end
     end
 
@@ -916,6 +2036,19 @@ module Fizzy
           message: data["message"]
         )
       end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "message" => TypeHelpers.wire(message)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
+      end
     end
 
     # @generated
@@ -925,6 +2058,19 @@ module Fizzy
         new(
           auto_postpone_period_in_days: data["auto_postpone_period_in_days"]
         )
+      end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "auto_postpone_period_in_days" => TypeHelpers.wire(auto_postpone_period_in_days)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
       end
     end
 
@@ -939,6 +2085,19 @@ module Fizzy
           name: data["name"]
         )
       end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "name" => TypeHelpers.wire(name)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
+      end
     end
 
     # @generated
@@ -948,6 +2107,19 @@ module Fizzy
         new(
           auto_postpone_period_in_days: data["auto_postpone_period_in_days"]
         )
+      end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "auto_postpone_period_in_days" => TypeHelpers.wire(auto_postpone_period_in_days)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
       end
     end
 
@@ -962,6 +2134,19 @@ module Fizzy
           involvement: data["involvement"]
         )
       end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "involvement" => TypeHelpers.wire(involvement)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
+      end
     end
 
     # @generated
@@ -975,6 +2160,23 @@ module Fizzy
           public_description: data["public_description"],
           user_ids: data["user_ids"]
         )
+      end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "name" => TypeHelpers.wire(name),
+          "all_access" => TypeHelpers.wire(all_access),
+          "auto_postpone_period_in_days" => TypeHelpers.wire(auto_postpone_period_in_days),
+          "public_description" => TypeHelpers.wire(public_description),
+          "user_ids" => TypeHelpers.wire(user_ids)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
       end
     end
 
@@ -992,6 +2194,22 @@ module Fizzy
           created_at: data["created_at"]
         )
       end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "title" => TypeHelpers.wire(title),
+          "description" => TypeHelpers.wire(description),
+          "image" => TypeHelpers.wire(image),
+          "created_at" => TypeHelpers.wire(created_at)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
+      end
     end
 
     # @generated
@@ -1006,6 +2224,20 @@ module Fizzy
           color: data["color"]
         )
       end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "name" => TypeHelpers.wire(name),
+          "color" => TypeHelpers.wire(color)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
+      end
     end
 
     # @generated
@@ -1018,6 +2250,19 @@ module Fizzy
         new(
           body: data["body"]
         )
+      end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "body" => TypeHelpers.wire(body)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
       end
     end
 
@@ -1032,6 +2277,19 @@ module Fizzy
           usage_limit: data["usage_limit"]
         )
       end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "usage_limit" => TypeHelpers.wire(usage_limit)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
+      end
     end
 
     # @generated
@@ -1041,6 +2299,19 @@ module Fizzy
         new(
           timezone_name: data["timezone_name"]
         )
+      end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "timezone_name" => TypeHelpers.wire(timezone_name)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
       end
     end
 
@@ -1052,6 +2323,19 @@ module Fizzy
           bundle_email_frequency: data["bundle_email_frequency"]
         )
       end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "bundle_email_frequency" => TypeHelpers.wire(bundle_email_frequency)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
+      end
     end
 
     # @generated
@@ -1062,6 +2346,20 @@ module Fizzy
           content: data["content"],
           completed: data["completed"]
         )
+      end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "content" => TypeHelpers.wire(content),
+          "completed" => TypeHelpers.wire(completed)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
       end
     end
 
@@ -1076,6 +2374,19 @@ module Fizzy
           name: data["name"]
         )
       end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "name" => TypeHelpers.wire(name)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
+      end
     end
 
     # @generated
@@ -1089,6 +2400,19 @@ module Fizzy
           role: data["role"]
         )
       end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "role" => TypeHelpers.wire(role)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
+      end
     end
 
     # @generated
@@ -1100,6 +2424,20 @@ module Fizzy
           subscribed_actions: data["subscribed_actions"]
         )
       end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "name" => TypeHelpers.wire(name),
+          "subscribed_actions" => TypeHelpers.wire(subscribed_actions)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
+      end
     end
 
     # @generated
@@ -1107,6 +2445,10 @@ module Fizzy
 
     # @generated
     User = Data.define(:id, :name, :role, :active, :email_address, :created_at, :url, :avatar_url) do
+      # @!attribute [r] role
+      #   @return [String, nil] one of UserRole::ALL, or a value Fizzy added since (open enum: kept as sent)
+      # @!attribute [r] created_at
+      #   @return [Time, nil] instant (format: date-time, RFC 3339 on the wire)
       # @param data [Hash] raw JSON response
       def self.from_json(data)
         new(
@@ -1115,11 +2457,54 @@ module Fizzy
           role: data["role"],
           active: data["active"],
           email_address: data["email_address"],
-          created_at: data["created_at"],
+          created_at: TypeHelpers.parse_instant(data["created_at"], "User.created_at"),
           url: data["url"],
           avatar_url: data["avatar_url"]
         )
       end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "id" => TypeHelpers.wire(id),
+          "name" => TypeHelpers.wire(name),
+          "role" => TypeHelpers.wire(role),
+          "active" => TypeHelpers.wire(active),
+          "email_address" => TypeHelpers.wire(email_address),
+          "created_at" => TypeHelpers.wire(created_at),
+          "url" => TypeHelpers.wire(url),
+          "avatar_url" => TypeHelpers.wire(avatar_url)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
+      end
+    end
+
+    # A user's role in the account. Values from fizzy app/models/user/role.rb
+    # (`enum :role`).
+    # Open: Fizzy can add a value. A value this SDK does not list still decodes,
+    # keeps its exact string, and is sent back unchanged.
+    #
+    # Open enum (x-fizzy-open-enum): the values this SDK knows. A member
+    # holding one stays a String, so a value Fizzy adds later is kept as sent.
+    # @generated
+    module UserRole
+      OWNER = "owner"
+      ADMIN = "admin"
+      MEMBER = "member"
+      SYSTEM = "system"
+
+      # Every value this SDK knows, in spec order.
+      ALL = [
+        OWNER,
+        ADMIN,
+        MEMBER,
+        SYSTEM,
+      ].freeze
     end
 
     # @generated
@@ -1131,10 +2516,28 @@ module Fizzy
           errors: data["errors"]
         )
       end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "message" => TypeHelpers.wire(message),
+          "errors" => TypeHelpers.wire(errors)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
+      end
     end
 
     # @generated
     Webhook = Data.define(:id, :name, :payload_url, :url, :subscribed_actions, :signing_secret, :active, :created_at, :updated_at, :board) do
+      # @!attribute [r] created_at
+      #   @return [Time, nil] instant (format: date-time, RFC 3339 on the wire)
+      # @!attribute [r] updated_at
+      #   @return [Time, nil] instant (format: date-time, RFC 3339 on the wire)
       # @param data [Hash] raw JSON response
       def self.from_json(data)
         new(
@@ -1145,40 +2548,106 @@ module Fizzy
           subscribed_actions: data["subscribed_actions"],
           signing_secret: data["signing_secret"],
           active: data["active"],
-          created_at: data["created_at"],
-          updated_at: data["updated_at"],
+          created_at: TypeHelpers.parse_instant(data["created_at"], "Webhook.created_at"),
+          updated_at: TypeHelpers.parse_instant(data["updated_at"], "Webhook.updated_at"),
           board: data["board"] && Board.from_json(data["board"])
         )
+      end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "id" => TypeHelpers.wire(id),
+          "name" => TypeHelpers.wire(name),
+          "payload_url" => TypeHelpers.wire(payload_url),
+          "url" => TypeHelpers.wire(url),
+          "subscribed_actions" => TypeHelpers.wire(subscribed_actions),
+          "signing_secret" => TypeHelpers.wire(signing_secret),
+          "active" => TypeHelpers.wire(active),
+          "created_at" => TypeHelpers.wire(created_at),
+          "updated_at" => TypeHelpers.wire(updated_at),
+          "board" => TypeHelpers.wire(board)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
       end
     end
 
     # @generated
     WebhookDelivery = Data.define(:id, :state, :created_at, :updated_at, :request, :response, :event) do
+      # @!attribute [r] state
+      #   @return [String, nil] one of WebhookDeliveryState::ALL, or a value Fizzy added since (open enum: kept as sent)
+      # @!attribute [r] created_at
+      #   @return [Time, nil] instant (format: date-time, RFC 3339 on the wire)
+      # @!attribute [r] updated_at
+      #   @return [Time, nil] instant (format: date-time, RFC 3339 on the wire)
       # @param data [Hash] raw JSON response
       def self.from_json(data)
         new(
           id: data["id"],
           state: data["state"],
-          created_at: data["created_at"],
-          updated_at: data["updated_at"],
+          created_at: TypeHelpers.parse_instant(data["created_at"], "WebhookDelivery.created_at"),
+          updated_at: TypeHelpers.parse_instant(data["updated_at"], "WebhookDelivery.updated_at"),
           request: data["request"] && WebhookDeliveryRequest.from_json(data["request"]),
           response: data["response"] && WebhookDeliveryResponse.from_json(data["response"]),
           event: data["event"] && WebhookDeliveryEvent.from_json(data["event"])
         )
       end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "id" => TypeHelpers.wire(id),
+          "state" => TypeHelpers.wire(state),
+          "created_at" => TypeHelpers.wire(created_at),
+          "updated_at" => TypeHelpers.wire(updated_at),
+          "request" => TypeHelpers.wire(request),
+          "response" => TypeHelpers.wire(response),
+          "event" => TypeHelpers.wire(event)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
+      end
     end
 
     # @generated
     WebhookDeliveryEvent = Data.define(:id, :action, :created_at, :creator, :eventable) do
+      # @!attribute [r] created_at
+      #   @return [Time, nil] instant (format: date-time, RFC 3339 on the wire)
       # @param data [Hash] raw JSON response
       def self.from_json(data)
         new(
           id: data["id"],
           action: data["action"],
-          created_at: data["created_at"],
+          created_at: TypeHelpers.parse_instant(data["created_at"], "WebhookDeliveryEvent.created_at"),
           creator: data["creator"] && WebhookDeliveryEventCreator.from_json(data["creator"]),
           eventable: data["eventable"] && WebhookDeliveryEventEventable.from_json(data["eventable"])
         )
+      end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "id" => TypeHelpers.wire(id),
+          "action" => TypeHelpers.wire(action),
+          "created_at" => TypeHelpers.wire(created_at),
+          "creator" => TypeHelpers.wire(creator),
+          "eventable" => TypeHelpers.wire(eventable)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
       end
     end
 
@@ -1190,6 +2659,20 @@ module Fizzy
           id: data["id"],
           name: data["name"]
         )
+      end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "id" => TypeHelpers.wire(id),
+          "name" => TypeHelpers.wire(name)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
       end
     end
 
@@ -1203,6 +2686,21 @@ module Fizzy
           url: data["url"]
         )
       end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "type" => TypeHelpers.wire(type),
+          "id" => TypeHelpers.wire(id),
+          "url" => TypeHelpers.wire(url)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
+      end
     end
 
     # @generated
@@ -1214,6 +2712,43 @@ module Fizzy
           error: data["error"]
         )
       end
+
+      # The JSON object this decodes from: instants as RFC 3339, nested types
+      # as objects, absent (nil) members left out.
+      # @return [Hash]
+      def to_wire
+        {
+          "code" => TypeHelpers.wire(code),
+          "error" => TypeHelpers.wire(error)
+        }.compact
+      end
+
+      def to_json(*args)
+        to_wire.to_json(*args)
+      end
+    end
+
+    # A webhook delivery's progress. Values from fizzy
+    # app/models/webhook/delivery.rb (`enum :state`).
+    # Open: Fizzy can add a value. A value this SDK does not list still decodes,
+    # keeps its exact string, and is sent back unchanged.
+    #
+    # Open enum (x-fizzy-open-enum): the values this SDK knows. A member
+    # holding one stays a String, so a value Fizzy adds later is kept as sent.
+    # @generated
+    module WebhookDeliveryState
+      PENDING = "pending"
+      IN_PROGRESS = "in_progress"
+      COMPLETED = "completed"
+      ERRORED = "errored"
+
+      # Every value this SDK knows, in spec order.
+      ALL = [
+        PENDING,
+        IN_PROGRESS,
+        COMPLETED,
+        ERRORED,
+      ].freeze
     end
 
   end
