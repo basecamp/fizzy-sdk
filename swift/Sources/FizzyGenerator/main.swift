@@ -69,10 +69,32 @@ func run() throws {
         exit(1)
     }
 
-    guard let spec = try? JSONSerialization.jsonObject(with: openapiData) as? [String: Any] else {
+    guard let parsed = try? JSONSerialization.jsonObject(with: openapiData) as? [String: Any] else {
         printError("Error: Failed to parse OpenAPI JSON\n")
         exit(1)
     }
+
+    // openapi.json writes each open enum as anyOf [the known values, any
+    // string]; read it back as one enum (OpenEnumCollapse.swift), refusing a
+    // malformed wrapper before anything is generated.
+    let spec: [String: Any]
+    do {
+        spec = try collapseOpenEnums(parsed)
+    } catch {
+        printError("Error: \(error)\n")
+        exit(1)
+    }
+
+    // A wire date format with no Swift type is refused before any generated
+    // file is removed (TypeMapping.swift, wireFormatProblems).
+    let formatProblems = wireFormatProblems(document: spec)
+    if !formatProblems.isEmpty {
+        for problem in formatProblems {
+            printError("Error: \(problem)\n")
+        }
+        exit(1)
+    }
+    let strictOpenEnums = strictlyOpenEnumComponents(openapiData: openapiData)
 
     // MARK: - Parse
 
@@ -91,6 +113,25 @@ func run() throws {
     let pageProblems = pageSiblingProblems(Array(services.values), schemas: schemas)
     if !pageProblems.isEmpty {
         for problem in pageProblems {
+            printError("Error: \(problem)\n")
+        }
+        exit(1)
+    }
+
+    // Open-enum and nested-instant refusals, also before any file is removed.
+    var modelProblems: [String] = []
+    for schemaName in entitySchemaNames {
+        guard let schema = schemas[schemaName] as? [String: Any] else { continue }
+        if (schema["type"] as? String) == "string", schema["enum"] != nil {
+            if let problem = openEnumRefusal(schemaName: schemaName, schema: schema, strictOpenEnums: strictOpenEnums) {
+                modelProblems.append(problem)
+            }
+        } else {
+            modelProblems += nestedInstantRefusals(schemaName: schemaName, schemas: schemas)
+        }
+    }
+    if !modelProblems.isEmpty {
+        for problem in modelProblems {
             printError("Error: \(problem)\n")
         }
         exit(1)
@@ -115,7 +156,7 @@ func run() throws {
 
     var entityCount = 0
     for schemaName in entitySchemaNames {
-        let code = emitEntityModel(schemaName: schemaName, schemas: schemas)
+        let code = emitEntityModel(schemaName: schemaName, schemas: schemas, strictOpenEnums: strictOpenEnums)
         if code.isEmpty { continue }
 
         let typeName = typeAliases[schemaName]?.name ?? schemaName

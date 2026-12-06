@@ -3,4 +3,8 @@ import Foundation
 
 public struct WebhookDeliveryRequest: Codable, Sendable {
     public var headers: StringMap?
+
+    public init(headers: StringMap? = nil) {
+        self.headers = headers
+    }
 }
