@@ -266,3 +266,19 @@ export {
 
 // Re-export generated types
 export type { paths } from "./generated/schema.js";
+
+// The operation map the raw client is typed with: `paths` with open enums as plain string (see wire-paths.ts).
+export type { WirePaths, WidenOpenEnums } from "./wire-paths.js";
+
+// Open enums: each name is both a value object of the known values
+// (`CardStatus.Published === "published"`) and the type of the field, which
+// admits any string so a value Fizzy adds later still reads and re-sends.
+export {
+  AccessTokenPermission,
+  BoardInvolvement,
+  BundleEmailFrequency,
+  CardStatus,
+  ExportStatus,
+  UserRole,
+  WebhookDeliveryState,
+} from "./generated/enums.js";

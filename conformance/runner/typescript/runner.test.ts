@@ -953,7 +953,25 @@ function checkAssertion(
 
     case "responseBody": {
       expect(data, `responseBody: expected data`).toBeDefined();
-      expect(data).toEqual(assertion.expected);
+      if (assertion.path === undefined) {
+        expect(data).toEqual(assertion.expected);
+        break;
+      }
+      // The SDK's decoded result re-serialized to JSON, read at a dot-separated
+      // path (a number indexes an array). TypeScript keeps instants as the
+      // strings the server sent, so they compare as strings, exactly.
+      let at: unknown = JSON.parse(JSON.stringify(data));
+      const walked: string[] = [];
+      for (const segment of assertion.path.split(".")) {
+        walked.push(segment);
+        const container = at as Record<string, unknown> | unknown[] | null;
+        const present = Array.isArray(container)
+          ? /^\d+$/.test(segment) && Number(segment) < container.length
+          : typeof container === "object" && container !== null && Object.prototype.hasOwnProperty.call(container, segment);
+        expect(present, `responseBody: no ${walked.join(".")} in ${JSON.stringify(data)}`).toBe(true);
+        at = Array.isArray(container) ? container[Number(segment)] : (container as Record<string, unknown>)[segment];
+      }
+      expect(at, `responseBody ${assertion.path}`).toEqual(assertion.expected);
       break;
     }
 
