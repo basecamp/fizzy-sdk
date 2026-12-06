@@ -1037,6 +1037,33 @@ fun checkAssertion(
             return AssertResult.PASS
         }
 
+        "responseBody" -> {
+            // The SDK's decoded result, re-serialized to JSON through its own
+            // serializers, read at the dot-separated path and compared with
+            // expected. A decoder that drops or rewrites a value fails here.
+            if (result.error != null) {
+                println("    ASSERT FAIL [responseBody]: got error: ${result.error.message}")
+                return AssertResult.FAIL
+            }
+            val body = try {
+                encodeResult(result.value)
+            } catch (e: Exception) {
+                println("    ASSERT FAIL [responseBody]: cannot re-encode ${result.value?.let { it::class.simpleName }}: ${e.message}")
+                return AssertResult.FAIL
+            }
+            val actual = readPath(body, a.path)
+            if (actual == null) {
+                println("    ASSERT FAIL [responseBody]: no value at \"${a.path}\" in $body")
+                return AssertResult.FAIL
+            }
+            val expected = a.expected ?: JsonNull
+            if (!responseValueMatches(expected, actual)) {
+                println("    ASSERT FAIL [responseBody${a.path?.let { ".$it" } ?: ""}]: expected $expected, got $actual")
+                return AssertResult.FAIL
+            }
+            return AssertResult.PASS
+        }
+
         "requestBodyField" -> {
             val expected = a.expected.asString()
             if (records.isEmpty()) {
@@ -1098,6 +1125,58 @@ fun checkAssertion(
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+/** Every member written, defaults included, so a path to one is never missing for that reason. */
+private val resultJson = Json { encodeDefaults = true }
+
+/**
+ * An operation's result as JSON, through the SDK's own serializers: a model by
+ * its generated serializer (open enums as their raw string, instants by
+ * WireInstantSerializer), a list or page item by item, raw JSON as it is.
+ */
+internal fun encodeResult(value: Any?): JsonElement = when (value) {
+    null, is Unit -> JsonNull
+    is JsonElement -> value
+    is Page<*> -> JsonArray(value.items.map { encodeResult(it) })
+    is List<*> -> JsonArray(value.map { encodeResult(it) })
+    is String -> JsonPrimitive(value)
+    is Number -> JsonPrimitive(value)
+    is Boolean -> JsonPrimitive(value)
+    else -> @Suppress("UNCHECKED_CAST") resultJson.encodeToJsonElement(
+        kotlinx.serialization.serializer(value.javaClass) as kotlinx.serialization.KSerializer<Any>,
+        value,
+    )
+}
+
+/** The element at a dot-separated path (a number indexes an array); the whole body for no path; null when absent. */
+internal fun readPath(body: JsonElement, path: String?): JsonElement? {
+    if (path.isNullOrEmpty()) return body
+    var cur: JsonElement = body
+    for (key in path.split('.')) {
+        cur = when (cur) {
+            is JsonObject -> cur[key] ?: return null
+            is JsonArray -> key.toIntOrNull()?.let { cur.jsonArray.getOrNull(it) } ?: return null
+            else -> return null
+        }
+    }
+    return cur
+}
+
+/**
+ * expected against the re-encoded value. This SDK has a native instant type
+ * (kotlin.time.Instant), so an RFC 3339 expected string is compared with the
+ * value as the moment it names (conformance/schema.json, path): a re-render in
+ * an equal spelling (Z for +00:00, .000 dropped) passes, a shifted moment
+ * fails. Everything else is compared as JSON.
+ */
+internal fun responseValueMatches(expected: JsonElement, actual: JsonElement): Boolean {
+    val expectedInstant = (expected as? JsonPrimitive)?.takeIf { it.isString }?.let { kotlin.time.Instant.parseOrNull(it.content) }
+    if (expectedInstant != null) {
+        val actualInstant = (actual as? JsonPrimitive)?.takeIf { it.isString }?.let { kotlin.time.Instant.parseOrNull(it.content) }
+        return actualInstant == expectedInstant
+    }
+    return expected == actual
+}
 
 private fun jsonElementToString(el: JsonElement): String = when (el) {
     is JsonPrimitive -> el.content
