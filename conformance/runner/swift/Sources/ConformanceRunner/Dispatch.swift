@@ -22,6 +22,21 @@ struct DispatchResult {
     /// presence is what lets `responseMeta` tell a page whose `next` is
     /// genuinely null from an operation that produced no page at all.
     var page: PageMeta? = nil
+    /// The decoded result re-serialized through the SDK's own encoder
+    /// (snake_case keys, instants in UTC with milliseconds), for responseBody
+    /// assertions. Nil for an arm that captures none, which such an assertion
+    /// fails on rather than passing vacuously.
+    var body: JSON? = nil
+}
+
+/// Re-serializes a decoded SDK model through `BaseService.encoder`, so a
+/// responseBody assertion reads what the SDK decoded under wire-shaped keys: a
+/// decoder that drops or rewrites a value shows here.
+private func resultJSON<T: Encodable>(_ value: T) throws -> DispatchResult {
+    guard let json = JSON.parse(try BaseService.encoder.encode(value)) else {
+        throw RunnerError.badParameter("the SDK's encoder produced no JSON for \(T.self)")
+    }
+    return DispatchResult(body: json)
 }
 
 /// What a page-read case observes of the last `Page` it read ("Single-page
@@ -312,7 +327,7 @@ func dispatchOperation(_ tc: TestCase, _ client: FizzyClient) async throws -> Di
                 lastActiveAt: rb.optString("last_active_at"),
                 title: rb.stringParam("title")))
     case "GetCard":
-        _ = try await client.cards.get(accountId: account(), cardNumber: cardNumber())
+        return try resultJSON(try await client.cards.get(accountId: account(), cardNumber: cardNumber()))
     case "UpdateCard":
         _ = try await client.cards.update(
             accountId: account(), cardNumber: cardNumber(),
@@ -524,7 +539,7 @@ func dispatchOperation(_ tc: TestCase, _ client: FizzyClient) async throws -> Di
     case "UnreadNotification":
         try await client.notifications.unread(accountId: account(), notificationId: pp.stringParam("notificationId"))
     case "GetNotificationSettings":
-        _ = try await client.miscellaneous.notificationSettings(accountId: account())
+        return try resultJSON(try await client.miscellaneous.notificationSettings(accountId: account()))
     case "UpdateNotificationSettings":
         try await client.miscellaneous.updateNotificationSettings(
             accountId: account(),
@@ -544,7 +559,7 @@ func dispatchOperation(_ tc: TestCase, _ client: FizzyClient) async throws -> Di
     case "ListUsers":
         return result(try await client.users.list(accountId: account(), options: cap.map { ListUserOptions(maxItems: $0) }))
     case "GetUser":
-        _ = try await client.users.get(accountId: account(), userId: userId())
+        return try resultJSON(try await client.users.get(accountId: account(), userId: userId()))
     case "UpdateUser":
         _ = try await client.users.update(
             accountId: account(), userId: userId(), req: UpdateUserRequest(name: rb.stringParam("name")))
@@ -628,7 +643,7 @@ func dispatchOperation(_ tc: TestCase, _ client: FizzyClient) async throws -> Di
     case "CreateAccountExport":
         _ = try await client.miscellaneous.createAccountExport(accountId: account())
     case "GetAccountExport":
-        _ = try await client.miscellaneous.accountExport(accountId: account(), exportId: pp.stringParam("exportId"))
+        return try resultJSON(try await client.miscellaneous.accountExport(accountId: account(), exportId: pp.stringParam("exportId")))
     case "GetJoinCode":
         _ = try await client.miscellaneous.joinCode(accountId: account())
     case "UpdateJoinCode":

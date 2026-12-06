@@ -8,4 +8,20 @@ public struct ActivityParticulars: Codable, Sendable {
     public var newTitle: String?
     public var oldBoard: String?
     public var oldTitle: String?
+
+    public init(
+        assigneeIds: [String]? = nil,
+        column: String? = nil,
+        newBoard: String? = nil,
+        newTitle: String? = nil,
+        oldBoard: String? = nil,
+        oldTitle: String? = nil
+    ) {
+        self.assigneeIds = assigneeIds
+        self.column = column
+        self.newBoard = newBoard
+        self.newTitle = newTitle
+        self.oldBoard = oldBoard
+        self.oldTitle = oldTitle
+    }
 }
