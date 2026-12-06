@@ -14,6 +14,8 @@
 import * as fs from "fs";
 import * as path from "path";
 import { pathToFileURL } from "url";
+import { collapseOpenEnums } from "./open-enum-collapse.js";
+import { refuseUnmappedFormats } from "./wire-formats.js";
 
 // =============================================================================
 // Types
@@ -78,7 +80,6 @@ interface Schema {
   properties?: Record<string, Schema>;
   required?: string[];
   items?: Schema;
-  "x-go-type"?: string;
 }
 
 interface ParsedOperation {
@@ -401,12 +402,9 @@ function schemaToTsType(schema: Schema, forInterface = false): string {
   }
 }
 
+// Keyed on `format` alone. `format: date` and x-fizzy-date-or-date-time never
+// reach here: refuseUnmappedFormats (scripts/wire-formats.ts) refuses them first.
 function getFormatHint(schema: Schema): string | undefined {
-  if (schema["x-go-type"] === "types.Date") return "YYYY-MM-DD";
-  if (schema["x-go-type"] === "time.Time" || schema["x-go-type"] === "types.DateTime") {
-    return "RFC3339 (e.g., 2024-12-15T09:00:00Z)";
-  }
-  if (schema.format === "date") return "YYYY-MM-DD";
   if (schema.format === "date-time") return "RFC3339";
   return undefined;
 }
@@ -1111,7 +1109,10 @@ function main(): void {
     process.exit(1);
   }
 
-  const spec: OpenAPISpec = JSON.parse(fs.readFileSync(openapiPath, "utf-8"));
+  // The default input, openapi-stripped.json, is already collapsed; --openapi may
+  // name the raw document, so read it through the same collapse and refusal.
+  const spec: OpenAPISpec = collapseOpenEnums(JSON.parse(fs.readFileSync(openapiPath, "utf-8")));
+  refuseUnmappedFormats(spec);
   setSchemas(spec.components?.schemas ?? {});
 
   // Parse all operations
