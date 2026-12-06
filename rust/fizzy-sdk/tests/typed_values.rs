@@ -136,7 +136,7 @@ fn an_unknown_value_decodes_and_re_encodes_as_sent() {
     assert!(serde_json::from_value::<ExportStatus>(json!(7)).is_err());
 }
 
-fn card(status: Value, role: Value) -> Value {
+fn card(status: &str, role: &str) -> Value {
     json!({
         "id": "c1", "number": 7, "title": "Ship it", "status": status,
         "created_at": "2026-03-25T09:00:00.123+05:30",
@@ -151,7 +151,7 @@ fn card(status: Value, role: Value) -> Value {
 
 #[test]
 fn an_unknown_value_decodes_inside_the_model_and_re_encodes_as_sent() {
-    let decoded: Card = serde_json::from_value(card(json!("archived"), json!("guest")))
+    let decoded: Card = serde_json::from_value(card("archived", "guest"))
         .expect("a card with an unknown status and role decodes");
     assert_eq!(decoded.status, CardStatus::Unknown("archived".into()));
     assert_eq!(
@@ -162,7 +162,7 @@ fn an_unknown_value_decodes_inside_the_model_and_re_encodes_as_sent() {
     assert_eq!(out["status"], json!("archived"));
     assert_eq!(out["creator"]["role"], json!("guest"));
 
-    let known: Card = serde_json::from_value(card(json!("published"), json!("admin"))).unwrap();
+    let known: Card = serde_json::from_value(card("published", "admin")).unwrap();
     assert_eq!(known.status, CardStatus::Published);
     assert_eq!(known.creator.unwrap().role, UserRole::Admin);
 
@@ -233,7 +233,7 @@ fn an_instant_decodes_with_or_without_a_fraction_and_with_z_or_an_offset() {
 
 #[test]
 fn a_model_instant_re_encodes_as_the_same_moment_in_utc() {
-    let decoded: Card = serde_json::from_value(card(json!("published"), json!("admin"))).unwrap();
+    let decoded: Card = serde_json::from_value(card("published", "admin")).unwrap();
     let out = serde_json::to_value(&decoded).unwrap();
     assert_eq!(out["created_at"], json!("2026-03-25T03:30:00.123Z"));
     assert_eq!(out["last_active_at"], json!("2026-03-25T15:11:04Z"));
@@ -252,7 +252,7 @@ async fn a_malformed_instant_fails_the_read() {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     let server = MockServer::start().await;
-    let mut body = card(json!("published"), json!("admin"));
+    let mut body = card("published", "admin");
     body["created_at"] = json!("yesterday");
     Mock::given(method("GET"))
         .and(path("/999/cards/7"))
