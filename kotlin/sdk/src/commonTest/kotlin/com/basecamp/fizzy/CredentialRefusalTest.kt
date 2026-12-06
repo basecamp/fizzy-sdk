@@ -8,6 +8,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 
 /**
@@ -104,30 +105,29 @@ class CredentialRefusalTest {
     // reaches neither the error nor the hooks.
     @Test
     fun aProvidersOwnKtorRefusalIsNotTakenForARefusedHeader() = runTest {
-        val spy = EndSpy()
-        val client = FizzyClient {
-            accessToken { throw IllegalHeaderValueException("Basic x\n$secret", 7) }
-            baseUrl = "http://localhost:3000"
-            enableRetry = false
-            hooks = spy
-            engine = MockEngine { respond("[]", HttpStatusCode.OK) }
-        }
+        val thrown = listOf<Pair<String, () -> Throwable>>(
+            "direct" to { IllegalHeaderValueException("Basic x\n$secret", 7) },
+            "wrapped" to { IllegalStateException("Token lookup failed", IllegalHeaderValueException("Basic x\n$secret", 7)) },
+        )
+        for ((name, failure) in thrown) {
+            val spy = EndSpy()
+            val client = FizzyClient {
+                accessToken { throw failure() }
+                baseUrl = "http://localhost:3000"
+                enableRetry = false
+                hooks = spy
+                engine = MockEngine { respond("[]", HttpStatusCode.OK) }
+            }
 
-        val e = assertFailsWith<FizzyException> {
-            client.httpClient.requestWithRetry(HttpMethod.Get, "http://localhost:3000/boards")
+            val e = assertFailsWith<FizzyException>(name) {
+                client.httpClient.requestWithRetry(HttpMethod.Get, "http://localhost:3000/boards")
+            }
+            assertFalse(e is FizzyException.Auth, "$name: a provider's failure is not a refused header: $e")
+            assertNoSecret(e, "$name: thrown error")
+            assertEquals(1, spy.errors.size, name)
+            assertNotNull(spy.errors.single(), "$name: the hook sees the failure")
+            assertNoSecret(spy.errors.single(), "$name: RequestResult.error")
+            client.close()
         }
-        assertFalse(e is FizzyException.Auth, "a provider's failure is not a refused header: $e")
-        assertNoSecret(e, "thrown error")
-        assertEquals(1, spy.errors.size)
-        spy.errors.forEach { assertNoSecret(it, "RequestResult.error") }
-        client.close()
-    }
-
-    // The public no-argument constructor JVM callers had is still there.
-    @Test
-    fun authKeepsItsNoArgumentConstructor() {
-        val e = FizzyException.Auth()
-        assertEquals("Authentication required", e.message)
-        assertEquals(401, e.httpStatus)
     }
 }

@@ -34,18 +34,20 @@ internal fun redactTransportError(
     } else {
         displayOrigin(url)
     }
+    // Ktor's refusal of a header value quotes the value whole. One that reaches here
+    // was not the SDK's own credential write (that is refused as an auth error before
+    // anything is sent): a token provider's own request, say, whose header may well be
+    // a credential of its own. Found anywhere in the cause chain, since a provider may
+    // wrap it, the whole failure is rebuilt with a fixed message and no cause.
+    if (generateSequence(e) { it.cause }.take(16).any { it is IllegalHeaderValueException }) {
+        return IllegalArgumentException("a header value was refused as not a valid header value")
+    }
     return when (e) {
         is HttpRequestTimeoutException -> HttpRequestTimeoutException(shown, timeoutMillis)
         is ConnectTimeoutException ->
             ConnectTimeoutException("Connect timeout has expired [url=$shown, connect_timeout=${timeoutMillis ?: "unknown"} ms]")
         is SocketTimeoutException ->
             SocketTimeoutException("Socket timeout has expired [url=$shown, socket_timeout=${timeoutMillis ?: "unknown"} ms]")
-        // Ktor's refusal of a header value quotes the value whole. One that reaches here
-        // was not the SDK's own credential write (that is refused as an auth error before
-        // anything is sent): a token provider's own request, say, whose header may well be
-        // a credential of its own. It is rebuilt with a fixed message and no cause.
-        is IllegalHeaderValueException ->
-            IllegalArgumentException("a header value was refused as not a valid header value")
         else -> e
     }
 }
