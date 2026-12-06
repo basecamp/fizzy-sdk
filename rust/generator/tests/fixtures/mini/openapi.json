@@ -59,7 +59,10 @@
     "schemas": {
       "CreateSessionRequestContent": {
         "type": "object",
-        "properties": { "email_address": { "type": "string", "format": "password", "x-fizzy-sensitive": { "category": "pii", "redact": true } } },
+        "properties": {
+          "email_address": { "type": "string", "format": "password", "x-fizzy-sensitive": { "category": "pii", "redact": true } },
+          "sent_at": { "type": "string" }
+        },
         "required": ["email_address"]
       },
       "CreateSessionResponseContent": { "$ref": "#/components/schemas/PendingAuthentication" },
@@ -75,14 +78,21 @@
         "properties": {
           "id": { "type": "string" },
           "number": { "type": "integer", "format": "int32" },
-          "created_at": { "type": "string" },
+          "created_at": { "type": "string", "format": "date-time" },
+          "state": { "$ref": "#/components/schemas/WidgetState" },
+          "past_states": { "type": "array", "items": { "$ref": "#/components/schemas/WidgetState" } },
           "owner_name": { "type": "string", "format": "password" },
           "parent": { "$ref": "#/components/schemas/Widget" },
           "labels": { "type": "array", "items": { "type": "string" } },
           "type": { "type": "string" },
           "extra": { "type": "object", "additionalProperties": { "type": "string" } }
         },
-        "required": ["id", "number", "created_at"]
+        "required": ["id", "number", "created_at", "state"]
+      },
+      "WidgetState": {
+        "description": "Where a widget is.",
+        "anyOf": [{ "type": "string", "enum": ["active", "in_progress", "2fa_pending"] }, { "type": "string" }],
+        "x-fizzy-open-enum": true
       }
     }
   }

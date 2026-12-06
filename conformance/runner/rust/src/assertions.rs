@@ -180,6 +180,11 @@ fn check_status_code(run: &Run, assertion: &Assertion) -> Result<(), String> {
                 "expected status {expected}, but a paginated fetch has no single response"
             ));
         }
+        Ok(Outcome::Decoded(_)) => {
+            return Err(format!(
+                "expected status {expected}, but a typed read answers only its decoded result"
+            ));
+        }
         Ok(Outcome::Client) => {
             return Err(format!(
                 "expected status {expected}, but no request was made"
@@ -416,7 +421,7 @@ fn check_response_body(run: &Run, assertion: &Assertion) -> Result<(), String> {
     };
     let actual = lookup(body, &assertion.path)
         .ok_or_else(|| format!("field {:?} not present in the response", assertion.path))?;
-    if values_match(&assertion.expected, actual) {
+    if values_match(&assertion.expected, actual) || same_instant(&assertion.expected, actual) {
         Ok(())
     } else {
         Err(format!(
@@ -652,6 +657,22 @@ fn values_match(expected: &Value, actual: &Value) -> bool {
     }
 }
 
+/// Two strings that both read as RFC 3339 instants agree when they name the same moment, so
+/// a fixture pins a time without making one SDK's rendering the contract:
+/// `2026-03-25T09:00:00.123+05:30` and `2026-03-25T03:30:00.123Z` agree. Only for
+/// `responseBody`, where the SDK re-encodes what it decoded; a dropped offset or fraction
+/// names another moment and still fails.
+fn same_instant(expected: &Value, actual: &Value) -> bool {
+    use fizzy_sdk::jiff::Timestamp;
+    match (expected, actual) {
+        (Value::String(expected), Value::String(actual)) => matches!(
+            (expected.parse::<Timestamp>(), actual.parse::<Timestamp>()),
+            (Ok(expected), Ok(actual)) if expected == actual
+        ),
+        _ => false,
+    }
+}
+
 fn display(value: &Value) -> String {
     match value {
         Value::String(text) => text.clone(),
@@ -700,6 +721,34 @@ mod tests {
         assert!(values_match(&json!(u64::MAX), &json!(u64::MAX)));
         assert!(!values_match(&json!(u64::MAX), &json!(u64::MAX - 1)));
         assert!(!values_match(&json!(-1), &json!(u64::MAX)));
+    }
+
+    #[test]
+    fn instants_compare_by_the_moment_they_name() {
+        assert!(same_instant(
+            &json!("2026-03-25T09:00:00.123+05:30"),
+            &json!("2026-03-25T03:30:00.123Z")
+        ));
+        assert!(same_instant(
+            &json!("2026-01-01T00:00:00.000Z"),
+            &json!("2026-01-01T00:00:00Z")
+        ));
+        // A dropped offset or fraction names another moment.
+        assert!(!same_instant(
+            &json!("2026-03-25T09:00:00.123+05:30"),
+            &json!("2026-03-25T09:00:00.123Z")
+        ));
+        assert!(!same_instant(
+            &json!("2026-03-25T09:00:00.123Z"),
+            &json!("2026-03-25T09:00:00Z")
+        ));
+        // Not instants: no allowance at all.
+        assert!(!same_instant(&json!("admin"), &json!("admin")));
+        assert!(!same_instant(
+            &json!("2026-03-25"),
+            &json!("2026-03-25T00:00:00Z")
+        ));
+        assert!(!same_instant(&json!(1), &json!("1970-01-01T00:00:01Z")));
     }
 
     #[test]
