@@ -23,6 +23,12 @@ jobs:
       - name: Build Smithy mapper plugin
         run: make smithy-mapper
 
+      # Only the wire-format mapper's suite: the plugin's tests could not
+      # resolve JUnit 6 until it moved to Java 17, and three of the older
+      # bare-array mapper tests have drifted from the mappers since.
+      - name: Test wire-format mapper
+        run: cd spec/smithy-bare-arrays && ./gradlew test --tests 'com.basecamp.smithy.WireFormatSchemaMapperTest'
+
       - name: Install Smithy CLI
         run: |
           SMITHY_VERSION="1.66.0"

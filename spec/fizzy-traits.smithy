@@ -63,3 +63,30 @@ structure fizzySensitive {
 
     redact: Boolean
 }
+
+// ─── Wire format ─────────────────────────────────────────────────────────
+/// The format a string carries on the wire, for the strings Smithy has no shape
+/// for. The mapper (spec/smithy-bare-arrays WireFormatSchemaMapper) projects it
+/// onto the OpenAPI schema of every member that targets the string:
+///
+/// "date"              -> `format: date` (RFC 3339 full-date, `2026-12-03`).
+/// "date-time"         -> `format: date-time` (RFC 3339 date-time; Fizzy sends
+///                        milliseconds and `Z`).
+/// "date-or-date-time" -> no `format`, and `x-fizzy-date-or-date-time: true`:
+///                        a value that is a bare date for some records and a
+///                        timestamp for others. A `oneOf` of the two formats
+///                        cannot say that, because `format` is an annotation
+///                        and a date string satisfies both branches.
+///
+/// Fizzy renders only instants today, so only "date-time" has members; the
+/// generators refuse the other two until a member needs them.
+///
+/// Smithy's own `timestamp` shape is not used for "date-time": it has no
+/// date-only twin and no either-or form, and one trait read in one place keeps
+/// the three formats from being projected three different ways.
+@trait(selector: "string")
+enum wireFormat {
+    DATE = "date"
+    DATE_TIME = "date-time"
+    DATE_OR_DATE_TIME = "date-or-date-time"
+}

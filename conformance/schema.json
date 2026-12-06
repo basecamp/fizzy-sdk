@@ -78,7 +78,7 @@
               ]
             },
             "expected": {},
-            "path": { "type": "string" },
+            "path": { "type": "string", "description": "responseBody: the field of the SDK's decoded result, re-serialized to JSON, to compare with expected; dot-separated keys (creator.role), a number for an array index. Runners whose SDK has a native instant type compare an RFC 3339 expected string with the field as instants." },
             "min": { "type": "integer" },
             "max": { "type": "integer", "description": "foreignRequestCount's upper bound, read when expected is absent." },
             "index": {
