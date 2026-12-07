@@ -497,7 +497,9 @@ async fn an_executors_own_error_reaches_the_caller_as_the_same_box_unrendered() 
     let executor = AppExecutor::answering(vec![Outcome::Fail(ExecutorError::Other(own))]);
     let error = account_on(executor).boards().get("b1").await.unwrap_err();
     assert_eq!(error.code(), ErrorCode::Network);
-    assert!(error.is_retryable());
+    // The app's error gains no retry classification from the SDK: the app reads its own.
+    assert!(!error.is_retryable());
+    assert!(!error.is_timeout());
     let carried = error.executor_error().unwrap();
     assert_eq!(std::ptr::from_ref(carried).cast::<()>().addr(), address);
     assert_eq!(
@@ -1170,4 +1172,15 @@ async fn only_if_cached_taken_off_the_final_hop_leaves_its_504_retried_as_api_er
     assert_eq!(sent, 6, "three attempts of the redirect and its hop");
     assert_eq!(error.code(), ErrorCode::ApiError);
     assert_eq!(error.http_status(), Some(504));
+}
+
+#[tokio::test]
+async fn an_sdk_error_an_executor_returns_keeps_its_own_classification() {
+    let busy = Error::api(503, "busy").retryable();
+    let executor = AppExecutor::answering(vec![Outcome::Fail(ExecutorError::from(busy))]);
+    let error = account_on(executor).boards().get("b1").await.unwrap_err();
+    assert_eq!(error.code(), ErrorCode::ApiError);
+    assert_eq!(error.message(), "busy");
+    assert!(error.is_retryable());
+    assert!(error.executor_error().is_none());
 }

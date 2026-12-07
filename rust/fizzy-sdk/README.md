@@ -332,7 +332,7 @@ sends it.
 | `ExecutorRequest` | `operation`, `method`, `url`, `headers` (`User-Agent`, `Accept`, `Content-Type`, the caller's; no `Authorization`), `body`, `idempotent`, `request_options`, and `retry_policy()` / `with_retry_policy()`. |
 | `ExecutorResponse` | `status`, `headers`, `body`, and `url` (`with_url`) when it followed a redirect. |
 | `RequestBody` | `bytes`, `file` or `stream`, with `with_length` and `on_progress`; `open` / `open_with_progress` read it. |
-| `ExecutorError` | `CacheMiss` (`cache_miss`), `Timeout` (a retryable `network` error, `is_timeout()`), `Other(box)` (a retryable `network` error whose `executor_error()` is that same box). |
+| `ExecutorError` | `CacheMiss` (`cache_miss`), `Timeout` (a retryable `network` error, `is_timeout()`), `Other(box)` (a `network` error, not retryable, whose `executor_error()` is that same box: the app's error gains no classification from the SDK; an SDK `Error` boxed here surfaces as itself). |
 | `DefaultExecutor` | The SDK's own stack, from `Client::default_executor()`, to wrap. |
 | `executor_conformance::run` | The suite to run an executor against (feature `executor-conformance`). |
 
