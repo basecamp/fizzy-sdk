@@ -17,9 +17,9 @@ import { FizzyError, Errors, noteCacheDirective, isOnlyIfCachedMiss } from "./er
 import type { OperationInfo } from "./hooks.js";
 import { type AuthStrategy, bearerAuth } from "./auth-strategy.js";
 import { authenticate } from "./credentials.js";
-import { sameOriginFetch } from "./redirect.js";
+import { fetchOnOrigin } from "./redirect.js";
 import { isLocalhost } from "./security.js";
-import { applyConfigure, bindRequestOptions, type RequestOptions } from "./request-options.js";
+import { applyConfigure, bindRequestOptions, requestOptionsFor, type RequestOptions } from "./request-options.js";
 import { metadata, retryConfigFor, retryDelay, sleepUnlessAborted, type RetryConfig } from "./retry.js";
 
 /**
@@ -319,7 +319,6 @@ export function defaultExecutor(options: DefaultExecutorOptions = {}): RequestEx
     throw new FizzyError("usage", `Invalid base URL: ${baseUrl}`);
   }
   const transport = options.fetch ?? ((request: Request) => globalThis.fetch(request));
-  const send = sameOriginFetch(baseUrl, transport as typeof fetch);
 
   const execute = async (request: ExecutorRequest): Promise<Response> => {
     if (originOf(request.url) !== apiOrigin && !isLocalhostUrl(request.url)) {
@@ -357,13 +356,26 @@ export function defaultExecutor(options: DefaultExecutorOptions = {}): RequestEx
           ...(opened?.stream ? { duplex: "half" } : {}),
         } as RequestInit);
         bindRequestOptions(built, request.requestOptions);
-        // The request's headers are the complete set (the call's included,
-        // as the app may have changed them): only configure runs here.
-        built = applyConfigure(built, request.requestOptions);
       } catch (error) {
         throw new AppThrow(error);
       }
-      const response = noteCacheDirective(built.headers, await send(built));
+      // The request's headers are the complete set (the call's included, as
+      // the app may have changed them): only configure runs, on each hop,
+      // redirect hops included, so it sees each hop's own URL; each next hop
+      // is rebuilt from the unconfigured one (redirect.ts). A throw from it is
+      // the app's own, as from the auth strategy. The response is marked from
+      // the headers the last hop sent.
+      let sent = built.headers;
+      const answered = await fetchOnOrigin(apiOrigin, built, transport as typeof fetch, (hop) => {
+        try {
+          const configured = applyConfigure(hop, requestOptionsFor(hop));
+          sent = configured.headers;
+          return configured;
+        } catch (error) {
+          throw new AppThrow(error);
+        }
+      });
+      const response = noteCacheDirective(sent, answered);
       opened?.whole?.();
       return response;
     };

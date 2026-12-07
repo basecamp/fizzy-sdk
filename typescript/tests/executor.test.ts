@@ -596,3 +596,33 @@ describe("a caller header named __proto__, under an executor", () => {
     expect(Object.entries(seen[0]!.requestOptions.headers ?? {})).toEqual([["__proto__", "x"]]);
   });
 });
+
+describe("configure on a redirected request, under the default executor", () => {
+  it("runs again on each hop, built from the executor's request, so the hop carries its own URL's stamp", async () => {
+    const sent: Request[] = [];
+    const fetch = async (request: Request) => {
+      sent.push(request);
+      return sent.length === 1
+        ? new Response(null, { status: 302, headers: { Location: "/999/boards/2" } })
+        : json(board(2));
+    };
+    // A client refuses configure under any executor; the default executor
+    // runs it when called directly, as an app's executor wrapping it would.
+    const configured: string[] = [];
+    const execute = defaultExecutor({ accessToken: "t", baseUrl: BASE_URL, fetch });
+    const options = { headers: { "X-Tag": "a" }, configure: (request: Request) => {
+      configured.push(request.url);
+      request.headers.append("X-Signed", `${request.method} ${new URL(request.url).pathname}`);
+    } };
+    const response = await execute(hand({
+      url: `${BASE_URL}/boards/1`,
+      headers: new Headers({ "X-Tag": "a" }),
+      requestOptions: options,
+    }));
+    expect(response.status).toBe(200);
+    expect(configured).toEqual([`${BASE_URL}/boards/1`, `${BASE_URL}/boards/2`]);
+    expect(sent.map((r) => r.headers.get("X-Signed"))).toEqual(["GET /999/boards/1", "GET /999/boards/2"]);
+    expect(sent.map((r) => r.headers.get("X-Tag"))).toEqual(["a", "a"]);
+    expect(sent.map((r) => r.headers.get("Authorization"))).toEqual(["Bearer t", "Bearer t"]);
+  });
+});
