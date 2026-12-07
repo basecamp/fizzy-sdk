@@ -199,7 +199,6 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
   // Every request follows redirects only on the base URL's origin (see redirect.ts),
   // each hop handed to the transport. globalThis.fetch is resolved per request
   // rather than captured here, so test interceptors that patch it (MSW) apply.
-  const apiOrigin = new URL(baseUrl).origin;
   const transport: (request: Request) => Promise<Response> = customFetch ?? ((request) => globalThis.fetch(request));
   const send = sameOriginFetch(baseUrl, transport as typeof fetch);
   // The caller's headers and configure are applied to a copy of the request the
