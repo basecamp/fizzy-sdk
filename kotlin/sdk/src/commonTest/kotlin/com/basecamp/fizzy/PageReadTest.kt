@@ -584,6 +584,138 @@ class PageReadTest {
         client.close()
     }
 
+    // =========================================================================
+    // Redirects and configure: a relative next resolves against the URL that
+    // answered (ported from basecamp-sdk's PageReadTest). Redirects off the
+    // origin are refused outright here (#266), so upstream's cross-origin
+    // next-link variants are covered by the refusal tests above.
+    // =========================================================================
+
+    @Test
+    fun aSameOriginRedirectResolvesNextAgainstTheUrlThatAnswered() = runTest {
+        val recorded = Recorded()
+        val client = mockClient(recorded) { request ->
+            if (request.url.encodedPath == "/999/boards.json") {
+                respond("", HttpStatusCode.Found, headersOf(HttpHeaders.Location, "$origin/999/moved/boards.json"))
+            } else {
+                json("[${boardJson(1)}]", "Link" to """<boards.json?page=2>; rel="next"""")
+            }
+        }
+
+        val page = client.forAccount("999").boards.listPage()
+
+        assertEquals(listOf("$origin/999/boards.json", "$origin/999/moved/boards.json"), recorded.urls)
+        assertEquals("$origin/999/moved/boards.json?page=2", page.next)
+        client.close()
+    }
+
+    @Test
+    fun theWalkResolvesNextAgainstASameOriginRedirectTarget() = runTest {
+        val recorded = Recorded()
+        val client = mockClient(recorded) { request ->
+            when {
+                request.url.encodedPath == "/999/boards.json" ->
+                    respond("", HttpStatusCode.Found, headersOf(HttpHeaders.Location, "$origin/999/moved/boards.json"))
+                request.url.parameters["page"] == null ->
+                    json("[${boardJson(1)}]", "Link" to """<boards.json?page=2>; rel="next"""")
+                else -> json("[${boardJson(2)}]")
+            }
+        }
+
+        val all = client.forAccount("999").boards.list()
+
+        assertEquals(listOf("b1", "b2"), all.map { it.id })
+        assertEquals(
+            listOf("$origin/999/boards.json", "$origin/999/moved/boards.json", "$origin/999/moved/boards.json?page=2"),
+            recorded.urls,
+        )
+        client.close()
+    }
+
+    @Test
+    fun theWalkResolvesALaterPagesNextAgainstThatPagesRedirectTarget() = runTest {
+        // Page 2 is redirected on the origin; its relative next resolves
+        // against where page 2 answered, not against page 1 or the base.
+        val recorded = Recorded()
+        val client = mockClient(recorded) { request ->
+            val page = request.url.parameters["page"]
+            when {
+                page == null -> json("[${boardJson(1)}]", "Link" to """<boards.json?page=2>; rel="next"""")
+                request.url.encodedPath == "/999/boards.json" ->
+                    respond("", HttpStatusCode.Found, headersOf(HttpHeaders.Location, "$origin/999/moved/boards.json?page=$page"))
+                page == "2" -> json("[${boardJson(2)}]", "Link" to """<boards.json?page=3>; rel="next"""")
+                else -> json("[${boardJson(3)}]")
+            }
+        }
+
+        val all = client.forAccount("999").boards.list()
+
+        assertEquals(listOf("b1", "b2", "b3"), all.map { it.id })
+        assertEquals("$origin/999/moved/boards.json?page=3", recorded.urls.last())
+        client.close()
+    }
+
+    @Test
+    fun theWalkRefusesALaterPageRedirectedOffTheOrigin() = runTest {
+        // Upstream's later-page cross-origin case: page 2 is redirected to another
+        // origin, whose relative Link would resolve there. Fizzy refuses the redirect
+        // itself (#266), so nothing is sent off the origin and page 3 is never read.
+        val recorded = Recorded()
+        val client = mockClient(recorded) { request ->
+            when {
+                request.url.host != "fizzy.do" ->
+                    json("[${boardJson(2)}]", "Link" to """</999/boards.json?page=3>; rel="next"""")
+                request.url.parameters["page"] == null ->
+                    json("[${boardJson(1)}]", "Link" to """</999/boards.json?page=2>; rel="next"""")
+                else ->
+                    respond("", HttpStatusCode.Found, headersOf(HttpHeaders.Location, "https://other.example/999/boards.json?page=2"))
+            }
+        }
+
+        val error = assertFailsWith<FizzyException.Usage> { client.forAccount("999").boards.list() }
+
+        assertEquals("Redirect off the Fizzy origin to https://other.example refused", error.message)
+        assertEquals(listOf("$origin/999/boards.json", "$origin/999/boards.json?page=2"), recorded.urls)
+        client.close()
+    }
+
+    /** Moves only the first request into another directory on the same origin. */
+    private fun movingFirst(): RequestOptions {
+        var runs = 0
+        return RequestOptions(configure = { if (++runs == 1) url.encodedPath = "/999/moved/boards.json" })
+    }
+
+    private fun relativeNextClient(recorded: Recorded) = mockClient(recorded) { request ->
+        when (request.url.parameters["page"]) {
+            null -> json("[${boardJson(1)}]", "Link" to """<boards.json?page=2>; rel="next"""")
+            else -> json("[${boardJson(2)}]")
+        }
+    }
+
+    @Test
+    fun aPagesNextResolvesAgainstTheUrlConfigureSent() = runTest {
+        val recorded = Recorded()
+        val client = relativeNextClient(recorded)
+
+        val page = client.forAccount("999").boards.listPage(requestOptions = movingFirst())
+
+        assertEquals(listOf("$origin/999/moved/boards.json"), recorded.urls)
+        assertEquals("$origin/999/moved/boards.json?page=2", page.next)
+        client.close()
+    }
+
+    @Test
+    fun theWalkResolvesNextAgainstTheUrlConfigureSent() = runTest {
+        val recorded = Recorded()
+        val client = relativeNextClient(recorded)
+
+        val all = client.forAccount("999").boards.list(requestOptions = movingFirst())
+
+        assertEquals(listOf("b1", "b2"), all.map { it.id })
+        assertEquals(listOf("$origin/999/moved/boards.json", "$origin/999/moved/boards.json?page=2"), recorded.urls)
+        client.close()
+    }
+
     @Test
     fun aPageSnapshotsItsItems() {
         val source = mutableListOf(1, 2)
