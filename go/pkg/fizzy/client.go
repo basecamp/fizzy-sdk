@@ -496,6 +496,14 @@ func (c *Client) doRequestURL(ctx context.Context, method, url string, body any)
 func (c *Client) singleRequest(ctx context.Context, method, url string, body any, attempt int) (*Response, error) {
 	ctx = contextWithAttempt(ctx, attempt)
 
+	// Per-call request options (README, "Request options") are refused before
+	// anything else, Authenticate included, which may fetch a token over the
+	// wire.
+	callerHdr, err := callerHeaders(ctx)
+	if err != nil {
+		return nil, err
+	}
+
 	var bodyReader io.Reader
 	if body != nil {
 		bodyBytes, err := json.Marshal(body)
@@ -517,12 +525,22 @@ func (c *Client) singleRequest(ctx context.Context, method, url string, body any
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 
+	// The caller's headers go after the SDK's own, and only to the API origin:
+	// a caller's absolute URL on another origin (the path argument the list
+	// methods accept) carries none of them.
+	if callerHdr != nil && isSameOrigin(url, c.cfg.BaseURL) {
+		setCallerHeaders(req, callerHdr)
+	}
+
 	// Add ETag for cached GET requests
 	// The entry is read once, as one snapshot: the ETag sent and the body and
 	// page headers a 304 restores all come from the same cached response.
+	// A call carrying caller headers turns the cache aside entirely (no
+	// lookup, no validator, nothing stored): a caller If-None-Match and its
+	// 304 are the caller's.
 	var cacheKey string
 	var cached *CacheEntry
-	if method == "GET" && c.cache != nil {
+	if method == "GET" && c.cache != nil && callerHdr == nil {
 		cacheKey = c.cache.Key(url, "", requestCredential(req))
 		cached = c.cache.Get(cacheKey)
 		if cached != nil && cached.ETag != "" {
