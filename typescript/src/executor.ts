@@ -379,7 +379,9 @@ export function defaultExecutor(options: DefaultExecutorOptions = {}): RequestEx
           return response;
         }
         const delay = retryDelay(response, declared, tries);
-        await response.body?.cancel().catch(() => {});
+        // Not awaited: a tee branch's cancel settles only once the other
+        // branch is done (see redirect.ts).
+        void response.body?.cancel().catch(() => {});
         await sleepUnlessAborted(delay, signal);
       }
     } catch (error) {

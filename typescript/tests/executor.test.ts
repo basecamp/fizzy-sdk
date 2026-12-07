@@ -1,0 +1,380 @@
+/**
+ * The request executor seam (basecamp-sdk SPEC §13 "Request Executor"): what
+ * a client hands an app executor, what it makes of the answer, and the
+ * default executor called directly.
+ */
+import { describe, it, expect, beforeAll, afterAll, afterEach } from "vitest";
+import { setupServer } from "msw/node";
+import { http, HttpResponse, delay } from "msw";
+import {
+  createFizzyClient,
+  defaultExecutor,
+  requestOptionsFor,
+  retryPolicyFor,
+  CacheMissError,
+  FizzyError,
+  TimeoutError,
+  type ExecutorRequest,
+  type RequestExecutor,
+} from "../src/index.js";
+
+const ORIGIN = "https://fizzy.example.test";
+const BASE_URL = `${ORIGIN}/999`;
+const KEY = Symbol("app-key");
+const board = (id: number) => ({
+  id: String(id), name: `Board ${id}`, all_access: true, created_at: "2026-01-01T00:00:00Z", url: `${BASE_URL}/boards/${id}`,
+});
+const json = (body: unknown, init: ResponseInit = {}) =>
+  new Response(JSON.stringify(body), { ...init, headers: { "Content-Type": "application/json", ...(init.headers ?? {}) } });
+
+// MSW patches Headers to record raw header writes, and a copy of a Headers
+// that had a name set twice then carries both values; real fetch stacks do
+// not. So the client-side tests below run with no interceptor, against fake
+// executors, and only the default executor's tests listen.
+const server = setupServer();
+
+async function rejection(promise: Promise<unknown>): Promise<unknown> {
+  return promise.then(() => { throw new Error("expected a rejection"); }, (e: unknown) => e);
+}
+
+/** An executor that records each request and answers with `answer`. */
+function recording(answer: (r: ExecutorRequest, n: number) => Response | Promise<Response> = () => json(board(1))) {
+  const seen: ExecutorRequest[] = [];
+  const executor: RequestExecutor = async (r) => { seen.push(r); return answer(r, seen.length); };
+  return { seen, executor };
+}
+
+describe("constructing a client with an executor", () => {
+  it("refuses a non-function, a fetch alongside it, and enableCache alongside it, as usage", () => {
+    const fetch = (r: Request) => globalThis.fetch(r);
+    for (const options of [
+      { executor: "nope" as never },
+      { executor: recording().executor, fetch },
+      { executor: recording().executor, enableCache: true },
+    ]) {
+      let error: unknown;
+      try { createFizzyClient({ baseUrl: BASE_URL, ...options }); } catch (e) { error = e; }
+      expect(error).toBeInstanceOf(FizzyError);
+      expect((error as FizzyError).code).toBe("usage");
+    }
+  });
+
+  it("needs no credential: the executor authenticates", () => {
+    expect(() => createFizzyClient({ baseUrl: BASE_URL, executor: recording().executor })).not.toThrow();
+  });
+});
+
+describe("what a client hands its executor", () => {
+  it("a mutation: operation, method, URL, descriptive and caller headers without any credential or bookkeeping, body bytes, idempotency, policy, options, signal", async () => {
+    const { seen, executor } = recording(() => json(board(3), { status: 201 }));
+    const starts: string[] = [];
+    const client = createFizzyClient({
+      baseUrl: BASE_URL, accessToken: "secret-token", executor,
+      hooks: { onRequestStart: (info) => { starts.push(info.url); } },
+    });
+    const controller = new AbortController();
+    const options = { headers: { "X-Tag": "t" }, values: { [KEY]: "v" }, signal: controller.signal };
+    await client.boards.create({ name: "New" }, options);
+
+    expect(seen).toHaveLength(1);
+    const r = seen[0]!;
+    expect(r.operation).toMatchObject({ operation: "CreateBoard", isMutation: true });
+    expect(r.method).toBe("POST");
+    expect(r.url).toBe(`${BASE_URL}/boards.json`);
+    expect(Object.fromEntries(r.headers)).toEqual({
+      accept: "application/json",
+      "content-type": "application/json",
+      "user-agent": expect.stringContaining("fizzy-sdk-ts/"),
+      "x-tag": "t",
+    });
+    expect(r.body?.contentType).toBe("application/json");
+    expect(JSON.parse(new TextDecoder().decode(r.body!.source as Uint8Array))).toMatchObject({ name: "New" });
+    expect(r.body?.length).toBe((r.body!.source as Uint8Array).byteLength);
+    expect(r.idempotent).toBe(false);
+    expect(r.retryPolicy.maxAttempts).toBe(1);
+    expect(r.requestOptions.values?.[KEY]).toBe("v");
+    expect(r.requestOptions).not.toBe(options);
+    expect(Object.isFrozen(r.requestOptions)).toBe(true);
+    expect(r.signal).toBe(controller.signal);
+    expect(starts).toHaveLength(1);
+  });
+
+  it("a read: idempotent, with its operation's retry policy; single-attempt when the client disables retry", async () => {
+    const a = recording();
+    await createFizzyClient({ baseUrl: BASE_URL, executor: a.executor }).boards.get("1");
+    expect(a.seen[0]!.idempotent).toBe(true);
+    expect(a.seen[0]!.body).toBeNull();
+    expect(a.seen[0]!.retryPolicy).toEqual(retryPolicyFor("GetBoard", true));
+    expect(a.seen[0]!.retryPolicy.maxAttempts).toBe(3);
+    expect(a.seen[0]!.requestOptions).toEqual({});
+
+    const b = recording();
+    await createFizzyClient({ baseUrl: BASE_URL, executor: b.executor, enableRetry: false }).boards.get("1");
+    expect(b.seen[0]!.retryPolicy.maxAttempts).toBe(1);
+  });
+
+  it("sends once and fires the request hooks once, whatever comes back", async () => {
+    const { seen, executor } = recording(() => json({ error: "busy" }, { status: 503, headers: { "Retry-After": "0" } }));
+    const events: string[] = [];
+    const client = createFizzyClient({
+      baseUrl: BASE_URL, executor,
+      hooks: {
+        onRequestStart: () => { events.push("start"); },
+        onRequestEnd: (_i, result) => { events.push(`end ${result.statusCode}`); },
+        onRetry: () => { events.push("retry"); },
+      },
+    });
+    const error = await rejection(client.boards.get("1"));
+    expect((error as FizzyError).httpStatus).toBe(503);
+    expect(seen).toHaveLength(1);
+    expect(events).toEqual(["start", "end 503"]);
+  });
+
+  it("every page of a walk, with its operation and the call's options", async () => {
+    const { seen, executor } = recording((_r, n) =>
+      n === 1
+        ? json([board(1)], { headers: { Link: `<${BASE_URL}/boards.json?page=2>; rel="next"` } })
+        : json([board(2)]));
+    const client = createFizzyClient({ baseUrl: BASE_URL, executor });
+    const boards = await client.boards.list(undefined, { headers: { "X-Tag": "w" }, values: { [KEY]: "w" } });
+    expect(boards.map((b) => b.id)).toEqual(["1", "2"]);
+    expect(seen.map((r) => r.operation.operation)).toEqual(["ListBoards", "ListBoards"]);
+    expect(seen.map((r) => r.headers.get("X-Tag"))).toEqual(["w", "w"]);
+    expect(seen.map((r) => r.requestOptions.values?.[KEY])).toEqual(["w", "w"]);
+    expect(seen[1]!.url).toBe(`${BASE_URL}/boards.json?page=2`);
+  });
+
+  it("a page read and the read of its continuation", async () => {
+    const { seen, executor } = recording((_r, n) =>
+      n === 1 ? json([board(1)], { headers: { Link: `</999/boards.json?page=2>; rel="next"` } }) : json([board(2)]));
+    const client = createFizzyClient({ baseUrl: BASE_URL, executor });
+    const first = await client.boards.listPage(undefined, { values: { [KEY]: "p" } });
+    const second = await client.boards.listPage({ continuation: first.next! }, { values: { [KEY]: "p" } });
+    expect(second.items.map((b) => b.id)).toEqual(["2"]);
+    expect(seen.map((r) => r.operation.operation)).toEqual(["ListBoards", "ListBoards"]);
+    expect(seen.map((r) => r.requestOptions.values?.[KEY])).toEqual(["p", "p"]);
+  });
+
+  it("refuses configure as usage before the executor runs", async () => {
+    const { seen, executor } = recording();
+    const client = createFizzyClient({ baseUrl: BASE_URL, executor });
+    const error = await rejection(client.boards.get("1", { configure: () => {} }));
+    expect((error as FizzyError).code).toBe("usage");
+    expect(seen).toHaveLength(0);
+  });
+
+  it("refuses an invalid caller header as usage before the executor runs", async () => {
+    const { seen, executor } = recording();
+    const client = createFizzyClient({ baseUrl: BASE_URL, executor });
+    const error = await rejection(client.boards.get("1", { headers: { Cookie: "session_token=x" } }));
+    expect((error as FizzyError).code).toBe("usage");
+    expect(seen).toHaveLength(0);
+  });
+});
+
+describe("what a client makes of its executor's answer", () => {
+  const clientAnswering = (executor: RequestExecutor) => createFizzyClient({ baseUrl: BASE_URL, executor });
+
+  it("maps statuses as the default stack does, and a 504 to only-if-cached as cache_miss", async () => {
+    const client = clientAnswering(async () => json({ error: "gateway" }, { status: 504 }));
+    const miss = await rejection(client.boards.get("1", { headers: { "Cache-Control": "only-if-cached" } }));
+    expect(miss).toBeInstanceOf(FizzyError);
+    expect((miss as FizzyError).code).toBe("cache_miss");
+    expect((miss as FizzyError).httpStatus).toBe(504);
+    expect((miss as FizzyError).retryable).toBe(false);
+    expect((miss as FizzyError).exitCode).toBe(11);
+    const gateway = await rejection(client.boards.get("1", { headers: { "Cache-Control": "no-cache" } }));
+    expect((gateway as FizzyError).code).toBe("api_error");
+    expect((gateway as FizzyError).retryable).toBe(true);
+  });
+
+  it("refuses a status outside 200..599 as usage, and a non-Response as network", async () => {
+    const interim = await rejection(clientAnswering(async () => {
+      const response = new Response(null, { status: 200 });
+      Object.defineProperty(response, "status", { value: 103 });
+      return response;
+    }).boards.get("1"));
+    expect((interim as FizzyError).code).toBe("usage");
+    expect((interim as FizzyError).message).toContain("103");
+    const notAResponse = await rejection(clientAnswering(async () => ({ status: 200 }) as never).boards.get("1"));
+    expect((notAResponse as FizzyError).code).toBe("network");
+  });
+
+  it("passes an error of the app's own through as the same instance, a thrown non-Error value too", async () => {
+    class AppError extends Error {}
+    const thrown = new AppError("app");
+    expect(await rejection(clientAnswering(async () => { throw thrown; }).boards.get("1"))).toBe(thrown);
+    const value = { reason: "not an Error" };
+    expect(await rejection(clientAnswering(async () => { throw value; }).boards.get("1"))).toBe(value);
+    const sdkError = new FizzyError("forbidden", "no");
+    expect(await rejection(clientAnswering(async () => { throw sdkError; }).boards.get("1"))).toBe(sdkError);
+  });
+
+  it("maps CacheMissError to cache_miss and TimeoutError (or a DOMException named TimeoutError) to a retryable network error", async () => {
+    const missed = new CacheMissError();
+    const miss = await rejection(clientAnswering(async () => { throw missed; }).boards.get("1"));
+    expect((miss as FizzyError).code).toBe("cache_miss");
+    expect((miss as FizzyError).retryable).toBe(false);
+    expect((miss as FizzyError).cause).toBe(missed);
+    for (const timedOut of [new TimeoutError(), new DOMException("slow", "TimeoutError")]) {
+      const error = await rejection(clientAnswering(async () => { throw timedOut; }).boards.get("1"));
+      expect((error as FizzyError).code).toBe("network");
+      expect((error as FizzyError).retryable).toBe(true);
+    }
+  });
+
+  it("lets a cancellation through unwrapped, even one shaped like an outcome", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const timedOut = new TimeoutError();
+    const error = await rejection(
+      clientAnswering(async () => { throw timedOut; }).boards.get("1", { signal: controller.signal }),
+    );
+    expect(error).toBe(timedOut);
+  });
+
+  it("reports an executor's throw to onRequestEnd", async () => {
+    const thrown = new Error("app");
+    const ends: unknown[] = [];
+    const client = createFizzyClient({
+      baseUrl: BASE_URL, executor: async () => { throw thrown; },
+      hooks: { onRequestEnd: (_i, result) => { ends.push(result.error); } },
+    });
+    await rejection(client.boards.get("1"));
+    expect(ends).toEqual([thrown]);
+  });
+});
+
+/** A hand-built request, as an app calling the default executor directly would build it. */
+function hand(init: Partial<ExecutorRequest> & { url: string }): ExecutorRequest {
+  return {
+    operation: { service: "Board", operation: "GetBoard", resourceType: "board", isMutation: false },
+    method: "GET",
+    headers: new Headers({ Accept: "application/json", "User-Agent": "app" }),
+    body: null,
+    idempotent: true,
+    retryPolicy: retryPolicyFor("GetBoard", true),
+    requestOptions: {},
+    signal: undefined,
+    ...init,
+  };
+}
+
+describe("defaultExecutor", () => {
+  beforeAll(() => server.listen({ onUnhandledRequest: "error" }));
+  afterEach(() => server.resetHandlers());
+  afterAll(() => server.close());
+
+  it("is constructed with exactly one credential, over HTTPS unless on localhost", () => {
+    for (const options of [{}, { accessToken: "a", auth: { authenticate: async () => {} } }, { accessToken: "a", baseUrl: "http://fizzy.example.test" }]) {
+      let error: unknown;
+      try { defaultExecutor(options); } catch (e) { error = e; }
+      expect((error as FizzyError).code).toBe("usage");
+    }
+  });
+
+  it("authenticates every attempt and retries an idempotent read on its operation's statuses", async () => {
+    const auths: (string | null)[] = [];
+    let n = 0;
+    server.use(http.get(`${BASE_URL}/boards/1`, ({ request }) => {
+      auths.push(request.headers.get("Authorization"));
+      return ++n < 3 ? HttpResponse.json({}, { status: 429, headers: { "Retry-After": "0" } }) : HttpResponse.json(board(1));
+    }));
+    const tokens = ["one", "two", "three"];
+    const execute = defaultExecutor({ accessToken: async () => tokens.shift()!, baseUrl: BASE_URL });
+    const response = await execute(hand({ url: `${BASE_URL}/boards/1` }));
+    expect(response.status).toBe(200);
+    expect(auths).toEqual(["Bearer one", "Bearer two", "Bearer three"]);
+  });
+
+  it("sends a non-idempotent request once", async () => {
+    let n = 0;
+    server.use(http.post(`${BASE_URL}/boards.json`, () => { n++; return HttpResponse.json({}, { status: 503 }); }));
+    const execute = defaultExecutor({ accessToken: "t", baseUrl: BASE_URL });
+    const response = await execute(hand({ url: `${BASE_URL}/boards.json`, method: "POST", idempotent: false, retryPolicy: retryPolicyFor("CreateBoard", false) }));
+    expect(response.status).toBe(503);
+    expect(n).toBe(1);
+  });
+
+  it("never resends an only-if-cached 504, even under a policy that retries 504; does resend a plain 504 under it", async () => {
+    let n = 0;
+    server.use(http.get(`${BASE_URL}/boards/1`, () => { n++; return HttpResponse.json({}, { status: 504 }); }));
+    const execute = defaultExecutor({ accessToken: "t", baseUrl: BASE_URL });
+    const policy = { maxAttempts: 3, retryOn: [504], baseDelayMs: 0, backoff: "constant" as const };
+    const cached = await execute(hand({
+      url: `${BASE_URL}/boards/1`,
+      headers: new Headers({ Accept: "application/json", "Cache-Control": "only-if-cached" }),
+      retryPolicy: policy,
+    }));
+    expect(cached.status).toBe(504);
+    expect(n).toBe(1);
+    n = 0;
+    await execute(hand({ url: `${BASE_URL}/boards/1`, retryPolicy: policy }));
+    expect(n).toBe(3);
+  });
+
+  it("refuses a request off its origin before the auth strategy runs, naming only the origin", async () => {
+    let authenticated = 0;
+    const execute = defaultExecutor({ auth: { authenticate: async () => { authenticated++; } }, baseUrl: BASE_URL });
+    const error = await rejection(execute(hand({ url: "https://evil.example.test/steal?sig=secret" })));
+    expect((error as FizzyError).code).toBe("usage");
+    expect((error as FizzyError).message).toContain("https://evil.example.test");
+    expect((error as FizzyError).message).not.toContain("sig=secret");
+    expect(authenticated).toBe(0);
+  });
+
+  it("rejects with TimeoutError past its budget; a client on it reports a retryable network error", async () => {
+    server.use(http.get(`${BASE_URL}/boards/1`, async () => { await delay(2000); return HttpResponse.json(board(1)); }));
+    const execute = defaultExecutor({ accessToken: "t", baseUrl: BASE_URL, requestTimeoutMs: 50 });
+    expect(await rejection(execute(hand({ url: `${BASE_URL}/boards/1` })))).toBeInstanceOf(TimeoutError);
+    const error = await rejection(createFizzyClient({ baseUrl: BASE_URL, executor: execute }).boards.get("1"));
+    expect((error as FizzyError).code).toBe("network");
+    expect((error as FizzyError).retryable).toBe(true);
+  });
+
+  it("passes what the auth strategy throws through as the app's own; a failure to send is network, its cause kept", async () => {
+    const thrown = new Error("token service down");
+    const failing = defaultExecutor({ auth: { authenticate: async () => { throw thrown; } }, baseUrl: BASE_URL });
+    expect(await rejection(failing(hand({ url: `${BASE_URL}/boards/1` })))).toBe(thrown);
+
+    const broken = new TypeError("socket hang up");
+    const unsent = defaultExecutor({ accessToken: "t", baseUrl: BASE_URL, fetch: async () => { throw broken; } });
+    const error = await rejection(unsent(hand({ url: `${BASE_URL}/boards/1` })));
+    expect((error as FizzyError).code).toBe("network");
+    expect((error as FizzyError).cause).toBe(broken);
+  });
+
+  it("applies the call's configure and hands its transport the request bound to the call's options", async () => {
+    const sent: { tag: string | null; value: unknown; auth: string | null }[] = [];
+    const execute = defaultExecutor({
+      accessToken: "t", baseUrl: BASE_URL,
+      fetch: async (request) => {
+        sent.push({ tag: request.headers.get("X-Configured"), value: requestOptionsFor(request)?.values?.[KEY], auth: request.headers.get("Authorization") });
+        return json(board(1));
+      },
+    });
+    await execute(hand({
+      url: `${BASE_URL}/boards/1`,
+      requestOptions: { values: { [KEY]: "bound" }, configure: (r) => { r.headers.set("X-Configured", "yes"); } },
+    }));
+    expect(sent).toEqual([{ tag: "yes", value: "bound", auth: "Bearer t" }]);
+  });
+
+  it("a client on it sends what the default stack sends, and the request hooks fire once per execute", async () => {
+    const seen: { auth: string | null; tag: string | null }[] = [];
+    let n = 0;
+    server.use(http.get(`${BASE_URL}/boards/1`, ({ request }) => {
+      seen.push({ auth: request.headers.get("Authorization"), tag: request.headers.get("X-Tag") });
+      return ++n < 2 ? HttpResponse.json({}, { status: 503 }) : HttpResponse.json(board(1));
+    }));
+    const starts: number[] = [];
+    const client = createFizzyClient({
+      baseUrl: BASE_URL,
+      executor: defaultExecutor({ accessToken: "t", baseUrl: BASE_URL }),
+      hooks: { onRequestStart: (info) => { starts.push(info.attempt); } },
+    });
+    expect((await client.boards.get("1", { headers: { "X-Tag": "x" } })).id).toBe("1");
+    expect(seen).toEqual([{ auth: "Bearer t", tag: "x" }, { auth: "Bearer t", tag: "x" }]);
+    expect(starts).toEqual([1]);
+  }, 10_000);
+});
