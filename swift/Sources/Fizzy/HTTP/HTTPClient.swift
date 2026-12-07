@@ -186,6 +186,16 @@ package final class HTTPClient: Sendable {
         return error
     }
 
+    /// The entries of an executor request's headers whose names the caller
+    /// set, compared case-insensitively, with the request's values.
+    static func callerHeaders(
+        in headers: [String: String], named names: Dictionary<String, String>.Keys
+    ) -> [String: String] {
+        headers.filter { header in
+            names.contains { $0.caseInsensitiveCompare(header.key) == .orderedSame }
+        }
+    }
+
     /// Sets each header on the request, replacing any same-named value.
     private static func setHeaders(_ headers: [String: String], on request: inout URLRequest) {
         for (name, value) in headers {
@@ -253,17 +263,22 @@ package final class HTTPClient: Sendable {
             request.setValue(revalidating.etag, forHTTPHeaderField: "If-None-Match")
         }
 
-        // Then the caller's headers, over the SDK's (owned ones were refused
-        // above). A re-authentication on retry touches only what the auth
-        // strategy sets, so they ride every attempt.
-        if let headers {
-            Self.setHeaders(headers, on: &request)
-        } else {
-            requestOptions.applyHeaders(to: &request)
-        }
+        // An ExecutorRequest's headers are the complete set, the SDK's and
+        // the caller's, as built or as a wrapping executor left them: set
+        // here once, over the auth strategy's, for the first attempt.
+        if let headers { Self.setHeaders(headers, on: &request) }
         if let length = streamBody?.length {
             request.setValue(String(length), forHTTPHeaderField: "Content-Length")
         }
+
+        // The caller's headers ride every attempt over the auth strategy's
+        // (owned ones were refused above): a re-authentication before a retry
+        // must not displace a same-named header the caller set. From an
+        // ExecutorRequest, the names the caller set with the values the
+        // request carries, so a wrapping executor's change to one (or its
+        // removal) holds on every attempt too.
+        let callerHeaders = headers.map { Self.callerHeaders(in: $0, named: requestOptions.headers.keys) }
+            ?? requestOptions.headers
 
         // Retry loop
         let maxAttempts = max(config.enableRetry ? effectiveConfig.maxAttempts : 1, 1)
@@ -271,12 +286,17 @@ package final class HTTPClient: Sendable {
         for attempt in 1...maxAttempts {
             let info = RequestInfo(method: method, url: url, attempt: attempt)
 
-            // configure runs last, on every attempt, over the SDK's copy (so
-            // it never sees its own previous edit). Applied before the start
-            // hook and outside the do/catch below: a configure that moved the
-            // origin or the method is a usage error, not a transport failure
-            // to retry, and no attempt was started.
-            var outgoing = try requestOptions.configured(request)
+            // Each attempt starts from the SDK's copy, re-authenticated on a
+            // retry: then the caller's headers over it, so a header the auth
+            // strategy set again cannot displace a same-named caller header on
+            // a later attempt; then configure, last, so it never sees its own
+            // previous edit. Applied before the start hook and outside the
+            // do/catch below: a configure that moved the origin or the method
+            // is a usage error, not a transport failure to retry, and no
+            // attempt was started.
+            var withCallerHeaders = request
+            Self.setHeaders(callerHeaders, on: &withCallerHeaders)
+            var outgoing = try requestOptions.configured(withCallerHeaders)
             // A file or stream body is opened fresh for each attempt and read
             // as it is sent, never into memory.
             if let streamBody { outgoing.httpBodyStream = try streamBody.makeStream() }

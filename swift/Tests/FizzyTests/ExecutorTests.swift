@@ -384,6 +384,63 @@ struct ExecutorTests {
         }
     }
 
+    /// What a wrapping app executor does to the caller's X-API-Key before
+    /// handing the request to the default executor, and the value every
+    /// attempt must then carry.
+    enum Wrapping: String, CaseIterable, Sendable {
+        case passesThrough, rewrites, removes
+        func edit(_ headers: inout [String: String]) {
+            switch self {
+            case .passesThrough: break
+            case .rewrites: headers["X-API-Key"] = "wrapper-key"
+            case .removes: headers["X-API-Key"] = nil
+            }
+        }
+        var expected: String {
+            switch self {
+            case .passesThrough: "caller-key"
+            case .rewrites: "wrapper-key"
+            case .removes: "strategy-key"
+            }
+        }
+    }
+
+    @Test(arguments: Wrapping.allCases)
+    func theCallersHeaderWinsOverTheAuthStrategysOnEveryAttemptUnderAWrappedDefaultExecutor(
+        wrapping: Wrapping
+    ) async throws {
+        // The default stack re-authenticates before its retry, setting the
+        // strategy's X-API-Key again; the caller's header, as the executor
+        // request carries it when it reaches the default executor, must win
+        // on that attempt as on the first. A wrapper's change to it holds on
+        // every attempt, and a header it removed is not brought back.
+        struct Wrapper: RequestExecutor {
+            let inner: DefaultExecutor
+            let wrapping: Wrapping
+            func execute(_ request: ExecutorRequest) async throws -> ExecutorResponse {
+                // As an app would: a new request, rebuilt through the
+                // public initializer with the edited headers.
+                var headers = request.headers
+                wrapping.edit(&headers)
+                return try await inner.execute(ExecutorRequest(
+                    operation: request.operation, method: request.method, url: request.url,
+                    headers: headers, body: request.body, idempotent: request.idempotent,
+                    requestOptions: request.requestOptions, retryPolicy: request.retryPolicy))
+            }
+        }
+        let t = Recorder { n, _ in n == 1 ? RequestOptionsTests.ok(Data(), status: 503) : RequestOptionsTests.ok() }
+        let runs = RequestOptionsTests.Counter()
+        let inner = DefaultExecutor(
+            auth: RequestOptionsTests.APIKeyAuth(runs: runs), userAgent: "test-suite", transport: t)
+        let _: Board = try await Self.client(Wrapper(inner: inner, wrapping: wrapping)).boards.request(
+            OperationInfo(service: "Boards", operation: "GetBoard", resourceType: "board", isMutation: false),
+            method: "GET", path: "/999/boards/1", retryConfig: RequestOptionsTests.fastRetry,
+            requestOptions: RequestOptions(headers: ["X-API-Key": "caller-key"]))
+        #expect(runs.next() == 3, "authenticated once per attempt")
+        #expect(t.sent.count == 2)
+        #expect(t.sent.map { $0.request.value(forHTTPHeaderField: "X-API-Key") } == [wrapping.expected, wrapping.expected])
+    }
+
     @Test func theDefaultExecutorReturnsA504ToOnlyIfCachedAsTheResponse() async throws {
         let t = Recorder { _, _ in RequestOptionsTests.ok(Data(), status: 504) }
         let inner = DefaultExecutor(accessToken: "secret", userAgent: "test-suite", transport: t)
