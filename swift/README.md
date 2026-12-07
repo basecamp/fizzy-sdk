@@ -59,6 +59,13 @@ an existing `Transport` keeps compiling and ignores the values.
 - Neither headers nor `configure` cross an origin: `URLSessionTransport`
   never follows a redirect off the API origin, and the SDK refuses one a custom
   transport hands back.
+- A same-origin redirect `URLSessionTransport` follows is sent like the first
+  request: from the SDK's request, with your headers, then `configure` over
+  the hop's own URL, so a header `configure` signs or derives from the URL is
+  the hop's. A `configure` that changes a hop's origin or method stops the
+  call with `FizzyError.usage`, the hop unsent. A custom `Transport` that
+  follows redirects itself gets none of this: it is handed the first request
+  only.
 
 ## Request executor
 
@@ -110,7 +117,9 @@ let client = try FizzyClient(executor: AppExecutor(), userAgent: "my-app/1.0")
   request a wrapper points anywhere else is `FizzyError.usage` before a
   credential is fetched or anything is sent. Loopback (localhost, 127.0.0.1,
   ::1) is the exception, on any port, so the conformance suite below can run
-  against an executor configured for the real API. Its ETag cache steps
+  against an executor configured for the real API. A same-origin redirect
+  its `URLSessionTransport` follows is rebuilt per hop as on a client with no
+  executor, with the request's whole header set and then `configure`. Its ETag cache steps
   aside for a request whose headers carry `Authorization`, `Cookie`,
   `If-None-Match` or `If-Modified-Since`: another identity or the caller's
   own revalidation, which a cached body keyed by URL must not answer.

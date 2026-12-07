@@ -316,9 +316,14 @@ package final class HTTPClient: Sendable {
             // ended, so a cancellation in the sleep or an auth failure is not
             // a transport failure of it to end again, or to retry.
             var statusRetryDelay: TimeInterval?
+            // Whether this attempt's end hook ran, so a FizzyError thrown after it
+            // (a refused redirect, a cache miss) does not end the attempt twice.
+            var ended = false
 
             do {
-                let (data, response) = try await transport.data(for: outgoing, requestOptions: requestOptions)
+                let (data, response) = try await transport.data(
+                    for: outgoing,
+                    requestOptions: requestOptions.redirecting(from: request, sent: outgoing, callerHeaders: callerHeaders))
 
                 guard let httpResponse = response as? HTTPURLResponse else {
                     throw FizzyError.network(message: "Invalid response type", cause: nil)
@@ -370,6 +375,7 @@ package final class HTTPClient: Sendable {
                     cache.store(url: url, data: data, etag: etag, headers: bodyHeaders)
                 }
 
+                ended = true
                 safeInvokeHooks {
                     $0.onRequestEnd(info, result: RequestResult(
                         statusCode: httpResponse.statusCode, durationMs: durationMs))
@@ -408,16 +414,27 @@ package final class HTTPClient: Sendable {
             } catch let error as FizzyError {
                 // The transport's own verdict, rethrown — with a .network's
                 // cause projected like a raw failure (SPEC §9), since a
-                // transport wrapping URLSession chains its URLError.
+                // transport wrapping URLSession chains its URLError. One
+                // thrown before a response was read (URLSessionTransport's
+                // refusal of a redirect hop configure moved) ends the
+                // attempt it started, with no status.
+                if !ended {
+                    let durationMs = Int((CFAbsoluteTimeGetCurrent() - startTime) * 1000)
+                    safeInvokeHooks {
+                        $0.onRequestEnd(info, result: RequestResult(statusCode: 0, durationMs: durationMs))
+                    }
+                }
                 throw Self.projectedTransportError(error)
             } catch {
                 // Network-level error. Projected once, before anything
                 // renders it (SPEC §9): the retry hook and the cause chain see
                 // the same URL-free shape.
                 let error = Self.projectedTransportError(error)
-                let durationMs = Int((CFAbsoluteTimeGetCurrent() - startTime) * 1000)
-                safeInvokeHooks {
-                    $0.onRequestEnd(info, result: RequestResult(statusCode: 0, durationMs: durationMs))
+                if !ended {
+                    let durationMs = Int((CFAbsoluteTimeGetCurrent() - startTime) * 1000)
+                    safeInvokeHooks {
+                        $0.onRequestEnd(info, result: RequestResult(statusCode: 0, durationMs: durationMs))
+                    }
                 }
 
                 // Cancellation is terminal, not a transport blip: retrying
@@ -499,7 +516,10 @@ package final class HTTPClient: Sendable {
         let response: URLResponse
         let onlyIfCached = FizzyError.directivesIncludeOnlyIfCached(outgoing.value(forHTTPHeaderField: "Cache-Control"))
         do {
-            (data, response) = try await transport.data(for: outgoing, requestOptions: requestOptions)
+            (data, response) = try await transport.data(
+                for: outgoing,
+                requestOptions: requestOptions.redirecting(
+                    from: request, sent: outgoing, callerHeaders: headers ?? requestOptions.headers))
         } catch {
             // A follow-up page's URL carries the server's query; the failure
             // propagates as the caller has always seen it, projected.
