@@ -161,11 +161,14 @@ export function mapExecutorError(error: unknown, signal: AbortSignal | undefined
 
 const NATURALLY_IDEMPOTENT = new Set(["GET", "HEAD", "OPTIONS", "PUT", "DELETE"]);
 
-/** The idempotent method set, or a POST the operation declares naturally idempotent. */
+/**
+ * The idempotent method set, or an operation its metadata declares naturally
+ * idempotent, whatever its method (a PATCH such as UpdateBoard included): the
+ * default stack retries those on their declared policy, so the default
+ * executor must too.
+ */
 export function isIdempotent(method: string, operation: string): boolean {
-  const upper = method.toUpperCase();
-  if (NATURALLY_IDEMPOTENT.has(upper)) return true;
-  if (upper !== "POST") return false;
+  if (NATURALLY_IDEMPOTENT.has(method.toUpperCase())) return true;
   return metadata.operations[operation]?.idempotent?.natural === true;
 }
 

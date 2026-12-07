@@ -194,3 +194,40 @@ describe("a credential Headers refuses, under the default executor (#269)", () =
     expect((error as Error).message).toBe("fetch failed");
   });
 });
+
+describe("a naturally idempotent PATCH under the default executor", () => {
+  // UpdateBoard is a PATCH its metadata marks naturally idempotent, with three
+  // attempts: the default stack retries it, and so must the default executor.
+  async function updateAgainst503Then200(build: (baseUrl: string) => ReturnType<typeof createFizzyClient>) {
+    let n = 0;
+    const apiOrigin = await listen((req, res) => {
+      n++;
+      res.setHeader("Content-Type", "application/json");
+      if (n === 1) {
+        res.statusCode = 503;
+        res.end("{}");
+      } else {
+        res.end(JSON.stringify(board));
+      }
+    });
+    const updated = await build(`${apiOrigin}/999`).boards.update("abc123", { name: "Renamed" });
+    return { updated, sends: n };
+  }
+
+  it("retries UpdateBoard on 503 then 200 on the ordinary stack", async () => {
+    const { updated, sends } = await updateAgainst503Then200((baseUrl) => createFizzyClient({ baseUrl, accessToken: "t" }));
+    expect(updated.id).toBe("abc123");
+    expect(sends).toBe(2);
+  });
+
+  it("retries UpdateBoard on 503 then 200 under the default executor, the request marked idempotent", async () => {
+    const marked: boolean[] = [];
+    const { updated, sends } = await updateAgainst503Then200((baseUrl) => {
+      const sdk = defaultExecutor({ accessToken: "t", baseUrl });
+      return createFizzyClient({ baseUrl, executor: (r) => { marked.push(r.idempotent); return sdk(r); } });
+    });
+    expect(updated.id).toBe("abc123");
+    expect(sends).toBe(2);
+    expect(marked).toEqual([true]);
+  });
+});
