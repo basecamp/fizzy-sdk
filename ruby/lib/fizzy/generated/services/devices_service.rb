@@ -12,10 +12,11 @@ module Fizzy
       # @param token [String] token
       # @param platform [String] platform
       # @param name [String, nil] name
+      # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
-      def register(account_id:, token:, platform:, name: nil)
+      def register(account_id:, token:, platform:, name: nil, request_options: nil)
         with_operation(service: "devices", operation: "RegisterDevice", is_mutation: true, resource_id: account_id) do
-          http_post("/#{account_id}/devices", body: compact_params(token: token, platform: platform, name: name))
+          http_post("/#{account_id}/devices", body: compact_params(token: token, platform: platform, name: name), request_options: request_options)
           nil
         end
       end
@@ -23,10 +24,11 @@ module Fizzy
       # unregister operation
       # @param account_id [String] account id ID
       # @param device_token [String] device token ID
+      # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
-      def unregister(account_id:, device_token:)
+      def unregister(account_id:, device_token:, request_options: nil)
         with_operation(service: "devices", operation: "UnregisterDevice", is_mutation: true, resource_id: device_token) do
-          http_delete("/#{account_id}/devices/#{device_token}")
+          http_delete("/#{account_id}/devices/#{device_token}", request_options: request_options)
           nil
         end
       end

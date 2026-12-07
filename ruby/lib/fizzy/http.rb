@@ -19,8 +19,15 @@ module Fizzy
     # @param token_provider [TokenProvider, nil] token provider (deprecated, use auth_strategy)
     # @param auth_strategy [AuthStrategy, nil] authentication strategy
     # @param hooks [Hooks] observability hooks
-    def initialize(config:, token_provider: nil, auth_strategy: nil, hooks: nil)
+    # @param faraday [#call, nil] called with the API Faraday::Connection as it
+    #   is built, after the SDK's own middleware and adapter: the app's
+    #   transport seam (middleware, an adapter), which reads each call's
+    #   {RequestOptions} from +env.request.context[RequestOptions::CONTEXT_KEY]+
+    def initialize(config:, token_provider: nil, auth_strategy: nil, hooks: nil, faraday: nil)
+      raise ArgumentError, "faraday must respond to #call" unless faraday.nil? || faraday.respond_to?(:call)
+
       @config = config
+      @configure_faraday = faraday
       @auth_strategy = auth_strategy || BearerAuth.new(token_provider)
       @token_provider = token_provider || (@auth_strategy.is_a?(BearerAuth) ? @auth_strategy.token_provider : nil)
       @hooks = hooks || NoopHooks.new
@@ -35,9 +42,10 @@ module Fizzy
     # Performs a GET request.
     # @param path [String] URL path
     # @param params [Hash] query parameters
+    # @param request_options [RequestOptions, nil] per-call options carried to the transport
     # @return [Response]
-    def get(path, params: {})
-      request(:get, path, params: params)
+    def get(path, params: {}, request_options: nil)
+      request(:get, path, params: params, request_options: request_options)
     end
 
     # Performs a GET request to an absolute URL.
@@ -53,33 +61,39 @@ module Fizzy
     # @param path [String] URL path
     # @param body [Hash, nil] request body
     # @param retryable [Boolean, nil] override retry behavior (true for idempotent POSTs)
+    # @param request_options [RequestOptions, nil] per-call options carried to the transport
     # @return [Response]
-    def post(path, body: nil, retryable: nil)
-      request(:post, path, body: body, retryable: retryable)
+    def post(path, body: nil, retryable: nil, request_options: nil)
+      request(:post, path, body: body, retryable: retryable, request_options: request_options)
     end
 
     # Performs a PUT request.
     # @param path [String] URL path
     # @param body [Hash, nil] request body
+    # @param retryable [Boolean, nil] override retry behavior
+    # @param request_options [RequestOptions, nil] per-call options carried to the transport
     # @return [Response]
-    def put(path, body: nil)
-      request(:put, path, body: body)
+    def put(path, body: nil, retryable: nil, request_options: nil)
+      request(:put, path, body: body, retryable: retryable, request_options: request_options)
     end
 
     # Performs a PATCH request.
     # @param path [String] URL path
     # @param body [Hash, nil] request body
+    # @param retryable [Boolean, nil] override retry behavior
+    # @param request_options [RequestOptions, nil] per-call options carried to the transport
     # @return [Response]
-    def patch(path, body: nil)
-      request(:patch, path, body: body)
+    def patch(path, body: nil, retryable: nil, request_options: nil)
+      request(:patch, path, body: body, retryable: retryable, request_options: request_options)
     end
 
     # Performs a DELETE request.
     # @param path [String] URL path
     # @param retryable [Boolean, nil] override retry behavior
+    # @param request_options [RequestOptions, nil] per-call options carried to the transport
     # @return [Response]
-    def delete(path, retryable: nil)
-      request(:delete, path, retryable: retryable)
+    def delete(path, retryable: nil, request_options: nil)
+      request(:delete, path, retryable: retryable, request_options: request_options)
     end
 
     # Performs a POST request with raw binary data.
@@ -87,10 +101,12 @@ module Fizzy
     # @param path [String] URL path
     # @param body [String, IO] raw binary data
     # @param content_type [String] MIME content type
+    # @param request_options [RequestOptions, nil] per-call options carried to the transport
     # @return [Response]
-    def post_raw(path, body:, content_type:)
-      url = build_url(path)
-      single_request_raw(:post, url, body: body, content_type: content_type, attempt: 1)
+    def post_raw(path, body:, content_type:, request_options: nil)
+      RequestOptions.check!(request_options)
+      url = options_url!(build_url(path), request_options)
+      single_request_raw(:post, url, body: body, content_type: content_type, attempt: 1, request_options: request_options)
     end
 
     # Fetches all pages of a paginated resource.
@@ -100,15 +116,20 @@ module Fizzy
     # what page 1 or the next page is.
     # @param path [String] initial URL path
     # @param params [Hash] query parameters
+    # @param request_options [RequestOptions, nil] per-call options carried to
+    #   the transport on every page's request
     # @yield [Hash] each item from the response
     # @return [Enumerator] if no block given
-    def paginate(path, params: {}, &block)
-      return to_enum(:paginate, path, params: params) unless block
+    def paginate(path, params: {}, request_options: nil, &block)
+      # Checked at the call, before the lazy return: a stray Hash is refused
+      # where it was passed, not when the Enumerator is first iterated.
+      RequestOptions.check!(request_options)
+      return to_enum(:paginate, path, params: params, request_options: request_options) unless block
 
       url = build_url(path)
       page = 1
       @hooks.on_paginate(url, page)
-      response, items = fetch_page(url, params: params, page: page)
+      response, items = fetch_page(url, params: params, page: page, request_options: request_options)
 
       loop do
         items.each(&block)
@@ -118,7 +139,7 @@ module Fizzy
 
         page += 1
         @hooks.on_paginate(next_url, page)
-        response, items = fetch_page(next_url, params: {}, page: page)
+        response, items = fetch_page(next_url, params: {}, page: page, request_options: request_options)
         url = next_url
       end
     end
@@ -145,19 +166,21 @@ module Fizzy
     # @param params [Hash] query parameters of the first request
     # @param continuation [String, nil] a previous page's +next+; nil or empty
     #   reads the first page
+    # @param request_options [RequestOptions, nil] per-call options for the one request
     # @return [Page] this page's items, continuation and X-Total-Count
     # @raise [UsageError] when the continuation is not an absolute same-origin
     #   URL on the path +path+ builds, or when the first page's +path+ is an
     #   absolute URL
-    def read_page(path, params: {}, continuation: nil)
+    def read_page(path, params: {}, continuation: nil, request_options: nil)
+      RequestOptions.check!(request_options)
       first_url = build_url(first_page_path!(path))
 
       if continuation.nil? || continuation == ""
         url = first_url
-        response, items = fetch_page(url, params: params, page: 1)
+        response, items = fetch_page(url, params: params, page: 1, request_options: request_options)
       else
         url = validate_continuation!(continuation, first_url: first_url)
-        response, items = fetch_page(url, params: {}, page: "continued")
+        response, items = fetch_page(url, params: {}, page: "continued", request_options: request_options)
       end
 
       Page.new(items: items, next_continuation: next_page_url(response, url),
@@ -170,8 +193,8 @@ module Fizzy
     # walk and the page read: both send page 1 as build_url(path) with +params+
     # and every later page as a bare GET to its URL.
     # @return [Array(Response, Object)] response, parsed items
-    def fetch_page(url, params:, page:)
-      response = get(url, params: params)
+    def fetch_page(url, params:, page:, request_options: nil)
+      response = get(url, params: params, request_options: request_options)
       Security.check_body_size!(response.body, Security::MAX_RESPONSE_BODY_BYTES)
 
       begin
@@ -281,21 +304,41 @@ module Fizzy
         f.request :json
         f.response :raise_error
         f.adapter Faraday.default_adapter
+        # The app's hook runs last, so a middleware it adds sits inside the
+        # SDK's (after :json encoding and the owned headers, before the
+        # adapter) and sees the final request and env.request.context; an
+        # f.adapter call here replaces the default one set above.
+        @configure_faraday&.call(f)
       end
     end
 
-    def request(method, path, params: {}, body: nil, retryable: nil)
-      url = build_url(path)
+    def request(method, path, params: {}, body: nil, retryable: nil, request_options: nil)
+      RequestOptions.check!(request_options)
+      url = options_url!(build_url(path), request_options)
       should_retry = retryable.nil? ? (method != :post) : retryable
 
       if should_retry
-        request_with_retry(method, url, params: params, body: body)
+        request_with_retry(method, url, params: params, body: body, request_options: request_options)
       else
-        single_request(method, url, params: params, body: body, attempt: 1)
+        single_request(method, url, params: params, body: body, attempt: 1, request_options: request_options)
       end
     end
 
-    def request_with_retry(method, url, params: {}, body: nil)
+    # Caller headers and configure apply to API-origin requests only (never
+    # across an origin). build_url passes an absolute https URL through as it
+    # is, so a raw call to another origin carrying options is refused before
+    # anything is sent, rather than handing that origin the caller's headers.
+    # @return [String] the URL, unchanged
+    def options_url!(url, request_options)
+      if request_options && !request_options.empty? && !Security.same_origin?(url, @config.base_url)
+        raise Fizzy::UsageError.new("request_options apply only to requests to the configured base URL's origin; " \
+          "refusing to send them to #{Security.origin(url)}")
+      end
+
+      url
+    end
+
+    def request_with_retry(method, url, params: {}, body: nil, request_options: nil)
       # max_retries counts total attempts and is floored at one: whether a
       # request reaches the wire at all must not depend on the retry budget.
       max_attempts = [ @config.max_retries, 1 ].max
@@ -307,7 +350,7 @@ module Fizzy
         break if attempt > max_attempts
 
         begin
-          return single_request(method, url, params: params, body: body, attempt: attempt)
+          return single_request(method, url, params: params, body: body, attempt: attempt, request_options: request_options)
         rescue Fizzy::RateLimitError, Fizzy::NetworkError, Fizzy::APIError => e
           raise e unless e.retryable?
 
@@ -330,7 +373,7 @@ module Fizzy
       raise last_error || Fizzy::APIError.new("Request failed after #{max_attempts} #{noun}")
     end
 
-    def single_request(method, url, params:, body:, attempt:, retry_count: 0)
+    def single_request(method, url, params:, body:, attempt:, retry_count: 0, request_options: nil)
       info = RequestInfo.new(method: method.to_s.upcase, url: url, attempt: attempt)
       @hooks.on_request_start(info)
 
@@ -338,9 +381,10 @@ module Fizzy
 
       failure = nil
       result = begin
-        headers = authenticated_headers(info, start_time)
+        headers = authenticated_headers(info, start_time, json_body: !body.nil?)
         response = @faraday.run_request(method, url, body, headers) do |req|
           req.params.merge!(params) if params.any?
+          apply_request_options(req, request_options)
         end
 
         duration = Process.clock_gettime(Process::CLOCK_MONOTONIC) - start_time
@@ -357,6 +401,8 @@ module Fizzy
       rescue Faraday::Error => e
         # Only kept: see faraday_failure.
         failure = e
+      rescue ConfigureRefused => e
+        refused(e.error, info: info, start_time: start_time)
       end
 
       if failure.nil?
@@ -365,7 +411,8 @@ module Fizzy
         error = faraday_failure(failure, info: info, start_time: start_time)
         # After a successful token refresh on 401, retry the request once
         if retry_count < 1 && replay_after_refresh?(error)
-          single_request(method, url, params: params, body: body, attempt: attempt, retry_count: retry_count + 1)
+          single_request(method, url, params: params, body: body, attempt: attempt, retry_count: retry_count + 1,
+            request_options: request_options)
         else
           raise error, cause: error.cause
         end
@@ -378,8 +425,8 @@ module Fizzy
     # error (a provider fetching its token over Faraday) is left to the
     # caller's rescue, which maps, scrubs and reports it as it maps any
     # transport failure of the request.
-    def authenticated_headers(info, start_time)
-      request_headers
+    def authenticated_headers(info, start_time, json_body: false)
+      request_headers(json_body: json_body)
     rescue Faraday::Error
       raise
     rescue StandardError => e
@@ -388,11 +435,16 @@ module Fizzy
       raise
     end
 
-    def request_headers
+    # json_body: a JSON request body's Content-Type is named here rather than
+    # left to Faraday's :json middleware, which would add the same value later,
+    # inside the stack -- so a request_options configure hook, which runs before
+    # the stack, sees every header the SDK owns. The wire is unchanged.
+    def request_headers(json_body: false)
       headers = {
         "User-Agent" => USER_AGENT,
         "Accept" => "application/json"
       }
+      headers["Content-Type"] = "application/json" if json_body
       before = headers.dup
       @auth_strategy.authenticate(headers)
       # Net::HTTP refuses a header value carrying CR or LF with an ArgumentError
@@ -420,7 +472,7 @@ module Fizzy
     # What request_headers refuses in a value the auth strategy set.
     UNSENDABLE_VALUE = /[\r\n\0]/n
 
-    def single_request_raw(method, url, body:, content_type:, attempt:)
+    def single_request_raw(method, url, body:, content_type:, attempt:, request_options: nil)
       info = RequestInfo.new(method: method.to_s.upcase, url: url, attempt: attempt)
       @hooks.on_request_start(info)
 
@@ -429,7 +481,9 @@ module Fizzy
       failure = nil
       result = begin
         headers = authenticated_headers(info, start_time).merge("Content-Type" => content_type)
-        response = @faraday.run_request(method, url, body, headers)
+        response = @faraday.run_request(method, url, body, headers) do |req|
+          apply_request_options(req, request_options)
+        end
 
         duration = Process.clock_gettime(Process::CLOCK_MONOTONIC) - start_time
         refusal = off_origin_redirect_refusal(response, url)
@@ -445,6 +499,8 @@ module Fizzy
       rescue Faraday::Error => e
         # Only kept: see faraday_failure.
         failure = e
+      rescue ConfigureRefused => e
+        refused(e.error, info: info, start_time: start_time)
       end
 
       if failure.nil?
@@ -453,6 +509,74 @@ module Fizzy
         error = faraday_failure(failure, info: info, start_time: start_time)
         raise error, cause: error.cause
       end
+    end
+
+    # Carries a configure refusal out of Faraday's request block, which is the
+    # only way to stop run_request before it sends. A class of its own, so the
+    # rescue that reports it cannot catch anything else: the off-origin
+    # redirect refusal, a UsageError raised after on_request_end already fired,
+    # passes it by.
+    class ConfigureRefused < StandardError
+      attr_reader :error
+
+      def initialize(error)
+        @error = error
+        super(error.message)
+      end
+    end
+    private_constant :ConfigureRefused
+
+    # A request refused before it was sent (configure moved its origin or
+    # method): it started, so the hooks see it end, with the refusal. Raised
+    # with no cause, which would otherwise be the internal ConfigureRefused.
+    def refused(error, info:, start_time:)
+      duration = Process.clock_gettime(Process::CLOCK_MONOTONIC) - start_time
+      @hooks.on_request_end(info, RequestResult.new(duration: duration, error: error))
+      raise error, cause: nil
+    end
+
+    # The SDK has built the request (owned headers included); then the caller's
+    # headers are set -- replacing a same-named header the SDK did not own;
+    # Faraday's header map compares names case-insensitively -- then the
+    # options ride into the Faraday request context, where the caller's
+    # adapter or middleware reads them, then configure runs. A fresh context
+    # hash, never a mutation of the existing one: Faraday copies the
+    # connection's request options shallowly, so an in-place merge would leak
+    # one call's options into the next. Nil or empty options leave the request
+    # exactly as it was. Runs on every attempt and every page.
+    def apply_request_options(req, request_options)
+      unless request_options.nil? || request_options.empty?
+        req.headers.merge!(request_options.headers)
+        req.options.context = (req.options.context || {}).merge(RequestOptions::CONTEXT_KEY => request_options)
+        configure_within_origin(req, request_options.configure) if request_options.configure
+      end
+    end
+
+    # configure may change anything on the request but where it goes and its
+    # method: the origin it resolves to against the connection's url_prefix
+    # (req.path may be relative to it) is taken before and after, and a move --
+    # or a path that no longer resolves -- is refused before the request enters
+    # the stack, so nothing is sent. The method is fixed because retry
+    # eligibility was decided for it: a GET's retries applied to a write would
+    # repeat the write whenever a response was lost.
+    def configure_within_origin(req, configure)
+      before = request_origin(req)
+      method = req.http_method
+      configure.call(req)
+      after = request_origin(req)
+      if after.nil? || after != before
+        raise ConfigureRefused.new(Fizzy::UsageError.new("request_options configure changed the request origin", \
+          hint: "configure may change anything on the request except its scheme, host, port and method."))
+      elsif req.http_method != method
+        raise ConfigureRefused.new(Fizzy::UsageError.new("request_options configure may not change the request's method"))
+      end
+    end
+
+    def request_origin(req)
+      uri = @faraday.build_exclusive_url(req.path)
+      uri.host.nil? ? nil : [ uri.scheme&.downcase, uri.host.downcase, uri.port ]
+    rescue URI::Error, ArgumentError, TypeError
+      nil
     end
 
     # Faraday's default stack follows no redirect, so a 3xx comes back as the answer. One

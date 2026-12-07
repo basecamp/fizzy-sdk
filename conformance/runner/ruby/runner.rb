@@ -3,6 +3,7 @@
 
 require "bundler/setup"
 require "fizzy"
+require "faraday"
 require "webmock"
 require "json"
 require "uri"
@@ -10,8 +11,62 @@ require "uri"
 WebMock.enable!
 WebMock.disable_net_connect!
 
+# The probe for the request-options cases (README, "Request options"). The
+# mock server sees only the wire, and a request-options value never reaches it,
+# so this stands in for an app's own transport: a Faraday middleware, installed
+# through the client's +faraday:+ seam, that reads the runner's key out of the
+# options riding in the request context and reflects it into
+# X-Conformance-Probe, which a headerInjected assertion then observes at each
+# request index. The stock adapter stays in place, so WebMock still answers the
+# request. Only a case carrying requestOptions gets the probe.
+module ConformanceProbe
+  # A key only the runner holds, as a caller's key should be.
+  KEY = Object.new.freeze
+  HEADER = "X-Conformance-Probe"
+
+  # The operations whose dispatch arms forward request_options. A case naming
+  # another fails loudly instead of running without its options.
+  OPERATIONS = %w[ListBoards ListBoardsPage GetBoard CreateBoard DeleteBoard GetMyIdentity].freeze
+
+  class Middleware < Faraday::Middleware
+    def on_request(env)
+      options = env.request.context&.[](Fizzy::RequestOptions::CONTEXT_KEY)
+      probe = options&.values&.[](KEY)
+      env.request_headers[HEADER] = probe if probe
+    end
+  end
+
+  # The client's faraday: seam for a case: the probe when it carries
+  # requestOptions, nothing otherwise.
+  def self.seam(enabled)
+    enabled ? ->(conn) { conn.use Middleware } : nil
+  end
+
+  # The fixture's requestOptions as the SDK's RequestOptions, or nil when the
+  # case has none.
+  def self.request_options(spec)
+    if spec
+      values = spec.key?("probe") ? { KEY => spec["probe"] } : {}
+      Fizzy::RequestOptions.new(values: values, headers: spec["headers"] || {})
+    end
+  end
+end
+
 class ConformanceRunner
   include WebMock::API
+
+  # Why a headerInjected assertion fails on the recorded requests, or nil when
+  # request +index+ carried +name+ (compared case-insensitively) with exactly
+  # +expected+.
+  def self.header_injected_failure(records, name, expected, index)
+    record = records[index]
+    if record.nil?
+      "no request ##{index} recorded (#{records.length} recorded)"
+    else
+      actual = record[:headers].find { |k, _| k.to_s.casecmp?(name) }&.last
+      actual == expected ? nil : "request ##{index} header #{name.inspect} expected #{expected.inspect}, got #{actual.inspect}"
+    end
+  end
 
   # The second mock origin. {{foreignOrigin}} in a mock response header value
   # resolves to it; it answers from the same mockResponses queue as the API
@@ -154,10 +209,11 @@ class ConformanceRunner
         max_jitter: max_jitter
       )
       token_provider = Fizzy::StaticTokenProvider.new("test-token")
+      seam = ConformanceProbe.seam(tc.key?("requestOptions"))
       client = if auth == "cookie"
-        Fizzy::Client.new(config: config, auth_strategy: Fizzy::CookieAuth.new("test-token"))
+        Fizzy::Client.new(config: config, auth_strategy: Fizzy::CookieAuth.new("test-token"), faraday: seam)
       else
-        Fizzy::Client.new(config: config, token_provider: token_provider)
+        Fizzy::Client.new(config: config, token_provider: token_provider, faraday: seam)
       end
     rescue => e
       config_error = e
@@ -216,13 +272,19 @@ class ConformanceRunner
     pp = tc["pathParams"] || {}
     body = tc["requestBody"] || {}
     account_id = pp["accountId"]&.to_s
+    # Built here, inside the caller's rescue: a refused header is the usage
+    # error the case asserts.
+    ro = ConformanceProbe.request_options(tc["requestOptions"])
+    if ro && !ConformanceProbe::OPERATIONS.include?(op)
+      raise "the Ruby runner does not forward requestOptions for #{op}"
+    end
 
     case op
     # Page siblings (README, "Single-page reads"): the first call takes the
     # case's continuation verbatim; each follow passes the previous page's next
     # through its string form; assertions read the LAST page.
     when "ListBoardsPage"
-      follow_pages(tc) { |c| client.boards.list_page(account_id: account_id, continuation: c) }
+      follow_pages(tc) { |c| client.boards.list_page(account_id: account_id, continuation: c, request_options: ro) }
     when "ListColumnCardsPage"
       follow_pages(tc) do |c|
         client.cards.list_column_cards_page(account_id: account_id, board_id: pp["boardId"], column_id: pp["columnId"],
@@ -237,18 +299,18 @@ class ConformanceRunner
 
     # Boards
     when "ListBoards"
-      enum = client.boards.list(account_id: account_id)
+      enum = client.boards.list(account_id: account_id, request_options: ro)
       dispatch_list(enum, tc)
     when "GetBoard"
-      client.boards.get(account_id: account_id, board_id: pp["boardId"])
+      client.boards.get(account_id: account_id, board_id: pp["boardId"], request_options: ro)
     when "ListBoardAccesses"
       client.boards.list_board_accesses(account_id: account_id, board_id: pp["boardId"], **symbolize_body(tc["queryParams"] || {}))
     when "CreateBoard"
-      client.boards.create(account_id: account_id, **symbolize_body(body))
+      client.boards.create(account_id: account_id, **symbolize_body(body), request_options: ro)
     when "UpdateBoard"
       client.boards.update(account_id: account_id, board_id: pp["boardId"], **symbolize_body(body))
     when "DeleteBoard"
-      client.boards.delete(account_id: account_id, board_id: pp["boardId"])
+      client.boards.delete(account_id: account_id, board_id: pp["boardId"], request_options: ro)
     when "PublishBoard"
       client.boards.publish_board(account_id: account_id, board_id: pp["boardId"])
     when "UnpublishBoard"
@@ -443,7 +505,7 @@ class ConformanceRunner
 
     # Identity
     when "GetMyIdentity"
-      client.identity.me
+      client.identity.me(request_options: ro)
     when "UpdateMyTimezone"
       client.identity.update_timezone(account_id: account_id, **symbolize_body(body))
 
@@ -636,6 +698,14 @@ class ConformanceRunner
     RESPONSE_BODY_CHECKS.each do |body, path, expected|
       actual = response_body_at(body, path)
       abort "runner self-check: response_body_at(#{body.inspect}, #{path.inspect}) = #{actual.inspect}, expected #{expected.inspect}" unless actual == expected
+    end
+    # headerInjected must fail on a missing header, a wrong value and a missing
+    # request, or every request-options case passes whatever the SDK sent.
+    records = [ { headers: { "X-Probe" => "a" } }, { headers: {} } ]
+    [ [ "X-Probe", "a", 0, false ], [ "x-probe", "a", 0, false ], [ "X-Probe", "b", 0, true ],
+      [ "X-Probe", "a", 1, true ], [ "X-Probe", "a", 2, true ] ].each do |name, expected, index, fails|
+      failure = header_injected_failure(records, name, expected, index)
+      abort "runner self-check: headerInjected(#{name}, #{expected}, #{index}) #{failure.inspect}" unless failure.nil? != fails
     end
   end
 
@@ -910,7 +980,10 @@ class ConformanceRunner
         end
 
       when "headerInjected"
-        true
+        self.class.header_injected_failure(log[:records], path, expected, assertion["index"] || 0).then do |failure|
+          puts "    ASSERT FAIL [headerInjected]: #{failure}" if failure
+          failure.nil?
+        end
 
       when "foreignRequestCount"
         actual = log[:foreign].length
