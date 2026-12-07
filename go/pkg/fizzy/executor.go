@@ -504,7 +504,11 @@ func (d *DefaultExecutor) Execute(ctx context.Context, req *ExecutorRequest) (*h
 				return nil, ErrUsage(refused.Error())
 			}
 			if ctx.Err() != nil || errors.Is(err, context.Canceled) {
-				return nil, err
+				// The cancellation, projected as any other transport failure
+				// is: http.Client.Do's *url.Error carries the whole URL, a
+				// signed query included. The context sentinel survives the
+				// projection, so errors.Is still finds it.
+				return nil, redactTransportError(err, c.trustedOrigin(ctx))
 			}
 			// Beneath a projected URL (a caller's absolute URL, which may be
 			// signed) only the failure's classification survives, as on the

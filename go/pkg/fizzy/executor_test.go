@@ -1027,3 +1027,108 @@ func TestExecutorNeverSeesAnAbsoluteURLOffTheAPIOrigin(t *testing.T) {
 		})
 	}
 }
+
+// Cancelling an in-flight request through the default executor projects
+// http.Client.Do's *url.Error as every other transport failure is: the signed
+// URL reaches neither the error, its chain, nor either side's hooks, and the
+// cancellation is still context.Canceled.
+func TestDefaultExecutor_CancellationRendersNoSignedURL(t *testing.T) {
+	received := make(chan struct{}, 1)
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		received <- struct{}{}
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+
+	// An API path's URL is the API's own and reaches the hooks whole on the
+	// default stack too; a caller's absolute URL reaches them projected.
+	for _, tc := range []struct {
+		name, target string
+		projected    bool
+	}{
+		{"API path with a signed query", "/x?sig=SECRETVALUE", false},
+		{"caller's signed absolute URL", srv.URL + "/rails/active_storage/disk/SECRETVALUE/file.txt?sig=SECRETVALUE", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stackHooks, clientHooks := &cancelRecordingHooks{}, &cancelRecordingHooks{}
+			d := NewDefaultExecutor(&Config{BaseURL: srv.URL}, &StaticTokenProvider{Token: "test"},
+				WithTransport(srv.Client().Transport), WithHooks(stackHooks))
+			client := NewClient(&Config{BaseURL: srv.URL}, nil, WithExecutor(d), WithHooks(clientHooks))
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			go func() {
+				<-received
+				cancel()
+			}()
+			_, err := client.Get(ctx, tc.target)
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("want context.Canceled, got %T %v", err, err)
+			}
+			texts := renderings(err)
+			for _, h := range []*cancelRecordingHooks{stackHooks, clientHooks} {
+				texts = append(texts, h.errorTexts()...)
+				if tc.projected {
+					texts = append(texts, h.urlTexts()...)
+				}
+			}
+			if len(clientHooks.ends) != 1 {
+				t.Fatalf("client OnRequestEnd fired %d times, want 1", len(clientHooks.ends))
+			}
+			for _, text := range texts {
+				if strings.Contains(text, "SECRETVALUE") {
+					t.Errorf("the signed URL leaked into %q", text)
+				}
+			}
+		})
+	}
+}
+
+// cancelRecordingHooks records every URL and error the hooks are shown.
+type cancelRecordingHooks struct {
+	NoopHooks
+	mu   sync.Mutex
+	urls []string
+	ends []error
+}
+
+func (h *cancelRecordingHooks) OnRequestStart(ctx context.Context, info RequestInfo) context.Context {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.urls = append(h.urls, info.URL)
+	return ctx
+}
+
+func (h *cancelRecordingHooks) OnRequestEnd(_ context.Context, info RequestInfo, result RequestResult) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.urls = append(h.urls, info.URL)
+	h.ends = append(h.ends, result.Error)
+}
+
+func (h *cancelRecordingHooks) OnRetry(_ context.Context, info RequestInfo, _ int, err error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.urls = append(h.urls, info.URL)
+	if err != nil {
+		h.ends = append(h.ends, err)
+	}
+}
+
+func (h *cancelRecordingHooks) urlTexts() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]string(nil), h.urls...)
+}
+
+func (h *cancelRecordingHooks) errorTexts() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var out []string
+	for _, e := range h.ends {
+		if e != nil {
+			out = append(out, renderings(e)...)
+		}
+	}
+	return out
+}
