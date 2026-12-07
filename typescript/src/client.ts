@@ -7,12 +7,13 @@
  */
 
 import createClient, { type Middleware } from "openapi-fetch";
-import { createRequire } from "node:module";
 import type { paths } from "./generated/schema.js";
 import type { WirePaths } from "./wire-paths.js";
 import { PATH_TO_OPERATION } from "./generated/path-mapping.js";
-import type { FizzyHooks, RequestInfo, RequestResult } from "./hooks.js";
-import { FizzyError } from "./errors.js";
+import type { FizzyHooks, OperationInfo, RequestInfo, RequestResult } from "./hooks.js";
+import { Errors, FizzyError, isOnlyIfCachedMiss, noteCacheDirective } from "./errors.js";
+import { retryConfigFor, retryDelay, sleepUnlessAborted, type RetryConfig } from "./retry.js";
+import { assertSendable, authenticate } from "./credentials.js";
 import { isLocalhost } from "./security.js";
 import { fetchOnOrigin, sameOriginFetch } from "./redirect.js";
 import { parseNextLink, resolveURL, isSameOrigin, resolveNextLink } from "./pagination-utils.js";
@@ -21,11 +22,23 @@ import { ETagCache, type CacheEntry, type CachedPageHeaders } from "./cache/etag
 import { CONTINUED_OPERATION } from "./services/base.js";
 import {
   applyRequestOptions,
+  bindRequestOptions,
   cacheStepsAside,
+  callerHeaderNames,
   deferUntilOptions,
+  operationFor,
+  refuseConfigureUnderExecutor,
   requestOptionsFor,
   type RequestOptions,
 } from "./request-options.js";
+import {
+  isIdempotent,
+  mapExecutorError,
+  markExecutorClient,
+  retryPolicyFor,
+  type ExecutorRequest,
+  type RequestExecutor,
+} from "./executor.js";
 import { BoardsService } from "./generated/services/boards.js";
 import { CardsService } from "./generated/services/cards.js";
 import { ColumnsService } from "./generated/services/columns.js";
@@ -42,9 +55,6 @@ import { UploadsService } from "./generated/services/uploads.js";
 import { UsersService } from "./generated/services/users.js";
 import { WebhooksService } from "./generated/services/webhooks.js";
 import { MiscellaneousService } from "./generated/services/miscellaneous.js";
-
-const require = createRequire(import.meta.url);
-const metadata = require("./generated/metadata.json") as OperationMetadata;
 
 // Re-export types for consumer convenience
 export type { paths };
@@ -128,6 +138,18 @@ export interface FizzyClientOptions {
    * by the standalone `fetchAllPages`/`paginateAll` helpers.
    */
   fetch?: (request: Request) => Promise<Response>;
+  /**
+   * An app request executor (see `RequestExecutor`): every API request, each
+   * page of a walk and each page read included, is handed to it as an
+   * `ExecutorRequest`, exactly once. The client then adds no auth, retry,
+   * ETag cache, redirect policy or `requestTimeoutMs` of its own (the
+   * executor owns them), refuses a call's `configure` as `usage` before the
+   * executor is called, and fires request hooks once per execute.
+   * `accessToken` and `auth` become optional and are never applied to an
+   * executor's requests. Not combinable with `fetch` (wrap
+   * `defaultExecutor({ fetch })` instead) or `enableCache`.
+   */
+  executor?: RequestExecutor;
 }
 
 export const VERSION = "0.3.0";
@@ -164,10 +186,28 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
     requestTimeoutMs = 30000,
     hooks,
     fetch: customFetch,
+    executor,
   } = options;
 
   if (customFetch !== undefined && typeof customFetch !== "function") {
     throw new FizzyError("usage", "'fetch' must be a function taking a Request");
+  }
+  // An app executor replaces the SDK's own stack, so the options that belong
+  // to that stack are refused alongside it rather than silently ignored.
+  if (executor !== undefined) {
+    if (typeof executor !== "function") {
+      throw new FizzyError("usage", "'executor' must be a function taking an ExecutorRequest");
+    }
+    if (customFetch !== undefined) {
+      throw new FizzyError("usage", "Provide either 'executor' or 'fetch', not both", {
+        hint: "The transport belongs to the default executor; wrap defaultExecutor({ fetch }) instead.",
+      });
+    }
+    if (enableCache) {
+      throw new FizzyError("usage", "'enableCache' cannot be combined with 'executor'", {
+        hint: "An app executor owns caching.",
+      });
+    }
   }
 
   // Resolve base URL: if accountId provided, scope to that account
@@ -178,11 +218,10 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
   if (auth && accessToken) {
     throw new FizzyError("usage", "Provide either 'auth' or 'accessToken', not both");
   }
-  if (!auth && !accessToken) {
+  // An app executor authenticates, so it needs neither.
+  if (!auth && !accessToken && executor === undefined) {
     throw new FizzyError("usage", "Either 'auth' or 'accessToken' is required");
   }
-
-  const authStrategy: AuthStrategy = auth ?? bearerAuth(accessToken!);
 
   // Validate HTTPS (skip for localhost). An empty base URL is invalid too: every
   // request's redirects are checked against its origin.
@@ -196,37 +235,82 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
     throw new FizzyError("usage", `Invalid base URL: ${baseUrl}`);
   }
 
-  // Every request follows redirects only on the base URL's origin (see redirect.ts),
-  // each hop handed to the transport. globalThis.fetch is resolved per request
-  // rather than captured here, so test interceptors that patch it (MSW) apply.
-  const transport: (request: Request) => Promise<Response> = customFetch ?? ((request) => globalThis.fetch(request));
-  const send = sameOriginFetch(baseUrl, transport as typeof fetch);
-  // The caller's headers and configure are applied to a copy of the request the
-  // middleware built, just before it is sent (per-call options, bound to it by
-  // the per-request binder): the built request keeps the SDK's own headers, so
-  // a retry rebuilds from them and configure never sees its previous edits.
-  const sendWithOptions = (request: Request): Promise<Response> =>
-    send(applyRequestOptions(request, requestOptionsFor(request)));
-  const client = createClient<WirePaths>({ baseUrl, fetch: sendWithOptions });
-
-  // Apply middleware in order: auth first, then hooks, then cache, then retry
-  client.use(createAuthMiddleware(authStrategy, userAgent, requestTimeoutMs));
-
   const hooksMiddleware = hooks ? createHooksMiddleware(hooks) : undefined;
-  if (hooksMiddleware) {
-    client.use(hooksMiddleware);
-  }
+  let client: RawClient;
+  let fetchPage: (url: string, requestOptions?: RequestOptions, operation?: OperationInfo) => Promise<Response>;
 
-  const etagCache = enableCache ? new ETagCache() : undefined;
-  if (etagCache) {
-    client.use(createCacheMiddleware(etagCache));
-  }
+  if (executor) {
+    // Every API request goes to the app's executor, exactly once: openapi-fetch
+    // builds it, the describe middleware adds the SDK's descriptive headers
+    // (no credential), and the hooks see one attempt per execute.
+    client = createClient<WirePaths>({
+      baseUrl,
+      fetch: (request: Request) => executeOnce(executor, request, enableRetry),
+    });
+    markExecutorClient(client);
+    client.use(createDescribeMiddleware(userAgent));
+    if (hooksMiddleware) client.use(hooksMiddleware);
 
-  if (enableRetry) {
-    // A retry that throws (a refused redirect) skips the later middlewares'
-    // onResponse, and openapi-fetch's onError covers only the first fetch, so the
-    // hooks middleware hears of it from here.
-    client.use(createRetryMiddleware(send, hooks, authStrategy, hooksMiddleware?.reportFailure));
+    // A walk's follow-up page, handed to the executor like any request.
+    fetchPage = (url, requestOptions, operation) => {
+      const request = new Request(url, {
+        headers: { "User-Agent": userAgent, Accept: "application/json" },
+        signal: requestOptions?.signal,
+      });
+      bindRequestOptions(request, requestOptions);
+      return executeOnce(executor, request, enableRetry, operation);
+    };
+  } else {
+    const authStrategy: AuthStrategy = auth ?? bearerAuth(accessToken!);
+    // Every request follows redirects only on the base URL's origin (see redirect.ts),
+    // each hop handed to the transport. globalThis.fetch is resolved per request
+    // rather than captured here, so test interceptors that patch it (MSW) apply.
+    const transport: (request: Request) => Promise<Response> = customFetch ?? ((request) => globalThis.fetch(request));
+    const send = sameOriginFetch(baseUrl, transport as typeof fetch);
+    // The caller's headers and configure are applied to a copy of the request the
+    // middleware built, just before it is sent (per-call options, bound to it by
+    // the per-request binder): the built request keeps the SDK's own headers, so
+    // a retry rebuilds from them and configure never sees its previous edits.
+    // The response is marked from the headers actually sent, so a 504 answering
+    // a caller's only-if-cached maps to cache_miss and is never retried.
+    const sendApplied = async (request: Request, requestOptions: RequestOptions | undefined): Promise<Response> => {
+      const applied = applyRequestOptions(request, requestOptions);
+      return noteCacheDirective(applied.headers, await send(applied));
+    };
+    const sendWithOptions = (request: Request): Promise<Response> => sendApplied(request, requestOptionsFor(request));
+    client = createClient<WirePaths>({ baseUrl, fetch: sendWithOptions });
+
+    // Apply middleware in order: auth first, then hooks, then cache, then retry
+    client.use(createAuthMiddleware(authStrategy, userAgent, requestTimeoutMs));
+
+    if (hooksMiddleware) {
+      client.use(hooksMiddleware);
+    }
+
+    const etagCache = enableCache ? new ETagCache() : undefined;
+    if (etagCache) {
+      client.use(createCacheMiddleware(etagCache));
+    }
+
+    if (enableRetry) {
+      // A retry that throws (a refused redirect) skips the later middlewares'
+      // onResponse, and openapi-fetch's onError covers only the first fetch, so the
+      // hooks middleware hears of it from here.
+      client.use(createRetryMiddleware(sendApplied, hooks, authStrategy, hooksMiddleware?.reportFailure));
+    }
+
+
+    // Authenticated fetchPage closure for a walk's follow-up pages: the call's
+    // options (headers, configure, values, signal) reach every page.
+    fetchPage = async (url: string, requestOptions?: RequestOptions): Promise<Response> => {
+      const headers = new Headers({
+        "User-Agent": userAgent,
+        Accept: "application/json",
+      });
+      await authenticate(authStrategy, headers);
+      const request = new Request(url, { headers, signal: requestOptions?.signal });
+      return sendApplied(request, requestOptions);
+    };
   }
 
   const enhancedClient = client as FizzyClient;
@@ -253,18 +337,6 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
     writable: false,
     enumerable: false,
   });
-
-  // Authenticated fetchPage closure for a walk's follow-up pages: the call's
-  // options (headers, configure, values, signal) reach every page.
-  const fetchPage = async (url: string, requestOptions?: RequestOptions): Promise<Response> => {
-    const headers = new Headers({
-      "User-Agent": userAgent,
-      Accept: "application/json",
-    });
-    await authenticate(authStrategy, headers);
-    const request = new Request(url, { headers, signal: requestOptions?.signal });
-    return send(applyRequestOptions(request, requestOptions));
-  };
 
   // Lazy-initialized service cache
   const serviceCache: Record<string, unknown> = {};
@@ -294,66 +366,6 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
 // =============================================================================
 // Auth Middleware
 // =============================================================================
-
-/**
- * Refuses a header value Headers cannot carry without the value. Headers refuses
- * CR, LF or NUL with a TypeError that quotes the whole value, and a credential is
- * exactly what is written here, so the value is tried on a scratch Headers first
- * and refused as an `auth_required` error that names no value and keeps no cause.
- * An invalid name is left to Headers' own error, which quotes only the name.
- */
-function assertSendable(name: string, value: string): void {
-  const scratch = new Headers();
-  scratch.set(name, "");
-  try {
-    scratch.set(name, value);
-  } catch {
-    throw new FizzyError("auth_required", "auth strategy set a header that is not a valid header value");
-  }
-}
-
-/**
- * The Headers an auth strategy writes into. Its own `set` and `append` refuse a
- * value Headers cannot carry without the value, and since the strategy holds this
- * object and nothing else (a `forEach` callback's third argument and `valueOf()`
- * are this object too), every write the strategy makes is judged.
- */
-class CredentialHeaders extends Headers {
-  constructor(init: Headers) {
-    super(init);
-    const { set, append } = Headers.prototype;
-    Object.defineProperties(this, {
-      set: {
-        value: (name: string, value: string) => {
-          assertSendable(name, value);
-          set.call(this, name, value);
-        },
-      },
-      append: {
-        value: (name: string, value: string) => {
-          assertSendable(name, value);
-          append.call(this, name, value);
-        },
-      },
-    });
-  }
-}
-
-/**
- * Runs the auth strategy on a request's headers. The strategy writes into a
- * CredentialHeaders copy, and what it leaves there is copied back. Only its header
- * writes are judged: anything else the strategy throws, such as a token provider's
- * failed fetch, reaches the caller as it was.
- */
-async function authenticate(authStrategy: AuthStrategy, headers: Headers): Promise<void> {
-  const written = new CredentialHeaders(headers);
-  await authStrategy.authenticate(written);
-  // Collected first: deleting while iterating a Headers skips entries.
-  for (const name of Array.from(headers.keys())) {
-    if (!written.has(name)) headers.delete(name);
-  }
-  for (const [name, value] of written) headers.set(name, value);
-}
 
 function createAuthMiddleware(authStrategy: AuthStrategy, userAgent: string, requestTimeoutMs: number): Middleware {
   return {
@@ -391,6 +403,117 @@ function createAuthMiddleware(authStrategy: AuthStrategy, userAgent: string, req
 }
 
 // =============================================================================
+// The app executor's send path
+// =============================================================================
+
+/** The descriptive half of the auth middleware, for an executor client: no credential. */
+function createDescribeMiddleware(userAgent: string): Middleware {
+  return {
+    async onRequest({ request }) {
+      request.headers.set("User-Agent", userAgent);
+      if (!request.headers.has("Content-Type")) {
+        request.headers.set("Content-Type", "application/json");
+      }
+      request.headers.set("Accept", "application/json");
+      return undefined;
+    },
+  };
+}
+
+/** A credential never reaches an app executor (none is set on its client; this is the backstop). */
+const NOT_FOR_EXECUTOR = ["authorization", "cookie"];
+
+/**
+ * The hooks middleware's bookkeeping id, kept on the request between its
+ * start and end hooks. It is the SDK's, not a header the app asked to send,
+ * so it is dropped unless the caller sent that name itself. (The retry
+ * middleware's X-Request-Id and X-Retry-Attempt are never set on an
+ * executor client, which installs no retry middleware, so a caller's
+ * X-Request-Id passes through.)
+ */
+const HOOKS_REQUEST_ID = "x-sdk-request-id";
+
+/** An executor's frozen options for a call made without any. */
+const EMPTY_OPTIONS: RequestOptions = Object.freeze({});
+
+/** The operation a request no service bound (a raw `client.GET`), from its path. */
+function operationFromUrl(method: string, url: string): OperationInfo {
+  const name = PATH_TO_OPERATION[`${method}:${normalizeUrlPath(url)}`] ?? "";
+  return { service: "", operation: name, resourceType: "", isMutation: !(method === "GET" || method === "HEAD") };
+}
+
+/**
+ * Hands one SDK-built request to the app executor, exactly once: refuses
+ * `configure` as `usage` before execute, applies the caller's headers, maps
+ * a throw (only the seam's typed outcomes; anything else reaches the caller as
+ * the same instance), checks the status, and marks an only-if-cached 504.
+ */
+async function executeOnce(
+  executor: RequestExecutor,
+  request: Request,
+  enableRetry: boolean,
+  operation?: OperationInfo,
+): Promise<Response> {
+  const options = requestOptionsFor(request);
+  refuseConfigureUnderExecutor(options);
+  const prepared = applyRequestOptions(request, options);
+  const method = prepared.method.toUpperCase();
+  const url = prepared.url;
+  const headers = new Headers(prepared.headers);
+  for (const name of NOT_FOR_EXECUTOR) headers.delete(name);
+  if (!callerHeaderNames(options).some((name) => name.toLowerCase() === HOOKS_REQUEST_ID)) {
+    headers.delete(HOOKS_REQUEST_ID);
+  }
+  const op = operation ?? operationFor(request) ?? operationFromUrl(method, url);
+  const idempotent = isIdempotent(method, op.operation);
+  const policy = retryPolicyFor(op.operation, idempotent);
+  let body: ExecutorRequest["body"] = null;
+  if (prepared.body !== null) {
+    const bytes = new Uint8Array(await prepared.arrayBuffer());
+    body = { source: bytes, length: bytes.byteLength, contentType: headers.get("Content-Type") ?? "application/json" };
+  }
+  const executorRequest: ExecutorRequest = {
+    operation: op,
+    method,
+    url,
+    headers,
+    body,
+    idempotent,
+    // What the default stack would run under this client's settings: with
+    // retry disabled, a single attempt.
+    retryPolicy: enableRetry ? policy : Object.freeze({ ...policy, maxAttempts: 1 }),
+    // The call's frozen snapshot, never the caller's object.
+    requestOptions: options ?? EMPTY_OPTIONS,
+    signal: options?.signal,
+  };
+
+  let response: unknown;
+  try {
+    response = await executor(executorRequest);
+    if (!(response instanceof Response)) {
+      // The SDK's own refusal, not the executor's throw: a network error, so
+      // it is not passed through as the app's error below.
+      const defect = new TypeError("the request executor resolved to something other than a Response");
+      throw Errors.network(`The request executor failed to send the request: ${defect.message}`, defect);
+    }
+    // A final status only: a 1xx is interim, and anything outside 100 to 599
+    // is no HTTP status. Either is a defect in the executor.
+    const status = response.status;
+    if (!Number.isInteger(status) || status < 200 || status > 599) {
+      throw new FizzyError(
+        "usage",
+        `The request executor returned status ${status}; an executor returns a final status, an integer from 200 to 599`,
+      );
+    }
+  } catch (error) {
+    throw mapExecutorError(error, options?.signal);
+  }
+  // A Response built by hand has no url; it came from where it was sent.
+  if (!response.url) Object.defineProperty(response, "url", { value: url });
+  return noteCacheDirective(headers, response);
+}
+
+// =============================================================================
 // Hooks Middleware
 // =============================================================================
 
@@ -416,7 +539,9 @@ function createHooksMiddleware(hooks: FizzyHooks): Middleware & { reportFailure:
       statusCode: 0,
       durationMs: timing ? Math.round(performance.now() - timing.startTime) : 0,
       fromCache: false,
-      error: error instanceof Error ? error : new Error(String(error)),
+      // The hooks' result types it Error: a thrown non-Error value reaches
+      // them as an Error carrying it as cause (the caller gets the value).
+      error: error instanceof Error ? error : new Error("The request failed with a non-Error value", { cause: error }),
     };
 
     try { hooks.onRequestEnd?.(info, result); } catch { /* hooks must not interrupt */ }
@@ -585,29 +710,6 @@ function createCacheMiddleware(cache: ETagCache): Middleware {
 // Retry Middleware
 // =============================================================================
 
-interface OperationMetadata {
-  operations: Record<string, {
-    retry?: RetryConfig;
-    idempotent?: { natural: boolean };
-  }>;
-}
-
-interface RetryConfig {
-  maxAttempts: number;
-  baseDelayMs: number;
-  backoff: "exponential" | "linear" | "constant";
-  retryOn: number[];
-}
-
-const DEFAULT_RETRY_CONFIG: RetryConfig = {
-  maxAttempts: 3,
-  baseDelayMs: 1000,
-  backoff: "exponential",
-  retryOn: [429, 503],
-};
-
-const MAX_JITTER_MS = 100;
-
 /**
  * Normalizes a URL path by replacing numeric IDs with placeholder tokens.
  * For example: /boards/456/cards/789 -> /boards/{boardId}/cards/{cardNumber}
@@ -678,20 +780,13 @@ function getRetryConfigForRequest(method: string, url: string, params?: unknown)
   const operationName = continued
     ?? PATH_TO_OPERATION[`${method.toUpperCase()}:${normalizeUrlPath(url)}`];
 
-  if (operationName) {
-    const opMeta = metadata.operations[operationName as keyof typeof metadata.operations];
-    if (opMeta?.retry) {
-      return { ...DEFAULT_RETRY_CONFIG, ...opMeta.retry } as RetryConfig;
-    }
-  }
-
-  return DEFAULT_RETRY_CONFIG;
+  return retryConfigFor(operationName);
 }
 
 type FailureReporter = (options: { request: Request; error: unknown }) => void;
 
 function createRetryMiddleware(
-  send: (request: Request) => Promise<Response>,
+  sendApplied: (request: Request, requestOptions: RequestOptions | undefined) => Promise<Response>,
   hooks?: FizzyHooks,
   authStrategy?: AuthStrategy,
   onFailure?: FailureReporter,
@@ -726,17 +821,13 @@ function createRetryMiddleware(
       if (Number.isNaN(attempt)) attempt = 0;
 
       try {
+        // An only-if-cached 504 is a cache miss, final: a resend finds the
+        // same empty cache, so it is never retried.
         while (retryConfig.retryOn.includes(currentResponse.status) &&
+               !isOnlyIfCachedMiss(currentResponse) &&
                attempt < retryConfig.maxAttempts - 1) {
-          // Calculate delay (Retry-After for 429, backoff otherwise)
-          let delay: number;
-          if (currentResponse.status === 429) {
-            const ra = currentResponse.headers.get("Retry-After");
-            const sec = ra ? parseInt(ra, 10) : NaN;
-            delay = isNaN(sec) ? calculateBackoffDelay(retryConfig, attempt) : sec * 1000;
-          } else {
-            delay = calculateBackoffDelay(retryConfig, attempt);
-          }
+          // Retry-After for 429, backoff otherwise
+          const delay = retryDelay(currentResponse, retryConfig, attempt);
 
           // Fire hook
           if (hooks?.onRetry) {
@@ -775,7 +866,7 @@ function createRetryMiddleware(
             body,
             signal: request.signal,
           });
-          currentResponse = await send(applyRequestOptions(retryRequest, requestOptionsFor(request)));
+          currentResponse = await sendApplied(retryRequest, requestOptionsFor(request));
         }
 
         return currentResponse;
@@ -787,42 +878,6 @@ function createRetryMiddleware(
       }
     },
   };
-}
-
-function calculateBackoffDelay(config: RetryConfig, attempt: number): number {
-  const base = config.baseDelayMs;
-  let delay: number;
-
-  switch (config.backoff) {
-    case "exponential":
-      delay = base * Math.pow(2, attempt);
-      break;
-    case "linear":
-      delay = base * (attempt + 1);
-      break;
-    case "constant":
-    default:
-      delay = base;
-  }
-
-  const jitter = Math.random() * MAX_JITTER_MS;
-  return delay + jitter;
-}
-
-/** Waits `ms`, rejecting with the signal's reason as soon as it aborts. */
-function sleepUnlessAborted(ms: number, signal: AbortSignal | null | undefined): Promise<void> {
-  if (signal?.aborted) return Promise.reject(signal.reason);
-  return new Promise((resolve, reject) => {
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(signal!.reason);
-    };
-    const timer = setTimeout(() => {
-      signal?.removeEventListener("abort", onAbort);
-      resolve();
-    }, ms);
-    signal?.addEventListener("abort", onAbort, { once: true });
-  });
 }
 
 // =============================================================================

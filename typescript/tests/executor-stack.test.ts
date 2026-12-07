@@ -1,0 +1,196 @@
+/**
+ * Fizzy #266 (a redirect off the API origin is refused before anything is
+ * sent there) and #269 (a credential Headers refuses is refused without its
+ * value, and without a status) hold under the default executor too: the same
+ * scenarios as redirect.test.ts and credential-refusal.test.ts, on a client
+ * built with `executor: defaultExecutor(...)`. Real listeners on 127.0.0.1.
+ */
+import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { inspect } from "node:util";
+import { afterEach, describe, expect, it } from "vitest";
+import { createFizzyClient, defaultExecutor, type DefaultExecutorOptions, type FizzyHooks } from "../src/index.js";
+import { cookieAuth } from "../src/auth/cookie-auth.js";
+import type { AuthStrategy } from "../src/auth-strategy.js";
+import { FizzyError } from "../src/errors.js";
+import type { RequestResult } from "../src/hooks.js";
+
+const board = {
+  id: "abc123", name: "Board", all_access: true,
+  created_at: "2026-01-01T00:00:00Z", url: "https://fizzy.do/999/boards/abc123",
+};
+
+const servers: Server[] = [];
+afterEach(async () => {
+  await Promise.all(servers.splice(0).map((s) => new Promise((r) => s.close(r))));
+});
+
+async function listen(handler: Parameters<typeof createServer>[1]): Promise<string> {
+  const server = createServer(handler);
+  servers.push(server);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+}
+
+/** A client on the default executor, configured as a client on the default stack would be. */
+function onDefaultExecutor(
+  baseUrl: string,
+  credential: Pick<DefaultExecutorOptions, "accessToken" | "auth">,
+  extra: { hooks?: FizzyHooks; enableRetry?: boolean } = {},
+) {
+  return createFizzyClient({
+    baseUrl,
+    hooks: extra.hooks,
+    executor: defaultExecutor({ ...credential, baseUrl, enableRetry: extra.enableRetry }),
+  });
+}
+
+const strategies: Record<string, AuthStrategy> = {
+  bearer: { authenticate: async (h) => { h.set("Authorization", "Bearer bearer-secret"); } },
+  cookie: { authenticate: async (h) => { h.set("Cookie", "session_token=session-secret"); } },
+  custom: { authenticate: async (h) => { h.set("X-Api-Key", "custom-secret"); } },
+};
+
+describe("redirects under the default executor (#266)", () => {
+  for (const [name, auth] of Object.entries(strategies)) {
+    it(`refuses a redirect off the origin with nothing sent there (${name})`, async () => {
+      const foreign: IncomingHttpHeaders[] = [];
+      const foreignOrigin = await listen((req, res) => {
+        foreign.push(req.headers);
+        res.setHeader("Content-Type", "application/json");
+        res.end(JSON.stringify(board));
+      });
+      let apiRequests = 0;
+      const apiOrigin = await listen((_req, res) => {
+        apiRequests++;
+        res.statusCode = 302;
+        res.setHeader("Location", `${foreignOrigin}/collect?sig=1`);
+        res.end();
+      });
+
+      const client = onDefaultExecutor(`${apiOrigin}/999`, { auth });
+      const error = await client.boards.get("abc123").then(() => null, (e: unknown) => e);
+
+      expect(foreign, "the foreign origin received a request").toEqual([]);
+      expect(error).toBeInstanceOf(FizzyError);
+      expect((error as FizzyError).code).toBe("usage");
+      expect((error as FizzyError).message).toContain(foreignOrigin);
+      expect((error as FizzyError).message).not.toContain("/collect");
+      expect(apiRequests).toBe(1);
+    });
+  }
+
+  it("follows a redirect on the same origin with credentials", async () => {
+    const seen: { path: string; cookie?: string }[] = [];
+    const apiOrigin = await listen((req, res) => {
+      seen.push({ path: req.url!, cookie: req.headers.cookie });
+      if (req.url === "/999/boards/abc123") {
+        res.statusCode = 302;
+        res.setHeader("Location", "/999/boards/moved");
+        res.end();
+      } else {
+        res.setHeader("Content-Type", "application/json");
+        res.end(JSON.stringify(board));
+      }
+    });
+
+    const client = onDefaultExecutor(`${apiOrigin}/999`, { auth: strategies.cookie! });
+    expect((await client.boards.get("abc123")).id).toBe("abc123");
+    expect(seen).toEqual([
+      { path: "/999/boards/abc123", cookie: "session_token=session-secret" },
+      { path: "/999/boards/moved", cookie: "session_token=session-secret" },
+    ]);
+  });
+
+  it("reports the refusal, met on a retry inside the executor, to onRequestEnd", async () => {
+    const foreignOrigin = await listen((_req, res) => res.end("{}"));
+    let apiRequests = 0;
+    const apiOrigin = await listen((_req, res) => {
+      apiRequests++;
+      if (apiRequests === 1) {
+        res.statusCode = 503;
+      } else {
+        res.statusCode = 302;
+        res.setHeader("Location", `${foreignOrigin}/collect`);
+      }
+      res.end();
+    });
+    const ends: RequestResult[] = [];
+    const client = onDefaultExecutor(`${apiOrigin}/999`, { auth: strategies.custom! }, {
+      hooks: { onRequestEnd: (_info, result) => { ends.push(result); } },
+    });
+
+    const error = await client.boards.get("abc123").then(() => null, (e: unknown) => e);
+
+    expect(apiRequests).toBe(2);
+    expect((error as FizzyError).code).toBe("usage");
+    expect(ends).toHaveLength(1);
+    expect(ends[0]!.error).toBe(error);
+  }, 10_000);
+});
+
+const SECRET = "SECRETVALUE";
+
+function renderings(value: unknown): string {
+  const parts: string[] = [];
+  for (let e = value, depth = 0; e && depth < 8; e = (e as { cause?: unknown }).cause, depth++) {
+    parts.push(String(e), inspect(e, { depth: Infinity, showHidden: true }));
+    if (e instanceof Error) parts.push(e.message, e.stack ?? "");
+  }
+  return parts.join("\n");
+}
+
+describe("a credential Headers refuses, under the default executor (#269)", () => {
+  const credentials: Record<string, () => Pick<DefaultExecutorOptions, "accessToken" | "auth">> = {
+    bearer: () => ({ accessToken: `x\n${SECRET}` }),
+    "bearer NUL": () => ({ accessToken: `x\0${SECRET}` }),
+    "bearer above U+00FF": () => ({ accessToken: `x\u0100${SECRET}` }),
+    cookie: () => ({ auth: cookieAuth(`session_token=x\r\n${SECRET}`) }),
+  };
+  for (const [name, credential] of Object.entries(credentials)) {
+    it(`is refused without its value and without a status (${name})`, async () => {
+      let requests = 0;
+      const origin = await listen((_req, res) => { requests++; res.end("{}"); });
+      const seen: unknown[] = [];
+      const client = onDefaultExecutor(`${origin}/999`, credential(), {
+        enableRetry: false,
+        hooks: {
+          onRequestEnd: (_info, result) => { seen.push(result.error); },
+          onOperationEnd: (_info, result) => { seen.push(result.error); },
+        },
+      });
+
+      const error = await client.boards.get("abc123").then(() => null, (e: unknown) => e);
+      expect(error).toBeInstanceOf(FizzyError);
+      expect((error as FizzyError).code).toBe("auth_required");
+      expect((error as FizzyError).httpStatus).toBeUndefined();
+      expect(renderings(error)).not.toContain(SECRET);
+      expect(seen.length).toBeGreaterThan(0);
+      for (const e of seen) expect(renderings(e)).not.toContain(SECRET);
+      expect(requests).toBe(0);
+    });
+  }
+
+  it("is refused without its value on a retry, after one request", async () => {
+    let requests = 0;
+    const origin = await listen((_req, res) => {
+      requests++;
+      res.statusCode = 503;
+      res.end("{}");
+    });
+    const tokens = ["good", `x\n${SECRET}`];
+    const client = onDefaultExecutor(`${origin}/999`, { accessToken: async () => tokens.shift()! });
+    const error = await client.boards.get("abc123").then(() => null, (e: unknown) => e);
+    expect((error as FizzyError).code).toBe("auth_required");
+    expect(renderings(error)).not.toContain(SECRET);
+    expect(requests).toBe(1);
+  }, 10_000);
+
+  it("passes a provider's own TypeError through", async () => {
+    const origin = await listen((_req, res) => res.end("{}"));
+    const client = onDefaultExecutor(`${origin}/999`, { accessToken: async () => { throw new TypeError("fetch failed"); } });
+    const error = await client.boards.get("abc123").then(() => null, (e: unknown) => e);
+    expect(error).toBeInstanceOf(TypeError);
+    expect((error as Error).message).toBe("fetch failed");
+  });
+});

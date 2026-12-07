@@ -1,0 +1,409 @@
+/**
+ * The request executor seam (basecamp-sdk SPEC §13 "Request Executor").
+ *
+ * A Transport (the `fetch` client option) sits below the SDK's own auth,
+ * retry and cache loop, so an app with a network runtime of its own (a disk
+ * cache, an auth layer that refreshes and replays, a per-method retry policy)
+ * would stack its policy on the SDK's. The executor is the seam above that
+ * loop: generated operations describe each request, and the executor decides
+ * how to send it. A client built with one hands it every API request exactly
+ * once and adds no auth, retry, ETag cache or timeout of its own.
+ *
+ * {@link defaultExecutor} is the SDK's own stack as an executor, for an app
+ * that wants to wrap it (to log, or to route some operations elsewhere).
+ */
+
+import { FizzyError, Errors, noteCacheDirective, isOnlyIfCachedMiss } from "./errors.js";
+import type { OperationInfo } from "./hooks.js";
+import { type AuthStrategy, bearerAuth } from "./auth-strategy.js";
+import { authenticate } from "./credentials.js";
+import { sameOriginFetch } from "./redirect.js";
+import { isLocalhost } from "./security.js";
+import { applyConfigure, bindRequestOptions, type RequestOptions } from "./request-options.js";
+import { metadata, retryConfigFor, retryDelay, sleepUnlessAborted, type RetryConfig } from "./retry.js";
+
+/**
+ * Where a body's bytes come from: bytes, a `Blob` (or `File`), or a function
+ * opening a fresh stream. The function may be called again for a resend (a
+ * retry, a 307/308), so it must start from the first byte each time.
+ */
+export type RequestBodySource = Uint8Array | Blob | (() => ReadableStream<Uint8Array>);
+
+/** A request body as an executor receives it. */
+export interface RequestBody {
+  source: RequestBodySource;
+  /** The body's length in bytes, when known (a stream's is otherwise unknown). */
+  length?: number;
+  /** Upload progress: bytes sent so far and the total, when known. */
+  onProgress?: (sent: number, total: number | undefined) => void;
+}
+
+/** A body as the executor receives it: a {@link RequestBody} with its content type. */
+export interface ExecutorRequestBody extends RequestBody {
+  contentType: string;
+}
+
+/**
+ * One API request, as the SDK hands it to an executor. Fizzy's operations
+ * send JSON, so a client hands every body over as bytes (`source` a
+ * `Uint8Array`); the other sources are for an executor called directly.
+ */
+export interface ExecutorRequest {
+  /** What the call is (the same value the operation hooks see). */
+  operation: OperationInfo;
+  /** The method the SDK built; never changed after this point. */
+  method: string;
+  /** Absolute, on the API origin (a walk's next page: same-origin, checked). */
+  url: string;
+  /** User-Agent, Accept, Content-Type and the caller's validated headers; never Authorization or Cookie. */
+  headers: Headers;
+  body: ExecutorRequestBody | null;
+  /** Whether resending it after a lost answer is safe. */
+  idempotent: boolean;
+  /**
+   * The operation's own retry policy, read-only: what the default executor
+   * would do. The SDK never retries under an app executor and does not check
+   * what the executor does with it.
+   */
+  readonly retryPolicy: RetryPolicy;
+  /** The call's options, values untouched (the call's frozen snapshot). */
+  requestOptions: RequestOptions;
+  /** The call's cancellation (the same signal as `requestOptions.signal`). */
+  signal: AbortSignal | undefined;
+}
+
+/**
+ * An operation's retry policy, from the same per-operation metadata the SDK's
+ * own stack uses. `maxAttempts` is 1 when the request is not retry-eligible
+ * (not idempotent). A `Retry-After` on a retried 429 replaces the computed
+ * delay.
+ */
+export interface RetryPolicy {
+  readonly maxAttempts: number;
+  /** Statuses the default executor retries. */
+  readonly retryOn: readonly number[];
+  readonly baseDelayMs: number;
+  readonly backoff: "exponential" | "linear" | "constant";
+}
+
+/** The retry policy for an operation, by name, as the default stack would apply it. */
+export function retryPolicyFor(operation: string, idempotent: boolean): RetryPolicy {
+  const declared = retryConfigFor(operation);
+  return Object.freeze({
+    maxAttempts: idempotent ? declared.maxAttempts : 1,
+    retryOn: Object.freeze([...declared.retryOn]),
+    baseDelayMs: declared.baseDelayMs,
+    backoff: declared.backoff,
+  });
+}
+
+/**
+ * Sends one API request and returns the final response, whatever its status:
+ * an integer from 200 to 599. Anything else is refused with `usage`, naming
+ * it, before the SDK maps anything.
+ *
+ * Throw {@link CacheMissError} for an `only-if-cached` request it cannot
+ * answer (or return a 504), {@link TimeoutError} when it gave up waiting, and
+ * let an abort of `request.signal` reject as the platform does. Any other
+ * throw is the app's own error and reaches the caller as thrown: the same
+ * instance, unwrapped. A `Response` built by hand has an empty `url`; the
+ * SDK then takes `request.url` as where it came from.
+ */
+export interface RequestExecutor {
+  (request: ExecutorRequest): Promise<Response>;
+  /**
+   * Whether this executor calls a body's `onProgress` as bytes go out;
+   * absent means false. Set it as a property on the function.
+   */
+  readonly supportsUploadProgress?: boolean;
+}
+
+/** An executor's typed miss: a cache-only read found nothing stored. Maps to `cache_miss`. */
+export class CacheMissError extends Error {
+  constructor(message = "Nothing is cached for this request") {
+    super(message);
+    this.name = "CacheMissError";
+  }
+}
+
+/** An executor gave up waiting. Maps to a retryable `network` error. */
+export class TimeoutError extends Error {
+  constructor(message = "The request timed out") {
+    super(message);
+    this.name = "TimeoutError";
+  }
+}
+
+/**
+ * What a client makes of an executor's throw. Only the outcomes the seam
+ * defines are translated: {@link CacheMissError} becomes `cache_miss`, a
+ * {@link TimeoutError} (or a `DOMException` named `TimeoutError`) a retryable
+ * `network` error. An abort of the call's signal propagates unwrapped, as
+ * does a FizzyError the executor chose to throw. Anything else is the app's
+ * own error and reaches the caller as it was thrown: the same instance, a
+ * thrown non-Error value included, never wrapped as `network`.
+ */
+export function mapExecutorError(error: unknown, signal: AbortSignal | undefined): unknown {
+  if (signal?.aborted) return error;
+  if (error instanceof FizzyError) return error;
+  if (error instanceof CacheMissError) {
+    return new FizzyError("cache_miss", error.message, {
+      retryable: false,
+      hint: "Nothing is cached for this request; read it without only-if-cached to fetch it.",
+      cause: error,
+    });
+  }
+  if (error instanceof TimeoutError || (error instanceof DOMException && error.name === "TimeoutError")) {
+    return Errors.network("The request executor timed out", error);
+  }
+  return error;
+}
+
+const NATURALLY_IDEMPOTENT = new Set(["GET", "HEAD", "OPTIONS", "PUT", "DELETE"]);
+
+/** The idempotent method set, or a POST the operation declares naturally idempotent. */
+export function isIdempotent(method: string, operation: string): boolean {
+  const upper = method.toUpperCase();
+  if (NATURALLY_IDEMPOTENT.has(upper)) return true;
+  if (upper !== "POST") return false;
+  return metadata.operations[operation]?.idempotent?.natural === true;
+}
+
+/** Clients built on an app executor. */
+const executorClients = new WeakSet<object>();
+
+/** Marks `client` (the raw openapi-fetch client) as built on an executor. */
+export function markExecutorClient(client: object): void {
+  executorClients.add(client);
+}
+
+/** Whether `client` was built on an executor (its requests carry their operation). */
+export function usesExecutor(client: object): boolean {
+  return executorClients.has(client);
+}
+
+// =============================================================================
+// The default executor
+// =============================================================================
+
+/** Options for {@link defaultExecutor}: the client's own stack, as an executor. */
+export interface DefaultExecutorOptions {
+  /** Bearer access token or async function that returns one. */
+  accessToken?: string | (() => Promise<string>);
+  /** Authentication strategy (alternative to accessToken). */
+  auth?: AuthStrategy;
+  /** Retry an idempotent request on its operation's retry statuses (defaults to true). */
+  enableRetry?: boolean;
+  /** Each request's time budget across its attempts, in milliseconds (defaults to 30000). */
+  requestTimeoutMs?: number;
+  /**
+   * The transport beneath it. Defaults to `globalThis.fetch`, resolved per
+   * request. Either way redirects stay the SDK's: a hop is followed only
+   * while it stays on `baseUrl`'s origin.
+   */
+  fetch?: (request: Request) => Promise<Response>;
+  /**
+   * The API base URL the client is configured with (defaults to
+   * `https://fizzy.do`). A request to another origin is refused, with
+   * `usage`, before it is authenticated or sent; a request to localhost is
+   * allowed whatever the base URL, for development.
+   */
+  baseUrl?: string;
+}
+
+const DEFAULT_BASE_URL = "https://fizzy.do";
+
+/** A URL's origin, for an error message: never its path or query. */
+function originOf(url: string): string {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return "an unparseable URL";
+  }
+}
+
+/** A URL on localhost, allowed whatever the base URL, for development (as basecamp-sdk). */
+function isLocalhostUrl(url: string): boolean {
+  try {
+    return isLocalhost(new URL(url).hostname);
+  } catch {
+    return false;
+  }
+}
+
+/** Something the app's own code threw while an attempt was prepared (its auth strategy, its configure). */
+class AppThrow {
+  constructor(readonly reason: unknown) {}
+}
+
+/** Opens one attempt's body: the request init, whether it streams, and the progress report for bytes and Blobs. */
+function openBody(body: ExecutorRequestBody): {
+  init: Uint8Array | Blob | ReadableStream<Uint8Array>;
+  stream: boolean;
+  whole?: () => void;
+} {
+  const { source, onProgress } = body;
+  if (typeof source === "function") {
+    const stream = source();
+    if (!onProgress) return { init: stream, stream: true };
+    let sent = 0;
+    const counted = stream.pipeThrough(
+      new TransformStream<Uint8Array, Uint8Array>({
+        transform(chunk, controller) {
+          sent += chunk.byteLength;
+          controller.enqueue(chunk);
+          try { onProgress(sent, body.length); } catch { /* progress must not interrupt */ }
+        },
+      }),
+    );
+    return { init: counted, stream: true };
+  }
+  const total = source instanceof Blob ? source.size : source.byteLength;
+  return {
+    init: source,
+    stream: false,
+    whole: onProgress ? () => { try { onProgress(total, total); } catch { /* progress must not interrupt */ } } : undefined,
+  };
+}
+
+/**
+ * The SDK's own stack as a {@link RequestExecutor}: refuses a request off
+ * `baseUrl`'s origin before any credential is applied; authenticates every
+ * attempt; retries an idempotent request on its operation's retry statuses
+ * (honouring a 429's `Retry-After`), never an `only-if-cached` 504; applies
+ * the call's `configure`; opens a stream body once per attempt; and sends
+ * through the transport under the SDK's redirect policy. It sends the
+ * request's headers as given: they already carry the call's headers, and a
+ * wrapper's change to them stands.
+ *
+ * A request that outlives `requestTimeoutMs` rejects with
+ * {@link TimeoutError}, and a failure to send with the SDK's `network` error,
+ * its cause kept. What the auth strategy or `configure` throws is the app's
+ * own and rejects as thrown. It holds no ETag cache and fires no hooks of its
+ * own: a client built on any executor fires request hooks once per execute.
+ *
+ * @example
+ * ```ts
+ * const sdk = defaultExecutor({ accessToken });
+ * const client = createFizzyClient({
+ *   accountId,
+ *   executor: (request) => {
+ *     log(request.operation.operation);
+ *     return sdk(request);
+ *   },
+ * });
+ * ```
+ */
+export function defaultExecutor(options: DefaultExecutorOptions = {}): RequestExecutor {
+  const { accessToken, auth, enableRetry = true, requestTimeoutMs = 30000 } = options;
+  if (auth && accessToken) {
+    throw new FizzyError("usage", "Provide either 'auth' or 'accessToken', not both");
+  }
+  if (!auth && !accessToken) {
+    throw new FizzyError("usage", "Either 'auth' or 'accessToken' is required");
+  }
+  if (options.fetch !== undefined && typeof options.fetch !== "function") {
+    throw new FizzyError("usage", "'fetch' must be a function taking a Request");
+  }
+  const authStrategy: AuthStrategy = auth ?? bearerAuth(accessToken!);
+  const baseUrl = options.baseUrl ?? DEFAULT_BASE_URL;
+  let apiOrigin: string;
+  try {
+    const parsed = new URL(baseUrl);
+    if (parsed.protocol !== "https:" && !isLocalhost(parsed.hostname)) {
+      throw new FizzyError("usage", `Base URL must use HTTPS: ${baseUrl}`);
+    }
+    apiOrigin = parsed.origin;
+  } catch (err) {
+    if (err instanceof FizzyError) throw err;
+    throw new FizzyError("usage", `Invalid base URL: ${baseUrl}`);
+  }
+  const transport = options.fetch ?? ((request: Request) => globalThis.fetch(request));
+  const send = sameOriginFetch(baseUrl, transport as typeof fetch);
+
+  const execute = async (request: ExecutorRequest): Promise<Response> => {
+    if (originOf(request.url) !== apiOrigin && !isLocalhostUrl(request.url)) {
+      throw new FizzyError(
+        "usage",
+        `Refusing to send credentials to a different origin than the configured base URL: ${originOf(request.url)}`,
+        { hint: "A request executor may not move a request off the API origin; pass defaultExecutor({ baseUrl }) to name it." },
+      );
+    }
+    // A hand-built request may lack the policy; fall back to the metadata.
+    const policy = request.retryPolicy ?? retryPolicyFor(request.operation.operation, request.idempotent);
+    const declared: RetryConfig = {
+      ...policy,
+      retryOn: [...policy.retryOn],
+      maxAttempts: request.idempotent ? policy.maxAttempts : 1,
+    };
+    const maxAttempts = enableRetry ? declared.maxAttempts : 1;
+    const body = request.body;
+    const timeout = AbortSignal.timeout(requestTimeoutMs);
+    const signal = request.signal ? AbortSignal.any([request.signal, timeout]) : timeout;
+
+    const attempt = async (): Promise<Response> => {
+      const headers = new Headers(request.headers);
+      if (body && !headers.has("Content-Type")) headers.set("Content-Type", body.contentType);
+      let built: Request;
+      let opened: ReturnType<typeof openBody> | undefined;
+      try {
+        await authenticate(authStrategy, headers);
+        opened = body ? openBody(body) : undefined;
+        built = new Request(request.url, {
+          method: request.method,
+          headers,
+          body: opened?.init ?? null,
+          signal,
+          ...(opened?.stream ? { duplex: "half" } : {}),
+        } as RequestInit);
+        bindRequestOptions(built, request.requestOptions);
+        // The request's headers are the complete set (the call's included,
+        // as the app may have changed them): only configure runs here.
+        built = applyConfigure(built, request.requestOptions);
+      } catch (error) {
+        throw new AppThrow(error);
+      }
+      const response = noteCacheDirective(built.headers, await send(built));
+      opened?.whole?.();
+      return response;
+    };
+
+    try {
+      for (let tries = 0; ; tries++) {
+        const response = await attempt();
+        if (
+          !declared.retryOn.includes(response.status) ||
+          isOnlyIfCachedMiss(response) ||
+          tries >= maxAttempts - 1
+        ) {
+          return response;
+        }
+        const delay = retryDelay(response, declared, tries);
+        // Not awaited: a tee branch's cancel settles only once the other
+        // branch is done (see redirect.ts).
+        void response.body?.cancel().catch(() => {});
+        await sleepUnlessAborted(delay, signal);
+      }
+    } catch (error) {
+      // What the app's own code threw while preparing an attempt (its auth
+      // strategy, its configure) is the app's, and leaves as thrown; a client
+      // reads it as any executor's throw.
+      if (error instanceof AppThrow) {
+        if (timeout.aborted && !request.signal?.aborted && error.reason === timeout.reason) throw new TimeoutError();
+        throw error.reason;
+      }
+      if (timeout.aborted && !request.signal?.aborted) throw new TimeoutError();
+      // The caller's cancellation, the SDK's own errors (a refused redirect)
+      // and the typed outcomes a custom fetch beneath may throw pass as they
+      // are; any other failure to send is `network`, its cause kept.
+      if (request.signal?.aborted || error instanceof FizzyError) throw error;
+      if (error instanceof CacheMissError || error instanceof TimeoutError) throw error;
+      if (error instanceof DOMException && (error.name === "AbortError" || error.name === "TimeoutError")) throw error;
+      const cause = error instanceof Error ? error : new Error(String(error), { cause: error });
+      throw Errors.network(`The request executor failed to send the request: ${cause.message}`, cause);
+    }
+  };
+  // A stream body is reported per chunk as the platform pulls it; bytes or a
+  // Blob once, whole, when the response arrives.
+  return Object.assign(execute, { supportsUploadProgress: true });
+}
