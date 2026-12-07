@@ -271,7 +271,8 @@ func (ac *AccountClient) GetAllWithLimit(ctx context.Context, path string, limit
 }
 
 // accountPath prepends the account ID to the path.
-// Absolute URLs are returned unchanged (e.g., pagination Link headers).
+// Absolute URLs are returned unchanged (e.g., pagination Link headers); buildURL
+// holds them to the API origin.
 func (ac *AccountClient) accountPath(path string) string {
 	if strings.HasPrefix(path, "http://") || strings.HasPrefix(path, "https://") {
 		return path
@@ -391,8 +392,8 @@ func (c *Client) doRequest(ctx context.Context, method, path string, body any) (
 }
 
 // markCallerURL marks ctx when path is a caller's absolute URL rather than an API
-// path: it can be a signed one, on any origin, and the hooks and the network error
-// see it projected.
+// path: it can be a signed one (buildURL holds it to the API origin), and the hooks
+// and the network error see it projected.
 func markCallerURL(ctx context.Context, path string) context.Context {
 	if strings.HasPrefix(path, "https://") {
 		return markProjectedRequest(ctx)
@@ -518,6 +519,11 @@ func (c *Client) singleRequest(ctx context.Context, method, url string, body any
 		return nil, err
 	}
 
+	// Backstop for buildURL's refusal: credentials go to the API origin only,
+	// whatever path reached here.
+	if err := c.requireAPIOrigin(url); err != nil {
+		return nil, err
+	}
 	if err := c.authStrategy.Authenticate(ctx, req); err != nil {
 		return nil, err
 	}
@@ -525,10 +531,9 @@ func (c *Client) singleRequest(ctx context.Context, method, url string, body any
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 
-	// The caller's headers go after the SDK's own, and only to the API origin:
-	// a caller's absolute URL on another origin (the path argument the list
-	// methods accept) carries none of them.
-	if callerHdr != nil && isSameOrigin(url, c.cfg.BaseURL) {
+	// The caller's headers go after the SDK's own (the request is on the API
+	// origin: requireAPIOrigin above).
+	if callerHdr != nil {
 		setCallerHeaders(req, callerHdr)
 	}
 
@@ -703,6 +708,13 @@ func requestCredential(req *http.Request) string {
 
 func (c *Client) buildURL(path string) (string, error) {
 	if strings.HasPrefix(path, "https://") {
+		// Every request carries the client's credentials (Authorization, or
+		// Cookie under CookieAuth), so an absolute URL is accepted only on the
+		// API origin, as a redirect hop is (fizzy #266). Refused before anything
+		// is sent; the error names origins only, since the URL can be signed.
+		if err := c.requireAPIOrigin(path); err != nil {
+			return "", err
+		}
 		return path, nil
 	}
 	if strings.HasPrefix(path, "http://") {
@@ -713,6 +725,19 @@ func (c *Client) buildURL(path string) (string, error) {
 	}
 	base := strings.TrimSuffix(c.cfg.BaseURL, "/")
 	return base + path, nil
+}
+
+// requireAPIOrigin refuses, as a usage error, a request URL off the configured
+// base URL's origin: the SDK attaches credentials to every request, and they go
+// to the API origin only. Unlike basecamp-sdk's assertCredentialOrigin there is
+// no localhost carve-out, as fizzy's redirect check has none. The message names
+// origins only: the URL can be a signed one.
+func (c *Client) requireAPIOrigin(rawURL string) error {
+	if isSameOrigin(rawURL, c.cfg.BaseURL) {
+		return nil
+	}
+	return ErrUsage("URL must be on the Fizzy origin " + describeOrigin(c.cfg.BaseURL) +
+		", got one on " + describeOrigin(rawURL) + "; credentials are sent to the API origin only")
 }
 
 func (c *Client) backoffDelay(attempt int) time.Duration {
