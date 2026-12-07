@@ -15,7 +15,7 @@ import { Errors, FizzyError, isOnlyIfCachedMiss, noteCacheDirective } from "./er
 import { retryConfigFor, retryDelay, sleepUnlessAborted, type RetryConfig } from "./retry.js";
 import { assertSendable, authenticate } from "./credentials.js";
 import { isLocalhost } from "./security.js";
-import { fetchOnOrigin, refuseOffApiOrigin, sameOriginFetch } from "./redirect.js";
+import { fetchOnOrigin, refuseOffApiOrigin } from "./redirect.js";
 import { parseNextLink, resolveURL, isSameOrigin, resolveNextLink } from "./pagination-utils.js";
 import { type AuthStrategy, bearerAuth } from "./auth-strategy.js";
 import { ETagCache, type CacheEntry, type CachedPageHeaders } from "./cache/etag-cache.js";
@@ -273,16 +273,22 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
     // each hop handed to the transport. globalThis.fetch is resolved per request
     // rather than captured here, so test interceptors that patch it (MSW) apply.
     const transport: (request: Request) => Promise<Response> = customFetch ?? ((request) => globalThis.fetch(request));
-    const send = sameOriginFetch(baseUrl, transport as typeof fetch);
     // The caller's headers and configure are applied to a copy of the request the
-    // middleware built, just before it is sent (per-call options, bound to it by
-    // the per-request binder): the built request keeps the SDK's own headers, so
-    // a retry rebuilds from them and configure never sees its previous edits.
-    // The response is marked from the headers actually sent, so a 504 answering
-    // a caller's only-if-cached maps to cache_miss and is never retried.
+    // middleware built, just before each hop is sent, redirect hops included
+    // (redirect.ts): the built request keeps the SDK's own headers, so a retry or
+    // a redirect hop rebuilds from them, and configure sees each hop's own URL
+    // and never its previous edits. The response is marked from the headers the
+    // last hop actually sent, so a 504 answering a caller's only-if-cached maps
+    // to cache_miss and is never retried.
     const sendApplied = async (request: Request, requestOptions: RequestOptions | undefined): Promise<Response> => {
-      const applied = applyRequestOptions(request, requestOptions, apiOrigin);
-      return noteCacheDirective(applied.headers, await send(applied));
+      bindRequestOptions(request, requestOptions);
+      let sent = request.headers;
+      const response = await fetchOnOrigin(apiOrigin, request, transport as typeof fetch, (hop) => {
+        const applied = applyRequestOptions(hop, requestOptionsFor(hop), apiOrigin);
+        sent = applied.headers;
+        return applied;
+      });
+      return noteCacheDirective(sent, response);
     };
     const sendWithOptions = (request: Request): Promise<Response> => sendApplied(request, requestOptionsFor(request));
     client = createClient<WirePaths>({ baseUrl, fetch: sendWithOptions });

@@ -15,7 +15,7 @@
  */
 
 import { FizzyError } from "./errors.js";
-import { bindRequestOptions, requestOptionsFor } from "./request-options.js";
+import { bindRequestOptions, requestOptionsFor, retainSignalSources } from "./request-options.js";
 
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
@@ -26,14 +26,27 @@ export const MAX_REDIRECTS = 10;
 const BODY_HEADERS = ["content-type", "content-length", "content-encoding", "content-language", "content-location"];
 
 /**
+ * What a client does to each hop just before it goes to the transport: applies
+ * the call's options bound to the request (caller headers, then configure) and
+ * returns the request to send.
+ */
+export type PrepareHop = (request: Request) => Request;
+
+/**
  * Sends `request` and follows the redirects it is answered with, as long as each one
  * stays on `origin`. Refuses a hop anywhere else with a usage error naming only the
  * target's origin, since a redirect's path and query can be signed.
+ *
+ * `input` is the SDK's own request, before the call's options are applied:
+ * `prepare` applies them to every hop, the first included, so a configure that
+ * signs the URL signs each hop's own URL. Each next hop is built from the
+ * previous hop's SDK request, never from what configure made of it.
  */
 export async function fetchOnOrigin(
   origin: string,
   input: Request,
   fetchImpl: typeof fetch = globalThis.fetch,
+  prepare?: PrepareHop,
 ): Promise<Response> {
   // Every request handed to the transport, each hop's included, carries the
   // call's options (requestOptionsFor), as the one the SDK built did.
@@ -57,8 +70,9 @@ export async function fetchOnOrigin(
 
   /** Sends one hop: the response to hand back, or the request for the next hop. */
   async function hop(request: Request, replay: Request | null, hops: number): Promise<Response | Request> {
-    const sent = new Request(request, { redirect: "manual" });
-    bindRequestOptions(sent, options);
+    const built = new Request(request, { redirect: "manual" });
+    bindRequestOptions(built, options);
+    const sent = manualRedirects(prepare ? prepare(built) : built);
     const response = await fetchImpl(sent);
 
     if (response.type === "opaqueredirect") {
@@ -107,10 +121,29 @@ export async function fetchOnOrigin(
   }
 }
 
-/** A fetch that keeps every redirect on `baseUrl`'s origin, for openapi-fetch and the SDK's own calls. */
-export function sameOriginFetch(baseUrl: string, fetchImpl?: typeof fetch): (input: Request) => Promise<Response> {
+/**
+ * `request`, sent with redirects left to the SDK. A configure replacement built
+ * afresh (new Request(url, ...)) follows redirects by default, which would let
+ * fetch follow one off the origin; it is re-made manual, bound to the same options.
+ */
+function manualRedirects(request: Request): Request {
+  if (request.redirect === "manual") return request;
+  const manual = retainSignalSources(new Request(request, { redirect: "manual" }), request);
+  bindRequestOptions(manual, requestOptionsFor(request));
+  return manual;
+}
+
+/**
+ * A fetch that keeps every redirect on `baseUrl`'s origin, for openapi-fetch and the
+ * SDK's own calls, running `prepare` on each hop (see {@link fetchOnOrigin}).
+ */
+export function sameOriginFetch(
+  baseUrl: string,
+  fetchImpl?: typeof fetch,
+  prepare?: PrepareHop,
+): (input: Request) => Promise<Response> {
   const origin = new URL(baseUrl).origin;
-  return (input) => fetchOnOrigin(origin, input, fetchImpl);
+  return (input) => fetchOnOrigin(origin, input, fetchImpl, prepare);
 }
 
 /**

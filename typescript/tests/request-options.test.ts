@@ -782,3 +782,40 @@ describe("a caller header named __proto__", () => {
     });
   }
 });
+
+describe("configure on a redirected request", () => {
+  it("runs again on each hop, built from the SDK's request, so the hop carries its own URL's stamp", async () => {
+    const h = harness([
+      () => new HttpResponse(null, { status: 302, headers: { Location: "/999/boards/2" } }),
+      json(board(2)),
+    ]);
+    const client = createFizzyClient({ accessToken: "t", baseUrl: BASE_URL, fetch: h.fetch });
+    const configured: string[] = [];
+    const found = await client.boards.get("1", {
+      headers: { "X-Tag": "a" },
+      configure: (request) => {
+        configured.push(request.url);
+        // A signature over method and path, appended so a stale one would show.
+        request.headers.append("X-Signed", `${request.method} ${new URL(request.url).pathname}`);
+      },
+    });
+    expect(found.id).toBe("2");
+    expect(configured).toEqual([`${BASE_URL}/boards/1`, `${BASE_URL}/boards/2`]);
+    expect(h.wire.map((w) => w.headers.get("X-Signed"))).toEqual(["GET /999/boards/1", "GET /999/boards/2"]);
+    expect(h.wire.map((w) => w.headers.get("X-Tag"))).toEqual(["a", "a"]);
+    expect(h.wire.map((w) => w.headers.get("Authorization"))).toEqual(["Bearer t", "Bearer t"]);
+    expect(h.transport.map((s) => s.options)).toEqual([h.transport[0]!.options, h.transport[0]!.options]);
+  });
+
+  it("still refuses a hop off the origin when configure returned a Request built to follow redirects", async () => {
+    const h = harness([
+      () => new HttpResponse(null, { status: 302, headers: { Location: `${EVIL}/steal` } }),
+    ]);
+    const client = createFizzyClient({ accessToken: "t", baseUrl: BASE_URL, fetch: h.fetch, enableRetry: false });
+    const err = await refusal(client.boards.get("1", {
+      configure: (request) => new Request(request.url, { headers: request.headers }),
+    }));
+    expect(err.code).toBe("usage");
+    expect(h.wire.map((w) => new URL(w.url).origin)).toEqual([ORIGIN]);
+  });
+});
