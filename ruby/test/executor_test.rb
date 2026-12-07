@@ -825,6 +825,27 @@ class FizzyExecutorTest < Minitest::Test
     end
   end
 
+  # The default executor reports the URL it sent, so a relative Link resolves
+  # against where configure moved the request, not where the SDK asked.
+  def test_a_wrapped_default_executor_reports_the_url_configure_moved_the_send_to
+    with_webmock do
+      stub_request(:get, "#{BASE}/moved/boards.json")
+        .to_return(status: 200, body: [ BOARD ].to_json,
+          headers: JSON_HEADERS.merge("Link" => "<boards.json?page=2>; rel=\"next\""))
+      stub_request(:get, %r{\A#{BASE}/(1|moved)/boards\.json\?page=2\z}).to_return(status: 200, body: "[]", headers: JSON_HEADERS)
+      # Moves the first page only (Faraday holds a later page's query in params).
+      mover = ->(req) { req.path = req.path.to_s.sub(%r{/1/boards\.json\z}, "/moved/boards.json") if req.params.empty? }
+      default = default_executor
+      wrapper = ->(request) { default.call(request.with(request_options: Fizzy::RequestOptions.new(configure: mover))) }
+
+      client(wrapper).boards.list(account_id: "1").to_a
+
+      assert_requested(:get, "#{BASE}/moved/boards.json", times: 1)
+      assert_requested(:get, "#{BASE}/moved/boards.json?page=2", times: 1)
+      assert_not_requested(:get, "#{BASE}/1/boards.json?page=2")
+    end
+  end
+
   # The retry matrix the default stack has always had, pinned: every method
   # but POST retried on a 503, unless the operation says otherwise.
   def test_the_default_stack_retry_matrix

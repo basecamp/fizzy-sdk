@@ -222,8 +222,11 @@ module Fizzy
         e.instance_variable_get(:@executor_response) || raise
       end
 
+      # The URL Faraday sent (configure or a middleware may have moved it
+      # within the origin), so a walk resolves a relative Link against it.
       response.is_a?(ExecutorResponse) ? response : \
-        ExecutorResponse.new(status: response.status, headers: response.headers, body: response.body.to_s)
+        ExecutorResponse.new(status: response.status, headers: response.headers, body: response.body.to_s,
+          url: response.url)
     end
 
     # The URL a default-executor request may go to. It is the one entry that
