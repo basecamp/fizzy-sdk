@@ -10,10 +10,11 @@ module Fizzy
       # Lists the board's webhooks. Fizzy pages this list (a Link header with rel="next"); this operation returns the first page.
       # @param account_id [String] account id ID
       # @param board_id [String] board id ID
+      # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Hash] response data
-      def list(account_id:, board_id:)
+      def list(account_id:, board_id:, request_options: nil)
         with_operation(service: "webhooks", operation: "ListWebhooks", is_mutation: false, resource_id: board_id) do
-          http_get("/#{account_id}/boards/#{board_id}/webhooks.json").json
+          http_get("/#{account_id}/boards/#{board_id}/webhooks.json", request_options: request_options).json
         end
       end
 
@@ -23,10 +24,11 @@ module Fizzy
       # @param name [String] name
       # @param url [String] url
       # @param subscribed_actions [Array, nil] The events to deliver, from: "card_assigned", "card_closed", "card_postponed", "card_auto_postponed", "card_board_changed", "card_published", "card_reopened", "card_sent_back_to_triage", "card_triaged", "card_unassigned" and "comment_created" (Webhook::PERMITTED_ACTIONS). Unknown actions are dropped silently. A webhook created without any receives no deliveries.
+      # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Hash] response data
-      def create(account_id:, board_id:, name:, url:, subscribed_actions: nil)
+      def create(account_id:, board_id:, name:, url:, subscribed_actions: nil, request_options: nil)
         with_operation(service: "webhooks", operation: "CreateWebhook", is_mutation: true, resource_id: board_id) do
-          http_post("/#{account_id}/boards/#{board_id}/webhooks.json", body: compact_params(name: name, url: url, subscribed_actions: subscribed_actions)).json
+          http_post("/#{account_id}/boards/#{board_id}/webhooks.json", body: compact_params(name: name, url: url, subscribed_actions: subscribed_actions), request_options: request_options).json
         end
       end
 
@@ -34,10 +36,11 @@ module Fizzy
       # @param account_id [String] account id ID
       # @param board_id [String] board id ID
       # @param webhook_id [String] webhook id ID
+      # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Hash] response data
-      def get(account_id:, board_id:, webhook_id:)
+      def get(account_id:, board_id:, webhook_id:, request_options: nil)
         with_operation(service: "webhooks", operation: "GetWebhook", is_mutation: false, resource_id: webhook_id) do
-          http_get("/#{account_id}/boards/#{board_id}/webhooks/#{webhook_id}").json
+          http_get("/#{account_id}/boards/#{board_id}/webhooks/#{webhook_id}", request_options: request_options).json
         end
       end
 
@@ -47,10 +50,11 @@ module Fizzy
       # @param webhook_id [String] webhook id ID
       # @param name [String, nil] name
       # @param subscribed_actions [Array, nil] The events to deliver, from: "card_assigned", "card_closed", "card_postponed", "card_auto_postponed", "card_board_changed", "card_published", "card_reopened", "card_sent_back_to_triage", "card_triaged", "card_unassigned" and "comment_created" (Webhook::PERMITTED_ACTIONS). Unknown actions are dropped silently. The list replaces the current subscription.
+      # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Hash] response data
-      def update(account_id:, board_id:, webhook_id:, name: nil, subscribed_actions: nil)
+      def update(account_id:, board_id:, webhook_id:, name: nil, subscribed_actions: nil, request_options: nil)
         with_operation(service: "webhooks", operation: "UpdateWebhook", is_mutation: true, resource_id: webhook_id) do
-          http_patch("/#{account_id}/boards/#{board_id}/webhooks/#{webhook_id}", body: compact_params(name: name, subscribed_actions: subscribed_actions)).json
+          http_patch("/#{account_id}/boards/#{board_id}/webhooks/#{webhook_id}", body: compact_params(name: name, subscribed_actions: subscribed_actions), request_options: request_options).json
         end
       end
 
@@ -58,10 +62,11 @@ module Fizzy
       # @param account_id [String] account id ID
       # @param board_id [String] board id ID
       # @param webhook_id [String] webhook id ID
+      # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
-      def delete(account_id:, board_id:, webhook_id:)
+      def delete(account_id:, board_id:, webhook_id:, request_options: nil)
         with_operation(service: "webhooks", operation: "DeleteWebhook", is_mutation: true, resource_id: webhook_id) do
-          http_delete("/#{account_id}/boards/#{board_id}/webhooks/#{webhook_id}")
+          http_delete("/#{account_id}/boards/#{board_id}/webhooks/#{webhook_id}", request_options: request_options)
           nil
         end
       end
@@ -70,10 +75,11 @@ module Fizzy
       # @param account_id [String] account id ID
       # @param board_id [String] board id ID
       # @param webhook_id [String] webhook id ID
+      # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
-      def activate(account_id:, board_id:, webhook_id:)
+      def activate(account_id:, board_id:, webhook_id:, request_options: nil)
         with_operation(service: "webhooks", operation: "ActivateWebhook", is_mutation: true, resource_id: webhook_id) do
-          http_post("/#{account_id}/boards/#{board_id}/webhooks/#{webhook_id}/activation.json", retryable: true)
+          http_post("/#{account_id}/boards/#{board_id}/webhooks/#{webhook_id}/activation.json", retryable: true, request_options: request_options)
           nil
         end
       end
@@ -82,10 +88,11 @@ module Fizzy
       # @param account_id [String] account id ID
       # @param board_id [String] board id ID
       # @param webhook_id [String] webhook id ID
+      # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Enumerator<Hash>] paginated results
-      def list_webhook_deliveries(account_id:, board_id:, webhook_id:)
+      def list_webhook_deliveries(account_id:, board_id:, webhook_id:, request_options: nil)
         wrap_paginated(service: "webhooks", operation: "ListWebhookDeliveries", is_mutation: false, resource_id: webhook_id) do
-          paginate("/#{account_id}/boards/#{board_id}/webhooks/#{webhook_id}/deliveries.json")
+          paginate("/#{account_id}/boards/#{board_id}/webhooks/#{webhook_id}/deliveries.json", request_options: request_options)
         end
       end
 
@@ -103,10 +110,11 @@ module Fizzy
       # @param continuation [String, nil] a previous page's #next from this method; nil or empty
       #   reads the first page. It must be an absolute URL on the configured base URL's origin,
       #   on the path these path parameters build, or Fizzy::UsageError is raised before any request.
+      # @param request_options [Fizzy::RequestOptions, nil] per-call options for the one request
       # @return [Fizzy::Page] this page's items and the continuation for the next one
-      def list_webhook_deliveries_page(account_id:, board_id:, webhook_id:, continuation: nil)
+      def list_webhook_deliveries_page(account_id:, board_id:, webhook_id:, continuation: nil, request_options: nil)
         with_operation(service: "webhooks", operation: "ListWebhookDeliveries", is_mutation: false, resource_id: webhook_id) do
-          read_page("/#{account_id}/boards/#{board_id}/webhooks/#{webhook_id}/deliveries.json", continuation: continuation)
+          read_page("/#{account_id}/boards/#{board_id}/webhooks/#{webhook_id}/deliveries.json", continuation: continuation, request_options: request_options)
         end
       end
     end

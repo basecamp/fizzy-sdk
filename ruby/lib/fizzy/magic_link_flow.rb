@@ -37,11 +37,13 @@ module Fizzy
     # @param base_url [String] Fizzy API base URL
     # @param hooks [Hooks, nil] observability hooks
     # @param pending_token [String, nil] the pending token of a sign-in another flow started
-    def initialize(base_url: Config::DEFAULT_BASE_URL, hooks: nil, pending_token: nil)
+    # @param faraday [#call, nil] the app's transport seam, as {Client#initialize} takes it
+    def initialize(base_url: Config::DEFAULT_BASE_URL, hooks: nil, pending_token: nil, faraday: nil)
       @pending_token = pending_token
       @lock = Mutex.new
       @config = Config.new(base_url: base_url)
       @hooks = hooks
+      @faraday = faraday
       @client = client_with(PendingCookieAuth.new(nil))
     end
 
@@ -55,10 +57,11 @@ module Fizzy
     # answer carries for {#redeem}.
     #
     # @param email_address [String] the address to send the code to
+    # @param request_options [RequestOptions, nil] per-call options carried to the transport
     # @return [String] the pending authentication token
     # @raise [APIError] when Fizzy answers without a pending token
-    def create_session(email_address:)
-      answer = @client.sessions.create(email_address: email_address)
+    def create_session(email_address:, request_options: nil)
+      answer = @client.sessions.create(email_address: email_address, request_options: request_options)
       token = answer.is_a?(Hash) ? answer["pending_authentication_token"] : nil
       raise APIError.new("Fizzy answered no pending authentication token") \
         unless token.is_a?(String) && !token.empty?
@@ -70,10 +73,11 @@ module Fizzy
     # reads it from.
     #
     # @param code [String] the code from the magic-link email
+    # @param request_options [RequestOptions, nil] per-call options carried to the transport
     # @return [Hash] +session_token+ and +requires_signup_completion+
     # @raise [UsageError] when no sign-in is pending
     # @raise [AuthError] when Fizzy refuses the code or the pending token
-    def redeem(code:)
+    def redeem(code:, request_options: nil)
       pending = pending_token
       raise UsageError.new("no sign-in is pending; call create_session first, or pass pending_token:") \
         if pending.nil? || pending.empty?
@@ -81,7 +85,7 @@ module Fizzy
       # The cookie is bound to the token read here, so a sign-in that starts while this one is
       # under way (a hook can yield before the request is signed) cannot pair this code with
       # another's pending token.
-      answer = client_with(PendingCookieAuth.new(pending)).sessions.redeem_magic_link(code: code)
+      answer = client_with(PendingCookieAuth.new(pending)).sessions.redeem_magic_link(code: code, request_options: request_options)
       raise APIError.new("Fizzy answered no session token") \
         unless answer.is_a?(Hash) && answer["session_token"].is_a?(String)
 
@@ -100,7 +104,7 @@ module Fizzy
     private
 
     def client_with(auth_strategy)
-      Client.new(config: @config, auth_strategy: auth_strategy, hooks: @hooks)
+      Client.new(config: @config, auth_strategy: auth_strategy, hooks: @hooks, faraday: @faraday)
     end
 
     # Sends one pending token, when given one, as the cookie Fizzy reads the pending sign-in

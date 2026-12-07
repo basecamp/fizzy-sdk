@@ -9,10 +9,11 @@ module Fizzy
 
       # list operation
       # @param account_id [String] account id ID
+      # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Enumerator<Hash>] paginated results
-      def list(account_id:)
+      def list(account_id:, request_options: nil)
         wrap_paginated(service: "boards", operation: "ListBoards", is_mutation: false, resource_id: account_id) do
-          paginate("/#{account_id}/boards.json")
+          paginate("/#{account_id}/boards.json", request_options: request_options)
         end
       end
 
@@ -28,10 +29,11 @@ module Fizzy
       # @param continuation [String, nil] a previous page's #next from this method; nil or empty
       #   reads the first page. It must be an absolute URL on the configured base URL's origin,
       #   on the path these path parameters build, or Fizzy::UsageError is raised before any request.
+      # @param request_options [Fizzy::RequestOptions, nil] per-call options for the one request
       # @return [Fizzy::Page] this page's items and the continuation for the next one
-      def list_page(account_id:, continuation: nil)
+      def list_page(account_id:, continuation: nil, request_options: nil)
         with_operation(service: "boards", operation: "ListBoards", is_mutation: false, resource_id: account_id) do
-          read_page("/#{account_id}/boards.json", continuation: continuation)
+          read_page("/#{account_id}/boards.json", continuation: continuation, request_options: request_options)
         end
       end
 
@@ -41,20 +43,22 @@ module Fizzy
       # @param all_access [Boolean, nil] all access
       # @param auto_postpone_period_in_days [Integer, nil] Days of inactivity before a card is auto-postponed. One of 3, 7, 11, 30, 90 or 365 (Entropy::AUTO_POSTPONE_PERIODS_IN_DAYS); any other value is rejected with 422.
       # @param public_description [String, nil] public description
+      # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Hash] response data
-      def create(account_id:, name:, all_access: nil, auto_postpone_period_in_days: nil, public_description: nil)
+      def create(account_id:, name:, all_access: nil, auto_postpone_period_in_days: nil, public_description: nil, request_options: nil)
         with_operation(service: "boards", operation: "CreateBoard", is_mutation: true, resource_id: account_id) do
-          http_post("/#{account_id}/boards.json", body: compact_params(name: name, all_access: all_access, auto_postpone_period_in_days: auto_postpone_period_in_days, public_description: public_description)).json
+          http_post("/#{account_id}/boards.json", body: compact_params(name: name, all_access: all_access, auto_postpone_period_in_days: auto_postpone_period_in_days, public_description: public_description), request_options: request_options).json
         end
       end
 
       # get operation
       # @param account_id [String] account id ID
       # @param board_id [String] board id ID
+      # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Hash] response data
-      def get(account_id:, board_id:)
+      def get(account_id:, board_id:, request_options: nil)
         with_operation(service: "boards", operation: "GetBoard", is_mutation: false, resource_id: board_id) do
-          http_get("/#{account_id}/boards/#{board_id}").json
+          http_get("/#{account_id}/boards/#{board_id}", request_options: request_options).json
         end
       end
 
@@ -66,20 +70,22 @@ module Fizzy
       # @param auto_postpone_period_in_days [Integer, nil] Days of inactivity before a card is auto-postponed. One of 3, 7, 11, 30, 90 or 365 (Entropy::AUTO_POSTPONE_PERIODS_IN_DAYS); any other value is rejected with 422.
       # @param public_description [String, nil] public description
       # @param user_ids [Array, nil] Replaces the board's membership: users listed are granted access and every current member not listed loses it. Omit it to leave access unchanged. It can't be sent alone (see the operation).
+      # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Hash] response data
-      def update(account_id:, board_id:, name: nil, all_access: nil, auto_postpone_period_in_days: nil, public_description: nil, user_ids: nil)
+      def update(account_id:, board_id:, name: nil, all_access: nil, auto_postpone_period_in_days: nil, public_description: nil, user_ids: nil, request_options: nil)
         with_operation(service: "boards", operation: "UpdateBoard", is_mutation: true, resource_id: board_id) do
-          http_patch("/#{account_id}/boards/#{board_id}", body: compact_params(name: name, all_access: all_access, auto_postpone_period_in_days: auto_postpone_period_in_days, public_description: public_description, user_ids: user_ids)).json
+          http_patch("/#{account_id}/boards/#{board_id}", body: compact_params(name: name, all_access: all_access, auto_postpone_period_in_days: auto_postpone_period_in_days, public_description: public_description, user_ids: user_ids), request_options: request_options).json
         end
       end
 
       # delete operation
       # @param account_id [String] account id ID
       # @param board_id [String] board id ID
+      # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
-      def delete(account_id:, board_id:)
+      def delete(account_id:, board_id:, request_options: nil)
         with_operation(service: "boards", operation: "DeleteBoard", is_mutation: true, resource_id: board_id) do
-          http_delete("/#{account_id}/boards/#{board_id}")
+          http_delete("/#{account_id}/boards/#{board_id}", request_options: request_options)
           nil
         end
       end
@@ -88,20 +94,22 @@ module Fizzy
       # @param account_id [String] account id ID
       # @param board_id [String] board id ID
       # @param page [Integer, nil] page
+      # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Hash] response data
-      def list_board_accesses(account_id:, board_id:, page: nil)
+      def list_board_accesses(account_id:, board_id:, page: nil, request_options: nil)
         with_operation(service: "boards", operation: "ListBoardAccesses", is_mutation: false, resource_id: board_id) do
-          http_get("/#{account_id}/boards/#{board_id}/accesses.json", params: compact_params(page: page)).json
+          http_get("/#{account_id}/boards/#{board_id}/accesses.json", params: compact_params(page: page), request_options: request_options).json
         end
       end
 
       # publish_board operation
       # @param account_id [String] account id ID
       # @param board_id [String] board id ID
+      # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
-      def publish_board(account_id:, board_id:)
+      def publish_board(account_id:, board_id:, request_options: nil)
         with_operation(service: "boards", operation: "PublishBoard", is_mutation: true, resource_id: board_id) do
-          http_post("/#{account_id}/boards/#{board_id}/publication.json", retryable: true)
+          http_post("/#{account_id}/boards/#{board_id}/publication.json", retryable: true, request_options: request_options)
           nil
         end
       end
@@ -109,10 +117,11 @@ module Fizzy
       # unpublish_board operation
       # @param account_id [String] account id ID
       # @param board_id [String] board id ID
+      # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
-      def unpublish_board(account_id:, board_id:)
+      def unpublish_board(account_id:, board_id:, request_options: nil)
         with_operation(service: "boards", operation: "UnpublishBoard", is_mutation: true, resource_id: board_id) do
-          http_delete("/#{account_id}/boards/#{board_id}/publication.json")
+          http_delete("/#{account_id}/boards/#{board_id}/publication.json", request_options: request_options)
           nil
         end
       end
