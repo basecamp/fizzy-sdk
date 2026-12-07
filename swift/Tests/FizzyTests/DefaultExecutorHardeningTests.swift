@@ -98,4 +98,60 @@ struct DefaultExecutorHardeningTests {
         }
         #expect(t.sent.count == 1)
     }
+
+    // MARK: - The ETag cache steps aside for a credential or validator it did not set
+
+    static let listURL = "https://fizzy.do/999/boards.json"
+    static let aBody = Data(#"[{"id": "A"}]"#.utf8)
+    static let aHeaders = ["ETag": "\"a\"", "Link": "<https://fizzy.do/999/boards.json?page=2>; rel=\"next\"", "X-Total-Count": "41"]
+
+    /// Each trigger alone, some spelled in lower case as a wrapper might.
+    static let identityOrValidator: [[String: String]] = [
+        ["cookie": "session_token=B"],
+        ["Authorization": "Bearer B"],
+        ["if-none-match": "\"b\""],
+        ["If-Modified-Since": "Mon, 07 Dec 2026 00:00:00 GMT"],
+    ]
+
+    @Test(arguments: identityOrValidator)
+    func aCachedBodyNeverAnswersARequestCarryingAnotherCredentialOrValidator(headers: [String: String]) async throws {
+        // A's read is cached; the same URL is then sent with a credential or
+        // validator the SDK did not set, and the server rightly answers 304
+        // for that one. A's body, Link and count must not surface.
+        let t = Recorder { n, _ in
+            n == 1 ? RequestOptionsTests.ok(Self.aBody, headers: Self.aHeaders)
+                   : RequestOptionsTests.ok(Data(), status: 304, headers: ["ETag": "\"b\""])
+        }
+        let inner = DefaultExecutor(
+            accessToken: "secret", userAgent: "test-suite", config: FizzyConfig(enableCache: true), transport: t)
+        let first = try await inner.execute(Self.request(Self.listURL, operation: Self.listBoards))
+        #expect(first.body == Self.aBody)
+
+        let second = try await inner.execute(Self.request(Self.listURL, operation: Self.listBoards, headers: headers))
+        #expect(t.sent.count == 2)
+        #expect(second.status == 304, "the server's 304 is the answer, not A's cached 200")
+        #expect(second.body != Self.aBody)
+        #expect(second.headers["Link"] == nil && second.headers["X-Total-Count"] == nil)
+        let sentValidator = t.sent[1].request.value(forHTTPHeaderField: "If-None-Match")
+        #expect(sentValidator != "\"a\"", "the cache's validator is not added")
+    }
+
+    @Test(arguments: identityOrValidator)
+    func aResponseToAnotherCredentialOrValidatorIsNeverStored(headers: [String: String]) async throws {
+        let bBody = Data(#"[{"id": "B"}]"#.utf8)
+        let t = Recorder { n, request in
+            switch n {
+            case 1: RequestOptionsTests.ok(bBody, headers: ["ETag": "\"b\""])
+            default: request.value(forHTTPHeaderField: "If-None-Match") == "\"b\""
+                ? RequestOptionsTests.ok(Data(), status: 304)
+                : RequestOptionsTests.ok(Self.aBody, headers: ["ETag": "\"a\""])
+            }
+        }
+        let inner = DefaultExecutor(
+            accessToken: "secret", userAgent: "test-suite", config: FizzyConfig(enableCache: true), transport: t)
+        _ = try await inner.execute(Self.request(Self.listURL, operation: Self.listBoards, headers: headers))
+        let plain = try await inner.execute(Self.request(Self.listURL, operation: Self.listBoards))
+        #expect(t.sent[1].request.value(forHTTPHeaderField: "If-None-Match") == nil, "B's ETag was not stored")
+        #expect(plain.body == Self.aBody)
+    }
 }

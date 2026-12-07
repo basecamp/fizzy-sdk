@@ -197,6 +197,16 @@ package final class HTTPClient: Sendable {
         }
     }
 
+    /// Headers that name who is asking or what the caller already holds:
+    /// none of them is the SDK's on a request the ETag cache answers.
+    static let identityAndValidatorHeaders: Set<String> = ["authorization", "cookie", "if-none-match", "if-modified-since"]
+
+    /// Whether an executor request's headers carry one of those, its name
+    /// compared case-insensitively.
+    static func carriesIdentityOrValidator(_ headers: [String: String]?) -> Bool {
+        headers?.keys.contains { identityAndValidatorHeaders.contains($0.lowercased()) } ?? false
+    }
+
     /// Sets each header on the request, replacing any same-named value.
     private static func setHeaders(_ headers: [String: String], on request: inout URLRequest) {
         for (name, value) in headers {
@@ -258,7 +268,13 @@ package final class HTTPClient: Sendable {
         // body and page headers restored all come from it. The cache takes
         // part only in a plain call: with a caller header or `configure` it
         // adds nothing, answers nothing and stores nothing.
-        let cache = requestOptions.allowsETagCache ? self.cache : nil
+        // Nor does it take part when the headers it was handed carry a
+        // credential or validator the SDK never sets on a read: a wrapper's
+        // Authorization or Cookie is another identity, and its If-None-Match
+        // or If-Modified-Since another revalidation, and an entry keyed by
+        // URL alone would answer their 304 with a body it never named, or
+        // store their answer for this client's next read.
+        let cache = requestOptions.allowsETagCache && !Self.carriesIdentityOrValidator(headers) ? self.cache : nil
         let revalidating = method == "GET" ? cache?.entry(for: url) : nil
         if let revalidating, !revalidating.etag.isEmpty {
             request.setValue(revalidating.etag, forHTTPHeaderField: "If-None-Match")
