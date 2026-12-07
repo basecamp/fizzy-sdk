@@ -1,0 +1,214 @@
+package com.basecamp.fizzy
+
+import com.basecamp.fizzy.auth.CookieAuth
+import com.basecamp.fizzy.http.FizzyHttpClient
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.MockRequestHandleScope
+import io.ktor.client.engine.mock.respond
+import io.ktor.client.request.HttpRequestData
+import io.ktor.client.request.HttpResponseData
+import io.ktor.http.Headers
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpMethod
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.headersOf
+import kotlinx.coroutines.test.runTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/**
+ * The default stack under an [ExecutorRequest] it is handed: the request's
+ * retry policy and backoff curve, the only-if-cached guard, the auth
+ * strategy's headers, a body's content type, and the origin it may reach.
+ * Ported from basecamp-sdk's Kotlin DefaultExecutorStackTest; Fizzy retries
+ * no transport failure, so the curve is shown on status retries only.
+ */
+class DefaultExecutorStackTest {
+
+    private val base = "https://fizzy.do"
+    private val json = headersOf(HttpHeaders.ContentType, "application/json")
+
+    private class Seen : FizzyHooks {
+        val retries = mutableListOf<Long>()
+        override fun onRetry(info: RequestInfo, attempt: Int, error: Throwable, delayMs: Long) { retries += delayMs }
+    }
+
+    private fun stack(
+        seen: Seen = Seen(),
+        sent: MutableList<HttpRequestData> = mutableListOf(),
+        block: FizzyClientBuilder.() -> Unit = { accessToken("t") },
+        answer: MockRequestHandleScope.(Int) -> HttpResponseData,
+    ) = DefaultExecutor {
+        block()
+        baseUrl = base
+        hooks = seen
+        engine = MockEngine { req ->
+            sent += req
+            answer(sent.size)
+        }
+    }
+
+    private fun request(
+        path: String = "/12345/boards.json",
+        method: HttpMethod = HttpMethod.Get,
+        headers: Headers = Headers.Empty,
+        body: RequestBody? = null,
+        policy: RetryPolicy = RetryPolicy.OPERATION_DEFAULT,
+        url: String = "$base$path",
+    ) = ExecutorRequest(
+        OperationInfo(service = "Boards", operation = "ListBoards", resourceType = "board", isMutation = false),
+        method, url, headers, body, true, RequestOptions.Default, policy,
+    )
+
+    // -- The request's retry policy and backoff curve --
+
+    private suspend fun delaysUnder(backoff: RetryPolicy.Backoff): List<Long> {
+        val seen = Seen()
+        stack(seen) { n -> if (n == 4) respond("[]", HttpStatusCode.OK, json) else respond("", HttpStatusCode.ServiceUnavailable, json) }
+            .use { it.execute(request(policy = RetryPolicy(4, setOf(503), 1000, backoff))) }
+        return seen.retries
+    }
+
+    @Test
+    fun theDefaultExecutorBacksOffOnTheRequestsCurve() = runTest {
+        val constant = delaysUnder(RetryPolicy.Backoff.Constant)
+        assertEquals(3, constant.size)
+        assertTrue(constant.all { it in 1000L..1100L }, "constant: $constant")
+        assertEquals(listOf(1000L, 2000L, 3000L), delaysUnder(RetryPolicy.Backoff.Linear).map { it / 1000 * 1000 })
+        assertEquals(listOf(1000L, 2000L, 4000L), delaysUnder(RetryPolicy.Backoff.Exponential).map { it / 1000 * 1000 })
+    }
+
+    @Test
+    fun theOperationDefaultResolvesToTheOperationsOwnPolicy() = runTest {
+        // ListBoards retries 429, 500 and 503 up to three attempts.
+        val sent = mutableListOf<HttpRequestData>()
+        val response = stack(sent = sent) { n -> if (n < 3) respond("", HttpStatusCode.ServiceUnavailable, json) else respond("[]", HttpStatusCode.OK, json) }
+            .use { it.execute(request()) }
+        assertEquals(200, response.status)
+        assertEquals(3, sent.size)
+    }
+
+    @Test
+    fun aNonIdempotentRequestIsSentOnce() = runTest {
+        val sent = mutableListOf<HttpRequestData>()
+        val r = request(policy = RetryPolicy(4, setOf(503), 1, RetryPolicy.Backoff.Constant))
+        val post = ExecutorRequest(r.operation, HttpMethod.Post, r.url, r.headers, null, false, r.requestOptions, r.retryPolicy)
+        val response = stack(sent = sent) { respond("", HttpStatusCode.ServiceUnavailable, json) }.use { it.execute(post) }
+        assertEquals(503, response.status)
+        assertEquals(1, sent.size)
+    }
+
+    // -- A 504 answering only-if-cached is never resent --
+
+    @Test
+    fun a504AnsweringOnlyIfCachedIsSentOnceEvenWhenThePolicyRetries504() = runTest {
+        val sent = mutableListOf<HttpRequestData>()
+        val policy = RetryPolicy(3, setOf(504), 1, RetryPolicy.Backoff.Constant)
+        val response = stack(sent = sent) { respond("", HttpStatusCode.GatewayTimeout, json) }.use {
+            it.execute(request(headers = headersOf(HttpHeaders.CacheControl, "only-if-cached"), policy = policy))
+        }
+        assertEquals(504, response.status)
+        assertEquals(1, sent.size)
+    }
+
+    @Test
+    fun a504WithoutOnlyIfCachedIsRetriedUnderThatPolicy() = runTest {
+        val sent = mutableListOf<HttpRequestData>()
+        val policy = RetryPolicy(3, setOf(504), 1, RetryPolicy.Backoff.Constant)
+        stack(sent = sent) { respond("", HttpStatusCode.GatewayTimeout, json) }.use { it.execute(request(policy = policy)) }
+        assertEquals(3, sent.size)
+    }
+
+    // -- The auth strategy's headers win; a bad content type is usage --
+
+    @Test
+    fun theAuthStrategysHeaderWinsOverTheRequests() = runTest {
+        val sent = mutableListOf<HttpRequestData>()
+        stack(sent = sent) { respond("[]", HttpStatusCode.OK, json) }.use {
+            it.execute(request(headers = Headers.build { append(HttpHeaders.Authorization, "Bearer stale"); append("X-Other", "kept") }))
+        }
+        assertEquals(listOf("Bearer t"), sent.single().headers.getAll(HttpHeaders.Authorization))
+        assertEquals("kept", sent.single().headers["X-Other"])
+    }
+
+    @Test
+    fun aCookieStrategysCookieWinsOverTheRequests() = runTest {
+        val sent = mutableListOf<HttpRequestData>()
+        stack(sent = sent, block = { auth(CookieAuth("real")) }) { respond("[]", HttpStatusCode.OK, json) }.use {
+            it.execute(request(headers = headersOf(HttpHeaders.Cookie, "session_token=stale")))
+        }
+        assertEquals(listOf("session_token=real"), sent.single().headers.getAll(HttpHeaders.Cookie))
+    }
+
+    @Test
+    fun aRequestCookieRidesWhenTheStrategySetsNone() = runTest {
+        // A bearer strategy sets no Cookie, so the request's own (a MagicLinkFlow's
+        // pending token, say) reaches the server as given.
+        val sent = mutableListOf<HttpRequestData>()
+        stack(sent = sent) { respond("[]", HttpStatusCode.OK, json) }.use {
+            it.execute(request(headers = headersOf(HttpHeaders.Cookie, "pending_authentication_token=p")))
+        }
+        assertEquals("pending_authentication_token=p", sent.single().headers[HttpHeaders.Cookie])
+        assertEquals("Bearer t", sent.single().headers[HttpHeaders.Authorization])
+    }
+
+    @Test
+    fun aBodyContentTypeThatDoesNotParseIsUsageAndNeverSent() = runTest {
+        val sent = mutableListOf<HttpRequestData>()
+        val e = assertFailsWith<FizzyException.Usage> {
+            stack(sent = sent) { respond("{}", HttpStatusCode.OK, json) }.use {
+                it.execute(request(method = HttpMethod.Post, body = RequestBody.bytes("x".encodeToByteArray(), "not a mime")))
+            }
+        }
+        assertTrue("content type" in e.message!!, e.message)
+        assertEquals(0, sent.size)
+    }
+
+    @Test
+    fun aBodyIsSentWithItsOwnContentType() = runTest {
+        val sent = mutableListOf<HttpRequestData>()
+        stack(sent = sent) { respond("{}", HttpStatusCode.OK, json) }.use {
+            it.execute(request(method = HttpMethod.Post, body = RequestBody.bytes("{}".encodeToByteArray(), "application/json")))
+        }
+        assertEquals("application/json", sent.single().body.contentType?.toString())
+    }
+
+    // -- The origin it may reach, and the final URL --
+
+    @Test
+    fun aRequestOffTheConfiguredOriginIsUsageAndNeverSent() = runTest {
+        val sent = mutableListOf<HttpRequestData>()
+        assertFailsWith<FizzyException.Usage> {
+            stack(sent = sent) { respond("[]", HttpStatusCode.OK, json) }.use {
+                it.execute(request(url = "https://elsewhere.test/12345/boards.json"))
+            }
+        }
+        assertEquals(0, sent.size)
+    }
+
+    @Test
+    fun aResponseAtTheRequestedUrlCarriesNoFinalUrl() = runTest {
+        val response = stack { respond("[]", HttpStatusCode.OK, json) }.use { it.execute(request()) }
+        assertNull(response.url)
+        assertEquals("[]", response.body.decodeToString())
+    }
+
+    @Test
+    fun aFollowedSameOriginRedirectCarriesTheFinalUrl() = runTest {
+        val response = stack { n ->
+            if (n == 1) respond("", HttpStatusCode.Found, headersOf(HttpHeaders.Location, "$base/12345/boards/all.json"))
+            else respond("[]", HttpStatusCode.OK, json)
+        }.use { it.execute(request()) }
+        assertEquals("$base/12345/boards/all.json", response.url)
+    }
+
+    @Test
+    fun aLinearOrConstantDelayIsTheCurvePlusJitter() {
+        assertTrue(FizzyHttpClient.calculateBackoffDelay(2_000L, 5, RetryPolicy.Backoff.Constant) in 2_000L..2_100L)
+        assertTrue(FizzyHttpClient.calculateBackoffDelay(2_000L, 3, RetryPolicy.Backoff.Linear) in 6_000L..6_100L)
+        assertTrue(FizzyHttpClient.calculateBackoffDelay(2_000L, 3) in 8_000L..8_100L)
+    }
+}
