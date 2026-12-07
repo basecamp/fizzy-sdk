@@ -1,0 +1,48 @@
+# frozen_string_literal: true
+
+module Fizzy
+  # A request the SDK hands an executor (basecamp-sdk SPEC §13 "Request
+  # Executor"). Built once per call, or per page of a walk; never changed
+  # after it is handed over.
+  #
+  # - +operation+: the {OperationInfo} of the service call it belongs to, or
+  #   nil for a raw path call ({Client#get} and friends).
+  # - +operation_id+: the canonical operation id (e.g. "ListBoards"), or nil.
+  # - +method+: upper-case HTTP method.
+  # - +url+: absolute URL with its query, on the API origin.
+  # - +headers+: User-Agent, Accept and Content-Type as the SDK sets them, plus
+  #   the caller's validated headers: the complete set. An executor SETS each
+  #   one, replacing any value its own stack adds under the same name (an
+  #   interceptor that appends a User-Agent doubles it). Never Authorization
+  #   or Cookie: the executor authenticates, adding headers of its own.
+  # - +body+: a {RequestBody}, or nil.
+  # - +idempotent+: whether resending after a lost answer is safe (GET, HEAD,
+  #   PUT, DELETE unless the operation says otherwise, or an operation
+  #   declared retryable).
+  # - +retry_policy+: the {RetryPolicy} the default executor would apply,
+  #   read-only. The SDK never retries under an app executor; one that wants
+  #   the SDK's behaviour honours this. Left nil on a request built by hand,
+  #   the default executor derives one from +idempotent+; to send once, give
+  #   {RetryPolicy.once}.
+  # - +request_options+: the call's {RequestOptions}, values untouched (an
+  #   empty RequestOptions when the call gave none).
+  ExecutorRequest = Data.define(:operation, :operation_id, :method, :url, :headers, :body, :idempotent,
+    :retry_policy, :request_options) do
+    def initialize(method:, url:, operation: nil, operation_id: nil, headers: {}, body: nil, idempotent: false,
+      retry_policy: nil, request_options: RequestOptions::EMPTY)
+      super
+    end
+
+    # @return [Boolean]
+    def idempotent?
+      idempotent
+    end
+
+    # A header's value, looked up case-insensitively.
+    # @param name [String]
+    # @return [String, nil]
+    def header(name)
+      headers.find { |key, _| key.to_s.casecmp?(name) }&.last
+    end
+  end
+end

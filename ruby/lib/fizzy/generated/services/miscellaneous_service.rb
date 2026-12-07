@@ -11,8 +11,8 @@ module Fizzy
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Hash] response data
       def list_access_tokens(request_options: nil)
-        with_operation(service: "miscellaneous", operation: "ListAccessTokens", is_mutation: false) do
-          http_get("/my/access_tokens.json", request_options: request_options).json
+        with_operation(service: "miscellaneous", operation: "ListAccessTokens", is_mutation: false) do |operation|
+          http_get("/my/access_tokens.json", operation: operation, request_options: request_options).json
         end
       end
 
@@ -22,8 +22,8 @@ module Fizzy
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Hash] response data
       def create_access_token(description:, permission:, request_options: nil)
-        with_operation(service: "miscellaneous", operation: "CreateAccessToken", is_mutation: true) do
-          http_post("/my/access_tokens.json", body: compact_params(description: description, permission: permission), request_options: request_options).json
+        with_operation(service: "miscellaneous", operation: "CreateAccessToken", is_mutation: true) do |operation|
+          http_post("/my/access_tokens.json", body: compact_params(description: description, permission: permission), operation: operation, request_options: request_options).json
         end
       end
 
@@ -32,8 +32,8 @@ module Fizzy
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
       def delete_access_token(access_token_id:, request_options: nil)
-        with_operation(service: "miscellaneous", operation: "DeleteAccessToken", is_mutation: true, resource_id: access_token_id) do
-          http_delete("/my/access_tokens/#{access_token_id}", request_options: request_options)
+        with_operation(service: "miscellaneous", operation: "DeleteAccessToken", is_mutation: true, resource_id: access_token_id) do |operation|
+          http_delete("/my/access_tokens/#{access_token_id}", operation: operation, request_options: request_options)
           nil
         end
       end
@@ -44,8 +44,8 @@ module Fizzy
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Hash] response data
       def update_account_entropy(account_id:, auto_postpone_period_in_days:, request_options: nil)
-        with_operation(service: "miscellaneous", operation: "UpdateAccountEntropy", is_mutation: true, resource_id: account_id) do
-          http_put("/#{account_id}/account/entropy.json", body: compact_params(auto_postpone_period_in_days: auto_postpone_period_in_days), request_options: request_options).json
+        with_operation(service: "miscellaneous", operation: "UpdateAccountEntropy", is_mutation: true, resource_id: account_id) do |operation|
+          http_put("/#{account_id}/account/entropy.json", body: compact_params(auto_postpone_period_in_days: auto_postpone_period_in_days), operation: operation, request_options: request_options).json
         end
       end
 
@@ -54,8 +54,8 @@ module Fizzy
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Hash] response data
       def create_account_export(account_id:, request_options: nil)
-        with_operation(service: "miscellaneous", operation: "CreateAccountExport", is_mutation: true, resource_id: account_id) do
-          http_post("/#{account_id}/account/exports.json", request_options: request_options).json
+        with_operation(service: "miscellaneous", operation: "CreateAccountExport", is_mutation: true, resource_id: account_id) do |operation|
+          http_post("/#{account_id}/account/exports.json", operation: operation, request_options: request_options).json
         end
       end
 
@@ -65,8 +65,8 @@ module Fizzy
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Hash] response data
       def get_account_export(account_id:, export_id:, request_options: nil)
-        with_operation(service: "miscellaneous", operation: "GetAccountExport", is_mutation: false, resource_id: export_id) do
-          http_get("/#{account_id}/account/exports/#{export_id}", request_options: request_options).json
+        with_operation(service: "miscellaneous", operation: "GetAccountExport", is_mutation: false, resource_id: export_id) do |operation|
+          http_get("/#{account_id}/account/exports/#{export_id}", operation: operation, request_options: request_options).json
         end
       end
 
@@ -75,8 +75,8 @@ module Fizzy
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Hash] response data
       def get_join_code(account_id:, request_options: nil)
-        with_operation(service: "miscellaneous", operation: "GetJoinCode", is_mutation: false, resource_id: account_id) do
-          http_get("/#{account_id}/account/join_code.json", request_options: request_options).json
+        with_operation(service: "miscellaneous", operation: "GetJoinCode", is_mutation: false, resource_id: account_id) do |operation|
+          http_get("/#{account_id}/account/join_code.json", operation: operation, request_options: request_options).json
         end
       end
 
@@ -86,8 +86,8 @@ module Fizzy
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
       def update_join_code(account_id:, usage_limit:, request_options: nil)
-        with_operation(service: "miscellaneous", operation: "UpdateJoinCode", is_mutation: true, resource_id: account_id) do
-          http_patch("/#{account_id}/account/join_code.json", body: compact_params(usage_limit: usage_limit), request_options: request_options)
+        with_operation(service: "miscellaneous", operation: "UpdateJoinCode", is_mutation: true, resource_id: account_id) do |operation|
+          http_patch("/#{account_id}/account/join_code.json", body: compact_params(usage_limit: usage_limit), operation: operation, request_options: request_options)
           nil
         end
       end
@@ -97,8 +97,8 @@ module Fizzy
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
       def reset_join_code(account_id:, request_options: nil)
-        with_operation(service: "miscellaneous", operation: "ResetJoinCode", is_mutation: true, resource_id: account_id) do
-          http_delete("/#{account_id}/account/join_code.json", retryable: false, request_options: request_options)
+        with_operation(service: "miscellaneous", operation: "ResetJoinCode", is_mutation: true, resource_id: account_id) do |operation|
+          http_delete("/#{account_id}/account/join_code.json", retryable: false, operation: operation, request_options: request_options)
           nil
         end
       end
@@ -108,8 +108,8 @@ module Fizzy
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Hash] response data
       def get_account_settings(account_id:, request_options: nil)
-        with_operation(service: "miscellaneous", operation: "GetAccountSettings", is_mutation: false, resource_id: account_id) do
-          http_get("/#{account_id}/account/settings.json", request_options: request_options).json
+        with_operation(service: "miscellaneous", operation: "GetAccountSettings", is_mutation: false, resource_id: account_id) do |operation|
+          http_get("/#{account_id}/account/settings.json", operation: operation, request_options: request_options).json
         end
       end
 
@@ -119,8 +119,8 @@ module Fizzy
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
       def update_account_settings(account_id:, name:, request_options: nil)
-        with_operation(service: "miscellaneous", operation: "UpdateAccountSettings", is_mutation: true, resource_id: account_id) do
-          http_patch("/#{account_id}/account/settings.json", body: compact_params(name: name), request_options: request_options)
+        with_operation(service: "miscellaneous", operation: "UpdateAccountSettings", is_mutation: true, resource_id: account_id) do |operation|
+          http_patch("/#{account_id}/account/settings.json", body: compact_params(name: name), operation: operation, request_options: request_options)
           nil
         end
       end
@@ -132,8 +132,8 @@ module Fizzy
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Hash] response data
       def update_board_entropy(account_id:, board_id:, auto_postpone_period_in_days:, request_options: nil)
-        with_operation(service: "miscellaneous", operation: "UpdateBoardEntropy", is_mutation: true, resource_id: board_id) do
-          http_put("/#{account_id}/boards/#{board_id}/entropy.json", body: compact_params(auto_postpone_period_in_days: auto_postpone_period_in_days), request_options: request_options).json
+        with_operation(service: "miscellaneous", operation: "UpdateBoardEntropy", is_mutation: true, resource_id: board_id) do |operation|
+          http_put("/#{account_id}/boards/#{board_id}/entropy.json", body: compact_params(auto_postpone_period_in_days: auto_postpone_period_in_days), operation: operation, request_options: request_options).json
         end
       end
 
@@ -144,8 +144,8 @@ module Fizzy
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
       def update_board_involvement(account_id:, board_id:, involvement:, request_options: nil)
-        with_operation(service: "miscellaneous", operation: "UpdateBoardInvolvement", is_mutation: true, resource_id: board_id) do
-          http_patch("/#{account_id}/boards/#{board_id}/involvement.json", body: compact_params(involvement: involvement), request_options: request_options)
+        with_operation(service: "miscellaneous", operation: "UpdateBoardInvolvement", is_mutation: true, resource_id: board_id) do |operation|
+          http_patch("/#{account_id}/boards/#{board_id}/involvement.json", body: compact_params(involvement: involvement), operation: operation, request_options: request_options)
           nil
         end
       end
@@ -156,8 +156,8 @@ module Fizzy
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
       def mark_card_read(account_id:, card_number:, request_options: nil)
-        with_operation(service: "miscellaneous", operation: "MarkCardRead", is_mutation: true, resource_id: card_number) do
-          http_post("/#{account_id}/cards/#{card_number}/reading.json", retryable: true, request_options: request_options)
+        with_operation(service: "miscellaneous", operation: "MarkCardRead", is_mutation: true, resource_id: card_number) do |operation|
+          http_post("/#{account_id}/cards/#{card_number}/reading.json", retryable: true, operation: operation, request_options: request_options)
           nil
         end
       end
@@ -168,8 +168,8 @@ module Fizzy
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
       def mark_card_unread(account_id:, card_number:, request_options: nil)
-        with_operation(service: "miscellaneous", operation: "MarkCardUnread", is_mutation: true, resource_id: card_number) do
-          http_delete("/#{account_id}/cards/#{card_number}/reading.json", request_options: request_options)
+        with_operation(service: "miscellaneous", operation: "MarkCardUnread", is_mutation: true, resource_id: card_number) do |operation|
+          http_delete("/#{account_id}/cards/#{card_number}/reading.json", operation: operation, request_options: request_options)
           nil
         end
       end
@@ -180,8 +180,8 @@ module Fizzy
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
       def move_column_left(account_id:, column_id:, request_options: nil)
-        with_operation(service: "miscellaneous", operation: "MoveColumnLeft", is_mutation: true, resource_id: column_id) do
-          http_post("/#{account_id}/columns/#{column_id}/left_position.json", request_options: request_options)
+        with_operation(service: "miscellaneous", operation: "MoveColumnLeft", is_mutation: true, resource_id: column_id) do |operation|
+          http_post("/#{account_id}/columns/#{column_id}/left_position.json", operation: operation, request_options: request_options)
           nil
         end
       end
@@ -192,8 +192,8 @@ module Fizzy
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
       def move_column_right(account_id:, column_id:, request_options: nil)
-        with_operation(service: "miscellaneous", operation: "MoveColumnRight", is_mutation: true, resource_id: column_id) do
-          http_post("/#{account_id}/columns/#{column_id}/right_position.json", request_options: request_options)
+        with_operation(service: "miscellaneous", operation: "MoveColumnRight", is_mutation: true, resource_id: column_id) do |operation|
+          http_post("/#{account_id}/columns/#{column_id}/right_position.json", operation: operation, request_options: request_options)
           nil
         end
       end
@@ -203,8 +203,8 @@ module Fizzy
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Hash] response data
       def get_notification_settings(account_id:, request_options: nil)
-        with_operation(service: "miscellaneous", operation: "GetNotificationSettings", is_mutation: false, resource_id: account_id) do
-          http_get("/#{account_id}/notifications/settings.json", request_options: request_options).json
+        with_operation(service: "miscellaneous", operation: "GetNotificationSettings", is_mutation: false, resource_id: account_id) do |operation|
+          http_get("/#{account_id}/notifications/settings.json", operation: operation, request_options: request_options).json
         end
       end
 
@@ -214,8 +214,8 @@ module Fizzy
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
       def update_notification_settings(account_id:, bundle_email_frequency:, request_options: nil)
-        with_operation(service: "miscellaneous", operation: "UpdateNotificationSettings", is_mutation: true, resource_id: account_id) do
-          http_patch("/#{account_id}/notifications/settings.json", body: compact_params(bundle_email_frequency: bundle_email_frequency), request_options: request_options)
+        with_operation(service: "miscellaneous", operation: "UpdateNotificationSettings", is_mutation: true, resource_id: account_id) do |operation|
+          http_patch("/#{account_id}/notifications/settings.json", body: compact_params(bundle_email_frequency: bundle_email_frequency), operation: operation, request_options: request_options)
           nil
         end
       end
@@ -226,8 +226,8 @@ module Fizzy
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
       def delete_user_avatar(account_id:, user_id:, request_options: nil)
-        with_operation(service: "miscellaneous", operation: "DeleteUserAvatar", is_mutation: true, resource_id: user_id) do
-          http_delete("/#{account_id}/users/#{user_id}/avatar", request_options: request_options)
+        with_operation(service: "miscellaneous", operation: "DeleteUserAvatar", is_mutation: true, resource_id: user_id) do |operation|
+          http_delete("/#{account_id}/users/#{user_id}/avatar", operation: operation, request_options: request_options)
           nil
         end
       end
@@ -241,8 +241,8 @@ module Fizzy
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
       def create_push_subscription(account_id:, user_id:, endpoint:, p256dh_key:, auth_key:, request_options: nil)
-        with_operation(service: "miscellaneous", operation: "CreatePushSubscription", is_mutation: true, resource_id: user_id) do
-          http_post("/#{account_id}/users/#{user_id}/push_subscriptions.json", body: compact_params(endpoint: endpoint, p256dh_key: p256dh_key, auth_key: auth_key), request_options: request_options)
+        with_operation(service: "miscellaneous", operation: "CreatePushSubscription", is_mutation: true, resource_id: user_id) do |operation|
+          http_post("/#{account_id}/users/#{user_id}/push_subscriptions.json", body: compact_params(endpoint: endpoint, p256dh_key: p256dh_key, auth_key: auth_key), operation: operation, request_options: request_options)
           nil
         end
       end
@@ -254,8 +254,8 @@ module Fizzy
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
       def delete_push_subscription(account_id:, user_id:, push_subscription_id:, request_options: nil)
-        with_operation(service: "miscellaneous", operation: "DeletePushSubscription", is_mutation: true, resource_id: push_subscription_id) do
-          http_delete("/#{account_id}/users/#{user_id}/push_subscriptions/#{push_subscription_id}", request_options: request_options)
+        with_operation(service: "miscellaneous", operation: "DeletePushSubscription", is_mutation: true, resource_id: push_subscription_id) do |operation|
+          http_delete("/#{account_id}/users/#{user_id}/push_subscriptions/#{push_subscription_id}", operation: operation, request_options: request_options)
           nil
         end
       end
@@ -267,8 +267,8 @@ module Fizzy
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
       def update_user_role(account_id:, user_id:, role:, request_options: nil)
-        with_operation(service: "miscellaneous", operation: "UpdateUserRole", is_mutation: true, resource_id: user_id) do
-          http_patch("/#{account_id}/users/#{user_id}/role.json", body: compact_params(role: role), request_options: request_options)
+        with_operation(service: "miscellaneous", operation: "UpdateUserRole", is_mutation: true, resource_id: user_id) do |operation|
+          http_patch("/#{account_id}/users/#{user_id}/role.json", body: compact_params(role: role), operation: operation, request_options: request_options)
           nil
         end
       end

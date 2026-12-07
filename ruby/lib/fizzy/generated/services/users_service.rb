@@ -12,8 +12,8 @@ module Fizzy
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Enumerator<Hash>] paginated results
       def list(account_id:, request_options: nil)
-        wrap_paginated(service: "users", operation: "ListUsers", is_mutation: false, resource_id: account_id) do
-          paginate("/#{account_id}/users.json", request_options: request_options)
+        wrap_paginated(service: "users", operation: "ListUsers", is_mutation: false, resource_id: account_id) do |operation|
+          paginate("/#{account_id}/users.json", operation: operation, request_options: request_options)
         end
       end
 
@@ -32,8 +32,8 @@ module Fizzy
       # @param request_options [Fizzy::RequestOptions, nil] per-call options for the one request
       # @return [Fizzy::Page] this page's items and the continuation for the next one
       def list_page(account_id:, continuation: nil, request_options: nil)
-        with_operation(service: "users", operation: "ListUsers", is_mutation: false, resource_id: account_id) do
-          read_page("/#{account_id}/users.json", continuation: continuation, request_options: request_options)
+        with_operation(service: "users", operation: "ListUsers", is_mutation: false, resource_id: account_id) do |operation|
+          read_page("/#{account_id}/users.json", continuation: continuation, operation: operation, request_options: request_options)
         end
       end
 
@@ -43,8 +43,8 @@ module Fizzy
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Hash] response data
       def get(account_id:, user_id:, request_options: nil)
-        with_operation(service: "users", operation: "GetUser", is_mutation: false, resource_id: user_id) do
-          http_get("/#{account_id}/users/#{user_id}", request_options: request_options).json
+        with_operation(service: "users", operation: "GetUser", is_mutation: false, resource_id: user_id) do |operation|
+          http_get("/#{account_id}/users/#{user_id}", operation: operation, request_options: request_options).json
         end
       end
 
@@ -55,8 +55,8 @@ module Fizzy
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Hash] response data
       def update(account_id:, user_id:, name:, request_options: nil)
-        with_operation(service: "users", operation: "UpdateUser", is_mutation: true, resource_id: user_id) do
-          http_patch("/#{account_id}/users/#{user_id}", body: compact_params(name: name), request_options: request_options).json
+        with_operation(service: "users", operation: "UpdateUser", is_mutation: true, resource_id: user_id) do |operation|
+          http_patch("/#{account_id}/users/#{user_id}", body: compact_params(name: name), operation: operation, request_options: request_options).json
         end
       end
 
@@ -66,8 +66,8 @@ module Fizzy
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
       def deactivate(account_id:, user_id:, request_options: nil)
-        with_operation(service: "users", operation: "DeactivateUser", is_mutation: true, resource_id: user_id) do
-          http_delete("/#{account_id}/users/#{user_id}", request_options: request_options)
+        with_operation(service: "users", operation: "DeactivateUser", is_mutation: true, resource_id: user_id) do |operation|
+          http_delete("/#{account_id}/users/#{user_id}", operation: operation, request_options: request_options)
           nil
         end
       end
@@ -78,8 +78,8 @@ module Fizzy
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Hash] response data
       def create_user_data_export(account_id:, user_id:, request_options: nil)
-        with_operation(service: "users", operation: "CreateUserDataExport", is_mutation: true, resource_id: user_id) do
-          http_post("/#{account_id}/users/#{user_id}/data_exports.json", request_options: request_options).json
+        with_operation(service: "users", operation: "CreateUserDataExport", is_mutation: true, resource_id: user_id) do |operation|
+          http_post("/#{account_id}/users/#{user_id}/data_exports.json", operation: operation, request_options: request_options).json
         end
       end
 
@@ -90,8 +90,8 @@ module Fizzy
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Hash] response data
       def get_user_data_export(account_id:, user_id:, export_id:, request_options: nil)
-        with_operation(service: "users", operation: "GetUserDataExport", is_mutation: false, resource_id: export_id) do
-          http_get("/#{account_id}/users/#{user_id}/data_exports/#{export_id}", request_options: request_options).json
+        with_operation(service: "users", operation: "GetUserDataExport", is_mutation: false, resource_id: export_id) do |operation|
+          http_get("/#{account_id}/users/#{user_id}/data_exports/#{export_id}", operation: operation, request_options: request_options).json
         end
       end
 
@@ -102,8 +102,8 @@ module Fizzy
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
       def request_email_address_change(account_id:, user_id:, email_address:, request_options: nil)
-        with_operation(service: "users", operation: "RequestEmailAddressChange", is_mutation: true, resource_id: user_id) do
-          http_post("/#{account_id}/users/#{user_id}/email_addresses.json", body: compact_params(email_address: email_address), request_options: request_options)
+        with_operation(service: "users", operation: "RequestEmailAddressChange", is_mutation: true, resource_id: user_id) do |operation|
+          http_post("/#{account_id}/users/#{user_id}/email_addresses.json", body: compact_params(email_address: email_address), operation: operation, request_options: request_options)
           nil
         end
       end
@@ -115,8 +115,8 @@ module Fizzy
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
       def confirm_email_address_change(account_id:, user_id:, email_address_token:, request_options: nil)
-        with_operation(service: "users", operation: "ConfirmEmailAddressChange", is_mutation: true, resource_id: email_address_token) do
-          http_post("/#{account_id}/users/#{user_id}/email_addresses/#{email_address_token}/confirmation.json", request_options: request_options)
+        with_operation(service: "users", operation: "ConfirmEmailAddressChange", is_mutation: true, resource_id: email_address_token) do |operation|
+          http_post("/#{account_id}/users/#{user_id}/email_addresses/#{email_address_token}/confirmation.json", operation: operation, request_options: request_options)
           nil
         end
       end

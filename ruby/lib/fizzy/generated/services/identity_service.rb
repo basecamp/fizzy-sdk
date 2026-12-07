@@ -11,8 +11,8 @@ module Fizzy
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Hash] response data
       def me(request_options: nil)
-        with_operation(service: "identity", operation: "GetMyIdentity", is_mutation: false) do
-          http_get("/my/identity.json", request_options: request_options).json
+        with_operation(service: "identity", operation: "GetMyIdentity", is_mutation: false) do |operation|
+          http_get("/my/identity.json", operation: operation, request_options: request_options).json
         end
       end
 
@@ -22,8 +22,8 @@ module Fizzy
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
       def update_timezone(account_id:, timezone_name:, request_options: nil)
-        with_operation(service: "identity", operation: "UpdateMyTimezone", is_mutation: true, resource_id: account_id) do
-          http_patch("/#{account_id}/my/timezone.json", body: compact_params(timezone_name: timezone_name), request_options: request_options)
+        with_operation(service: "identity", operation: "UpdateMyTimezone", is_mutation: true, resource_id: account_id) do |operation|
+          http_patch("/#{account_id}/my/timezone.json", body: compact_params(timezone_name: timezone_name), operation: operation, request_options: request_options)
           nil
         end
       end

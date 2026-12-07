@@ -12,8 +12,8 @@ module Fizzy
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Hash] response data
       def create(email_address:, request_options: nil)
-        with_operation(service: "sessions", operation: "CreateSession", is_mutation: true) do
-          http_post("/session.json", body: compact_params(email_address: email_address), request_options: request_options).json
+        with_operation(service: "sessions", operation: "CreateSession", is_mutation: true) do |operation|
+          http_post("/session.json", body: compact_params(email_address: email_address), operation: operation, request_options: request_options).json
         end
       end
 
@@ -21,8 +21,8 @@ module Fizzy
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
       def destroy(request_options: nil)
-        with_operation(service: "sessions", operation: "DestroySession", is_mutation: true) do
-          http_delete("/session.json", retryable: false, request_options: request_options)
+        with_operation(service: "sessions", operation: "DestroySession", is_mutation: true) do |operation|
+          http_delete("/session.json", retryable: false, operation: operation, request_options: request_options)
           nil
         end
       end
@@ -32,8 +32,8 @@ module Fizzy
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Hash] response data
       def redeem_magic_link(code:, request_options: nil)
-        with_operation(service: "sessions", operation: "RedeemMagicLink", is_mutation: true) do
-          http_post("/session/magic_link.json", body: compact_params(code: code), request_options: request_options).json
+        with_operation(service: "sessions", operation: "RedeemMagicLink", is_mutation: true) do |operation|
+          http_post("/session/magic_link.json", body: compact_params(code: code), operation: operation, request_options: request_options).json
         end
       end
 
@@ -42,8 +42,8 @@ module Fizzy
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
       def complete_signup(full_name:, request_options: nil)
-        with_operation(service: "sessions", operation: "CompleteSignup", is_mutation: true) do
-          http_post("/signup/completion.json", body: compact_params(full_name: full_name), request_options: request_options)
+        with_operation(service: "sessions", operation: "CompleteSignup", is_mutation: true) do |operation|
+          http_post("/signup/completion.json", body: compact_params(full_name: full_name), operation: operation, request_options: request_options)
           nil
         end
       end
@@ -53,8 +53,8 @@ module Fizzy
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
       def complete_join(name:, request_options: nil)
-        with_operation(service: "sessions", operation: "CompleteJoin", is_mutation: true) do
-          http_post("/users/joins.json", body: compact_params(name: name), request_options: request_options)
+        with_operation(service: "sessions", operation: "CompleteJoin", is_mutation: true) do |operation|
+          http_post("/users/joins.json", body: compact_params(name: name), operation: operation, request_options: request_options)
           nil
         end
       end

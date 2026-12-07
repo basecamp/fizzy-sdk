@@ -42,7 +42,9 @@ module Fizzy
         )
         start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
         safe_hook { @hooks.on_operation_start(info) }
-        result = yield
+        # The block gets the info, which it passes to each request it makes, so
+        # an app executor's request names the operation it belongs to.
+        result = yield info
         duration = ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - start) * 1000).round
         safe_hook { @hooks.on_operation_end(info, OperationResult.new(duration_ms: duration, error: nil)) }
         result
@@ -61,7 +63,7 @@ module Fizzy
           service: service, operation: operation,
           is_mutation: is_mutation, resource_id: resource_id
         )
-        enum = yield
+        enum = yield info
 
         hooks = @hooks
         Enumerator.new do |yielder|

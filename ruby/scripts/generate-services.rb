@@ -515,12 +515,12 @@ class ServiceGenerator
 
     if is_paginated
       # wrap_paginated defers hooks to actual iteration time (lazy-safe)
-      lines << "        wrap_paginated(#{hook_kwargs}) do"
+      lines << "        wrap_paginated(#{hook_kwargs}) do |operation|"
       body_lines = generate_list_method_body(op, path_expr)
       body_lines.each { |l| lines << "  #{l}" }
       lines << '        end'
     else
-      lines << "        with_operation(#{hook_kwargs}) do"
+      lines << "        with_operation(#{hook_kwargs}) do |operation|"
 
       body_lines = if op[:returns_void]
         generate_void_method_body(op, path_expr)
@@ -599,7 +599,7 @@ class ServiceGenerator
     # continuation before request_options, which stays last as on every method
     params = [ build_page_params(op), 'continuation: nil', 'request_options: nil' ].reject(&:empty?).join(', ')
     lines << "      def #{page_method_name(op)}(#{params})"
-    lines << "        with_operation(#{build_hook_kwargs(op, service_name)}) do"
+    lines << "        with_operation(#{build_hook_kwargs(op, service_name)}) do |operation|"
 
     required_query = op[:query_params].select { |q| q[:required] }
     if required_query.any?
@@ -611,9 +611,9 @@ class ServiceGenerator
     if op[:query_params].any?
       param_names = op[:query_params].map { |q| "#{to_snake_case(q[:name])}: #{to_snake_case(q[:name])}" }
       lines << "          params = compact_params(#{param_names.join(', ')})"
-      lines << "          read_page(#{path_expr}, params: params, continuation: continuation, request_options: request_options)"
+      lines << "          read_page(#{path_expr}, params: params, continuation: continuation, operation: operation, request_options: request_options)"
     else
-      lines << "          read_page(#{path_expr}, continuation: continuation, request_options: request_options)"
+      lines << "          read_page(#{path_expr}, continuation: continuation, operation: operation, request_options: request_options)"
     end
 
     lines << '        end'
@@ -724,9 +724,9 @@ class ServiceGenerator
 
     if op[:has_body]
       body_expr = build_body_expression(op)
-      lines << "        http_#{http_method}(#{path_expr}, body: #{body_expr}#{retryable_kwarg}, request_options: request_options)"
+      lines << "        http_#{http_method}(#{path_expr}, body: #{body_expr}#{retryable_kwarg}, operation: operation, request_options: request_options)"
     else
-      lines << "        http_#{http_method}(#{path_expr}#{retryable_kwarg}, request_options: request_options)"
+      lines << "        http_#{http_method}(#{path_expr}#{retryable_kwarg}, operation: operation, request_options: request_options)"
     end
     lines << '        nil'
     lines
@@ -738,9 +738,9 @@ class ServiceGenerator
     if op[:query_params].any?
       param_names = op[:query_params].map { |q| "#{to_snake_case(q[:name])}: #{to_snake_case(q[:name])}" }
       lines << "        params = compact_params(#{param_names.join(', ')})"
-      lines << "        paginate(#{path_expr}, params: params, request_options: request_options)"
+      lines << "        paginate(#{path_expr}, params: params, operation: operation, request_options: request_options)"
     else
-      lines << "        paginate(#{path_expr}, request_options: request_options)"
+      lines << "        paginate(#{path_expr}, operation: operation, request_options: request_options)"
     end
 
     lines
@@ -759,20 +759,20 @@ class ServiceGenerator
         query_string = query_parts.join('&')
         path_expr_with_query = path_expr.sub(/"$/, "?#{query_string}\"")
         lines << "        http_#{http_method}_raw(#{path_expr_with_query}, body: data, content_type: content_type, " \
-                 'request_options: request_options).json'
+                 'operation: operation, request_options: request_options).json'
       else
         lines << "        http_#{http_method}_raw(#{path_expr}, body: data, content_type: content_type, " \
-                 'request_options: request_options).json'
+                 'operation: operation, request_options: request_options).json'
       end
     elsif op[:has_body]
       body_expr = build_body_expression(op)
-      lines << "        http_#{http_method}(#{path_expr}, body: #{body_expr}#{retryable_kwarg}, request_options: request_options).json"
+      lines << "        http_#{http_method}(#{path_expr}, body: #{body_expr}#{retryable_kwarg}, operation: operation, request_options: request_options).json"
     elsif op[:query_params].any?
       param_names = op[:query_params].map { |q| "#{to_snake_case(q[:name])}: #{to_snake_case(q[:name])}" }
       lines << "        http_#{http_method}(#{path_expr}, params: compact_params(#{param_names.join(', ')})#{retryable_kwarg}, " \
-               'request_options: request_options).json'
+               'operation: operation, request_options: request_options).json'
     else
-      lines << "        http_#{http_method}(#{path_expr}#{retryable_kwarg}, request_options: request_options).json"
+      lines << "        http_#{http_method}(#{path_expr}#{retryable_kwarg}, operation: operation, request_options: request_options).json"
     end
 
     lines

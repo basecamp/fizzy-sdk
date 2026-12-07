@@ -813,6 +813,18 @@ class ConformanceRunner
             else
               true
             end
+          when "httpStatus", "retryable"
+            actual = if path == "httpStatus"
+              error.respond_to?(:http_status) ? error.http_status : nil
+            else
+              error.respond_to?(:retryable?) ? error.retryable? : nil
+            end
+            if actual != expected
+              puts "    ASSERT FAIL [errorField.#{path}]: expected #{expected.inspect}, got #{actual.inspect}"
+              false
+            else
+              true
+            end
           else
             puts "    ASSERT FAIL [errorField]: unknown field path #{path.inspect}"
             false
