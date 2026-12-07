@@ -313,6 +313,25 @@ class FizzyExecutorTest < Minitest::Test
     assert_same cancelled, hooks.events.last.last
   end
 
+  # Thread#kill runs ensure blocks but no rescue: the request still ends.
+  def test_killing_the_thread_inside_the_executor_still_ends_the_request
+    hooks = RecordingHooks.new
+    entered = Queue.new
+    executor = ScriptedExecutor.new do
+      entered << true
+      Queue.new.pop
+    end
+    c = client(executor, hooks: hooks)
+
+    thread = Thread.new { c.get("/1/x.json") }
+    entered.pop
+    thread.kill
+    thread.join
+
+    assert_equal [ :start, :end ], hooks.events.map(&:first)
+    assert_nil hooks.events.last.last
+  end
+
   def test_an_invalid_reply_is_a_usage_error_and_ends_the_request
     [ nil, "200", Fizzy::ExecutorResponse.new(status: 100), Fizzy::ExecutorResponse.new(status: 600),
       Fizzy::ExecutorResponse.new(status: "200"), Fizzy::ExecutorResponse.new(status: 200, headers: [ %w[a b] ]) ].each do |reply|

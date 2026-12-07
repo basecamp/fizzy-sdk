@@ -531,9 +531,15 @@ module Fizzy
       raise error if error
 
       response
-    rescue Exception => e # rubocop:disable Lint/RescueException -- ends the request, then re-raised
-      pair&.abandon(e)
+    rescue Exception => e # rubocop:disable Lint/RescueException -- kept for the end below, then re-raised
+      failure = e
       raise
+    ensure
+      # Ends a started request that has not ended, whatever stopped it. In
+      # ensure, not rescue: Thread#kill raises nothing, so only ensure runs
+      # (the end then carries no status and no error). Not $!, which inside a
+      # caller's own rescue is the caller's exception, not this request's.
+      pair&.abandon(failure)
     end
 
     # The executor's outcome as [reply, error] (SPEC §13 "Responses are
