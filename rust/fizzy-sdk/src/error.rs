@@ -26,6 +26,8 @@ pub const EXIT_API: i32 = 7;
 pub const EXIT_AMBIGUOUS: i32 = 8;
 /// The server rejected the contents of the request (422).
 pub const EXIT_VALIDATION: i32 = 9;
+/// A cache-only read that nothing stored could answer, basecamp-sdk's code for `cache_miss`.
+pub const EXIT_CACHE_MISS: i32 = 11;
 
 /// The most of a failure's body an error keeps, mirroring Go's `MaxErrorBodyBytes`. A body
 /// past it is kept up to the bound and no further: an error is diagnostic, and a server
@@ -59,6 +61,11 @@ pub enum ErrorCode {
     Validation,
     /// A name matched more than one record.
     Ambiguous,
+    /// A cache-only read (`Cache-Control: only-if-cached`) that nothing stored could
+    /// answer: a request executor's `ExecutorError::CacheMiss`, or a 504 answering such a
+    /// request. Never retryable: the request asked not to reach Fizzy, and a resend cannot
+    /// change the answer.
+    CacheMiss,
 }
 
 impl ErrorCode {
@@ -74,6 +81,7 @@ impl ErrorCode {
             ErrorCode::ApiError => "api_error",
             ErrorCode::Validation => "validation",
             ErrorCode::Ambiguous => "ambiguous",
+            ErrorCode::CacheMiss => "cache_miss",
         }
     }
 
@@ -89,6 +97,7 @@ impl ErrorCode {
             ErrorCode::ApiError => EXIT_API,
             ErrorCode::Validation => EXIT_VALIDATION,
             ErrorCode::Ambiguous => EXIT_AMBIGUOUS,
+            ErrorCode::CacheMiss => EXIT_CACHE_MISS,
         }
     }
 }
@@ -114,7 +123,6 @@ pub enum Refusal {
 }
 
 /// The error every SDK call can answer with.
-#[derive(Debug)]
 pub struct Error {
     code: ErrorCode,
     message: String,
@@ -124,6 +132,11 @@ pub struct Error {
     request_id: Option<String>,
     refusal: Option<Refusal>,
     cancelled: bool,
+    /// The transport gave up waiting for an answer. See [`Error::is_timeout`].
+    timeout: bool,
+    /// The cause is the box a request executor returned as `ExecutorError::Other`: what
+    /// [`Error::executor_error`] reads, and what neither `Display` nor `Debug` renders.
+    executor_cause: bool,
     source: Option<Box<dyn std::error::Error + Send + Sync>>,
     response_too_large: bool,
     /// What Fizzy answered the failure with, kept whole so a caller can read the server's
@@ -145,6 +158,8 @@ impl Error {
             request_id: None,
             refusal: None,
             cancelled: false,
+            timeout: false,
+            executor_cause: false,
             source: None,
             response_too_large: false,
             body: None,
@@ -232,6 +247,60 @@ impl Error {
             .with_hint(source.to_string())
             .retryable()
             .with_source(source)
+    }
+
+    /// No answer came back in the transport's own time. Retryable, and told apart from
+    /// other transport failures by [`Error::is_timeout`].
+    pub fn network_timeout(source: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> Error {
+        let source = source.into();
+        Error {
+            timeout: true,
+            hint: Some(source.to_string()),
+            source: Some(source),
+            ..Error::new(ErrorCode::Network, "Network error").retryable()
+        }
+    }
+
+    /// A cache-only read that nothing stored could answer: `cache_miss`, not retryable,
+    /// with no HTTP status.
+    pub fn cache_miss() -> Error {
+        Error::new(
+            ErrorCode::CacheMiss,
+            "cache miss: nothing stored answers this cache-only request",
+        )
+    }
+
+    /// What a request executor's `ExecutorError::Other` surfaces as: a retryable `network`
+    /// error that owns the executor's box, unopened, as its cause. Neither `Display` nor
+    /// `Debug` renders the cause: its message is the app's, and may name a credential.
+    pub(crate) fn from_executor(cause: Box<dyn std::error::Error + Send + Sync>) -> Error {
+        Error {
+            executor_cause: true,
+            source: Some(cause),
+            ..Error::new(ErrorCode::Network, "Network error").retryable()
+        }
+    }
+
+    /// The error an app's request executor returned as `ExecutorError::Other`, when this
+    /// error carries one: the same box, for `downcast_ref` to the executor's own type.
+    /// `None` for every other error, a cause chained by anything else included.
+    ///
+    /// ```
+    /// # fn check(error: &fizzy_sdk::Error) {
+    /// if let Some(io) = error
+    ///     .executor_error()
+    ///     .and_then(|cause| cause.downcast_ref::<std::io::Error>())
+    /// {
+    ///     eprintln!("the app's own networking failed: {io}");
+    /// }
+    /// # }
+    /// ```
+    pub fn executor_error(&self) -> Option<&(dyn std::error::Error + Send + Sync + 'static)> {
+        if self.executor_cause {
+            self.source.as_deref()
+        } else {
+            None
+        }
     }
 
     /// The server answered with a failure.
@@ -358,6 +427,18 @@ impl Error {
     /// Records what caused this.
     pub fn with_source(mut self, source: impl std::error::Error + Send + Sync + 'static) -> Error {
         self.source = Some(Box::new(source));
+        self.executor_cause = false;
+        self
+    }
+
+    /// The same error as `cache_miss` when it answers a cache-only request with 504: the
+    /// status is kept, and it is not retryable.
+    pub(crate) fn answering_only_if_cached(mut self, only_if_cached: bool) -> Error {
+        if only_if_cached && self.http_status == Some(504) {
+            self.code = ErrorCode::CacheMiss;
+            self.message = "cache miss: nothing stored answers this cache-only request".into();
+            self.retryable = false;
+        }
         self
     }
 
@@ -422,6 +503,11 @@ impl Error {
         self.cancelled
     }
 
+    /// The transport, or a request executor, gave up waiting for an answer.
+    pub fn is_timeout(&self) -> bool {
+        self.timeout
+    }
+
     /// The answer was longer than the client will hold in memory, whether that refusal is
     /// the error itself or sits behind the status the answer carried.
     pub fn is_response_too_large(&self) -> bool {
@@ -449,6 +535,31 @@ impl fmt::Display for Error {
             Some(hint) => write!(f, "{}: {hint}", self.message),
             None => f.write_str(&self.message),
         }
+    }
+}
+
+/// Every field, but an executor's own error only by name: its message is the app's.
+impl fmt::Debug for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let source: Option<&dyn fmt::Debug> = match &self.source {
+            Some(_) if self.executor_cause => Some(&"<the request executor's own error>"),
+            Some(source) => Some(source),
+            None => None,
+        };
+        f.debug_struct("Error")
+            .field("code", &self.code)
+            .field("message", &self.message)
+            .field("hint", &self.hint)
+            .field("http_status", &self.http_status)
+            .field("retryable", &self.retryable)
+            .field("request_id", &self.request_id)
+            .field("refusal", &self.refusal)
+            .field("cancelled", &self.cancelled)
+            .field("timeout", &self.timeout)
+            .field("source", &source)
+            .field("response_too_large", &self.response_too_large)
+            .field("body", &self.body)
+            .finish()
     }
 }
 
@@ -714,6 +825,7 @@ mod tests {
             (ErrorCode::ApiError, "api_error", 7),
             (ErrorCode::Validation, "validation", 9),
             (ErrorCode::Ambiguous, "ambiguous", 8),
+            (ErrorCode::CacheMiss, "cache_miss", 11),
         ];
         for (code, name, exit) in codes {
             assert_eq!(code.as_str(), name);

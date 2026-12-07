@@ -15,7 +15,7 @@ use crate::cache::{CachedResponse, FileCache, ResponseCache, cache_key};
 use crate::config::Config;
 use crate::error::{Error, ErrorCode, MAX_ERROR_BODY_BYTES, retry_after_seconds};
 use crate::http::header::{
-    ACCEPT, AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE, COOKIE, ETAG, HeaderName, IF_NONE_MATCH,
+    ACCEPT, AUTHORIZATION, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, COOKIE, ETAG, HeaderName, IF_NONE_MATCH,
     LINK, USER_AGENT,
 };
 use crate::http::{
@@ -719,7 +719,8 @@ impl Client {
                 answered.body,
                 answered.cached,
             )
-            .await;
+            .await
+            .map_err(|error| error.answering_only_if_cached(answered.only_if_cached));
         self.shared.hooks.on_request_end(
             &answered.info,
             &RequestResult {
@@ -794,6 +795,7 @@ impl Client {
         let hooks = &self.shared.hooks;
         let attempt = backoff.attempt;
         let request = self.prepare(operation, url, caller, cached).await?;
+        let only_if_cached = only_if_cached(request.headers());
         // A `configure` hook may have moved the request within the origin; the answer is
         // read, and its `Link` resolved, against where it actually went.
         let target = if operation.options.has_configure() {
@@ -830,7 +832,10 @@ impl Client {
         };
 
         let status = response.status();
-        let retryable = policy.retry_on.contains(&status.as_u16());
+        // A 504 to a cache-only request is the cache saying it has nothing: a resend asks
+        // the same cache the same question.
+        let cache_miss = only_if_cached && status == StatusCode::GATEWAY_TIMEOUT;
+        let retryable = policy.retry_on.contains(&status.as_u16()) && !cache_miss;
         let retry_after = retry_after_asked(status, response.headers());
         let wait = match retry_after {
             Some(seconds) if seconds > 0 => Some(Duration::from_secs(seconds)),
@@ -860,9 +865,11 @@ impl Client {
                 duration,
                 retryable,
                 retry_after,
+                only_if_cached,
             })),
             Err(error) => {
                 let (error, retryable) = unread(operation, status, &parts.headers, error);
+                let error = error.answering_only_if_cached(only_if_cached);
                 hooks.on_request_end(
                     &info,
                     &RequestResult::failed(Some(status), duration, &error, retryable, retry_after),
@@ -1229,6 +1236,8 @@ struct Answered {
     duration: Duration,
     retryable: bool,
     retry_after: Option<u64>,
+    /// The request as sent asked for a cache-only answer (`Cache-Control: only-if-cached`).
+    only_if_cached: bool,
 }
 
 /// The credential a request carries, for keying the cache: the bearer token, else every
@@ -1442,6 +1451,18 @@ fn unread(
         Error::from_response(status, &operation.method, headers, &[]).refusing(error)
     };
     (error, retryable)
+}
+
+/// Whether a request asks for a cache-only answer: a `Cache-Control` field naming the
+/// `only-if-cached` directive, in any case, among any others.
+pub(crate) fn only_if_cached(headers: &HeaderMap) -> bool {
+    headers.get_all(CACHE_CONTROL).iter().any(|value| {
+        value.to_str().is_ok_and(|value| {
+            value
+                .split(',')
+                .any(|directive| directive.trim().eq_ignore_ascii_case("only-if-cached"))
+        })
+    })
 }
 
 /// Where the retry loop stands: which attempt is next, and how long the wait before it is.
