@@ -66,11 +66,7 @@ open class BaseService: @unchecked Sendable {
             let durationMs = millisSince(startTime)
 
             guard response.statusCode >= 200 && response.statusCode < 300 else {
-                throw FizzyError.fromHTTPResponse(
-                    status: response.statusCode, data: data,
-                    headers: response.allHeaderFields as? [String: String] ?? [:],
-                    requestId: response.value(forHTTPHeaderField: "X-Request-Id")
-                )
+                throw Self.httpError(data, response, requestOptions: requestOptions)
             }
 
             let decoded = try Self.decoder.decode(T.self, from: data)
@@ -123,11 +119,7 @@ open class BaseService: @unchecked Sendable {
             let durationMs = millisSince(startTime)
 
             guard response.statusCode >= 200 && response.statusCode < 300 else {
-                throw FizzyError.fromHTTPResponse(
-                    status: response.statusCode, data: data,
-                    headers: response.allHeaderFields as? [String: String] ?? [:],
-                    requestId: response.value(forHTTPHeaderField: "X-Request-Id")
-                )
+                throw Self.httpError(data, response, requestOptions: requestOptions)
             }
 
             safeInvokeHooks { $0.onOperationEnd(info, result: OperationResult(durationMs: durationMs)) }
@@ -351,11 +343,7 @@ open class BaseService: @unchecked Sendable {
         )
 
         guard response.statusCode >= 200 && response.statusCode < 300 else {
-            throw FizzyError.fromHTTPResponse(
-                status: response.statusCode, data: data,
-                headers: response.allHeaderFields as? [String: String] ?? [:],
-                requestId: response.value(forHTTPHeaderField: "X-Request-Id")
-            )
+            throw Self.httpError(data, response, requestOptions: requestOptions)
         }
         return (data, response)
     }
@@ -404,11 +392,7 @@ open class BaseService: @unchecked Sendable {
             let (data, nextResponse) = try await accountClient.httpClient.fetchPage(url: nextURL, requestOptions: requestOptions)
 
             guard nextResponse.statusCode >= 200 && nextResponse.statusCode < 300 else {
-                throw FizzyError.fromHTTPResponse(
-                    status: nextResponse.statusCode, data: data,
-                    headers: nextResponse.allHeaderFields as? [String: String] ?? [:],
-                    requestId: nextResponse.value(forHTTPHeaderField: "X-Request-Id")
-                )
+                throw Self.httpError(data, nextResponse, requestOptions: requestOptions)
             }
 
             let pageItems = try Self.decoder.decode([T].self, from: data)
@@ -425,6 +409,19 @@ open class BaseService: @unchecked Sendable {
         // If we hit the page cap and there's still a next link, results are truncated
         let hasMore = parseNextLink(response.value(forHTTPHeaderField: "Link")) != nil
         return (allItems, hasMore)
+    }
+
+    /// The error for a non-2xx response to a request this call made: one
+    /// mapping for operations, page reads and every page of a walk. A 504 is
+    /// a cache miss when the request carried `Cache-Control: only-if-cached`,
+    /// read from the call's headers only without `configure` (with it, the
+    /// default stack has already mapped the 504 from the request as sent).
+    static func httpError(_ data: Data, _ response: HTTPURLResponse, requestOptions: RequestOptions) -> FizzyError {
+        FizzyError.fromHTTPResponse(
+            status: response.statusCode, data: data,
+            headers: response.allHeaderFields as? [String: String] ?? [:],
+            requestId: response.value(forHTTPHeaderField: "X-Request-Id"),
+            onlyIfCached: requestOptions.configure == nil && FizzyError.carriesOnlyIfCached(requestOptions.headers))
     }
 
     // MARK: - Shared Coders

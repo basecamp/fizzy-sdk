@@ -179,6 +179,13 @@ package final class HTTPClient: Sendable {
 
                 // Check if we should retry
                 let statusCode = httpResponse.statusCode
+                // A 504 answering only-if-cached is a cache miss, never
+                // retried, whatever the retry set says. Read from the request
+                // as sent, after configure.
+                if statusCode == 504,
+                   FizzyError.directivesIncludeOnlyIfCached(outgoing.value(forHTTPHeaderField: "Cache-Control")) {
+                    throw FizzyError.cacheMiss(message: FizzyError.cacheMissMessage(httpStatus: 504), httpStatus: 504)
+                }
                 if effectiveConfig.retryOn.contains(statusCode), attempt < maxAttempts {
                     let delaySeconds = calculateDelay(
                         attempt: attempt,
@@ -216,6 +223,17 @@ package final class HTTPClient: Sendable {
                 let durationMs = Int((CFAbsoluteTimeGetCurrent() - startTime) * 1000)
                 safeInvokeHooks {
                     $0.onRequestEnd(info, result: RequestResult(statusCode: 0, durationMs: durationMs))
+                }
+
+                // Cancellation is terminal, not a transport blip: retrying
+                // would announce and start an attempt the caller abandoned.
+                if Self.isCancellation(error) { throw CancellationError() }
+
+                // URLSession answers an only-if-cached request it has nothing
+                // stored for with this error instead of a 504: the same miss.
+                if Self.isCacheLoadRefusal(error),
+                   FizzyError.directivesIncludeOnlyIfCached(outgoing.value(forHTTPHeaderField: "Cache-Control")) {
+                    throw FizzyError.cacheMiss(message: FizzyError.cacheMissMessage(httpStatus: nil), httpStatus: nil)
                 }
 
                 if attempt < maxAttempts {
@@ -268,12 +286,18 @@ package final class HTTPClient: Sendable {
 
         let data: Data
         let response: URLResponse
+        let onlyIfCached = FizzyError.directivesIncludeOnlyIfCached(outgoing.value(forHTTPHeaderField: "Cache-Control"))
         do {
             (data, response) = try await transport.data(for: outgoing, requestOptions: requestOptions)
         } catch {
             // A follow-up page's URL carries the server's query; the failure
             // propagates as the caller has always seen it, projected.
-            throw Self.projectedTransportError(error)
+            let error = Self.projectedTransportError(error)
+            if Self.isCancellation(error) { throw CancellationError() }
+            if onlyIfCached, Self.isCacheLoadRefusal(error) {
+                throw FizzyError.cacheMiss(message: FizzyError.cacheMissMessage(httpStatus: nil), httpStatus: nil)
+            }
+            throw error
         }
 
         guard let httpResponse = response as? HTTPURLResponse else {
@@ -281,6 +305,10 @@ package final class HTTPClient: Sendable {
         }
 
         try refuseOffOriginRedirect(httpResponse, requestURL: requestURL)
+
+        if httpResponse.statusCode == 504, onlyIfCached {
+            throw FizzyError.cacheMiss(message: FizzyError.cacheMissMessage(httpStatus: 504), httpStatus: 504)
+        }
 
         return (data, httpResponse)
     }
@@ -316,6 +344,34 @@ package final class HTTPClient: Sendable {
         let defaultPort = (scheme == "https" && url.port == 443) || (scheme == "http" && url.port == 80)
         if let port = url.port, !defaultPort { return "\(scheme)://\(host):\(port)" }
         return "\(scheme)://\(host)"
+    }
+
+    // MARK: - Outcome classification
+
+    /// Whether an error is cooperative cancellation: Swift's
+    /// `CancellationError`, or `URLError(.cancelled)` (how URLSession reports
+    /// a cancelled task), raw or as a `.network` cause. The walk is bounded,
+    /// since the cause chain is caller-supplied.
+    static func isCancellation(_ error: any Error) -> Bool {
+        var current: (any Error)? = error
+        for _ in 0..<maxCauseChainDepth {
+            guard let candidate = current else { return false }
+            if candidate is CancellationError { return true }
+            if (candidate as? URLError)?.code == .cancelled { return true }
+            guard let fizzyError = candidate as? FizzyError, case .network(_, let cause) = fizzyError else { return false }
+            current = cause
+        }
+        return false
+    }
+
+    /// URLSession's "nothing stored for this only-if-cached request"
+    /// (`URLError.cannotLoadFromNetwork`), raw or as a `.network` cause.
+    static func isCacheLoadRefusal(_ error: any Error) -> Bool {
+        if (error as? URLError)?.code == .cannotLoadFromNetwork { return true }
+        if case .network(_, let cause)? = error as? FizzyError, (cause as? URLError)?.code == .cannotLoadFromNetwork {
+            return true
+        }
+        return false
     }
 
     // MARK: - Transport error projection (SPEC §9)
