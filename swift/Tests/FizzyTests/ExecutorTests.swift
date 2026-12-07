@@ -434,6 +434,23 @@ struct ExecutorTests {
         #expect(sent.value(forHTTPHeaderField: "User-Agent") == "test-suite")
     }
 
+    @Test func aWrappedDefaultExecutorWithTheCacheRevalidatesThroughTheSeam() async throws {
+        let t = Recorder { _, request in
+            request.value(forHTTPHeaderField: "If-None-Match") == "\"e1\""
+                ? RequestOptionsTests.ok(Data(), status: 304, headers: ["ETag": "\"e1\""])
+                : RequestOptionsTests.ok(headers: ["ETag": "\"e1\""])
+        }
+        let inner = DefaultExecutor(
+            accessToken: "secret", userAgent: "test-suite", config: FizzyConfig(enableCache: true), transport: t)
+        let client = try Self.client(inner)
+        let first = try await client.boards.get(accountId: "999", boardId: "1")
+        let second = try await client.boards.get(accountId: "999", boardId: "1")
+        #expect(t.sent.count == 2)
+        #expect(t.sent[0].request.value(forHTTPHeaderField: "If-None-Match") == nil)
+        #expect(t.sent[1].request.value(forHTTPHeaderField: "If-None-Match") == "\"e1\"")
+        #expect(first.name == "B" && second.name == "B", "the 304 is answered from the stored body")
+    }
+
     // MARK: - MagicLinkFlow on an executor
 
     @Test func magicLinkFlowGoesThroughTheExecutorWithItsCookie() async throws {
@@ -451,6 +468,11 @@ struct ExecutorTests {
         #expect(app.requests[1].header("Cookie") == "pending_authentication_token=p%3B1")
         #expect(app.requests.allSatisfy { $0.header("Authorization") == nil })
         #expect(app.requests.map(\.operation.operation) == ["CreateSession", "RedeemMagicLink"])
+
+        try await flow.completeSignup(fullName: "Jane Doe", sessionToken: "s;2")
+        #expect(app.requests.count == 3)
+        #expect(app.requests[2].operation.operation == "CompleteSignup")
+        #expect(app.requests[2].header("Cookie") == "session_token=s%3B2")
     }
 
     // MARK: - The default stack, unchanged
