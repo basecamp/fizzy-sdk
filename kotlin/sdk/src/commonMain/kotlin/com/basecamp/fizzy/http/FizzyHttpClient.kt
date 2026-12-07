@@ -118,7 +118,9 @@ internal class FizzyHttpClient(
             if (response.status.value !in REDIRECT_STATUS_CODES || location.isNullOrBlank()) return response
             val next = try {
                 // As Ktor's HttpRedirect resolves it: the hop's query is the Location's own.
-                URLBuilder(target).apply {
+                // Resolved against the URL this hop was sent to, which a caller's
+                // configure may have moved within the origin, not the one built for it.
+                URLBuilder(response.request.url).apply {
                     parameters.clear()
                     takeFrom(location)
                     // As HttpRedirect: a reference without a path keeps the request
