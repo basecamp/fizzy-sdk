@@ -8,6 +8,34 @@ you upgrade, not after.
 
 # Unreleased
 
+## Request executor
+
+A client can now send every request through an app's **request executor**
+(README, "Request executor"). Clients built without one behave as before, except for
+the cache-miss mapping below.
+
+- **Every SDK: new error code `cache_miss`, exit code 11.** A 504 answering a request
+  that carried `Cache-Control: only-if-cached` is `cache_miss` and is never retried. It
+  used to be a retryable `api_error`. An exhaustive match over the error type needs the
+  new case: Swift `FizzyError.cacheMiss`, Kotlin `FizzyException.CacheMiss`, Rust
+  `ErrorCode::CacheMiss`.
+- **Go.** `fizzy.NewClient` panics if `WithExecutor` is given alongside a custom
+  transport or the cache, as it does for other construction errors.
+  `NewMagicLinkFlow` and `ResumeMagicLinkFlow` take an optional `WithMagicLinkExecutor`.
+- **TypeScript.** `createFizzyClient({ executor })` refuses `fetch` and `enableCache` beside
+  it, and a call's `configure` is refused under an executor (the executor owns the native
+  request). `MagicLinkFlowOptions` gains `executor`.
+- **Ruby.** `Fizzy::Client.new(executor:)` refuses `faraday:` beside it. An
+  executor-backed `MagicLinkFlow` now puts `Cookie: pending_authentication_token=…` on
+  RedeemMagicLink itself. An executor that added that cookie should stop.
+- **Swift.** `MagicLinkFlow` takes an executor.
+- **Kotlin (binary).** `MagicLinkFlow` gains a trailing `executor` parameter and
+  `requestOptions` on each call. `FizzyClient { executor = … }` refuses `httpClient`,
+  `engine` and `enableCache`. The cross-origin pagination error now names only the
+  link's origin.
+- **Rust.** `ClientBuilder::executor` refuses a cache. A reqwest timeout is now a
+  retryable `network` error. `on_request_end` fires when an executor call is dropped.
+
 ## Per-call request options
 
 Every generated operation, page sibling and walk takes per-call request options (README,
