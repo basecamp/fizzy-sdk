@@ -499,7 +499,10 @@ abstract class BaseService(
         val raw = parseNextLink(linkHeaderValue(response.headers)) ?: return null
         val nextUrl = resolveUrl(response.request.url.toString(), raw)
         if (!isSameOrigin(nextUrl, originOf)) {
-            throw FizzyException.Validation("Cross-origin pagination link rejected: $nextUrl (base URL: $originOf)")
+            // No message echoes the link: a next URL may carry a signed query
+            // into logs. The refusal names its origin only, userinfo dropped.
+            val origin = parseAbsoluteUrl(nextUrl)?.let { "${it.protocol.name}://${it.hostWithPort}" } ?: "an unparsable URL"
+            throw FizzyException.Validation("Cross-origin pagination link rejected: $origin")
         }
         return nextUrl
     }
