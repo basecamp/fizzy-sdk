@@ -30,7 +30,9 @@ and a `configure` hook. Calls made without them behave as before.
   own middleware or adapter.
 - **TypeScript.** Every generated method takes an optional trailing `requestOptions`.
   `BaseService.fetchPage` gains an optional `requestOptions` parameter; subclasses
-  that override it must accept it.
+  that override it must accept it. A service you construct yourself over `client.raw`
+  now fetches later walk pages through that client (its auth, transport and options);
+  it used to fetch them with the global `fetch` and no credential.
 - **Swift.** Every generated method takes `requestOptions: RequestOptions = .init()`.
   `Transport` gains `data(for:requestOptions:)` with a default, so existing transports
   still compile.
