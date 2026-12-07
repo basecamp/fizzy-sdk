@@ -67,6 +67,8 @@ module Fizzy
   # @param base_url [String] Base URL for API requests
   # @param hooks [Hooks, nil] Observability hooks
   # @param faraday [#call, nil] the app's transport seam (see {Client#initialize})
+  # @param executor [#call, nil] the app's request executor (see {Client#initialize});
+  #   with one, no access_token or auth is needed
   # @return [Client]
   #
   # @example With access token
@@ -80,15 +82,16 @@ module Fizzy
     auth: nil,
     base_url: Config::DEFAULT_BASE_URL,
     hooks: nil,
-    faraday: nil
+    faraday: nil,
+    executor: nil
   )
     raise ArgumentError, "provide either access_token or auth, not both" if access_token && auth
-    raise ArgumentError, "provide access_token or auth" if !access_token && !auth
+    raise ArgumentError, "provide access_token or auth" if !access_token && !auth && !executor
 
     config = Config.new(base_url: base_url)
 
-    if auth
-      Client.new(config: config, auth_strategy: auth, hooks: hooks, faraday: faraday)
+    if auth || executor
+      Client.new(config: config, auth_strategy: auth, hooks: hooks, faraday: faraday, executor: executor)
     else
       token_provider = StaticTokenProvider.new(access_token)
       Client.new(config: config, token_provider: token_provider, hooks: hooks, faraday: faraday)

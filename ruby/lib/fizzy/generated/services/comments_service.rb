@@ -13,8 +13,8 @@ module Fizzy
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Enumerator<Hash>] paginated results
       def list(account_id:, card_number:, request_options: nil)
-        wrap_paginated(service: "comments", operation: "ListComments", is_mutation: false, resource_id: card_number) do
-          paginate("/#{account_id}/cards/#{card_number}/comments.json", request_options: request_options)
+        wrap_paginated(service: "comments", operation: "ListComments", is_mutation: false, resource_id: card_number) do |operation|
+          paginate("/#{account_id}/cards/#{card_number}/comments.json", operation: operation, request_options: request_options)
         end
       end
 
@@ -34,8 +34,8 @@ module Fizzy
       # @param request_options [Fizzy::RequestOptions, nil] per-call options for the one request
       # @return [Fizzy::Page] this page's items and the continuation for the next one
       def list_page(account_id:, card_number:, continuation: nil, request_options: nil)
-        with_operation(service: "comments", operation: "ListComments", is_mutation: false, resource_id: card_number) do
-          read_page("/#{account_id}/cards/#{card_number}/comments.json", continuation: continuation, request_options: request_options)
+        with_operation(service: "comments", operation: "ListComments", is_mutation: false, resource_id: card_number) do |operation|
+          read_page("/#{account_id}/cards/#{card_number}/comments.json", continuation: continuation, operation: operation, request_options: request_options)
         end
       end
 
@@ -47,8 +47,8 @@ module Fizzy
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Hash] response data
       def create(account_id:, card_number:, body:, created_at: nil, request_options: nil)
-        with_operation(service: "comments", operation: "CreateComment", is_mutation: true, resource_id: card_number) do
-          http_post("/#{account_id}/cards/#{card_number}/comments.json", body: compact_params(body: body, created_at: created_at), request_options: request_options).json
+        with_operation(service: "comments", operation: "CreateComment", is_mutation: true, resource_id: card_number) do |operation|
+          http_post("/#{account_id}/cards/#{card_number}/comments.json", body: compact_params(body: body, created_at: created_at), operation: operation, request_options: request_options).json
         end
       end
 
@@ -59,8 +59,8 @@ module Fizzy
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Hash] response data
       def get(account_id:, card_number:, comment_id:, request_options: nil)
-        with_operation(service: "comments", operation: "GetComment", is_mutation: false, resource_id: comment_id) do
-          http_get("/#{account_id}/cards/#{card_number}/comments/#{comment_id}", request_options: request_options).json
+        with_operation(service: "comments", operation: "GetComment", is_mutation: false, resource_id: comment_id) do |operation|
+          http_get("/#{account_id}/cards/#{card_number}/comments/#{comment_id}", operation: operation, request_options: request_options).json
         end
       end
 
@@ -72,8 +72,8 @@ module Fizzy
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Hash] response data
       def update(account_id:, card_number:, comment_id:, body:, request_options: nil)
-        with_operation(service: "comments", operation: "UpdateComment", is_mutation: true, resource_id: comment_id) do
-          http_patch("/#{account_id}/cards/#{card_number}/comments/#{comment_id}", body: compact_params(body: body), request_options: request_options).json
+        with_operation(service: "comments", operation: "UpdateComment", is_mutation: true, resource_id: comment_id) do |operation|
+          http_patch("/#{account_id}/cards/#{card_number}/comments/#{comment_id}", body: compact_params(body: body), operation: operation, request_options: request_options).json
         end
       end
 
@@ -84,8 +84,8 @@ module Fizzy
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
       def delete(account_id:, card_number:, comment_id:, request_options: nil)
-        with_operation(service: "comments", operation: "DeleteComment", is_mutation: true, resource_id: comment_id) do
-          http_delete("/#{account_id}/cards/#{card_number}/comments/#{comment_id}", request_options: request_options)
+        with_operation(service: "comments", operation: "DeleteComment", is_mutation: true, resource_id: comment_id) do |operation|
+          http_delete("/#{account_id}/cards/#{card_number}/comments/#{comment_id}", operation: operation, request_options: request_options)
           nil
         end
       end

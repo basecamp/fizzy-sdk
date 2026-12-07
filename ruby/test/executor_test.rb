@@ -1,0 +1,753 @@
+# frozen_string_literal: true
+
+require_relative "test_helper"
+require "webmock"
+require "net/http"
+
+# The request executor seam (README, "Request executor"; basecamp-sdk SPEC §13
+# "Request Executor"): an app executor gets each request once, built and
+# validated by the SDK, and its reply or failure maps as the default stack's
+# would. The default executor is today's stack and passes the shipped suite.
+class FizzyExecutorTest < Minitest::Test
+  include WebMock::API
+
+  BASE = "https://fizzy.do"
+  BOARD = { "id" => "7", "name" => "B" }.freeze
+  JSON_HEADERS = { "Content-Type" => "application/json" }.freeze
+
+  # Records every request's start and end.
+  class RecordingHooks
+    include Fizzy::Hooks
+
+    attr_reader :events
+
+    def initialize
+      @events = []
+    end
+
+    def on_request_start(info) = @events << [ :start, info.method, info.url, info.attempt ]
+    def on_request_end(info, result) = @events << [ :end, result.status_code, result.error ]
+  end
+
+  class RefreshingProvider
+    include Fizzy::TokenProvider
+
+    attr_reader :refresh_count
+
+    def initialize
+      @refresh_count = 0
+    end
+
+    def access_token = "token-#{@refresh_count}"
+    def refreshable? = true
+
+    def refresh
+      @refresh_count += 1
+      true
+    end
+  end
+
+  # An executor that answers from a script and records what it was handed.
+  class ScriptedExecutor
+    attr_reader :requests
+
+    def initialize(*replies, &block)
+      @replies = replies
+      @block = block
+      @requests = []
+    end
+
+    def call(request)
+      @requests << request
+      @block ? @block.call(request) : @replies.shift || Fizzy::ExecutorResponse.new(status: 200, body: "{}")
+    end
+  end
+
+  # A cancellation: like Timeout.timeout's, not a StandardError.
+  class Cancelled < Exception # rubocop:disable Lint/InheritException -- a cancellation, not an error
+  end
+
+  def setup
+    @config = Fizzy::Config.new(base_url: BASE, base_delay: 0.001, max_jitter: 0.0)
+  end
+
+  def teardown
+    WebMock.reset!
+    WebMock.allow_net_connect!
+    WebMock.disable!
+  end
+
+  def with_webmock
+    WebMock.enable!
+    WebMock.disable_net_connect!
+    yield
+  end
+
+  def json(status, body, headers = {})
+    Fizzy::ExecutorResponse.new(status: status, headers: JSON_HEADERS.merge(headers), body: body.to_json)
+  end
+
+  def client(executor, **kwargs)
+    Fizzy::Client.new(config: @config, executor: executor, **kwargs)
+  end
+
+  def provider = Fizzy::StaticTokenProvider.new("secret-token")
+
+  def sole(items)
+    assert_equal 1, items.size
+    items.first
+  end
+
+  def default_executor(**kwargs)
+    Fizzy::DefaultExecutor.new(config: @config, token_provider: provider, **kwargs)
+  end
+
+  # -- construction --
+
+  def test_construction_needs_no_token
+    assert_kind_of Fizzy::Client, Fizzy::Client.new(config: @config, executor: ScriptedExecutor.new)
+    assert_kind_of Fizzy::Client, Fizzy.client(executor: ScriptedExecutor.new)
+    assert_raises(ArgumentError) { Fizzy::Client.new(config: @config) }
+  end
+
+  def test_executor_with_faraday_is_refused
+    error = assert_raises(Fizzy::UsageError) { client(ScriptedExecutor.new, faraday: ->(_) { }) }
+    assert_match(/cannot be combined/, error.message)
+  end
+
+  def test_executor_must_respond_to_call
+    assert_raises(Fizzy::UsageError) { client(Object.new) }
+  end
+
+  def test_configure_is_refused_before_execute
+    executor = ScriptedExecutor.new
+    options = Fizzy::RequestOptions.new(configure: ->(_) { })
+
+    error = assert_raises(Fizzy::UsageError) { client(executor).boards.get(account_id: "1", board_id: "7", request_options: options) }
+
+    assert_match(/configure/, error.message)
+    assert_empty executor.requests
+  end
+
+  def test_upload_progress_capability
+    declares = ScriptedExecutor.new
+    def declares.supports_upload_progress? = true
+
+    assert client(declares).supports_upload_progress?
+    refute client(ScriptedExecutor.new).supports_upload_progress?
+    assert Fizzy::Client.new(config: @config, token_provider: provider).supports_upload_progress?
+    assert Fizzy::Executor.supports_upload_progress?(default_executor)
+  end
+
+  # -- the request --
+
+  def test_request_carries_operation_url_headers_and_options
+    executor = ScriptedExecutor.new(json(200, BOARD))
+    options = Fizzy::RequestOptions.new(values: { probe: 1 }, headers: { "X-Trace" => "t" })
+
+    client(executor, token_provider: provider).boards.get(account_id: "1", board_id: "7", request_options: options)
+
+    request = sole(executor.requests)
+    assert_equal "GetBoard", request.operation_id
+    assert_equal "GetBoard", request.operation.operation
+    assert_equal "boards", request.operation.service
+    assert_equal "GET", request.method
+    assert_equal "#{BASE}/1/boards/7", request.url
+    assert_equal({ "User-Agent" => Fizzy::Http::USER_AGENT, "Accept" => "application/json", "X-Trace" => "t" },
+      request.headers)
+    assert request.headers.frozen?
+    assert_nil request.header("Authorization")
+    assert_same options, request.request_options
+    assert request.idempotent?
+  end
+
+  def test_a_raw_call_carries_no_operation_and_empty_options
+    executor = ScriptedExecutor.new
+
+    client(executor).get("/1/x.json")
+
+    request = sole(executor.requests)
+    assert_nil request.operation
+    assert_nil request.operation_id
+    assert_same Fizzy::RequestOptions::EMPTY, request.request_options
+  end
+
+  def test_json_body_is_bytes_and_post_is_not_idempotent
+    executor = ScriptedExecutor.new(json(201, BOARD))
+
+    client(executor).boards.create(account_id: "1", name: "Plans")
+
+    request = sole(executor.requests)
+    assert_equal "POST", request.method
+    assert request.body.bytes?
+    assert_equal({ "name" => "Plans" }, JSON.parse(request.body.read_all))
+    assert_equal "application/json", request.header("content-type")
+    refute request.idempotent?
+    assert_equal 1, request.retry_policy.max_attempts
+  end
+
+  def test_query_parameters_are_in_the_url
+    executor = ScriptedExecutor.new(json(200, []))
+
+    client(executor).get("/1/cards.json", params: { "terms[]" => "a b", "board_ids[]" => "7" })
+
+    assert_equal "#{BASE}/1/cards.json?board_ids%5B%5D=7&terms%5B%5D=a+b", sole(executor.requests).url
+  end
+
+  # Fizzy's default stack retries every method but POST, unless an operation
+  # says otherwise; the retry policy and idempotent flag say the same.
+  def test_the_request_carries_the_default_stacks_retry_matrix
+    executor = ScriptedExecutor.new { json(200, BOARD) }
+    c = client(executor)
+
+    c.boards.get(account_id: "1", board_id: "7")
+    c.boards.update(account_id: "1", board_id: "7", name: "x")
+    c.boards.delete(account_id: "1", board_id: "7")
+    c.cards.unpin(account_id: "1", card_number: 1)
+    c.boards.publish_board(account_id: "1", board_id: "7")
+    c.boards.create(account_id: "1", name: "x")
+
+    seen = executor.requests.map { |r| [ r.operation_id, r.idempotent?, r.retry_policy.max_attempts ] }
+    assert_equal [ [ "GetBoard", true, 3 ], [ "UpdateBoard", true, 3 ], [ "DeleteBoard", true, 3 ],
+                   [ "UnpinCard", false, 1 ], [ "PublishBoard", true, 3 ], [ "CreateBoard", false, 1 ] ], seen
+    assert executor.requests.first.retry_policy.retries?(503)
+    assert executor.requests.first.retry_policy.retries?(429)
+    refute executor.requests.first.retry_policy.retries?(404)
+  end
+
+  # -- statuses and outcomes --
+
+  def test_a_503_get_is_executed_once
+    executor = ScriptedExecutor.new(json(503, { "error" => "down" }))
+
+    error = assert_raises(Fizzy::APIError) { client(executor).boards.get(account_id: "1", board_id: "7") }
+
+    assert_equal 503, error.http_status
+    assert error.retryable?
+    assert_equal 1, executor.requests.size
+  end
+
+  def test_a_401_is_executed_once_and_the_provider_is_never_called
+    refreshing = RefreshingProvider.new
+    executor = ScriptedExecutor.new(json(401, {}))
+
+    error = assert_raises(Fizzy::AuthError) { client(executor, token_provider: refreshing).get("/1/x.json") }
+
+    assert_equal 401, error.http_status
+    assert_equal 1, executor.requests.size
+    assert_equal 0, refreshing.refresh_count
+  end
+
+  def test_a_429_keeps_retry_after_and_a_request_id
+    executor = ScriptedExecutor.new(json(429, {}, "Retry-After" => "7", "X-Request-Id" => "req-1"))
+
+    error = assert_raises(Fizzy::RateLimitError) { client(executor).get("/1/x.json") }
+
+    assert_equal 7, error.retry_after
+    assert_equal "req-1", error.request_id
+    assert_equal 1, executor.requests.size
+  end
+
+  def test_redirects_and_304_are_api_errors_naming_only_the_origin
+    executor = ScriptedExecutor.new(
+      Fizzy::ExecutorResponse.new(status: 302, headers: { "Location" => "https://cdn.example/signed?sig=secret" }),
+      Fizzy::ExecutorResponse.new(status: 304)
+    )
+    c = client(executor)
+
+    redirect = assert_raises(Fizzy::APIError) { c.get("/1/x.json") }
+    not_modified = assert_raises(Fizzy::APIError) { c.get("/1/x.json") }
+
+    assert_equal [ 302, 304 ], [ redirect.http_status, not_modified.http_status ]
+    assert_includes redirect.message, "https://cdn.example"
+    refute_includes redirect.message, "secret"
+  end
+
+  def test_cache_miss_maps_to_cache_miss
+    executor = ScriptedExecutor.new { raise Fizzy::Executor::CacheMiss }
+
+    error = assert_raises(Fizzy::CacheMissError) { client(executor).get("/1/x.json") }
+
+    assert_equal "cache_miss", error.code
+    assert_equal Fizzy::ExitCode::CACHE_MISS, error.exit_code
+    assert_nil error.http_status
+    refute error.retryable?
+    assert_kind_of Fizzy::Executor::CacheMiss, error.cause
+  end
+
+  def test_a_504_answering_only_if_cached_is_cache_miss
+    executor = ScriptedExecutor.new(json(504, {}))
+    options = Fizzy::RequestOptions.new(headers: { "cache-control" => "max-age=0, Only-If-Cached" })
+
+    error = assert_raises(Fizzy::CacheMissError) { client(executor).get("/1/x.json", request_options: options) }
+
+    assert_equal 504, error.http_status
+    refute error.retryable?
+  end
+
+  def test_a_504_without_only_if_cached_is_an_api_error
+    error = assert_raises(Fizzy::APIError) { client(ScriptedExecutor.new(json(504, {}))).get("/1/x.json") }
+
+    assert_equal 504, error.http_status
+    assert error.retryable?
+  end
+
+  def test_timeouts_map_to_a_retryable_network_error
+    [ Fizzy::Executor::Timeout.new, ::Timeout::Error.new, Net::ReadTimeout.new, Net::OpenTimeout.new ].each do |raised|
+      error = assert_raises(Fizzy::NetworkError, raised.class.name) do
+        client(ScriptedExecutor.new { raise raised }).get("/1/x.json")
+      end
+      assert error.retryable?
+      assert_same raised, error.cause
+    end
+  end
+
+  def test_cancellation_propagates_unwrapped_and_ends_the_request
+    hooks = RecordingHooks.new
+    cancelled = Cancelled.new
+
+    raised = assert_raises(Cancelled) { client(ScriptedExecutor.new { raise cancelled }, hooks: hooks).get("/1/x.json") }
+
+    assert_same cancelled, raised
+    assert_equal [ :start, :end ], hooks.events.map(&:first)
+    assert_same cancelled, hooks.events.last.last
+  end
+
+  def test_an_invalid_reply_is_a_usage_error_and_ends_the_request
+    [ nil, "200", Fizzy::ExecutorResponse.new(status: 100), Fizzy::ExecutorResponse.new(status: 600),
+      Fizzy::ExecutorResponse.new(status: "200"), Fizzy::ExecutorResponse.new(status: 200, headers: [ %w[a b] ]) ].each do |reply|
+      hooks = RecordingHooks.new
+      error = assert_raises(Fizzy::UsageError, reply.inspect) { client(ScriptedExecutor.new { reply }, hooks: hooks).get("/1/x.json") }
+      assert_equal [ :start, :end ], hooks.events.map(&:first)
+      assert_same error, hooks.events.last.last
+    end
+  end
+
+  def test_a_duck_typed_reply_is_read
+    reply = Struct.new(:status, :headers, :body).new(200, { "content-type" => "application/json" }, BOARD.to_json)
+
+    assert_equal BOARD, client(ScriptedExecutor.new { reply }).boards.get(account_id: "1", board_id: "7")
+  end
+
+  # -- the executor's own errors (#1172) --
+
+  def test_an_executor_error_reaches_the_caller_as_the_same_instance_with_its_cause_and_backtrace
+    raised = begin
+      begin
+        raise IOError, "inner"
+      rescue IOError
+        raise ArgumentError, "the app's own"
+      end
+    rescue ArgumentError => e
+      e
+    end
+    backtrace = raised.backtrace.dup
+
+    error = assert_raises(ArgumentError) { client(ScriptedExecutor.new { raise raised }).get("/1/x.json") }
+
+    assert_same raised, error
+    assert_kind_of IOError, error.cause
+    assert_equal backtrace, error.backtrace
+  end
+
+  def test_an_executor_error_raised_from_inside_a_callers_rescue_keeps_its_own_cause
+    own = KeyError.new("the app's own")
+    c = client(ScriptedExecutor.new { raise own })
+
+    error = begin
+      raise "the caller's"
+    rescue RuntimeError
+      assert_raises(KeyError) { c.get("/1/x.json") }
+    end
+
+    assert_same own, error
+    assert_kind_of RuntimeError, error.cause, "raised by the executor inside the caller's rescue, so that is its cause"
+  end
+
+  def test_hooks_see_the_same_instance_the_caller_gets_and_fire_once_with_attempt_one
+    hooks = RecordingHooks.new
+    own = KeyError.new("the app's own")
+
+    error = assert_raises(KeyError) { client(ScriptedExecutor.new { raise own }, hooks: hooks).get("/1/x.json") }
+
+    assert_same own, error
+    assert_equal [ [ :start, "GET", "#{BASE}/1/x.json", 1 ], [ :end, nil, own ] ], hooks.events
+  end
+
+  def test_a_fizzy_error_from_the_executor_passes_as_itself
+    verdict = Fizzy::ForbiddenError.new
+
+    assert_same verdict, assert_raises(Fizzy::ForbiddenError) { client(ScriptedExecutor.new { raise verdict }).get("/1/x.json") }
+  end
+
+  def test_a_page_walk_surfaces_an_executor_error_on_a_later_page_unchanged
+    own = KeyError.new("page 2")
+    executor = ScriptedExecutor.new do |request|
+      raise own if request.url.include?("page=2")
+
+      json(200, [ BOARD ], "Link" => "<#{BASE}/1/boards.json?page=2>; rel=\"next\"")
+    end
+
+    assert_same own, assert_raises(KeyError) { client(executor).boards.list(account_id: "1").to_a }
+  end
+
+  # -- walks and page reads --
+
+  def test_a_walk_executes_once_per_page_with_the_options
+    executor = ScriptedExecutor.new(
+      json(200, [ BOARD ], "Link" => "<#{BASE}/1/boards.json?page=2>; rel=\"next\""),
+      json(200, [ BOARD ])
+    )
+    options = Fizzy::RequestOptions.new(values: { k: 1 })
+
+    assert_equal 2, client(executor).boards.list(account_id: "1", request_options: options).to_a.size
+
+    assert_equal [ "#{BASE}/1/boards.json", "#{BASE}/1/boards.json?page=2" ], executor.requests.map(&:url)
+    executor.requests.each do |request|
+      assert_equal "ListBoards", request.operation_id
+      assert_same options, request.request_options
+    end
+  end
+
+  def test_a_walk_refuses_a_link_off_the_api_origin
+    executor = ScriptedExecutor.new(json(200, [ BOARD ], "Link" => "<https://evil.example/1/boards.json?page=2>; rel=\"next\""))
+
+    assert_raises(Fizzy::APIError) { client(executor).boards.list(account_id: "1").to_a }
+    assert_equal 1, executor.requests.size
+  end
+
+  def test_a_page_sibling_hands_its_request_options_and_maps_a_cache_only_miss
+    executor = ScriptedExecutor.new(json(200, [ BOARD ], "Link" => "<#{BASE}/1/boards.json?page=2>; rel=\"next\""), json(504, {}))
+    options = Fizzy::RequestOptions.new(headers: { "Cache-Control" => "only-if-cached" })
+    c = client(executor)
+
+    page = c.boards.list_page(account_id: "1", request_options: options)
+    error = assert_raises(Fizzy::CacheMissError) do
+      c.boards.list_page(account_id: "1", continuation: page.next, request_options: options)
+    end
+
+    assert_equal 504, error.http_status
+    assert_equal [ "ListBoards" ] * 2, executor.requests.map(&:operation_id)
+    executor.requests.each { |request| assert_same options, request.request_options }
+  end
+
+  def test_walks_resolve_links_against_the_final_url_and_stay_on_the_api_origin
+    moved = "#{BASE}/moved/boards.json"
+    executor = ScriptedExecutor.new(
+      Fizzy::ExecutorResponse.new(status: 200, headers: { "Link" => "<boards.json?page=2>; rel=\"next\"" },
+        body: [ BOARD ].to_json, url: moved),
+      json(200, [ BOARD ])
+    )
+
+    client(executor).boards.list(account_id: "1").to_a
+
+    assert_equal "#{BASE}/moved/boards.json?page=2", executor.requests.last.url
+  end
+
+  def test_a_walk_follows_an_absolute_link_back_to_the_api_origin_from_a_foreign_final_url
+    executor = ScriptedExecutor.new(
+      Fizzy::ExecutorResponse.new(status: 200, headers: { "Link" => "<#{BASE}/1/boards.json?page=2>; rel=\"next\"" },
+        body: [ BOARD ].to_json, url: "https://cdn.example/1/boards.json"),
+      json(200, [ BOARD ])
+    )
+
+    assert_equal 2, client(executor).boards.list(account_id: "1").to_a.size
+    assert_equal "#{BASE}/1/boards.json?page=2", executor.requests.last.url
+  end
+
+  def test_a_walk_refuses_a_relative_link_on_a_foreign_final_url
+    executor = ScriptedExecutor.new(
+      Fizzy::ExecutorResponse.new(status: 200, headers: { "Link" => "</1/boards.json?page=2>; rel=\"next\"" },
+        body: [ BOARD ].to_json, url: "https://cdn.example/1/boards.json")
+    )
+
+    assert_raises(Fizzy::APIError) { client(executor).boards.list(account_id: "1").to_a }
+    assert_equal 1, executor.requests.size
+  end
+
+  def test_a_blank_executor_url_is_no_url
+    assert_nil Fizzy::ExecutorResponse.new(status: 200, url: " ").url
+    assert_nil Fizzy::ExecutorResponse.new(status: 200, url: "").url
+    executor = ScriptedExecutor.new(
+      Fizzy::ExecutorResponse.new(status: 200, headers: { "Link" => "<boards.json?page=2>; rel=\"next\"" },
+        body: [ BOARD ].to_json, url: " "),
+      json(200, [ BOARD ])
+    )
+
+    client(executor).boards.list(account_id: "1").to_a
+
+    assert_equal "#{BASE}/1/boards.json?page=2", executor.requests.last.url
+  end
+
+  # -- refusals --
+
+  def test_a_raw_call_to_another_origin_is_refused_before_execute
+    executor = ScriptedExecutor.new
+
+    assert_raises(Fizzy::UsageError) { client(executor).get("https://elsewhere.example/x.json") }
+    assert_raises(Fizzy::UsageError) { client(executor).post_raw("https://elsewhere.example/up", body: "b", content_type: "text/plain") }
+    assert_empty executor.requests
+  end
+
+  def test_a_raw_upload_hands_over_a_request_body
+    executor = ScriptedExecutor.new(json(201, {}))
+    body = Fizzy::RequestBody.stream(length: 3) { StringIO.new("abc") }
+
+    client(executor).post_raw("/1/up", body: body, content_type: "text/plain")
+
+    request = sole(executor.requests)
+    assert_equal "text/plain", request.header("Content-Type")
+    assert_equal "abc", request.body.read_all
+    refute request.idempotent?
+  end
+
+  def test_magic_link_flow_goes_through_the_executor_with_no_cookie
+    executor = ScriptedExecutor.new(json(201, { "pending_authentication_token" => "p" }),
+      json(200, { "session_token" => "s", "requires_signup_completion" => false }))
+    flow = Fizzy::MagicLinkFlow.new(executor: executor)
+
+    flow.create_session(email_address: "a@example.com")
+    assert_equal({ "session_token" => "s", "requires_signup_completion" => false }, flow.redeem(code: "123456"))
+
+    assert_equal [ "CreateSession", "RedeemMagicLink" ], executor.requests.map(&:operation_id)
+    executor.requests.each { |request| assert_nil request.header("Cookie") }
+  end
+
+  # -- the default executor --
+
+  def test_the_default_executor_passes_executor_conformance
+    report = Fizzy::ExecutorConformance.run(default_executor)
+
+    assert report.passed?, report.to_s
+    assert_equal Fizzy::ExecutorConformance::CASES, report.results.map(&:name)
+  end
+
+  def test_unknown_conformance_cases_are_refused
+    assert_raises(Fizzy::UsageError) { Fizzy::ExecutorConformance.run(default_executor, cases: [ "nope" ]) }
+  end
+
+  def test_an_executor_that_retries_a_non_idempotent_request_fails_conformance
+    default = default_executor
+    retrying = lambda do |request|
+      response = default.call(request)
+      response.status >= 500 ? default.call(request) : response
+    end
+
+    report = Fizzy::ExecutorConformance.run(retrying, cases: %w[non-idempotent-once])
+
+    refute report.passed?
+    assert_match(/reached the server 2 times/, report["non-idempotent-once"].message)
+  end
+
+  def test_an_executor_that_raises_on_an_error_status_fails_conformance
+    default = default_executor
+    raising = lambda do |request|
+      response = default.call(request)
+      raise "status #{response.status}" if response.status >= 400
+
+      response
+    end
+
+    refute Fizzy::ExecutorConformance.run(raising, cases: %w[statuses-pass-through]).passed?
+  end
+
+  def test_an_executor_that_drops_headers_fails_conformance
+    default = default_executor
+    dropping = ->(request) { default.call(request.with(headers: request.headers.slice("User-Agent", "Accept", "Content-Type"))) }
+
+    report = Fizzy::ExecutorConformance.run(dropping, cases: %w[sends-as-given])
+
+    assert_match(/X-Conformance-Caller/, report["sends-as-given"].message)
+  end
+
+  def test_an_executor_that_appends_a_second_user_agent_fails_conformance
+    default = default_executor
+    doubling = lambda do |request|
+      default.call(request.with(headers: request.headers.merge("User-Agent" => "#{request.header('User-Agent')}, app/1")))
+    end
+
+    refute Fizzy::ExecutorConformance.run(doubling, cases: %w[sends-as-given]).passed?
+  end
+
+  def test_an_executor_that_swallows_cancellation_fails_conformance
+    default = default_executor
+    swallowing = lambda do |request|
+      default.call(request)
+    rescue Exception # rubocop:disable Lint/RescueException -- the failure under test
+      Fizzy::ExecutorResponse.new(status: 200, body: "{}")
+    end
+
+    refute Fizzy::ExecutorConformance.run(swallowing, cases: %w[cancellation]).passed?
+  end
+
+  def test_an_executor_handing_back_a_raw_304_fails_revalidation
+    default = default_executor
+    revalidating = lambda do |request|
+      validated = request.with(headers: request.headers.merge("If-None-Match" => %("v1")))
+      default.call(request.url.include?("/boards/") ? validated : request)
+    end
+
+    report = Fizzy::ExecutorConformance.run(revalidating, cases: %w[revalidation])
+
+    assert_match(/raw 304 is api_error/, report["revalidation"].message)
+  end
+
+  def test_an_executor_that_retries_a_cache_only_miss_fails_conformance
+    default = default_executor
+    retrying = ->(request) { 2.times.map { default.call(request) }.last }
+
+    refute Fizzy::ExecutorConformance.run(retrying, cases: %w[cache-miss]).passed?
+  end
+
+  def test_errors_pass_through_never_calls_the_apps_executor
+    called = false
+
+    report = Fizzy::ExecutorConformance.run(->(_) { called = true }, cases: %w[errors-pass-through])
+
+    assert report.passed?, report.to_s
+    refute called
+  end
+
+  def test_the_default_executor_sends_the_request_headers_as_given_not_the_options_again
+    with_webmock do
+      stub_request(:get, "#{BASE}/1/x.json").to_return(status: 200, body: "{}")
+      options = Fizzy::RequestOptions.new(headers: { "X-Tag" => "options" })
+      request = Fizzy::ExecutorRequest.new(method: "GET", url: "#{BASE}/1/x.json",
+        headers: { "User-Agent" => "app/1", "Accept" => "application/json", "X-Tag" => "request" },
+        request_options: options)
+
+      response = default_executor.call(request)
+
+      assert_equal 200, response.status
+      assert_requested(:get, "#{BASE}/1/x.json", times: 1) do |req|
+        req.headers["X-Tag"] == "request" && req.headers["User-Agent"] == "app/1" &&
+          req.headers["Authorization"] == "Bearer secret-token"
+      end
+    end
+  end
+
+  def test_the_default_executor_hands_back_every_status_and_honours_the_policy
+    with_webmock do
+      stub_request(:get, "#{BASE}/1/x.json").to_return(status: 503, body: "{}", headers: { "Retry-After" => "0" })
+      once = Fizzy::ExecutorRequest.new(method: "GET", url: "#{BASE}/1/x.json", idempotent: true,
+        retry_policy: Fizzy::RetryPolicy.once)
+      derived = once.with(retry_policy: nil)
+
+      assert_equal 503, default_executor.call(once).status
+      assert_requested(:get, "#{BASE}/1/x.json", times: 1)
+      WebMock::RequestRegistry.instance.reset!
+      assert_equal 503, default_executor.call(derived).status
+      assert_requested(:get, "#{BASE}/1/x.json", times: 3)
+    end
+  end
+
+  def test_the_default_executor_answers_an_only_if_cached_504_once
+    with_webmock do
+      stub_request(:get, "#{BASE}/1/x.json").to_return(status: 504, body: "{}")
+      request = Fizzy::ExecutorRequest.new(method: "GET", url: "#{BASE}/1/x.json", idempotent: true,
+        headers: { "Cache-Control" => "only-if-cached" })
+
+      assert_equal 504, default_executor.call(request).status
+      assert_requested(:get, "#{BASE}/1/x.json", times: 1)
+    end
+  end
+
+  def test_a_client_on_the_default_stack_maps_an_only_if_cached_504_to_cache_miss_once
+    with_webmock do
+      stub_request(:get, "#{BASE}/1/boards.json").to_return(status: 504, body: "{}")
+      c = Fizzy::Client.new(config: @config, token_provider: provider)
+      options = Fizzy::RequestOptions.new(headers: { "Cache-Control" => "only-if-cached" })
+
+      error = assert_raises(Fizzy::CacheMissError) { c.boards.list(account_id: "1", request_options: options).to_a }
+
+      assert_equal 504, error.http_status
+      assert_requested(:get, "#{BASE}/1/boards.json", times: 1)
+    end
+  end
+
+  def test_a_wrapped_default_executor_replays_a_refreshed_401
+    with_webmock do
+      stub_request(:get, "#{BASE}/1/x.json").to_return({ status: 401 }, { status: 200, body: "{}" })
+      refreshing = RefreshingProvider.new
+      default = Fizzy::DefaultExecutor.new(config: @config, token_provider: refreshing)
+
+      client(default).get("/1/x.json")
+
+      assert_equal 1, refreshing.refresh_count
+      assert_requested(:get, "#{BASE}/1/x.json", headers: { "Authorization" => "Bearer token-1" })
+    end
+  end
+
+  # #266: a redirect off the API origin is refused, not returned.
+  def test_a_wrapped_default_executor_refuses_an_off_origin_redirect
+    with_webmock do
+      stub_request(:get, "#{BASE}/1/x.json").to_return(status: 302, headers: { "Location" => "https://evil.example/x" })
+
+      error = assert_raises(Fizzy::UsageError) { client(default_executor).get("/1/x.json") }
+
+      assert_match(/evil\.example/, error.message)
+      assert_not_requested(:get, "https://evil.example/x")
+    end
+  end
+
+  # #268: a transport failure's cause holds nothing of the request.
+  def test_a_wrapped_default_executor_surfaces_a_scrubbed_transport_failure
+    with_webmock do
+      stub_request(:get, "#{BASE}/1/x.json").to_raise(Errno::ECONNREFUSED)
+
+      error = assert_raises(Fizzy::NetworkError) { client(default_executor).get("/1/x.json") }
+
+      refute_includes [ error.inspect, error.cause.inspect, error.full_message ].join, "secret-token"
+      assert_nil error.cause.instance_variable_get(:@response)
+    end
+  end
+
+  # #269: an unsendable credential is refused, statusless, before sending.
+  def test_a_wrapped_default_executor_refuses_an_unsendable_credential
+    with_webmock do
+      stub_request(:any, /.*/)
+      default = Fizzy::DefaultExecutor.new(config: @config, token_provider: Fizzy::StaticTokenProvider.new("a\r\nb"))
+
+      error = assert_raises(Fizzy::AuthError) { client(default).get("/1/x.json") }
+
+      assert_nil error.http_status
+      assert_not_requested(:any, /.*/)
+    end
+  end
+
+  def test_the_default_executor_streams_a_body_with_its_length_and_progress
+    with_webmock do
+      stub_request(:post, "#{BASE}/1/up").to_return(status: 201, body: "{}")
+      reports = []
+      body = Fizzy::RequestBody.stream(length: 6, on_progress: ->(sent, total) { reports << [ sent, total ] }) { StringIO.new("abcdef") }
+      c = Fizzy::Client.new(config: @config, token_provider: provider)
+
+      c.post_raw("/1/up", body: body, content_type: "text/plain")
+
+      assert_requested(:post, "#{BASE}/1/up", body: "abcdef", headers: { "Content-Type" => "text/plain", "Content-Length" => "6" })
+      assert_equal [ 6, 6 ], reports.last
+    end
+  end
+
+  # The retry matrix the default stack has always had, pinned: every method
+  # but POST retried on a 503, unless the operation says otherwise.
+  def test_the_default_stack_retry_matrix
+    with_webmock do
+      c = Fizzy::Client.new(config: @config, token_provider: provider)
+      cases = {
+        [ :put, "/1/a" ] => [ -> { c.put("/1/a", body: {}) }, 2 ],
+        [ :patch, "/1/b" ] => [ -> { c.patch("/1/b", body: {}) }, 2 ],
+        [ :delete, "/1/c" ] => [ -> { c.delete("/1/c") }, 2 ],
+        [ :delete, "/1/d" ] => [ -> { c.delete("/1/d", retryable: false) }, 1 ],
+        [ :post, "/1/e" ] => [ -> { c.post("/1/e", body: {}) }, 1 ],
+        [ :post, "/1/f" ] => [ -> { c.post("/1/f", body: {}, retryable: true) }, 2 ]
+      }
+      cases.each_key { |(verb, path)| stub_request(verb, "#{BASE}#{path}").to_return({ status: 503 }, { status: 200, body: "{}" }) }
+
+      cases.each do |(verb, path), (call, times)|
+        times == 1 ? assert_raises(Fizzy::APIError) { call.call } : call.call
+        assert_requested(verb, "#{BASE}#{path}", times: times)
+      end
+    end
+  end
+end

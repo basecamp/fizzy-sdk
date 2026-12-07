@@ -21,6 +21,13 @@ module Fizzy
   #   session = flow.redeem(code: "ABC123")
   #   client = Fizzy.client(auth: Fizzy::CookieAuth.new(session["session_token"]))
   #
+  # @example Through an app executor
+  #   # The SDK authenticates nothing under an app executor, so the pending
+  #   # cookie is the executor's to send: on RedeemMagicLink it adds
+  #   # Cookie: pending_authentication_token=<flow.pending_token>, built
+  #   # with Fizzy::MagicLinkFlow.cookie.
+  #   flow = Fizzy::MagicLinkFlow.new(executor: my_executor)
+  #
   # @example Finishing in another process
   #   pending = Fizzy::MagicLinkFlow.new.tap { _1.create_session(email_address: email) }.pending_token
   #   # ... later ...
@@ -38,12 +45,15 @@ module Fizzy
     # @param hooks [Hooks, nil] observability hooks
     # @param pending_token [String, nil] the pending token of a sign-in another flow started
     # @param faraday [#call, nil] the app's transport seam, as {Client#initialize} takes it
-    def initialize(base_url: Config::DEFAULT_BASE_URL, hooks: nil, pending_token: nil, faraday: nil)
+    # @param executor [#call, nil] the app's request executor, as {Client#initialize} takes
+    #   it; the pending cookie is then the executor's to send (see the example above)
+    def initialize(base_url: Config::DEFAULT_BASE_URL, hooks: nil, pending_token: nil, faraday: nil, executor: nil)
       @pending_token = pending_token
       @lock = Mutex.new
       @config = Config.new(base_url: base_url)
       @hooks = hooks
       @faraday = faraday
+      @executor = executor
       @client = client_with(PendingCookieAuth.new(nil))
     end
 
@@ -104,7 +114,7 @@ module Fizzy
     private
 
     def client_with(auth_strategy)
-      Client.new(config: @config, auth_strategy: auth_strategy, hooks: @hooks, faraday: @faraday)
+      Client.new(config: @config, auth_strategy: auth_strategy, hooks: @hooks, faraday: @faraday, executor: @executor)
     end
 
     # Sends one pending token, when given one, as the cookie Fizzy reads the pending sign-in

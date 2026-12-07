@@ -15,6 +15,7 @@ module Fizzy
     API = "api_error"
     AMBIGUOUS = "ambiguous"
     VALIDATION = "validation"
+    CACHE_MISS = "cache_miss"
   end
 
   # Exit codes for CLI tools
@@ -29,6 +30,9 @@ module Fizzy
     API = 7
     AMBIGUOUS = 8
     VALIDATION = 9
+    # 10 is basecamp-sdk's LIMIT_EXCEEDED, which Fizzy has no use for; kept
+    # free so a code means the same in both SDKs.
+    CACHE_MISS = 11
   end
 
   # Base error class for all Fizzy SDK errors.
@@ -136,6 +140,7 @@ module Fizzy
       when ErrorCode::API then ExitCode::API
       when ErrorCode::AMBIGUOUS then ExitCode::AMBIGUOUS
       when ErrorCode::VALIDATION then ExitCode::VALIDATION
+      when ErrorCode::CACHE_MISS then ExitCode::CACHE_MISS
       else ExitCode::API
       end
     end
@@ -267,6 +272,28 @@ module Fizzy
         message: message,
         hint: hint,
         http_status: http_status
+      )
+    end
+  end
+
+  # Raised when a cache-only read found nothing (basecamp-sdk SPEC §6
+  # cache_miss, §13 "Request Executor"): an executor raised
+  # {Executor::CacheMiss}, or a 504 answered a request whose Cache-Control
+  # carried only-if-cached. Not retryable: the request asked not to reach the
+  # origin, and a resend cannot change the answer.
+  class CacheMissError < Error
+    # @param message [String] error message
+    # @param http_status [Integer, nil] 504 when a status said so; nil for the typed miss
+    # @param hint [String, nil] user-friendly hint
+    # @param cause [Exception, nil] underlying cause
+    def initialize(message = "Cache-only read found nothing", http_status: nil, hint: nil, cause: nil)
+      super(
+        code: ErrorCode::CACHE_MISS,
+        message: message,
+        hint: hint || "Nothing is cached for this request; read it from the network.",
+        http_status: http_status,
+        retryable: false,
+        cause: cause
       )
     end
   end

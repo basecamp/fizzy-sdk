@@ -40,16 +40,42 @@ module Fizzy
     #   API Faraday::Connection as it is built, after the SDK's middleware and
     #   adapter, to add middleware or replace the adapter. Each call's
     #   {RequestOptions} ride in +env.request.context[Fizzy::RequestOptions::CONTEXT_KEY]+.
-    def initialize(config:, token_provider: nil, auth_strategy: nil, hooks: nil, faraday: nil)
+    # @param executor [#call, nil] the app's request executor ({Executor}): any
+    #   object whose +call(request)+ takes a {ExecutorRequest} and returns an
+    #   {ExecutorResponse}. Every API request then goes through it, once per
+    #   call (once per page of a walk): the SDK neither authenticates (no token
+    #   or session is needed), retries nor follows redirects, and a call whose
+    #   request options carry +configure+ is refused. Hooks still fire, once
+    #   per execute. Cannot be combined with +faraday:+, which belongs to the
+    #   default stack ({DefaultExecutor}).
+    # @raise [UsageError] when executor does not respond to #call, or is given with faraday:
+    def initialize(config:, token_provider: nil, auth_strategy: nil, hooks: nil, faraday: nil, executor: nil)
       raise ArgumentError, "provide either token_provider or auth_strategy, not both" if token_provider && auth_strategy
-      raise ArgumentError, "provide token_provider or auth_strategy" if !token_provider && !auth_strategy
+      if executor
+        raise UsageError.new("executor must respond to #call") unless executor.respond_to?(:call)
+        raise UsageError.new("executor: and faraday: cannot be combined", \
+          hint: "faraday: configures the default executor's transport, which a client with an app executor never " \
+                "uses; install it on a Fizzy::DefaultExecutor instead, or drop it.") if faraday
+      elsif !token_provider && !auth_strategy
+        raise ArgumentError, "provide token_provider or auth_strategy"
+      end
 
       @config = config
       @hooks = hooks || NoopHooks.new
+      @executor = executor
       @http = Http.new(config: config, token_provider: token_provider, auth_strategy: auth_strategy, hooks: @hooks,
-        faraday: faraday)
+        faraday: faraday, executor: executor)
       @services = {}
       @mutex = Mutex.new
+    end
+
+    # Whether upload progress ({RequestBody} +on_progress+) is reported on
+    # this client: always on the default stack, and on an app executor only
+    # when it declares +supports_upload_progress?+. Show an indeterminate
+    # state when false; the SDK never depends on progress firing.
+    # @return [Boolean]
+    def supports_upload_progress?
+      @executor ? Executor.supports_upload_progress?(@executor) : true
     end
 
     # @api private
@@ -67,8 +93,8 @@ module Fizzy
     # @param params [Hash] query parameters
     # @param request_options [RequestOptions, nil] per-call options carried to the transport
     # @return [Response]
-    def get(path, params: {}, request_options: nil)
-      @http.get(path, params: params, request_options: request_options)
+    def get(path, params: {}, operation: nil, request_options: nil)
+      @http.get(path, params: params, operation: operation, request_options: request_options)
     end
 
     # Performs a POST request.
@@ -77,8 +103,8 @@ module Fizzy
     # @param retryable [Boolean, nil] override retry behavior (true for idempotent POSTs)
     # @param request_options [RequestOptions, nil] per-call options carried to the transport
     # @return [Response]
-    def post(path, body: nil, retryable: nil, request_options: nil)
-      @http.post(path, body: body, retryable: retryable, request_options: request_options)
+    def post(path, body: nil, retryable: nil, operation: nil, request_options: nil)
+      @http.post(path, body: body, retryable: retryable, operation: operation, request_options: request_options)
     end
 
     # Performs a PUT request.
@@ -87,8 +113,8 @@ module Fizzy
     # @param retryable [Boolean, nil] override retry behavior
     # @param request_options [RequestOptions, nil] per-call options carried to the transport
     # @return [Response]
-    def put(path, body: nil, retryable: nil, request_options: nil)
-      @http.put(path, body: body, retryable: retryable, request_options: request_options)
+    def put(path, body: nil, retryable: nil, operation: nil, request_options: nil)
+      @http.put(path, body: body, retryable: retryable, operation: operation, request_options: request_options)
     end
 
     # Performs a PATCH request.
@@ -97,8 +123,8 @@ module Fizzy
     # @param retryable [Boolean, nil] override retry behavior
     # @param request_options [RequestOptions, nil] per-call options carried to the transport
     # @return [Response]
-    def patch(path, body: nil, retryable: nil, request_options: nil)
-      @http.patch(path, body: body, retryable: retryable, request_options: request_options)
+    def patch(path, body: nil, retryable: nil, operation: nil, request_options: nil)
+      @http.patch(path, body: body, retryable: retryable, operation: operation, request_options: request_options)
     end
 
     # Performs a DELETE request.
@@ -106,19 +132,20 @@ module Fizzy
     # @param retryable [Boolean, nil] override retry behavior
     # @param request_options [RequestOptions, nil] per-call options carried to the transport
     # @return [Response]
-    def delete(path, retryable: nil, request_options: nil)
-      @http.delete(path, retryable: retryable, request_options: request_options)
+    def delete(path, retryable: nil, operation: nil, request_options: nil)
+      @http.delete(path, retryable: retryable, operation: operation, request_options: request_options)
     end
 
     # Performs a POST request with raw binary data.
     # Used for file uploads.
     # @param path [String] URL path
-    # @param body [String, IO] raw binary data
+    # @param body [String, IO, RequestBody] raw binary data; a {RequestBody} is
+    #   read as it is sent, reporting progress when it has +on_progress+
     # @param content_type [String] MIME content type
     # @param request_options [RequestOptions, nil] per-call options carried to the transport
     # @return [Response]
-    def post_raw(path, body:, content_type:, request_options: nil)
-      @http.post_raw(path, body: body, content_type: content_type, request_options: request_options)
+    def post_raw(path, body:, content_type:, operation: nil, request_options: nil)
+      @http.post_raw(path, body: body, content_type: content_type, operation: operation, request_options: request_options)
     end
 
     # Fetches all pages of a paginated resource.
@@ -127,8 +154,8 @@ module Fizzy
     # @yield [Hash] each item from the response
     # @param request_options [RequestOptions, nil] per-call options carried to the transport
     # @return [Enumerator] if no block given
-    def paginate(path, params: {}, request_options: nil, &)
-      @http.paginate(path, params: params, request_options: request_options, &)
+    def paginate(path, params: {}, operation: nil, request_options: nil, &)
+      @http.paginate(path, params: params, operation: operation, request_options: request_options, &)
     end
 
     # Reads one page of a paginated resource with exactly one request (README,
@@ -138,8 +165,9 @@ module Fizzy
     # @param continuation [String, nil] a previous page's +next+; nil or empty reads the first page
     # @param request_options [RequestOptions, nil] per-call options carried to the transport
     # @return [Page]
-    def read_page(path, params: {}, continuation: nil, request_options: nil)
-      @http.read_page(path, params: params, continuation: continuation, request_options: request_options)
+    def read_page(path, params: {}, continuation: nil, operation: nil, request_options: nil)
+      @http.read_page(path, params: params, continuation: continuation, operation: operation,
+        request_options: request_options)
     end
 
     # @!group Services

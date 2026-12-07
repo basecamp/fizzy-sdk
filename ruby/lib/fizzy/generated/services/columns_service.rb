@@ -13,8 +13,8 @@ module Fizzy
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Hash] response data
       def list(account_id:, board_id:, request_options: nil)
-        with_operation(service: "columns", operation: "ListColumns", is_mutation: false, resource_id: board_id) do
-          http_get("/#{account_id}/boards/#{board_id}/columns.json", request_options: request_options).json
+        with_operation(service: "columns", operation: "ListColumns", is_mutation: false, resource_id: board_id) do |operation|
+          http_get("/#{account_id}/boards/#{board_id}/columns.json", operation: operation, request_options: request_options).json
         end
       end
 
@@ -26,8 +26,8 @@ module Fizzy
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Hash] response data
       def create(account_id:, board_id:, name:, color: nil, request_options: nil)
-        with_operation(service: "columns", operation: "CreateColumn", is_mutation: true, resource_id: board_id) do
-          http_post("/#{account_id}/boards/#{board_id}/columns.json", body: compact_params(name: name, color: color), request_options: request_options).json
+        with_operation(service: "columns", operation: "CreateColumn", is_mutation: true, resource_id: board_id) do |operation|
+          http_post("/#{account_id}/boards/#{board_id}/columns.json", body: compact_params(name: name, color: color), operation: operation, request_options: request_options).json
         end
       end
 
@@ -38,8 +38,8 @@ module Fizzy
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Hash] response data
       def get(account_id:, board_id:, column_id:, request_options: nil)
-        with_operation(service: "columns", operation: "GetColumn", is_mutation: false, resource_id: column_id) do
-          http_get("/#{account_id}/boards/#{board_id}/columns/#{column_id}", request_options: request_options).json
+        with_operation(service: "columns", operation: "GetColumn", is_mutation: false, resource_id: column_id) do |operation|
+          http_get("/#{account_id}/boards/#{board_id}/columns/#{column_id}", operation: operation, request_options: request_options).json
         end
       end
 
@@ -52,8 +52,8 @@ module Fizzy
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Hash] response data
       def update(account_id:, board_id:, column_id:, name: nil, color: nil, request_options: nil)
-        with_operation(service: "columns", operation: "UpdateColumn", is_mutation: true, resource_id: column_id) do
-          http_patch("/#{account_id}/boards/#{board_id}/columns/#{column_id}", body: compact_params(name: name, color: color), request_options: request_options).json
+        with_operation(service: "columns", operation: "UpdateColumn", is_mutation: true, resource_id: column_id) do |operation|
+          http_patch("/#{account_id}/boards/#{board_id}/columns/#{column_id}", body: compact_params(name: name, color: color), operation: operation, request_options: request_options).json
         end
       end
 
@@ -64,8 +64,8 @@ module Fizzy
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
       def delete(account_id:, board_id:, column_id:, request_options: nil)
-        with_operation(service: "columns", operation: "DeleteColumn", is_mutation: true, resource_id: column_id) do
-          http_delete("/#{account_id}/boards/#{board_id}/columns/#{column_id}", request_options: request_options)
+        with_operation(service: "columns", operation: "DeleteColumn", is_mutation: true, resource_id: column_id) do |operation|
+          http_delete("/#{account_id}/boards/#{board_id}/columns/#{column_id}", operation: operation, request_options: request_options)
           nil
         end
       end
