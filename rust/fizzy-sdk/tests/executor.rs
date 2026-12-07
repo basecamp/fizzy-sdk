@@ -1029,3 +1029,79 @@ async fn configure_runs_on_each_redirect_hop_a_default_executor_follows() {
         vec!["/999/boards/b1", "/999/boards/b2"]
     );
 }
+
+/// An auth strategy that also sets a header a caller may set: the default executor's
+/// credentials go on first, and the caller's same-named header replaces its value.
+struct TenantAuth;
+
+#[async_trait]
+impl fizzy_sdk::AuthStrategy for TenantAuth {
+    async fn authenticate(
+        &self,
+        request: &mut fizzy_sdk::http::Request<Bytes>,
+    ) -> Result<(), Error> {
+        let headers = request.headers_mut();
+        headers.insert("authorization", HeaderValue::from_static("Bearer token"));
+        headers.insert("x-tenant", HeaderValue::from_static("auth"));
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn a_callers_header_wins_over_the_auth_strategys_on_a_retry_and_a_redirect_hop() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/999/boards/b1"))
+        .respond_with(ResponseTemplate::new(503))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/999/boards/b1"))
+        .respond_with(ResponseTemplate::new(302).insert_header("location", "/999/boards/b2"))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/999/boards/b2"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(BOARD))
+        .mount(&server)
+        .await;
+    let own = Client::builder(Config::default().with_base_url(server.uri()))
+        .auth_strategy(TenantAuth)
+        .max_jitter(std::time::Duration::ZERO)
+        .base_delay(std::time::Duration::from_millis(1))
+        .build()
+        .unwrap();
+    let account = Client::builder(Config::default().with_base_url(server.uri()))
+        .executor(own.default_executor().unwrap())
+        .build()
+        .unwrap()
+        .for_account("999")
+        .unwrap()
+        .with_request_options(RequestOptions::new().header("X-Tenant", "caller"));
+    let board = account.boards().get("b1").await.unwrap();
+    assert_eq!(board.name, "Board");
+    let received = server.received_requests().await.unwrap();
+    let sent: Vec<(String, Vec<String>, usize)> = received
+        .iter()
+        .map(|request| {
+            let tenants = request
+                .headers
+                .get_all("x-tenant")
+                .iter()
+                .map(|value| value.to_str().unwrap().to_string())
+                .collect();
+            let authorizations = request.headers.get_all("authorization").iter().count();
+            (request.url.path().to_string(), tenants, authorizations)
+        })
+        .collect();
+    let caller = || vec!["caller".to_string()];
+    assert_eq!(
+        sent,
+        vec![
+            ("/999/boards/b1".to_string(), caller(), 1),
+            ("/999/boards/b1".to_string(), caller(), 1),
+            ("/999/boards/b2".to_string(), caller(), 1),
+        ]
+    );
+}

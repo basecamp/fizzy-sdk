@@ -1813,10 +1813,33 @@ fn dressed(
     caller: &[(HeaderName, HeaderValue)],
     mut request: Request<Bytes>,
 ) -> Result<Request<Bytes>, Error> {
+    if operation.as_given {
+        given_over_credentials(&operation.headers, request.headers_mut());
+    }
     if let Some(options) = operation.options.get() {
         options.apply(caller, &mut request)?;
     }
     Ok(request)
+}
+
+/// The default executor's half of SPEC §13's order: the request it was handed already
+/// carries the caller's headers, so they go on after the credentials, as the ordinary stack
+/// puts them on after its auth, and a same-named header the auth strategy set gives way.
+/// Every value of a given name is kept, so a repeated field goes out as it was handed. The
+/// headers the SDK sets or the transport manages stay as the stack built them: the stack
+/// authenticates what it sends, and a hop that drops its body drops its framing with it.
+fn given_over_credentials(given: &[(HeaderName, HeaderValue)], headers: &mut HeaderMap) {
+    let mut replaced: Vec<&HeaderName> = Vec::new();
+    for (name, value) in given {
+        if crate::request_options::owned_or_transport(name) {
+            continue;
+        }
+        if !replaced.contains(&name) {
+            headers.remove(name);
+            replaced.push(name);
+        }
+        headers.append(name.clone(), value.clone());
+    }
 }
 
 /// Where a request is going: a `configure` hook may have moved it within the origin, and
