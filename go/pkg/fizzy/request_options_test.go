@@ -611,6 +611,18 @@ func TestBuildURLHoldsAbsoluteURLsToTheAPIOrigin(t *testing.T) {
 		_, err := client.buildURL(foreign)
 		assertUsage(t, err)
 	}
+	// Userinfo is refused on the API origin too, and never echoed: net/http would
+	// send it as Basic Authorization.
+	for _, withUser := range []string{
+		"https://user:s3cret@api.example.test/999/boards.json",
+		"https://user@api.example.test/999/boards.json",
+	} {
+		_, err := client.buildURL(withUser)
+		assertUsage(t, err)
+		if strings.Contains(err.Error(), "s3cret") || strings.Contains(err.Error(), "user@") || strings.Contains(err.Error(), "user:") {
+			t.Fatalf("buildURL(%q) error echoes the userinfo: %v", withUser, err)
+		}
+	}
 	for _, same := range []string{"https://api.example.test/999/boards.json", "https://API.example.test:443/x"} {
 		if got, err := client.buildURL(same); err != nil || got != same {
 			t.Fatalf("buildURL(%q) = %q, %v; want it unchanged", same, got, err)
