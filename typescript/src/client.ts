@@ -15,7 +15,7 @@ import { Errors, FizzyError, isOnlyIfCachedMiss, noteCacheDirective } from "./er
 import { retryConfigFor, retryDelay, sleepUnlessAborted, type RetryConfig } from "./retry.js";
 import { assertSendable, authenticate } from "./credentials.js";
 import { isLocalhost } from "./security.js";
-import { fetchOnOrigin, sameOriginFetch } from "./redirect.js";
+import { fetchOnOrigin, refuseOffApiOrigin, sameOriginFetch } from "./redirect.js";
 import { parseNextLink, resolveURL, isSameOrigin, resolveNextLink } from "./pagination-utils.js";
 import { type AuthStrategy, bearerAuth } from "./auth-strategy.js";
 import { ETagCache, type CacheEntry, type CachedPageHeaders } from "./cache/etag-cache.js";
@@ -285,7 +285,7 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
     client = createClient<WirePaths>({ baseUrl, fetch: sendWithOptions });
 
     // Apply middleware in order: auth first, then hooks, then cache, then retry
-    client.use(createAuthMiddleware(authStrategy, userAgent, requestTimeoutMs));
+    client.use(createAuthMiddleware(authStrategy, userAgent, requestTimeoutMs, apiOrigin));
 
     if (hooksMiddleware) {
       client.use(hooksMiddleware);
@@ -307,6 +307,7 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
     // Authenticated fetchPage closure for a walk's follow-up pages: the call's
     // options (headers, configure, values, signal) reach every page.
     fetchPage = async (url: string, requestOptions?: RequestOptions): Promise<Response> => {
+      refuseOffApiOrigin(url, apiOrigin);
       const headers = new Headers({
         "User-Agent": userAgent,
         Accept: "application/json",
@@ -371,9 +372,17 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
 // Auth Middleware
 // =============================================================================
 
-function createAuthMiddleware(authStrategy: AuthStrategy, userAgent: string, requestTimeoutMs: number): Middleware {
+function createAuthMiddleware(
+  authStrategy: AuthStrategy,
+  userAgent: string,
+  requestTimeoutMs: number,
+  apiOrigin: string,
+): Middleware {
   return {
     async onRequest({ request }) {
+      // Before the credential is fetched or set: a raw call's per-call baseUrl
+      // can name any origin, and the credential goes to the API origin only.
+      refuseOffApiOrigin(request.url, apiOrigin);
       await authenticate(authStrategy, request.headers);
       request.headers.set("User-Agent", userAgent);
       if (!request.headers.has("Content-Type")) {

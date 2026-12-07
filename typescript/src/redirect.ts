@@ -112,3 +112,29 @@ export function sameOriginFetch(baseUrl: string, fetchImpl?: typeof fetch): (inp
   const origin = new URL(baseUrl).origin;
   return (input) => fetchOnOrigin(origin, input, fetchImpl);
 }
+
+/**
+ * Refuses, as a usage error, a request whose URL is off `apiOrigin`, before any
+ * credential is set on it or anything is sent: every request the SDK sends
+ * carries the client's credential (bearer Authorization or the session Cookie),
+ * and it goes to the API origin only. A per-call `baseUrl` on the raw client, or
+ * a URL handed to a walk, could otherwise name any host. There is no localhost
+ * carve-out, as the redirect check has none. The message names origins only,
+ * never the URL, whose path or query can be signed.
+ */
+export function refuseOffApiOrigin(url: string, apiOrigin: string): void {
+  let target: URL | undefined;
+  try {
+    target = new URL(url);
+  } catch {
+    target = undefined;
+  }
+  if (target !== undefined && target.origin === apiOrigin && !target.username && !target.password) return;
+  const where = target === undefined
+    ? "an unparsable URL"
+    : target.protocol === "http:" || target.protocol === "https:" ? target.origin : `a ${target.protocol} URL`;
+  throw new FizzyError(
+    "usage",
+    `Request off the Fizzy origin refused: ${where} is not ${apiOrigin}; credentials are sent to the API origin only`,
+  );
+}
