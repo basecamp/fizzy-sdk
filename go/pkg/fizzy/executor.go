@@ -164,8 +164,14 @@ func retryableStatuses() []int {
 // requestIdempotent reports whether a request on ctx is safe to resend, as
 // the spec classes it: every method but POST (PATCH included: Fizzy's spec
 // retries DELETE and PATCH like a read), and a POST the operation marks
-// (WithIdempotent).
+// (WithIdempotent); never an operation the spec marks not to retry
+// (WithNoRetry).
 func requestIdempotent(ctx context.Context, method string) bool {
+	if isNoRetry(ctx) {
+		// The spec's @noRetry operations (session ops, ResetJoinCode, the
+		// UnTriage/Unpin toggles) are not safe to resend, whatever the method.
+		return false
+	}
 	return method != http.MethodPost || isIdempotent(ctx)
 }
 
@@ -179,7 +185,7 @@ func (c *Client) clientRetryPolicy(ctx context.Context, method string) RetryPoli
 		BaseDelay:   max(c.httpOpts.BaseDelay, 0),
 		Backoff:     "exponential",
 	}
-	if requestIdempotent(ctx, method) && !isNoRetry(ctx) {
+	if requestIdempotent(ctx, method) {
 		p.MaxAttempts = max(c.httpOpts.MaxRetries, 1)
 	}
 	return p
@@ -337,7 +343,7 @@ func (c *Client) executeRequest(ctx context.Context, req *http.Request, body []b
 		if resp != nil && resp.Body != nil {
 			_ = resp.Body.Close()
 		}
-		mapped := executorError(ctx, err)
+		mapped := executorError(err)
 		result.Error = mapped
 		return nil, mapped
 	}
@@ -374,17 +380,18 @@ func (c *Client) executeRequest(ctx context.Context, req *http.Request, body []b
 }
 
 // executorError maps an executor's error. Only the outcomes the SDK acts on
-// are translated: a cache miss, a timeout, and cancellation (which propagates
-// as it is). Any other error is the app's and passes through as the same
+// are translated: a cache miss and a timeout, which map even past the
+// caller's deadline (the executor said which it was), and cancellation, which
+// propagates as it is. Any other error is the app's and passes through as the same
 // instance; a *fizzy.Error (a wrapped default executor's verdict) included.
-func executorError(ctx context.Context, err error) error {
+func executorError(err error) error {
 	var sdkErr *Error
 	switch {
 	case errors.Is(err, ErrCacheMiss):
 		return &Error{Code: CodeCacheMiss, Message: "Cache miss", Hint: "The request was cache-only and nothing was stored", Cause: err}
 	case errors.As(err, &sdkErr):
 		return err
-	case errors.Is(err, ErrExecutorTimeout) && ctx.Err() == nil:
+	case errors.Is(err, ErrExecutorTimeout):
 		return &Error{Code: CodeNetwork, Message: "Network error", Hint: "the executor timed out", Retryable: true, Cause: err}
 	}
 	// Cancellation (ctx done, context.Canceled) propagates as it is, and any
@@ -499,7 +506,10 @@ func (d *DefaultExecutor) Execute(ctx context.Context, req *ExecutorRequest) (*h
 			if ctx.Err() != nil || errors.Is(err, context.Canceled) {
 				return nil, err
 			}
-			lastErr = networkError(err, c.cfg.BaseURL)
+			// Beneath a projected URL (a caller's absolute URL, which may be
+			// signed) only the failure's classification survives, as on the
+			// default stack.
+			lastErr = networkError(err, c.trustedOrigin(ctx))
 			if !req.Idempotent || attempt >= policy.MaxAttempts {
 				return nil, lastErr
 			}
@@ -534,7 +544,11 @@ func (d *DefaultExecutor) Execute(ctx context.Context, req *ExecutorRequest) (*h
 			}
 			drainAndClose(resp)
 		}
-		c.hooks.OnRetry(ctx, RequestInfo{Method: req.Method, URL: req.URL.String(), Attempt: attempt}, attempt+1, lastErr)
+		displayURL := req.URL.String()
+		if isProjectedRequest(ctx) {
+			displayURL = projectURL(displayURL, false)
+		}
+		c.hooks.OnRetry(ctx, RequestInfo{Method: req.Method, URL: displayURL, Attempt: attempt}, attempt+1, lastErr)
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}

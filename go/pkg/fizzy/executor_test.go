@@ -152,6 +152,9 @@ func TestExecutor_ForeignErrorPassesThroughUnchanged(t *testing.T) {
 	if n := f.count(); n != 3 {
 		t.Fatalf("three calls failing to send: %d executes, want 3", n)
 	}
+	if len(h.endErrs) != 3 {
+		t.Fatalf("OnRequestEnd saw %d errors, want 3", len(h.endErrs))
+	}
 	for i, e := range h.endErrs {
 		if e != foreign {
 			t.Fatalf("OnRequestEnd %d saw %T %v, want the executor's own error", i, e, e)
@@ -212,18 +215,44 @@ func TestExecutor_CancellationPropagatesUnwrapped(t *testing.T) {
 	}
 }
 
-// A timeout reported after the caller's context is done is the cancellation,
-// not a retryable network error.
-func TestExecutor_TimeoutPastCancellationIsNotRetryable(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	f := &fakeExecutor{respond: func(int, *ExecutorRequest) (*http.Response, error) {
+// The typed sentinels map even when the executor reports them past the
+// caller's deadline: the executor said which outcome it was.
+func TestExecutor_TypedSentinelsMapPastTheDeadline(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		code string
+	}{{ErrExecutorTimeout, CodeNetwork}, {ErrCacheMiss, CodeCacheMiss}} {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
+		f := &fakeExecutor{respond: func(int, *ExecutorRequest) (*http.Response, error) {
+			<-ctx.Done()
+			return nil, tc.err
+		}}
+		_, account := executorAccount(t, f)
+		_, _, err := account.Boards().List(ctx, "")
 		cancel()
-		return nil, ErrExecutorTimeout
-	}}
+		var e *Error
+		if !errors.As(err, &e) || e.Code != tc.code || !errors.Is(err, tc.err) {
+			t.Fatalf("%v past the deadline: got %T %v, want %s", tc.err, err, err, tc.code)
+		}
+	}
+}
+
+// A NoRetry operation is not idempotent to an executor, whatever its method.
+func TestExecutor_NoRetryOperationIsNotIdempotent(t *testing.T) {
+	f := &fakeExecutor{respond: always(204, "")} //nolint:bodyclose // the SDK closes each answer
 	_, account := executorAccount(t, f)
-	_, _, err := account.Boards().List(ctx, "")
-	if err != ErrExecutorTimeout {
-		t.Fatalf("got %T %v", err, err)
+	if _, err := account.Cards().Unpin(context.Background(), "5"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := account.Boards().Delete(context.Background(), "5"); err != nil {
+		t.Fatal(err)
+	}
+	unpin, del := f.reqs[0], f.reqs[1]
+	if unpin.Method != "DELETE" || unpin.OperationID != "UnpinCard" || unpin.Idempotent || unpin.RetryPolicy.MaxAttempts != 1 {
+		t.Fatalf("NoRetry DELETE: %s %s idempotent=%v policy=%+v", unpin.Method, unpin.OperationID, unpin.Idempotent, unpin.RetryPolicy)
+	}
+	if !del.Idempotent || del.RetryPolicy.MaxAttempts != DefaultMaxRetries {
+		t.Fatalf("plain DELETE: idempotent=%v policy=%+v", del.Idempotent, del.RetryPolicy)
 	}
 }
 
@@ -863,4 +892,104 @@ func TestDefaultExecutor_ObeysTheRequestsOptionsOverTheContexts(t *testing.T) {
 	if d.c.cache.Get(key) == nil || len(seen) != 1 || seen[0] != "" {
 		t.Fatalf("seen %q, stored %v", seen, d.c.cache.Get(key) != nil)
 	}
+}
+
+// testNewClient builds the clients of the redirect (#266) and signed-URL
+// (#268) tests; TestSecurityUnderTheDefaultExecutor swaps in
+// defaultExecutorClient to run the same tests through a wrapped default
+// executor.
+var testNewClient = NewClient
+
+// testNewClientIsDefaultStack reports whether testNewClient builds a client on
+// the default stack, rather than one wrapping the default executor.
+func testNewClientIsDefaultStack() bool { return !underDefaultExecutor }
+
+var underDefaultExecutor bool
+
+// defaultExecutorClient is NewClient(cfg, tokenProvider, opts...) as an app
+// that wraps the default executor builds it: the stack's options (transport,
+// HTTP client, cache, auth) go to the executor, the hooks to the client, the
+// rest to both.
+func defaultExecutorClient(cfg *Config, tokenProvider TokenProvider, opts ...ClientOption) *Client {
+	var stackOpts, clientOpts []ClientOption
+	for _, opt := range opts {
+		probe := &Client{}
+		opt(probe)
+		isStack := probe.httpOpts.Transport != nil || probe.httpClientSet || probe.cache != nil || probe.authStrategy != nil
+		if probe.hooks == nil {
+			stackOpts = append(stackOpts, opt)
+		}
+		if !isStack {
+			clientOpts = append(clientOpts, opt)
+		}
+	}
+	stackCfg, clientCfg := *cfg, *cfg
+	d := NewDefaultExecutor(&stackCfg, tokenProvider, stackOpts...)
+	return NewClient(&clientCfg, nil, append(clientOpts, WithExecutor(d))...)
+}
+
+// The redirect policy (#266) and the signed-URL redaction (#268) hold under a
+// client wrapping the default executor.
+func TestSecurityUnderTheDefaultExecutor(t *testing.T) {
+	testNewClient, underDefaultExecutor = defaultExecutorClient, true
+	t.Cleanup(func() { testNewClient, underDefaultExecutor = NewClient, false })
+	for name, test := range map[string]func(*testing.T){
+		"RedirectOffTheOriginIsRefusedWithNothingSentThere": TestRedirectOffTheOriginIsRefusedWithNothingSentThere,
+		"RedirectOnTheSameOriginIsFollowedWithCredentials":  TestRedirectOnTheSameOriginIsFollowedWithCredentials,
+		"RedirectToTheOriginWithUserinfoIsRefused":          TestRedirectToTheOriginWithUserinfoIsRefused,
+		"RedirectOffTheOriginAtTheHopLimitIsAUsageError":    TestRedirectOffTheOriginAtTheHopLimitIsAUsageError,
+		"RedirectDownToHTTPIsRefused":                       TestRedirectDownToHTTPIsRefused,
+		"RedirectToAnUnparsableLocationIsRefusedWithoutIt":  TestRedirectToAnUnparsableLocationIsRefusedWithoutIt,
+		"CallerAbsoluteURLRendersNoSignedURL":               TestCallerAbsoluteURLRendersNoSignedURL,
+		"CallerInsecureURLRendersNoSignedURL":               TestCallerInsecureURLRendersNoSignedURL,
+	} {
+		t.Run(name, test)
+	}
+}
+
+// The default executor's transport failures render as the default stack's do:
+// the diagnostic kept beneath the API origin, only the classification beneath
+// a caller's projected URL, and a retry hook that shows the projection. A
+// caller's URL on another origin never reaches an executor at all.
+func TestDefaultExecutor_NetworkErrorRendersNoSignedURL(t *testing.T) {
+	const origin = "https://127.0.0.1:1"
+	retries := &retryURLHooks{}
+	d := NewDefaultExecutor(&Config{BaseURL: origin}, &StaticTokenProvider{Token: "test"},
+		WithMaxJitter(time.Millisecond), WithHooks(retries))
+	// The request's policy, from the client's settings, is the one obeyed.
+	client := NewClient(&Config{BaseURL: origin}, nil, WithExecutor(d),
+		WithMaxRetries(2), WithBaseDelay(time.Millisecond), WithMaxJitter(time.Millisecond))
+
+	_, err := client.Get(context.Background(), "/x?sig=SECRETVALUE")
+	sdkErr := asError(t, err)
+	if sdkErr.Code != CodeNetwork || !strings.Contains(sdkErr.Hint, "connection refused") || strings.Contains(sdkErr.Hint, "SECRETVALUE") {
+		t.Fatalf("API-origin failure: %+v", sdkErr)
+	}
+
+	retries.urls = nil
+	signed := origin + "/rails/active_storage/disk/SECRETVALUE/file.txt"
+	_, err = client.Get(context.Background(), signed)
+	sdkErr = asError(t, err)
+	for _, text := range append(renderings(err), sdkErr.Hint) {
+		if strings.Contains(text, "SECRETVALUE") {
+			t.Errorf("the signed path leaked into %q", text)
+		}
+	}
+	if len(retries.urls) != 1 || retries.urls[0] != origin {
+		t.Fatalf("OnRetry URLs %q, want the projection once", retries.urls)
+	}
+
+	_, err = client.Get(context.Background(), "https://127.0.0.2:1/x?sig=SECRETVALUE")
+	if e := asError(t, err); e.Code != CodeUsage || strings.Contains(err.Error(), "SECRETVALUE") {
+		t.Fatalf("foreign origin: %v", err)
+	}
+}
+
+type retryURLHooks struct {
+	NoopHooks
+	urls []string
+}
+
+func (h *retryURLHooks) OnRetry(_ context.Context, info RequestInfo, _ int, _ error) {
+	h.urls = append(h.urls, info.URL)
 }
