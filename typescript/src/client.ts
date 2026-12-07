@@ -201,12 +201,13 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
   // rather than captured here, so test interceptors that patch it (MSW) apply.
   const transport: (request: Request) => Promise<Response> = customFetch ?? ((request) => globalThis.fetch(request));
   const send = sameOriginFetch(baseUrl, transport as typeof fetch);
+  const apiOrigin = new URL(baseUrl).origin;
   // The caller's headers and configure are applied to a copy of the request the
   // middleware built, just before it is sent (per-call options, bound to it by
   // the per-request binder): the built request keeps the SDK's own headers, so
   // a retry rebuilds from them and configure never sees its previous edits.
   const sendWithOptions = (request: Request): Promise<Response> =>
-    send(applyRequestOptions(request, requestOptionsFor(request)));
+    send(applyRequestOptions(request, requestOptionsFor(request), apiOrigin));
   const client = createClient<WirePaths>({ baseUrl, fetch: sendWithOptions });
 
   // Apply middleware in order: auth first, then hooks, then cache, then retry
@@ -226,7 +227,7 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
     // A retry that throws (a refused redirect) skips the later middlewares'
     // onResponse, and openapi-fetch's onError covers only the first fetch, so the
     // hooks middleware hears of it from here.
-    client.use(createRetryMiddleware(send, hooks, authStrategy, hooksMiddleware?.reportFailure));
+    client.use(createRetryMiddleware(send, apiOrigin, hooks, authStrategy, hooksMiddleware?.reportFailure));
   }
 
   const enhancedClient = client as FizzyClient;
@@ -263,7 +264,7 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
     });
     await authenticate(authStrategy, headers);
     const request = new Request(url, { headers, signal: requestOptions?.signal });
-    return send(applyRequestOptions(request, requestOptions));
+    return send(applyRequestOptions(request, requestOptions, apiOrigin));
   };
 
   // Lazy-initialized service cache
@@ -692,6 +693,7 @@ type FailureReporter = (options: { request: Request; error: unknown }) => void;
 
 function createRetryMiddleware(
   send: (request: Request) => Promise<Response>,
+  apiOrigin: string,
   hooks?: FizzyHooks,
   authStrategy?: AuthStrategy,
   onFailure?: FailureReporter,
@@ -775,7 +777,7 @@ function createRetryMiddleware(
             body,
             signal: request.signal,
           });
-          currentResponse = await send(applyRequestOptions(retryRequest, requestOptionsFor(request)));
+          currentResponse = await send(applyRequestOptions(retryRequest, requestOptionsFor(request), apiOrigin));
         }
 
         return currentResponse;

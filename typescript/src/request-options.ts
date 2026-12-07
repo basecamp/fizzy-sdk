@@ -236,6 +236,11 @@ export function callerHeaderNames(options: RequestOptions | undefined): string[]
  * header can change the representation the cache would store).
  */
 export function cacheStepsAside(options: RequestOptions | undefined): boolean {
+  return changesRequest(options);
+}
+
+/** Whether a call's options change the request sent: caller headers or configure. */
+function changesRequest(options: RequestOptions | undefined): boolean {
   return options?.configure !== undefined || callerHeaderNames(options).length > 0;
 }
 
@@ -290,10 +295,24 @@ export function requestCallInit(options: RequestOptions | undefined): RequestCal
  * SDK set there, and retry eligibility and the cache were decided for the
  * method, so either is refused as `usage` and nothing is sent. So is a
  * return that is neither undefined nor a Request.
+ *
+ * Caller headers and `configure` are applied only to a request on `origin`,
+ * the API origin. The request handed here is the one every client middleware
+ * left, and one added with `client.use()` can replace it with a request to
+ * anywhere: a call carrying either is then refused as `usage`, before
+ * `configure` runs and with nothing sent, so neither the caller's headers nor
+ * what `configure` would add leave the origin.
  */
-export function applyRequestOptions(request: Request, options: RequestOptions | undefined): Request {
+export function applyRequestOptions(request: Request, options: RequestOptions | undefined, origin: string): Request {
   if (!options) return request;
   const call = snapshotRequestOptions(options)!;
+  if (changesRequest(call) && new URL(request.url).origin !== origin) {
+    throw new FizzyError(
+      "usage",
+      `Request options with headers or configure apply only to requests on the API origin; this request goes to ${new URL(request.url).origin}`,
+      { hint: "A client middleware moved the request off the API origin; send it without per-call headers or configure." },
+    );
+  }
   const copy = new Request(request, { headers: new Headers(request.headers) });
   const headers = callerHeaders(call);
   if (headers) {

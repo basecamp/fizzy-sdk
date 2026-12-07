@@ -248,6 +248,37 @@ describe("per-call request options", () => {
     expect(h.wire).toHaveLength(1);
   });
 
+  describe("a client middleware that moves the request to another origin", () => {
+    // A client.use() middleware runs after the SDK's own and before the
+    // per-call binder, so the request the options would be applied to is its
+    // replacement, here carrying every header the SDK set (the credential too).
+    const rerouted = () => {
+      const h = harness([json(board(1))]);
+      const client = createFizzyClient({ accessToken: "t", baseUrl: BASE_URL, fetch: h.fetch });
+      client.use({ onRequest: ({ request }) => new Request(request.url.replace(ORIGIN, EVIL), request) });
+      return { h, client };
+    };
+
+    it("refuses a call carrying caller headers as usage, with nothing sent anywhere", async () => {
+      const { h, client } = rerouted();
+      const err = await refusal(client.boards.get("1", { headers: { "X-Tag": "secret" } }));
+      expect(err.code).toBe("usage");
+      expect(err.message).toContain(EVIL);
+      expect(h.transport).toHaveLength(0);
+      expect(h.wire).toHaveLength(0);
+    });
+
+    it("refuses a call carrying configure as usage, before configure runs, with nothing sent anywhere", async () => {
+      const { h, client } = rerouted();
+      let configured = 0;
+      const err = await refusal(client.boards.get("1", { configure: (r) => { configured++; r.headers.set("X-Key", "k"); } }));
+      expect(err.code).toBe("usage");
+      expect(configured).toBe(0);
+      expect(h.transport).toHaveLength(0);
+      expect(h.wire).toHaveLength(0);
+    });
+  });
+
   it("sends the headers it validated, even when the caller mutates its object mid-call", async () => {
     const h = harness([
       () => HttpResponse.json([board(1)], { headers: { Link: `</999/boards.json?page=2>; rel="next"` } }),
