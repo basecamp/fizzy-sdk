@@ -24,7 +24,8 @@ export type ErrorCode =
   | "ambiguous"
   | "network"
   | "api_error"
-  | "usage";
+  | "usage"
+  | "cache_miss";
 
 /**
  * Options for creating a FizzyError.
@@ -54,7 +55,40 @@ const EXIT_CODES: Record<ErrorCode, number> = {
   api_error: 7,
   ambiguous: 8,
   validation: 9,
+  cache_miss: 11, // A cache-only read found nothing; not retryable (basecamp-sdk's code)
 };
+
+/**
+ * Responses that answered a request carrying `Cache-Control: only-if-cached`,
+ * marked where the request goes out, from the headers actually sent (after
+ * the caller's headers and `configure`). A 504 among them is RFC 9111's
+ * "nothing stored" answer, which maps to `cache_miss` and is never retried.
+ */
+const onlyIfCachedResponses = new WeakSet<Response>();
+
+/** True when `headers` carries the `only-if-cached` request directive. */
+export function carriesOnlyIfCached(headers: Headers): boolean {
+  const value = headers.get("Cache-Control");
+  if (!value) return false;
+  return value
+    .split(",")
+    .some((directive) => directive.split("=")[0]!.trim().toLowerCase() === "only-if-cached");
+}
+
+/**
+ * Records that `response` answered a request whose headers were `sent`, so the
+ * status mapper and the retry loops can tell an only-if-cached 504 apart.
+ * Returns the response.
+ */
+export function noteCacheDirective(sent: Headers, response: Response): Response {
+  if (carriesOnlyIfCached(sent)) onlyIfCachedResponses.add(response);
+  return response;
+}
+
+/** A 504 answering an only-if-cached request: a cache miss, never retried. */
+export function isOnlyIfCachedMiss(response: Response): boolean {
+  return response.status === 504 && onlyIfCachedResponses.has(response);
+}
 
 /**
  * Structured error class for Fizzy API errors.
@@ -215,6 +249,19 @@ export async function errorFromResponse(
     case 400:
     case 422:
       return new FizzyError("validation", message, { httpStatus, hint, requestId });
+    case 504:
+      // A 504 answering only-if-cached is RFC 9111's "nothing stored", not a
+      // gateway failure: the request asked not to reach the origin, so a
+      // resend cannot change the answer.
+      if (onlyIfCachedResponses.has(response)) {
+        return new FizzyError("cache_miss", message, {
+          httpStatus,
+          retryable: false,
+          hint: "Nothing is cached for this request; read it without only-if-cached to fetch it.",
+          requestId,
+        });
+      }
+      return new FizzyError("api_error", message, { httpStatus, retryable: true, hint, requestId });
     default: {
       const retryable = httpStatus >= 500 && httpStatus < 600;
       return new FizzyError("api_error", message, {

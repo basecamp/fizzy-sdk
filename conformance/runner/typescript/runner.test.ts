@@ -169,7 +169,7 @@ function resolveHeaders(headers: Record<string, string> | undefined): Record<str
 
 // request_options.json pins that options reach every retry attempt, so the
 // SDK must retry there.
-const RETRY_ENABLED_FILES = new Set(["retry.json", "idempotency.json", "error-mapping.json", "status-codes.json", "request_options.json"]);
+const RETRY_ENABLED_FILES = new Set(["retry.json", "idempotency.json", "error-mapping.json", "status-codes.json", "request_options.json", "executor.json"]);
 
 /**
  * A case carrying configOverrides.maxRetries decides for itself and wins over
