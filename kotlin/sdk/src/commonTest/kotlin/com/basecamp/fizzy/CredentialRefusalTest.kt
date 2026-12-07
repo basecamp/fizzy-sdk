@@ -8,6 +8,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 
 /**
@@ -43,7 +44,9 @@ class CredentialRefusalTest {
     }
 
     private fun strategies(): List<Pair<String, FizzyClientBuilder.() -> Unit>> = listOf(
-        "bearer" to { accessToken("x\n$secret") },
+        "bearer LF" to { accessToken("x\n$secret") },
+        "bearer NUL" to { accessToken("x\u0000$secret") },
+        "bearer SOH" to { accessToken("x\u0001$secret") },
         "cookie" to { auth(CookieAuth("x\r\n$secret")) },
     )
 
@@ -64,6 +67,7 @@ class CredentialRefusalTest {
                 client.httpClient.requestWithRetry(HttpMethod.Get, "http://localhost:3000/boards")
             }
             assertNull(e.cause, "$name: the refusal keeps no cause")
+            assertNull(e.httpStatus, "$name: nothing was sent, so there is no status")
             assertNoSecret(e, "$name: thrown error")
             spy.errors.forEach { assertNoSecret(it, "$name: RequestResult.error") }
 
@@ -92,5 +96,38 @@ class CredentialRefusalTest {
         }
         assertFalse(e is FizzyException.Auth, "a provider's failure is not a refused header: $e")
         client.close()
+    }
+
+    // A provider whose own request Ktor refused is not taken for a refused
+    // credential either: only BearerAuth's header write is judged, so the
+    // provider's failure is classified as any other provider failure is. Its
+    // header may be a credential of the provider's own, so Ktor's quoting of it
+    // reaches neither the error nor the hooks.
+    @Test
+    fun aProvidersOwnKtorRefusalIsNotTakenForARefusedHeader() = runTest {
+        val thrown = listOf<Pair<String, () -> Throwable>>(
+            "direct" to { IllegalHeaderValueException("Basic x\n$secret", 7) },
+            "wrapped" to { IllegalStateException("Token lookup failed", IllegalHeaderValueException("Basic x\n$secret", 7)) },
+        )
+        for ((name, failure) in thrown) {
+            val spy = EndSpy()
+            val client = FizzyClient {
+                accessToken { throw failure() }
+                baseUrl = "http://localhost:3000"
+                enableRetry = false
+                hooks = spy
+                engine = MockEngine { respond("[]", HttpStatusCode.OK) }
+            }
+
+            val e = assertFailsWith<FizzyException>(name) {
+                client.httpClient.requestWithRetry(HttpMethod.Get, "http://localhost:3000/boards")
+            }
+            assertFalse(e is FizzyException.Auth, "$name: a provider's failure is not a refused header: $e")
+            assertNoSecret(e, "$name: thrown error")
+            assertEquals(1, spy.errors.size, name)
+            assertNotNull(spy.errors.single(), "$name: the hook sees the failure")
+            assertNoSecret(spy.errors.single(), "$name: RequestResult.error")
+            client.close()
+        }
     }
 }

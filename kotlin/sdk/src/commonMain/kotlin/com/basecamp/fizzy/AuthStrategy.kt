@@ -1,6 +1,7 @@
 package com.basecamp.fizzy
 
 import io.ktor.client.request.*
+import io.ktor.http.IllegalHeaderValueException
 
 /**
  * Controls how authentication is applied to HTTP requests.
@@ -26,6 +27,28 @@ fun interface AuthStrategy {
 class BearerAuth(private val tokenProvider: TokenProvider) : AuthStrategy {
     override suspend fun authenticate(request: HttpRequestBuilder) {
         val token = tokenProvider.accessToken()
-        request.header("Authorization", "Bearer $token")
+        // Only the header write is judged: what the provider throws, Ktor's
+        // own refusal of a header in a request it makes included, goes on as
+        // it was.
+        refusingUnsendableValue { request.header("Authorization", "Bearer $token") }
+    }
+}
+
+/**
+ * Runs [write], refusing a header value Ktor cannot send without the value. Ktor
+ * refuses a control character in a header value with an IllegalHeaderValueException
+ * that keeps the value and quotes it in its message, and a credential is exactly what
+ * a strategy sets, so that refusal becomes an auth error that names no value, keeps
+ * no cause and has no status: nothing was sent, so it is not taken for a 401.
+ */
+internal inline fun refusingUnsendableValue(write: () -> Unit) {
+    try {
+        write()
+    } catch (refused: IllegalHeaderValueException) {
+        throw FizzyException.Auth(
+            "auth strategy set a header that is not a valid header value",
+            "Check the access token or session value for a stray control character",
+            httpStatus = null,
+        )
     }
 }

@@ -338,7 +338,8 @@ module Fizzy
 
       failure = nil
       result = begin
-        response = @faraday.run_request(method, url, body, request_headers) do |req|
+        headers = authenticated_headers(info, start_time)
+        response = @faraday.run_request(method, url, body, headers) do |req|
           req.params.merge!(params) if params.any?
         end
 
@@ -371,21 +372,53 @@ module Fizzy
       end
     end
 
+    # request_headers, with a failure to build them (the SDK's refusal of a
+    # value, a token provider's own error) reported to on_request_end, so the
+    # request's start is paired with its end. Re-raised as it was. A Faraday
+    # error (a provider fetching its token over Faraday) is left to the
+    # caller's rescue, which maps, scrubs and reports it as it maps any
+    # transport failure of the request.
+    def authenticated_headers(info, start_time)
+      request_headers
+    rescue Faraday::Error
+      raise
+    rescue StandardError => e
+      duration = Process.clock_gettime(Process::CLOCK_MONOTONIC) - start_time
+      @hooks.on_request_end(info, RequestResult.new(duration: duration, error: e))
+      raise
+    end
+
     def request_headers
       headers = {
         "User-Agent" => USER_AGENT,
         "Accept" => "application/json"
       }
+      before = headers.dup
       @auth_strategy.authenticate(headers)
       # Net::HTTP refuses a header value carrying CR or LF with an ArgumentError
-      # that quotes the value, and a credential is exactly what a strategy sets,
-      # so the refusal is raised here, without it.
-      if headers.each_value.any? { |value| value.to_s.match?(/[\r\n]/) }
-        raise Fizzy::AuthError.new("auth strategy set a header that is not a valid header value")
+      # that quotes the whole value, and sends a NUL as it is; a credential is
+      # exactly what a strategy sets. So a value the strategy added or changed
+      # that carries CR, LF or NUL is refused here first, as an auth error that
+      # names no value, keeps no cause and has no status: nothing was sent, so
+      # there is no 401 to refresh on.
+      # An array is judged as Faraday sends it, joined.
+      if headers.any? { |name, value| before[name] != value && sent_form(value).b.match?(UNSENDABLE_VALUE) }
+        # cause: nil, or a refusal raised while the caller rescues something
+        # would take that as Ruby's own cause.
+        raise Fizzy::AuthError.new("auth strategy set a header that is not a valid header value", \
+          hint: "Check the access token or session value for a stray control character", http_status: nil), cause: nil
       end
 
       headers
     end
+
+    # A header value as Faraday writes it: an array joined with ", ".
+    def sent_form(value)
+      value.respond_to?(:to_ary) ? value.to_ary.join(", ") : value.to_s
+    end
+
+    # What request_headers refuses in a value the auth strategy set.
+    UNSENDABLE_VALUE = /[\r\n\0]/n
 
     def single_request_raw(method, url, body:, content_type:, attempt:)
       info = RequestInfo.new(method: method.to_s.upcase, url: url, attempt: attempt)
@@ -395,7 +428,7 @@ module Fizzy
 
       failure = nil
       result = begin
-        headers = request_headers.merge("Content-Type" => content_type)
+        headers = authenticated_headers(info, start_time).merge("Content-Type" => content_type)
         response = @faraday.run_request(method, url, body, headers)
 
         duration = Process.clock_gettime(Process::CLOCK_MONOTONIC) - start_time

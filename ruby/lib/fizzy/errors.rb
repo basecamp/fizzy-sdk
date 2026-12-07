@@ -161,13 +161,14 @@ module Fizzy
   end
 
   # Raised when authentication fails (401).
+  # A credential the SDK refused before sending it has no status (http_status: nil).
   class AuthError < Error
-    def initialize(message = "Authentication required", hint: nil, cause: nil)
+    def initialize(message = "Authentication required", hint: nil, cause: nil, http_status: 401)
       super(
         code: ErrorCode::AUTH,
         message: message,
         hint: hint || "Check your access token or session cookie",
-        http_status: 401,
+        http_status: http_status,
         cause: cause
       )
     end

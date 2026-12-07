@@ -316,4 +316,37 @@ class RedirectTest {
         assertEquals(1, sent.size)
         client.close()
     }
+
+    // https to http on the same host is a different origin, so it is refused as any
+    // other hop off the origin is: on the first hop or a later one, and before a 307 or
+    // 308 could resend the body in plaintext (basecamp/basecamp-sdk#1178).
+    @Test
+    fun aRedirectDownToHttpIsRefusedOnAnyHop() = runTest {
+        for (status in listOf(HttpStatusCode.MovedPermanently, HttpStatusCode.Found, HttpStatusCode.TemporaryRedirect, HttpStatusCode.PermanentRedirect)) {
+            for (laterHop in listOf(false, true)) {
+                val label = "${status.value}${if (laterHop) " on a later hop" else ""}"
+                val sent = mutableListOf<HttpRequestData>()
+                val client = FizzyClient {
+                    accessToken("bearer-secret")
+                    baseUrl = "https://fizzy.do"
+                    engine = MockEngine { request ->
+                        sent += request
+                        val location = if (laterHop && request.url.encodedPath == "/999/boards/abc123") {
+                            "/999/boards/moved"
+                        } else {
+                            "http://fizzy.do/999/boards/abc123?sig=1"
+                        }
+                        respond("", status, headersOf(HttpHeaders.Location, location))
+                    }
+                }
+                val ex = assertFailsWith<FizzyException.Usage>(label) { client.forAccount("999").boards.get("abc123") }
+                assertTrue(sent.all { it.url.protocol == URLProtocol.HTTPS }, "$label: sent ${sent.map { it.url }}")
+                assertEquals(if (laterHop) 2 else 1, sent.size, label)
+                assertFalse(ex.retryable, label)
+                assertTrue(ex.message!!.contains("http://fizzy.do"), "$label: ${ex.message}")
+                assertFalse(ex.message!!.contains("sig"), "$label: ${ex.message}")
+                client.close()
+            }
+        }
+    }
 }

@@ -3,6 +3,7 @@ package com.basecamp.fizzy
 import io.ktor.client.network.sockets.ConnectTimeoutException
 import io.ktor.client.network.sockets.SocketTimeoutException
 import io.ktor.client.plugins.HttpRequestTimeoutException
+import io.ktor.http.IllegalHeaderValueException
 import io.ktor.http.Url
 
 /**
@@ -32,6 +33,14 @@ internal fun redactTransportError(
         displayUrl(url)
     } else {
         displayOrigin(url)
+    }
+    // Ktor's refusal of a header value quotes the value whole. One that reaches here
+    // was not the SDK's own credential write (that is refused as an auth error before
+    // anything is sent): a token provider's own request, say, whose header may well be
+    // a credential of its own. Found anywhere in the cause chain, since a provider may
+    // wrap it, the whole failure is rebuilt with a fixed message and no cause.
+    if (generateSequence(e) { it.cause }.take(16).any { it is IllegalHeaderValueException }) {
+        return IllegalArgumentException("a header value was refused as not a valid header value")
     }
     return when (e) {
         is HttpRequestTimeoutException -> HttpRequestTimeoutException(shown, timeoutMillis)

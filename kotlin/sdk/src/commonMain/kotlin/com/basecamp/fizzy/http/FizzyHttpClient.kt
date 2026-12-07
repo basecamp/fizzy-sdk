@@ -34,15 +34,18 @@ internal class FizzyHttpClient(
      * Runs the auth strategy on [request]. Ktor refuses a header value carrying a control
      * character with an IllegalHeaderValueException that keeps the value and quotes it in its
      * message, and a credential is exactly what a strategy sets, so the refusal is passed on
-     * without it, and without the exception as its cause. Only that refusal: anything else
-     * the strategy or its token provider throws goes on as it was.
+     * without it, without the exception as its cause, and without a status. Only that refusal:
+     * anything else the strategy or its token provider throws goes on as it was.
+     *
+     * [BearerAuth] judges its own header write, so a provider's failure, Ktor's refusal of a
+     * header in a request the provider makes included, is never taken for it. A custom
+     * strategy is judged whole: the SDK cannot tell its header writes from anything else in
+     * it that Ktor refuses.
      */
     private suspend fun authenticate(request: HttpRequestBuilder) {
-        try {
-            authStrategy.authenticate(request)
-        } catch (refused: IllegalHeaderValueException) {
-            throw FizzyException.Auth("auth strategy set a header that is not a valid header value")
-        }
+        val strategy = authStrategy
+        if (strategy is BearerAuth) strategy.authenticate(request)
+        else refusingUnsendableValue { strategy.authenticate(request) }
     }
 
     /**

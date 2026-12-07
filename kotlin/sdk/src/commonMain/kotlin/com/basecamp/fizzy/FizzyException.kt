@@ -40,13 +40,26 @@ sealed class FizzyException(
     /** Exit code for CLI applications (matches Go/TS/Ruby SDKs). */
     val exitCode: Int get() = exitCodeFor(code)
 
-    /** Authentication error (401). */
-    class Auth(
-        message: String = "Authentication required",
-        hint: String? = "Check your access token or session cookie",
-        requestId: String? = null,
-        cause: Throwable? = null,
-    ) : FizzyException(message, CODE_AUTH, hint, 401, false, requestId, cause)
+    /** Authentication error (401), or a credential refused before it was sent (no status). */
+    class Auth : FizzyException {
+        /**
+         * Kept explicit: the primary constructor this class had, all of whose parameters
+         * had defaults, gave JVM callers a no-argument constructor, and a secondary
+         * constructor does not.
+         */
+        constructor() : this("Authentication required")
+
+        constructor(
+            message: String = "Authentication required",
+            hint: String? = "Check your access token or session cookie",
+            requestId: String? = null,
+            cause: Throwable? = null,
+        ) : super(message, CODE_AUTH, hint, 401, false, requestId, cause)
+
+        /** A credential refused before it was sent, which has no status (null). */
+        internal constructor(message: String, hint: String?, httpStatus: Int?) :
+            super(message, CODE_AUTH, hint, httpStatus, false, null, null)
+    }
 
     /** Forbidden error (403). */
     class Forbidden(
