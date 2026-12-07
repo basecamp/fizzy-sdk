@@ -21,6 +21,7 @@ import { ETagCache, type CacheEntry, type CachedPageHeaders } from "./cache/etag
 import { CONTINUED_OPERATION } from "./services/base.js";
 import {
   applyRequestOptions,
+  bindRequestOptions,
   markSdkClient,
   cacheStepsAside,
   deferUntilOptions,
@@ -202,15 +203,17 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
   // each hop handed to the transport. globalThis.fetch is resolved per request
   // rather than captured here, so test interceptors that patch it (MSW) apply.
   const transport: (request: Request) => Promise<Response> = customFetch ?? ((request) => globalThis.fetch(request));
-  const send = sameOriginFetch(baseUrl, transport as typeof fetch);
   const apiOrigin = new URL(baseUrl).origin;
+  // Each hop of every request, redirect hops included, gets the call's caller
+  // headers and configure applied to the SDK's own request just before it is
+  // sent (redirect.ts), so configure sees each hop's URL.
+  const send = sameOriginFetch(baseUrl, transport as typeof fetch, (request) =>
+    applyRequestOptions(request, requestOptionsFor(request), apiOrigin));
   // The caller's headers and configure are applied to a copy of the request the
   // middleware built, just before it is sent (per-call options, bound to it by
   // the per-request binder): the built request keeps the SDK's own headers, so
   // a retry rebuilds from them and configure never sees its previous edits.
-  const sendWithOptions = (request: Request): Promise<Response> =>
-    send(applyRequestOptions(request, requestOptionsFor(request), apiOrigin));
-  const client = createClient<WirePaths>({ baseUrl, fetch: sendWithOptions });
+  const client = createClient<WirePaths>({ baseUrl, fetch: send });
 
   // Apply middleware in order: auth first, then hooks, then cache, then retry
   client.use(createAuthMiddleware(authStrategy, userAgent, requestTimeoutMs, apiOrigin));
@@ -267,7 +270,8 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
     });
     await authenticate(authStrategy, headers);
     const request = new Request(url, { headers, signal: requestOptions?.signal });
-    return send(applyRequestOptions(request, requestOptions, apiOrigin));
+    bindRequestOptions(request, requestOptions);
+    return send(request);
   };
 
   // Lazy-initialized service cache
@@ -798,7 +802,8 @@ function createRetryMiddleware(
             body,
             signal: request.signal,
           });
-          currentResponse = await send(applyRequestOptions(retryRequest, requestOptionsFor(request), apiOrigin));
+          bindRequestOptions(retryRequest, requestOptionsFor(request));
+          currentResponse = await send(retryRequest);
         }
 
         return currentResponse;
