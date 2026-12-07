@@ -21,6 +21,7 @@ import { ETagCache, type CacheEntry, type CachedPageHeaders } from "./cache/etag
 import { CONTINUED_OPERATION } from "./services/base.js";
 import {
   applyRequestOptions,
+  markSdkClient,
   cacheStepsAside,
   deferUntilOptions,
   requestOptionsFor,
@@ -284,6 +285,8 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
 
   // Expose fetchPage and hooks for service internals
   (enhancedClient as unknown as Record<string, unknown>).__fetchPage = fetchPage;
+  // A service over this client applies a call's headers and configure.
+  markSdkClient(enhancedClient);
   (enhancedClient as unknown as Record<string, unknown>).__hooks = hooks;
 
   // Register all generated services as lazy accessors
