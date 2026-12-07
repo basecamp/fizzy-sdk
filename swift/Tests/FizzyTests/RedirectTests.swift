@@ -386,6 +386,78 @@ struct RedirectTests {
         #expect(seen.paths.count == 3)
     }
 
+    /// An app's executor wrapping a `DefaultExecutor`: it rewrites one header and
+    /// hands the request on, as a logging or routing wrapper would.
+    struct Wrapper: RequestExecutor {
+        let inner: DefaultExecutor
+        let header: (name: String, value: String)?
+
+        func execute(_ request: ExecutorRequest) async throws -> ExecutorResponse {
+            let request = header.map { request.settingHeader($0.name, $0.value) } ?? request
+            return try await inner.execute(request)
+        }
+    }
+
+    static func executorRequest(_ origin: String, options: RequestOptions, headers: [String: String] = [:]) -> ExecutorRequest {
+        ExecutorRequest(
+            operation: OperationInfo(service: "Boards", operation: "GetBoard", resourceType: "board", isMutation: false),
+            method: "GET", url: URL(string: "\(origin)/999/boards/abc123")!,
+            headers: ["User-Agent": "redirect-tests/1.0", "Accept": "application/json"].merging(headers) { $1 },
+            idempotent: true, requestOptions: options)
+    }
+
+    /// The default executor sends through the same stack, so a same-origin hop
+    /// its `URLSessionTransport` follows gets `configure` again over the hop's
+    /// own URL, from the SDK's request: the stamp is the hop's alone, not the
+    /// first request's carried over or added to.
+    @Test("A redirect hop under a wrapped DefaultExecutor gets configure again")
+    func reappliesConfigureOnAHopUnderAWrappedDefaultExecutor() async throws {
+        let api = try Listener { head in
+            head.hasPrefix("GET /999/boards/abc123 ") ? Self.found("/999/boards/moved") : Self.ok(Self.board)
+        }
+        defer { api.stop() }
+
+        let seen = Seen()
+        let options = RequestOptions { request in
+            seen.record(request.url)
+            // addValue, so a stamp left from the first request would show as a list.
+            request.addValue("\(request.httpMethod ?? "GET") \(request.url?.path ?? "")", forHTTPHeaderField: "X-Stamp")
+        }
+        let inner = DefaultExecutor(
+            accessToken: "bearer-secret", userAgent: "redirect-tests/1.0", config: FizzyConfig(baseURL: api.origin))
+        let response = try await Wrapper(inner: inner, header: nil).execute(Self.executorRequest(api.origin, options: options))
+
+        #expect(response.status == 200)
+        let requests = api.requests
+        try #require(requests.count == 2, "\(requests)")
+        #expect(seen.paths == ["/999/boards/abc123", "/999/boards/moved"])
+        #expect(requests.map { Self.header("X-Stamp", in: $0) } == ["GET /999/boards/abc123", "GET /999/boards/moved"])
+    }
+
+    /// A hop re-applies the header set the attempt applied, the executor
+    /// request's as the wrapper left it, not the request options' own: a value
+    /// the wrapper changed holds on the hop as it held on the first request.
+    @Test("A redirect hop under a wrapped DefaultExecutor keeps the wrapper's header")
+    func keepsTheWrappersHeaderOnAHop() async throws {
+        let api = try Listener { head in
+            head.hasPrefix("GET /999/boards/abc123 ") ? Self.found("/999/boards/moved") : Self.ok(Self.board)
+        }
+        defer { api.stop() }
+
+        let options = RequestOptions(headers: ["X-Trace": "caller-trace"]) { request in
+            request.setValue("configured", forHTTPHeaderField: "X-Configured")
+        }
+        let inner = DefaultExecutor(
+            accessToken: "bearer-secret", userAgent: "redirect-tests/1.0", config: FizzyConfig(baseURL: api.origin))
+        _ = try await Wrapper(inner: inner, header: ("X-Trace", "wrapper-trace"))
+            .execute(Self.executorRequest(api.origin, options: options, headers: ["X-Trace": "caller-trace"]))
+
+        let requests = api.requests
+        try #require(requests.count == 2, "\(requests)")
+        #expect(requests.map { Self.header("X-Trace", in: $0) } == ["wrapper-trace", "wrapper-trace"])
+        #expect(requests.map { Self.header("X-Configured", in: $0) } == ["configured", "configured"])
+    }
+
     @Test("A same-origin redirect carrying userinfo is refused, the userinfo unnamed")
     func refusesASameOriginRedirectCarryingCredentials() async throws {
         let api = try Listener { head in
