@@ -59,3 +59,68 @@ an existing `Transport` keeps compiling and ignores the values.
 - Neither headers nor `configure` cross an origin: `URLSessionTransport`
   never follows a redirect off the API origin, and the SDK refuses one a custom
   transport hands back.
+
+## Request executor
+
+To own how requests are sent (your own auth, retry, cache, a shared
+`URLSession`), give the client a `RequestExecutor`:
+
+```swift
+struct AppExecutor: RequestExecutor {
+    func execute(_ request: ExecutorRequest) async throws -> ExecutorResponse {
+        // request.method, .url, .headers (the complete set), .body,
+        // .idempotent, .retryPolicy, .operation, .requestOptions
+        ...
+    }
+}
+
+let client = try FizzyClient(executor: AppExecutor(), userAgent: "my-app/1.0")
+```
+
+- Each request, each page of a walk included, is exactly one `execute`. The
+  SDK does no auth, retry, ETag caching or redirect handling around it, and
+  request hooks fire once per `execute`. `retryPolicy` is advice: an
+  executor that retries should retry only `idempotent` requests, and a
+  follow-up page carries one attempt.
+- `ExecutorRequest.headers` is the whole set to send: set each one, don't
+  append to headers your HTTP stack adds itself. They carry no
+  `Authorization`; the executor adds its own.
+- Return every final response, whatever its status (200 to 599; anything
+  else is `FizzyError.usage`). The SDK maps a non-2xx status to its error as
+  it does for its own stack, and a 504 to a request carrying
+  `Cache-Control: only-if-cached` to `FizzyError.cacheMiss`.
+- Errors you throw reach the caller unchanged, the same instance. Three are
+  read: `ExecutorError.cacheMiss` becomes `FizzyError.cacheMiss` (never
+  retried, exit code 11), `ExecutorError.timedOut` becomes a retryable
+  `FizzyError.network`, and cancellation (`CancellationError`,
+  `URLError.cancelled`) becomes `CancellationError`.
+- `RequestOptions.configure` is refused (there is no `URLRequest`); its
+  `headers` and values reach the executor on the request. A client on an
+  executor refuses `enableCache` at construction: the ETag cache belongs to
+  the default stack.
+- `DefaultExecutor` is the SDK's own stack (auth, retry, ETag cache) as an
+  executor, to wrap rather than replace:
+
+  ```swift
+  let inner = DefaultExecutor(accessToken: token, userAgent: "my-app/1.0")
+  let client = try FizzyClient(executor: Logging(inner), userAgent: "my-app/1.0")
+  ```
+
+- `MagicLinkFlow(userAgent:executor:)` sends the sign-in through an
+  executor too; the flow's cookie rides on each request's `Cookie` header.
+
+### Checking an executor
+
+The `FizzyExecutorConformance` library runs the contract against your
+executor over a loopback server on 127.0.0.1, with no test framework:
+
+```swift
+import FizzyExecutorConformance
+
+let report = await ExecutorConformance.run(AppExecutor())
+#expect(report.passed, "\(report)")
+```
+
+Its cases: sends-as-given, statuses-pass-through, non-idempotent-once,
+cache-miss, revalidation, streaming-body, cancellation and
+errors-pass-through.
