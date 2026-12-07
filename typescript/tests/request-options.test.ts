@@ -819,3 +819,20 @@ describe("configure on a redirected request", () => {
     expect(h.wire.map((w) => new URL(w.url).origin)).toEqual([ORIGIN]);
   });
 });
+
+describe("a relative redirect after configure moved the path", () => {
+  it("resolves against the URL the hop was sent to", async () => {
+    const h = harness([
+      () => new HttpResponse(null, { status: 302, headers: { Location: "2" } }),
+      json(board(2)),
+    ]);
+    const client = createFizzyClient({ accessToken: "t", baseUrl: BASE_URL, fetch: h.fetch });
+    const found = await client.boards.get("1", {
+      configure: (request) => request.url.endsWith("/boards/1")
+        ? new Request(request.url.replace("/boards/1", "/boards/moved/1"), { headers: request.headers })
+        : undefined,
+    });
+    expect(found.id).toBe("2");
+    expect(h.wire.map((w) => new URL(w.url).pathname)).toEqual(["/999/boards/moved/1", "/999/boards/moved/2"]);
+  });
+});

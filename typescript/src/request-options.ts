@@ -49,7 +49,7 @@ export interface RequestOptions {
    */
   readonly headers?: Readonly<Record<string, string>>;
   /**
-   * Runs on every attempt, redirect-free send and page, after the SDK's last
+   * Runs on every attempt, redirect hop and page, after the SDK's last
    * word on the request (auth, User-Agent, caller headers), just before it is
    * handed to the transport. Mutate the request in place, or return a
    * replacement; a replacement to another origin or with another method, or a
