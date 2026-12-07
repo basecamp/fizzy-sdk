@@ -465,7 +465,7 @@ export abstract class BaseService {
   }
 }
 
-type FetchPage = (url: string, requestOptions?: RequestOptions) => Promise<Response>;
+type FetchPage = (url: string, requestOptions?: RequestOptions, operation?: OperationInfo) => Promise<Response>;
 
 /**
  * The follow-up page fetch of the client `client` belongs to, for a service
