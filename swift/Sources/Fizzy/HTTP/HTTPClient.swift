@@ -94,23 +94,23 @@ package final class HTTPClient: Sendable {
             request.setValue(revalidating.etag, forHTTPHeaderField: "If-None-Match")
         }
 
-        // Then the caller's headers, over the SDK's (owned ones were refused
-        // above). A re-authentication on retry touches only what the auth
-        // strategy sets, so they ride every attempt.
-        requestOptions.applyHeaders(to: &request)
-
         // Retry loop
         let maxAttempts = max(config.enableRetry ? effectiveConfig.maxAttempts : 1, 1)
 
         for attempt in 1...maxAttempts {
             let info = RequestInfo(method: method, url: url, attempt: attempt)
 
-            // configure runs last, on every attempt, over the SDK's copy (so
-            // it never sees its own previous edit). Applied before the start
-            // hook and outside the do/catch below: a configure that moved the
-            // origin or the method is a usage error, not a transport failure
-            // to retry, and no attempt was started.
-            let outgoing = try requestOptions.configured(request)
+            // Each attempt starts from the SDK's copy, re-authenticated on a
+            // retry: then the caller's headers over it (owned ones were
+            // refused above), so a header the auth strategy set again cannot
+            // displace a same-named caller header on a later attempt; then
+            // configure, last, so it never sees its own previous edit.
+            // Applied before the start hook and outside the do/catch below: a
+            // configure that moved the origin or the method is a usage error,
+            // not a transport failure to retry, and no attempt was started.
+            var withCallerHeaders = request
+            requestOptions.applyHeaders(to: &withCallerHeaders)
+            let outgoing = try requestOptions.configured(withCallerHeaders)
 
             // Notify hooks
             safeInvokeHooks { $0.onRequestStart(info) }
