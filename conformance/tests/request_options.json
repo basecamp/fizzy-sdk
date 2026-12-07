@@ -418,6 +418,61 @@
     ]
   },
   {
+    "name": "A client-scoped read carries request options",
+    "description": "Per-call request options on an operation outside any account (the identity, session, device and access-token services). It carries the caller's header and the probe value like an account-scoped one. Rust attaches options to its Client scope for these.",
+    "operation": "GetMyIdentity",
+    "method": "GET",
+    "path": "/my/identity.json",
+    "requestOptions": {
+      "headers": {
+        "X-Request-Tag": "tag-identity"
+      },
+      "probe": "identity"
+    },
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "id": "1",
+          "name": "Test User",
+          "email_address": "test@example.com",
+          "accounts": []
+        }
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 1
+      },
+      {
+        "type": "requestPath",
+        "expected": "/my/identity.json"
+      },
+      {
+        "type": "headerInjected",
+        "path": "X-Request-Tag",
+        "expected": "tag-identity",
+        "index": 0
+      },
+      {
+        "type": "headerInjected",
+        "path": "X-Conformance-Probe",
+        "expected": "identity",
+        "index": 0
+      },
+      {
+        "type": "noError"
+      }
+    ],
+    "tags": [
+      "request-options"
+    ]
+  },
+  {
     "name": "A caller Authorization header is refused before any request",
     "description": "Per-call request options, owned headers. Authorization is the SDK's; a caller header naming it is a usage error raised before anything is sent, never silently dropped or silently allowed to replace the bearer token. The lower-case spelling pins the case-insensitive comparison.",
     "operation": "ListBoards",
