@@ -123,6 +123,9 @@ pub enum Refusal {
 }
 
 /// The error every SDK call can answer with.
+// Each flag is an independent fact a caller asks about by name; an enum of them would
+// make no combination clearer.
+#[allow(clippy::struct_excessive_bools)]
 pub struct Error {
     code: ErrorCode,
     message: String,

@@ -19,6 +19,22 @@ what a Rust consumer needs to know before upgrading.
   are refused as `usage` before anything is sent, as is a `configure` that moves the origin or
   method. `HttpClient` gains `send_with_options`, which defaults to `send`. A call with a caller
   header or `configure` bypasses the `ETag` cache.
+- A request executor: `ClientBuilder::executor` sends every API request through an app's own
+  `RequestExecutor` once, with no credentials, retries, redirects or cache of the SDK's, and maps
+  the answer as the SDK maps its own. `Client::default_executor()` hands out the SDK's stack as a
+  `DefaultExecutor` to wrap. New types: `ExecutorRequest`, `ExecutorResponse`, `ExecutorError`,
+  `RequestBody` (bytes, file or stream, with progress). `Client::supports_upload_progress` says
+  whether progress is reported. `http_client` or `cache` beside an executor is refused at `build`,
+  and a request options `configure` hook is refused under one. The `executor-conformance` feature
+  adds `executor_conformance::run`, the suite an executor is checked against.
+- `ErrorCode::CacheMiss` (`cache_miss`, exit 11, `EXIT_CACHE_MISS`): a cache-only read
+  (`Cache-Control: only-if-cached`) that nothing stored could answer. The SDK's own stack sends
+  such a request once, and its 504 is `cache_miss` with the status kept and not retryable.
+  `ErrorCode` is `#[non_exhaustive]`, so a match with a `_` arm keeps compiling.
+- `Error::is_timeout()` tells a transport timeout from other network errors, and
+  `Error::executor_error()` returns an app executor's own error. `HttpClient` gains
+  `send_stream`, defaulting to reading the body whole and calling `send`. The shipped
+  `ReqwestClient` streams it, and reqwest's `stream` feature is now on.
 - A field is an instant (`DateTime`) when `openapi.json` says `format: date-time`,
   not because its name ends in `_at`. Every field that was `DateTime` still is, the
   request bodies' `created_at`/`last_active_at` included: the spec now marks those

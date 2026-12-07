@@ -33,6 +33,9 @@ reqwest = ["dep:reqwest"]
 rustls = ["reqwest?/rustls"]
 # One `tracing` span per operation, with the attempt, status and request id on it.
 tracing = ["dep:tracing"]
+# `fizzy_sdk::executor_conformance`: the suite an app runs its own `RequestExecutor`
+# against, with a loopback server of its own.
+executor-conformance = ["tokio/net", "tokio/macros"]
 
 [dependencies]
 async-trait = "0.1"
@@ -42,12 +45,13 @@ http = "1"
 jiff = { version = "1.0.1", default-features = false, features = ["serde", "std"] }
 percent-encoding = "2"
 rand = "0.10"
-reqwest = { version = "0.13", default-features = false, features = ["http2"], optional = true }
+reqwest = { version = "0.13", default-features = false, features = ["http2", "stream"], optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = "0.11"
-# `rt` for the blocking pool the response cache's file reads go to.
-tokio = { version = "1", features = ["io-util", "rt", "time", "sync"] }
+# `rt` for the blocking pool the response cache's file reads go to; `fs` for file request
+# bodies.
+tokio = { version = "1", features = ["fs", "io-util", "rt", "time", "sync"] }
 tracing = { version = "0.1", optional = true }
 url = "2"
 
