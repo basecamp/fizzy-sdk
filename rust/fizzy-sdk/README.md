@@ -208,8 +208,8 @@ Each operation carries its own retry policy from the model — how many attempts
 base delay, which statuses to resend on — and the client follows it on the first request and on
 every page after. `Retry-After` is honored, in seconds or as an HTTP date, up to
 `max_retry_after`. A `POST` is never resent unless the model marks the operation idempotent; a
-raw call can say so with `RequestOptions::idempotent`, or opt out with
-`RequestOptions::no_retry`. Retries back off exponentially with jitter. On the builder,
+raw call can say so with `RetryOptions::idempotent`, or opt out with
+`RetryOptions::no_retry`. Retries back off exponentially with jitter. On the builder,
 `max_attempts` is a ceiling over every route's budget (3 by default, counting the first
 request), `max_delay` caps every backoff, a route's first one included (set it below `base_delay` and
 the first wait shrinks to it) — a `Retry-After` the server sends is honored as is, up to
@@ -255,6 +255,41 @@ name — alongside the service, and the HTTP status and request id as they are k
 each resend is a debug event on that span with the attempt number. Subscribe with any
 `tracing` subscriber; the SDK depends on none.
 
+## Per-call request options
+
+`RequestOptions` changes what one call sends without a new client. A scope carries it:
+`AccountClient::with_request_options` for account operations, `Client::with_request_options`
+for the account-free ones (identity, sessions, devices, access tokens) and
+`MagicLinkFlow::with_request_options` for sign-in. Every generated operation, page sibling,
+walk and raw verb on that scope carries the options on every request it makes: each retry
+attempt, each same-origin redirect hop and every page of a walk. A walk keeps the options of
+the read that fetched its first page, whichever client reads the pages after it.
+
+- `header(name, value)` adds a caller header. The SDK's own headers are refused
+  (`Authorization`, `Cookie`, `User-Agent`, `Accept`, `Content-Type`), as are transport
+  headers (`Host`, `Content-Length`, `Transfer-Encoding`, `Connection` and the like), names
+  that are not HTTP tokens, values with CR, LF or NUL, and two names that differ only in case.
+  Each refusal is a `usage` error raised before any request is sent.
+- `value(T)` carries an opaque value for your `HttpClient` to read in `send_with_options`. It
+  is never sent unless your transport sends it.
+- `configure(f)` runs last on each request, after the SDK's own headers and yours. It may
+  change the path, query or headers. If it changes the origin or the method, the request is
+  refused with `usage` and nothing is sent.
+
+A call carrying a caller header or a `configure` hook bypasses the `ETag` cache. Its conditional
+headers are its own, and a 304 it gets is an error like any other non-2xx. Values alone leave
+the cache in use.
+
+```rust,no_run
+use fizzy_sdk::RequestOptions;
+
+# async fn run(account: fizzy_sdk::AccountClient) -> Result<(), fizzy_sdk::Error> {
+let tagged = account.with_request_options(RequestOptions::new().header("X-Request-Tag", "sync-42"));
+let board = tagged.boards().get("42").await?;
+# Ok(())
+# }
+```
+
 ## Caching
 
 Reads can be cached by `ETag`: a repeat request sends `If-None-Match`, and a 304 answers from
@@ -271,7 +306,9 @@ reads the variable; without it the platform default directory is used, or
 Everything the SDK sends goes through one `HttpClient`. The shipped one wraps `reqwest`; a shell
 that already has an HTTP stack implements the trait — one method, `send`, over the `http`
 crate's request and response types, with a streaming body — and hands it to
-`ClientBuilder::http_client`. Build with `--no-default-features` to leave `reqwest` out
+`ClientBuilder::http_client`. A call carrying `RequestOptions` goes through `send_with_options`
+instead, which by default calls `send`. Implement it to read the options' values, and forward
+it from any wrapper that delegates to another `HttpClient`. Build with `--no-default-features` to leave `reqwest` out
 entirely. An implementation must not follow redirects: the SDK does that itself so credentials
 stay on the Fizzy origin.
 

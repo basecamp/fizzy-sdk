@@ -37,6 +37,7 @@ pub mod observability;
 pub mod operation;
 pub mod pagination;
 mod raw;
+pub mod request_options;
 pub mod resilience;
 pub mod route;
 pub mod security;
@@ -47,13 +48,14 @@ pub mod version;
 pub mod webhooks;
 
 pub use auth::{AuthStrategy, BearerAuth, CookieAuth, NoAuth, StaticTokenProvider, TokenProvider};
-pub use client::{AccountClient, Client, ClientBuilder, RequestOptions, Response, Scope};
+pub use client::{AccountClient, Client, ClientBuilder, Response, RetryOptions, Scope};
 pub use config::Config;
 pub use error::{Error, ErrorCode};
 pub use http::HttpClient;
 pub use magic_link::MagicLinkFlow;
 pub use operation::Operation;
 pub use pagination::Page;
+pub use request_options::RequestOptions;
 pub use types::{DateTime, SensitiveString};
 pub use version::{API_VERSION, VERSION};
 

@@ -31,7 +31,7 @@
 //! sends the generated `RedeemMagicLinkRequestContent` with the cookie set from the token it
 //! kept.
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use crate::auth::NoAuth;
 use crate::client::{Client, ClientBuilder};
@@ -43,6 +43,7 @@ use crate::generated::types::{
     SessionAuthorization,
 };
 use crate::http::header::COOKIE;
+use crate::request_options::RequestOptions;
 use crate::types::SensitiveString;
 
 /// The cookie a pending sign-in is carried in between creating the session and redeeming
@@ -52,7 +53,9 @@ pub const PENDING_COOKIE: &str = "pending_authentication_token";
 /// A sign-in in progress.
 pub struct MagicLinkFlow {
     client: Client,
-    pending: Mutex<Option<SensitiveString>>,
+    /// Shared with every copy [`MagicLinkFlow::with_request_options`] makes, so a session
+    /// created through one is redeemed through another.
+    pending: Arc<Mutex<Option<SensitiveString>>>,
 }
 
 impl MagicLinkFlow {
@@ -66,7 +69,7 @@ impl MagicLinkFlow {
     pub fn from_builder(builder: ClientBuilder) -> Result<MagicLinkFlow, Error> {
         Ok(MagicLinkFlow {
             client: builder.auth_strategy(NoAuth).build()?,
-            pending: Mutex::new(None),
+            pending: Arc::new(Mutex::new(None)),
         })
     }
 
@@ -87,6 +90,19 @@ impl MagicLinkFlow {
     /// The client the flow sends through.
     pub fn client(&self) -> &Client {
         &self.client
+    }
+
+    /// A copy of the flow whose calls carry `options`: both `CreateSession` and
+    /// `RedeemMagicLink` go through [`Client::with_request_options`]. The copy shares this
+    /// flow's pending sign-in, so either may create the session and either redeem it. A
+    /// caller `Cookie` header is refused like any owned header: the flow sends the pending
+    /// cookie itself.
+    #[must_use]
+    pub fn with_request_options(&self, options: RequestOptions) -> MagicLinkFlow {
+        MagicLinkFlow {
+            client: self.client.with_request_options(options),
+            pending: self.pending.clone(),
+        }
     }
 
     /// Asks Fizzy to email a sign-in code to the address, and keeps the pending token the

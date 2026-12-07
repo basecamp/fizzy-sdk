@@ -451,7 +451,13 @@ fn check_error_message(run: &Run, assertion: &Assertion) -> Result<(), String> {
 /// A header the SDK adds on its own: present on the first request, and equal to the
 /// expected value when the assertion names one.
 fn check_header_injected(run: &Run, assertion: &Assertion) -> Result<(), String> {
-    let record = first_request(run)?;
+    let index = assertion.index.unwrap_or(0);
+    let record = run.recorded.get(index).ok_or_else(|| {
+        format!(
+            "expected a request at index {index}, got {} request(s)",
+            run.recorded.len()
+        )
+    })?;
     let actual = header(&record.headers, &assertion.path);
     match assertion.expected.as_str() {
         _ if actual.is_empty() => Err(format!("header {:?} not injected", assertion.path)),

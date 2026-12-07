@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use fizzy_sdk::models::{CreateBoardRequestContent, UpdateBoardRequestContent};
 use fizzy_sdk::services::cards::ListCardsParams;
-use fizzy_sdk::{ErrorCode, RequestOptions};
+use fizzy_sdk::{ErrorCode, RetryOptions};
 use serde_json::json;
 use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -334,7 +334,7 @@ async fn raw_verbs_retry_everything_but_a_post_unless_told_otherwise() {
     let error = account.post("/anything", &json!({})).await.unwrap_err();
     assert_eq!(error.http_status(), Some(503));
     account
-        .post_with("/anything", &json!({}), &RequestOptions::new().idempotent())
+        .post_with("/anything", &json!({}), &RetryOptions::new().idempotent())
         .await
         .unwrap();
 
@@ -350,7 +350,7 @@ async fn no_retry_sends_once_whatever_the_method() {
     mount_sequence(&server, "GET", "/999/anything", &[503, 200], json!({})).await;
 
     let error = account(&server)
-        .get_with("/anything", &RequestOptions::new().no_retry())
+        .get_with("/anything", &RetryOptions::new().no_retry())
         .await
         .unwrap_err();
 

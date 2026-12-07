@@ -13,6 +13,7 @@ use crate::error::Error;
 use crate::http::Method;
 use crate::observability::OperationInfo;
 use crate::operation::{Operation, RetryPolicy};
+use crate::request_options::{Carried, RequestOptions};
 use crate::security::is_same_origin;
 
 /// One page of a paginated read, with the cursor Fizzy handed out for the next one.
@@ -30,6 +31,9 @@ pub struct Page<T> {
     info: OperationInfo,
     /// The retry policy the first page was read under, so every page after it is too.
     retry: Option<RetryPolicy>,
+    /// The request options of the read that fetched it, which every page after it carries,
+    /// whichever client reads that page.
+    options: Carried,
 }
 
 /// What it takes to read the page after one already handed out: where it is, what the
@@ -40,6 +44,7 @@ struct Cursor {
     next_url: Option<Url>,
     info: OperationInfo,
     retry: Option<RetryPolicy>,
+    options: Carried,
 }
 
 impl<T> Page<T> {
@@ -78,7 +83,20 @@ impl<T> Page<T> {
             total_count,
             info,
             retry,
+            options: Carried::default(),
         }
+    }
+
+    /// The page, carrying the request options of the read that fetched it.
+    pub(crate) fn carrying(mut self, options: Carried) -> Page<T> {
+        self.options = options;
+        self
+    }
+
+    /// The request options the read that fetched this page carried, which the page after
+    /// it carries too.
+    pub fn request_options(&self) -> Option<&RequestOptions> {
+        self.options.get()
     }
 
     fn cursor(&self) -> Cursor {
@@ -86,6 +104,7 @@ impl<T> Page<T> {
             next_url: self.next_url.clone(),
             info: self.info.clone(),
             retry: self.retry.clone(),
+            options: self.options.clone(),
         }
     }
 
@@ -142,6 +161,7 @@ impl<T> Page<T> {
             total_count: self.total_count,
             info: self.info,
             retry: self.retry,
+            options: self.options,
         }
     }
 }
@@ -158,7 +178,9 @@ impl Client {
     /// Reads the page after the given one, or `None` when Fizzy named no next page. A
     /// `Link` header pointing off the Fizzy origin is refused rather than followed. The
     /// read announces itself as the operation the first page came from and is sent under
-    /// the same retry policy, so a whole walk shows up as one thing and is retried as one.
+    /// the same retry policy and the same request options, so a whole walk shows up as one
+    /// thing and is retried as one. The options are the page's, not this client's: a walk
+    /// is one call, whichever client reads its pages.
     pub async fn next_page<T: DeserializeOwned>(
         &self,
         page: &Page<T>,
@@ -179,6 +201,7 @@ impl Client {
                 if let Some(retry) = &cursor.retry {
                     operation.retry(retry.clone());
                 }
+                operation.options = cursor.options.clone();
                 self.send_page(operation).await.map(Some)
             }
         }
@@ -264,6 +287,7 @@ impl Client {
     ) -> Result<Vec<Value>, Error> {
         let started_at = self.url_for(&operation)?;
         let retry = operation.retry.clone();
+        let options = operation.options.clone();
         let mut collected: Vec<Value> = Vec::new();
         let mut pages = 0;
 
@@ -282,6 +306,7 @@ impl Client {
                     if let Some(retry) = &retry {
                         operation.retry(retry.clone());
                     }
+                    operation.options = options.clone();
                 }
                 Some(_) => {
                     crate::trace::warn(&format!("pagination capped at {} pages", self.max_pages()));
@@ -331,15 +356,13 @@ impl Client {
         let requested = self.url_for(&operation)?;
         let info = operation.info.clone();
         let retry = Some(self.policy_for(&operation));
+        let options = operation.options.clone();
         let response = self.execute(operation).await?;
         let next_url = Client::next_page_url(&response, &requested)?;
-        Ok(Page::with_next(
-            response.json()?,
-            next_url,
-            &response,
-            info,
-            retry,
-        ))
+        Ok(
+            Page::with_next(response.json::<T>()?, next_url, &response, info, retry)
+                .carrying(options),
+        )
     }
 
     /// The request a page read sends: `operation` itself for the first page, or a GET to
@@ -383,6 +406,7 @@ impl Client {
                 let mut next = Operation::at(Method::GET, url);
                 next.info(operation.info.clone());
                 next.retry(self.policy_for(&operation));
+                next.options = operation.options;
                 Ok(next)
             }
         }
