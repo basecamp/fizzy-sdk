@@ -144,6 +144,32 @@ describe("what a client hands its executor", () => {
     expect(seen[1]!.url).toBe(`${BASE_URL}/boards.json?page=2`);
   });
 
+  it("resolves a relative next link against the URL the executor answered from, refusing it off the API origin", async () => {
+    const answeredFrom = (url: string, body: unknown, link: string) => {
+      const response = json(body, { headers: { Link: link } });
+      Object.defineProperty(response, "url", { value: url });
+      return response;
+    };
+    // Redirected inside the executor to another origin: its relative next link is there too.
+    const off = recording((_r, n) =>
+      n === 1 ? answeredFrom("https://elsewhere.test/999/boards.json", [board(1)], '</999/boards.json?page=2>; rel="next"') : json([board(2)]));
+    // A walk stops there, truncated, as the default stack's does; a page read refuses it.
+    const walk = await createFizzyClient({ baseUrl: BASE_URL, executor: off.executor }).boards.list();
+    expect(walk.map((b) => b.id)).toEqual(["1"]);
+    expect(walk.meta.truncated).toBe(true);
+    expect(off.seen).toHaveLength(1);
+    const offPage = recording(() =>
+      answeredFrom("https://elsewhere.test/999/boards.json", [board(1)], '</999/boards.json?page=2>; rel="next"'));
+    const page = await rejection(createFizzyClient({ baseUrl: BASE_URL, executor: offPage.executor }).boards.listPage());
+    expect(String((page as Error).message)).toMatch(/different origin/);
+
+    // On the API origin, under another path: the relative link resolves against it.
+    const on = recording((_r, n) =>
+      n === 1 ? answeredFrom(`${BASE_URL}/moved/boards.json`, [board(1)], '<page2.json>; rel="next"') : json([board(2)]));
+    await createFizzyClient({ baseUrl: BASE_URL, executor: on.executor }).boards.list();
+    expect(on.seen[1]!.url).toBe(`${BASE_URL}/moved/page2.json`);
+  });
+
   it("a page read and the read of its continuation", async () => {
     const { seen, executor } = recording((_r, n) =>
       n === 1 ? json([board(1)], { headers: { Link: `</999/boards.json?page=2>; rel="next"` } }) : json([board(2)]));
@@ -242,6 +268,35 @@ describe("what a client makes of its executor's answer", () => {
     });
     await rejection(client.boards.get("1"));
     expect(ends).toEqual([thrown]);
+  });
+
+  it("hands the hooks a thrown non-Error value as an Error carrying it as cause, and the caller the value", async () => {
+    for (const value of [Object.create(null), "plain", 42]) {
+      const ends: unknown[] = [];
+      const client = createFizzyClient({
+        baseUrl: BASE_URL, executor: async () => { throw value; },
+        hooks: { onRequestEnd: (_i, result) => { ends.push(result.error); } },
+      });
+      expect(await rejection(client.boards.get("1"))).toBe(value);
+      expect(ends).toHaveLength(1);
+      expect(ends[0]).toBeInstanceOf(Error);
+      expect((ends[0] as Error).cause).toBe(value);
+    }
+  });
+});
+
+describe("a caller's own request ids under an executor", () => {
+  it("reach the executor, hooks or not, where the SDK's bookkeeping id does not", async () => {
+    for (const hooks of [undefined, { onRequestStart: () => {} }]) {
+      const { seen, executor } = recording();
+      const client = createFizzyClient({ baseUrl: BASE_URL, executor, hooks });
+      await client.boards.get("1", { headers: { "X-Request-Id": "trace-1", "X-SDK-Request-Id": "mine" } });
+      await client.boards.get("1");
+      expect(seen[0]!.headers.get("X-Request-Id")).toBe("trace-1");
+      expect(seen[0]!.headers.get("X-SDK-Request-Id")).toBe("mine");
+      expect(seen[1]!.headers.has("X-Request-Id")).toBe(false);
+      expect(seen[1]!.headers.has("X-SDK-Request-Id")).toBe(false);
+    }
   });
 });
 

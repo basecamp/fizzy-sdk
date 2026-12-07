@@ -24,6 +24,7 @@ import {
   applyRequestOptions,
   bindRequestOptions,
   cacheStepsAside,
+  callerHeaderNames,
   deferUntilOptions,
   operationFor,
   refuseConfigureUnderExecutor,
@@ -419,12 +420,18 @@ function createDescribeMiddleware(userAgent: string): Middleware {
   };
 }
 
+/** A credential never reaches an app executor (none is set on its client; this is the backstop). */
+const NOT_FOR_EXECUTOR = ["authorization", "cookie"];
+
 /**
- * Headers the SDK's own middleware keeps on a request for its bookkeeping
- * (the hooks middleware's request id), never handed to an app executor,
- * along with any credential.
+ * The hooks middleware's bookkeeping id, kept on the request between its
+ * start and end hooks. It is the SDK's, not a header the app asked to send,
+ * so it is dropped unless the caller sent that name itself. (The retry
+ * middleware's X-Request-Id and X-Retry-Attempt are never set on an
+ * executor client, which installs no retry middleware, so a caller's
+ * X-Request-Id passes through.)
  */
-const NOT_FOR_EXECUTOR = ["authorization", "cookie", "x-sdk-request-id", "x-retry-attempt", "x-request-id"];
+const HOOKS_REQUEST_ID = "x-sdk-request-id";
 
 /** An executor's frozen options for a call made without any. */
 const EMPTY_OPTIONS: RequestOptions = Object.freeze({});
@@ -454,6 +461,9 @@ async function executeOnce(
   const url = prepared.url;
   const headers = new Headers(prepared.headers);
   for (const name of NOT_FOR_EXECUTOR) headers.delete(name);
+  if (!callerHeaderNames(options).some((name) => name.toLowerCase() === HOOKS_REQUEST_ID)) {
+    headers.delete(HOOKS_REQUEST_ID);
+  }
   const op = operation ?? operationFor(request) ?? operationFromUrl(method, url);
   const idempotent = isIdempotent(method, op.operation);
   const policy = retryPolicyFor(op.operation, idempotent);
@@ -529,7 +539,9 @@ function createHooksMiddleware(hooks: FizzyHooks): Middleware & { reportFailure:
       statusCode: 0,
       durationMs: timing ? Math.round(performance.now() - timing.startTime) : 0,
       fromCache: false,
-      error: error instanceof Error ? error : new Error(String(error)),
+      // The hooks' result types it Error: a thrown non-Error value reaches
+      // them as an Error carrying it as cause (the caller gets the value).
+      error: error instanceof Error ? error : new Error("The request failed with a non-Error value", { cause: error }),
     };
 
     try { hooks.onRequestEnd?.(info, result); } catch { /* hooks must not interrupt */ }
