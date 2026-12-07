@@ -46,14 +46,21 @@ package final class HTTPClient: Sendable {
     ///   - url: Full URL string.
     ///   - body: Optional request body data.
     ///   - retryConfig: Optional per-operation retry configuration.
+    ///   - requestOptions: The call's per-call options, validated once here
+    ///     and handed to the transport on every attempt.
     /// - Returns: A tuple of (data, HTTPURLResponse).
     package func performRequest(
         method: String,
         url: String,
         body: Data? = nil,
         contentType: String? = nil,
-        retryConfig: RetryConfig? = nil
+        retryConfig: RetryConfig? = nil,
+        requestOptions: RequestOptions = .init()
     ) async throws -> (Data, HTTPURLResponse) {
+        // Refused caller headers are a usage error before anything is sent.
+        // Validated once here; the pages of a walk reuse the verdict.
+        try requestOptions.validate()
+
         let effectiveConfig = retryConfig ?? .default
 
         guard let requestURL = URL(string: url) else {
@@ -78,11 +85,19 @@ package final class HTTPClient: Sendable {
 
         // ETag cache: add If-None-Match for GET requests. The entry is read
         // once, as the snapshot a 304 is answered from: the ETag sent and the
-        // body and page headers restored all come from it.
+        // body and page headers restored all come from it. The cache takes
+        // part only in a plain call: with a caller header or `configure` it
+        // adds nothing, answers nothing and stores nothing.
+        let cache = requestOptions.allowsETagCache ? self.cache : nil
         let revalidating = method == "GET" ? cache?.entry(for: url) : nil
         if let revalidating, !revalidating.etag.isEmpty {
             request.setValue(revalidating.etag, forHTTPHeaderField: "If-None-Match")
         }
+
+        // Then the caller's headers, over the SDK's (owned ones were refused
+        // above). A re-authentication on retry touches only what the auth
+        // strategy sets, so they ride every attempt.
+        requestOptions.applyHeaders(to: &request)
 
         // Retry loop
         let maxAttempts = max(config.enableRetry ? effectiveConfig.maxAttempts : 1, 1)
@@ -90,13 +105,20 @@ package final class HTTPClient: Sendable {
         for attempt in 1...maxAttempts {
             let info = RequestInfo(method: method, url: url, attempt: attempt)
 
+            // configure runs last, on every attempt, over the SDK's copy (so
+            // it never sees its own previous edit). Applied before the start
+            // hook and outside the do/catch below: a configure that moved the
+            // origin or the method is a usage error, not a transport failure
+            // to retry, and no attempt was started.
+            let outgoing = try requestOptions.configured(request)
+
             // Notify hooks
             safeInvokeHooks { $0.onRequestStart(info) }
 
             let startTime = CFAbsoluteTimeGetCurrent()
 
             do {
-                let (data, response) = try await transport.data(for: request)
+                let (data, response) = try await transport.data(for: outgoing, requestOptions: requestOptions)
 
                 guard let httpResponse = response as? HTTPURLResponse else {
                     throw FizzyError.network(message: "Invalid response type", cause: nil)
@@ -220,7 +242,11 @@ package final class HTTPClient: Sendable {
     }
 
     /// Fetches a pagination follow-up page using the same auth context.
-    package func fetchPage(url: String) async throws -> (Data, HTTPURLResponse) {
+    ///
+    /// The page is the SDK's request, not the caller's, but it is part of the
+    /// same call: same caller headers, same `configure`, same options at the
+    /// transport. Validated by `performRequest` before the first page.
+    package func fetchPage(url: String, requestOptions: RequestOptions = .init()) async throws -> (Data, HTTPURLResponse) {
         guard let requestURL = URL(string: url) else {
             throw FizzyError.usage(message: "Invalid pagination URL: \(url)", hint: nil)
         }
@@ -234,11 +260,16 @@ package final class HTTPClient: Sendable {
         try await authStrategy.authenticate(&request)
         request.setValue(config.userAgent, forHTTPHeaderField: "User-Agent")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
+        requestOptions.applyHeaders(to: &request)
+
+        // Outside the do/catch: a configure that moved the origin is a usage
+        // error, thrown before the page is sent, not a transport failure.
+        let outgoing = try requestOptions.configured(request)
 
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await transport.data(for: request)
+            (data, response) = try await transport.data(for: outgoing, requestOptions: requestOptions)
         } catch {
             // A follow-up page's URL carries the server's query; the failure
             // propagates as the caller has always seen it, projected.

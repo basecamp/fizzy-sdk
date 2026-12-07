@@ -42,9 +42,9 @@ struct PageSiblingGeneratorTests {
 
         let code = emitService(service, schemas: schemas)
         #expect(code.contains(
-            "public func list(accountId: String, options: ListThingOptions? = nil) async throws -> ListResult<Thing> {"))
+            "public func list(accountId: String, options: ListThingOptions? = nil, requestOptions: RequestOptions = .init()) async throws -> ListResult<Thing> {"))
         #expect(code.contains(
-            "public func listPage(accountId: String, options: ListPageThingOptions? = nil, continuation: String? = nil) async throws -> Page<Thing> {"))
+            "public func listPage(accountId: String, options: ListPageThingOptions? = nil, continuation: String? = nil, requestOptions: RequestOptions = .init()) async throws -> Page<Thing> {"))
         #expect(code.contains("return try await requestPage("))
         #expect(code.contains("continuation: continuation,"))
         #expect(code.contains("filters (query parameters) passed here are ignored"))
@@ -81,9 +81,9 @@ struct PageSiblingGeneratorTests {
 
         // The walk's signature is unchanged.
         #expect(code.contains(
-            "public func list(accountId: String, q: String, limit: Int, tagIds: [String], options: ListThingOptions? = nil) async throws -> ListResult<Thing> {"))
+            "public func list(accountId: String, q: String, limit: Int, tagIds: [String], options: ListThingOptions? = nil, requestOptions: RequestOptions = .init()) async throws -> ListResult<Thing> {"))
         #expect(code.contains(
-            "public func listPage(accountId: String, q: String? = nil, limit: Int? = nil, tagIds: [String]? = nil, options: ListPageThingOptions? = nil, continuation: String? = nil) async throws -> Page<Thing> {"))
+            "public func listPage(accountId: String, q: String? = nil, limit: Int? = nil, tagIds: [String]? = nil, options: ListPageThingOptions? = nil, continuation: String? = nil, requestOptions: RequestOptions = .init()) async throws -> Page<Thing> {"))
 
         let sibling = try #require(code.components(separatedBy: "public func listPage(").last)
         #expect(sibling.contains("if let q {"))
@@ -102,7 +102,7 @@ struct PageSiblingGeneratorTests {
         let service = ServiceDefinition(name: "Things", operations: [listThings()])
         let code = emitService(service, schemas: schemas)
         #expect(code.contains(
-            "public func listPage(accountId: String, continuation: String? = nil) async throws -> Page<Thing> {"))
+            "public func listPage(accountId: String, continuation: String? = nil, requestOptions: RequestOptions = .init()) async throws -> Page<Thing> {"))
         #expect(!code.contains("ListPageThingOptions"))
     }
 

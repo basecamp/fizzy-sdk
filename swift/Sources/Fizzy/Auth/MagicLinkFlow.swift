@@ -83,12 +83,16 @@ public final class MagicLinkFlow: @unchecked Sendable {
     /// Step 1: asks Fizzy to email a sign-in code to the address, and keeps the pending token the
     /// answer carries for ``redeem(code:)``.
     ///
-    /// - Parameter emailAddress: The address the code goes to.
+    /// - Parameters:
+    ///   - emailAddress: The address the code goes to.
+    ///   - requestOptions: Per-call options for the `CreateSession` request.
     /// - Returns: The pending authentication Fizzy answered.
     @discardableResult
-    public func start(emailAddress: String) async throws -> PendingAuthentication {
+    public func start(
+        emailAddress: String, requestOptions: RequestOptions = .init()
+    ) async throws -> PendingAuthentication {
         let pendingAuthentication = try await sessions(auth: CookieHeaderAuth(cookie: nil))
-            .create(req: CreateSessionRequest(emailAddress: emailAddress))
+            .create(req: CreateSessionRequest(emailAddress: emailAddress), requestOptions: requestOptions)
         setPending(pendingAuthentication.pendingAuthenticationToken)
         return pendingAuthentication
     }
@@ -99,16 +103,18 @@ public final class MagicLinkFlow: @unchecked Sendable {
     /// ``resume(pendingToken:baseURL:userAgent:transport:)`` — there is nothing to redeem against,
     /// and it throws a usage error without sending anything.
     ///
-    /// - Parameter code: The code from the email.
+    /// - Parameters:
+    ///   - code: The code from the email.
+    ///   - requestOptions: Per-call options for the `RedeemMagicLink` request.
     /// - Returns: The session token, for ``CookieAuth``, and whether signup is still to complete.
-    public func redeem(code: String) async throws -> SessionAuthorization {
+    public func redeem(code: String, requestOptions: RequestOptions = .init()) async throws -> SessionAuthorization {
         guard let pending = pendingToken else {
             throw FizzyError.usage(
                 message: "No sign-in is pending",
                 hint: "Call start(emailAddress:) first, or resume with the pending token")
         }
         let session = try await sessions(auth: CookieHeaderAuth(cookie: (Self.pendingCookie, pending)))
-            .redeemMagicLink(req: RedeemMagicLinkRequest(code: code))
+            .redeemMagicLink(req: RedeemMagicLinkRequest(code: code), requestOptions: requestOptions)
         // The sign-in redeemed is consumed; one a start(emailAddress:) began meanwhile is not.
         lock.withLock { if self.pending == pending { self.pending = nil } }
         return session
@@ -120,9 +126,12 @@ public final class MagicLinkFlow: @unchecked Sendable {
     /// - Parameters:
     ///   - fullName: The person's full name.
     ///   - sessionToken: The session token ``redeem(code:)`` answered.
-    public func completeSignup(fullName: String, sessionToken: String) async throws {
+    ///   - requestOptions: Per-call options for the `CompleteSignup` request.
+    public func completeSignup(
+        fullName: String, sessionToken: String, requestOptions: RequestOptions = .init()
+    ) async throws {
         try await sessions(auth: CookieHeaderAuth(cookie: ("session_token", sessionToken)))
-            .completeSignup(req: CompleteSignupRequest(fullName: fullName))
+            .completeSignup(req: CompleteSignupRequest(fullName: fullName), requestOptions: requestOptions)
     }
 
     // MARK: - Private

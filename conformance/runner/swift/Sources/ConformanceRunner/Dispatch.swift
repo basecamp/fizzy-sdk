@@ -198,6 +198,14 @@ let operationsHonoringMaxItems: Set<String> = [
     "ListTags", "ListUsers", "ListWebhookDeliveries",
 ]
 
+/// The arms that pass `tc.sdkRequestOptions` to the SDK. A case setting
+/// `requestOptions` on any other operation fails instead of running with the
+/// empty default while the fixture believed it had attached headers and a
+/// probe value.
+let operationsHonoringRequestOptions: Set<String> = [
+    "ListBoards", "ListBoardsPage", "GetBoard", "CreateBoard", "DeleteBoard",
+]
+
 /// The item cap handed to a paginating operation.
 ///
 /// A fixture that queues one page with a Link header but is not about
@@ -238,18 +246,20 @@ func dispatchOperation(_ tc: TestCase, _ client: FizzyClient) async throws -> Di
     let userId = { try pp.stringParam("userId") }
     let webhookId = { try pp.stringParam("webhookId") }
     let cap = listCap(tc)
+    // Only the arms in Runner's `operationsHonoringRequestOptions` pass it.
+    let ro = tc.sdkRequestOptions
 
     switch tc.operation {
     // Boards
     case "ListBoards":
         return result(try await client.boards.list(
-            accountId: account(), options: cap.map { ListBoardOptions(maxItems: $0) }))
+            accountId: account(), options: cap.map { ListBoardOptions(maxItems: $0) }, requestOptions: ro))
     // Single-page reads: the first call takes the fixture's literal
     // continuation; assertions read the last page.
     case "ListBoardsPage":
         let accountId = try account()
         let page = try await readPages(tc, baseURL: client.config.baseURL) {
-            try await client.boards.listPage(accountId: accountId, continuation: $0)
+            try await client.boards.listPage(accountId: accountId, continuation: $0, requestOptions: ro)
         }
         return DispatchResult(page: pageMeta(page, baseURL: client.config.baseURL))
     case "ListColumnCardsPage":
@@ -274,9 +284,10 @@ func dispatchOperation(_ tc: TestCase, _ client: FizzyClient) async throws -> Di
                 allAccess: rb.optBool("all_access"),
                 autoPostponePeriodInDays: rb.optInt32("auto_postpone_period_in_days"),
                 name: rb.stringParam("name"),
-                publicDescription: rb.optString("public_description")))
+                publicDescription: rb.optString("public_description")),
+            requestOptions: ro)
     case "GetBoard":
-        _ = try await client.boards.get(accountId: account(), boardId: boardId())
+        _ = try await client.boards.get(accountId: account(), boardId: boardId(), requestOptions: ro)
     case "UpdateBoard":
         _ = try await client.boards.update(
             accountId: account(), boardId: boardId(),
@@ -287,7 +298,7 @@ func dispatchOperation(_ tc: TestCase, _ client: FizzyClient) async throws -> Di
                 publicDescription: rb.optString("public_description"),
                 userIds: rb.optStringList("user_ids")))
     case "DeleteBoard":
-        try await client.boards.delete(accountId: account(), boardId: boardId())
+        try await client.boards.delete(accountId: account(), boardId: boardId(), requestOptions: ro)
     case "ListBoardAccesses":
         _ = try await client.boards.listBoardAccesses(
             accountId: account(), boardId: boardId(),

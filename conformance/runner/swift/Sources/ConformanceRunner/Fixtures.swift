@@ -138,6 +138,9 @@ struct TestCase: Decodable, Sendable {
     /// call, each with the previous page's `next` passed through its string
     /// form. Absent means none.
     let followNext: Int?
+    /// Per-call request options: `headers` become the call's caller headers
+    /// and `probe` rides as an opaque value under the runner's `ProbeKey`.
+    let requestOptions: RequestOptionsFixture?
 
     var fixtureMethod: String { method ?? "" }
     var fixturePath: String { path ?? "" }
@@ -164,6 +167,14 @@ struct TestCase: Decodable, Sendable {
         guard let count = responses.first?.body?.arrayValue?.count, count > 0 else { return nil }
         return count
     }
+}
+
+/// A case's `requestOptions`: `headers` become the call's caller headers and
+/// `probe` rides as an opaque value under `ProbeKey`, which only the runner's
+/// probe transport reads.
+struct RequestOptionsFixture: Decodable, Sendable {
+    let headers: [String: String]?
+    let probe: String?
 }
 
 struct ConfigOverrides: Decodable, Sendable {
