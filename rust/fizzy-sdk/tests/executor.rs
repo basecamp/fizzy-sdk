@@ -378,6 +378,72 @@ impl Hooks for HookLog {
     }
 }
 
+/// An executor that says it was entered, then never answers.
+struct Stalls {
+    entered: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+}
+
+#[async_trait]
+impl RequestExecutor for Stalls {
+    async fn execute(&self, _request: ExecutorRequest) -> Result<ExecutorResponse, ExecutorError> {
+        if let Some(entered) = self.entered.lock().unwrap().take() {
+            let _ = entered.send(());
+        }
+        std::future::pending().await
+    }
+}
+
+/// Records each request end's error.
+#[derive(Default)]
+struct EndLog {
+    starts: AtomicUsize,
+    ends: Mutex<Vec<Option<(ErrorCode, bool)>>>,
+}
+
+impl Hooks for EndLog {
+    fn on_request_start(&self, _info: &RequestInfo) {
+        self.starts.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn on_request_end(&self, _info: &RequestInfo, result: &RequestResult<'_>) {
+        self.ends.lock().unwrap().push(
+            result
+                .error
+                .map(|error| (error.code(), error.is_cancelled())),
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_call_dropped_mid_execute_still_ends_its_request() {
+    let (entered, entered_rx) = tokio::sync::oneshot::channel();
+    let log = Arc::new(EndLog::default());
+    let account = Client::builder(config())
+        .executor(Arc::new(Stalls {
+            entered: Mutex::new(Some(entered)),
+        }))
+        .hooks(log.clone())
+        .build()
+        .unwrap()
+        .for_account("999")
+        .unwrap();
+
+    let boards = account.boards();
+    let call = boards.get("b1");
+    tokio::select! {
+        _ = call => panic!("the stalled executor answered"),
+        // Dropped only once execute is running, so the start has fired and the end is owed.
+        _ = entered_rx => {}
+    }
+
+    assert_eq!(log.starts.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        *log.ends.lock().unwrap(),
+        vec![Some((ErrorCode::Network, true))],
+        "one end, reporting the cancellation"
+    );
+}
+
 #[tokio::test]
 async fn hooks_fire_once_around_each_execute_with_attempt_one_and_never_retry() {
     let log = Arc::new(HookLog::default());

@@ -940,16 +940,19 @@ impl Client {
             url: url.clone(),
             attempt: 1,
         };
-        hooks.on_request_start(&info);
-        let started = Instant::now();
+        // Owed from here: a caller that drops this future mid-execute still gets the end.
+        let mut request_end = RequestEnd::start(hooks, &info);
         let sent = executor.execute(request).await.map_err(map_executor_error);
-        let duration = started.elapsed();
+        let duration = request_end.elapsed();
         let response = match sent {
             Err(error) => {
-                hooks.on_request_end(
-                    &info,
-                    &RequestResult::failed(None, duration, &error, error.is_retryable(), None),
-                );
+                request_end.end(&RequestResult::failed(
+                    None,
+                    duration,
+                    &error,
+                    error.is_retryable(),
+                    None,
+                ));
                 return Err(error);
             }
             Ok(response) => response,
@@ -980,17 +983,14 @@ impl Client {
                 .map_err(|error| error.answering_only_if_cached(only_if_cached))
             }
         };
-        hooks.on_request_end(
-            &info,
-            &RequestResult {
-                status: Some(status),
-                duration,
-                error: finished.as_ref().err(),
-                from_cache: false,
-                retryable: finished.as_ref().is_err_and(Error::is_retryable),
-                retry_after,
-            },
-        );
+        request_end.end(&RequestResult {
+            status: Some(status),
+            duration,
+            error: finished.as_ref().err(),
+            from_cache: false,
+            retryable: finished.as_ref().is_err_and(Error::is_retryable),
+            retry_after,
+        });
         finished
     }
 
@@ -1623,6 +1623,59 @@ impl Drop for Running<'_> {
     fn drop(&mut self) {
         if self.state.is_some() {
             self.finished(Err(&Error::cancelled()));
+        }
+    }
+}
+
+/// A request whose `on_request_start` has fired and whose `on_request_end` is owed.
+/// [`RequestEnd::end`] pays it with the request's result; a future dropped before then
+/// (Rust's cancellation: a caller's `tokio::time::timeout` or `select!`) pays it on drop
+/// with [`Error::cancelled`], so the request hooks pair up however the call ends, as the
+/// operation hooks do ([`Running`]).
+struct RequestEnd<'a> {
+    hooks: &'a Arc<dyn Hooks>,
+    info: &'a RequestInfo,
+    started: Instant,
+    owed: bool,
+}
+
+impl<'a> RequestEnd<'a> {
+    /// Fires `on_request_start` and owes its end.
+    fn start(hooks: &'a Arc<dyn Hooks>, info: &'a RequestInfo) -> RequestEnd<'a> {
+        hooks.on_request_start(info);
+        RequestEnd {
+            hooks,
+            info,
+            started: Instant::now(),
+            owed: true,
+        }
+    }
+
+    /// How long the request has run since its start was reported.
+    fn elapsed(&self) -> Duration {
+        self.started.elapsed()
+    }
+
+    /// Fires `on_request_end` with `result`, once.
+    fn end(&mut self, result: &RequestResult<'_>) {
+        if self.owed {
+            self.owed = false;
+            self.hooks.on_request_end(self.info, result);
+        }
+    }
+}
+
+impl Drop for RequestEnd<'_> {
+    fn drop(&mut self) {
+        if self.owed {
+            let error = Error::cancelled();
+            self.end(&RequestResult::failed(
+                None,
+                self.elapsed(),
+                &error,
+                false,
+                None,
+            ));
         }
     }
 }

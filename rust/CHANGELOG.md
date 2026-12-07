@@ -26,7 +26,9 @@ what a Rust consumer needs to know before upgrading.
   `RequestBody` (bytes, file or stream, with progress). `Client::supports_upload_progress` says
   whether progress is reported. `http_client` or `cache` beside an executor is refused at `build`,
   and a request options `configure` hook is refused under one. The `executor-conformance` feature
-  adds `executor_conformance::run`, the suite an executor is checked against.
+  adds `executor_conformance::run`, the suite an executor is checked against. A call dropped while
+  its executor is running (a `tokio::time::timeout` or `select!`) still fires `on_request_end`,
+  with a cancelled error, so every request start has its end.
 - `ErrorCode::CacheMiss` (`cache_miss`, exit 11, `EXIT_CACHE_MISS`): a cache-only read
   (`Cache-Control: only-if-cached`) that nothing stored could answer. The SDK's own stack sends
   such a request once, and its 504 is `cache_miss` with the status kept and not retryable.
