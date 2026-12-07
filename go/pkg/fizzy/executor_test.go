@@ -1209,3 +1209,36 @@ func (tenantAuth) Authenticate(_ context.Context, req *http.Request) error {
 	req.Header.Set("X-Tenant", "auth")
 	return nil
 }
+
+// A retryable *Error an executor returns reaches the caller as that same
+// instance on a retry-eligible request too, not wrapped in "request failed
+// after 1 attempt".
+func TestExecutor_RetryableSDKErrorPassesThroughUnchanged(t *testing.T) {
+	verdict := &Error{Code: CodeNetwork, Message: "Network error", Retryable: true}
+	f := &fakeExecutor{respond: func(int, *ExecutorRequest) (*http.Response, error) { return nil, verdict }}
+	c, account := executorAccount(t, f)
+
+	for name, call := range map[string]func() error{
+		"typed GET": func() error {
+			_, _, err := account.Boards().List(context.Background(), "")
+			return err
+		},
+		"raw GET": func() error {
+			_, err := c.Get(context.Background(), "/999/boards.json")
+			return err
+		},
+		"idempotent PATCH": func() error {
+			_, _, err := account.Boards().Update(context.Background(), "7", &generated.UpdateBoardRequest{})
+			return err
+		},
+	} {
+		err := call()
+		var got *Error
+		if err != error(verdict) || !errors.As(err, &got) || got != verdict {
+			t.Errorf("%s: got %T %v, want the executor's *Error itself", name, err, err)
+		}
+	}
+	if n := f.count(); n != 3 {
+		t.Fatalf("%d executes, want 3", n)
+	}
+}

@@ -473,7 +473,11 @@ func (c *Client) doRequestURL(ctx context.Context, method, url string, body any)
 			lastErr = e.err
 			retryAfter = e.retryAfter
 		case *Error:
-			if !e.Retryable {
+			// Under an app executor a bare *Error is the executor's own (a
+			// wrapped default executor's verdict): it reaches the caller as
+			// the executor returned it, the same instance. A status the SDK
+			// mapped arrives as a *retryableError instead.
+			if !e.Retryable || c.executor != nil {
 				return nil, err
 			}
 			lastErr = err
