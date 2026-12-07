@@ -66,4 +66,11 @@ public struct FizzyConfig: Sendable {
         self.timeoutInterval = timeoutInterval
         self.allowInsecure = allowInsecure
     }
+
+    /// This configuration with `userAgent` in place of its own.
+    package func withUserAgent(_ userAgent: String) -> FizzyConfig {
+        FizzyConfig(
+            baseURL: baseURL, userAgent: userAgent, enableRetry: enableRetry, enableCache: enableCache,
+            maxPages: maxPages, timeoutInterval: timeoutInterval, allowInsecure: allowInsecure)
+    }
 }
