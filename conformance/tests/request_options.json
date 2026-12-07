@@ -1,0 +1,657 @@
+[
+  {
+    "name": "Caller headers and the probe value reach every retry attempt",
+    "description": "Per-call request options, propagation 1 (README, Request options; basecamp-sdk SPEC §13). A GET retried once after a 503 must send the caller's header on both attempts, and the opaque probe value must reach the transport on both attempts (the runner's probe transport reflects it into X-Conformance-Probe). The SDK never puts the probe value on the wire itself; only the runner's probe does.",
+    "operation": "ListBoards",
+    "method": "GET",
+    "path": "/{accountId}/boards.json",
+    "pathParams": {
+      "accountId": "999"
+    },
+    "requestOptions": {
+      "headers": {
+        "X-Request-Tag": "tag-1"
+      },
+      "probe": "cache-then-network"
+    },
+    "mockResponses": [
+      {
+        "status": 503,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "error": "Service unavailable"
+        }
+      },
+      {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": [
+          {
+            "id": "1",
+            "name": "Board 1",
+            "all_access": true,
+            "created_at": "2026-01-01T00:00:00Z",
+            "url": "https://fizzy.do/999/boards/1"
+          }
+        ]
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 2
+      },
+      {
+        "type": "headerInjected",
+        "path": "X-Request-Tag",
+        "expected": "tag-1",
+        "index": 0
+      },
+      {
+        "type": "headerInjected",
+        "path": "X-Request-Tag",
+        "expected": "tag-1",
+        "index": 1
+      },
+      {
+        "type": "headerInjected",
+        "path": "X-Conformance-Probe",
+        "expected": "cache-then-network",
+        "index": 0
+      },
+      {
+        "type": "headerInjected",
+        "path": "X-Conformance-Probe",
+        "expected": "cache-then-network",
+        "index": 1
+      },
+      {
+        "type": "noError"
+      }
+    ],
+    "tags": [
+      "request-options",
+      "retry"
+    ]
+  },
+  {
+    "name": "Caller headers and the probe value reach every page of a walk",
+    "description": "Per-call request options, propagation 3. A walking list follows rel=next to a second page; that page's request is the SDK's, not the caller's, and must still carry the caller's header and reach the transport with the probe value. Rust's list() answers one page, so its runner walks with the page's own next-page call, which must carry the scope's options.",
+    "operation": "ListBoards",
+    "method": "GET",
+    "path": "/{accountId}/boards.json",
+    "pathParams": {
+      "accountId": "999"
+    },
+    "requestOptions": {
+      "headers": {
+        "X-Request-Tag": "tag-2"
+      },
+      "probe": "page-walk"
+    },
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json",
+          "Link": "</999/boards.json?page=2>; rel=\"next\""
+        },
+        "body": [
+          {
+            "id": "1",
+            "name": "Board 1",
+            "all_access": true,
+            "created_at": "2026-01-01T00:00:00Z",
+            "url": "https://fizzy.do/999/boards/1"
+          }
+        ]
+      },
+      {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": [
+          {
+            "id": "2",
+            "name": "Board 2",
+            "all_access": true,
+            "created_at": "2026-01-01T00:00:00Z",
+            "url": "https://fizzy.do/999/boards/2"
+          }
+        ]
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 2
+      },
+      {
+        "type": "headerInjected",
+        "path": "X-Request-Tag",
+        "expected": "tag-2",
+        "index": 0
+      },
+      {
+        "type": "headerInjected",
+        "path": "X-Request-Tag",
+        "expected": "tag-2",
+        "index": 1
+      },
+      {
+        "type": "headerInjected",
+        "path": "X-Conformance-Probe",
+        "expected": "page-walk",
+        "index": 0
+      },
+      {
+        "type": "headerInjected",
+        "path": "X-Conformance-Probe",
+        "expected": "page-walk",
+        "index": 1
+      },
+      {
+        "type": "noError"
+      }
+    ],
+    "tags": [
+      "request-options",
+      "pagination"
+    ]
+  },
+  {
+    "name": "A page read and the page it continues to both carry request options",
+    "description": "Per-call request options on a page sibling (README, Single-page reads). The first page read and the read that follows its continuation are each one call; both carry the caller's header and the probe value.",
+    "operation": "ListBoardsPage",
+    "method": "GET",
+    "path": "/{accountId}/boards.json",
+    "pathParams": {
+      "accountId": "999"
+    },
+    "followNext": 1,
+    "requestOptions": {
+      "headers": {
+        "X-Request-Tag": "tag-page"
+      },
+      "probe": "page-read"
+    },
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json",
+          "Link": "</999/boards.json?page=2>; rel=\"next\""
+        },
+        "body": [
+          {
+            "id": "1",
+            "name": "Board 1",
+            "all_access": true,
+            "created_at": "2026-01-01T00:00:00Z",
+            "url": "https://fizzy.do/999/boards/1"
+          }
+        ]
+      },
+      {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": [
+          {
+            "id": "2",
+            "name": "Board 2",
+            "all_access": true,
+            "created_at": "2026-01-01T00:00:00Z",
+            "url": "https://fizzy.do/999/boards/2"
+          }
+        ]
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 2
+      },
+      {
+        "type": "headerInjected",
+        "path": "X-Request-Tag",
+        "expected": "tag-page",
+        "index": 0
+      },
+      {
+        "type": "headerInjected",
+        "path": "X-Request-Tag",
+        "expected": "tag-page",
+        "index": 1
+      },
+      {
+        "type": "headerInjected",
+        "path": "X-Conformance-Probe",
+        "expected": "page-read",
+        "index": 0
+      },
+      {
+        "type": "headerInjected",
+        "path": "X-Conformance-Probe",
+        "expected": "page-read",
+        "index": 1
+      },
+      {
+        "type": "noError"
+      }
+    ],
+    "tags": [
+      "request-options",
+      "page-read"
+    ]
+  },
+  {
+    "name": "A single-resource read carries request options",
+    "description": "Per-call request options. The non-list request path carries the caller's header and the probe value.",
+    "operation": "GetBoard",
+    "method": "GET",
+    "path": "/{accountId}/boards/{boardId}.json",
+    "pathParams": {
+      "accountId": "999",
+      "boardId": 1
+    },
+    "requestOptions": {
+      "headers": {
+        "X-Request-Tag": "tag-3"
+      },
+      "probe": "get"
+    },
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "id": "1",
+          "name": "Board 1",
+          "all_access": true,
+          "created_at": "2026-01-01T00:00:00Z",
+          "url": "https://fizzy.do/999/boards/1"
+        }
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 1
+      },
+      {
+        "type": "headerInjected",
+        "path": "X-Request-Tag",
+        "expected": "tag-3",
+        "index": 0
+      },
+      {
+        "type": "headerInjected",
+        "path": "X-Conformance-Probe",
+        "expected": "get",
+        "index": 0
+      },
+      {
+        "type": "noError"
+      }
+    ],
+    "tags": [
+      "request-options"
+    ]
+  },
+  {
+    "name": "A mutation carries request options",
+    "description": "Per-call request options. A POST with a JSON body carries the caller's header and the probe value, and the SDK's own Content-Type is still sent.",
+    "operation": "CreateBoard",
+    "method": "POST",
+    "path": "/{accountId}/boards.json",
+    "pathParams": {
+      "accountId": "999"
+    },
+    "requestBody": {
+      "name": "New Board"
+    },
+    "requestOptions": {
+      "headers": {
+        "Idempotency-Key": "key-4"
+      },
+      "probe": "create"
+    },
+    "mockResponses": [
+      {
+        "status": 201,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "id": "1",
+          "name": "Board 1",
+          "all_access": true,
+          "created_at": "2026-01-01T00:00:00Z",
+          "url": "https://fizzy.do/999/boards/1"
+        }
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 1
+      },
+      {
+        "type": "headerInjected",
+        "path": "Idempotency-Key",
+        "expected": "key-4",
+        "index": 0
+      },
+      {
+        "type": "headerInjected",
+        "path": "X-Conformance-Probe",
+        "expected": "create",
+        "index": 0
+      },
+      {
+        "type": "headerInjected",
+        "path": "Content-Type",
+        "expected": "application/json",
+        "index": 0
+      },
+      {
+        "type": "noError"
+      }
+    ],
+    "tags": [
+      "request-options"
+    ]
+  },
+  {
+    "name": "A no-content operation carries request options",
+    "description": "Per-call request options. The void request path (204) carries the caller's header and the probe value.",
+    "operation": "DeleteBoard",
+    "method": "DELETE",
+    "path": "/{accountId}/boards/{boardId}.json",
+    "pathParams": {
+      "accountId": "999",
+      "boardId": 1
+    },
+    "requestOptions": {
+      "headers": {
+        "X-Request-Tag": "tag-5"
+      },
+      "probe": "delete"
+    },
+    "mockResponses": [
+      {
+        "status": 204
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 1
+      },
+      {
+        "type": "headerInjected",
+        "path": "X-Request-Tag",
+        "expected": "tag-5",
+        "index": 0
+      },
+      {
+        "type": "headerInjected",
+        "path": "X-Conformance-Probe",
+        "expected": "delete",
+        "index": 0
+      },
+      {
+        "type": "noError"
+      }
+    ],
+    "tags": [
+      "request-options"
+    ]
+  },
+  {
+    "name": "A caller Authorization header is refused before any request",
+    "description": "Per-call request options, owned headers. Authorization is the SDK's; a caller header naming it is a usage error raised before anything is sent, never silently dropped or silently allowed to replace the bearer token. The lower-case spelling pins the case-insensitive comparison.",
+    "operation": "ListBoards",
+    "method": "GET",
+    "path": "/{accountId}/boards.json",
+    "pathParams": {
+      "accountId": "999"
+    },
+    "requestOptions": {
+      "headers": {
+        "authorization": "Bearer someone-else"
+      }
+    },
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": []
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 0
+      },
+      {
+        "type": "errorCode",
+        "expected": "usage"
+      }
+    ],
+    "tags": [
+      "request-options",
+      "security"
+    ]
+  },
+  {
+    "name": "A caller Cookie header is refused before any request",
+    "description": "Per-call request options, owned headers (a Fizzy addition to basecamp-sdk's list). Under CookieAuth the session travels as Cookie: session_token=…, so Cookie is the SDK's as Authorization is: a caller Cookie is a usage error raised before anything is sent, whichever auth strategy the client uses. The mixed-case spelling pins the case-insensitive comparison.",
+    "operation": "ListBoards",
+    "method": "GET",
+    "path": "/{accountId}/boards.json",
+    "pathParams": {
+      "accountId": "999"
+    },
+    "requestOptions": {
+      "headers": {
+        "COOKIE": "session_token=someone-else"
+      }
+    },
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": []
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 0
+      },
+      {
+        "type": "errorCode",
+        "expected": "usage"
+      }
+    ],
+    "tags": [
+      "request-options",
+      "security"
+    ],
+    "configOverrides": {
+      "auth": "cookie"
+    }
+  },
+  {
+    "name": "A caller User-Agent header is refused before any request",
+    "description": "Per-call request options, owned headers. User-Agent is the SDK's, in any case spelling.",
+    "operation": "GetBoard",
+    "method": "GET",
+    "path": "/{accountId}/boards/{boardId}.json",
+    "pathParams": {
+      "accountId": "999",
+      "boardId": 1
+    },
+    "requestOptions": {
+      "headers": {
+        "USER-AGENT": "not-the-sdk"
+      }
+    },
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "id": "1",
+          "name": "Board 1",
+          "all_access": true,
+          "created_at": "2026-01-01T00:00:00Z",
+          "url": "https://fizzy.do/999/boards/1"
+        }
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 0
+      },
+      {
+        "type": "errorCode",
+        "expected": "usage"
+      }
+    ],
+    "tags": [
+      "request-options"
+    ]
+  },
+  {
+    "name": "A caller header value carrying a line break is refused before any request",
+    "description": "Per-call request options. A CR or LF in a header value could split the request; it is a usage error before anything is sent, whatever the HTTP stack would have done with it.",
+    "operation": "ListBoards",
+    "method": "GET",
+    "path": "/{accountId}/boards.json",
+    "pathParams": {
+      "accountId": "999"
+    },
+    "requestOptions": {
+      "headers": {
+        "X-Request-Tag": "a\r\nX-Injected: 1"
+      }
+    },
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": []
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 0
+      },
+      {
+        "type": "errorCode",
+        "expected": "usage"
+      }
+    ],
+    "tags": [
+      "request-options",
+      "security"
+    ]
+  },
+  {
+    "name": "A caller Host header is refused before any request",
+    "description": "Per-call request options, transport headers. Routing is the transport's: a caller Host would send the request, and its credential, to another virtual host on the same address. It is a usage error raised before anything is sent, in every SDK, whatever its HTTP stack would do with it.",
+    "operation": "ListBoards",
+    "method": "GET",
+    "path": "/{accountId}/boards.json",
+    "pathParams": {
+      "accountId": "999"
+    },
+    "requestOptions": {
+      "headers": {
+        "Host": "evil.example"
+      }
+    },
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": []
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 0
+      },
+      {
+        "type": "errorCode",
+        "expected": "usage"
+      }
+    ],
+    "tags": [
+      "request-options",
+      "security"
+    ]
+  },
+  {
+    "name": "A caller transfer-encoding header is refused before any request",
+    "description": "Per-call request options, transport headers. Framing is the transport's: a caller Transfer-Encoding would reframe the body, or fail mid-send as a retried network error. The lower-case spelling pins the case-insensitive comparison.",
+    "operation": "ListBoards",
+    "method": "GET",
+    "path": "/{accountId}/boards.json",
+    "pathParams": {
+      "accountId": "999"
+    },
+    "requestOptions": {
+      "headers": {
+        "transfer-encoding": "chunked"
+      }
+    },
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": []
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 0
+      },
+      {
+        "type": "errorCode",
+        "expected": "usage"
+      }
+    ],
+    "tags": [
+      "request-options",
+      "security"
+    ]
+  }
+]
