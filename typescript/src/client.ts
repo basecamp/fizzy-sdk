@@ -23,6 +23,7 @@ import { CONTINUED_OPERATION } from "./services/base.js";
 import {
   applyRequestOptions,
   bindRequestOptions,
+  markSdkClient,
   cacheStepsAside,
   callerHeaderNames,
   deferUntilOptions,
@@ -360,6 +361,8 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
 
   // Expose fetchPage and hooks for service internals
   (enhancedClient as unknown as Record<string, unknown>).__fetchPage = fetchPage;
+  // A service over this client applies a call's headers and configure.
+  markSdkClient(enhancedClient);
   (enhancedClient as unknown as Record<string, unknown>).__hooks = hooks;
 
   // Register all generated services as lazy accessors

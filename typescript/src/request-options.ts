@@ -23,6 +23,11 @@ import type { OperationInfo } from "./hooks.js";
  * entry (values shallow-copied, each value by reference) and uses only that:
  * changing the object afterwards affects only calls started afterwards.
  * Options never persist past the call.
+ *
+ * Caller headers and `configure` are applied by the client createFizzyClient
+ * builds. A service constructed over any other openapi-fetch client refuses a
+ * call carrying either, as `usage` before anything is sent; `values` and
+ * `signal` work on any client.
  */
 export interface RequestOptions {
   /**
@@ -171,7 +176,9 @@ function validatedSnapshot(options: RequestOptions): Readonly<Record<string, str
     throw new FizzyError("usage", "Request option headers must be an object of header names to values");
   }
   const seen = new Set<string>();
-  const snapshot: Record<string, string> = {};
+  // No prototype: a header named __proto__ (a valid token) is an own entry,
+  // where assignment on a plain object would set the prototype and drop it.
+  const snapshot: Record<string, string> = Object.create(null) as Record<string, string>;
   for (const [name, value] of Object.entries(options.headers)) {
     if (!TOKEN.test(name)) {
       throw new FizzyError("usage", `Request option header name is not a valid HTTP token: ${JSON.stringify(name)}`);
@@ -210,6 +217,22 @@ function validatedSnapshot(options: RequestOptions): Readonly<Record<string, str
     snapshot[name] = value;
   }
   return Object.freeze(snapshot);
+}
+
+/** The openapi-fetch clients createFizzyClient built: the only ones that apply caller headers and configure. */
+const sdkClients = new WeakSet<object>();
+
+/** Marks `client` as built by createFizzyClient, whose send path applies a call's options. */
+export function markSdkClient(client: object): void {
+  sdkClients.add(client);
+}
+
+/**
+ * Whether `client` was built by createFizzyClient. A service over any other
+ * openapi-fetch client refuses a call whose options would change the request.
+ */
+export function isSdkClient(client: object): boolean {
+  return sdkClients.has(client);
 }
 
 /**

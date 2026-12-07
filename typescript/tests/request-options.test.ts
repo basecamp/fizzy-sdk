@@ -20,6 +20,8 @@ import {
   type RequestOptions,
 } from "../src/index.js";
 import { BoardsService } from "../src/generated/services/boards.js";
+import createClient from "openapi-fetch";
+import type { WirePaths } from "../src/wire-paths.js";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 
@@ -662,4 +664,121 @@ describe("a service constructed directly over client.raw", () => {
     // transport record's copy of SDK-set headers is not exact).
     expect(h.wire.map((w) => w.headers.get("Authorization"))).toEqual(["Bearer t", "Bearer t"]);
   });
+});
+
+describe("a walk over responses a custom transport built itself", () => {
+  // Response.json() has an empty url: a relative next link resolves against
+  // the URL the SDK sent for that page instead.
+  const services: Array<[string, (client: ReturnType<typeof createFizzyClient>) => BoardsService]> = [
+    ["the client's service", (client) => client.boards],
+    ["a service constructed over client.raw", (client) => new BoardsService(client.raw)],
+  ];
+  for (const [label, serviceOf] of services) {
+    it(`follows relative next links on every page, carrying the call's options (${label})`, async () => {
+      const pages = [
+        () => Response.json([board(1)], { headers: { Link: '<?page=2>; rel="next"' } }),
+        () => Response.json([board(2)], { headers: { Link: '<boards.json?page=3>; rel="next"' } }),
+        () => Response.json([board(3)]),
+      ];
+      const transport: Sent[] = [];
+      const fetch = async (request: Request) => {
+        transport.push({
+          url: request.url,
+          method: request.method,
+          headers: new Headers(request.headers),
+          options: requestOptionsFor(request),
+        });
+        const response = pages[transport.length - 1]!();
+        expect(response.url).toBe("");
+        return response;
+      };
+      const client = createFizzyClient({ accessToken: "t", baseUrl: BASE_URL, fetch });
+
+      const boards = await serviceOf(client).list(undefined, { headers: { "X-Tag": "a" }, values: { [KEY]: "v" } });
+
+      expect(boards.map((b) => b.id)).toEqual(["1", "2", "3"]);
+      expect(boards.meta.truncated).toBe(false);
+      expect(transport.map((s) => s.url)).toEqual([
+        `${BASE_URL}/boards.json`,
+        `${BASE_URL}/boards.json?page=2`,
+        `${BASE_URL}/boards.json?page=3`,
+      ]);
+      for (const sent of transport) {
+        expect(sent.headers.get("X-Tag")).toBe("a");
+        expect(sent.options?.values?.[KEY]).toBe("v");
+        expect(sent.options).toBe(transport[0]!.options);
+      }
+    });
+  }
+});
+
+describe("a service constructed over a bare openapi-fetch client", () => {
+  // Only createFizzyClient installs what applies caller headers and
+  // configure; a bare client would send the call without them.
+  function bare() {
+    const sent: Request[] = [];
+    const raw = createClient<WirePaths>({
+      baseUrl: BASE_URL,
+      fetch: async (request: Request) => {
+        sent.push(request);
+        return Response.json(request.method === "GET" && new URL(request.url).pathname.endsWith("/boards.json") ? [board(1)] : board(1));
+      },
+    });
+    const started: string[] = [];
+    const hooks: FizzyHooks = { onOperationStart: (info) => { started.push(info.operation); } };
+    return { sent, started, boards: new BoardsService(raw, hooks, undefined, BASE_URL) };
+  }
+
+  it("refuses a call carrying headers or configure as usage, before any hook or request", async () => {
+    const { sent, started, boards } = bare();
+    const calls: Array<() => Promise<unknown>> = [
+      () => boards.create({ name: "Seven" }, { headers: { "Idempotency-Key": "k-1" } }),
+      () => boards.get("1", { configure: (request) => { request.headers.set("X-Configured", "yes"); } }),
+      () => boards.list(undefined, { headers: { "X-Tag": "a" } }),
+      () => boards.listPage(undefined, { headers: { "X-Tag": "a" } }),
+    ];
+    for (const call of calls) {
+      const err = await refusal(call());
+      expect(err.code).toBe("usage");
+      expect(err.message).toMatch(/createFizzyClient/);
+    }
+    expect(sent).toHaveLength(0);
+    expect(started).toEqual([]);
+  });
+
+  it("still sends a call carrying only values and a signal", async () => {
+    const { sent, boards } = bare();
+    const options: RequestOptions = { values: { [KEY]: "v" }, signal: new AbortController().signal, headers: {} };
+    expect((await boards.get("1", options)).id).toBe("1");
+    expect((await boards.list(undefined, options)).map((b) => b.id)).toEqual(["1"]);
+    expect((await boards.listPage(undefined, options)).items.map((b) => b.id)).toEqual(["1"]);
+    expect(sent).toHaveLength(3);
+  });
+});
+
+describe("a caller header named __proto__", () => {
+  // A valid token; an own property of the caller's object (JSON.parse and
+  // defineProperty make one, an object literal sets the prototype instead).
+  const spellings: Array<[string, () => Record<string, string>]> = [
+    ["JSON.parse", () => JSON.parse('{"__proto__":"x"}') as Record<string, string>],
+    ["defineProperty", () => Object.defineProperty({}, "__proto__", { value: "x", enumerable: true }) as Record<string, string>],
+  ];
+  for (const [label, headersOf] of spellings) {
+    it(`is sent, and the primed ETag cache steps aside for it (${label})`, async () => {
+      const h = harness([
+        () => HttpResponse.json(board(1), { headers: { ETag: '"v1"' } }),
+        () => HttpResponse.json({ ...board(1), name: "Fresh" }, { headers: { ETag: '"v2"' } }),
+      ]);
+      const client = createFizzyClient({ accessToken: "t", baseUrl: BASE_URL, fetch: h.fetch, enableCache: true });
+      await client.boards.get("1");
+      const headers = headersOf();
+      expect(Object.keys(headers)).toEqual(["__proto__"]);
+
+      expect((await client.boards.get("1", { headers })).name).toBe("Fresh");
+
+      expect(h.transport[1]!.headers.get("__proto__")).toBe("x");
+      expect(h.wire[1]!.headers.get("__proto__")).toBe("x");
+      expect(h.wire[1]!.headers.get("If-None-Match")).toBeNull();
+    });
+  }
 });
