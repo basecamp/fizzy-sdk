@@ -985,6 +985,19 @@ fun checkAssertion(
                         return AssertResult.FAIL
                     }
                 }
+                // Typed fields, compared as the fixture's JSON literal reads (504, false).
+                "httpStatus" -> {
+                    if (err.httpStatus?.toString() != expected) {
+                        println("    ASSERT FAIL [errorField.httpStatus]: expected $expected, got ${err.httpStatus}")
+                        return AssertResult.FAIL
+                    }
+                }
+                "retryable" -> {
+                    if (err.retryable.toString() != expected) {
+                        println("    ASSERT FAIL [errorField.retryable]: expected $expected, got ${err.retryable}")
+                        return AssertResult.FAIL
+                    }
+                }
                 else -> {
                     println("    ASSERT FAIL [errorField]: unknown field path \"${a.path}\"")
                     return AssertResult.FAIL

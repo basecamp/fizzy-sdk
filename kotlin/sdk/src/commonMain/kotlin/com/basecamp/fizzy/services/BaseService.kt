@@ -87,67 +87,67 @@ abstract class BaseService(
      * entry point it runs under (see [callWithRequestOptions]).
      */
     protected suspend fun httpGet(path: String, operationName: String? = null): HttpResponse =
-        http.requestWithRetry(HttpMethod.Get, accountUrl(path), operationName = operationName, requestOptions = currentRequestOptions())
+        http.requestWithRetry(HttpMethod.Get, accountUrl(path), operationName = operationName, requestOptions = currentRequestOptions(), operation = currentOperation())
 
     /**
      * Executes a POST request with a JSON body.
      */
     protected suspend fun httpPost(path: String, body: String? = null, operationName: String? = null): HttpResponse =
-        http.requestWithRetry(HttpMethod.Post, accountUrl(path), body, operationName = operationName, requestOptions = currentRequestOptions())
+        http.requestWithRetry(HttpMethod.Post, accountUrl(path), body, operationName = operationName, requestOptions = currentRequestOptions(), operation = currentOperation())
 
     /**
      * Executes a PUT request with a JSON body.
      */
     protected suspend fun httpPut(path: String, body: String? = null, operationName: String? = null): HttpResponse =
-        http.requestWithRetry(HttpMethod.Put, accountUrl(path), body, operationName = operationName, requestOptions = currentRequestOptions())
+        http.requestWithRetry(HttpMethod.Put, accountUrl(path), body, operationName = operationName, requestOptions = currentRequestOptions(), operation = currentOperation())
 
     /**
      * Executes a PATCH request with a JSON body.
      */
     protected suspend fun httpPatch(path: String, body: String? = null, operationName: String? = null): HttpResponse =
-        http.requestWithRetry(HttpMethod.Patch, accountUrl(path), body, operationName = operationName, requestOptions = currentRequestOptions())
+        http.requestWithRetry(HttpMethod.Patch, accountUrl(path), body, operationName = operationName, requestOptions = currentRequestOptions(), operation = currentOperation())
 
     /**
      * Executes a DELETE request.
      */
     protected suspend fun httpDelete(path: String, operationName: String? = null): HttpResponse =
-        http.requestWithRetry(HttpMethod.Delete, accountUrl(path), operationName = operationName, requestOptions = currentRequestOptions())
+        http.requestWithRetry(HttpMethod.Delete, accountUrl(path), operationName = operationName, requestOptions = currentRequestOptions(), operation = currentOperation())
 
     /**
      * Executes a POST request with binary body data.
      */
     protected suspend fun httpPostBinary(path: String, data: ByteArray, contentType: String): HttpResponse =
-        http.requestBinaryWithRetry(HttpMethod.Post, accountUrl(path), data, contentType, requestOptions = currentRequestOptions())
+        http.requestBinaryWithRetry(HttpMethod.Post, accountUrl(path), data, contentType, requestOptions = currentRequestOptions(), operation = currentOperation())
 
     /**
      * Executes a GET request for an account-independent path.
      */
     protected suspend fun httpGetRoot(path: String, operationName: String? = null): HttpResponse =
-        http.requestWithRetry(HttpMethod.Get, rootUrl(path), operationName = operationName, requestOptions = currentRequestOptions())
+        http.requestWithRetry(HttpMethod.Get, rootUrl(path), operationName = operationName, requestOptions = currentRequestOptions(), operation = currentOperation())
 
     /**
      * Executes a POST request for an account-independent path.
      */
     protected suspend fun httpPostRoot(path: String, body: String? = null, operationName: String? = null): HttpResponse =
-        http.requestWithRetry(HttpMethod.Post, rootUrl(path), body, operationName = operationName, requestOptions = currentRequestOptions())
+        http.requestWithRetry(HttpMethod.Post, rootUrl(path), body, operationName = operationName, requestOptions = currentRequestOptions(), operation = currentOperation())
 
     /**
      * Executes a PUT request for an account-independent path.
      */
     protected suspend fun httpPutRoot(path: String, body: String? = null, operationName: String? = null): HttpResponse =
-        http.requestWithRetry(HttpMethod.Put, rootUrl(path), body, operationName = operationName, requestOptions = currentRequestOptions())
+        http.requestWithRetry(HttpMethod.Put, rootUrl(path), body, operationName = operationName, requestOptions = currentRequestOptions(), operation = currentOperation())
 
     /**
      * Executes a PATCH request for an account-independent path.
      */
     protected suspend fun httpPatchRoot(path: String, body: String? = null, operationName: String? = null): HttpResponse =
-        http.requestWithRetry(HttpMethod.Patch, rootUrl(path), body, operationName = operationName, requestOptions = currentRequestOptions())
+        http.requestWithRetry(HttpMethod.Patch, rootUrl(path), body, operationName = operationName, requestOptions = currentRequestOptions(), operation = currentOperation())
 
     /**
      * Executes a DELETE request for an account-independent path.
      */
     protected suspend fun httpDeleteRoot(path: String, operationName: String? = null): HttpResponse =
-        http.requestWithRetry(HttpMethod.Delete, rootUrl(path), operationName = operationName, requestOptions = currentRequestOptions())
+        http.requestWithRetry(HttpMethod.Delete, rootUrl(path), operationName = operationName, requestOptions = currentRequestOptions(), operation = currentOperation())
 
     /**
      * Carries an entry point's [RequestOptions] to the `http*` helper its
@@ -165,6 +165,10 @@ abstract class BaseService(
     private suspend fun currentRequestOptions(): RequestOptions =
         currentCoroutineContext()[RequestOptionsElement]?.options ?: RequestOptions.Default
 
+    /** The operation the running entry point describes, for an [ExecutorRequest]; null on the SDK's own stack. */
+    private suspend fun currentOperation(): OperationInfo? =
+        currentCoroutineContext()[RequestOptionsElement]?.operation
+
     /**
      * Validates [requestOptions] once, up front — a refused header is a usage
      * error before any request is sent — then runs the entry point's first
@@ -181,7 +185,9 @@ abstract class BaseService(
         // existed — no extra coroutine scope, so an exception reaches the
         // caller as the same instance — unless an enclosing element would
         // otherwise be read; then the empty options are set over it.
-        return if (requestOptions.isEmpty && currentCoroutineContext()[RequestOptionsElement] == null) {
+        // Under an app executor the element is always set: it carries the
+        // operation the ExecutorRequest names.
+        return if (requestOptions.isEmpty && http.executor == null && currentCoroutineContext()[RequestOptionsElement] == null) {
             fn()
         } else {
             // runCatching inside: an exception crossing withContext's boundary
@@ -475,7 +481,7 @@ abstract class BaseService(
      * the page read.
      */
     private suspend fun fetchPage(info: OperationInfo, url: String, requestOptions: RequestOptions): HttpResponse {
-        val response = http.requestWithRetry(HttpMethod.Get, url, operationName = info.operation, requestOptions = requestOptions)
+        val response = http.requestWithRetry(HttpMethod.Get, url, operationName = info.operation, requestOptions = requestOptions, operation = info)
         if (!response.status.isSuccess()) {
             throw errorFromResponse(response)
         }
@@ -617,6 +623,16 @@ abstract class BaseService(
             // Body is not JSON or empty -- use status text
         }
 
+        // A 504 answering a request that carried only-if-cached is RFC 9111's
+        // "nothing stored", not a gateway failure: cache_miss, never retryable.
+        if (status == 504 && carriesOnlyIfCached(response.request.headers)) {
+            return FizzyException.CacheMiss(
+                "The request asked only-if-cached and nothing was cached",
+                "Read it without only-if-cached to fetch it",
+                504,
+                requestId,
+            )
+        }
         return FizzyException.fromHttpStatus(status, message, hint, requestId, retryAfter)
     }
 
