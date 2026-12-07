@@ -203,6 +203,10 @@ val TYPE_ALIASES = mapOf(
     "SessionAuthorization" to "SessionAuthorization",
     "DeviceRegistration" to "DeviceRegistration",
     "DirectUpload" to "DirectUpload",
+    "AccessToken" to "AccessToken",
+    "AccountExport" to "AccountExport",
+    "AccountSettings" to "AccountSettings",
+    "NotificationSettings" to "NotificationSettings",
 )
 
 /**

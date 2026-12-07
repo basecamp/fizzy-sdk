@@ -37,6 +37,9 @@ pub enum Outcome {
         meta: BTreeMap<String, Value>,
         items: Value,
     },
+    /// The result a generated service method decoded, re-serialized to JSON: what a
+    /// `responseBody` assertion reads, so a decoder that drops or rewrites a value fails.
+    Decoded(Value),
     /// A client built without a request, for the construction-failure cases.
     Client,
 }
@@ -46,7 +49,8 @@ impl Outcome {
         match self {
             Outcome::Response { body, .. }
             | Outcome::Items(body)
-            | Outcome::Page { items: body, .. } => Some(body),
+            | Outcome::Page { items: body, .. }
+            | Outcome::Decoded(body) => Some(body),
             Outcome::Client => None,
         }
     }
@@ -92,12 +96,29 @@ fn page_read_route(case: &TestCase) -> Option<&'static Route> {
         .copied()
 }
 
+/// The operations a `responseBody` case is dispatched through, by their generated service
+/// method in [`typed_read`]. A `responseBody` case naming any other is refused at
+/// validation, by name: the raw verbs answer the wire body, which would pass a case the
+/// SDK's decoder fails.
+const TYPED_READS: [&str; 4] = [
+    "GetAccountExport",
+    "GetCard",
+    "GetNotificationSettings",
+    "GetUser",
+];
+
 /// A case must agree with the generated route it names: same method, same path template
 /// (Fizzy serves each route with or without `.json`, so that suffix is the one allowance).
 /// The request still goes out as the fixture spells it, through the raw verbs; this is
 /// what stops a fixture from testing a request the model does not describe.
 pub fn validate(case: &TestCase) -> Result<(), String> {
     let route = route(case)?;
+    if case.has_assertion("responseBody") && !TYPED_READS.contains(&case.operation.as_str()) {
+        return Err(format!(
+            "responseBody reads the SDK's decoded result, and {} has no typed dispatch in this runner",
+            case.operation
+        ));
+    }
     if case.config_overrides.max_pages.is_some() || case.config_overrides.max_items.is_some() {
         return Err("configOverrides.maxPages/maxItems are not supported by this runner".into());
     }
@@ -197,6 +218,9 @@ pub async fn execute(
 async fn dispatch(client: &Client, case: &TestCase) -> Result<Outcome, Error> {
     if page_read_route(case).is_some() {
         return page_read(client, case).await;
+    }
+    if case.has_assertion("responseBody") {
+        return typed_read(client, case).await;
     }
     let route = route(case).map_err(Error::usage)?;
     let method = method(case).map_err(Error::usage)?;
@@ -355,6 +379,44 @@ where
     })
 }
 
+/// Reads through the operation's generated service method, so the outcome is the SDK's
+/// decoded result: an open enum's raw string, an instant as the SDK re-encodes it. A body
+/// that does not decode fails the case the way it fails a caller.
+async fn typed_read(client: &Client, case: &TestCase) -> Result<Outcome, Error> {
+    let account = client.for_account(
+        case.account_id()
+            .ok_or_else(|| Error::usage("a typed read needs an accountId"))?,
+    )?;
+    let param = |name: &str| {
+        case.path_params
+            .get(name)
+            .map(crate::fixtures::param_string)
+            .ok_or_else(|| Error::usage(format!("a typed read needs {name}")))
+    };
+    let decoded = match case.operation.as_str() {
+        "GetCard" => {
+            let number = param("cardNumber")?;
+            let number = number
+                .parse::<i32>()
+                .map_err(|_| Error::usage(format!("cardNumber {number:?} is not an i32")))?;
+            serde_json::to_value(account.cards().get(number).await?)
+        }
+        "GetUser" => serde_json::to_value(account.users().get(&param("userId")?).await?),
+        "GetAccountExport" => {
+            serde_json::to_value(account.account().get_export(&param("exportId")?).await?)
+        }
+        "GetNotificationSettings" => {
+            serde_json::to_value(account.notifications().get_settings().await?)
+        }
+        other => return Err(Error::usage(format!("no typed dispatch for {other}"))),
+    };
+    decoded.map(Outcome::Decoded).map_err(|error| {
+        Error::usage(format!(
+            "could not re-serialize the decoded result: {error}"
+        ))
+    })
+}
+
 /// A write with no body — `CloseCard`, `MarkCardRead` — sent as the raw verbs cannot:
 /// they always encode a body. `Client::request` is the same raw entry point without one,
 /// so the path carries its account prefix already.
@@ -399,6 +461,25 @@ mod tests {
             "assertions": [],
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn a_response_body_case_needs_a_typed_read() {
+        let mut typed = case("GetCard");
+        typed.assertions = vec![
+            serde_json::from_value(serde_json::json!({"type": "responseBody", "path": "status"}))
+                .unwrap(),
+        ];
+        assert!(validate(&typed).is_ok());
+        typed.operation = "ListBoards".to_string();
+        let refused = validate(&typed).unwrap_err();
+        assert!(
+            refused.contains("ListBoards has no typed dispatch"),
+            "{refused}"
+        );
+        for operation in TYPED_READS {
+            assert!(validate(&case(operation)).is_ok(), "{operation}");
+        }
     }
 
     #[test]

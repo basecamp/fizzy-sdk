@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+#
+# Runs oapi-codegen over openapi.json, after two steps:
+#
+# 1. Refuse a wire format Go has no mapping for. format: date-time is an
+#    instant, which oapi-codegen types time.Time itself. format: date (a
+#    calendar date) and x-fizzy-date-or-date-time (a date or an instant) have
+#    no member in Fizzy today; oapi-codegen would type the first
+#    openapi_types.Date and the second a plain string, neither of them a
+#    decision anyone made. When Fizzy renders one, port basecamp-sdk's
+#    types.Date (CalendarDate) or types.FlexibleTime and lift the refusal.
+# 2. Read the document through scripts/collapse-open-enums, so each open enum
+#    is a named string type with constants rather than a union type.
+#
+# Run from go/ (the config's paths are relative to it).
+# Usage: ../scripts/go-oapi-codegen <config.yaml> <openapi.json>
+#        ../scripts/go-oapi-codegen --check-formats <openapi.json>   # step 1 alone, for the test
+set -euo pipefail
+
+# Prints the dot path of every schema object in $1 matching the jq condition $2.
+schemas_where() {
+  jq -r "[paths(objects) as \$p | getpath(\$p) | select($2) | \$p | map(tostring) | join(\".\")] | .[]" "$1"
+}
+
+check_formats() {
+  local dates either
+  dates=$(schemas_where "$1" '.format? == "date"')
+  either=$(schemas_where "$1" 'has("x-fizzy-date-or-date-time")')
+  if [[ -n "$dates" ]]; then
+    echo "error: format: date has no Go mapping yet; port basecamp-sdk's CalendarDate (types.Date) when Fizzy renders one. Found at:" >&2
+    echo "$dates" | sed 's/^/  /' >&2
+  fi
+  if [[ -n "$either" ]]; then
+    echo "error: x-fizzy-date-or-date-time has no Go mapping yet; port basecamp-sdk's types.FlexibleTime when Fizzy renders one. Found at:" >&2
+    echo "$either" | sed 's/^/  /' >&2
+  fi
+  [[ -z "$dates" && -z "$either" ]]
+}
+
+if [[ "${1:-}" == "--check-formats" ]]; then
+  [[ $# -eq 2 ]] || { echo "usage: $0 --check-formats <openapi.json>" >&2; exit 2; }
+  check_formats "$2"
+  exit
+fi
+
+[[ $# -eq 2 ]] || { echo "usage: $0 <config.yaml> <openapi.json>" >&2; exit 2; }
+check_formats "$2"
+work="$(mktemp -d)"
+trap 'rm -rf "${work:?}"' EXIT
+"$(dirname "${BASH_SOURCE[0]}")/collapse-open-enums" "$2" "$work/openapi.json"
+go tool oapi-codegen -config "$1" "$work/openapi.json"

@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use fizzy_sdk_generator::model::{Model, ResourceTypes};
+use fizzy_sdk_generator::model::{FieldType, Model, ResourceTypes, Shape};
 use fizzy_sdk_generator::naming::Naming;
 use fizzy_sdk_generator::{format, render_inputs, write_all};
 
@@ -111,6 +111,29 @@ fn the_mini_model_says_what_it_should() {
     assert!(types.contains("pub parent: Option<::std::boxed::Box<Widget>>,"));
     assert!(types.contains("pub r#type: Option<String>,"));
     assert!(types.contains("pub created_at: DateTime,"));
+    // Only `format: date-time` makes an instant: a request's unformatted `*_at` stays the
+    // string the caller wrote.
+    assert!(types.contains("pub sent_at: Option<String>,"));
+    assert_eq!(types.matches(": DateTime,").count(), 1);
+    // The anyOf-wrapped open enum: a variant per value (a leading digit gains a `V`), the
+    // open case, and serde through the raw string. A required one forgives `null` the way
+    // the string it replaced did; a list of them is a list of the enum.
+    assert!(types.contains("#[non_exhaustive]\npub enum WidgetState {"));
+    assert!(types.contains("    Active,\n"));
+    assert!(types.contains("    InProgress,\n"));
+    assert!(types.contains("    V2faPending,\n"));
+    assert!(types.contains("    Unknown(String),\n}"));
+    assert!(types.contains("WidgetState::InProgress => \"in_progress\","));
+    assert!(types.contains("\"in_progress\" => WidgetState::InProgress,"));
+    assert!(types.contains("_ => WidgetState::Unknown(value),"));
+    assert!(types.contains("Self::Unknown(String::new())"));
+    assert!(types.contains("pub fn is_known(&self) -> bool"));
+    assert!(types.contains("impl<'de> Deserialize<'de> for WidgetState {"));
+    assert!(types.contains(
+        "    #[serde(\n        default,\n        deserialize_with = \"crate::types::null_as_default::deserialize\"\n    )]\n    pub state: WidgetState,"
+    ));
+    assert!(types.contains("pub past_states: Option<Vec<WidgetState>>,"));
+    assert!(!types.contains("anyOf"));
     assert!(types.contains("pub extra: Option<BTreeMap<String, String>>,"));
     assert!(types.contains("#[non_exhaustive]\npub struct Widget {"));
     assert!(!types.contains("#[non_exhaustive]\npub struct CreateSessionRequestContent {"));
@@ -313,4 +336,164 @@ fn a_keyword_method_name_fails_generation() {
     let behavior = WIDGET_BEHAVIOR.replace("GetWidget", "MoveWidget");
     let error = build(&openapi, &behavior, WIDGET_NAMES).err().unwrap();
     assert!(error.contains("MoveWidget becomes `move`"), "{error}");
+}
+
+/// `WIDGET_GET` with `Widget.id` replaced by the property given.
+fn widget_with(property: &str) -> String {
+    let openapi = WIDGET_GET.replace(r#""id": {"type": "string"}"#, property);
+    assert_ne!(openapi, WIDGET_GET);
+    openapi
+}
+
+#[test]
+fn a_calendar_date_is_refused_until_it_has_a_rust_type() {
+    let error = build(
+        &widget_with(r#""due_on": {"type": "string", "format": "date"}"#),
+        WIDGET_BEHAVIOR,
+        WIDGET_NAMES,
+    )
+    .err()
+    .unwrap();
+    assert!(
+        error.contains(
+            "Widget.due_on: format: date has no Rust mapping yet; port basecamp-sdk's CalendarDate"
+        ),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_date_or_instant_is_refused_until_it_has_a_rust_type() {
+    let error = build(
+        &widget_with(r#""starts": {"type": "string", "x-fizzy-date-or-date-time": true}"#),
+        WIDGET_BEHAVIOR,
+        WIDGET_NAMES,
+    )
+    .err()
+    .unwrap();
+    assert!(
+        error.contains("Widget.starts: x-fizzy-date-or-date-time has no Rust mapping yet"),
+        "{error}"
+    );
+}
+
+/// A query parameter or a request member is refused as surely as a model field: the
+/// document is walked whole before anything is built.
+#[test]
+fn an_unmapped_format_is_found_anywhere_in_the_document() {
+    let doc: serde_json::Value = serde_json::json!({
+        "paths": {"/cards.json": {"get": {"parameters": [
+            {"name": "since", "in": "query", "schema": {"type": "string", "format": "date"}}
+        ]}}},
+        "components": {"schemas": {"CreateThingRequestContent": {"properties": {
+            "due": {"type": "string", "x-fizzy-date-or-date-time": true},
+            "at": {"type": "string", "format": "date-time"}
+        }}}}
+    });
+    let mut problems = Vec::new();
+    fizzy_sdk_generator::model::unmapped_wire_formats(&doc, "", &mut problems);
+    assert_eq!(problems.len(), 2, "{problems:?}");
+    assert!(
+        problems[0].starts_with(
+            "components.schemas.CreateThingRequestContent.properties.due: x-fizzy-date-or-date-time"
+        ),
+        "{}",
+        problems[0]
+    );
+    assert!(
+        problems[1].starts_with(
+            "paths./cards.json.get.parameters[0].schema: format: date has no Rust mapping"
+        ),
+        "{}",
+        problems[1]
+    );
+    assert!(fizzy_sdk_generator::model::refuse_unmapped_wire_formats(&doc).is_err());
+}
+
+#[test]
+fn an_instant_is_read_from_the_format_alone() {
+    let model = build(
+        &widget_with(
+            r#""seen": {"type": "string", "format": "date-time"}, "updated_at": {"type": "string"}"#,
+        ),
+        WIDGET_BEHAVIOR,
+        WIDGET_NAMES,
+    )
+    .unwrap();
+    let Some(fizzy_sdk_generator::model::Schema {
+        shape: Shape::Struct(widget),
+        ..
+    }) = model.schema("Widget")
+    else {
+        panic!("Widget is not a struct");
+    };
+    let kind = |name: &str| {
+        &widget
+            .fields
+            .iter()
+            .find(|field| field.wire_name == name)
+            .unwrap()
+            .kind
+    };
+    assert_eq!(kind("seen"), &FieldType::DateTime);
+    assert_eq!(kind("updated_at"), &FieldType::String);
+}
+
+/// The open-enum collapse runs inside `Model::build`, so a malformed wrapper fails here too.
+#[test]
+fn a_malformed_open_enum_fails_generation() {
+    let openapi = WIDGET_GET.replace(
+        r#""components": {"schemas": {"#,
+        r#""components": {"schemas": {"Bad": {"anyOf": [{"type": "string", "enum": ["a"]}, {"type": "integer"}], "x-fizzy-open-enum": true}, "#,
+    );
+    let error = build(&openapi, WIDGET_BEHAVIOR, WIDGET_NAMES)
+        .err()
+        .unwrap();
+    assert!(
+        error.contains("Bad: x-fizzy-open-enum wrapper must be"),
+        "{error}"
+    );
+}
+
+#[test]
+fn an_enum_not_marked_open_fails_generation() {
+    let openapi = WIDGET_GET.replace(
+        r#""components": {"schemas": {"#,
+        r#""components": {"schemas": {"Closed": {"type": "string", "enum": ["a"]}, "#,
+    );
+    let error = build(&openapi, WIDGET_BEHAVIOR, WIDGET_NAMES)
+        .err()
+        .unwrap();
+    assert!(
+        error.contains("Closed: an enum without x-fizzy-open-enum: true"),
+        "{error}"
+    );
+    let error = build(
+        &widget_with(r#""kind": {"type": "string", "enum": ["a"]}"#),
+        WIDGET_BEHAVIOR,
+        WIDGET_NAMES,
+    )
+    .err()
+    .unwrap();
+    assert!(error.contains("Widget.kind: an inline enum"), "{error}");
+}
+
+#[test]
+fn enum_values_that_share_a_variant_fail_generation() {
+    for (values, expected) in [
+        (r#"["in_progress", "InProgress"]"#, "both become InProgress"),
+        (r#"["unknown"]"#, "becomes Unknown"),
+        (r#"["::"]"#, "has no Rust variant name"),
+    ] {
+        let openapi = WIDGET_GET.replace(
+            r#""components": {"schemas": {"#,
+            &format!(
+                r#""components": {{"schemas": {{"State": {{"anyOf": [{{"type": "string", "enum": {values}}}, {{"type": "string"}}], "x-fizzy-open-enum": true}}, "#
+            ),
+        );
+        let error = build(&openapi, WIDGET_BEHAVIOR, WIDGET_NAMES)
+            .err()
+            .unwrap();
+        assert!(error.contains(expected), "{values}: {error}");
+    }
 }

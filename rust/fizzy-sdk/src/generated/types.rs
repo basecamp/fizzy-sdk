@@ -27,12 +27,89 @@ pub struct AccessToken {
         default,
         deserialize_with = "crate::types::null_as_default::deserialize"
     )]
-    pub permission: String,
+    pub permission: AccessTokenPermission,
     /// `created_at`.
     pub created_at: DateTime,
     /// `token`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<SensitiveString>,
+}
+
+/// `AccessTokenPermission`: the values Fizzy declares, and `Unknown` for one it adds later. Open, so a
+/// new value decodes rather than failing the response, keeps its exact string, and is sent
+/// back unchanged.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum AccessTokenPermission {
+    /// `read`.
+    Read,
+    /// `write`.
+    Write,
+    /// A value this SDK does not list, kept as Fizzy sent it.
+    Unknown(String),
+}
+
+impl AccessTokenPermission {
+    /// The value as Fizzy spells it.
+    pub fn as_str(&self) -> &str {
+        match self {
+            AccessTokenPermission::Read => "read",
+            AccessTokenPermission::Write => "write",
+            AccessTokenPermission::Unknown(value) => value,
+        }
+    }
+
+    /// Whether this is a value the SDK lists: false only for `Unknown`. Every declared
+    /// value decodes, and converts, to its own variant, so an `Unknown` holding a declared
+    /// spelling arises only by building one by hand.
+    pub fn is_known(&self) -> bool {
+        !matches!(self, AccessTokenPermission::Unknown(_))
+    }
+}
+
+impl From<&str> for AccessTokenPermission {
+    fn from(value: &str) -> Self {
+        match value {
+            "read" => AccessTokenPermission::Read,
+            "write" => AccessTokenPermission::Write,
+            other => AccessTokenPermission::Unknown(other.to_string()),
+        }
+    }
+}
+
+impl From<String> for AccessTokenPermission {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "read" => AccessTokenPermission::Read,
+            "write" => AccessTokenPermission::Write,
+            _ => AccessTokenPermission::Unknown(value),
+        }
+    }
+}
+
+impl Default for AccessTokenPermission {
+    /// The empty, unknown value (`""`), not any value Fizzy declares.
+    fn default() -> Self {
+        Self::Unknown(String::new())
+    }
+}
+
+impl std::fmt::Display for AccessTokenPermission {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl Serialize for AccessTokenPermission {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for AccessTokenPermission {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(Self::from(String::deserialize(deserializer)?))
+    }
 }
 
 /// `Account`, as Fizzy sends it. Read-only, so a field added later is not a breaking change.
@@ -85,7 +162,7 @@ pub struct AccountExport {
         default,
         deserialize_with = "crate::types::null_as_default::deserialize"
     )]
-    pub status: String,
+    pub status: ExportStatus,
     /// `created_at`.
     pub created_at: DateTime,
     /// `download_url`.
@@ -190,7 +267,7 @@ pub struct ActivityEventable {
     pub title: Option<String>,
     /// `status`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub status: Option<String>,
+    pub status: Option<CardStatus>,
     /// `description`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
@@ -380,7 +457,7 @@ pub struct BoardAccessUser {
         default,
         deserialize_with = "crate::types::null_as_default::deserialize"
     )]
-    pub role: String,
+    pub role: UserRole,
     /// `active`.
     #[serde(
         default,
@@ -412,7 +489,7 @@ pub struct BoardAccessUser {
     pub has_access: bool,
     /// `involvement`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub involvement: Option<String>,
+    pub involvement: Option<BoardInvolvement>,
 }
 
 /// `BoardAccesses`, as Fizzy sends it. Read-only, so a field added later is not a breaking change.
@@ -439,12 +516,176 @@ pub struct BoardAccesses {
     pub users: Vec<BoardAccessUser>,
 }
 
+/// `BoardInvolvement`: the values Fizzy declares, and `Unknown` for one it adds later. Open, so a
+/// new value decodes rather than failing the response, keeps its exact string, and is sent
+/// back unchanged.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum BoardInvolvement {
+    /// `access_only`.
+    AccessOnly,
+    /// `watching`.
+    Watching,
+    /// A value this SDK does not list, kept as Fizzy sent it.
+    Unknown(String),
+}
+
+impl BoardInvolvement {
+    /// The value as Fizzy spells it.
+    pub fn as_str(&self) -> &str {
+        match self {
+            BoardInvolvement::AccessOnly => "access_only",
+            BoardInvolvement::Watching => "watching",
+            BoardInvolvement::Unknown(value) => value,
+        }
+    }
+
+    /// Whether this is a value the SDK lists: false only for `Unknown`. Every declared
+    /// value decodes, and converts, to its own variant, so an `Unknown` holding a declared
+    /// spelling arises only by building one by hand.
+    pub fn is_known(&self) -> bool {
+        !matches!(self, BoardInvolvement::Unknown(_))
+    }
+}
+
+impl From<&str> for BoardInvolvement {
+    fn from(value: &str) -> Self {
+        match value {
+            "access_only" => BoardInvolvement::AccessOnly,
+            "watching" => BoardInvolvement::Watching,
+            other => BoardInvolvement::Unknown(other.to_string()),
+        }
+    }
+}
+
+impl From<String> for BoardInvolvement {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "access_only" => BoardInvolvement::AccessOnly,
+            "watching" => BoardInvolvement::Watching,
+            _ => BoardInvolvement::Unknown(value),
+        }
+    }
+}
+
+impl Default for BoardInvolvement {
+    /// The empty, unknown value (`""`), not any value Fizzy declares.
+    fn default() -> Self {
+        Self::Unknown(String::new())
+    }
+}
+
+impl std::fmt::Display for BoardInvolvement {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl Serialize for BoardInvolvement {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for BoardInvolvement {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(Self::from(String::deserialize(deserializer)?))
+    }
+}
+
 /// `BulkReadNotificationsRequestContent`. Built by hand, so it derives `Default` and takes `..Default::default()`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct BulkReadNotificationsRequestContent {
     /// `notification_ids`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notification_ids: Option<Vec<String>>,
+}
+
+/// `BundleEmailFrequency`: the values Fizzy declares, and `Unknown` for one it adds later. Open, so a
+/// new value decodes rather than failing the response, keeps its exact string, and is sent
+/// back unchanged.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum BundleEmailFrequency {
+    /// `never`.
+    Never,
+    /// `every_few_hours`.
+    EveryFewHours,
+    /// `daily`.
+    Daily,
+    /// `weekly`.
+    Weekly,
+    /// A value this SDK does not list, kept as Fizzy sent it.
+    Unknown(String),
+}
+
+impl BundleEmailFrequency {
+    /// The value as Fizzy spells it.
+    pub fn as_str(&self) -> &str {
+        match self {
+            BundleEmailFrequency::Never => "never",
+            BundleEmailFrequency::EveryFewHours => "every_few_hours",
+            BundleEmailFrequency::Daily => "daily",
+            BundleEmailFrequency::Weekly => "weekly",
+            BundleEmailFrequency::Unknown(value) => value,
+        }
+    }
+
+    /// Whether this is a value the SDK lists: false only for `Unknown`. Every declared
+    /// value decodes, and converts, to its own variant, so an `Unknown` holding a declared
+    /// spelling arises only by building one by hand.
+    pub fn is_known(&self) -> bool {
+        !matches!(self, BundleEmailFrequency::Unknown(_))
+    }
+}
+
+impl From<&str> for BundleEmailFrequency {
+    fn from(value: &str) -> Self {
+        match value {
+            "never" => BundleEmailFrequency::Never,
+            "every_few_hours" => BundleEmailFrequency::EveryFewHours,
+            "daily" => BundleEmailFrequency::Daily,
+            "weekly" => BundleEmailFrequency::Weekly,
+            other => BundleEmailFrequency::Unknown(other.to_string()),
+        }
+    }
+}
+
+impl From<String> for BundleEmailFrequency {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "never" => BundleEmailFrequency::Never,
+            "every_few_hours" => BundleEmailFrequency::EveryFewHours,
+            "daily" => BundleEmailFrequency::Daily,
+            "weekly" => BundleEmailFrequency::Weekly,
+            _ => BundleEmailFrequency::Unknown(value),
+        }
+    }
+}
+
+impl Default for BundleEmailFrequency {
+    /// The empty, unknown value (`""`), not any value Fizzy declares.
+    fn default() -> Self {
+        Self::Unknown(String::new())
+    }
+}
+
+impl std::fmt::Display for BundleEmailFrequency {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl Serialize for BundleEmailFrequency {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for BundleEmailFrequency {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(Self::from(String::deserialize(deserializer)?))
+    }
 }
 
 /// `Card`, as Fizzy sends it. Read-only, so a field added later is not a breaking change.
@@ -474,7 +715,7 @@ pub struct Card {
         default,
         deserialize_with = "crate::types::null_as_default::deserialize"
     )]
-    pub status: String,
+    pub status: CardStatus,
     /// `description`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
@@ -564,6 +805,83 @@ pub struct CardRef {
         deserialize_with = "crate::types::null_as_default::deserialize"
     )]
     pub url: String,
+}
+
+/// `CardStatus`: the values Fizzy declares, and `Unknown` for one it adds later. Open, so a
+/// new value decodes rather than failing the response, keeps its exact string, and is sent
+/// back unchanged.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum CardStatus {
+    /// `drafted`.
+    Drafted,
+    /// `published`.
+    Published,
+    /// A value this SDK does not list, kept as Fizzy sent it.
+    Unknown(String),
+}
+
+impl CardStatus {
+    /// The value as Fizzy spells it.
+    pub fn as_str(&self) -> &str {
+        match self {
+            CardStatus::Drafted => "drafted",
+            CardStatus::Published => "published",
+            CardStatus::Unknown(value) => value,
+        }
+    }
+
+    /// Whether this is a value the SDK lists: false only for `Unknown`. Every declared
+    /// value decodes, and converts, to its own variant, so an `Unknown` holding a declared
+    /// spelling arises only by building one by hand.
+    pub fn is_known(&self) -> bool {
+        !matches!(self, CardStatus::Unknown(_))
+    }
+}
+
+impl From<&str> for CardStatus {
+    fn from(value: &str) -> Self {
+        match value {
+            "drafted" => CardStatus::Drafted,
+            "published" => CardStatus::Published,
+            other => CardStatus::Unknown(other.to_string()),
+        }
+    }
+}
+
+impl From<String> for CardStatus {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "drafted" => CardStatus::Drafted,
+            "published" => CardStatus::Published,
+            _ => CardStatus::Unknown(value),
+        }
+    }
+}
+
+impl Default for CardStatus {
+    /// The empty, unknown value (`""`), not any value Fizzy declares.
+    fn default() -> Self {
+        Self::Unknown(String::new())
+    }
+}
+
+impl std::fmt::Display for CardStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl Serialize for CardStatus {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for CardStatus {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(Self::from(String::deserialize(deserializer)?))
+    }
 }
 
 /// `Color`, as Fizzy sends it. Read-only, so a field added later is not a breaking change.
@@ -933,7 +1251,7 @@ pub struct DataExport {
         default,
         deserialize_with = "crate::types::null_as_default::deserialize"
     )]
-    pub status: String,
+    pub status: ExportStatus,
     /// `created_at`.
     pub created_at: DateTime,
     /// `download_url`.
@@ -1016,6 +1334,93 @@ pub struct DirectUploadMetadata {
     /// `headers`.
     #[serde(default)]
     pub headers: DirectUploadHeaders,
+}
+
+/// `ExportStatus`: the values Fizzy declares, and `Unknown` for one it adds later. Open, so a
+/// new value decodes rather than failing the response, keeps its exact string, and is sent
+/// back unchanged.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ExportStatus {
+    /// `pending`.
+    Pending,
+    /// `processing`.
+    Processing,
+    /// `completed`.
+    Completed,
+    /// `failed`.
+    Failed,
+    /// A value this SDK does not list, kept as Fizzy sent it.
+    Unknown(String),
+}
+
+impl ExportStatus {
+    /// The value as Fizzy spells it.
+    pub fn as_str(&self) -> &str {
+        match self {
+            ExportStatus::Pending => "pending",
+            ExportStatus::Processing => "processing",
+            ExportStatus::Completed => "completed",
+            ExportStatus::Failed => "failed",
+            ExportStatus::Unknown(value) => value,
+        }
+    }
+
+    /// Whether this is a value the SDK lists: false only for `Unknown`. Every declared
+    /// value decodes, and converts, to its own variant, so an `Unknown` holding a declared
+    /// spelling arises only by building one by hand.
+    pub fn is_known(&self) -> bool {
+        !matches!(self, ExportStatus::Unknown(_))
+    }
+}
+
+impl From<&str> for ExportStatus {
+    fn from(value: &str) -> Self {
+        match value {
+            "pending" => ExportStatus::Pending,
+            "processing" => ExportStatus::Processing,
+            "completed" => ExportStatus::Completed,
+            "failed" => ExportStatus::Failed,
+            other => ExportStatus::Unknown(other.to_string()),
+        }
+    }
+}
+
+impl From<String> for ExportStatus {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "pending" => ExportStatus::Pending,
+            "processing" => ExportStatus::Processing,
+            "completed" => ExportStatus::Completed,
+            "failed" => ExportStatus::Failed,
+            _ => ExportStatus::Unknown(value),
+        }
+    }
+}
+
+impl Default for ExportStatus {
+    /// The empty, unknown value (`""`), not any value Fizzy declares.
+    fn default() -> Self {
+        Self::Unknown(String::new())
+    }
+}
+
+impl std::fmt::Display for ExportStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl Serialize for ExportStatus {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for ExportStatus {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(Self::from(String::deserialize(deserializer)?))
+    }
 }
 
 /// `ForbiddenErrorResponseContent`, as Fizzy sends it. Read-only, so a field added later is not a breaking change.
@@ -1301,7 +1706,7 @@ pub struct NotificationCard {
         default,
         deserialize_with = "crate::types::null_as_default::deserialize"
     )]
-    pub status: String,
+    pub status: CardStatus,
     /// `board_name`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub board_name: Option<String>,
@@ -1337,7 +1742,7 @@ pub struct NotificationSettings {
         default,
         deserialize_with = "crate::types::null_as_default::deserialize"
     )]
-    pub bundle_email_frequency: String,
+    pub bundle_email_frequency: BundleEmailFrequency,
 }
 
 /// `PendingAuthentication`, as Fizzy sends it. Read-only, so a field added later is not a breaking change.
@@ -1787,7 +2192,7 @@ pub struct User {
         default,
         deserialize_with = "crate::types::null_as_default::deserialize"
     )]
-    pub role: String,
+    pub role: UserRole,
     /// `active`.
     #[serde(
         default,
@@ -1811,6 +2216,93 @@ pub struct User {
     /// `avatar_url`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub avatar_url: Option<String>,
+}
+
+/// `UserRole`: the values Fizzy declares, and `Unknown` for one it adds later. Open, so a
+/// new value decodes rather than failing the response, keeps its exact string, and is sent
+/// back unchanged.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum UserRole {
+    /// `owner`.
+    Owner,
+    /// `admin`.
+    Admin,
+    /// `member`.
+    Member,
+    /// `system`.
+    System,
+    /// A value this SDK does not list, kept as Fizzy sent it.
+    Unknown(String),
+}
+
+impl UserRole {
+    /// The value as Fizzy spells it.
+    pub fn as_str(&self) -> &str {
+        match self {
+            UserRole::Owner => "owner",
+            UserRole::Admin => "admin",
+            UserRole::Member => "member",
+            UserRole::System => "system",
+            UserRole::Unknown(value) => value,
+        }
+    }
+
+    /// Whether this is a value the SDK lists: false only for `Unknown`. Every declared
+    /// value decodes, and converts, to its own variant, so an `Unknown` holding a declared
+    /// spelling arises only by building one by hand.
+    pub fn is_known(&self) -> bool {
+        !matches!(self, UserRole::Unknown(_))
+    }
+}
+
+impl From<&str> for UserRole {
+    fn from(value: &str) -> Self {
+        match value {
+            "owner" => UserRole::Owner,
+            "admin" => UserRole::Admin,
+            "member" => UserRole::Member,
+            "system" => UserRole::System,
+            other => UserRole::Unknown(other.to_string()),
+        }
+    }
+}
+
+impl From<String> for UserRole {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "owner" => UserRole::Owner,
+            "admin" => UserRole::Admin,
+            "member" => UserRole::Member,
+            "system" => UserRole::System,
+            _ => UserRole::Unknown(value),
+        }
+    }
+}
+
+impl Default for UserRole {
+    /// The empty, unknown value (`""`), not any value Fizzy declares.
+    fn default() -> Self {
+        Self::Unknown(String::new())
+    }
+}
+
+impl std::fmt::Display for UserRole {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl Serialize for UserRole {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for UserRole {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(Self::from(String::deserialize(deserializer)?))
+    }
 }
 
 /// `ValidationErrorResponseContent`, as Fizzy sends it. Read-only, so a field added later is not a breaking change.
@@ -1899,7 +2391,7 @@ pub struct WebhookDelivery {
         default,
         deserialize_with = "crate::types::null_as_default::deserialize"
     )]
-    pub state: String,
+    pub state: WebhookDeliveryState,
     /// `created_at`.
     pub created_at: DateTime,
     /// `updated_at`.
@@ -2002,4 +2494,91 @@ pub struct WebhookDeliveryResponse {
     /// `error`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+}
+
+/// `WebhookDeliveryState`: the values Fizzy declares, and `Unknown` for one it adds later. Open, so a
+/// new value decodes rather than failing the response, keeps its exact string, and is sent
+/// back unchanged.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum WebhookDeliveryState {
+    /// `pending`.
+    Pending,
+    /// `in_progress`.
+    InProgress,
+    /// `completed`.
+    Completed,
+    /// `errored`.
+    Errored,
+    /// A value this SDK does not list, kept as Fizzy sent it.
+    Unknown(String),
+}
+
+impl WebhookDeliveryState {
+    /// The value as Fizzy spells it.
+    pub fn as_str(&self) -> &str {
+        match self {
+            WebhookDeliveryState::Pending => "pending",
+            WebhookDeliveryState::InProgress => "in_progress",
+            WebhookDeliveryState::Completed => "completed",
+            WebhookDeliveryState::Errored => "errored",
+            WebhookDeliveryState::Unknown(value) => value,
+        }
+    }
+
+    /// Whether this is a value the SDK lists: false only for `Unknown`. Every declared
+    /// value decodes, and converts, to its own variant, so an `Unknown` holding a declared
+    /// spelling arises only by building one by hand.
+    pub fn is_known(&self) -> bool {
+        !matches!(self, WebhookDeliveryState::Unknown(_))
+    }
+}
+
+impl From<&str> for WebhookDeliveryState {
+    fn from(value: &str) -> Self {
+        match value {
+            "pending" => WebhookDeliveryState::Pending,
+            "in_progress" => WebhookDeliveryState::InProgress,
+            "completed" => WebhookDeliveryState::Completed,
+            "errored" => WebhookDeliveryState::Errored,
+            other => WebhookDeliveryState::Unknown(other.to_string()),
+        }
+    }
+}
+
+impl From<String> for WebhookDeliveryState {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "pending" => WebhookDeliveryState::Pending,
+            "in_progress" => WebhookDeliveryState::InProgress,
+            "completed" => WebhookDeliveryState::Completed,
+            "errored" => WebhookDeliveryState::Errored,
+            _ => WebhookDeliveryState::Unknown(value),
+        }
+    }
+}
+
+impl Default for WebhookDeliveryState {
+    /// The empty, unknown value (`""`), not any value Fizzy declares.
+    fn default() -> Self {
+        Self::Unknown(String::new())
+    }
+}
+
+impl std::fmt::Display for WebhookDeliveryState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl Serialize for WebhookDeliveryState {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for WebhookDeliveryState {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(Self::from(String::deserialize(deserializer)?))
+    }
 }

@@ -10,6 +10,8 @@
 
 import * as fs from "fs";
 import * as path from "path";
+import { collapseOpenEnums } from "./open-enum-collapse.js";
+import { refuseUnmappedFormats } from "./wire-formats.js";
 
 interface OpenAPISpec {
   openapi: string;
@@ -82,7 +84,17 @@ function main() {
     process.exit(1);
   }
 
-  const spec: OpenAPISpec = JSON.parse(fs.readFileSync(inputPath, "utf-8"));
+  // Every later step, and openapi-typescript, reads the open enums as one enum
+  // (scripts/open-enum-collapse.ts). Both checks run before the first write, so
+  // a refused document leaves the generated files as they were.
+  let spec: OpenAPISpec;
+  try {
+    spec = collapseOpenEnums(JSON.parse(fs.readFileSync(inputPath, "utf-8")) as OpenAPISpec);
+    refuseUnmappedFormats(spec);
+  } catch (e) {
+    console.error(`ERROR: strip-account-id.ts: ${(e as Error).message}`);
+    process.exit(1);
+  }
   const stripped = stripAccountId(spec);
 
   fs.writeFileSync(outputPath, JSON.stringify(stripped, null, 2));

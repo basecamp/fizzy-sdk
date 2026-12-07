@@ -69,6 +69,9 @@ pub enum Shape {
     Struct(Struct),
     /// A reference, an array or a map standing in for a named type.
     Alias(FieldType),
+    /// An open enum (`x-fizzy-open-enum`): its declared values, in order. A value it does
+    /// not list still decodes, as `Unknown`.
+    Enum(Vec<String>),
 }
 
 /// The fields of an object schema.
@@ -96,7 +99,7 @@ pub enum FieldType {
     String,
     /// A string that must not reach a log: `format: password` or `x-fizzy-sensitive`.
     SensitiveString,
-    /// A `*_at` timestamp.
+    /// An instant: `format: date-time`.
     DateTime,
     /// `bool`.
     Bool,
@@ -108,6 +111,8 @@ pub enum FieldType {
     Json,
     /// Another schema, by Rust type name.
     Named(String),
+    /// An open enum schema, by Rust type name.
+    Enum(String),
     /// `Vec<T>`.
     List(Box<FieldType>),
     /// `BTreeMap<String, T>`.
@@ -258,11 +263,15 @@ impl Model {
             .as_str()
             .ok_or("openapi.json has no info.version")?
             .to_string();
+        // Open enums arrive as `anyOf [{type, enum}, {type}]`; read them as one enum first,
+        // so nothing below depends on which form the document uses.
+        let openapi = &crate::open_enum::collapse_open_enums(openapi.clone())?;
         let components = openapi["components"]["schemas"]
             .as_object()
             .ok_or("openapi.json has no components.schemas")?;
         let constructible = request_reachable(openapi, components)?;
-        let schemas = build_schemas(components, naming, &constructible)?;
+        let mut schemas = build_schemas(components, naming, &constructible)?;
+        mark_enums(&mut schemas);
         let services = build_services(openapi, behavior, naming, resource_types, &schemas)?;
         verify_redaction(behavior, &schemas)?;
         Ok(Model {
@@ -360,12 +369,13 @@ fn build_schemas(
                 .ok_or(format!("{name}.properties is not an object"))?;
             let mut fields = Vec::new();
             for (wire_name, property) in properties {
-                let kind = match field_type(wire_name, property, naming)? {
-                    FieldType::String if naming.is_sensitive(schema_name, wire_name) => {
-                        FieldType::SensitiveString
-                    }
-                    kind => kind,
-                };
+                let kind =
+                    match field_type(&format!("{schema_name}.{wire_name}"), property, naming)? {
+                        FieldType::String if naming.is_sensitive(schema_name, wire_name) => {
+                            FieldType::SensitiveString
+                        }
+                        kind => kind,
+                    };
                 fields.push(Field {
                     wire_name: wire_name.clone(),
                     recursive: kind.mentions(&name),
@@ -374,6 +384,8 @@ fn build_schemas(
                 });
             }
             Shape::Struct(Struct { fields })
+        } else if let Some(values) = schema.get("enum") {
+            Shape::Enum(enum_values(schema_name, schema, values)?)
         } else {
             Shape::Alias(field_type(schema_name, schema, naming)?)
         };
@@ -392,9 +404,15 @@ fn field_type(name: &str, property: &Value, naming: &Naming) -> Result<FieldType
             naming.type_for(&reference_name(reference)),
         ));
     }
+    if property.get("enum").is_some() {
+        return Err(format!(
+            "{name}: an inline enum has no Rust shape; name it in components.schemas and mark it {}",
+            crate::open_enum::OPEN_ENUM
+        ));
+    }
     let format = property["format"].as_str();
     match property["type"].as_str() {
-        Some("string") => Ok(string_type(name, property, format)),
+        Some("string") => string_type(name, property, format),
         Some("boolean") => Ok(FieldType::Bool),
         Some("integer") => match format {
             Some("int32") => Ok(FieldType::Int32),
@@ -419,13 +437,144 @@ fn field_type(name: &str, property: &Value, naming: &Naming) -> Result<FieldType
 /// A string is sensitive when the model says so twice over: `x-fizzy-sensitive` marks the
 /// members Smithy's `@fizzySensitive` names, and `format: password` is what Smithy's own
 /// `@sensitive` becomes in OpenAPI (a person's name, say). Either keeps it out of logs.
-fn string_type(name: &str, property: &Value, format: Option<&str>) -> FieldType {
-    if property.get("x-fizzy-sensitive").is_some() || format == Some("password") {
-        FieldType::SensitiveString
-    } else if format == Some("date-time") || name.ends_with("_at") {
-        FieldType::DateTime
+///
+/// The OpenAPI `format` says which strings are instants, and nothing else does: never a
+/// field-name suffix, so a request's unformatted `created_at` stays the string the caller
+/// wrote. A calendar date and a date-or-instant have no Rust type here yet, since Fizzy
+/// renders neither; one arriving is refused rather than read as a plain string.
+/// Every place in the document that carries a wire format with no Rust mapping
+/// (`format: date`, or `x-fizzy-date-or-date-time`), as one "location: problem" line each.
+/// The whole document is walked (component schemas, request bodies and inline parameter
+/// schemas alike), so a query parameter can't slip through as a `String` where only
+/// model fields are checked. `render_inputs` stops on any before it builds anything.
+pub fn unmapped_wire_formats(value: &Value, location: &str, problems: &mut Vec<String>) {
+    match value {
+        Value::Array(items) => {
+            for (i, item) in items.iter().enumerate() {
+                unmapped_wire_formats(item, &format!("{location}[{i}]"), problems);
+            }
+        }
+        Value::Object(object) => {
+            if object.get("format").and_then(Value::as_str) == Some("date") {
+                problems.push(format!(
+                    "{location}: format: date has no Rust mapping yet; port basecamp-sdk's CalendarDate when Fizzy renders one"
+                ));
+            }
+            if object.contains_key("x-fizzy-date-or-date-time") {
+                problems.push(format!(
+                    "{location}: x-fizzy-date-or-date-time has no Rust mapping yet; port basecamp-sdk's FlexibleTime when Fizzy renders one"
+                ));
+            }
+            let mut keys: Vec<&String> = object.keys().collect();
+            keys.sort();
+            for key in keys {
+                let next = if location.is_empty() {
+                    key.clone()
+                } else {
+                    format!("{location}.{key}")
+                };
+                unmapped_wire_formats(&object[key], &next, problems);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Refuses a document carrying any wire format with no Rust mapping, naming every place.
+pub fn refuse_unmapped_wire_formats(openapi: &Value) -> Result<(), String> {
+    let mut problems = Vec::new();
+    unmapped_wire_formats(openapi, "", &mut problems);
+    if problems.is_empty() {
+        Ok(())
     } else {
-        FieldType::String
+        Err(problems.join("\n"))
+    }
+}
+
+fn string_type(name: &str, property: &Value, format: Option<&str>) -> Result<FieldType, String> {
+    if property.get("x-fizzy-sensitive").is_some() || format == Some("password") {
+        Ok(FieldType::SensitiveString)
+    } else if property.get("x-fizzy-date-or-date-time").is_some() {
+        Err(format!(
+            "{name}: x-fizzy-date-or-date-time has no Rust mapping yet; port basecamp-sdk's FlexibleTime when Fizzy renders one"
+        ))
+    } else {
+        match format {
+            Some("date-time") => Ok(FieldType::DateTime),
+            Some("date") => Err(format!(
+                "{name}: format: date has no Rust mapping yet; port basecamp-sdk's CalendarDate when Fizzy renders one"
+            )),
+            _ => Ok(FieldType::String),
+        }
+    }
+}
+
+/// An enum schema's values. Every enum here is open: `openapi.json` marks each one, and an
+/// unmarked one is refused rather than given a closed Rust enum that a new value would
+/// fail to decode into. Each value has to become a distinct Rust variant: two that fold to
+/// one name, one that becomes the `Unknown` catch-all, or one with no identifier
+/// characters would otherwise fail to compile far from the cause, or shadow the open case.
+fn enum_values(name: &str, schema: &Value, values: &Value) -> Result<Vec<String>, String> {
+    if schema.get(crate::open_enum::OPEN_ENUM) != Some(&Value::Bool(true)) {
+        return Err(format!(
+            "{name}: an enum without {}: true has no Rust shape",
+            crate::open_enum::OPEN_ENUM
+        ));
+    }
+    if schema["type"].as_str() != Some("string") {
+        return Err(format!("{name}: only string enums have a Rust shape"));
+    }
+    let values: Vec<String> = values
+        .as_array()
+        .ok_or(format!("{name}: enum is not a list"))?
+        .iter()
+        .map(|value| {
+            value
+                .as_str()
+                .map(str::to_string)
+                .ok_or(format!("{name}: enum values must be strings"))
+        })
+        .collect::<Result<_, _>>()?;
+    let mut seen: BTreeMap<String, &str> = BTreeMap::new();
+    for value in &values {
+        let variant = crate::naming::variant_name(value);
+        if variant.is_empty() || !variant.chars().all(|c| c.is_ascii_alphanumeric()) {
+            return Err(format!(
+                "{name}: enum value {value:?} has no Rust variant name"
+            ));
+        }
+        if variant == "Unknown" || variant == "Self" {
+            return Err(format!(
+                "{name}: enum value {value:?} becomes {variant}, which is the open enum's catch-all or a keyword"
+            ));
+        }
+        if let Some(other) = seen.insert(variant.clone(), value) {
+            return Err(format!(
+                "{name}: enum values {other:?} and {value:?} both become {variant}"
+            ));
+        }
+    }
+    Ok(values)
+}
+
+/// Turns every reference to an enum schema into `FieldType::Enum`, so the emitters know the
+/// field has a zero value (the empty unknown value) the way the string it replaced did.
+fn mark_enums(schemas: &mut [Schema]) {
+    let enums: BTreeSet<String> = schemas
+        .iter()
+        .filter(|schema| matches!(schema.shape, Shape::Enum(_)))
+        .map(|schema| schema.name.clone())
+        .collect();
+    for schema in schemas.iter_mut() {
+        match &mut schema.shape {
+            Shape::Struct(shape) => {
+                for field in &mut shape.fields {
+                    field.kind.mark_enums(&enums);
+                }
+            }
+            Shape::Alias(kind) => kind.mark_enums(&enums),
+            Shape::Enum(_) => {}
+        }
     }
 }
 
@@ -732,7 +881,7 @@ fn verify_redaction(behavior: &Value, schemas: &[Schema]) -> Result<(), String> 
                 Shape::Struct(shape) => shape.fields.iter().any(|candidate| {
                     candidate.wire_name == field && candidate.kind == FieldType::SensitiveString
                 }),
-                Shape::Alias(_) => false,
+                Shape::Alias(_) | Shape::Enum(_) => false,
             };
             if !sensitive {
                 return Err(format!(
@@ -751,6 +900,16 @@ fn reference_name(reference: &str) -> String {
 }
 
 impl FieldType {
+    fn mark_enums(&mut self, enums: &BTreeSet<String>) {
+        match self {
+            FieldType::Named(name) if enums.contains(name.as_str()) => {
+                *self = FieldType::Enum(name.clone());
+            }
+            FieldType::List(inner) | FieldType::Map(inner) => inner.mark_enums(enums),
+            _ => {}
+        }
+    }
+
     fn mentions(&self, schema: &str) -> bool {
         match self {
             FieldType::Named(name) => name == schema,
@@ -770,7 +929,7 @@ impl Schema {
                 .filter(|field| field.kind == FieldType::SensitiveString)
                 .map(|field| field.wire_name.as_str())
                 .collect(),
-            Shape::Alias(_) => Vec::new(),
+            Shape::Alias(_) | Shape::Enum(_) => Vec::new(),
         }
     }
 }

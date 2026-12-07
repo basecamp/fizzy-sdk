@@ -15,6 +15,9 @@ pub struct CreateSessionRequestContent {
         deserialize_with = "crate::types::null_as_default::deserialize"
     )]
     pub email_address: SensitiveString,
+    /// `sent_at`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_at: Option<String>,
 }
 
 /// `CreateSessionResponseContent`, as the model names it.
@@ -56,6 +59,15 @@ pub struct Widget {
     pub number: i32,
     /// `created_at`.
     pub created_at: DateTime,
+    /// `state`.
+    #[serde(
+        default,
+        deserialize_with = "crate::types::null_as_default::deserialize"
+    )]
+    pub state: WidgetState,
+    /// `past_states`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub past_states: Option<Vec<WidgetState>>,
     /// `owner_name`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner_name: Option<SensitiveString>,
@@ -71,4 +83,86 @@ pub struct Widget {
     /// `extra`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extra: Option<BTreeMap<String, String>>,
+}
+
+/// `WidgetState`: the values Fizzy declares, and `Unknown` for one it adds later. Open, so a
+/// new value decodes rather than failing the response, keeps its exact string, and is sent
+/// back unchanged.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum WidgetState {
+    /// `active`.
+    Active,
+    /// `in_progress`.
+    InProgress,
+    /// `2fa_pending`.
+    V2faPending,
+    /// A value this SDK does not list, kept as Fizzy sent it.
+    Unknown(String),
+}
+
+impl WidgetState {
+    /// The value as Fizzy spells it.
+    pub fn as_str(&self) -> &str {
+        match self {
+            WidgetState::Active => "active",
+            WidgetState::InProgress => "in_progress",
+            WidgetState::V2faPending => "2fa_pending",
+            WidgetState::Unknown(value) => value,
+        }
+    }
+
+    /// Whether this is a value the SDK lists: false only for `Unknown`. Every declared
+    /// value decodes, and converts, to its own variant, so an `Unknown` holding a declared
+    /// spelling arises only by building one by hand.
+    pub fn is_known(&self) -> bool {
+        !matches!(self, WidgetState::Unknown(_))
+    }
+}
+
+impl From<&str> for WidgetState {
+    fn from(value: &str) -> Self {
+        match value {
+            "active" => WidgetState::Active,
+            "in_progress" => WidgetState::InProgress,
+            "2fa_pending" => WidgetState::V2faPending,
+            other => WidgetState::Unknown(other.to_string()),
+        }
+    }
+}
+
+impl From<String> for WidgetState {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "active" => WidgetState::Active,
+            "in_progress" => WidgetState::InProgress,
+            "2fa_pending" => WidgetState::V2faPending,
+            _ => WidgetState::Unknown(value),
+        }
+    }
+}
+
+impl Default for WidgetState {
+    /// The empty, unknown value (`""`), not any value Fizzy declares.
+    fn default() -> Self {
+        Self::Unknown(String::new())
+    }
+}
+
+impl std::fmt::Display for WidgetState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl Serialize for WidgetState {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for WidgetState {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(Self::from(String::deserialize(deserializer)?))
+    }
 }

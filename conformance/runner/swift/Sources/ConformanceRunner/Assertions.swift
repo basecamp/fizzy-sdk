@@ -357,15 +357,69 @@ func evaluateAssertions(
                 return .fail("Expected meta.truncated = \(expected), got \(actual)")
             }
 
+        case "responseBody":
+            // The field at `path` of the SDK's decoded result, re-serialized
+            // (DispatchResult.body). Two RFC 3339 date-times compare as instants:
+            // the SDK writes every instant in UTC with milliseconds, whatever
+            // offset the fixture spelled it in.
+            let path = assertion.fieldPath
+            guard let segments = responseBodyPathSegments(path) else {
+                return .fail("responseBody: path \"\(path)\" names no field")
+            }
+            guard let body = dispatch.body else {
+                return .fail("responseBody.\(path): no result captured from \(tc.operation)")
+            }
+            guard let actual = jsonValue(body, at: segments) else {
+                return .fail("responseBody.\(path): field not found in result \(body.display)")
+            }
+            guard let expected = assertion.expected else {
+                return .fail("responseBody.\(path): assertion has no expected value")
+            }
+            if let failure = compareResponseValue("responseBody.\(path)", expected, actual) {
+                return .fail(failure)
+            }
+
         default:
-            // The schema also names responseBody and requestScheme. Neither
-            // has an observation this runner records, and a pass on an
-            // assertion it cannot check is the false green the suite exists
-            // to remove — so they fail here until a fixture needs them and the
-            // observation is added, rather than being skipped.
+            // The schema also names requestScheme. It has no observation this
+            // runner records, and a pass on an assertion it cannot check is the
+            // false green the suite exists to remove — so it fails here until a
+            // fixture needs it and the observation is added, rather than being
+            // skipped.
             return .fail("Unsupported assertion type: \(assertion.type)")
         }
     }
 
     return .pass
+}
+
+/// The value at `segments` inside `json`: an object key, or on an array a
+/// decimal index. Nil when any step is missing.
+private func jsonValue(_ json: JSON, at segments: [String]) -> JSON? {
+    var current = json
+    for segment in segments {
+        switch current {
+        case .object(let object):
+            guard let next = object[segment] else { return nil }
+            current = next
+        case .array(let array):
+            guard let index = Int(segment), array.indices.contains(index) else { return nil }
+            current = array[index]
+        default:
+            return nil
+        }
+    }
+    return current
+}
+
+/// Compares an expected fixture value with a decoded result's value, preserving
+/// 64-bit integer precision; two RFC 3339 date-times compare as instants
+/// (ConformanceSupport/Instants.swift). Nil means equal.
+private func compareResponseValue(_ label: String, _ expected: JSON, _ actual: JSON) -> String? {
+    if let e = expected.intValue, let a = actual.intValue {
+        return e == a ? nil : "Expected \(label) = \(e), got \(a)"
+    }
+    if case .string(let e) = expected, case .string(let a) = actual, let same = sameRFC3339Instant(e, a, side: .response) {
+        return same ? nil : "Expected \(label) = \(expected.display) (as an instant), got \(actual.display)"
+    }
+    return expected == actual ? nil : "Expected \(label) = \(expected.display), got \(actual.display)"
 }

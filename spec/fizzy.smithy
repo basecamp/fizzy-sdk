@@ -7,6 +7,7 @@ use fizzy.traits#fizzyRetry
 use fizzy.traits#fizzyPagination
 use fizzy.traits#fizzyIdempotent
 use fizzy.traits#fizzySensitive
+use fizzy.traits#wireFormat
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Service
@@ -259,9 +260,92 @@ string EmailAddress
 @sensitive
 string PersonName
 
+@wireFormat("date-time")
 string ISO8601Timestamp
 
+/// No member targets this yet: Fizzy renders no date-only field. Every
+/// generator refuses `format: date` until one does, rather than typing it as
+/// a plain string.
+@wireFormat("date")
 string ISO8601Date
+
+// ─── Open enums ──────────────────────────────────────────────────────────
+// Response-side sets only, each citing the Fizzy model that declares it at the
+// revision spec/api-provenance.json pins. Request inputs that take one of these
+// values stay plain strings: what a controller accepts is not the set a
+// response renders.
+
+/// A card's publication state. Values from fizzy app/models/card/statuses.rb
+/// (`enum :status`). Whether a card is closed or postponed is its `closed` and
+/// `postponed` flags, not this field.
+/// Open: Fizzy can add a value. A value this SDK does not list still decodes,
+/// keeps its exact string, and is sent back unchanged.
+enum CardStatus {
+    DRAFTED = "drafted"
+    PUBLISHED = "published"
+}
+
+/// A user's role in the account. Values from fizzy app/models/user/role.rb
+/// (`enum :role`).
+/// Open: Fizzy can add a value. A value this SDK does not list still decodes,
+/// keeps its exact string, and is sent back unchanged.
+enum UserRole {
+    OWNER = "owner"
+    ADMIN = "admin"
+    MEMBER = "member"
+    SYSTEM = "system"
+}
+
+/// How a user follows a board they can access. Values from fizzy
+/// app/models/access.rb (`enum :involvement`).
+/// Open: Fizzy can add a value. A value this SDK does not list still decodes,
+/// keeps its exact string, and is sent back unchanged.
+enum BoardInvolvement {
+    ACCESS_ONLY = "access_only"
+    WATCHING = "watching"
+}
+
+/// An export's progress. Values from fizzy app/models/export.rb
+/// (`enum :status`), shared by Account::Export and User::DataExport.
+/// Open: Fizzy can add a value. A value this SDK does not list still decodes,
+/// keeps its exact string, and is sent back unchanged.
+enum ExportStatus {
+    PENDING = "pending"
+    PROCESSING = "processing"
+    COMPLETED = "completed"
+    FAILED = "failed"
+}
+
+/// A webhook delivery's progress. Values from fizzy
+/// app/models/webhook/delivery.rb (`enum :state`).
+/// Open: Fizzy can add a value. A value this SDK does not list still decodes,
+/// keeps its exact string, and is sent back unchanged.
+enum WebhookDeliveryState {
+    PENDING = "pending"
+    IN_PROGRESS = "in_progress"
+    COMPLETED = "completed"
+    ERRORED = "errored"
+}
+
+/// What an access token may do. Values from fizzy
+/// app/models/identity/access_token.rb (`enum :permission`).
+/// Open: Fizzy can add a value. A value this SDK does not list still decodes,
+/// keeps its exact string, and is sent back unchanged.
+enum AccessTokenPermission {
+    READ = "read"
+    WRITE = "write"
+}
+
+/// How often notification emails are bundled. Values from fizzy
+/// app/models/user/settings.rb (`enum :bundle_email_frequency`).
+/// Open: Fizzy can add a value. A value this SDK does not list still decodes,
+/// keeps its exact string, and is sent back unchanged.
+enum BundleEmailFrequency {
+    NEVER = "never"
+    EVERY_FEW_HOURS = "every_few_hours"
+    DAILY = "daily"
+    WEEKLY = "weekly"
+}
 
 string URL
 
@@ -338,7 +422,7 @@ structure Card {
     @required
     title: String
     @required
-    status: String
+    status: CardStatus
     description: String
     description_html: String
     image_url: URL
@@ -380,7 +464,7 @@ structure User {
     @required
     name: PersonName
     @required
-    role: String
+    role: UserRole
     @required
     active: Boolean
     @fizzySensitive(category: "pii", redact: true)
@@ -399,7 +483,7 @@ structure BoardAccessUser {
     @required
     name: PersonName
     @required
-    role: String
+    role: UserRole
     @required
     active: Boolean
     @fizzySensitive(category: "pii", redact: true)
@@ -412,7 +496,7 @@ structure BoardAccessUser {
     avatar_url: URL
     @required
     has_access: Boolean
-    involvement: String
+    involvement: BoardInvolvement
 }
 
 list BoardAccessUserList {
@@ -473,7 +557,7 @@ structure ActivityEventable {
     id: String
     number: CardNumber
     title: String
-    status: String
+    status: CardStatus
     description: String
     description_html: String
     image_url: URL
@@ -575,7 +659,7 @@ structure NotificationCard {
     @required
     title: String
     @required
-    status: String
+    status: CardStatus
     board_name: String
     @required
     closed: Boolean
@@ -666,7 +750,7 @@ structure WebhookDelivery {
     @required
     id: String
     @required
-    state: String
+    state: WebhookDeliveryState
     @required
     created_at: ISO8601Timestamp
     @required
@@ -764,7 +848,7 @@ structure AccessToken {
     @required
     description: String
     @required
-    permission: String
+    permission: AccessTokenPermission
     @required
     created_at: ISO8601Timestamp
     token: String
@@ -772,14 +856,14 @@ structure AccessToken {
 
 structure NotificationSettings {
     @required
-    bundle_email_frequency: String
+    bundle_email_frequency: BundleEmailFrequency
 }
 
 structure DataExport {
     @required
     id: String
     @required
-    status: String
+    status: ExportStatus
     @required
     created_at: ISO8601Timestamp
     download_url: URL
@@ -811,7 +895,7 @@ structure AccountExport {
     @required
     id: String
     @required
-    status: String
+    status: ExportStatus
     @required
     created_at: ISO8601Timestamp
     download_url: URL
@@ -1694,9 +1778,9 @@ structure CreateCardInput {
     /// The signed blob id of an image uploaded with CreateDirectUpload. A caller that can't make the upload has no value to send here.
     image: String
 
-    created_at: String
+    created_at: ISO8601Timestamp
 
-    last_active_at: String
+    last_active_at: ISO8601Timestamp
 }
 
 list StringList {
@@ -1760,7 +1844,7 @@ structure UpdateCardInput {
     /// The signed blob id of an image uploaded with CreateDirectUpload. A caller that can't make the upload has no value to send here.
     image: String
 
-    created_at: String
+    created_at: ISO8601Timestamp
 }
 
 structure UpdateCardOutput {
@@ -2092,7 +2176,7 @@ structure CreateCommentInput {
     @required
     body: String
 
-    created_at: String
+    created_at: ISO8601Timestamp
 }
 
 structure CreateCommentOutput {

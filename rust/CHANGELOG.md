@@ -6,6 +6,23 @@ what a Rust consumer needs to know before upgrading.
 
 ## Unreleased
 
+- A field is an instant (`DateTime`) when `openapi.json` says `format: date-time`,
+  not because its name ends in `_at`. Every field that was `DateTime` still is, the
+  request bodies' `created_at`/`last_active_at` included: the spec now marks those
+  `format: date-time` too.
+- **Breaking:** the seven value sets Fizzy declares are open enums, not `String`:
+  `CardStatus` (`Card::status`, `NotificationCard::status`, `ActivityEventable::status`),
+  `UserRole` (`User::role`, `BoardAccessUser::role`), `BoardInvolvement`
+  (`BoardAccessUser::involvement`), `ExportStatus` (`AccountExport::status`,
+  `DataExport::status`), `WebhookDeliveryState` (`WebhookDelivery::state`),
+  `AccessTokenPermission` (`AccessToken::permission`) and `BundleEmailFrequency`
+  (`NotificationSettings::bundle_email_frequency`). Each is `#[non_exhaustive]`, with a
+  variant per declared value and `Unknown(String)` for a value Fizzy adds later, which
+  keeps its exact string and serializes back unchanged. Match on the variants (with a
+  `_` arm), or read `.as_str()` where you compared strings; `is_known()` tells the two
+  apart, `From<&str>`/`From<String>` build one, `Display` prints the wire value, and
+  `Default` is `Unknown("")`. Request fields that take these values (`role`,
+  `permission`, `involvement`, `bundle_email_frequency`) stay `String`.
 - Single-page reads: each of the thirteen `Link`-paginated list methods has a `_page`
   sibling (`boards().list_page(continuation)`) that sends one request, and
   `Page::next()` answers the continuation for the page after it. `X-Total-Count` now
@@ -32,7 +49,7 @@ what a Rust consumer needs to know before upgrading.
   chrono is unmaintained ([RUSTSEC-2026-0543](https://rustsec.org/advisories/RUSTSEC-2026-0543)),
   and basecamp-sdk made the same move. `fizzy_sdk::DateTime` is `jiff::Timestamp`
   (was `chrono::DateTime<Utc>`), and `fizzy_sdk::jiff` re-exports the crate. Every
-  generated `*_at` field changes type with it.
+  generated instant field changes type with it.
 - Reading is unchanged for the timestamps Fizzy sends: RFC 3339 with any offset reads to
   the same instant. Writing is in UTC with `Z` as before, but at the shortest precision
   that keeps the value, so `.100Z` is now written `.1Z`. `Display` prints RFC 3339

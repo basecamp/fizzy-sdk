@@ -41,7 +41,7 @@ module Fizzy
       # @param account_id [String] account id ID
       # @param card_number [Integer] card number ID
       # @param body [String] body
-      # @param created_at [String, nil] created at
+      # @param created_at [String, nil] created at (RFC3339 (e.g., 2024-12-15T09:00:00Z))
       # @return [Hash] response data
       def create(account_id:, card_number:, body:, created_at: nil)
         with_operation(service: "comments", operation: "CreateComment", is_mutation: true, resource_id: card_number) do

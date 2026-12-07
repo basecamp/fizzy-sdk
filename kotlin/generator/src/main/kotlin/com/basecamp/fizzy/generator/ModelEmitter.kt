@@ -41,9 +41,15 @@ class ModelEmitter(private val api: OpenApiParser) {
         var usesSerialName = false
         var usesJsonElement = false
         var usesJsonObject = false
+        val resolvedTypes = mutableListOf<String>()
         for ((propName, propObj) in requiredProps + optionalProps) {
             val isRequired = propName in requiredFields
-            val kotlinType = resolvePropertyType(propObj, isRequired)
+            val kotlinType = try {
+                resolvePropertyType(propObj, isRequired)
+            } catch (e: IllegalArgumentException) {
+                throw IllegalArgumentException("$schemaName.$propName: ${e.message}", e)
+            }
+            resolvedTypes += kotlinType
             val camelName = propName.snakeToCamelCase()
             val needsSerialName = camelName != propName
             usesSerialName = usesSerialName || needsSerialName
@@ -64,13 +70,24 @@ class ModelEmitter(private val api: OpenApiParser) {
             propLines += propLine
         }
 
+        val usesInstant = resolvedTypes.any { Regex("\\bInstant\\b").containsMatchIn(it) }
+
         val lines = mutableListOf<String>()
+        if (usesInstant) {
+            // Not the stdlib's own Instant serializer: it throws an
+            // IllegalArgumentException on a malformed value, which the decode
+            // seam (BaseService) does not map. WireInstantSerializer fails as a
+            // SerializationException, which it does.
+            lines += "@file:kotlinx.serialization.UseSerializers(com.basecamp.fizzy.serialization.WireInstantSerializer::class)"
+            lines += ""
+        }
         lines += "package com.basecamp.fizzy.generated.models"
         lines += ""
         if (usesSerialName) lines += "import kotlinx.serialization.SerialName"
         lines += "import kotlinx.serialization.Serializable"
         if (usesJsonElement) lines += "import kotlinx.serialization.json.JsonElement"
         if (usesJsonObject) lines += "import kotlinx.serialization.json.JsonObject"
+        if (usesInstant) lines += "import kotlin.time.Instant"
         lines += ""
         lines += "/**"
         lines += " * $typeName entity from the Fizzy API."
@@ -93,6 +110,8 @@ class ModelEmitter(private val api: OpenApiParser) {
         val ref = schema["\$ref"]?.jsonPrimitive?.content
         if (ref != null) {
             val refName = api.resolveRef(ref)
+            // An open enum: a class over the raw string (EnumEmitter).
+            if (api.isOpenEnum(refName)) return if (isRequired) refName else "$refName?"
             val typeName = TYPE_ALIASES[refName] ?: run {
                 val refSchema = api.getSchema(refName)
                 val hasProperties = refSchema?.get("properties")?.jsonObject?.isNotEmpty() == true
@@ -108,7 +127,7 @@ class ModelEmitter(private val api: OpenApiParser) {
             }
             "boolean" -> "Boolean"
             "number" -> "Double"
-            "string" -> if (isRequired) "String" else "String?"
+            "string" -> api.stringFormatType(schema).let { if (isRequired) it else "$it?" }
             "array" -> {
                 val itemType = resolveArrayItemType(schema["items"]?.jsonObject)
                 "List<$itemType>"
@@ -123,6 +142,7 @@ class ModelEmitter(private val api: OpenApiParser) {
         val ref = items["\$ref"]?.jsonPrimitive?.content
         if (ref != null) {
             val refName = api.resolveRef(ref)
+            if (api.isOpenEnum(refName)) return refName
             return TYPE_ALIASES[refName] ?: run {
                 val refSchema = api.getSchema(refName)
                 val hasProperties = refSchema?.get("properties")?.jsonObject?.isNotEmpty() == true
@@ -135,7 +155,7 @@ class ModelEmitter(private val api: OpenApiParser) {
                 else -> "Int"
             }
             "boolean" -> "Boolean"
-            "string" -> "String"
+            "string" -> api.stringFormatType(items)
             else -> "JsonElement"
         }
     }

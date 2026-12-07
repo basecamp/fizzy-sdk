@@ -1,0 +1,286 @@
+[
+  {
+    "name": "typed values: an unknown card status decodes, and re-encodes as the value the server sent",
+    "description": "CardStatus is an open enum (x-fizzy-open-enum). A status Fizzy adds after this SDK shipped must not fail the read: it decodes into the unknown case, which keeps the raw string and re-encodes it unchanged. The creator's role is a known value and must decode as one. created_at carries milliseconds and a +05:30 offset; last_active_at has no fraction. responseBody reads the SDK's decoded result re-serialized to JSON, so a decoder that drops or rewrites a value fails here. Timestamps are asserted as instants: a runner whose SDK has a native instant type compares the re-encoded value to the expected one by the moment it names, so a re-render in a different but equal spelling (Z for +00:00, .000 added) passes and a dropped offset or fraction fails.",
+    "operation": "GetCard",
+    "method": "GET",
+    "path": "/{accountId}/cards/{cardNumber}",
+    "pathParams": {
+      "accountId": "999",
+      "cardNumber": 7
+    },
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "id": "c1",
+          "number": 7,
+          "title": "Ship it",
+          "status": "archived",
+          "description": "",
+          "description_html": "",
+          "image_url": null,
+          "has_attachments": false,
+          "tags": [],
+          "closed": false,
+          "postponed": false,
+          "golden": false,
+          "last_active_at": "2026-03-25T15:11:04Z",
+          "created_at": "2026-03-25T09:00:00.123+05:30",
+          "url": "https://fizzy.do/999/cards/7",
+          "board": {
+            "id": "42",
+            "name": "Writebook",
+            "all_access": true,
+            "created_at": "2026-01-01T00:00:00.000Z",
+            "url": "https://fizzy.do/999/boards/42"
+          },
+          "creator": {
+            "id": "u1",
+            "name": "Jason Fried",
+            "role": "admin",
+            "active": true,
+            "email_address": "jason@example.com",
+            "created_at": "2026-01-01T00:00:00.000Z",
+            "url": "https://fizzy.do/999/users/u1",
+            "avatar_url": "https://fizzy.do/999/users/u1/avatar"
+          }
+        }
+      }
+    ],
+    "assertions": [
+      {
+        "type": "noError"
+      },
+      {
+        "type": "requestCount",
+        "expected": 1
+      },
+      {
+        "type": "responseBody",
+        "path": "status",
+        "expected": "archived"
+      },
+      {
+        "type": "responseBody",
+        "path": "created_at",
+        "expected": "2026-03-25T09:00:00.123+05:30"
+      },
+      {
+        "type": "responseBody",
+        "path": "last_active_at",
+        "expected": "2026-03-25T15:11:04Z"
+      },
+      {
+        "type": "responseBody",
+        "path": "creator.role",
+        "expected": "admin"
+      }
+    ],
+    "tags": [
+      "typed-values"
+    ]
+  },
+  {
+    "name": "typed values: a known card status and an unknown creator role",
+    "description": "published is a known CardStatus value and must decode as it. The creator's role is one UserRole does not list; it decodes into the unknown case and re-encodes unchanged. Timestamps are asserted as instants: a runner whose SDK has a native instant type compares the re-encoded value to the expected one by the moment it names, so a re-render in a different but equal spelling (Z for +00:00, .000 added) passes and a dropped offset or fraction fails.",
+    "operation": "GetCard",
+    "method": "GET",
+    "path": "/{accountId}/cards/{cardNumber}",
+    "pathParams": {
+      "accountId": "999",
+      "cardNumber": 7
+    },
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "id": "c1",
+          "number": 7,
+          "title": "Ship it",
+          "status": "published",
+          "description": "",
+          "description_html": "",
+          "image_url": null,
+          "has_attachments": false,
+          "tags": [],
+          "closed": false,
+          "postponed": false,
+          "golden": false,
+          "last_active_at": "2026-03-25T15:11:04Z",
+          "created_at": "2026-03-25T09:00:00.123+05:30",
+          "url": "https://fizzy.do/999/cards/7",
+          "board": {
+            "id": "42",
+            "name": "Writebook",
+            "all_access": true,
+            "created_at": "2026-01-01T00:00:00.000Z",
+            "url": "https://fizzy.do/999/boards/42"
+          },
+          "creator": {
+            "id": "u1",
+            "name": "Jason Fried",
+            "role": "guest",
+            "active": true,
+            "email_address": "jason@example.com",
+            "created_at": "2026-01-01T00:00:00.000Z",
+            "url": "https://fizzy.do/999/users/u1",
+            "avatar_url": "https://fizzy.do/999/users/u1/avatar"
+          }
+        }
+      }
+    ],
+    "assertions": [
+      {
+        "type": "noError"
+      },
+      {
+        "type": "responseBody",
+        "path": "status",
+        "expected": "published"
+      },
+      {
+        "type": "responseBody",
+        "path": "creator.role",
+        "expected": "guest"
+      },
+      {
+        "type": "responseBody",
+        "path": "creator.created_at",
+        "expected": "2026-01-01T00:00:00.000Z"
+      }
+    ],
+    "tags": [
+      "typed-values"
+    ]
+  },
+  {
+    "name": "typed values: an unknown user role decodes on a user read",
+    "description": "UserRole is open: a role Fizzy adds must not fail GetUser, and re-encodes as sent.",
+    "operation": "GetUser",
+    "method": "GET",
+    "path": "/{accountId}/users/{userId}",
+    "pathParams": {
+      "accountId": "999",
+      "userId": "u1"
+    },
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "id": "u1",
+          "name": "Jason Fried",
+          "role": "guest",
+          "active": true,
+          "email_address": "jason@example.com",
+          "created_at": "2025-12-05T19:36:35.401Z",
+          "url": "https://fizzy.do/999/users/u1",
+          "avatar_url": "https://fizzy.do/999/users/u1/avatar"
+        }
+      }
+    ],
+    "assertions": [
+      {
+        "type": "noError"
+      },
+      {
+        "type": "responseBody",
+        "path": "role",
+        "expected": "guest"
+      },
+      {
+        "type": "responseBody",
+        "path": "created_at",
+        "expected": "2025-12-05T19:36:35.401Z"
+      }
+    ],
+    "tags": [
+      "typed-values"
+    ]
+  },
+  {
+    "name": "typed values: an unknown export status decodes, and a known one stays known",
+    "description": "ExportStatus is open. An export state Fizzy adds (here 'expired') decodes into the unknown case and re-encodes unchanged; download_url is absent while the export is not completed.",
+    "operation": "GetAccountExport",
+    "method": "GET",
+    "path": "/{accountId}/account/exports/{exportId}",
+    "pathParams": {
+      "accountId": "999",
+      "exportId": "e1"
+    },
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "id": "e1",
+          "status": "expired",
+          "created_at": "2026-02-01T12:00:00.000Z"
+        }
+      }
+    ],
+    "assertions": [
+      {
+        "type": "noError"
+      },
+      {
+        "type": "responseBody",
+        "path": "status",
+        "expected": "expired"
+      },
+      {
+        "type": "responseBody",
+        "path": "created_at",
+        "expected": "2026-02-01T12:00:00.000Z"
+      }
+    ],
+    "tags": [
+      "typed-values"
+    ]
+  },
+  {
+    "name": "typed values: an unknown bundle email frequency decodes on the notification settings read",
+    "description": "BundleEmailFrequency is open: a frequency Fizzy adds (here 'monthly') must not fail GetNotificationSettings, and re-encodes as sent.",
+    "operation": "GetNotificationSettings",
+    "method": "GET",
+    "path": "/{accountId}/notifications/settings.json",
+    "pathParams": {
+      "accountId": "999"
+    },
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "bundle_email_frequency": "monthly"
+        }
+      }
+    ],
+    "assertions": [
+      {
+        "type": "noError"
+      },
+      {
+        "type": "responseBody",
+        "path": "bundle_email_frequency",
+        "expected": "monthly"
+      }
+    ],
+    "tags": [
+      "typed-values"
+    ]
+  }
+]

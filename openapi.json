@@ -12870,10 +12870,11 @@
                         "type": "string"
                     },
                     "permission": {
-                        "type": "string"
+                        "$ref": "#/components/schemas/AccessTokenPermission"
                     },
                     "created_at": {
-                        "type": "string"
+                        "type": "string",
+                        "format": "date-time"
                     },
                     "token": {
                         "type": "string"
@@ -12885,6 +12886,22 @@
                     "id",
                     "permission"
                 ]
+            },
+            "AccessTokenPermission": {
+                "description": "What an access token may do. Values from fizzy\napp/models/identity/access_token.rb (`enum :permission`).\nOpen: Fizzy can add a value. A value this SDK does not list still decodes,\nkeeps its exact string, and is sent back unchanged.",
+                "anyOf": [
+                    {
+                        "type": "string",
+                        "enum": [
+                            "read",
+                            "write"
+                        ]
+                    },
+                    {
+                        "type": "string"
+                    }
+                ],
+                "x-fizzy-open-enum": true
             },
             "Account": {
                 "type": "object",
@@ -12899,7 +12916,8 @@
                         "type": "string"
                     },
                     "created_at": {
-                        "type": "string"
+                        "type": "string",
+                        "format": "date-time"
                     },
                     "url": {
                         "type": "string"
@@ -12923,10 +12941,11 @@
                         "type": "string"
                     },
                     "status": {
-                        "type": "string"
+                        "$ref": "#/components/schemas/ExportStatus"
                     },
                     "created_at": {
-                        "type": "string"
+                        "type": "string",
+                        "format": "date-time"
                     },
                     "download_url": {
                         "type": "string"
@@ -12952,7 +12971,8 @@
                         "format": "int32"
                     },
                     "created_at": {
-                        "type": "string"
+                        "type": "string",
+                        "format": "date-time"
                     },
                     "auto_postpone_period_in_days": {
                         "type": "integer",
@@ -12976,7 +12996,8 @@
                         "type": "string"
                     },
                     "created_at": {
-                        "type": "string"
+                        "type": "string",
+                        "format": "date-time"
                     },
                     "description": {
                         "type": "string"
@@ -13027,7 +13048,7 @@
                         "type": "string"
                     },
                     "status": {
-                        "type": "string"
+                        "$ref": "#/components/schemas/CardStatus"
                     },
                     "description": {
                         "type": "string"
@@ -13057,13 +13078,16 @@
                         "type": "boolean"
                     },
                     "last_active_at": {
-                        "type": "string"
+                        "type": "string",
+                        "format": "date-time"
                     },
                     "created_at": {
-                        "type": "string"
+                        "type": "string",
+                        "format": "date-time"
                     },
                     "updated_at": {
-                        "type": "string"
+                        "type": "string",
+                        "format": "date-time"
                     },
                     "body": {
                         "$ref": "#/components/schemas/RichTextBody"
@@ -13171,7 +13195,8 @@
                         "type": "boolean"
                     },
                     "created_at": {
-                        "type": "string"
+                        "type": "string",
+                        "format": "date-time"
                     },
                     "auto_postpone_period_in_days": {
                         "type": "integer",
@@ -13218,7 +13243,7 @@
                         "format": "password"
                     },
                     "role": {
-                        "type": "string"
+                        "$ref": "#/components/schemas/UserRole"
                     },
                     "active": {
                         "type": "boolean"
@@ -13232,7 +13257,8 @@
                         }
                     },
                     "created_at": {
-                        "type": "string"
+                        "type": "string",
+                        "format": "date-time"
                     },
                     "url": {
                         "type": "string"
@@ -13244,7 +13270,7 @@
                         "type": "boolean"
                     },
                     "involvement": {
-                        "type": "string"
+                        "$ref": "#/components/schemas/BoardInvolvement"
                     }
                 },
                 "required": [
@@ -13280,6 +13306,22 @@
                     "users"
                 ]
             },
+            "BoardInvolvement": {
+                "description": "How a user follows a board they can access. Values from fizzy\napp/models/access.rb (`enum :involvement`).\nOpen: Fizzy can add a value. A value this SDK does not list still decodes,\nkeeps its exact string, and is sent back unchanged.",
+                "anyOf": [
+                    {
+                        "type": "string",
+                        "enum": [
+                            "access_only",
+                            "watching"
+                        ]
+                    },
+                    {
+                        "type": "string"
+                    }
+                ],
+                "x-fizzy-open-enum": true
+            },
             "BulkReadNotificationsRequestContent": {
                 "type": "object",
                 "properties": {
@@ -13291,6 +13333,24 @@
                         "description": "Ignored: Notifications::BulkReadingsController reads no ids and marks every unread notification read whatever this holds."
                     }
                 }
+            },
+            "BundleEmailFrequency": {
+                "description": "How often notification emails are bundled. Values from fizzy\napp/models/user/settings.rb (`enum :bundle_email_frequency`).\nOpen: Fizzy can add a value. A value this SDK does not list still decodes,\nkeeps its exact string, and is sent back unchanged.",
+                "anyOf": [
+                    {
+                        "type": "string",
+                        "enum": [
+                            "never",
+                            "every_few_hours",
+                            "daily",
+                            "weekly"
+                        ]
+                    },
+                    {
+                        "type": "string"
+                    }
+                ],
+                "x-fizzy-open-enum": true
             },
             "Card": {
                 "type": "object",
@@ -13306,7 +13366,7 @@
                         "type": "string"
                     },
                     "status": {
-                        "type": "string"
+                        "$ref": "#/components/schemas/CardStatus"
                     },
                     "description": {
                         "type": "string"
@@ -13336,10 +13396,12 @@
                         "type": "boolean"
                     },
                     "last_active_at": {
-                        "type": "string"
+                        "type": "string",
+                        "format": "date-time"
                     },
                     "created_at": {
-                        "type": "string"
+                        "type": "string",
+                        "format": "date-time"
                     },
                     "url": {
                         "type": "string"
@@ -13403,6 +13465,22 @@
                     "url"
                 ]
             },
+            "CardStatus": {
+                "description": "A card's publication state. Values from fizzy app/models/card/statuses.rb\n(`enum :status`). Whether a card is closed or postponed is its `closed` and\n`postponed` flags, not this field.\nOpen: Fizzy can add a value. A value this SDK does not list still decodes,\nkeeps its exact string, and is sent back unchanged.",
+                "anyOf": [
+                    {
+                        "type": "string",
+                        "enum": [
+                            "drafted",
+                            "published"
+                        ]
+                    },
+                    {
+                        "type": "string"
+                    }
+                ],
+                "x-fizzy-open-enum": true
+            },
             "Color": {
                 "type": "object",
                 "properties": {
@@ -13431,7 +13509,8 @@
                         "$ref": "#/components/schemas/Color"
                     },
                     "created_at": {
-                        "type": "string"
+                        "type": "string",
+                        "format": "date-time"
                     },
                     "cards_url": {
                         "type": "string"
@@ -13450,10 +13529,12 @@
                         "type": "string"
                     },
                     "created_at": {
-                        "type": "string"
+                        "type": "string",
+                        "format": "date-time"
                     },
                     "updated_at": {
-                        "type": "string"
+                        "type": "string",
+                        "format": "date-time"
                     },
                     "body": {
                         "$ref": "#/components/schemas/RichTextBody"
@@ -13582,10 +13663,12 @@
                         "description": "The signed blob id of an image uploaded with CreateDirectUpload. A caller that can't make the upload has no value to send here."
                     },
                     "created_at": {
-                        "type": "string"
+                        "type": "string",
+                        "format": "date-time"
                     },
                     "last_active_at": {
-                        "type": "string"
+                        "type": "string",
+                        "format": "date-time"
                     }
                 },
                 "required": [
@@ -13635,7 +13718,8 @@
                         "type": "string"
                     },
                     "created_at": {
-                        "type": "string"
+                        "type": "string",
+                        "format": "date-time"
                     }
                 },
                 "required": [
@@ -13762,10 +13846,11 @@
                         "type": "string"
                     },
                     "status": {
-                        "type": "string"
+                        "$ref": "#/components/schemas/ExportStatus"
                     },
                     "created_at": {
-                        "type": "string"
+                        "type": "string",
+                        "format": "date-time"
                     },
                     "download_url": {
                         "type": "string"
@@ -13841,6 +13926,24 @@
                     "headers",
                     "url"
                 ]
+            },
+            "ExportStatus": {
+                "description": "An export's progress. Values from fizzy app/models/export.rb\n(`enum :status`), shared by Account::Export and User::DataExport.\nOpen: Fizzy can add a value. A value this SDK does not list still decodes,\nkeeps its exact string, and is sent back unchanged.",
+                "anyOf": [
+                    {
+                        "type": "string",
+                        "enum": [
+                            "pending",
+                            "processing",
+                            "completed",
+                            "failed"
+                        ]
+                    },
+                    {
+                        "type": "string"
+                    }
+                ],
+                "x-fizzy-open-enum": true
             },
             "ForbiddenErrorResponseContent": {
                 "type": "object",
@@ -14122,10 +14225,12 @@
                         "type": "boolean"
                     },
                     "read_at": {
-                        "type": "string"
+                        "type": "string",
+                        "format": "date-time"
                     },
                     "created_at": {
-                        "type": "string"
+                        "type": "string",
+                        "format": "date-time"
                     },
                     "source_type": {
                         "type": "string"
@@ -14170,7 +14275,7 @@
                         "type": "string"
                     },
                     "status": {
-                        "type": "string"
+                        "$ref": "#/components/schemas/CardStatus"
                     },
                     "board_name": {
                         "type": "string"
@@ -14202,7 +14307,7 @@
                 "type": "object",
                 "properties": {
                     "bundle_email_frequency": {
-                        "type": "string"
+                        "$ref": "#/components/schemas/BundleEmailFrequency"
                     }
                 },
                 "required": [
@@ -14377,7 +14482,8 @@
                         "type": "string"
                     },
                     "created_at": {
-                        "type": "string"
+                        "type": "string",
+                        "format": "date-time"
                     },
                     "url": {
                         "type": "string"
@@ -14523,7 +14629,8 @@
                         "description": "The signed blob id of an image uploaded with CreateDirectUpload. A caller that can't make the upload has no value to send here."
                     },
                     "created_at": {
-                        "type": "string"
+                        "type": "string",
+                        "format": "date-time"
                     }
                 }
             },
@@ -14666,7 +14773,7 @@
                         "format": "password"
                     },
                     "role": {
-                        "type": "string"
+                        "$ref": "#/components/schemas/UserRole"
                     },
                     "active": {
                         "type": "boolean"
@@ -14680,7 +14787,8 @@
                         }
                     },
                     "created_at": {
-                        "type": "string"
+                        "type": "string",
+                        "format": "date-time"
                     },
                     "url": {
                         "type": "string"
@@ -14698,6 +14806,24 @@
                     "role",
                     "url"
                 ]
+            },
+            "UserRole": {
+                "description": "A user's role in the account. Values from fizzy app/models/user/role.rb\n(`enum :role`).\nOpen: Fizzy can add a value. A value this SDK does not list still decodes,\nkeeps its exact string, and is sent back unchanged.",
+                "anyOf": [
+                    {
+                        "type": "string",
+                        "enum": [
+                            "owner",
+                            "admin",
+                            "member",
+                            "system"
+                        ]
+                    },
+                    {
+                        "type": "string"
+                    }
+                ],
+                "x-fizzy-open-enum": true
             },
             "ValidationErrorResponseContent": {
                 "type": "object",
@@ -14744,10 +14870,12 @@
                         "type": "boolean"
                     },
                     "created_at": {
-                        "type": "string"
+                        "type": "string",
+                        "format": "date-time"
                     },
                     "updated_at": {
-                        "type": "string"
+                        "type": "string",
+                        "format": "date-time"
                     },
                     "board": {
                         "$ref": "#/components/schemas/Board"
@@ -14771,13 +14899,15 @@
                         "type": "string"
                     },
                     "state": {
-                        "type": "string"
+                        "$ref": "#/components/schemas/WebhookDeliveryState"
                     },
                     "created_at": {
-                        "type": "string"
+                        "type": "string",
+                        "format": "date-time"
                     },
                     "updated_at": {
-                        "type": "string"
+                        "type": "string",
+                        "format": "date-time"
                     },
                     "request": {
                         "$ref": "#/components/schemas/WebhookDeliveryRequest"
@@ -14806,7 +14936,8 @@
                         "type": "string"
                     },
                     "created_at": {
-                        "type": "string"
+                        "type": "string",
+                        "format": "date-time"
                     },
                     "creator": {
                         "$ref": "#/components/schemas/WebhookDeliveryEventCreator"
@@ -14875,6 +15006,24 @@
                         "type": "string"
                     }
                 }
+            },
+            "WebhookDeliveryState": {
+                "description": "A webhook delivery's progress. Values from fizzy\napp/models/webhook/delivery.rb (`enum :state`).\nOpen: Fizzy can add a value. A value this SDK does not list still decodes,\nkeeps its exact string, and is sent back unchanged.",
+                "anyOf": [
+                    {
+                        "type": "string",
+                        "enum": [
+                            "pending",
+                            "in_progress",
+                            "completed",
+                            "errored"
+                        ]
+                    },
+                    {
+                        "type": "string"
+                    }
+                ],
+                "x-fizzy-open-enum": true
             }
         }
     }

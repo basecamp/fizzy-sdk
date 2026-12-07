@@ -1262,21 +1262,32 @@ export interface components {
         AccessToken: {
             id: string;
             description: string;
-            permission: string;
+            permission: components["schemas"]["AccessTokenPermission"];
+            /** Format: date-time */
             created_at: string;
             token?: string;
         };
+        /**
+         * @description What an access token may do. Values from fizzy
+         *     app/models/identity/access_token.rb (`enum :permission`).
+         *     Open: Fizzy can add a value. A value this SDK does not list still decodes,
+         *     keeps its exact string, and is sent back unchanged.
+         * @enum {string}
+         */
+        AccessTokenPermission: "read" | "write" | (string & {});
         Account: {
             id: string;
             name: string;
             slug: string;
+            /** Format: date-time */
             created_at: string;
             url: string;
             user?: components["schemas"]["User"];
         };
         AccountExport: {
             id: string;
-            status: string;
+            status: components["schemas"]["ExportStatus"];
+            /** Format: date-time */
             created_at: string;
             download_url?: string;
         };
@@ -1285,6 +1296,7 @@ export interface components {
             name: string;
             /** Format: int32 */
             cards_count: number;
+            /** Format: date-time */
             created_at: string;
             /** Format: int32 */
             auto_postpone_period_in_days?: number;
@@ -1292,6 +1304,7 @@ export interface components {
         Activity: {
             id: string;
             action: string;
+            /** Format: date-time */
             created_at: string;
             description: string;
             particulars: components["schemas"]["ActivityParticulars"];
@@ -1306,7 +1319,7 @@ export interface components {
             /** Format: int32 */
             number?: number;
             title?: string;
-            status?: string;
+            status?: components["schemas"]["CardStatus"];
             description?: string;
             description_html?: string;
             image_url?: string;
@@ -1315,8 +1328,11 @@ export interface components {
             closed?: boolean;
             postponed?: boolean;
             golden?: boolean;
+            /** Format: date-time */
             last_active_at?: string;
+            /** Format: date-time */
             created_at?: string;
+            /** Format: date-time */
             updated_at?: string;
             body?: components["schemas"]["RichTextBody"];
             creator?: components["schemas"]["User"];
@@ -1348,6 +1364,7 @@ export interface components {
             id: string;
             name: string;
             all_access: boolean;
+            /** Format: date-time */
             created_at: string;
             /** Format: int32 */
             auto_postpone_period_in_days?: number;
@@ -1362,31 +1379,48 @@ export interface components {
             id: string;
             /** Format: password */
             name: string;
-            role: string;
+            role: components["schemas"]["UserRole"];
             active: boolean;
             /** Format: password */
             email_address: string;
+            /** Format: date-time */
             created_at: string;
             url: string;
             avatar_url?: string;
             has_access: boolean;
-            involvement?: string;
+            involvement?: components["schemas"]["BoardInvolvement"];
         };
         BoardAccesses: {
             board_id: string;
             all_access: boolean;
             users: components["schemas"]["BoardAccessUser"][];
         };
+        /**
+         * @description How a user follows a board they can access. Values from fizzy
+         *     app/models/access.rb (`enum :involvement`).
+         *     Open: Fizzy can add a value. A value this SDK does not list still decodes,
+         *     keeps its exact string, and is sent back unchanged.
+         * @enum {string}
+         */
+        BoardInvolvement: "access_only" | "watching" | (string & {});
         BulkReadNotificationsRequestContent: {
             /** @description Ignored: Notifications::BulkReadingsController reads no ids and marks every unread notification read whatever this holds. */
             notification_ids?: string[];
         };
+        /**
+         * @description How often notification emails are bundled. Values from fizzy
+         *     app/models/user/settings.rb (`enum :bundle_email_frequency`).
+         *     Open: Fizzy can add a value. A value this SDK does not list still decodes,
+         *     keeps its exact string, and is sent back unchanged.
+         * @enum {string}
+         */
+        BundleEmailFrequency: "never" | "every_few_hours" | "daily" | "weekly" | (string & {});
         Card: {
             id: string;
             /** Format: int32 */
             number: number;
             title: string;
-            status: string;
+            status: components["schemas"]["CardStatus"];
             description?: string;
             description_html?: string;
             image_url?: string;
@@ -1395,7 +1429,9 @@ export interface components {
             closed: boolean;
             postponed: boolean;
             golden: boolean;
+            /** Format: date-time */
             last_active_at?: string;
+            /** Format: date-time */
             created_at: string;
             url: string;
             board?: components["schemas"]["Board"];
@@ -1411,6 +1447,15 @@ export interface components {
             id: string;
             url: string;
         };
+        /**
+         * @description A card's publication state. Values from fizzy app/models/card/statuses.rb
+         *     (`enum :status`). Whether a card is closed or postponed is its `closed` and
+         *     `postponed` flags, not this field.
+         *     Open: Fizzy can add a value. A value this SDK does not list still decodes,
+         *     keeps its exact string, and is sent back unchanged.
+         * @enum {string}
+         */
+        CardStatus: "drafted" | "published" | (string & {});
         Color: {
             name: string;
             value: string;
@@ -1419,12 +1464,15 @@ export interface components {
             id: string;
             name: string;
             color?: components["schemas"]["Color"];
+            /** Format: date-time */
             created_at: string;
             cards_url?: string;
         };
         Comment: {
             id: string;
+            /** Format: date-time */
             created_at: string;
+            /** Format: date-time */
             updated_at: string;
             body: components["schemas"]["RichTextBody"];
             creator: components["schemas"]["User"];
@@ -1468,7 +1516,9 @@ export interface components {
             description?: string;
             /** @description The signed blob id of an image uploaded with CreateDirectUpload. A caller that can't make the upload has no value to send here. */
             image?: string;
+            /** Format: date-time */
             created_at?: string;
+            /** Format: date-time */
             last_active_at?: string;
         };
         CreateCardResponseContent: components["schemas"]["Card"];
@@ -1484,6 +1534,7 @@ export interface components {
         CreateCommentReactionResponseContent: components["schemas"]["Reaction"];
         CreateCommentRequestContent: {
             body: string;
+            /** Format: date-time */
             created_at?: string;
         };
         CreateCommentResponseContent: components["schemas"]["Comment"];
@@ -1520,7 +1571,8 @@ export interface components {
         CreateWebhookResponseContent: components["schemas"]["Webhook"];
         DataExport: {
             id: string;
-            status: string;
+            status: components["schemas"]["ExportStatus"];
+            /** Format: date-time */
             created_at: string;
             download_url?: string;
         };
@@ -1542,6 +1594,14 @@ export interface components {
             url: string;
             headers: components["schemas"]["DirectUploadHeaders"];
         };
+        /**
+         * @description An export's progress. Values from fizzy app/models/export.rb
+         *     (`enum :status`), shared by Account::Export and User::DataExport.
+         *     Open: Fizzy can add a value. A value this SDK does not list still decodes,
+         *     keeps its exact string, and is sent back unchanged.
+         * @enum {string}
+         */
+        ExportStatus: "pending" | "processing" | "completed" | "failed" | (string & {});
         ForbiddenErrorResponseContent: {
             message: string;
         };
@@ -1612,7 +1672,9 @@ export interface components {
             /** Format: int32 */
             unread_count: number;
             read: boolean;
+            /** Format: date-time */
             read_at?: string;
+            /** Format: date-time */
             created_at: string;
             source_type: string;
             title?: string;
@@ -1626,7 +1688,7 @@ export interface components {
             /** Format: int32 */
             number: number;
             title: string;
-            status: string;
+            status: components["schemas"]["CardStatus"];
             board_name?: string;
             closed: boolean;
             postponed: boolean;
@@ -1634,7 +1696,7 @@ export interface components {
             column?: components["schemas"]["Column"];
         };
         NotificationSettings: {
-            bundle_email_frequency: string;
+            bundle_email_frequency: components["schemas"]["BundleEmailFrequency"];
         };
         PendingAuthentication: {
             pending_authentication_token: string;
@@ -1682,6 +1744,7 @@ export interface components {
         Tag: {
             id: string;
             title: string;
+            /** Format: date-time */
             created_at: string;
             url?: string;
         };
@@ -1738,6 +1801,7 @@ export interface components {
             description?: string;
             /** @description The signed blob id of an image uploaded with CreateDirectUpload. A caller that can't make the upload has no value to send here. */
             image?: string;
+            /** Format: date-time */
             created_at?: string;
         };
         UpdateCardResponseContent: components["schemas"]["Card"];
@@ -1790,14 +1854,23 @@ export interface components {
             id: string;
             /** Format: password */
             name: string;
-            role: string;
+            role: components["schemas"]["UserRole"];
             active: boolean;
             /** Format: password */
             email_address: string;
+            /** Format: date-time */
             created_at: string;
             url: string;
             avatar_url?: string;
         };
+        /**
+         * @description A user's role in the account. Values from fizzy app/models/user/role.rb
+         *     (`enum :role`).
+         *     Open: Fizzy can add a value. A value this SDK does not list still decodes,
+         *     keeps its exact string, and is sent back unchanged.
+         * @enum {string}
+         */
+        UserRole: "owner" | "admin" | "member" | "system" | (string & {});
         ValidationErrorResponseContent: {
             message: string;
             errors?: string[];
@@ -1810,14 +1883,18 @@ export interface components {
             subscribed_actions: string[];
             signing_secret: string;
             active: boolean;
+            /** Format: date-time */
             created_at: string;
+            /** Format: date-time */
             updated_at?: string;
             board?: components["schemas"]["Board"];
         };
         WebhookDelivery: {
             id: string;
-            state: string;
+            state: components["schemas"]["WebhookDeliveryState"];
+            /** Format: date-time */
             created_at: string;
+            /** Format: date-time */
             updated_at: string;
             request?: components["schemas"]["WebhookDeliveryRequest"];
             response?: components["schemas"]["WebhookDeliveryResponse"];
@@ -1826,6 +1903,7 @@ export interface components {
         WebhookDeliveryEvent: {
             id: string;
             action: string;
+            /** Format: date-time */
             created_at: string;
             creator?: components["schemas"]["WebhookDeliveryEventCreator"];
             eventable?: components["schemas"]["WebhookDeliveryEventEventable"];
@@ -1848,6 +1926,14 @@ export interface components {
             code?: number;
             error?: string;
         };
+        /**
+         * @description A webhook delivery's progress. Values from fizzy
+         *     app/models/webhook/delivery.rb (`enum :state`).
+         *     Open: Fizzy can add a value. A value this SDK does not list still decodes,
+         *     keeps its exact string, and is sent back unchanged.
+         * @enum {string}
+         */
+        WebhookDeliveryState: "pending" | "in_progress" | "completed" | "errored" | (string & {});
     };
     responses: never;
     parameters: never;

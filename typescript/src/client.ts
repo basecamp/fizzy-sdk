@@ -9,6 +9,7 @@
 import createClient, { type Middleware } from "openapi-fetch";
 import { createRequire } from "node:module";
 import type { paths } from "./generated/schema.js";
+import type { WirePaths } from "./wire-paths.js";
 import { PATH_TO_OPERATION } from "./generated/path-mapping.js";
 import type { FizzyHooks, RequestInfo, RequestResult } from "./hooks.js";
 import { FizzyError } from "./errors.js";
@@ -42,9 +43,10 @@ const metadata = require("./generated/metadata.json") as OperationMetadata;
 export type { paths };
 
 /**
- * Raw client type from openapi-fetch.
+ * Raw client type from openapi-fetch, over WirePaths: open enums are plain
+ * strings at this layer (see wire-paths.ts for why).
  */
-export type RawClient = ReturnType<typeof createClient<paths>>;
+export type RawClient = ReturnType<typeof createClient<WirePaths>>;
 
 /**
  * Enhanced Fizzy client with hooks support and service accessors.
@@ -170,7 +172,7 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
 
   // Every request follows redirects only on the base URL's origin (see redirect.ts).
   const apiOrigin = new URL(baseUrl).origin;
-  const client = createClient<paths>({ baseUrl, fetch: sameOriginFetch(baseUrl) });
+  const client = createClient<WirePaths>({ baseUrl, fetch: sameOriginFetch(baseUrl) });
 
   // Apply middleware in order: auth first, then hooks, then cache, then retry
   client.use(createAuthMiddleware(authStrategy, userAgent, requestTimeoutMs));

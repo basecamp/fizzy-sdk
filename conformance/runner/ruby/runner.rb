@@ -597,10 +597,45 @@ class ConformanceRunner
     [ "https://fizzy.do?page=2", "https://fizzy.do", "https://fizzy.do?page=2" ]
   ].freeze
 
+  # [found, value]: the SDK's decoded result (a page read's items) re-serialized
+  # to JSON, read at +path+: dot-separated keys, a number indexing an array.
+  # An empty or absent path is the whole body. found is false when a key is
+  # missing or an index is out of range, so a dropped member fails rather than
+  # reading as nil.
+  def self.response_body_at(result, path)
+    decoded = result.is_a?(Fizzy::Page) ? result.items : result
+    path.to_s.split(".").reduce([ true, JSON.parse(JSON.generate(decoded)) ]) do |(found, node), key|
+      if !found
+        [ false, nil ]
+      elsif node.is_a?(Hash)
+        [ node.key?(key), node[key] ]
+      elsif node.is_a?(Array) && key.match?(/\A\d+\z/)
+        [ key.to_i < node.length, node[key.to_i] ]
+      else
+        [ false, nil ]
+      end
+    end
+  end
+
+  RESPONSE_BODY_CHECKS = [
+    [ { "creator" => { "role" => "admin" } }, "creator.role", [ true, "admin" ] ],
+    [ { "a" => nil }, "a", [ true, nil ] ],
+    [ { "a" => 1 }, "b", [ false, nil ] ],
+    [ { "a" => 1 }, "a.b", [ false, nil ] ],
+    [ { "tags" => [ { "t" => "x" } ] }, "tags.0.t", [ true, "x" ] ],
+    [ { "tags" => [] }, "tags.0", [ false, nil ] ],
+    [ [ { "id" => 1 } ], "0.id", [ true, 1 ] ],
+    [ { "a" => 1 }, nil, [ true, { "a" => 1 } ] ]
+  ].freeze
+
   def self.self_check!
     ORIGIN_PLACEHOLDER_CHECKS.each do |url, base_url, expected|
       actual = origin_placeholder(url, base_url)
       abort "runner self-check: origin_placeholder(#{url.inspect}, #{base_url.inspect}) = #{actual.inspect}, expected #{expected.inspect}" unless actual == expected
+    end
+    RESPONSE_BODY_CHECKS.each do |body, path, expected|
+      actual = response_body_at(body, path)
+      abort "runner self-check: response_body_at(#{body.inspect}, #{path.inspect}) = #{actual.inspect}, expected #{expected.inspect}" unless actual == expected
     end
   end
 
@@ -812,7 +847,24 @@ class ConformanceRunner
         end
 
       when "responseBody"
-        true
+        # The decoded result re-serialized to JSON, read at path. The Ruby SDK
+        # hands back the parsed Hash, which keeps every instant as the string
+        # the server sent, so expected compares exactly: no instant parsing.
+        if error
+          puts "    ASSERT FAIL [responseBody]: the operation raised #{error.class}: #{error.message}"
+          false
+        else
+          found, actual = self.class.response_body_at(result, path)
+          if !found
+            puts "    ASSERT FAIL [responseBody]: nothing at #{path.inspect} in the decoded result"
+            false
+          elsif actual != expected
+            puts "    ASSERT FAIL [responseBody.#{path}]: expected #{expected.inspect}, got #{actual.inspect}"
+            false
+          else
+            true
+          end
+        end
 
       when "errorMessage"
         if error.nil?

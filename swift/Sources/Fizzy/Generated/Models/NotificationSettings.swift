@@ -2,9 +2,9 @@
 import Foundation
 
 public struct NotificationSettings: Codable, Sendable {
-    public let bundleEmailFrequency: String
+    public let bundleEmailFrequency: BundleEmailFrequency
 
-    public init(bundleEmailFrequency: String) {
+    public init(bundleEmailFrequency: BundleEmailFrequency) {
         self.bundleEmailFrequency = bundleEmailFrequency
     }
 }
