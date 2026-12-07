@@ -20,6 +20,19 @@ import {
   type RequestOptions,
 } from "../src/index.js";
 import { BoardsService } from "../src/generated/services/boards.js";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
+
+// A full collection on demand: the SDK's derived requests follow the call's
+// signal only weakly, so cancellation tests collect garbage mid-send.
+setFlagsFromString("--expose-gc");
+const gc = runInNewContext("gc") as () => void;
+async function collectGarbage(): Promise<void> {
+  for (let i = 0; i < 3; i++) {
+    gc();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+}
 
 const ORIGIN = "https://fizzy.example.test";
 const BASE_URL = `${ORIGIN}/999`;
@@ -513,14 +526,17 @@ describe("every generated operation takes request options", () => {
 
 describe("a configure that returns a freshly built Request", () => {
   /**
-   * A transport that answers 200 after 300 ms unless the request it was handed
-   * is aborted first, recording each request. A request whose signal nothing
-   * aborts resolves: the assertion fails, not the test's timeout.
+   * A transport that records each request, collects garbage, calls `sent`,
+   * then answers 200 after 300 ms unless the request it was handed aborts
+   * first. A request whose signal nothing aborts resolves: the assertion
+   * fails, not the test's timeout.
    */
-  function slowTransport() {
+  function slowTransport(sent?: () => void) {
     const seen: Request[] = [];
-    const fetch = (request: Request) => {
+    const fetch = async (request: Request) => {
       seen.push(request);
+      await collectGarbage();
+      sent?.();
       return new Promise<Response>((resolve, reject) => {
         if (request.signal.aborted) return reject(request.signal.reason);
         const timer = setTimeout(() => resolve(Response.json(board(1))), 300);
@@ -536,13 +552,11 @@ describe("a configure that returns a freshly built Request", () => {
   const fresh = (request: Request) => new Request(`${BASE_URL}/boards/2`, { headers: request.headers });
 
   it("is still cancelled by the call's signal", async () => {
-    const t = slowTransport();
-    const client = createFizzyClient({ accessToken: "t", baseUrl: BASE_URL, fetch: t.fetch, enableRetry: false });
     const controller = new AbortController();
-    const call = client.boards.get("1", { signal: controller.signal, configure: fresh });
-    setTimeout(() => controller.abort(new Error("cancelled")), 30);
+    const t = slowTransport(() => controller.abort(new Error("cancelled")));
+    const client = createFizzyClient({ accessToken: "t", baseUrl: BASE_URL, fetch: t.fetch, enableRetry: false });
 
-    await expect(call).rejects.toThrow("cancelled");
+    await expect(client.boards.get("1", { signal: controller.signal, configure: fresh })).rejects.toThrow("cancelled");
     expect(t.seen).toHaveLength(1);
     expect(t.seen[0]!.url).toBe(`${BASE_URL}/boards/2`);
     expect(t.seen[0]!.signal.aborted).toBe(true);
@@ -561,15 +575,43 @@ describe("a configure that returns a freshly built Request", () => {
   });
 
   it("still honours a signal the replacement was built with", async () => {
-    const t = slowTransport();
-    const client = createFizzyClient({ accessToken: "t", baseUrl: BASE_URL, fetch: t.fetch, enableRetry: false });
     const own = new AbortController();
+    const t = slowTransport(() => own.abort(new Error("own signal")));
+    const client = createFizzyClient({ accessToken: "t", baseUrl: BASE_URL, fetch: t.fetch, enableRetry: false });
     const call = client.boards.get("1", {
       configure: (request) => new Request(`${BASE_URL}/boards/2`, { headers: request.headers, signal: own.signal }),
     });
-    setTimeout(() => own.abort(new Error("own signal")), 30);
 
     await expect(call).rejects.toThrow("own signal");
+    expect(t.seen[0]!.signal.aborted).toBe(true);
+  });
+
+  it.each([
+    ["only a signal", {}],
+    ["a signal and a caller header", { headers: { "X-Caller": "c" } }],
+  ])("without configure, a call with %s is still cancelled in flight after a collection", async (_label, extra) => {
+    const controller = new AbortController();
+    const t = slowTransport(() => controller.abort(new Error("cancelled")));
+    const client = createFizzyClient({ accessToken: "t", baseUrl: BASE_URL, fetch: t.fetch, enableRetry: false });
+
+    await expect(client.boards.get("1", { signal: controller.signal, ...extra })).rejects.toThrow("cancelled");
+    expect(t.seen[0]!.signal.aborted).toBe(true);
+  });
+
+  it("a redirect hop on the API origin is still cancelled by the call's signal after a collection", async () => {
+    const controller = new AbortController();
+    const t = slowTransport(() => controller.abort(new Error("cancelled")));
+    const hops: string[] = [];
+    const fetch = (request: Request) => {
+      hops.push(request.url);
+      return hops.length === 1
+        ? Promise.resolve(new Response(null, { status: 302, headers: { Location: `${BASE_URL}/boards/3` } }))
+        : t.fetch(request);
+    };
+    const client = createFizzyClient({ accessToken: "t", baseUrl: BASE_URL, fetch, enableRetry: false });
+
+    await expect(client.boards.get("1", { signal: controller.signal })).rejects.toThrow("cancelled");
+    expect(hops).toEqual([`${BASE_URL}/boards/1`, `${BASE_URL}/boards/3`]);
     expect(t.seen[0]!.signal.aborted).toBe(true);
   });
 

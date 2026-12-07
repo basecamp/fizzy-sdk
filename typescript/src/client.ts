@@ -24,6 +24,7 @@ import {
   cacheStepsAside,
   deferUntilOptions,
   requestOptionsFor,
+  retainSignalSources,
   type RequestOptions,
 } from "./request-options.js";
 import { BoardsService } from "./generated/services/boards.js";
@@ -389,13 +390,15 @@ function createAuthMiddleware(
         }
       }
 
-      return new Request(request.url, {
+      // The caller's abort reaches the controller through request.signal,
+      // which follows the caller's only weakly: hold the request it is on.
+      return retainSignalSources(new Request(request.url, {
         method: request.method,
         headers: request.headers,
         body: request.body,
         signal: controller.signal,
         duplex: request.body ? "half" : undefined,
-      } as RequestInit);
+      } as RequestInit), request);
     },
   };
 }
