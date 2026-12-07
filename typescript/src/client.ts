@@ -209,10 +209,9 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
   // sent (redirect.ts), so configure sees each hop's URL.
   const send = sameOriginFetch(baseUrl, transport as typeof fetch, (request) =>
     applyRequestOptions(request, requestOptionsFor(request), apiOrigin));
-  // The caller's headers and configure are applied to a copy of the request the
-  // middleware built, just before it is sent (per-call options, bound to it by
-  // the per-request binder): the built request keeps the SDK's own headers, so
-  // a retry rebuilds from them and configure never sees its previous edits.
+  // Options are bound to the request by the per-request binder; the request the
+  // middleware built keeps the SDK's own headers, so a retry or a redirect hop
+  // rebuilds from them and configure never sees its previous edits.
   const client = createClient<WirePaths>({ baseUrl, fetch: send });
 
   // Apply middleware in order: auth first, then hooks, then cache, then retry

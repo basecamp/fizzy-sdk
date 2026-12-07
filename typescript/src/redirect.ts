@@ -89,7 +89,10 @@ export async function fetchOnOrigin(
 
     let next: URL;
     try {
-      next = new URL(location, request.url);
+      // Against the URL this hop went to, which configure may have moved
+      // (on the origin); the next hop's headers, method and body still come
+      // from the SDK's request.
+      next = new URL(location, sent.url);
     } catch {
       throw new FizzyError("usage", "Redirect to an unparsable Location refused");
     }
