@@ -6,9 +6,11 @@ import com.basecamp.fizzy.generated.services.CreateBoardBody
 import com.basecamp.fizzy.http.MaterializerEngine
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
 import io.ktor.client.engine.mock.respondOk
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
+import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import io.ktor.util.AttributeKey
 import kotlinx.coroutines.CancellationException
@@ -425,5 +427,114 @@ class ExecutorTest {
         assertFailsWith<FizzyException.Usage> {
             MagicLinkFlow(baseUrl = base, engine = MockEngine { respondOk() }, executor = Recording { _, _ -> status(200) })
         }
+    }
+
+    // -- A returned 304 is no success --
+
+    @Test
+    fun aReturned304StaysAnApiError() = runTest {
+        for (code in listOf(304, 500)) {
+            val e = assertFailsWith<FizzyException>("$code") {
+                client(Recording { _, _ -> status(code) }).forAccount("12345").boards.list()
+            }
+            assertEquals(FizzyException.CODE_API, e.code, "$code")
+            assertEquals(code, e.httpStatus, "$code")
+        }
+    }
+
+    // -- Next links are checked against the API origin --
+
+    @Test
+    fun aNextLinkOnTheOriginTheExecutorRedirectedToIsRefused() = runTest {
+        val ex = Recording { _, _ ->
+            status(200, "[$board]", url = "https://elsewhere.example/12345/boards.json", link = "<?page=2>; rel=\"next\"")
+        }
+        val e = assertFailsWith<FizzyException.Validation> { client(ex).forAccount("12345").boards.list() }
+        assertTrue("elsewhere.example" in e.message!!, e.message)
+        assertEquals(1, ex.requests.size, "the next link on the redirected origin is never followed")
+    }
+
+    @Test
+    fun aForeignNextLinkIsRefusedWithTheDefaultStacksError() = runTest {
+        for (link in listOf(
+            "//evil.example/12345/boards.json?page=2",
+            "HTTPS://evil.example/12345/boards.json?page=2",
+            "http://fizzy.do/12345/boards.json?page=2",
+            "https://fizzy.do:8443/12345/boards.json?page=2",
+        )) {
+            val ex = Recording { _, _ -> status(200, "[$board]", link = "<$link>; rel=\"next\"") }
+            val thrown = assertFailsWith<FizzyException.Validation>(link) { client(ex).forAccount("12345").boards.list() }
+            assertEquals(1, ex.requests.size, "$link was never sent")
+
+            var stackSends = 0
+            val stack = FizzyClient {
+                accessToken("t")
+                baseUrl = base
+                engine = MockEngine {
+                    stackSends++
+                    respond("[$board]", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType to listOf("application/json"), HttpHeaders.Link to listOf("<$link>; rel=\"next\"")))
+                }
+            }
+            val stackThrown = assertFailsWith<FizzyException.Validation>(link) { stack.forAccount("12345").boards.list() }
+            assertEquals(1, stackSends, "$link was never sent by the default stack")
+            assertEquals(stackThrown.message, thrown.message, link)
+            stack.close()
+        }
+    }
+
+    // -- A binary body goes through the executor once --
+
+    @Test
+    fun aBinaryUploadIsHandedToTheExecutorOnceWithItsContentType() = runTest {
+        val ex = Recording { _, _ -> status(503) }
+        val c = client(ex)
+        // The binary path hands back the response; its caller maps the status.
+        val response = c.httpClient.requestBinaryWithRetry(HttpMethod.Post, "$base/12345/uploads", byteArrayOf(1, 2, 3), "image/png")
+        assertEquals(503, response.status.value)
+        val r = ex.requests.single()
+        assertEquals(HttpMethod.Post, r.method)
+        assertFalse(r.idempotent)
+        assertEquals("image/png", r.body?.contentType)
+        assertEquals(listOf<Byte>(1, 2, 3), assertIs<RequestBody.Source.Bytes>(r.body?.source).bytes.toList())
+    }
+
+    // -- A wrapped DefaultExecutor's own errors pass on as the SDK made them --
+
+    @Test
+    fun aWrappedDefaultExecutorStillSurfacesTheSdksNetworkErrorForATransportFailure() = runTest {
+        val inner = DefaultExecutor {
+            accessToken("t")
+            baseUrl = base
+            enableRetry = false
+            engine = MockEngine { throw RuntimeException("connection reset") }
+        }
+        var seen: Throwable? = null
+        val wrapper = RequestExecutor { r ->
+            try {
+                inner.execute(r)
+            } catch (e: Exception) {
+                seen = e
+                throw e
+            }
+        }
+        val thrown = assertFailsWith<FizzyException.Network> { client(wrapper).forAccount("12345").boards.list() }
+        assertSame(seen, thrown, "the wrapper's verdict passes as itself")
+        assertIs<RuntimeException>(thrown.cause)
+        assertTrue(thrown.retryable)
+        inner.close()
+    }
+
+    @Test
+    fun aWrappedDefaultExecutorsAuthFailureMatchesTheSdksOwnPath() = runTest {
+        val thrown = IllegalStateException("keychain locked")
+        val failing = AuthStrategy { throw thrown }
+        val sdkStack = DefaultExecutor { auth(failing); baseUrl = base; engine = MockEngine { respondOk() } }
+        val wrapped = runCatching { client(RequestExecutor { sdkStack.execute(it) }).forAccount("12345").boards.get("1") }.exceptionOrNull()
+        val executorless = FizzyClient { auth(failing); baseUrl = base; engine = MockEngine { respondOk() } }
+        val direct = runCatching { executorless.forAccount("12345").boards.get("1") }.exceptionOrNull()
+        assertEquals(direct?.let { it::class }, wrapped?.let { it::class })
+        assertEquals(direct?.message, wrapped?.message)
+        executorless.close()
+        sdkStack.close()
     }
 }

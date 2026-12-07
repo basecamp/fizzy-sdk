@@ -1,10 +1,15 @@
 package com.basecamp.fizzy
 
 import com.basecamp.fizzy.auth.CookieAuth
+import com.basecamp.fizzy.generated.boards
 import com.basecamp.fizzy.http.FizzyHttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.MockRequestHandleScope
 import io.ktor.client.engine.mock.respond
+import io.ktor.client.engine.mock.toByteArray
+import io.ktor.client.plugins.HttpRequestTimeoutException
+import io.ktor.client.request.HttpRequestBuilder
+import io.ktor.client.request.header
 import io.ktor.client.request.HttpRequestData
 import io.ktor.client.request.HttpResponseData
 import io.ktor.http.Headers
@@ -12,10 +17,13 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
+import io.ktor.utils.io.ByteReadChannel
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -210,5 +218,153 @@ class DefaultExecutorStackTest {
         assertTrue(FizzyHttpClient.calculateBackoffDelay(2_000L, 5, RetryPolicy.Backoff.Constant) in 2_000L..2_100L)
         assertTrue(FizzyHttpClient.calculateBackoffDelay(2_000L, 3, RetryPolicy.Backoff.Linear) in 6_000L..6_100L)
         assertTrue(FizzyHttpClient.calculateBackoffDelay(2_000L, 3) in 8_000L..8_100L)
+    }
+
+    @Test
+    fun aStreamingBodyIsSentAsItsSourceGivesIt() = runTest {
+        val sent = mutableListOf<HttpRequestData>()
+        var opened = 0
+        val bytes = "streamed".encodeToByteArray()
+        val body = RequestBody.stream("application/octet-stream", bytes.size.toLong()) { opened++; ByteReadChannel(bytes) }
+        var received: ByteArray? = null
+        DefaultExecutor {
+            accessToken("t")
+            baseUrl = base
+            engine = MockEngine { req ->
+                sent += req
+                // MockEngine writes a streaming body only when it is read.
+                received = req.body.toByteArray()
+                respond("{}", HttpStatusCode.OK, json)
+            }
+        }.use { it.execute(request(method = HttpMethod.Post, body = body)) }
+        assertEquals(1, opened)
+        assertEquals("streamed", received?.decodeToString())
+        assertEquals("application/octet-stream", sent.single().body.contentType?.toString())
+        assertEquals(bytes.size.toLong(), sent.single().body.contentLength)
+    }
+
+    // -- The protections of fizzy-sdk #266, #268 and #269, on the executor path --
+
+    private val strategies: List<Pair<String, FizzyClientBuilder.() -> Unit>> = listOf(
+        "bearer" to { accessToken("bearer-secret") },
+        "cookie" to { auth(CookieAuth("session-secret")) },
+        "custom" to { auth { r: HttpRequestBuilder -> r.header("X-Api-Key", "custom-secret") } },
+    )
+
+    private fun redirecting(sent: MutableList<HttpRequestData>, location: String): MockRequestHandleScope.(Int) -> HttpResponseData = {
+        val last = sent.last()
+        if (last.url.host == "fizzy.do" && last.url.encodedPath.removeSuffix(".json") == "/999/boards/abc123") {
+            respond("", HttpStatusCode.Found, headersOf(HttpHeaders.Location, location))
+        } else {
+            respond("""{"id":"abc123","name":"B","all_access":true,"created_at":"2026-01-01T00:00:00Z","url":"https://x/1"}""", HttpStatusCode.OK, json)
+        }
+    }
+
+    private fun assertRefusedOffOrigin(outcome: Result<*>, sent: List<HttpRequestData>, label: String, origin: String) {
+        val foreign = sent.filter { it.url.host != "fizzy.do" || it.url.protocol.name != "https" }
+        assertTrue(foreign.isEmpty(), "$label: sent off the origin: " + foreign.joinToString { it.url.toString() })
+        val e = assertFailsWith<FizzyException.Usage>(label) { outcome.getOrThrow() }
+        assertEquals(1, sent.size, "$label: a refused redirect is not retried")
+        assertFalse(e.retryable, label)
+        assertTrue(origin in e.message!!, "$label: ${e.message}")
+        assertFalse("/collect" in e.message!!, "$label: ${e.message}")
+    }
+
+    @Test
+    fun aRedirectOffTheOriginIsRefusedByTheDefaultExecutorWithNothingSentThere() = runTest {
+        for ((location, origin) in listOf("https://storage.test/collect?sig=1" to "https://storage.test", "http://fizzy.do/collect?sig=1" to "http://fizzy.do")) {
+            for ((name, configure) in strategies) {
+                val sent = mutableListOf<HttpRequestData>()
+                val outcome = stack(sent = sent, block = configure, answer = redirecting(sent, location)).use {
+                    runCatching { it.execute(request(path = "/999/boards/abc123.json")) }
+                }
+                assertRefusedOffOrigin(outcome, sent, "$name -> $location", origin)
+            }
+        }
+    }
+
+    @Test
+    fun aRedirectOffTheOriginIsRefusedThroughAClientOverTheDefaultExecutor() = runTest {
+        for ((name, configure) in strategies) {
+            val sent = mutableListOf<HttpRequestData>()
+            val inner = stack(sent = sent, block = configure, answer = redirecting(sent, "https://storage.test/collect?sig=1"))
+            val client = FizzyClient { baseUrl = base; executor = inner }
+            val outcome = runCatching { client.forAccount("999").boards.get("abc123") }
+            assertRefusedOffOrigin(outcome, sent, "client $name", "https://storage.test")
+            client.close()
+            inner.close()
+        }
+    }
+
+    private val secret = "SECRETVALUE"
+
+    private fun assertNoSecret(e: Throwable?, context: String) {
+        var cur = e
+        var depth = 0
+        while (cur != null && depth < 8) {
+            for (text in listOf(cur.message ?: "", cur.toString(), cur.stackTraceToString(), (cur as? FizzyException)?.hint ?: "")) {
+                assertFalse(secret in text, "$context: the secret leaked at depth $depth: $text")
+            }
+            cur = cur.cause
+            depth++
+        }
+    }
+
+    private class EndSpy : FizzyHooks {
+        val errors = mutableListOf<Throwable?>()
+        override fun onRequestEnd(info: RequestInfo, result: RequestResult) { errors += result.error }
+    }
+
+    @Test
+    fun aCredentialKtorRefusesIsRefusedByTheDefaultExecutorWithoutItsValue() = runTest {
+        val credentials: List<Pair<String, FizzyClientBuilder.() -> Unit>> = listOf(
+            "bearer LF" to { accessToken("x\n$secret") },
+            "bearer NUL" to { accessToken("x\u0000$secret") },
+            "cookie" to { auth(CookieAuth("x\r\n$secret")) },
+        )
+        for ((name, configure) in credentials) {
+            var sent = 0
+            val spy = EndSpy()
+            val inner = DefaultExecutor {
+                configure()
+                baseUrl = base
+                hooks = spy
+                engine = MockEngine { sent++; respond("[]", HttpStatusCode.OK, json) }
+            }
+            val e = assertFailsWith<FizzyException.Auth>(name) { inner.execute(request()) }
+            assertNull(e.cause, "$name: the refusal keeps no cause")
+            assertNull(e.httpStatus, name)
+            assertNoSecret(e, "$name: thrown error")
+            spy.errors.forEach { assertNoSecret(it, "$name: RequestResult.error") }
+
+            // And through a client whose executor is that DefaultExecutor.
+            val client = FizzyClient { baseUrl = base; executor = inner }
+            val viaClient = assertFailsWith<FizzyException.Auth>(name) { client.forAccount("12345").boards.list() }
+            assertNoSecret(viaClient, "$name: client error")
+            assertEquals(0, sent, "$name: nothing was sent")
+            client.close()
+            inner.close()
+        }
+    }
+
+    @Test
+    fun aTransportTimeoutOnASignedUrlRendersNoQueryThroughTheDefaultExecutor() = runTest {
+        val spy = EndSpy()
+        val inner = DefaultExecutor {
+            accessToken("t")
+            baseUrl = "http://localhost:3000"
+            enableRetry = false
+            hooks = spy
+            engine = MockEngine { r -> throw HttpRequestTimeoutException(r) }
+        }
+        val e = assertFailsWith<FizzyException.Network> {
+            inner.execute(request(url = "http://localhost:3000/blob?signature=$secret"))
+        }
+        assertIs<HttpRequestTimeoutException>(e.cause)
+        assertTrue("http://localhost:3000/blob" in e.message!!, e.message)
+        assertNoSecret(e, "thrown error")
+        assertEquals(1, spy.errors.size)
+        assertNoSecret(spy.errors.single(), "RequestResult.error")
+        inner.close()
     }
 }
