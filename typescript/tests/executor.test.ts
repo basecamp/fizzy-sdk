@@ -529,3 +529,70 @@ describe("a service constructed directly over an executor client's raw", () => {
     }
   });
 });
+
+describe("a walk over responses with no url, under an executor", () => {
+  // Response.json() has an empty url: a relative next link resolves against
+  // the URL the SDK handed the executor for that page.
+  const pages = () => [
+    () => Response.json([board(1)], { headers: { Link: '<?page=2>; rel="next"' } }),
+    () => Response.json([board(2)], { headers: { Link: '<boards.json?page=3>; rel="next"' } }),
+    () => Response.json([board(3)]),
+  ];
+  const expectedUrls = [`${BASE_URL}/boards.json`, `${BASE_URL}/boards.json?page=2`, `${BASE_URL}/boards.json?page=3`];
+  const services: Array<[string, (client: ReturnType<typeof createFizzyClient>) => BoardsService]> = [
+    ["the client's service", (client) => client.boards],
+    ["a service constructed over client.raw", (client) => new BoardsService(client.raw)],
+  ];
+  for (const [label, serviceOf] of services) {
+    it(`an app executor's: every page, with the call's options (${label})`, async () => {
+      const answers = pages();
+      const { seen, executor } = recording((_r, n) => {
+        const response = answers[n - 1]!();
+        expect(response.url).toBe("");
+        return response;
+      });
+      const client = createFizzyClient({ baseUrl: BASE_URL, executor });
+      const boards = await serviceOf(client).list(undefined, { headers: { "X-Tag": "a" }, values: { [KEY]: "v" } });
+      expect(boards.map((b) => b.id)).toEqual(["1", "2", "3"]);
+      expect(boards.meta.truncated).toBe(false);
+      expect(seen.map((r) => r.url)).toEqual(expectedUrls);
+      for (const request of seen) {
+        expect(request.headers.get("X-Tag")).toBe("a");
+        expect(request.requestOptions).toBe(seen[0]!.requestOptions);
+      }
+    });
+
+    it(`the default executor's, over a fetch that builds its responses (${label})`, async () => {
+      const answers = pages();
+      const sent: Request[] = [];
+      const fetch = async (request: Request) => {
+        sent.push(request);
+        const response = answers[sent.length - 1]!();
+        expect(response.url).toBe("");
+        return response;
+      };
+      const client = createFizzyClient({
+        baseUrl: BASE_URL,
+        executor: defaultExecutor({ accessToken: "t", baseUrl: BASE_URL, fetch }),
+      });
+      const boards = await serviceOf(client).list(undefined, { headers: { "X-Tag": "a" }, values: { [KEY]: "v" } });
+      expect(boards.map((b) => b.id)).toEqual(["1", "2", "3"]);
+      expect(sent.map((r) => r.url)).toEqual(expectedUrls);
+      for (const request of sent) {
+        expect(request.headers.get("X-Tag")).toBe("a");
+        expect(requestOptionsFor(request)?.values?.[KEY]).toBe("v");
+      }
+    });
+  }
+});
+
+describe("a caller header named __proto__, under an executor", () => {
+  it("reaches the executor, in its headers and its options' snapshot", async () => {
+    const { seen, executor } = recording();
+    const client = createFizzyClient({ baseUrl: BASE_URL, executor });
+    const headers = JSON.parse('{"__proto__":"x"}') as Record<string, string>;
+    await client.boards.get("1", { headers });
+    expect(seen[0]!.headers.get("__proto__")).toBe("x");
+    expect(Object.entries(seen[0]!.requestOptions.headers ?? {})).toEqual([["__proto__", "x"]]);
+  });
+});
