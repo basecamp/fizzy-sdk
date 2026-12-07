@@ -1105,3 +1105,69 @@ async fn a_callers_header_wins_over_the_auth_strategys_on_a_retry_and_a_redirect
         ]
     );
 }
+
+/// A read moved by a redirect and answered 504, under a policy that retries 504, with
+/// `configure` deciding per hop whether the request asks for a cache-only answer.
+async fn hop_then_504(options: RequestOptions) -> (Result<fizzy_sdk::Response, Error>, usize) {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/999/boards/b1"))
+        .respond_with(ResponseTemplate::new(302).insert_header("location", "/999/boards/b2"))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/999/boards/b2"))
+        .respond_with(ResponseTemplate::new(504))
+        .mount(&server)
+        .await;
+    let client = quick_builder(&server.uri())
+        .build()
+        .unwrap()
+        .with_request_options(options);
+    let mut operation = client.request(Method::GET, "/999/boards/b1");
+    let mut policy = fizzy_sdk::operation::RetryPolicy::none();
+    policy.attempts = 3;
+    policy.base_delay = std::time::Duration::from_millis(1);
+    policy.retry_on = std::borrow::Cow::Owned(vec![504]);
+    operation.retry(policy);
+    let outcome = client.execute(operation).await;
+    (outcome, server.received_requests().await.unwrap().len())
+}
+
+fn on_the_moved_hop(request: &fizzy_sdk::http::Request<Bytes>) -> bool {
+    request.uri().path() == "/999/boards/b2"
+}
+
+#[tokio::test]
+async fn only_if_cached_added_on_the_final_hop_makes_its_504_a_cache_miss_sent_once() {
+    let options = RequestOptions::new().configure(|request| {
+        if on_the_moved_hop(request) {
+            request
+                .headers_mut()
+                .insert("cache-control", HeaderValue::from_static("only-if-cached"));
+        }
+    });
+    let (outcome, sent) = hop_then_504(options).await;
+    let error = outcome.unwrap_err();
+    assert_eq!(sent, 2, "one attempt: the redirect and its hop");
+    assert_eq!(error.code(), ErrorCode::CacheMiss);
+    assert_eq!(error.exit_code(), EXIT_CACHE_MISS);
+    assert_eq!(error.exit_code(), 11);
+    assert!(!error.is_retryable());
+}
+
+#[tokio::test]
+async fn only_if_cached_taken_off_the_final_hop_leaves_its_504_retried_as_api_error() {
+    let options = RequestOptions::new()
+        .header("Cache-Control", "only-if-cached")
+        .configure(|request| {
+            if on_the_moved_hop(request) {
+                request.headers_mut().remove("cache-control");
+            }
+        });
+    let (outcome, sent) = hop_then_504(options).await;
+    let error = outcome.unwrap_err();
+    assert_eq!(sent, 6, "three attempts of the redirect and its hop");
+    assert_eq!(error.code(), ErrorCode::ApiError);
+    assert_eq!(error.http_status(), Some(504));
+}

@@ -1157,7 +1157,6 @@ impl Client {
             built.body().clone(),
         );
         let request = dressed(operation, caller, built)?;
-        let only_if_cached = only_if_cached(request.headers());
         let target = moved_to(operation, url, &request)?;
         let info = RequestInfo {
             method: operation.method.clone(),
@@ -1172,7 +1171,9 @@ impl Client {
             Box::pin(self.transmit(operation, caller, target, (base, validated), request)).await;
         let duration = started.elapsed();
 
-        let (final_url, response) = match sent {
+        // Whether the request that drew the answer asked for a cache-only one: the one sent
+        // on the final hop, since `configure` runs again on each.
+        let (final_url, response, only_if_cached) = match sent {
             Err(error) => {
                 let again = error.is_retryable() && attempt < policy.attempts;
                 hooks.on_request_end(
@@ -1411,7 +1412,8 @@ impl Client {
 
     /// Sends one request and follows the redirects it is answered with, up to
     /// [`MAX_REDIRECTS`] hops, as long as they stay on the Fizzy origin. Hands back the
-    /// URL the answer came from along with the answer.
+    /// URL the answer came from along with the answer, and whether the request that drew
+    /// it carried `Cache-Control: only-if-cached`.
     ///
     /// A hop off the origin is refused rather than followed: Fizzy's API never sends one,
     /// and following it would carry the credentials — the ones the client puts on, and any
@@ -1431,12 +1433,13 @@ impl Client {
         mut url: Url,
         (mut base, mut validated): (Outgoing, bool),
         mut request: Request<Bytes>,
-    ) -> Result<(Url, HttpResponse<Body>), Error> {
+    ) -> Result<(Url, HttpResponse<Body>, bool), Error> {
         let mut hops = 0;
         // A default executor's body: a file or stream goes out through `send_stream`, opened
         // afresh for each request that carries it, a redirect that keeps the body included.
         let mut upload = operation.upload.as_ref();
         loop {
+            let cache_only = only_if_cached(request.headers());
             let response = match upload {
                 Some(body) if body.as_bytes().is_none() => {
                     Box::pin(self.send_upload(operation, request, body)).await?
@@ -1459,7 +1462,7 @@ impl Client {
             };
             let status = response.status();
             match redirect_target(&url, &response) {
-                None => return Ok((url, response)),
+                None => return Ok((url, response, cache_only)),
                 Some(next) => {
                     require_secure_endpoint(&next)?;
                     if !next.username().is_empty() || next.password().is_some() {
