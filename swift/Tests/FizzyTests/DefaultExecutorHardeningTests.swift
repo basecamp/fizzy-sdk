@@ -170,4 +170,37 @@ struct DefaultExecutorHardeningTests {
         #expect(t.sent.count == 2)
         #expect(t.sent.map { $0.request.value(forHTTPHeaderField: "X-API-Key") } == ["wrapper-key", "wrapper-key"])
     }
+
+    // MARK: - One end per start, nothing after cancellation
+
+    final class Lifecycle: FizzyHooks, @unchecked Sendable {
+        private let lock = NSLock()
+        private var _events: [String] = []
+        var events: [String] { lock.withLock { _events } }
+        func onRequestStart(_ info: RequestInfo) { lock.withLock { _events.append("start \(info.attempt)") } }
+        func onRequestEnd(_ info: RequestInfo, result: RequestResult) { lock.withLock { _events.append("end \(info.attempt)") } }
+        func onRetry(_ info: RequestInfo, attempt: Int, error: any Error, delaySeconds: TimeInterval) {
+            lock.withLock { _events.append("retry \(attempt)") }
+        }
+    }
+
+    @Test func cancellationDuringRetryBackoffEndsTheAttemptOnceAndStartsNoOther() async throws {
+        let hooks = Lifecycle()
+        let t = Recorder { _, _ in RequestOptionsTests.ok(Data(), status: 503) }
+        let inner = DefaultExecutor(accessToken: "secret", userAgent: "test-suite", hooks: hooks, transport: t)
+        let request = Self.request(
+            "https://fizzy.do/999/boards/1",
+            retryPolicy: RetryConfig(maxAttempts: 3, baseDelayMs: 60_000, backoff: .constant, retryOn: [503]))
+        let task = Task { try await inner.execute(request) }
+        let deadline = Date().addingTimeInterval(10)
+        while !hooks.events.contains("retry 1"), Date() < deadline { try await Task.sleep(nanoseconds: 5_000_000) }
+        #expect(hooks.events.contains("retry 1"), "the first attempt reached its backoff")
+        task.cancel()
+        let result = await task.result
+        #expect(throws: CancellationError.self) { try result.get() }
+        // Give a stray second attempt the chance to show itself.
+        try await Task.sleep(nanoseconds: 50_000_000)
+        #expect(hooks.events == ["start 1", "end 1", "retry 1"])
+        #expect(t.sent.count == 1)
+    }
 }

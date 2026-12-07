@@ -311,6 +311,11 @@ package final class HTTPClient: Sendable {
             safeInvokeHooks { $0.onRequestStart(info) }
 
             let startTime = CFAbsoluteTimeGetCurrent()
+            // Set when a retryable status ended this attempt. The backoff and
+            // re-authentication run after the do/catch: the attempt is already
+            // ended, so a cancellation in the sleep or an auth failure is not
+            // a transport failure of it to end again, or to retry.
+            var statusRetryDelay: TimeInterval?
 
             do {
                 let (data, response) = try await transport.data(for: outgoing, requestOptions: requestOptions)
@@ -395,15 +400,10 @@ package final class HTTPClient: Sendable {
                         requestId: httpResponse.value(forHTTPHeaderField: "X-Request-Id")
                     )
                     safeInvokeHooks { $0.onRetry(info, attempt: attempt, error: error, delaySeconds: delaySeconds) }
-
-                    try await Task.sleep(nanoseconds: UInt64(delaySeconds * 1_000_000_000))
-
-                    // Re-authenticate for retry (e.g. refresh expired token)
-                    try await authStrategy.authenticate(&request)
-                    continue
+                    statusRetryDelay = delaySeconds
+                } else {
+                    return (data, httpResponse)
                 }
-
-                return (data, httpResponse)
 
             } catch let error as FizzyError {
                 // The transport's own verdict, rethrown — with a .network's
@@ -443,10 +443,20 @@ package final class HTTPClient: Sendable {
                         $0.onRetry(info, attempt: attempt, error: error, delaySeconds: delaySeconds)
                     }
                     try await Task.sleep(nanoseconds: UInt64(delaySeconds * 1_000_000_000))
+                    try Task.checkCancellation()
                     continue
                 }
 
                 throw FizzyError.network(message: "Network error", cause: error)
+            }
+
+            if let delaySeconds = statusRetryDelay {
+                try await Task.sleep(nanoseconds: UInt64(delaySeconds * 1_000_000_000))
+                // Re-authenticate for retry (e.g. refresh expired token)
+                try await authStrategy.authenticate(&request)
+                // A token provider that ignores cancellation must not let a
+                // new attempt start after it.
+                try Task.checkCancellation()
             }
         }
 
