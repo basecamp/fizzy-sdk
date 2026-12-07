@@ -589,6 +589,28 @@ async fn a_wrapped_default_executor_authenticates_retries_and_keeps_the_given_he
 }
 
 #[tokio::test]
+async fn a_magic_link_redeem_hands_its_pending_cookie_to_the_executor() {
+    let executor = AppExecutor::answering(vec![
+        answer(201, r#"{"pending_authentication_token":"pend-1"}"#),
+        answer(200, r#"{"session_token":"sess-1"}"#),
+    ]);
+    let flow = fizzy_sdk::MagicLinkFlow::from_builder(
+        Client::builder(config()).executor(executor.clone()),
+    )
+    .unwrap();
+    flow.create_session("someone@example.com").await.unwrap();
+    let session = flow.redeem("123456").await.unwrap();
+    assert_eq!(session.session_token.expose(), "sess-1");
+    let sent = executor.last();
+    assert_eq!(sent.operation.operation, "MagicLinkRedeem");
+    assert_eq!(
+        sent.headers["cookie"],
+        "pending_authentication_token=pend-1"
+    );
+    assert!(!format!("{sent:?}").contains("pend-1"));
+}
+
+#[tokio::test]
 async fn cancellation_is_the_dropped_future() {
     struct Never;
 
