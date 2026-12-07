@@ -15,6 +15,7 @@
  */
 
 import { FizzyError } from "./errors.js";
+import { bindRequestOptions, requestOptionsFor } from "./request-options.js";
 
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
@@ -34,6 +35,9 @@ export async function fetchOnOrigin(
   input: Request,
   fetchImpl: typeof fetch = globalThis.fetch,
 ): Promise<Response> {
+  // Every request handed to the transport, each hop's included, carries the
+  // call's options (requestOptionsFor), as the one the SDK built did.
+  const options = requestOptionsFor(input);
   let request = input;
   for (let hops = 0; ; hops++) {
     // A 307 or 308 sends the body again, so keep a copy before this hop spends it,
@@ -53,7 +57,9 @@ export async function fetchOnOrigin(
 
   /** Sends one hop: the response to hand back, or the request for the next hop. */
   async function hop(request: Request, replay: Request | null, hops: number): Promise<Response | Request> {
-    const response = await fetchImpl(new Request(request, { redirect: "manual" }));
+    const sent = new Request(request, { redirect: "manual" });
+    bindRequestOptions(sent, options);
+    const response = await fetchImpl(sent);
 
     if (response.type === "opaqueredirect") {
       throw new FizzyError(
@@ -90,12 +96,14 @@ export async function fetchOnOrigin(
     const toGet = status === 303 ? method !== "GET" && method !== "HEAD" : (status === 301 || status === 302) && method === "POST";
     const headers = new Headers(request.headers);
     if (toGet) for (const name of BODY_HEADERS) headers.delete(name);
-    return new Request(next, {
+    const nextRequest = new Request(next, {
       method: toGet ? "GET" : request.method,
       headers,
       body: toGet || !replay ? null : await replay.arrayBuffer(),
       signal: request.signal,
     });
+    bindRequestOptions(nextRequest, options);
+    return nextRequest;
   }
 }
 

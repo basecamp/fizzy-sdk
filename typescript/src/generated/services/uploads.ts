@@ -6,6 +6,7 @@
  */
 
 import { BaseService, type FetchResponse } from "../../services/base.js";
+import type { RequestOptions } from "../../request-options.js";
 import type { components } from "../schema.js";
 
 export type DirectUpload = components["schemas"]["DirectUpload"];
@@ -22,7 +23,7 @@ export class UploadsService extends BaseService {
   /**
    * CreateDirectUpload
    */
-  async createDirect(body: CreateDirectUploadRequest): Promise<DirectUpload> {
+  async createDirect(body: CreateDirectUploadRequest, requestOptions?: RequestOptions): Promise<DirectUpload> {
     return this.request(
       {
         service: "Direct upload",
@@ -30,9 +31,11 @@ export class UploadsService extends BaseService {
         resourceType: "direct_upload",
         isMutation: true,
       },
-      () => this.client.POST("/rails/active_storage/direct_uploads" as never, {
+      (init) => this.client.POST("/rails/active_storage/direct_uploads" as never, {
         body: { filename: body.filename, content_type: body.contentType, byte_size: body.byteSize, checksum: body.checksum } as never,
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 }

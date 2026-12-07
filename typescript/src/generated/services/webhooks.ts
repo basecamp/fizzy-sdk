@@ -8,6 +8,7 @@
 import { BaseService, type FetchResponse } from "../../services/base.js";
 import { ListResult, type PaginationOptions } from "../../pagination.js";
 import type { Page, PageReadOptions } from "../../pagination.js";
+import type { RequestOptions } from "../../request-options.js";
 import type { components } from "../schema.js";
 
 export type Webhook = components["schemas"]["Webhook"];
@@ -32,7 +33,7 @@ export class WebhooksService extends BaseService {
   /**
    * Lists the board's webhooks. Fizzy pages this list (a Link header with rel="next"); this operation returns the first page.
    */
-  async list(boardId: string): Promise<ListResult<Webhook>> {
+  async list(boardId: string, requestOptions?: RequestOptions): Promise<ListResult<Webhook>> {
     return this.request(
       {
         service: "Webhooks",
@@ -40,16 +41,18 @@ export class WebhooksService extends BaseService {
         resourceType: "webhooks",
         isMutation: false,
       },
-      () => this.client.GET("/boards/{boardId}/webhooks.json" as never, {
+      (init) => this.client.GET("/boards/{boardId}/webhooks.json" as never, {
         params: { path: { boardId } },
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * CreateWebhook
    */
-  async create(boardId: string, body: CreateWebhookRequest): Promise<Webhook> {
+  async create(boardId: string, body: CreateWebhookRequest, requestOptions?: RequestOptions): Promise<Webhook> {
     return this.request(
       {
         service: "Webhook",
@@ -57,17 +60,19 @@ export class WebhooksService extends BaseService {
         resourceType: "webhook",
         isMutation: true,
       },
-      () => this.client.POST("/boards/{boardId}/webhooks.json" as never, {
+      (init) => this.client.POST("/boards/{boardId}/webhooks.json" as never, {
         params: { path: { boardId } },
         body: { name: body.name, url: body.url, subscribed_actions: body.subscribedActions } as never,
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * DeleteWebhook
    */
-  async delete(boardId: string, webhookId: string): Promise<void> {
+  async delete(boardId: string, webhookId: string, requestOptions?: RequestOptions): Promise<void> {
     return this.request(
       {
         service: "Webhook",
@@ -75,16 +80,18 @@ export class WebhooksService extends BaseService {
         resourceType: "webhook",
         isMutation: true,
       },
-      () => this.client.DELETE("/boards/{boardId}/webhooks/{webhookId}" as never, {
+      (init) => this.client.DELETE("/boards/{boardId}/webhooks/{webhookId}" as never, {
         params: { path: { boardId, webhookId } },
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * GetWebhook
    */
-  async get(boardId: string, webhookId: string): Promise<Webhook> {
+  async get(boardId: string, webhookId: string, requestOptions?: RequestOptions): Promise<Webhook> {
     return this.request(
       {
         service: "Webhook",
@@ -92,16 +99,18 @@ export class WebhooksService extends BaseService {
         resourceType: "webhook",
         isMutation: false,
       },
-      () => this.client.GET("/boards/{boardId}/webhooks/{webhookId}" as never, {
+      (init) => this.client.GET("/boards/{boardId}/webhooks/{webhookId}" as never, {
         params: { path: { boardId, webhookId } },
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * Updates a webhook's name or subscribed actions. Send at least one: the controller expects a `webhook` object, so an empty body is a 400. The URL can't change after creation; delete the webhook and create a new one.
    */
-  async update(boardId: string, webhookId: string, body?: UpdateWebhookRequest): Promise<Webhook> {
+  async update(boardId: string, webhookId: string, body?: UpdateWebhookRequest, requestOptions?: RequestOptions): Promise<Webhook> {
     return this.request(
       {
         service: "Webhook",
@@ -109,17 +118,19 @@ export class WebhooksService extends BaseService {
         resourceType: "webhook",
         isMutation: true,
       },
-      () => this.client.PATCH("/boards/{boardId}/webhooks/{webhookId}" as never, {
+      (init) => this.client.PATCH("/boards/{boardId}/webhooks/{webhookId}" as never, {
         params: { path: { boardId, webhookId } },
         body: { name: body?.name, subscribed_actions: body?.subscribedActions } as never,
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * ActivateWebhook
    */
-  async activate(boardId: string, webhookId: string): Promise<void> {
+  async activate(boardId: string, webhookId: string, requestOptions?: RequestOptions): Promise<void> {
     return this.request(
       {
         service: "Webhook",
@@ -127,16 +138,18 @@ export class WebhooksService extends BaseService {
         resourceType: "webhook",
         isMutation: true,
       },
-      () => this.client.POST("/boards/{boardId}/webhooks/{webhookId}/activation.json" as never, {
+      (init) => this.client.POST("/boards/{boardId}/webhooks/{webhookId}/activation.json" as never, {
         params: { path: { boardId, webhookId } },
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * ListWebhookDeliveries
    */
-  async listWebhookDeliveries(boardId: string, webhookId: string, options?: PaginationOptions): Promise<ListResult<components["schemas"]["WebhookDelivery"]>> {
+  async listWebhookDeliveries(boardId: string, webhookId: string, options?: PaginationOptions, requestOptions?: RequestOptions): Promise<ListResult<components["schemas"]["WebhookDelivery"]>> {
     return this.requestPaginated(
       {
         service: "Webhook deliveries",
@@ -144,10 +157,12 @@ export class WebhooksService extends BaseService {
         resourceType: "webhook_deliveries",
         isMutation: false,
       },
-      () => this.client.GET("/boards/{boardId}/webhooks/{webhookId}/deliveries.json" as never, {
+      (init) => this.client.GET("/boards/{boardId}/webhooks/{webhookId}/deliveries.json" as never, {
         params: { path: { boardId, webhookId } },
+        ...init,
       } as never),
       options,
+      requestOptions,
     );
   }
 
@@ -165,7 +180,7 @@ export class WebhooksService extends BaseService {
    * that is not an absolute URL on the configured origin or whose path is not
    * the one this call's path parameters build (the account's included)
    */
-  async listWebhookDeliveriesPage(boardId: string, webhookId: string, options?: PageReadOptions): Promise<Page<components["schemas"]["WebhookDelivery"]>> {
+  async listWebhookDeliveriesPage(boardId: string, webhookId: string, options?: PageReadOptions, requestOptions?: RequestOptions): Promise<Page<components["schemas"]["WebhookDelivery"]>> {
     return this.requestPage(
       {
         service: "Webhook deliveries",
@@ -178,6 +193,8 @@ export class WebhooksService extends BaseService {
         ...init,
       } as never),
       options?.continuation,
+      undefined,
+      requestOptions,
     );
   }
 }

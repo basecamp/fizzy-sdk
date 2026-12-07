@@ -14,6 +14,7 @@ import { ListResult, makePage, parseOptionalTotalCount, type Page, type Paginati
 import { parseNextLink, resolveNextLink, isSameOrigin } from "../pagination-utils.js";
 import type { WirePaths } from "../wire-paths.js";
 import type createClient from "openapi-fetch";
+import { requestCallInit, snapshotRequestOptions, type RequestCallInit, type RequestOptions } from "../request-options.js";
 
 /**
  * Raw client type from openapi-fetch, over WirePaths (see wire-paths.ts for why
@@ -141,7 +142,7 @@ export abstract class BaseService {
    * Authenticated fetch for pagination follow-up requests.
    * Provided by createFizzyClient; falls back to unauthenticated fetch.
    */
-  protected readonly fetchPage: (url: string) => Promise<Response>;
+  protected readonly fetchPage: (url: string, requestOptions?: RequestOptions) => Promise<Response>;
 
   /**
    * The client's configured base URL. A page sibling checks a caller-held
@@ -153,29 +154,36 @@ export abstract class BaseService {
   constructor(
     client: RawClient,
     hooks?: FizzyHooks,
-    fetchPage?: (url: string) => Promise<Response>,
+    fetchPage?: (url: string, requestOptions?: RequestOptions) => Promise<Response>,
     baseUrl?: string,
   ) {
     this.client = client;
     this.hooks = hooks;
-    this.fetchPage = fetchPage ?? ((url) => fetch(url, { headers: { Accept: "application/json" } }));
+    this.fetchPage = fetchPage ?? ((url, requestOptions) =>
+      fetch(url, { headers: { Accept: "application/json" }, signal: requestOptions?.signal }));
     this.baseUrl = baseUrl;
   }
 
   /**
    * Executes an API request with error handling and hooks integration.
+   *
+   * @param requestOptions - Per-call request options, carried to every attempt.
+   * Refused (`usage`) before any hook fires or anything is sent when a
+   * caller header is one the SDK or the transport owns.
    */
   protected async request<T>(
     info: OperationInfo,
-    fn: () => Promise<FetchResponse<T>>
+    fn: (init?: RequestCallInit) => Promise<FetchResponse<T>>,
+    requestOptions?: RequestOptions,
   ): Promise<T> {
+    requestOptions = snapshotRequestOptions(requestOptions);
     const start = performance.now();
     let result: OperationResult = { durationMs: 0 };
 
     try { this.hooks?.onOperationStart?.(info); } catch { /* hooks must not interrupt */ }
 
     try {
-      const { data, error, response } = await fn();
+      const { data, error, response } = await fn(requestCallInit(requestOptions));
       result.durationMs = Math.round(performance.now() - start);
 
       if (!response.ok || error) {
@@ -207,16 +215,18 @@ export abstract class BaseService {
    */
   protected async requestPaginated<T>(
     info: OperationInfo,
-    fn: () => Promise<FetchResponse<T[]>>,
+    fn: (init?: RequestCallInit) => Promise<FetchResponse<T[]>>,
     paginationOpts?: PaginationOptions,
+    requestOptions?: RequestOptions,
   ): Promise<ListResult<T>> {
+    requestOptions = snapshotRequestOptions(requestOptions);
     const start = performance.now();
     let result: OperationResult = { durationMs: 0 };
 
     try { this.hooks?.onOperationStart?.(info); } catch { /* hooks must not interrupt */ }
 
     try {
-      const { data, error, response } = await fn();
+      const { data, error, response } = await fn(requestCallInit(requestOptions));
       result.durationMs = Math.round(performance.now() - start);
 
       if (!response.ok || error) {
@@ -239,6 +249,7 @@ export abstract class BaseService {
         response,
         firstPageItems,
         maxItems,
+        requestOptions,
       );
 
       result.durationMs = Math.round(performance.now() - start);
@@ -272,10 +283,12 @@ export abstract class BaseService {
    */
   protected async requestPage<T>(
     info: OperationInfo,
-    fn: (init: PageRequestInit) => Promise<FetchResponse<T[]>>,
+    fn: (init: PageRequestInit & RequestCallInit) => Promise<FetchResponse<T[]>>,
     continuation?: string,
     required?: Record<string, unknown>,
+    requestOptions?: RequestOptions,
   ): Promise<Page<T>> {
+    requestOptions = snapshotRequestOptions(requestOptions);
     if (!this.baseUrl) {
       // The issued next is checked against the configured origin; without one
       // there is nothing to check it against.
@@ -306,7 +319,8 @@ export abstract class BaseService {
     // it, before any middleware runs: a response a middleware synthesizes
     // (new Response(...), even in place of sending) has an empty url.
     let requestedUrl: string | undefined;
-    const init: PageRequestInit = {
+    const init: PageRequestInit & RequestCallInit = {
+      ...requestCallInit(requestOptions),
       Request: class extends Request {
         constructor(...args: ConstructorParameters<typeof Request>) {
           super(...args);
@@ -376,10 +390,10 @@ export abstract class BaseService {
    * continuation. The params carry only the continued operation's name
    * (CONTINUED_OPERATION), so the retry policy is that operation's.
    */
-  private getContinuation<D>(target: URL, operation: string, init: PageRequestInit): Promise<FetchResponse<D>> {
+  private getContinuation<D>(target: URL, operation: string, init: PageRequestInit & RequestCallInit): Promise<FetchResponse<D>> {
     const get = this.client.GET as unknown as (
       path: string,
-      init: PageRequestInit & { baseUrl: string; params: { [CONTINUED_OPERATION]: string } },
+      init: PageRequestInit & RequestCallInit & { baseUrl: string; params: { [CONTINUED_OPERATION]: string } },
     ) => Promise<FetchResponse<D>>;
     return get(`${target.pathname}${target.search}`, {
       ...init,
@@ -392,6 +406,7 @@ export abstract class BaseService {
     initialResponse: Response,
     firstPageItems: T[],
     maxItems: number | undefined,
+    requestOptions: RequestOptions | undefined,
   ): Promise<{ items: T[]; truncated: boolean }> {
     const allItems = [...firstPageItems];
     let response = initialResponse;
@@ -406,7 +421,9 @@ export abstract class BaseService {
       const link = resolveNextLink(response.headers.get("Link"), response.url, origin);
       if (!link || !link.sameOrigin) break;
 
-      response = await this.fetchPage(link.url);
+      // Each page carries the call's options (an option-less call passes none,
+      // so a fetchPage of one argument is still called as it always was).
+      response = requestOptions ? await this.fetchPage(link.url, requestOptions) : await this.fetchPage(link.url);
 
       if (!response.ok) {
         throw await errorFromResponse(response, response.headers.get("X-Request-Id") ?? undefined);

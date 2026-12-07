@@ -6,6 +6,7 @@
  */
 
 import { BaseService, type FetchResponse } from "../../services/base.js";
+import type { RequestOptions } from "../../request-options.js";
 import type { components } from "../schema.js";
 
 export interface RegisterDeviceRequest {
@@ -20,7 +21,7 @@ export class DevicesService extends BaseService {
   /**
    * RegisterDevice
    */
-  async register(body: RegisterDeviceRequest): Promise<void> {
+  async register(body: RegisterDeviceRequest, requestOptions?: RequestOptions): Promise<void> {
     return this.request(
       {
         service: "Device",
@@ -28,16 +29,18 @@ export class DevicesService extends BaseService {
         resourceType: "device",
         isMutation: true,
       },
-      () => this.client.POST("/devices" as never, {
+      (init) => this.client.POST("/devices" as never, {
         body: { token: body.token, platform: body.platform, name: body.name } as never,
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * UnregisterDevice
    */
-  async unregister(deviceToken: string): Promise<void> {
+  async unregister(deviceToken: string, requestOptions?: RequestOptions): Promise<void> {
     return this.request(
       {
         service: "Device",
@@ -45,9 +48,11 @@ export class DevicesService extends BaseService {
         resourceType: "device",
         isMutation: true,
       },
-      () => this.client.DELETE("/devices/{deviceToken}" as never, {
+      (init) => this.client.DELETE("/devices/{deviceToken}" as never, {
         params: { path: { deviceToken } },
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 }

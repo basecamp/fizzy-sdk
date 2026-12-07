@@ -45,7 +45,8 @@ describe("page sibling emission", () => {
     ]));
 
     expect(source).toContain('import type { Page, PageReadOptions } from "../../pagination.js";');
-    expect(source).toMatch(/async list\(boardId: string, options\?: PaginationOptions\)[\s\S]*async listPage\(boardId: string, options\?: PageReadOptions\)/);
+    expect(source).toMatch(/async list\(boardId: string, options\?: PaginationOptions, requestOptions\?: RequestOptions\)[\s\S]*async listPage\(boardId: string, options\?: PageReadOptions, requestOptions\?: RequestOptions\)/);
+    expect(source).toContain('import type { RequestOptions } from "../../request-options.js";');
     const sibling = source.slice(source.indexOf("async listPage("));
     expect(sibling).toContain("return this.requestPage(");
     expect(sibling).toContain('operation: "ListWidgets"');
@@ -53,8 +54,11 @@ describe("page sibling emission", () => {
     expect(sibling).toContain("      ...init,\n");
     expect(sibling).toContain("options?.continuation,");
     const walk = source.slice(source.indexOf("async list("), source.indexOf("async listPage("));
-    expect(walk).toContain('() => this.client.GET("/boards/{boardId}/widgets.json" as never');
-    expect(walk).not.toContain("...init");
+    // The walk's closure takes its init too (the request options' binder and signal).
+    expect(walk).toContain('(init) => this.client.GET("/boards/{boardId}/widgets.json" as never');
+    expect(walk).toContain("      ...init,\n");
+    expect(walk).toContain("      options,\n      requestOptions,\n    );");
+    expect(sibling).toContain("      requestOptions,\n    );");
     expect(sibling).not.toContain("maxItems");
   });
 
@@ -66,7 +70,7 @@ describe("page sibling emission", () => {
     expect(source).toContain(
       'export interface ListPageWidgetsOptions extends Omit<ListWidgetsOptions, "maxItems">, PageReadOptions {}',
     );
-    expect(source).toContain("async listPage(options?: ListPageWidgetsOptions): Promise<Page<");
+    expect(source).toContain("async listPage(options?: ListPageWidgetsOptions, requestOptions?: RequestOptions): Promise<Page<");
   });
 
   it("makes the walk's required query parameters optional on the sibling, and hands them to requestPage", () => {
@@ -88,12 +92,12 @@ describe("page sibling emission", () => {
         + "  searchTerm?: string;\n}",
     );
     const sibling = source.slice(source.indexOf("async listPage("));
-    expect(sibling).toContain('      options?.continuation,\n      { "search_term": options?.searchTerm },\n    );');
+    expect(sibling).toContain('      options?.continuation,\n      { "search_term": options?.searchTerm },\n      requestOptions,\n    );');
     const docs = source.slice(source.lastIndexOf("/**", source.indexOf("async listPage(")), source.indexOf("async listPage("));
     expect(docs).toContain("`searchTerm` is needed only without a continuation.");
     expect(docs).toContain("or for a first page missing a required query parameter");
     const walk = source.slice(source.indexOf("async list("), source.indexOf("async listPage("));
-    expect(walk).toContain("      options,\n    );");
+    expect(walk).toContain("      options,\n      requestOptions,\n    );");
   });
 
   it("passes no required query parameters when the walk has none, and documents the path check", () => {
@@ -102,7 +106,7 @@ describe("page sibling emission", () => {
     ]));
 
     const sibling = source.slice(source.indexOf("async listPage("));
-    expect(sibling).toContain("      options?.continuation,\n    );");
+    expect(sibling).toContain("      options?.continuation,\n      undefined,\n      requestOptions,\n    );");
     const docs = source.slice(source.lastIndexOf("/**", source.indexOf("async listPage(")), source.indexOf("async listPage("));
     expect(docs).toContain("a continuation whose path is\n   * not the one they build is refused.");
     expect(docs).toContain("the one this call's path parameters build");

@@ -6,6 +6,7 @@
  */
 
 import { BaseService, type FetchResponse } from "../../services/base.js";
+import type { RequestOptions } from "../../request-options.js";
 import type { components } from "../schema.js";
 
 export interface CreateSessionRequest {
@@ -31,7 +32,7 @@ export class SessionsService extends BaseService {
   /**
    * DestroySession
    */
-  async destroy(): Promise<void> {
+  async destroy(requestOptions?: RequestOptions): Promise<void> {
     return this.request(
       {
         service: "Session",
@@ -39,8 +40,10 @@ export class SessionsService extends BaseService {
         resourceType: "session",
         isMutation: true,
       },
-      () => this.client.DELETE("/session.json" as never, {
+      (init) => this.client.DELETE("/session.json" as never, {
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
@@ -50,7 +53,7 @@ export class SessionsService extends BaseService {
    * Fizzy answers 201 and also sets the token as the pending_authentication_token cookie, which
    * RedeemMagicLink reads.
    */
-  async create(body: CreateSessionRequest): Promise<components["schemas"]["PendingAuthentication"]> {
+  async create(body: CreateSessionRequest, requestOptions?: RequestOptions): Promise<components["schemas"]["PendingAuthentication"]> {
     return this.request(
       {
         service: "Session",
@@ -58,9 +61,11 @@ export class SessionsService extends BaseService {
         resourceType: "session",
         isMutation: true,
       },
-      () => this.client.POST("/session.json" as never, {
+      (init) => this.client.POST("/session.json" as never, {
         body: { email_address: body.emailAddress } as never,
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
@@ -72,7 +77,7 @@ export class SessionsService extends BaseService {
    * `Cookie: pending_authentication_token=<token>`. The session_token it answers is sent back as
    * `Cookie: session_token=<token>`.
    */
-  async redeemMagicLink(body: RedeemMagicLinkRequest): Promise<components["schemas"]["SessionAuthorization"]> {
+  async redeemMagicLink(body: RedeemMagicLinkRequest, requestOptions?: RequestOptions): Promise<components["schemas"]["SessionAuthorization"]> {
     return this.request(
       {
         service: "Magic link",
@@ -80,16 +85,18 @@ export class SessionsService extends BaseService {
         resourceType: "magic_link",
         isMutation: true,
       },
-      () => this.client.POST("/session/magic_link.json" as never, {
+      (init) => this.client.POST("/session/magic_link.json" as never, {
         body: { code: body.code } as never,
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * CompleteSignup
    */
-  async completeSignup(body: CompleteSignupRequest): Promise<void> {
+  async completeSignup(body: CompleteSignupRequest, requestOptions?: RequestOptions): Promise<void> {
     return this.request(
       {
         service: "Signup",
@@ -97,16 +104,18 @@ export class SessionsService extends BaseService {
         resourceType: "signup",
         isMutation: true,
       },
-      () => this.client.POST("/signup/completion.json" as never, {
+      (init) => this.client.POST("/signup/completion.json" as never, {
         body: { full_name: body.fullName } as never,
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * CompleteJoin
    */
-  async completeJoin(body: CompleteJoinRequest): Promise<void> {
+  async completeJoin(body: CompleteJoinRequest, requestOptions?: RequestOptions): Promise<void> {
     return this.request(
       {
         service: "Join",
@@ -114,9 +123,11 @@ export class SessionsService extends BaseService {
         resourceType: "join",
         isMutation: true,
       },
-      () => this.client.POST("/users/joins.json" as never, {
+      (init) => this.client.POST("/users/joins.json" as never, {
         body: { name: body.name } as never,
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 }
