@@ -30,11 +30,21 @@ and a `configure` hook. Calls made without them behave as before.
   own middleware or adapter.
 - **TypeScript.** Every generated method takes an optional trailing `requestOptions`.
   `BaseService.fetchPage` gains an optional `requestOptions` parameter; subclasses
-  that override it must accept it.
+  that override it must accept it. A service you construct yourself over `client.raw`
+  now fetches later walk pages through that client (its auth, transport and options);
+  it used to fetch them with the global `fetch` and no credential.
 - **Swift.** Every generated method takes `requestOptions: RequestOptions = .init()`.
   `Transport` gains `data(for:requestOptions:)` with a default, so existing transports
   still compile.
 - **Go.** No signature changes: attach options with `fizzy.WithRequestOptions(ctx, ...)`.
+- **Go, Ruby and TypeScript (breaking): requests off the API origin are refused.** A raw
+  call or walk whose URL is an absolute URL on another origin (Go, Ruby), or a raw
+  openapi-fetch call with a per-call `baseUrl` on another origin (TypeScript), now fails
+  with `usage` before anything is sent. It used to go out carrying the client's
+  `Authorization` or session `Cookie`. A URL with a username or password in it is refused
+  the same way, and localhost has no exception. Rust already refused these; Swift and
+  Kotlin take paths only. Fetch a foreign URL, such as a storage download, with your own
+  HTTP client.
 - **Every SDK.** A caller header naming `Authorization`, `Cookie`, `User-Agent`, `Accept`,
   `Content-Type` or a transport header is refused as `usage` before anything is sent. A
   call that carries caller headers bypasses the ETag cache for that call.
