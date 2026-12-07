@@ -262,7 +262,11 @@ before.
   `configure` that changes either is refused with `usage`, and the request isn't sent.
   Go has none: the `http.RoundTripper` you give the client already is one.
 - **Never across an origin.** Caller headers and `configure` apply only to requests to
-  the API origin.
+  the API origin. A request whose URL is off that origin is refused with `usage` before
+  anything is sent, options or not, so the SDK's credential never leaves the origin.
+- **The caller's header wins over an auth strategy's.** A custom auth strategy that sets
+  a header the SDK doesn't own is overridden by a caller header of the same name, on
+  every attempt.
 
 | SDK | Argument | Values | What the transport receives |
 |-----|----------|--------|-----------------------------|
