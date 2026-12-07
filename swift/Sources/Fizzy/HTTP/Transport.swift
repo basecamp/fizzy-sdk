@@ -12,6 +12,24 @@ public protocol Transport: Sendable {
     /// - Parameter request: The URL request to execute.
     /// - Returns: A tuple of the response data and URL response.
     func data(for request: URLRequest) async throws -> (Data, URLResponse)
+
+    /// Loads data for the given request, with the call's per-call
+    /// ``RequestOptions``: the values the caller attached, unread by the SDK.
+    /// Called on every request an operation sends — each retry attempt and
+    /// every page of a walk. The default forwards to `data(for:)`, so a
+    /// transport that has no use for options needs nothing new.
+    ///
+    /// - Parameters:
+    ///   - request: The request, already carrying the caller's headers and
+    ///     after `RequestOptions/configure` ran.
+    ///   - requestOptions: The call's options, values untouched.
+    func data(for request: URLRequest, requestOptions: RequestOptions) async throws -> (Data, URLResponse)
+}
+
+extension Transport {
+    public func data(for request: URLRequest, requestOptions: RequestOptions) async throws -> (Data, URLResponse) {
+        try await data(for: request)
+    }
 }
 
 /// Production transport that delegates to `URLSession`.

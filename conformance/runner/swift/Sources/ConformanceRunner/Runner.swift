@@ -104,6 +104,10 @@ struct Runner {
             return .fail("configOverrides.maxItems is set but \(tc.operation) does not paginate — the cap would be ignored")
         }
 
+        if tc.requestOptions != nil, !operationsHonoringRequestOptions.contains(tc.operation) {
+            return .fail("requestOptions is set but \(tc.operation)'s dispatch does not thread it through — the call would run with empty options")
+        }
+
         let auth: any AuthStrategy
         switch tc.configOverrides?.auth {
         case nil, "bearer":

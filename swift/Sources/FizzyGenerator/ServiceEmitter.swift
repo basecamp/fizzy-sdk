@@ -280,7 +280,8 @@ private func emitMethod(
             lines.append("            requiredQueryParams: [\(names)],")
         }
         lines.append("            continuation: continuation,")
-        lines.append("            retryConfig: Metadata.retryConfig(for: \"\(op.operationId)\")")
+        lines.append("            retryConfig: Metadata.retryConfig(for: \"\(op.operationId)\"),")
+        lines.append("            requestOptions: requestOptions")
         lines.append("        )")
     } else if isPaginated {
         lines.append("        return try await requestPaginated(")
@@ -292,7 +293,8 @@ private func emitMethod(
         if hasOptions {
             lines.append("            paginationOpts: options.flatMap { PaginationOptions(maxItems: $0.maxItems) },")
         }
-        lines.append("            retryConfig: Metadata.retryConfig(for: \"\(op.operationId)\")")
+        lines.append("            retryConfig: Metadata.retryConfig(for: \"\(op.operationId)\"),")
+        lines.append("            requestOptions: requestOptions")
         lines.append("        )")
     } else if op.returnsVoid {
         lines.append("        try await requestVoid(")
@@ -310,7 +312,8 @@ private func emitMethod(
             lines.append("            body: data,")
             lines.append("            contentType: contentType,")
         }
-        lines.append("            retryConfig: Metadata.retryConfig(for: \"\(op.operationId)\")")
+        lines.append("            retryConfig: Metadata.retryConfig(for: \"\(op.operationId)\"),")
+        lines.append("            requestOptions: requestOptions")
         lines.append("        )")
     } else {
         lines.append("        return try await request(")
@@ -328,7 +331,8 @@ private func emitMethod(
             lines.append("            body: data,")
             lines.append("            contentType: contentType,")
         }
-        lines.append("            retryConfig: Metadata.retryConfig(for: \"\(op.operationId)\")")
+        lines.append("            retryConfig: Metadata.retryConfig(for: \"\(op.operationId)\"),")
+        lines.append("            requestOptions: requestOptions")
         lines.append("        )")
     }
 
@@ -388,6 +392,10 @@ private func buildSignature(
         params.append("options: \(optionsName)? = nil")
         hasOptions = true
     }
+
+    // Every operation takes the call's per-call request options last,
+    // defaulting to empty (README, Request options).
+    params.append("requestOptions: RequestOptions = .init()")
 
     return (params.joined(separator: ", "), hasOptions, hasRequest, optionsName)
 }
