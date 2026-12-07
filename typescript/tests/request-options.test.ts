@@ -19,6 +19,20 @@ import {
   type FizzyHooks,
   type RequestOptions,
 } from "../src/index.js";
+import { BoardsService } from "../src/generated/services/boards.js";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
+
+// A full collection on demand: the SDK's derived requests follow the call's
+// signal only weakly, so cancellation tests collect garbage mid-send.
+setFlagsFromString("--expose-gc");
+const gc = runInNewContext("gc") as () => void;
+async function collectGarbage(): Promise<void> {
+  for (let i = 0; i < 3; i++) {
+    gc();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+}
 
 const ORIGIN = "https://fizzy.example.test";
 const BASE_URL = `${ORIGIN}/999`;
@@ -248,6 +262,37 @@ describe("per-call request options", () => {
     expect(h.wire).toHaveLength(1);
   });
 
+  describe("a client middleware that moves the request to another origin", () => {
+    // A client.use() middleware runs after the SDK's own and before the
+    // per-call binder, so the request the options would be applied to is its
+    // replacement, here carrying every header the SDK set (the credential too).
+    const rerouted = () => {
+      const h = harness([json(board(1))]);
+      const client = createFizzyClient({ accessToken: "t", baseUrl: BASE_URL, fetch: h.fetch });
+      client.use({ onRequest: ({ request }) => new Request(request.url.replace(ORIGIN, EVIL), request) });
+      return { h, client };
+    };
+
+    it("refuses a call carrying caller headers as usage, with nothing sent anywhere", async () => {
+      const { h, client } = rerouted();
+      const err = await refusal(client.boards.get("1", { headers: { "X-Tag": "secret" } }));
+      expect(err.code).toBe("usage");
+      expect(err.message).toContain(EVIL);
+      expect(h.transport).toHaveLength(0);
+      expect(h.wire).toHaveLength(0);
+    });
+
+    it("refuses a call carrying configure as usage, before configure runs, with nothing sent anywhere", async () => {
+      const { h, client } = rerouted();
+      let configured = 0;
+      const err = await refusal(client.boards.get("1", { configure: (r) => { configured++; r.headers.set("X-Key", "k"); } }));
+      expect(err.code).toBe("usage");
+      expect(configured).toBe(0);
+      expect(h.transport).toHaveLength(0);
+      expect(h.wire).toHaveLength(0);
+    });
+  });
+
   it("sends the headers it validated, even when the caller mutates its object mid-call", async () => {
     const h = harness([
       () => HttpResponse.json([board(1)], { headers: { Link: `</999/boards.json?page=2>; rel="next"` } }),
@@ -376,6 +421,25 @@ describe("the ETag cache and the call's options", () => {
     await client.boards.get("1");
     expect(h.wire.map((r) => r.headers.get("If-None-Match"))).toEqual([null, null, null, '"v1"']);
   });
+
+  it("steps aside for a call whose request a client middleware replaced with a clone", async () => {
+    const h = harness([
+      () => HttpResponse.json(board(1), { headers: { ETag: '"v1"' } }),
+      () => HttpResponse.json({ ...board(1), name: "Tagged" }, { headers: { ETag: '"v2"' } }),
+      () => new HttpResponse(null, { status: 304, headers: { ETag: '"v1"' } }),
+    ]);
+    const client = createFizzyClient({ accessToken: "t", baseUrl: BASE_URL, fetch: h.fetch, enableCache: true });
+    // Same URL, same headers, a different Request object.
+    client.use({ onRequest: ({ request }) => new Request(request) });
+    await client.boards.get("1");
+    // The caller header is not a validator, so it cannot mask the SDK's.
+    expect((await client.boards.get("1", { headers: { "X-Tag": "a" } })).name).toBe("Tagged");
+    expect(h.wire[1]!.headers.get("If-None-Match")).toBeNull();
+    // The tagged 200 did not replace the plain call's entry: the next plain
+    // call revalidates the first ETag and its 304 restores the first body.
+    expect((await client.boards.get("1")).name).toBe("Board 1");
+    expect(h.wire[2]!.headers.get("If-None-Match")).toBe('"v1"');
+  });
 });
 
 describe("cancellation", () => {
@@ -457,5 +521,145 @@ describe("every generated operation takes request options", () => {
   }
   afterAll(() => {
     expect(methods).toBeGreaterThan(0);
+  });
+});
+
+describe("a configure that returns a freshly built Request", () => {
+  /**
+   * A transport that records each request, collects garbage, calls `sent`,
+   * then answers 200 after 300 ms unless the request it was handed aborts
+   * first. A request whose signal nothing aborts resolves: the assertion
+   * fails, not the test's timeout.
+   */
+  function slowTransport(sent?: () => void) {
+    const seen: Request[] = [];
+    const fetch = async (request: Request) => {
+      seen.push(request);
+      await collectGarbage();
+      sent?.();
+      return new Promise<Response>((resolve, reject) => {
+        if (request.signal.aborted) return reject(request.signal.reason);
+        const timer = setTimeout(() => resolve(Response.json(board(1))), 300);
+        request.signal.addEventListener("abort", () => {
+          clearTimeout(timer);
+          reject(request.signal.reason);
+        }, { once: true });
+      });
+    };
+    return { seen, fetch };
+  }
+  // Same origin and method, another path, the headers copied: no signal.
+  const fresh = (request: Request) => new Request(`${BASE_URL}/boards/2`, { headers: request.headers });
+
+  it("is still cancelled by the call's signal", async () => {
+    const controller = new AbortController();
+    const t = slowTransport(() => controller.abort(new Error("cancelled")));
+    const client = createFizzyClient({ accessToken: "t", baseUrl: BASE_URL, fetch: t.fetch, enableRetry: false });
+
+    await expect(client.boards.get("1", { signal: controller.signal, configure: fresh })).rejects.toThrow("cancelled");
+    expect(t.seen).toHaveLength(1);
+    expect(t.seen[0]!.url).toBe(`${BASE_URL}/boards/2`);
+    expect(t.seen[0]!.signal.aborted).toBe(true);
+  });
+
+  it("is still cancelled by the SDK's timeout", async () => {
+    const t = slowTransport();
+    const client = createFizzyClient({
+      accessToken: "t", baseUrl: BASE_URL, fetch: t.fetch, enableRetry: false, requestTimeoutMs: 30,
+    });
+
+    await expect(client.boards.get("1", { configure: fresh })).rejects.toThrow();
+    expect(t.seen).toHaveLength(1);
+    expect(t.seen[0]!.url).toBe(`${BASE_URL}/boards/2`);
+    expect(t.seen[0]!.signal.aborted).toBe(true);
+  });
+
+  it("still honours a signal the replacement was built with", async () => {
+    const own = new AbortController();
+    const t = slowTransport(() => own.abort(new Error("own signal")));
+    const client = createFizzyClient({ accessToken: "t", baseUrl: BASE_URL, fetch: t.fetch, enableRetry: false });
+    const call = client.boards.get("1", {
+      configure: (request) => new Request(`${BASE_URL}/boards/2`, { headers: request.headers, signal: own.signal }),
+    });
+
+    await expect(call).rejects.toThrow("own signal");
+    expect(t.seen[0]!.signal.aborted).toBe(true);
+  });
+
+  it.each([
+    ["only a signal", {}],
+    ["a signal and a caller header", { headers: { "X-Caller": "c" } }],
+  ])("without configure, a call with %s is still cancelled in flight after a collection", async (_label, extra) => {
+    const controller = new AbortController();
+    const t = slowTransport(() => controller.abort(new Error("cancelled")));
+    const client = createFizzyClient({ accessToken: "t", baseUrl: BASE_URL, fetch: t.fetch, enableRetry: false });
+
+    await expect(client.boards.get("1", { signal: controller.signal, ...extra })).rejects.toThrow("cancelled");
+    expect(t.seen[0]!.signal.aborted).toBe(true);
+  });
+
+  it("a redirect hop on the API origin is still cancelled by the call's signal after a collection", async () => {
+    const controller = new AbortController();
+    const t = slowTransport(() => controller.abort(new Error("cancelled")));
+    const hops: string[] = [];
+    const fetch = (request: Request) => {
+      hops.push(request.url);
+      return hops.length === 1
+        ? Promise.resolve(new Response(null, { status: 302, headers: { Location: `${BASE_URL}/boards/3` } }))
+        : t.fetch(request);
+    };
+    const client = createFizzyClient({ accessToken: "t", baseUrl: BASE_URL, fetch, enableRetry: false });
+
+    await expect(client.boards.get("1", { signal: controller.signal })).rejects.toThrow("cancelled");
+    expect(hops).toEqual([`${BASE_URL}/boards/1`, `${BASE_URL}/boards/3`]);
+    expect(t.seen[0]!.signal.aborted).toBe(true);
+  });
+
+  it("sends the replacement's body", async () => {
+    const h = harness([json(board(7))]);
+    const client = createFizzyClient({ accessToken: "t", baseUrl: BASE_URL, fetch: h.fetch, enableRetry: false });
+    const created = await client.boards.create({ name: "Seven" }, {
+      configure: (request) => new Request(`${BASE_URL}/boards.json?via=configure`, {
+        method: request.method,
+        headers: request.headers,
+        body: request.body,
+        duplex: "half",
+      } as RequestInit),
+    });
+
+    expect(created.name).toBe("Board 7");
+    expect(h.wire).toHaveLength(1);
+    expect(h.wire[0]!.method).toBe("POST");
+    expect(h.wire[0]!.url).toBe(`${BASE_URL}/boards.json?via=configure`);
+    expect(await h.wire[0]!.json()).toEqual({ name: "Seven" });
+  });
+});
+
+describe("a service constructed directly over client.raw", () => {
+  it("carries the call's headers, configure and values to every page of a walk, through the configured transport", async () => {
+    const h = harness([
+      () => HttpResponse.json([board(1)], { headers: { Link: `</999/boards.json?page=2>; rel="next"` } }),
+      json([board(2)]),
+    ]);
+    const client = createFizzyClient({ accessToken: "t", baseUrl: BASE_URL, fetch: h.fetch });
+    const direct = new BoardsService(client.raw);
+
+    const boards = await direct.list(undefined, {
+      headers: { "X-Caller": "c" },
+      configure: (request) => { request.headers.set("X-Configured", "yes"); },
+      values: { [KEY]: "v" },
+    });
+
+    expect(boards.map((b) => b.id)).toEqual(["1", "2"]);
+    expect(h.transport.map((s) => new URL(s.url).search)).toEqual(["", "?page=2"]);
+    expect(h.wire).toHaveLength(2);
+    for (const sent of h.transport) {
+      expect(sent.headers.get("X-Caller")).toBe("c");
+      expect(sent.headers.get("X-Configured")).toBe("yes");
+      expect(sent.options?.values?.[KEY]).toBe("v");
+    }
+    // Authenticated with the client's credential (read off the wire: the
+    // transport record's copy of SDK-set headers is not exact).
+    expect(h.wire.map((w) => w.headers.get("Authorization"))).toEqual(["Bearer t", "Bearer t"]);
   });
 });

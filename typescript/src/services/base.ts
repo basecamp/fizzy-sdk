@@ -140,8 +140,10 @@ export abstract class BaseService {
   protected readonly hooks?: FizzyHooks;
 
   /**
-   * Authenticated fetch for pagination follow-up requests.
-   * Provided by createFizzyClient; falls back to unauthenticated fetch.
+   * Authenticated fetch for pagination follow-up requests, carrying the
+   * call's options. Provided by createFizzyClient; a service constructed
+   * directly over `client.raw` uses that client's, and one over a bare
+   * openapi-fetch client the global fetch with the call's signal.
    */
   protected readonly fetchPage: (url: string, requestOptions?: RequestOptions, operation?: OperationInfo) => Promise<Response>;
 
@@ -160,8 +162,7 @@ export abstract class BaseService {
   ) {
     this.client = client;
     this.hooks = hooks;
-    this.fetchPage = fetchPage ?? ((url, requestOptions) =>
-      fetch(url, { headers: { Accept: "application/json" }, signal: requestOptions?.signal }));
+    this.fetchPage = fetchPage ?? clientFetchPage(client) ?? bareFetchPage;
     this.baseUrl = baseUrl;
   }
 
@@ -462,4 +463,29 @@ export abstract class BaseService {
     const requestId = response.headers.get("X-Request-Id") ?? undefined;
     return errorFromResponse(response, requestId);
   }
+}
+
+type FetchPage = (url: string, requestOptions?: RequestOptions, operation?: OperationInfo) => Promise<Response>;
+
+/**
+ * The follow-up page fetch of the client `client` belongs to, for a service
+ * constructed directly over `client.raw` (the same object createFizzyClient
+ * returns): its auth, its configured transport, and the call's full options
+ * (headers, configure, values, signal) on every page, exactly as on a
+ * service the client built.
+ */
+function clientFetchPage(client: RawClient): FetchPage | undefined {
+  const fetchPage = (client as unknown as { __fetchPage?: unknown }).__fetchPage;
+  return typeof fetchPage === "function" ? (fetchPage as FetchPage) : undefined;
+}
+
+/**
+ * The follow-up page fetch of a service over a bare openapi-fetch client (not
+ * one createFizzyClient built), which has no credential, transport or
+ * request-options path to lend: the global fetch, with the call's signal.
+ * Such a client applies no caller headers or configure to the first page
+ * either, so the pages stay alike.
+ */
+function bareFetchPage(url: string, requestOptions?: RequestOptions): Promise<Response> {
+  return fetch(url, { headers: { Accept: "application/json" }, signal: requestOptions?.signal });
 }

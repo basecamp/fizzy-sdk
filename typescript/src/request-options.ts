@@ -49,7 +49,8 @@ export interface RequestOptions {
    * handed to the transport. Mutate the request in place, or return a
    * replacement; a replacement to another origin or with another method, or a
    * return that is not a Request, is refused with a `usage` error and nothing
-   * is sent.
+   * is sent. A replacement is sent bound to the call's cancellation (its
+   * `signal` and the SDK's timeout), whatever signal it was built with.
    */
   readonly configure?: (request: Request) => Request | void;
   /**
@@ -237,6 +238,11 @@ export function callerHeaderNames(options: RequestOptions | undefined): string[]
  * header can change the representation the cache would store).
  */
 export function cacheStepsAside(options: RequestOptions | undefined): boolean {
+  return changesRequest(options);
+}
+
+/** Whether a call's options change the request sent: caller headers or configure. */
+function changesRequest(options: RequestOptions | undefined): boolean {
   return options?.configure !== undefined || callerHeaderNames(options).length > 0;
 }
 
@@ -244,15 +250,29 @@ export function cacheStepsAside(options: RequestOptions | undefined): boolean {
  * Decisions a client middleware defers until the call's options are known.
  * The client's own middleware (auth, hooks, cache) runs before the per-call
  * binder, so it cannot read the options it is deciding for; it registers
- * here, and the binder runs the decision once it has bound them. A request
- * no binder sees (a raw client call, a call without options) never runs it,
- * so the middleware's default must be today's behaviour.
+ * here, and the binder runs the decision once it has bound them, on the
+ * request the binder was handed. A call no binder sees (a raw client call, a
+ * call without options) never runs it, so the middleware's default must be
+ * today's behaviour.
+ *
+ * Keyed by the call, not by a Request: a middleware added with
+ * `client.use()` runs between the SDK's own and the binder and may hand on a
+ * replacement (a clone, even), and the decision must still reach the request
+ * actually sent. The key is the per-call `options` object openapi-fetch hands
+ * every middleware of one call, which no middleware can replace.
  */
-const deferred = new WeakMap<Request, (options: RequestOptions | undefined) => void>();
+const deferred = new WeakMap<object, (options: RequestOptions | undefined, request: Request) => void>();
 
-/** Registers `decide` to run on `request` once the call's options are bound. */
-export function deferUntilOptions(request: Request, decide: (options: RequestOptions | undefined) => void): void {
-  deferred.set(request, decide);
+/**
+ * Registers `decide` to run once the call's options are bound. `call` is the
+ * `options` openapi-fetch passed the middleware; `decide` gets the request
+ * the binder was handed, which is the one sent.
+ */
+export function deferUntilOptions(
+  call: object,
+  decide: (options: RequestOptions | undefined, request: Request) => void,
+): void {
+  deferred.set(call, decide);
 }
 
 /**
@@ -270,13 +290,13 @@ export function requestCallInit(
   // snapshotted (and validated) now, once, for every request the call makes.
   const call = snapshotRequestOptions(options);
   const binder: Middleware = {
-    onRequest({ request }) {
+    onRequest({ request, options: fetchCall }) {
       if (operation) operations.set(request, operation);
       if (!call) return undefined;
       bound.set(request, call);
-      const decide = deferred.get(request);
-      deferred.delete(request);
-      decide?.(call);
+      const decide = deferred.get(fetchCall);
+      deferred.delete(fetchCall);
+      decide?.(call, request);
       return undefined;
     },
   };
@@ -336,11 +356,25 @@ export function applyConfigure(request: Request, options: RequestOptions | undef
  * SDK set there, and retry eligibility and the cache were decided for the
  * method, so either is refused as `usage` and nothing is sent. So is a
  * return that is neither undefined nor a Request.
+ *
+ * Caller headers and `configure` are applied only to a request on `origin`,
+ * the API origin. The request handed here is the one every client middleware
+ * left, and one added with `client.use()` can replace it with a request to
+ * anywhere: a call carrying either is then refused as `usage`, before
+ * `configure` runs and with nothing sent, so neither the caller's headers nor
+ * what `configure` would add leave the origin.
  */
-export function applyRequestOptions(request: Request, options: RequestOptions | undefined): Request {
+export function applyRequestOptions(request: Request, options: RequestOptions | undefined, origin: string): Request {
   if (!options) return request;
   const call = snapshotRequestOptions(options)!;
-  const copy = new Request(request, { headers: new Headers(request.headers) });
+  if (changesRequest(call) && new URL(request.url).origin !== origin) {
+    throw new FizzyError(
+      "usage",
+      `Request options with headers or configure apply only to requests on the API origin; this request goes to ${new URL(request.url).origin}`,
+      { hint: "A client middleware moved the request off the API origin; send it without per-call headers or configure." },
+    );
+  }
+  const copy = retainSignalSources(new Request(request, { headers: new Headers(request.headers) }), request);
   const headers = callerHeaders(call);
   if (headers) {
     for (const [name, value] of Object.entries(headers)) copy.headers.set(name, value);
@@ -348,6 +382,23 @@ export function applyRequestOptions(request: Request, options: RequestOptions | 
   const final = call.configure ? runConfigure(copy, call.configure) : copy;
   bound.set(final, call);
   return final;
+}
+
+/** What each Request the SDK derives keeps alive: see {@link retainSignalSources}. */
+const signalSources = new WeakMap<Request, readonly Request[]>();
+
+/**
+ * Keeps `sources` alive for as long as `derived` is, and returns `derived`.
+ * A Request built over another's signal follows it only weakly (undici links
+ * a signal to its followers by WeakRef), so when the SDK derives the request
+ * it sends from one nothing else holds (the auth middleware's rebuild, the
+ * options copy, configure's replacement), garbage collection
+ * can take that one mid-send, and an abort of the call's signal, or the
+ * timeout, then never reaches the request in flight.
+ */
+export function retainSignalSources(derived: Request, ...sources: Request[]): Request {
+  signalSources.set(derived, sources);
+  return derived;
 }
 
 /** Runs `configure` and returns the request to send, refusing a bad return. */
@@ -371,5 +422,29 @@ function runConfigure(request: Request, configure: (request: Request) => Request
   if (final.method.toUpperCase() !== method) {
     throw new FizzyError("usage", "Request option configure may not change the request's method");
   }
-  return final;
+  // A replacement built afresh (new Request(url, { headers })) has a signal of
+  // its own that nothing aborts: the call's (its caller's signal and the SDK's
+  // timeout, on the request configure was handed) must still cancel what is
+  // sent. A signal the replacement carries is kept too.
+  return final === request
+    ? final
+    : retainSignalSources(new Request(final, { signal: eitherAborts(request.signal, final.signal) }), request, final);
+}
+
+/**
+ * A signal that aborts when either does, with that one's reason. Hand-rolled:
+ * AbortSignal.any needs Node 20.3, and the package supports 20.0.
+ */
+function eitherAborts(a: AbortSignal, b: AbortSignal): AbortSignal {
+  const controller = new AbortController();
+  for (const signal of [a, b]) {
+    if (signal.aborted) {
+      controller.abort(signal.reason);
+      return controller.signal;
+    }
+  }
+  for (const signal of [a, b]) {
+    signal.addEventListener("abort", () => controller.abort(signal.reason), { once: true });
+  }
+  return controller.signal;
 }

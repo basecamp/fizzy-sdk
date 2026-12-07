@@ -17,6 +17,19 @@ import {
   type ExecutorRequest,
   type RequestExecutor,
 } from "../src/index.js";
+import { BoardsService } from "../src/generated/services/boards.js";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
+
+// A full collection on demand: cancellation tests collect garbage mid-send.
+setFlagsFromString("--expose-gc");
+const gc = runInNewContext("gc") as () => void;
+async function collectGarbage(): Promise<void> {
+  for (let i = 0; i < 3; i++) {
+    gc();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+}
 
 const ORIGIN = "https://fizzy.example.test";
 const BASE_URL = `${ORIGIN}/999`;
@@ -185,6 +198,16 @@ describe("what a client hands its executor", () => {
     const { seen, executor } = recording();
     const client = createFizzyClient({ baseUrl: BASE_URL, executor });
     const error = await rejection(client.boards.get("1", { configure: () => {} }));
+    expect((error as FizzyError).code).toBe("usage");
+    expect(seen).toHaveLength(0);
+  });
+
+  it("refuses caller headers on a request a client middleware moved off the API origin, before the executor runs", async () => {
+    const { seen, executor } = recording();
+    const client = createFizzyClient({ baseUrl: BASE_URL, executor });
+    client.use({ onRequest: ({ request }) => new Request(request.url.replace(ORIGIN, "https://evil.example.test"), request) });
+    const error = await rejection(client.boards.get("1", { headers: { "X-Tag": "secret" } }));
+    expect(error).toBeInstanceOf(FizzyError);
     expect((error as FizzyError).code).toBe("usage");
     expect(seen).toHaveLength(0);
   });
@@ -415,6 +438,59 @@ describe("defaultExecutor", () => {
     expect(sent).toEqual([{ tag: "yes", value: "bound", auth: "Bearer t" }]);
   });
 
+  describe("a configure that returns a freshly built Request", () => {
+    /**
+     * Records each request, collects garbage, calls `sent`, then answers 200
+     * after 300 ms unless the request it was handed aborts first.
+     */
+    function slowTransport(sent?: () => void) {
+      const seen: Request[] = [];
+      const fetch = async (request: Request) => {
+        seen.push(request);
+        await collectGarbage();
+        sent?.();
+        return new Promise<Response>((resolve, reject) => {
+          if (request.signal.aborted) return reject(request.signal.reason);
+          const timer = setTimeout(() => resolve(json(board(1))), 300);
+          request.signal.addEventListener("abort", () => {
+            clearTimeout(timer);
+            reject(request.signal.reason);
+          }, { once: true });
+        });
+      };
+      return { seen, fetch };
+    }
+    // Same origin and method, another path, the headers copied: no signal.
+    const fresh = (request: Request) => new Request(`${BASE_URL}/boards/2`, { headers: request.headers });
+
+    it("is still cancelled by the call's signal", async () => {
+      const controller = new AbortController();
+      const t = slowTransport(() => controller.abort(new Error("cancelled")));
+      const execute = defaultExecutor({ accessToken: "t", baseUrl: BASE_URL, fetch: t.fetch, enableRetry: false });
+
+      const error = await rejection(execute(hand({
+        url: `${BASE_URL}/boards/1`,
+        signal: controller.signal,
+        requestOptions: { signal: controller.signal, configure: fresh },
+      })));
+      expect(error).toEqual(new Error("cancelled"));
+      expect(t.seen.map((r) => r.url)).toEqual([`${BASE_URL}/boards/2`]);
+      expect(t.seen[0]!.signal.aborted).toBe(true);
+    });
+
+    it("is still cancelled by the executor's timeout, as TimeoutError", async () => {
+      const t = slowTransport();
+      const execute = defaultExecutor({
+        accessToken: "t", baseUrl: BASE_URL, fetch: t.fetch, enableRetry: false, requestTimeoutMs: 30,
+      });
+
+      expect(await rejection(execute(hand({ url: `${BASE_URL}/boards/1`, requestOptions: { configure: fresh } }))))
+        .toBeInstanceOf(TimeoutError);
+      expect(t.seen.map((r) => r.url)).toEqual([`${BASE_URL}/boards/2`]);
+      expect(t.seen[0]!.signal.aborted).toBe(true);
+    });
+  });
+
   it("a client on it sends what the default stack sends, and the request hooks fire once per execute", async () => {
     const seen: { auth: string | null; tag: string | null }[] = [];
     let n = 0;
@@ -432,4 +508,24 @@ describe("defaultExecutor", () => {
     expect(seen).toEqual([{ auth: "Bearer t", tag: "x" }, { auth: "Bearer t", tag: "x" }]);
     expect(starts).toEqual([1]);
   }, 10_000);
+});
+
+describe("a service constructed directly over an executor client's raw", () => {
+  it("hands every page of a walk to the executor with the call's headers, values and operation", async () => {
+    const { seen, executor } = recording((_r, n) => n === 1
+      ? json([board(1)], { headers: { Link: `<${BASE_URL}/boards.json?page=2>; rel="next"` } })
+      : json([board(2)]));
+    const client = createFizzyClient({ baseUrl: BASE_URL, executor });
+    const direct = new BoardsService(client.raw);
+
+    const boards = await direct.list(undefined, { headers: { "X-Caller": "c" }, values: { [KEY]: "v" } });
+
+    expect(boards.map((b) => b.id)).toEqual(["1", "2"]);
+    expect(seen.map((r) => r.url)).toEqual([`${BASE_URL}/boards.json`, `${BASE_URL}/boards.json?page=2`]);
+    for (const request of seen) {
+      expect(request.headers.get("X-Caller")).toBe("c");
+      expect(request.requestOptions.values?.[KEY]).toBe("v");
+      expect(request.operation.operation).toBe("ListBoards");
+    }
+  });
 });
