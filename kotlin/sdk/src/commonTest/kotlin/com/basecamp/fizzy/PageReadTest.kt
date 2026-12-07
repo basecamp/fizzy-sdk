@@ -655,6 +655,30 @@ class PageReadTest {
         client.close()
     }
 
+    @Test
+    fun theWalkRefusesALaterPageRedirectedOffTheOrigin() = runTest {
+        // Upstream's later-page cross-origin case: page 2 is redirected to another
+        // origin, whose relative Link would resolve there. Fizzy refuses the redirect
+        // itself (#266), so nothing is sent off the origin and page 3 is never read.
+        val recorded = Recorded()
+        val client = mockClient(recorded) { request ->
+            when {
+                request.url.host != "fizzy.do" ->
+                    json("[${boardJson(2)}]", "Link" to """</999/boards.json?page=3>; rel="next"""")
+                request.url.parameters["page"] == null ->
+                    json("[${boardJson(1)}]", "Link" to """</999/boards.json?page=2>; rel="next"""")
+                else ->
+                    respond("", HttpStatusCode.Found, headersOf(HttpHeaders.Location, "https://other.example/999/boards.json?page=2"))
+            }
+        }
+
+        val error = assertFailsWith<FizzyException.Usage> { client.forAccount("999").boards.list() }
+
+        assertEquals("Redirect off the Fizzy origin to https://other.example refused", error.message)
+        assertEquals(listOf("$origin/999/boards.json", "$origin/999/boards.json?page=2"), recorded.urls)
+        client.close()
+    }
+
     /** Moves only the first request into another directory on the same origin. */
     private fun movingFirst(): RequestOptions {
         var runs = 0
