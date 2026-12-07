@@ -374,7 +374,7 @@ export function applyRequestOptions(request: Request, options: RequestOptions | 
       { hint: "A client middleware moved the request off the API origin; send it without per-call headers or configure." },
     );
   }
-  const copy = new Request(request, { headers: new Headers(request.headers) });
+  const copy = retainSignalSources(new Request(request, { headers: new Headers(request.headers) }), request);
   const headers = callerHeaders(call);
   if (headers) {
     for (const [name, value] of Object.entries(headers)) copy.headers.set(name, value);
@@ -382,6 +382,23 @@ export function applyRequestOptions(request: Request, options: RequestOptions | 
   const final = call.configure ? runConfigure(copy, call.configure) : copy;
   bound.set(final, call);
   return final;
+}
+
+/** What each Request the SDK derives keeps alive: see {@link retainSignalSources}. */
+const signalSources = new WeakMap<Request, readonly Request[]>();
+
+/**
+ * Keeps `sources` alive for as long as `derived` is, and returns `derived`.
+ * A Request built over another's signal follows it only weakly (undici links
+ * a signal to its followers by WeakRef), so when the SDK derives the request
+ * it sends from one nothing else holds (the auth middleware's rebuild, the
+ * options copy, configure's replacement), garbage collection
+ * can take that one mid-send, and an abort of the call's signal, or the
+ * timeout, then never reaches the request in flight.
+ */
+export function retainSignalSources(derived: Request, ...sources: Request[]): Request {
+  signalSources.set(derived, sources);
+  return derived;
 }
 
 /** Runs `configure` and returns the request to send, refusing a bad return. */
@@ -409,7 +426,9 @@ function runConfigure(request: Request, configure: (request: Request) => Request
   // its own that nothing aborts: the call's (its caller's signal and the SDK's
   // timeout, on the request configure was handed) must still cancel what is
   // sent. A signal the replacement carries is kept too.
-  return final === request ? final : new Request(final, { signal: eitherAborts(request.signal, final.signal) });
+  return final === request
+    ? final
+    : retainSignalSources(new Request(final, { signal: eitherAborts(request.signal, final.signal) }), request, final);
 }
 
 /**
