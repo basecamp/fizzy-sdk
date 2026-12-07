@@ -301,7 +301,10 @@ count; a 304 that sends its own wins, and becomes what the entry holds. `Config:
 turns it on with the file cache in the directory `FIZZY_CACHE_DIR` names — `with_env` is what
 reads the variable; without it the platform default directory is used, or
 `Config::with_cache_dir` sets one. `ClientBuilder::cache` takes any `ResponseCache`, and
-`fizzy_sdk::cache::InMemoryCache` is one.
+`fizzy_sdk::cache::InMemoryCache` is one. A read that carries a validator of its own (an
+`If-None-Match` or `If-Modified-Since` request option header, or one in the headers handed to the
+default executor) leaves the cache out: the 304 is the caller's, and the validator goes along
+every same-origin redirect hop, where the cache's own is left behind.
 
 ## Bring your own HTTP client
 

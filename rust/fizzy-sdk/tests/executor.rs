@@ -992,3 +992,40 @@ async fn a_validator_handed_to_the_default_executor_goes_along_a_redirect() {
     assert_eq!(answer.status, StatusCode::NOT_MODIFIED);
     assert_eq!(validators_after_priming(&server).await, mine_on_both_hops());
 }
+
+#[tokio::test]
+async fn configure_runs_on_each_redirect_hop_a_default_executor_follows() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/999/boards/b1"))
+        .respond_with(ResponseTemplate::new(302).insert_header("location", "/999/boards/b2"))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/999/boards/b2"))
+        .and(header("x-hop", "configured"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(BOARD))
+        .mount(&server)
+        .await;
+    let executor = quick_builder(&server.uri())
+        .build()
+        .unwrap()
+        .default_executor()
+        .unwrap();
+    let hops = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&hops);
+    let url: url::Url = format!("{}/999/boards/b1", server.uri()).parse().unwrap();
+    let mut request = ExecutorRequest::new(info("GetBoard"), Method::GET, url);
+    request.request_options = RequestOptions::new().configure(move |request| {
+        seen.lock().unwrap().push(request.uri().path().to_string());
+        request
+            .headers_mut()
+            .insert("x-hop", HeaderValue::from_static("configured"));
+    });
+    let answer = executor.execute(request).await.unwrap();
+    assert_eq!(answer.status, StatusCode::OK);
+    assert_eq!(
+        *hops.lock().unwrap(),
+        vec!["/999/boards/b1", "/999/boards/b2"]
+    );
+}
