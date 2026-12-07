@@ -10,6 +10,15 @@ what a Rust consumer needs to know before upgrading.
   renamed `RetryOptions` (same fields, same `new()`/`no_retry()`/`idempotent()`), and
   `get_with`/`post_with`/`put_with`/`patch_with`/`delete_with` take `&RetryOptions`.
   The name `RequestOptions` now means per-call request options (below).
+- Per-call request options: `RequestOptions` (caller headers, opaque values, a `configure`
+  hook), carried by `AccountClient::with_request_options`, `Client::with_request_options` and
+  `MagicLinkFlow::with_request_options` on every request a call makes, including retries,
+  same-origin redirect hops and every page of a walk. A page keeps the options of the read
+  that fetched it (`Page::request_options`). Owned headers (`Authorization`, `Cookie`,
+  `User-Agent`, `Accept`, `Content-Type`), transport headers and unsendable names or values
+  are refused as `usage` before anything is sent, as is a `configure` that moves the origin or
+  method. `HttpClient` gains `send_with_options`, which defaults to `send`. A call with a caller
+  header or `configure` bypasses the `ETag` cache.
 - A field is an instant (`DateTime`) when `openapi.json` says `format: date-time`,
   not because its name ends in `_at`. Every field that was `DateTime` still is, the
   request bodies' `created_at`/`last_active_at` included: the spec now marks those

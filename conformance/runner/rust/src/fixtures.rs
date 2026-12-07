@@ -37,6 +37,22 @@ pub struct TestCase {
     /// stopping early on the last page.
     #[serde(default)]
     pub follow_next: Option<u64>,
+    /// Per-call request options the case's call carries: the caller headers, and the probe
+    /// value the runner's transport reflects into `X-Conformance-Probe`.
+    #[serde(default)]
+    pub request_options: Option<RequestOptionsCase>,
+}
+
+/// `requestOptions` as the schema writes it. Unknown keys are refused, as the schema's
+/// `additionalProperties: false` says: a misspelled key would otherwise send the call with
+/// no options and pass every refusal case for the wrong reason.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RequestOptionsCase {
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+    #[serde(default)]
+    pub probe: Option<String>,
 }
 
 /// `maxPages` and `maxItems` are in the schema but no fixture sets them; the runner

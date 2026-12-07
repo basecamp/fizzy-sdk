@@ -88,10 +88,12 @@ impl Client {
     /// stands, provided the credentials may travel to it; anything else is resolved
     /// against the base URL.
     pub(crate) fn raw(&self, method: Method, path: &str) -> Result<Operation, Error> {
-        Ok(match self.absolute(path)? {
+        let mut operation = match self.absolute(path)? {
             Some(url) => Operation::at(method, url),
             None => Operation::raw(method, path.to_string()),
-        })
+        };
+        operation.options = crate::request_options::Carried(self.options.clone());
+        Ok(operation)
     }
 
     /// The URL a path names when it already is one. Only the Fizzy origin itself is

@@ -11,6 +11,7 @@ use url::Url;
 use crate::error::Error;
 use crate::http::{HeaderName, HeaderValue, Method};
 use crate::observability::OperationInfo;
+use crate::request_options::{Carried, RequestOptions};
 use crate::route::Route;
 
 /// The statuses a call is resent on when nothing more specific says: what the behavior
@@ -67,6 +68,9 @@ pub struct Operation {
     /// Query parameters the walk requires that a page sibling was called without: a first
     /// page cannot be read without them, a continuation carries its own query.
     pub(crate) missing_query: Vec<String>,
+    /// The call's request options, from the client scope it was started on: sent with every
+    /// request it makes, never read for its values.
+    pub(crate) options: Carried,
 }
 
 #[derive(Clone)]
@@ -133,6 +137,7 @@ impl Operation {
             retry: Some(retry),
             no_cache: false,
             missing_query: Vec::new(),
+            options: Carried::default(),
         })
     }
 
@@ -164,6 +169,7 @@ impl Operation {
             retry: None,
             no_cache: false,
             missing_query: Vec::new(),
+            options: Carried::default(),
         }
     }
 
@@ -171,6 +177,12 @@ impl Operation {
         let mut operation = Operation::raw(method, url.path().to_string());
         operation.url = Some(url);
         operation
+    }
+
+    /// The request options this operation carries, when its client scope set any. See
+    /// [`crate::Client::with_request_options`].
+    pub fn request_options(&self) -> Option<&RequestOptions> {
+        self.options.0.as_deref()
     }
 
     /// The operation id, or `METHOD /path` for a raw call.

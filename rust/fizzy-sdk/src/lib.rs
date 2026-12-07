@@ -37,6 +37,7 @@ pub mod observability;
 pub mod operation;
 pub mod pagination;
 mod raw;
+pub mod request_options;
 pub mod resilience;
 pub mod route;
 pub mod security;
@@ -54,6 +55,7 @@ pub use http::HttpClient;
 pub use magic_link::MagicLinkFlow;
 pub use operation::Operation;
 pub use pagination::Page;
+pub use request_options::RequestOptions;
 pub use types::{DateTime, SensitiveString};
 pub use version::{API_VERSION, VERSION};
 
