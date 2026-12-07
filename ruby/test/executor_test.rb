@@ -797,6 +797,34 @@ class FizzyExecutorTest < Minitest::Test
     end
   end
 
+  # An auth strategy that also sets a header a caller may set.
+  class TenantAuth
+    include Fizzy::AuthStrategy
+
+    def authenticate(headers)
+      headers["Authorization"] = "Bearer secret-token"
+      headers["X-Tenant"] = "auth"
+    end
+  end
+
+  # SPEC §13 "Order on each request": the caller's header replaces a
+  # same-named one the SDK does not own, auth's included, on every attempt.
+  def test_the_default_executor_keeps_the_callers_header_over_auths_on_every_attempt
+    with_webmock do
+      sent = []
+      stub_request(:get, "#{BASE}/1/x.json").to_return do |req|
+        sent << req.headers.select { |name, _| name.casecmp?("X-Tenant") || name.casecmp?("Authorization") }
+        sent.size == 1 ? { status: 503, headers: { "Retry-After" => "0" } } : { status: 200, body: "{}" }
+      end
+      default = Fizzy::DefaultExecutor.new(config: @config, auth_strategy: TenantAuth.new)
+      options = Fizzy::RequestOptions.new(headers: { "x-tenant" => "caller" })
+
+      client(default).get("/1/x.json", request_options: options)
+
+      assert_equal [ { "Authorization" => "Bearer secret-token", "X-Tenant" => "caller" } ] * 2, sent
+    end
+  end
+
   # The retry matrix the default stack has always had, pinned: every method
   # but POST retried on a 503, unless the operation says otherwise.
   def test_the_default_stack_retry_matrix

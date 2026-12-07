@@ -716,13 +716,32 @@ module Fizzy
     # caller's rescue, which maps, scrubs and reports it as it maps any
     # transport failure of the request.
     def authenticated_headers(info, start_time, json_body: false, base_headers: nil)
-      base_headers ? authenticate(base_headers.to_h.dup) : request_headers(json_body: json_body)
+      base_headers ? callers_over_auth(base_headers.to_h) : request_headers(json_body: json_body)
     rescue Faraday::Error
       raise
     rescue StandardError => e
       duration = Process.clock_gettime(Process::CLOCK_MONOTONIC) - start_time
       @hooks.on_request_end(info, RequestResult.new(duration: duration, error: e))
       raise
+    end
+
+    # The default executor's request headers, authenticated, with each header
+    # the SDK does not own set back to the request's value afterwards (SPEC
+    # §13 "Order on each request": the caller's headers replace a same-named
+    # header the SDK did not own, the auth strategy's included). Names are
+    # matched case-insensitively and the strategy's spelling dropped, so one
+    # value is sent. Run per attempt, so every retry and the replay after a
+    # refreshed 401 carry it. An owned header (Authorization, Cookie) stays
+    # the strategy's.
+    def callers_over_auth(base_headers)
+      headers = authenticate(base_headers.dup)
+      base_headers.each do |name, value|
+        unless RequestOptions::OWNED_HEADERS.include?(name.to_s.downcase)
+          headers.delete_if { |key, _| key.to_s.casecmp?(name.to_s) }
+          headers[name] = value
+        end
+      end
+      headers
     end
 
     # json_body: a JSON request body's Content-Type is named here rather than
