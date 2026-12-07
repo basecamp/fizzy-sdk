@@ -248,6 +248,37 @@ describe("per-call request options", () => {
     expect(h.wire).toHaveLength(1);
   });
 
+  describe("a client middleware that moves the request to another origin", () => {
+    // A client.use() middleware runs after the SDK's own and before the
+    // per-call binder, so the request the options would be applied to is its
+    // replacement, here carrying every header the SDK set (the credential too).
+    const rerouted = () => {
+      const h = harness([json(board(1))]);
+      const client = createFizzyClient({ accessToken: "t", baseUrl: BASE_URL, fetch: h.fetch });
+      client.use({ onRequest: ({ request }) => new Request(request.url.replace(ORIGIN, EVIL), request) });
+      return { h, client };
+    };
+
+    it("refuses a call carrying caller headers as usage, with nothing sent anywhere", async () => {
+      const { h, client } = rerouted();
+      const err = await refusal(client.boards.get("1", { headers: { "X-Tag": "secret" } }));
+      expect(err.code).toBe("usage");
+      expect(err.message).toContain(EVIL);
+      expect(h.transport).toHaveLength(0);
+      expect(h.wire).toHaveLength(0);
+    });
+
+    it("refuses a call carrying configure as usage, before configure runs, with nothing sent anywhere", async () => {
+      const { h, client } = rerouted();
+      let configured = 0;
+      const err = await refusal(client.boards.get("1", { configure: (r) => { configured++; r.headers.set("X-Key", "k"); } }));
+      expect(err.code).toBe("usage");
+      expect(configured).toBe(0);
+      expect(h.transport).toHaveLength(0);
+      expect(h.wire).toHaveLength(0);
+    });
+  });
+
   it("sends the headers it validated, even when the caller mutates its object mid-call", async () => {
     const h = harness([
       () => HttpResponse.json([board(1)], { headers: { Link: `</999/boards.json?page=2>; rel="next"` } }),
@@ -375,6 +406,25 @@ describe("the ETag cache and the call's options", () => {
     await client.boards.get("1", { configure: () => {} });
     await client.boards.get("1");
     expect(h.wire.map((r) => r.headers.get("If-None-Match"))).toEqual([null, null, null, '"v1"']);
+  });
+
+  it("steps aside for a call whose request a client middleware replaced with a clone", async () => {
+    const h = harness([
+      () => HttpResponse.json(board(1), { headers: { ETag: '"v1"' } }),
+      () => HttpResponse.json({ ...board(1), name: "Tagged" }, { headers: { ETag: '"v2"' } }),
+      () => new HttpResponse(null, { status: 304, headers: { ETag: '"v1"' } }),
+    ]);
+    const client = createFizzyClient({ accessToken: "t", baseUrl: BASE_URL, fetch: h.fetch, enableCache: true });
+    // Same URL, same headers, a different Request object.
+    client.use({ onRequest: ({ request }) => new Request(request) });
+    await client.boards.get("1");
+    // The caller header is not a validator, so it cannot mask the SDK's.
+    expect((await client.boards.get("1", { headers: { "X-Tag": "a" } })).name).toBe("Tagged");
+    expect(h.wire[1]!.headers.get("If-None-Match")).toBeNull();
+    // The tagged 200 did not replace the plain call's entry: the next plain
+    // call revalidates the first ETag and its 304 restores the first body.
+    expect((await client.boards.get("1")).name).toBe("Board 1");
+    expect(h.wire[2]!.headers.get("If-None-Match")).toBe('"v1"');
   });
 });
 
