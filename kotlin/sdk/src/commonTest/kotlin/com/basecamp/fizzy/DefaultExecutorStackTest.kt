@@ -165,6 +165,31 @@ class DefaultExecutorStackTest {
     }
 
     @Test
+    fun aRequestHeaderReplacesTheStrategysNonOwnedHeaderOnEveryAttemptAndHop() = runTest {
+        // A custom strategy setting a header no SDK owns: the request's value
+        // (the caller's, or a wrapper's replacement) is the one sent, alone, on
+        // the retry and on the same-origin redirect hop, as the SDK's own path
+        // applies caller headers after auth.
+        val sent = mutableListOf<HttpRequestData>()
+        val policy = RetryPolicy(3, setOf(503), 1, RetryPolicy.Backoff.Constant)
+        stack(sent = sent, block = { auth { r: HttpRequestBuilder -> r.header("X-Tenant", "from-auth"); r.header(HttpHeaders.Authorization, "Bearer a") } }) { n ->
+            when (n) {
+                1 -> respond("", HttpStatusCode.ServiceUnavailable, json)
+                2 -> respond("", HttpStatusCode.Found, headersOf(HttpHeaders.Location, "$base/12345/boards/all.json"))
+                else -> respond("[]", HttpStatusCode.OK, json)
+            }
+        }.use {
+            it.execute(request(headers = headersOf("X-Tenant", "from-caller"), policy = policy))
+        }
+        assertEquals(3, sent.size)
+        assertEquals(listOf("/12345/boards.json", "/12345/boards.json", "/12345/boards/all.json"), sent.map { it.url.encodedPath })
+        sent.forEachIndexed { i, req ->
+            assertEquals(listOf("from-caller"), req.headers.getAll("X-Tenant"), "send ${i + 1}")
+            assertEquals(listOf("Bearer a"), req.headers.getAll(HttpHeaders.Authorization), "send ${i + 1}")
+        }
+    }
+
+    @Test
     fun aBodyContentTypeThatDoesNotParseIsUsageAndNeverSent() = runTest {
         val sent = mutableListOf<HttpRequestData>()
         val e = assertFailsWith<FizzyException.Usage> {

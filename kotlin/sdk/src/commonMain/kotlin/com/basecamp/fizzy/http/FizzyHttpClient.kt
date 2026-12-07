@@ -598,14 +598,20 @@ internal class FizzyHttpClient(
                 httpClient.request(target) {
                     this.method = request.method
                     authenticate(this)
-                    // What the auth strategy set wins over a same-named header
-                    // the request carries (a hand-built or wrapper's
-                    // Authorization or Cookie), as on the SDK's own path.
-                    val strategySet = headers.names()
+                    // An owned header the auth strategy set (Authorization,
+                    // Cookie) wins over a same-named one the request carries (a
+                    // hand-built or wrapper's credential), as on the SDK's own
+                    // path, where a caller can't send one. Any other header the
+                    // request carries replaces the strategy's on every attempt and
+                    // hop: the SDK's own path applies the caller's headers after
+                    // auth (SPEC §13 "Order on each request").
+                    val strategyOwned = headers.names().filter { set ->
+                        RequestOptions.OWNED_HEADERS.any { it.equals(set, ignoreCase = true) }
+                    }
                     request.headers.forEach { name, values ->
                         // The body's own content type is set with it below.
                         if (!name.equals(HttpHeaders.ContentType, ignoreCase = true) &&
-                            strategySet.none { it.equals(name, ignoreCase = true) }
+                            strategyOwned.none { it.equals(name, ignoreCase = true) }
                         ) {
                             headers.remove(name)
                             headers.appendAll(name, values)
