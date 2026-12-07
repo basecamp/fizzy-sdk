@@ -301,3 +301,77 @@ describe("caller headers over the auth strategy's, under the default executor", 
     expect(sends.map((s) => s.tenant)).toEqual([["from-auth"], ["from-auth"], ["from-auth"]]);
   });
 });
+
+describe("a failure to send under the default executor keeps the signed URL out", () => {
+  // A transport's failure can quote the request's URL, whose path and query
+  // can be signed: the SDK's error carries none of its text, in its message,
+  // its cause chain or what the hooks see (as fizzy #268/#269 keep a refused
+  // credential out).
+  const MARKER = "sig-MARKER-7f3a";
+  const signedUrl = `https://fizzy.example.test/999/boards/abc123?signature=${MARKER}`;
+  const failures: Array<[string, () => unknown]> = [
+    ["a full URL in the message, and in a nested cause", () => new TypeError(`fetch failed: ${signedUrl}`, {
+      cause: Object.assign(new Error(`connect ECONNREFUSED /999/boards/abc123?signature=${MARKER}`), { code: "ECONNREFUSED" }),
+    })],
+    ["a path-only string", () => new Error(`socket hang up on /999/boards/abc123/${MARKER}`)],
+    ["an AggregateError's errors", () => new AggregateError([new Error(`attempt to ${signedUrl}`)], "every address failed")],
+    ["an own property", () => Object.assign(new Error("request failed"), { request: { url: signedUrl } })],
+    ["a thrown string", () => `failed to reach ${signedUrl}`],
+  ];
+
+  /** Every string reachable from `value`: own properties, enumerable or not, symbols, prototypes skipped. */
+  function reachableText(value: unknown, seen = new Set<unknown>()): string {
+    if (typeof value === "string") return value;
+    if (value === null || (typeof value !== "object" && typeof value !== "function") || seen.has(value)) return "";
+    seen.add(value);
+    let text = "";
+    for (const key of Reflect.ownKeys(value as object)) {
+      const descriptor = Object.getOwnPropertyDescriptor(value, key);
+      text += " " + reachableText(descriptor && "value" in descriptor ? descriptor.value : undefined, seen);
+    }
+    if (value instanceof Error) text += " " + reachableText(value.cause, seen) + " " + value.message + " " + (value.stack ?? "");
+    return text;
+  }
+
+  for (const [label, failure] of failures) {
+    it(`withholds it from the caller and the hooks: ${label}`, async () => {
+      const ends: unknown[] = [];
+      const client = createFizzyClient({
+        baseUrl: "https://fizzy.example.test/999",
+        executor: defaultExecutor({
+          accessToken: "t", baseUrl: "https://fizzy.example.test/999", enableRetry: false,
+          fetch: async () => { throw failure(); },
+        }),
+        hooks: { onRequestEnd: (_info, result: RequestResult) => { ends.push(result.error); } },
+      });
+      const error = await client.boards.get("abc123").then(() => null, (e: unknown) => e);
+
+      expect(error).toBeInstanceOf(FizzyError);
+      expect((error as FizzyError).code).toBe("network");
+      expect((error as FizzyError).retryable).toBe(true);
+      expect(ends).toHaveLength(1);
+      for (const seen of [error, ends[0]]) {
+        expect(inspect(seen, { depth: null, showHidden: true })).not.toContain(MARKER);
+        expect(reachableText(seen)).not.toContain(MARKER);
+        expect(JSON.stringify(seen)).not.toContain(MARKER);
+      }
+    });
+  }
+
+  it("names the failure's kind, and its code where the transport gave one", async () => {
+    const execute = defaultExecutor({
+      accessToken: "t", baseUrl: "https://fizzy.example.test/999",
+      fetch: async () => { throw failures[0]![1](); },
+    });
+    const error = await execute({
+      operation: { service: "Board", operation: "GetBoard", resourceType: "board", isMutation: false },
+      method: "GET", url: "https://fizzy.example.test/999/boards/abc123", headers: new Headers(), body: null,
+      idempotent: false, retryPolicy: { maxAttempts: 1, retryOn: [], baseDelayMs: 0, backoff: "constant" },
+      requestOptions: {}, signal: undefined,
+    }).then(() => null, (e: unknown) => e);
+    expect((error as FizzyError).code).toBe("network");
+    expect((error as FizzyError).message).toContain("TypeError");
+    expect((error as FizzyError).message).toContain("ECONNREFUSED");
+    expect(reachableText(error)).not.toContain(MARKER);
+  });
+});

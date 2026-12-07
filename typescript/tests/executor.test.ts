@@ -410,7 +410,7 @@ describe("defaultExecutor", () => {
     expect((error as FizzyError).retryable).toBe(true);
   });
 
-  it("passes what the auth strategy throws through as the app's own; a failure to send is network, its cause kept", async () => {
+  it("passes what the auth strategy throws through as the app's own; a failure to send is network, its kind kept and its text withheld", async () => {
     const thrown = new Error("token service down");
     const failing = defaultExecutor({ auth: { authenticate: async () => { throw thrown; } }, baseUrl: BASE_URL });
     expect(await rejection(failing(hand({ url: `${BASE_URL}/boards/1` })))).toBe(thrown);
@@ -419,7 +419,9 @@ describe("defaultExecutor", () => {
     const unsent = defaultExecutor({ accessToken: "t", baseUrl: BASE_URL, fetch: async () => { throw broken; } });
     const error = await rejection(unsent(hand({ url: `${BASE_URL}/boards/1` })));
     expect((error as FizzyError).code).toBe("network");
-    expect((error as FizzyError).cause).toBe(broken);
+    expect((error as FizzyError).cause).not.toBe(broken);
+    expect((error as FizzyError).cause?.name).toBe("TypeError");
+    expect((error as FizzyError).message).not.toContain("socket hang up");
   });
 
   it("applies the call's configure and hands its transport the request bound to the call's options", async () => {

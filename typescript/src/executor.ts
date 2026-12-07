@@ -234,6 +234,39 @@ function isLocalhostUrl(url: string): boolean {
   }
 }
 
+/** An error's name or a transport's code, when it is a plain identifier (TypeError, ECONNREFUSED). */
+const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]{0,63}$/;
+
+/** The first identifier-shaped `code` on `error` or its causes (undici puts it on the cause). */
+function transportCode(error: unknown): string | undefined {
+  let current = error;
+  for (let depth = 0; depth < 5 && current !== null && typeof current === "object"; depth++) {
+    const code = (current as { code?: unknown }).code;
+    if (typeof code === "string" && IDENTIFIER.test(code)) return code;
+    current = (current as { cause?: unknown }).cause;
+  }
+  return undefined;
+}
+
+/**
+ * A transport's failure to send, as the SDK's `network` error. Its message,
+ * cause chain and properties can quote the request's URL, whose path and
+ * query can be signed, so none of its text is kept (as fizzy #268/#269 keep a
+ * refused credential out): only its kind (an Error's name) and the code a
+ * transport put on it, each only when it is a plain identifier. The cause is
+ * a fresh Error carrying the same, never the original.
+ */
+function sendFailure(error: unknown): FizzyError {
+  const kind = error instanceof Error
+    ? (IDENTIFIER.test(error.name) ? error.name : "Error")
+    : `a thrown ${error === null ? "null" : typeof error}`;
+  const code = transportCode(error);
+  const detail = code ? `${kind}, ${code}` : kind;
+  const cause = new Error(`The transport failed to send the request (${detail}); its message is withheld, as it can quote the request's URL`);
+  if (error instanceof Error) cause.name = kind;
+  return Errors.network(`The request executor failed to send the request (${detail})`, cause);
+}
+
 /** The headers the auth strategy owns: a request's own value never replaces them. */
 const CREDENTIAL_HEADERS = new Set(["authorization", "cookie"]);
 
@@ -284,8 +317,10 @@ function openBody(body: ExecutorRequestBody): {
  * already carry the call's headers, and a wrapper's change to them stands.
  *
  * A request that outlives `requestTimeoutMs` rejects with
- * {@link TimeoutError}, and a failure to send with the SDK's `network` error,
- * its cause kept. What the auth strategy or `configure` throws is the app's
+ * {@link TimeoutError}, and a failure to send with the SDK's `network` error
+ * naming only the failure's kind and code: no text of the transport's, whose
+ * message can quote the signed URL, in its message, its cause or what the
+ * hooks see. What the auth strategy or `configure` throws is the app's
  * own and rejects as thrown. It holds no ETag cache and fires no hooks of its
  * own: a client built on any executor fires request hooks once per execute.
  *
@@ -421,12 +456,11 @@ export function defaultExecutor(options: DefaultExecutorOptions = {}): RequestEx
       if (timeout.aborted && !request.signal?.aborted) throw new TimeoutError();
       // The caller's cancellation, the SDK's own errors (a refused redirect)
       // and the typed outcomes a custom fetch beneath may throw pass as they
-      // are; any other failure to send is `network`, its cause kept.
+      // are; any other failure to send is `network`, projected (sendFailure).
       if (request.signal?.aborted || error instanceof FizzyError) throw error;
       if (error instanceof CacheMissError || error instanceof TimeoutError) throw error;
       if (error instanceof DOMException && (error.name === "AbortError" || error.name === "TimeoutError")) throw error;
-      const cause = error instanceof Error ? error : new Error(String(error), { cause: error });
-      throw Errors.network(`The request executor failed to send the request: ${cause.message}`, cause);
+      throw sendFailure(error);
     }
   };
   // A stream body is reported per chunk as the platform pulls it; bytes or a
