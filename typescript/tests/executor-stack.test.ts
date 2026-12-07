@@ -231,3 +231,73 @@ describe("a naturally idempotent PATCH under the default executor", () => {
     expect(marked).toEqual([true]);
   });
 });
+
+describe("caller headers over the auth strategy's, under the default executor", () => {
+  // SPEC §13 "Order on each request": the strategy authenticates, then the
+  // caller's headers replace a same-named one it set, on every attempt and
+  // every hop. Real listener: the raw header lines show a doubled value.
+  const tenantAuth: AuthStrategy = {
+    authenticate: async (h) => {
+      h.set("Authorization", "Bearer strategy");
+      h.set("X-Tenant", "from-auth");
+    },
+  };
+
+  async function sendsThrough429AndRedirect() {
+    const sends: { path: string; tenant: string[]; authorization: string[] }[] = [];
+    const apiOrigin = await listen((req, res) => {
+      const tenant: string[] = [];
+      const authorization: string[] = [];
+      for (let i = 0; i < req.rawHeaders.length; i += 2) {
+        const name = req.rawHeaders[i]!.toLowerCase();
+        if (name === "x-tenant") tenant.push(req.rawHeaders[i + 1]!);
+        if (name === "authorization") authorization.push(req.rawHeaders[i + 1]!);
+      }
+      sends.push({ path: req.url!, tenant, authorization });
+      res.setHeader("Content-Type", "application/json");
+      if (sends.length === 1) {
+        res.statusCode = 429;
+        res.setHeader("Retry-After", "0");
+        res.end("{}");
+      } else if (sends.length === 2) {
+        res.statusCode = 302;
+        res.setHeader("Location", "/999/boards/moved");
+        res.end();
+      } else {
+        res.end(JSON.stringify(board));
+      }
+    });
+    return { sends, baseUrl: `${apiOrigin}/999` };
+  }
+
+  it("sends the caller's value, once, on the first attempt, the retry and the redirect hop", async () => {
+    const { sends, baseUrl } = await sendsThrough429AndRedirect();
+    const client = onDefaultExecutor(baseUrl, { auth: tenantAuth });
+    await client.boards.get("abc123", { headers: { "X-Tenant": "from-caller" } });
+    expect(sends.map((s) => s.path)).toEqual(["/999/boards/abc123", "/999/boards/abc123", "/999/boards/moved"]);
+    expect(sends.map((s) => s.tenant)).toEqual([["from-caller"], ["from-caller"], ["from-caller"]]);
+    expect(sends.map((s) => s.authorization)).toEqual([["Bearer strategy"], ["Bearer strategy"], ["Bearer strategy"]]);
+  });
+
+  it("sends a wrapper's replacement of the request's header, and leaves the credential to the strategy", async () => {
+    const { sends, baseUrl } = await sendsThrough429AndRedirect();
+    const sdk = defaultExecutor({ auth: tenantAuth, baseUrl });
+    const client = createFizzyClient({
+      baseUrl,
+      executor: (request) => {
+        request.headers.set("X-Tenant", "from-wrapper");
+        request.headers.set("Authorization", "Bearer wrapper");
+        return sdk(request);
+      },
+    });
+    await client.boards.get("abc123", { headers: { "X-Tenant": "from-caller" } });
+    expect(sends.map((s) => s.tenant)).toEqual([["from-wrapper"], ["from-wrapper"], ["from-wrapper"]]);
+    expect(sends.map((s) => s.authorization)).toEqual([["Bearer strategy"], ["Bearer strategy"], ["Bearer strategy"]]);
+  });
+
+  it("sends the strategy's value when the caller set none", async () => {
+    const { sends, baseUrl } = await sendsThrough429AndRedirect();
+    await onDefaultExecutor(baseUrl, { auth: tenantAuth }).boards.get("abc123");
+    expect(sends.map((s) => s.tenant)).toEqual([["from-auth"], ["from-auth"], ["from-auth"]]);
+  });
+});

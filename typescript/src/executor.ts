@@ -234,6 +234,9 @@ function isLocalhostUrl(url: string): boolean {
   }
 }
 
+/** The headers the auth strategy owns: a request's own value never replaces them. */
+const CREDENTIAL_HEADERS = new Set(["authorization", "cookie"]);
+
 /** Something the app's own code threw while an attempt was prepared (its auth strategy, its configure). */
 class AppThrow {
   constructor(readonly reason: unknown) {}
@@ -276,8 +279,9 @@ function openBody(body: ExecutorRequestBody): {
  * (honouring a 429's `Retry-After`), never an `only-if-cached` 504; applies
  * the call's `configure`; opens a stream body once per attempt; and sends
  * through the transport under the SDK's redirect policy. It sends the
- * request's headers as given: they already carry the call's headers, and a
- * wrapper's change to them stands.
+ * request's headers as given, over any same-named header the auth strategy
+ * set (Authorization and Cookie excepted, which stay the strategy's): they
+ * already carry the call's headers, and a wrapper's change to them stands.
  *
  * A request that outlives `requestTimeoutMs` rejects with
  * {@link TimeoutError}, and a failure to send with the SDK's `network` error,
@@ -350,6 +354,13 @@ export function defaultExecutor(options: DefaultExecutorOptions = {}): RequestEx
       let opened: ReturnType<typeof openBody> | undefined;
       try {
         await authenticate(authStrategy, headers);
+        // The request's own headers (the caller's, or a wrapper's replacement)
+        // win over a same-named one the strategy set, as on the default stack,
+        // where the caller's are applied after auth (SPEC §13 "Order on each
+        // request"). The credential headers stay the strategy's.
+        request.headers.forEach((value, name) => {
+          if (!CREDENTIAL_HEADERS.has(name)) headers.set(name, value);
+        });
         opened = body ? openBody(body) : undefined;
         built = new Request(request.url, {
           method: request.method,
