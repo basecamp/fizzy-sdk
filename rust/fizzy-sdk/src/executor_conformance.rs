@@ -30,8 +30,8 @@ use crate::error::ErrorCode;
 use crate::executor::{
     ExecutorError, ExecutorRequest, ExecutorResponse, RequestBody, RequestExecutor,
 };
-use crate::observability::OperationInfo;
 use crate::http::{HeaderName, HeaderValue, Method, StatusCode};
+use crate::observability::OperationInfo;
 use crate::{Client, Config, RequestOptions};
 
 /// How one case went.
@@ -106,8 +106,7 @@ pub async fn run(executor: impl RequestExecutor + 'static) -> Report {
         calls: AtomicUsize::new(0),
     });
     let account = Client::builder(
-        Config::default()
-            .with_base_url(server.base.as_str().trim_end_matches('/')),
+        Config::default().with_base_url(server.base.as_str().trim_end_matches('/')),
     )
     .executor(counted.clone())
     .build()
@@ -164,8 +163,7 @@ fn request(
     idempotent: bool,
 ) -> Option<ExecutorRequest> {
     let url = server.base.join(target).ok()?;
-    let mut request =
-        ExecutorRequest::new(info(name), method, url);
+    let mut request = ExecutorRequest::new(info(name), method, url);
     request.idempotent = idempotent;
     request.headers.insert(
         crate::http::header::USER_AGENT,
@@ -353,11 +351,7 @@ async fn statuses_pass_through(
             continue;
         };
         let before = counted.calls.load(Ordering::SeqCst);
-        match account
-            .boards()
-            .get(&id.to_string())
-            .await
-        {
+        match account.boards().get(&id.to_string()).await {
             Ok(_) => failures.push(format!("{status}: the client answered success")),
             Err(error) => {
                 if error.code() != *code {
@@ -450,13 +444,7 @@ async fn cache_miss(
     // Whatever reaches the origin with only-if-cached is told what RFC 9111 tells it.
     server.script("/999/boards/3000", Reply::new(504));
     server.script("/999/boards/3001", Reply::new(504));
-    match request(
-        server,
-        "CacheMiss",
-        Method::GET,
-        "/999/boards/3000",
-        true,
-    ) {
+    match request(server, "CacheMiss", Method::GET, "/999/boards/3000", true) {
         None => failures.push("the case URL could not be built".into()),
         Some(mut sent) => {
             sent.headers.insert(
@@ -745,8 +733,7 @@ async fn errors_pass_through(server: &Server) -> CaseReport {
     let mut failures = Vec::new();
     let throws = Arc::new(Throws::default());
     let account = Client::builder(
-        Config::default()
-            .with_base_url(server.base.as_str().trim_end_matches('/')),
+        Config::default().with_base_url(server.base.as_str().trim_end_matches('/')),
     )
     .executor(throws.clone())
     .build()

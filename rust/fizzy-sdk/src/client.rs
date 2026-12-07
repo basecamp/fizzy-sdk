@@ -17,9 +17,13 @@ use crate::auth::{
 use crate::cache::{CachedResponse, FileCache, ResponseCache, cache_key};
 use crate::config::Config;
 use crate::error::{Error, ErrorCode, MAX_ERROR_BODY_BYTES, retry_after_seconds};
+use crate::executor::{
+    DefaultExecutor, ExecutorRequest, ExecutorResponse, RequestBody, RequestExecutor, final_status,
+    map_executor_error,
+};
 use crate::http::header::{
-    ACCEPT, AUTHORIZATION, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, COOKIE, ETAG, HeaderName, IF_NONE_MATCH,
-    LINK, USER_AGENT,
+    ACCEPT, AUTHORIZATION, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, COOKIE, ETAG, HeaderName,
+    IF_NONE_MATCH, LINK, USER_AGENT,
 };
 use crate::http::{
     Body, HeaderMap, HeaderValue, HttpClient, Method, Request, Response as HttpResponse, StatusCode,
@@ -31,10 +35,6 @@ use crate::operation::{DEFAULT_RETRY_ON, Operation, RetryPolicy};
 use crate::pagination::Page;
 use crate::request_options::{Carried, RequestOptions};
 use crate::route::Route;
-use crate::executor::{
-    DefaultExecutor, ExecutorRequest, ExecutorResponse, RequestBody, RequestExecutor, final_status,
-    map_executor_error,
-};
 use crate::security::{is_localhost, is_same_origin, require_secure_endpoint};
 use crate::version::default_user_agent;
 
@@ -1047,7 +1047,8 @@ impl Client {
         operation.idempotent = idempotent;
         operation.retry = Some(retry_policy);
         operation.as_given = true;
-        operation.options = Carried((!request_options.is_empty()).then(|| Arc::new(request_options)));
+        operation.options =
+            Carried((!request_options.is_empty()).then(|| Arc::new(request_options)));
 
         let answered = self.attempt(&operation, &url, &[]).await?;
         let revalidated = answered.status == StatusCode::NOT_MODIFIED

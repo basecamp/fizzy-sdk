@@ -343,7 +343,9 @@ request. Cancellation is dropping the future. `ClientBuilder::http_client` or
 `ClientBuilder::cache` beside an executor is refused at `build`.
 
 `Client::default_executor()` hands out a client's own stack (credentials, retries, redirects,
-`ETag` cache, `HttpClient`), with none of its hooks, so an executor can wrap it:
+`ETag` cache, `HttpClient`), with none of its hooks, so an executor can wrap it. The resilience
+hooks (breaker, bulkhead, rate limiter) act on the client that carries them: install them on the
+client built on the executor.
 
 ```rust,no_run
 use async_trait::async_trait;

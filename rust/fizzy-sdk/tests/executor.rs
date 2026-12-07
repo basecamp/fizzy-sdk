@@ -16,9 +16,7 @@ use fizzy_sdk::error::EXIT_CACHE_MISS;
 use fizzy_sdk::executor_conformance;
 use fizzy_sdk::http::{HeaderMap, HeaderValue, Method, ReqwestClient, StatusCode};
 use fizzy_sdk::models::CreateBoardRequestContent;
-use fizzy_sdk::observability::{
-    Hooks, OperationInfo, OperationState, RequestInfo, RequestResult,
-};
+use fizzy_sdk::observability::{Hooks, OperationInfo, OperationState, RequestInfo, RequestResult};
 use fizzy_sdk::{
     AccountClient, Client, Config, Error, ErrorCode, ExecutorError, ExecutorRequest,
     ExecutorResponse, RequestExecutor, RequestOptions,
@@ -27,7 +25,8 @@ use futures_util::StreamExt;
 use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-const BOARD: &str = r#"{"id":"b1","name":"Board","all_access":true,"created_at":"2025-01-01T00:00:00Z"}"#;
+const BOARD: &str =
+    r#"{"id":"b1","name":"Board","all_access":true,"created_at":"2025-01-01T00:00:00Z"}"#;
 
 /// What the app executor answers next.
 enum Outcome {
@@ -75,7 +74,11 @@ impl RequestExecutor for AppExecutor {
         match self.script.lock().unwrap().pop_front() {
             Some(Outcome::Answer(response)) => Ok(response),
             Some(Outcome::Fail(error)) => Err(error),
-            None => Ok(ExecutorResponse::new(StatusCode::OK, HeaderMap::new(), "[]")),
+            None => Ok(ExecutorResponse::new(
+                StatusCode::OK,
+                HeaderMap::new(),
+                "[]",
+            )),
         }
     }
 
@@ -99,12 +102,16 @@ fn account_on(executor: Arc<AppExecutor>) -> AccountClient {
 
 /// The SDK's own stack, with backoffs short enough for a test.
 fn quick_stack() -> Client {
-    Client::builder(Config::default().with_base_url("http://127.0.0.1:9"))
+    quick_builder("http://127.0.0.1:9").build().unwrap()
+}
+
+fn quick_builder(base_url: &str) -> fizzy_sdk::ClientBuilder {
+    Client::builder(Config::default().with_base_url(base_url))
         .access_token("token")
         .base_delay(std::time::Duration::from_millis(5))
+        .max_delay(std::time::Duration::from_millis(5))
+        .max_retry_after(std::time::Duration::ZERO)
         .max_jitter(std::time::Duration::ZERO)
-        .build()
-        .unwrap()
 }
 
 #[tokio::test]
@@ -152,7 +159,10 @@ async fn an_executor_that_breaks_a_rule_fails_the_case_that_names_it() {
     let client = quick_stack();
 
     let report = executor_conformance::run(RetriesPost(client.default_executor().unwrap())).await;
-    assert!(!report.case("non-idempotent-once").unwrap().passed(), "{report}");
+    assert!(
+        !report.case("non-idempotent-once").unwrap().passed(),
+        "{report}"
+    );
 
     let report =
         executor_conformance::run(RawNotModified(client.default_executor().unwrap())).await;
@@ -302,7 +312,10 @@ fn construction_refuses_an_http_client_or_a_cache_beside_an_executor_and_needs_n
         .build()
         .unwrap_err();
     assert_eq!(error.code(), ErrorCode::Usage);
-    let client = Client::builder(config()).executor(executor).build().unwrap();
+    let client = Client::builder(config())
+        .executor(executor)
+        .build()
+        .unwrap();
     assert!(client.default_executor().is_none());
 }
 
@@ -401,14 +414,17 @@ async fn each_page_of_a_walk_is_one_execute_carrying_the_options() {
         )),
         answer(200, "[]"),
     ]);
-    let account =
-        account_on(executor.clone()).with_request_options(RequestOptions::new().header("X-Walk", "1"));
+    let account = account_on(executor.clone())
+        .with_request_options(RequestOptions::new().header("X-Walk", "1"));
     let first = account.boards().list().await.unwrap();
     let boards: Vec<_> = account.client().items(first).collect().await;
     assert_eq!(boards.len(), 1);
     assert_eq!(executor.calls(), 2);
     let seen = executor.seen.lock().unwrap();
-    assert_eq!(seen[1].url.as_str(), "https://fizzy.example/999/boards?page=2");
+    assert_eq!(
+        seen[1].url.as_str(),
+        "https://fizzy.example/999/boards?page=2"
+    );
     assert!(seen.iter().all(|request| request.headers["x-walk"] == "1"));
 }
 
@@ -496,7 +512,12 @@ async fn an_executors_own_error_reaches_the_caller_as_the_same_box_unrendered() 
 fn a_cause_chained_by_anyone_else_is_not_an_executor_error() {
     let error = Error::network(AppNetworkError("x"));
     assert!(error.executor_error().is_none());
-    assert!(Error::usage("u").with_source(AppNetworkError("y")).executor_error().is_none());
+    assert!(
+        Error::usage("u")
+            .with_source(AppNetworkError("y"))
+            .executor_error()
+            .is_none()
+    );
 }
 
 #[test]
@@ -511,7 +532,10 @@ fn an_sdk_error_converts_to_its_typed_outcome() {
     ));
     match ExecutorError::from(Error::usage("refused")) {
         ExecutorError::Other(cause) => {
-            assert_eq!(cause.downcast_ref::<Error>().unwrap().code(), ErrorCode::Usage);
+            assert_eq!(
+                cause.downcast_ref::<Error>().unwrap().code(),
+                ErrorCode::Usage
+            );
         }
         other => panic!("{other:?}"),
     }
@@ -539,7 +563,10 @@ async fn the_default_executor_refuses_an_off_origin_url_before_sending() {
     let error = executor.execute(request).await.unwrap_err();
     match error {
         ExecutorError::Other(cause) => {
-            assert_eq!(cause.downcast_ref::<Error>().unwrap().code(), ErrorCode::Usage);
+            assert_eq!(
+                cause.downcast_ref::<Error>().unwrap().code(),
+                ErrorCode::Usage
+            );
         }
         other => panic!("{other:?}"),
     }
@@ -608,6 +635,222 @@ async fn a_magic_link_redeem_hands_its_pending_cookie_to_the_executor() {
         "pending_authentication_token=pend-1"
     );
     assert!(!format!("{sent:?}").contains("pend-1"));
+}
+
+#[tokio::test]
+async fn the_default_executor_with_its_cache_passes_and_answers_a_304_with_the_stored_200() {
+    let cached = quick_builder("http://127.0.0.1:9")
+        .cache(InMemoryCache::new())
+        .build()
+        .unwrap();
+    let report = executor_conformance::run(cached.default_executor().unwrap()).await;
+    assert!(report.passed(), "{report}");
+
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/999/boards/b1"))
+        .and(header("if-none-match", "\"v1\""))
+        .respond_with(ResponseTemplate::new(304).insert_header("etag", "\"v1\""))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/999/boards/b1"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("etag", "\"v1\"")
+                .set_body_string(BOARD),
+        )
+        .mount(&server)
+        .await;
+    let stack = quick_builder(&server.uri())
+        .cache(InMemoryCache::new())
+        .build()
+        .unwrap();
+    let executor = stack.default_executor().unwrap();
+    let url: url::Url = format!("{}/999/boards/b1", server.uri()).parse().unwrap();
+    for _ in 0..2 {
+        let answer = executor
+            .execute(ExecutorRequest::new(
+                info("GetBoard"),
+                Method::GET,
+                url.clone(),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(answer.status, StatusCode::OK);
+        assert_eq!(answer.body.as_ref(), BOARD.as_bytes());
+    }
+    let received = server.received_requests().await.unwrap();
+    assert_eq!(received.len(), 2);
+    assert!(received[0].headers.get("if-none-match").is_none());
+    assert_eq!(received[1].headers["if-none-match"], "\"v1\"");
+}
+
+fn info(operation: &'static str) -> OperationInfo {
+    OperationInfo {
+        service: "Boards".into(),
+        operation: operation.into(),
+        resource_type: "board".into(),
+        is_mutation: false,
+        resource_id: None,
+    }
+}
+
+#[tokio::test]
+async fn a_504_to_only_if_cached_is_sent_once_even_under_a_policy_that_retries_504() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/999/boards/b1"))
+        .respond_with(ResponseTemplate::new(504))
+        .mount(&server)
+        .await;
+    let executor = quick_builder(&server.uri())
+        .build()
+        .unwrap()
+        .default_executor()
+        .unwrap();
+    let url: url::Url = format!("{}/999/boards/b1", server.uri()).parse().unwrap();
+    let send = |cache_only: bool| {
+        let mut request = ExecutorRequest::new(info("GetBoard"), Method::GET, url.clone());
+        let mut policy = request.retry_policy();
+        policy.attempts = 3;
+        policy.retry_on = std::borrow::Cow::Owned(vec![504]);
+        request = request.with_retry_policy(policy);
+        if cache_only {
+            request
+                .headers
+                .insert("cache-control", HeaderValue::from_static("only-if-cached"));
+        }
+        executor.execute(request)
+    };
+    let answer = send(true).await.unwrap();
+    assert_eq!(answer.status, StatusCode::GATEWAY_TIMEOUT);
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    let answer = send(false).await.unwrap();
+    assert_eq!(answer.status, StatusCode::GATEWAY_TIMEOUT);
+    assert_eq!(server.received_requests().await.unwrap().len(), 4);
+}
+
+/// Progress reports, and the bytes the server received on a path.
+async fn upload_through(
+    executor: &fizzy_sdk::DefaultExecutor,
+    server: &MockServer,
+    target: &str,
+    body: fizzy_sdk::RequestBody,
+) -> Vec<u64> {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    let body = body.on_progress(move |sent, _| log.lock().unwrap().push(sent));
+    let url: url::Url = format!("{}{target}", server.uri()).parse().unwrap();
+    let mut request = ExecutorRequest::new(info("Upload"), Method::POST, url);
+    request.body = Some(body);
+    let answer = executor.execute(request).await.unwrap();
+    assert_eq!(answer.status, StatusCode::CREATED);
+    seen.lock().unwrap().clone()
+}
+
+fn upload_server_answers() -> ResponseTemplate {
+    ResponseTemplate::new(201).set_body_string("{}")
+}
+
+#[tokio::test]
+async fn a_file_body_goes_out_whole_with_its_progress() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/999/upload"))
+        .respond_with(upload_server_answers())
+        .mount(&server)
+        .await;
+    let contents: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+    let file = std::env::temp_dir().join(format!("fizzy-executor-{}.bin", std::process::id()));
+    std::fs::write(&file, &contents).unwrap();
+    let executor = quick_builder(&server.uri())
+        .build()
+        .unwrap()
+        .default_executor()
+        .unwrap();
+    let body = fizzy_sdk::RequestBody::file("application/octet-stream", &file);
+    assert_eq!(body.length(), Some(contents.len() as u64));
+    let progress = upload_through(&executor, &server, "/999/upload", body).await;
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(progress.last().copied(), Some(contents.len() as u64));
+    let received = server.received_requests().await.unwrap();
+    assert_eq!(received[0].body, contents);
+    assert_eq!(
+        received[0].headers["content-type"],
+        "application/octet-stream"
+    );
+}
+
+/// An app transport that implements only `send`: a stream body reaches it collected.
+struct SendOnly(ReqwestClient, Arc<AtomicUsize>);
+
+#[async_trait]
+impl fizzy_sdk::HttpClient for SendOnly {
+    async fn send(
+        &self,
+        request: fizzy_sdk::http::Request<Bytes>,
+    ) -> Result<fizzy_sdk::http::Response<fizzy_sdk::http::Body>, Error> {
+        self.1.fetch_add(1, Ordering::SeqCst);
+        self.0.send(request).await
+    }
+}
+
+fn pieces() -> fizzy_sdk::RequestBody {
+    fizzy_sdk::RequestBody::stream("application/octet-stream", || {
+        futures_util::stream::iter(
+            [&b"first "[..], b"second ", b"third"]
+                .map(|piece| Ok::<_, std::io::Error>(Bytes::from_static(piece))),
+        )
+    })
+    .with_length(18)
+}
+
+#[tokio::test]
+async fn a_transport_without_send_stream_gets_the_stream_collected() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/999/upload"))
+        .respond_with(upload_server_answers())
+        .mount(&server)
+        .await;
+    let sends = Arc::new(AtomicUsize::new(0));
+    let executor = quick_builder(&server.uri())
+        .http_client(SendOnly(ReqwestClient::default(), sends.clone()))
+        .build()
+        .unwrap()
+        .default_executor()
+        .unwrap();
+    let progress = upload_through(&executor, &server, "/999/upload", pieces()).await;
+    assert_eq!(progress.last().copied(), Some(18));
+    assert_eq!(sends.load(Ordering::SeqCst), 1);
+    let received = server.received_requests().await.unwrap();
+    assert_eq!(received[0].body, b"first second third");
+}
+
+#[tokio::test]
+async fn a_307_sends_a_stream_body_again_from_its_first_byte() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/999/moved"))
+        .respond_with(ResponseTemplate::new(307).insert_header("location", "/999/upload"))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/999/upload"))
+        .respond_with(upload_server_answers())
+        .mount(&server)
+        .await;
+    let executor = quick_builder(&server.uri())
+        .build()
+        .unwrap()
+        .default_executor()
+        .unwrap();
+    upload_through(&executor, &server, "/999/moved", pieces()).await;
+    let received = server.received_requests().await.unwrap();
+    assert_eq!(received.len(), 2);
+    assert_eq!(received[1].url.path(), "/999/upload");
+    assert_eq!(received[1].body, b"first second third");
 }
 
 #[tokio::test]

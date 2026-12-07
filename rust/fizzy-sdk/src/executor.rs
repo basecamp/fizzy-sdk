@@ -420,7 +420,9 @@ impl fmt::Display for ExecutorError {
                 f.write_str("cache miss: nothing stored answers this cache-only request")
             }
             ExecutorError::Timeout => f.write_str("the request executor timed out"),
-            ExecutorError::Other(_) => f.write_str("the request executor could not send the request"),
+            ExecutorError::Other(_) => {
+                f.write_str("the request executor could not send the request")
+            }
         }
     }
 }
@@ -522,7 +524,8 @@ impl<E: RequestExecutor + ?Sized> RequestExecutor for Arc<E> {
 /// [`ClientBuilder::executor`](crate::ClientBuilder::executor).
 ///
 /// It fires no hooks of its own: the client it is installed in fires them around each
-/// `execute`. It sends the headers it is given as they are, and runs the request options'
+/// `execute`, the resilience hooks (breaker, bulkhead, rate limiter) included, so those go on
+/// that client. It sends the headers it is given as they are, and runs the request options'
 /// `configure` hook and hands their values to the transport. A cached read it revalidates
 /// comes back as the stored 200.
 #[derive(Clone)]
