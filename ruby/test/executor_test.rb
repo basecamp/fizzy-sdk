@@ -465,6 +465,40 @@ class FizzyExecutorTest < Minitest::Test
     assert_equal 1, executor.requests.size
   end
 
+  # Ported from basecamp-sdk's test_walks_resolve_links_against_each_pages_final_url:
+  # every page's link resolves against that page's own final URL, not the first's.
+  def test_walks_resolve_each_pages_link_against_that_pages_final_url
+    executor = ScriptedExecutor.new(
+      Fizzy::ExecutorResponse.new(status: 200, headers: { "Link" => "<next.json?page=2>; rel=\"next\"" },
+        body: [ BOARD ].to_json, url: "#{BASE}/1/moved/first.json"),
+      Fizzy::ExecutorResponse.new(status: 200, headers: { "Link" => "<after.json?page=3>; rel=\"next\"" },
+        body: [ BOARD ].to_json, url: "#{BASE}/1/elsewhere/second.json"),
+      json(200, [ BOARD ])
+    )
+
+    client(executor).boards.list(account_id: "1").to_a
+
+    assert_equal [ "#{BASE}/1/moved/next.json?page=2", "#{BASE}/1/elsewhere/after.json?page=3" ],
+      executor.requests.drop(1).map(&:url)
+  end
+
+  # Ported from basecamp-sdk's
+  # test_walks_check_a_followed_pages_link_against_the_url_requested_not_its_final_url:
+  # a followed page whose final URL is foreign cannot hand the walk a link on
+  # that foreign origin; the check is against the URL the SDK requested.
+  def test_a_walk_checks_a_followed_pages_link_against_the_url_requested_not_its_final_url
+    mirror = "https://mirror.example/1"
+    executor = ScriptedExecutor.new(
+      json(200, [ BOARD ], "Link" => "<#{BASE}/1/boards.json?page=2>; rel=\"next\""),
+      Fizzy::ExecutorResponse.new(status: 200, headers: { "Link" => "<#{mirror}/third.json?page=3>; rel=\"next\"" },
+        body: [ BOARD ].to_json, url: "#{mirror}/second.json"),
+      json(200, [ BOARD ])
+    )
+
+    assert_raises(Fizzy::APIError) { client(executor).boards.list(account_id: "1").to_a }
+    assert_equal 2, executor.requests.size
+  end
+
   def test_a_blank_executor_url_is_no_url
     assert_nil Fizzy::ExecutorResponse.new(status: 200, url: " ").url
     assert_nil Fizzy::ExecutorResponse.new(status: 200, url: "").url
@@ -487,6 +521,40 @@ class FizzyExecutorTest < Minitest::Test
     assert_raises(Fizzy::UsageError) { client(executor).get("https://elsewhere.example/x.json") }
     assert_raises(Fizzy::UsageError) { client(executor).post_raw("https://elsewhere.example/up", body: "b", content_type: "text/plain") }
     assert_empty executor.requests
+  end
+
+  # The default executor takes its URL from the request an app hands it, past
+  # #request's build_url; one off the API origin is refused before anything is
+  # sent, so neither credential reaches it.
+  def test_the_default_executor_refuses_a_request_off_the_api_origin_with_nothing_sent
+    with_webmock do
+      stub_request(:any, /.*/).to_return(status: 200, body: "[]", headers: JSON_HEADERS)
+
+      [ Fizzy::DefaultExecutor.new(config: @config, token_provider: Fizzy::StaticTokenProvider.new("bearer-secret")),
+        Fizzy::DefaultExecutor.new(config: @config, auth_strategy: Fizzy::CookieAuth.new("session-secret")) ].each do |default|
+        [ "https://elsewhere.example/1/boards.json?sig=1", "https://user:pw@fizzy.do/1/boards.json",
+          "http://fizzy.do/1/boards.json", "http://user:pw@127.0.0.1:9/1/boards.json" ].each do |target|
+          error = assert_raises(Fizzy::UsageError, target) do
+            default.call(Fizzy::ExecutorRequest.new(method: "GET", url: target, headers: {}, idempotent: true))
+          end
+          refute_includes error.message, "sig=1"
+        end
+      end
+
+      assert_not_requested(:any, /.*/)
+    end
+  end
+
+  def test_the_default_executor_sends_a_request_on_the_api_origin_with_the_credential
+    with_webmock do
+      stub_request(:get, "#{BASE}/1/boards.json").to_return(status: 200, body: "[]", headers: JSON_HEADERS)
+      default = Fizzy::DefaultExecutor.new(config: @config, auth_strategy: Fizzy::CookieAuth.new("session-secret"))
+
+      response = default.call(Fizzy::ExecutorRequest.new(method: "GET", url: "#{BASE}/1/boards.json", headers: {}))
+
+      assert_equal 200, response.status
+      assert_requested(:get, "#{BASE}/1/boards.json", headers: { "Cookie" => "session_token=session-secret" })
+    end
   end
 
   def test_a_raw_upload_hands_over_a_request_body
