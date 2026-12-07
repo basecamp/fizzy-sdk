@@ -57,9 +57,24 @@ func TestNetworkErrorRendersNoSignedQuery(t *testing.T) {
 		t.Errorf("on the API origin the transport's own diagnostic should survive, got %q", sdkErr.Hint)
 	}
 
-	// Off the API origin — a caller-supplied absolute URL, the shape a signed storage
-	// URL takes — only the failure's classification survives beneath the projection.
+	// A caller-supplied absolute URL, the shape a signed URL takes, is sent only on
+	// the API origin; anywhere else it is refused before any request, naming the
+	// origin alone.
 	_, err = client.Get(context.Background(), "https://127.0.0.1:1/x?sig=SECRETVALUE")
+	if !errors.As(err, &sdkErr) || sdkErr.Code != CodeUsage {
+		t.Fatalf("expected a usage *Error for an absolute URL off the API origin, got %T: %v", err, err)
+	}
+	for _, text := range append(renderings(err), sdkErr.Hint, sdkErr.Message) {
+		if strings.Contains(text, "SECRETVALUE") {
+			t.Errorf("the signed query leaked into %q", text)
+		}
+	}
+
+	// On the API origin, only the failure's classification survives beneath the
+	// projection.
+	httpsClient := NewClient(&Config{BaseURL: "https://127.0.0.1:1"}, &StaticTokenProvider{Token: "test"},
+		WithMaxRetries(1), WithBaseDelay(time.Millisecond), WithMaxJitter(time.Millisecond), WithHooks(hooks))
+	_, err = httpsClient.Get(context.Background(), "https://127.0.0.1:1/x?sig=SECRETVALUE")
 	if err == nil {
 		t.Fatal("expected a network error dialing a closed port")
 	}

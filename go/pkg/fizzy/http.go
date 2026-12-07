@@ -167,7 +167,7 @@ func attemptFromContext(ctx context.Context) int {
 }
 
 // projectedRequestKey is the context key marking a request whose URL can be signed: a
-// caller's absolute URL, on any origin. The hooks and the debug logger see such a
+// caller's absolute URL (on the API origin: Client.buildURL refuses any other). The hooks and the debug logger see such a
 // request projected to its origin — a storage service can sign the query or the path
 // — and its transport failure as its classification alone. An API request's URL
 // carries no credential (the token is in the Authorization header), so the hooks see

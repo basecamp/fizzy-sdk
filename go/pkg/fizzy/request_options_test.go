@@ -467,21 +467,153 @@ func TestRequestOptions_NeverLeaveTheAPIOrigin(t *testing.T) {
 		t.Fatalf("foreign origin got %d requests, want none", len(foreign))
 	}
 	mu.Unlock()
+}
 
-	// A caller's absolute URL on another origin, which the list methods accept
-	// as their path, carries none of them either.
-	var tlsSeen http.Header
-	tlsOther := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		tlsSeen = r.Header.Clone()
+// recordingTLSServer is an HTTPS server that records each request's headers.
+// httptest's TLS servers share one certificate, so one server's client
+// transport reaches every other.
+type recordingTLSServer struct {
+	*httptest.Server
+	mu   sync.Mutex
+	seen []http.Header
+}
+
+func newRecordingTLSServer(t *testing.T, body string) *recordingTLSServer {
+	t.Helper()
+	s := &recordingTLSServer{}
+	s.Server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		s.seen = append(s.seen, r.Header.Clone())
+		s.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, "["+boardJSON+"]")
+		fmt.Fprint(w, body)
 	}))
-	t.Cleanup(tlsOther.Close)
-	viaTLS := NewClient(&Config{BaseURL: account.parent.cfg.BaseURL}, &StaticTokenProvider{Token: "token"}, WithTransport(tlsOther.Client().Transport)).ForAccount("999")
-	if _, _, err := viaTLS.Boards().List(optionsContext("absolute"), tlsOther.URL+"/999/boards.json"); err != nil {
-		t.Fatalf("List at another origin: %v", err)
+	t.Cleanup(s.Close)
+	return s
+}
+
+func (s *recordingTLSServer) requests() []http.Header {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]http.Header(nil), s.seen...)
+}
+
+// A caller's absolute URL off the API origin, which the list methods and the
+// raw verbs accept as their path, is refused as a usage error before anything
+// is sent or any token fetched: every request carries the client's
+// credentials, Authorization under BearerAuth and Cookie under CookieAuth, so
+// the foreign origin gets no request at all, with or without request options.
+// The same URL on the API origin is still sent, credentials and caller headers
+// included.
+func TestAbsoluteURLOffTheAPIOriginIsRefused(t *testing.T) {
+	for _, auth := range []string{"bearer", "cookie"} {
+		t.Run(auth, func(t *testing.T) {
+			api := newRecordingTLSServer(t, "["+boardJSON+"]")
+			foreign := newRecordingTLSServer(t, "["+boardJSON+"]")
+			tokens := &countingTokenProvider{}
+			opts := []ClientOption{WithTransport(api.Client().Transport), WithMaxRetries(1)}
+			if auth == "cookie" {
+				opts = append(opts, WithAuthStrategy(&CookieAuth{TokenProvider: tokens}))
+			}
+			client := NewClient(&Config{BaseURL: api.URL}, tokens, opts...)
+			account := client.ForAccount("999")
+
+			signed := foreign.URL + "/999/boards.json?sig=SECRETVALUE"
+			calls := map[string]func() error{
+				"List with options": func() error {
+					_, _, err := account.Boards().List(optionsContext("absolute"), signed)
+					return err
+				},
+				"List": func() error {
+					_, _, err := account.Boards().List(context.Background(), signed)
+					return err
+				},
+				"Client.Get":  func() error { _, err := client.Get(context.Background(), signed); return err },
+				"Account.Get": func() error { _, err := account.Get(context.Background(), signed); return err },
+				"Post": func() error {
+					_, err := account.Post(context.Background(), signed, map[string]string{"name": "x"})
+					return err
+				},
+				"GetAll": func() error { _, err := account.GetAll(context.Background(), signed); return err },
+			}
+			for name, call := range calls {
+				err := call()
+				var sdkErr *Error
+				if !errors.As(err, &sdkErr) || sdkErr.Code != CodeUsage {
+					t.Fatalf("%s off the API origin = %v, want a usage refusal", name, err)
+				}
+				for _, text := range renderings(err) {
+					if strings.Contains(text, "SECRETVALUE") || strings.Contains(text, "/999/boards.json") {
+						t.Errorf("%s: the refusal quotes the URL beyond its origin: %q", name, text)
+					}
+				}
+			}
+			if n := len(foreign.requests()); n != 0 {
+				t.Fatalf("foreign origin got %d requests, want none", n)
+			}
+			if tokens.calls != 0 {
+				t.Fatalf("token fetched %d times for refused requests, want 0", tokens.calls)
+			}
+
+			// The same absolute URL on the API origin is sent, with the
+			// credential and the caller's headers.
+			if _, _, err := account.Boards().List(optionsContext("same"), api.URL+"/999/boards.json"); err != nil {
+				t.Fatalf("List at the API origin: %v", err)
+			}
+			seen := api.requests()
+			if len(seen) != 1 {
+				t.Fatalf("API origin got %d requests, want 1", len(seen))
+			}
+			credential := seen[0].Get("Authorization")
+			if auth == "cookie" {
+				credential = seen[0].Get("Cookie")
+			}
+			if credential == "" || seen[0].Get("X-Request-Tag") != "same" {
+				t.Fatalf("API-origin absolute URL lost its headers: %v", seen[0])
+			}
+		})
 	}
-	if tlsSeen == nil || tlsSeen.Get("X-Request-Tag") != "" {
-		t.Fatalf("absolute URL on another origin: headers %v, want a request without the caller's header", tlsSeen)
+}
+
+// The singleRequest backstop refuses a foreign URL that reached it without
+// passing buildURL, before Authenticate.
+func TestCredentialBackstopRefusesAForeignURL(t *testing.T) {
+	for _, auth := range []string{"bearer", "cookie"} {
+		t.Run(auth, func(t *testing.T) {
+			foreign := newRecordingTLSServer(t, "[]")
+			tokens := &countingTokenProvider{}
+			opts := []ClientOption{WithTransport(foreign.Client().Transport), WithMaxRetries(1)}
+			if auth == "cookie" {
+				opts = append(opts, WithAuthStrategy(&CookieAuth{TokenProvider: tokens}))
+			}
+			client := NewClient(&Config{BaseURL: "https://api.example.test"}, tokens, opts...)
+			_, err := client.doRequestURL(context.Background(), "GET", foreign.URL+"/999/boards.json", nil)
+			assertUsage(t, err)
+			if n := len(foreign.requests()); n != 0 {
+				t.Fatalf("foreign origin got %d requests, want none", n)
+			}
+			if tokens.calls != 0 {
+				t.Fatalf("token fetched %d times, want 0", tokens.calls)
+			}
+		})
+	}
+}
+
+// buildURL, the chokepoint every path argument goes through, refuses an
+// absolute URL off the API origin and passes one on it.
+func TestBuildURLHoldsAbsoluteURLsToTheAPIOrigin(t *testing.T) {
+	client := NewClient(&Config{BaseURL: "https://api.example.test"}, &StaticTokenProvider{Token: "t"})
+	for _, foreign := range []string{
+		"https://evil.example.test/999/boards.json",
+		"https://api.example.test:8443/999/boards.json",
+		"https://api.example.test.evil.example/999/boards.json",
+	} {
+		_, err := client.buildURL(foreign)
+		assertUsage(t, err)
+	}
+	for _, same := range []string{"https://api.example.test/999/boards.json", "https://API.example.test:443/x"} {
+		if got, err := client.buildURL(same); err != nil || got != same {
+			t.Fatalf("buildURL(%q) = %q, %v; want it unchanged", same, got, err)
+		}
 	}
 }
