@@ -81,9 +81,9 @@ export async function fetchOnOrigin(
         "Redirect not followed: the browser hides where it leads, so the credentials on this request could leave the Fizzy origin",
       );
     }
-    if (!REDIRECT_STATUSES.has(response.status)) return response;
+    if (!REDIRECT_STATUSES.has(response.status)) return answeredFrom(response, sent.url);
     const location = response.headers.get("Location");
-    if (!location) return response;
+    if (!location) return answeredFrom(response, sent.url);
 
     await response.body?.cancel().catch(() => {});
 
@@ -122,6 +122,17 @@ export async function fetchOnOrigin(
     bindRequestOptions(nextRequest, options);
     return nextRequest;
   }
+}
+
+/**
+ * `response`, with `url` the URL its hop was sent to when it has none: a
+ * Response a custom fetch builds (new Response(...), Response.json(...)) has an
+ * empty url, and after a redirect the URL the SDK first built is not where it
+ * came from, so a relative next link would resolve against the wrong path.
+ */
+function answeredFrom(response: Response, url: string): Response {
+  if (!response.url) Object.defineProperty(response, "url", { value: url });
+  return response;
 }
 
 /**

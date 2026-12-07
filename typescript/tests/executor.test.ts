@@ -628,3 +628,51 @@ describe("configure on a redirected request, under the default executor", () => 
     expect(sent.map((r) => r.headers.get("Authorization"))).toEqual(["Bearer t", "Bearer t"]);
   });
 });
+
+describe("a walk whose first page was redirected, over a fetch that builds its responses", () => {
+  // Response.json() has an empty url. The first page moved to another
+  // directory, so its relative next link resolves against the URL that hop
+  // was sent to, never the one the SDK first built.
+  function movedFetch() {
+    const sent: string[] = [];
+    const fetch = async (request: Request) => {
+      sent.push(request.url);
+      const path = new URL(request.url).pathname + new URL(request.url).search;
+      let response: Response;
+      if (path === "/999/boards.json") {
+        response = new Response(null, { status: 302, headers: { Location: "/999/archive/boards.json" } });
+      } else if (path === "/999/archive/boards.json") {
+        response = Response.json([board(1)], { headers: { Link: '<boards.json?page=2>; rel="next"' } });
+      } else {
+        response = Response.json([board(2)]);
+      }
+      expect(response.url).toBe("");
+      return response;
+    };
+    return { sent, fetch };
+  }
+  const expected = [`${BASE_URL}/boards.json`, `${BASE_URL}/archive/boards.json`, `${BASE_URL}/archive/boards.json?page=2`];
+
+  it("under the default executor", async () => {
+    const { sent, fetch } = movedFetch();
+    const client = createFizzyClient({ baseUrl: BASE_URL, executor: defaultExecutor({ accessToken: "t", baseUrl: BASE_URL, fetch }) });
+    const boards = await client.boards.list();
+    expect(boards.map((b) => b.id)).toEqual(["1", "2"]);
+    expect(sent).toEqual(expected);
+  });
+
+  it("on the default stack", async () => {
+    const { sent, fetch } = movedFetch();
+    const client = createFizzyClient({ baseUrl: BASE_URL, accessToken: "t", fetch });
+    const boards = await client.boards.list();
+    expect(boards.map((b) => b.id)).toEqual(["1", "2"]);
+    expect(sent).toEqual(expected);
+  });
+
+  it("hands back the hop's URL from the default executor called directly", async () => {
+    const { fetch } = movedFetch();
+    const execute = defaultExecutor({ accessToken: "t", baseUrl: BASE_URL, fetch });
+    const response = await execute(hand({ url: `${BASE_URL}/boards.json` }));
+    expect(response.url).toBe(`${BASE_URL}/archive/boards.json`);
+  });
+});
