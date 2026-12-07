@@ -993,3 +993,37 @@ type retryURLHooks struct {
 func (h *retryURLHooks) OnRetry(_ context.Context, info RequestInfo, _ int, _ error) {
 	h.urls = append(h.urls, info.URL)
 }
+
+// With an app's executor installed, an absolute URL off the API origin is
+// refused as usage before the executor sees it, whether it comes through a
+// list method's path (buildURL) or reaches singleRequest directly (the
+// backstop, which runs ahead of the executor branch).
+func TestExecutorNeverSeesAnAbsoluteURLOffTheAPIOrigin(t *testing.T) {
+	for _, auth := range []string{"bearer", "cookie"} {
+		t.Run(auth, func(t *testing.T) {
+			var calls atomic.Int32
+			exec := ExecutorFunc(func(context.Context, *ExecutorRequest) (*http.Response, error) {
+				calls.Add(1)
+				return nil, errors.New("the executor was called")
+			})
+			tokens := &countingTokenProvider{}
+			opts := []ClientOption{WithExecutor(exec), WithMaxRetries(1)}
+			if auth == "cookie" {
+				opts = append(opts, WithAuthStrategy(&CookieAuth{TokenProvider: tokens}))
+			}
+			client := NewClient(&Config{BaseURL: execBase}, tokens, opts...)
+			foreign := "https://elsewhere.example/999/boards.json?sig=SECRETVALUE"
+
+			_, _, err := client.ForAccount("999").Boards().List(optionsContext("absolute"), foreign)
+			assertUsage(t, err)
+			_, err = client.doRequestURL(context.Background(), "GET", foreign, nil)
+			assertUsage(t, err)
+			if n := calls.Load(); n != 0 {
+				t.Fatalf("executor called %d times, want 0", n)
+			}
+			if tokens.calls != 0 {
+				t.Fatalf("token fetched %d times, want 0", tokens.calls)
+			}
+		})
+	}
+}
