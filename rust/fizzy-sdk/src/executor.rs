@@ -527,7 +527,10 @@ impl<E: RequestExecutor + ?Sized> RequestExecutor for Arc<E> {
 /// `execute`, the resilience hooks (breaker, bulkhead, rate limiter) included, so those go on
 /// that client. It sends the headers it is given as they are, and runs the request options'
 /// `configure` hook and hands their values to the transport. A cached read it revalidates
-/// comes back as the stored 200.
+/// comes back as the stored 200. An `If-None-Match` or `If-Modified-Since` among the
+/// headers it is given is the caller's own revalidation: the cache steps aside for it, and
+/// it goes along every same-origin redirect hop, where only the cache's validator is left
+/// behind.
 #[derive(Clone)]
 pub struct DefaultExecutor {
     pub(crate) client: Client,

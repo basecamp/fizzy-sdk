@@ -23,7 +23,7 @@ use crate::executor::{
 };
 use crate::http::header::{
     ACCEPT, AUTHORIZATION, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, COOKIE, ETAG, HeaderName,
-    IF_NONE_MATCH, LINK, USER_AGENT,
+    IF_MODIFIED_SINCE, IF_NONE_MATCH, LINK, USER_AGENT,
 };
 use crate::http::{
     Body, HeaderMap, HeaderValue, HttpClient, Method, Request, Response as HttpResponse, StatusCode,
@@ -1146,15 +1146,19 @@ impl Client {
     ) -> Result<Option<Answered>, Error> {
         let hooks = &self.shared.hooks;
         let attempt = backoff.attempt;
-        let request = self.prepare(operation, url, caller, cached).await?;
+        let built = self.prepare(operation, url, cached).await?;
+        // Whether the `If-None-Match` on it is the cache's, which a redirect leaves behind.
+        let validated = cached
+            .as_ref()
+            .is_some_and(|(_, entry)| !entry.etag.is_empty());
+        let base = (
+            built.method().clone(),
+            built.headers().clone(),
+            built.body().clone(),
+        );
+        let request = dressed(operation, caller, built)?;
         let only_if_cached = only_if_cached(request.headers());
-        // A `configure` hook may have moved the request within the origin; the answer is
-        // read, and its `Link` resolved, against where it actually went.
-        let target = if operation.options.has_configure() {
-            Url::parse(&request.uri().to_string())?
-        } else {
-            url.clone()
-        };
+        let target = moved_to(operation, url, &request)?;
         let info = RequestInfo {
             method: operation.method.clone(),
             url: target.clone(),
@@ -1162,7 +1166,10 @@ impl Client {
         };
         hooks.on_request_start(&info);
         let started = Instant::now();
-        let sent = self.transmit(operation, target, request).await;
+        // Boxed: the hop state it carries would grow every call's future past what the
+        // callers hold comfortably.
+        let sent =
+            Box::pin(self.transmit(operation, caller, target, (base, validated), request)).await;
         let duration = started.elapsed();
 
         let (final_url, response) = match sent {
@@ -1311,7 +1318,6 @@ impl Client {
         &self,
         operation: &Operation,
         url: &Url,
-        caller: &[(HeaderName, HeaderValue)],
         cached: &mut Option<(String, CachedResponse)>,
     ) -> Result<Request<Bytes>, Error> {
         let mut request = Request::builder()
@@ -1365,10 +1371,6 @@ impl Client {
             let validator = header_value(&entry.etag)?;
             request.headers_mut().insert(IF_NONE_MATCH, validator);
         }
-        // The caller's headers, then its hook, after the SDK's last word on the request.
-        if let Some(options) = operation.options.get() {
-            options.apply(caller, &mut request)?;
-        }
         Ok(request)
     }
 
@@ -1399,6 +1401,7 @@ impl Client {
         if operation.no_cache
             || operation.method != Method::GET
             || operation.options.steps_aside_cache()
+            || (operation.as_given && conditional(&operation.headers))
         {
             None
         } else {
@@ -1415,10 +1418,18 @@ impl Client {
     /// the transport adds of its own — somewhere they were never meant to go. A 301, 302
     /// or 303 turns anything but a GET or HEAD into a GET without its body; a 307 or 308
     /// keeps both.
+    ///
+    /// `base` is the request as the SDK built it, before the caller's options, and
+    /// whether its `If-None-Match` is the cache's. Each hop is built from it, then gets
+    /// the caller's headers and `configure` as the first did, so a caller's own
+    /// validator goes along, and the cache's, which belonged to the URL the request left,
+    /// does not.
     async fn transmit(
         &self,
         operation: &Operation,
+        caller: &[(HeaderName, HeaderValue)],
         mut url: Url,
+        (mut base, mut validated): (Outgoing, bool),
         mut request: Request<Bytes>,
     ) -> Result<(Url, HttpResponse<Body>), Error> {
         let mut hops = 0;
@@ -1426,11 +1437,6 @@ impl Client {
         // afresh for each request that carries it, a redirect that keeps the body included.
         let mut upload = operation.upload.as_ref();
         loop {
-            let outgoing = (
-                request.method().clone(),
-                request.headers().clone(),
-                request.body().clone(),
-            );
             let response = match upload {
                 Some(body) if body.as_bytes().is_none() => {
                     Box::pin(self.send_upload(operation, request, body)).await?
@@ -1481,12 +1487,19 @@ impl Client {
                         )
                         .retryable());
                     }
-                    request = redirected(outgoing, status, &next)?;
+                    let hop = redirected(base, validated, status, &next)?;
+                    validated = false;
+                    base = (
+                        hop.method().clone(),
+                        hop.headers().clone(),
+                        hop.body().clone(),
+                    );
                     // A 307 or 308 sends the body again; any other hop drops it.
                     if !matches!(status.as_u16(), 307 | 308) {
                         upload = None;
                     }
-                    url = next;
+                    request = dressed(operation, caller, hop)?;
+                    url = moved_to(operation, &next, &request)?;
                     hops += 1;
                 }
             }
@@ -1833,14 +1846,55 @@ fn redirect_target(url: &Url, response: &HttpResponse<Body>) -> Option<Url> {
     }
 }
 
-/// The request to send to `next`: the same one, reduced to a GET when the status asks for
-/// it, and without the cache validator, which belonged to the URL the request left.
+/// Whether headers handed to the default executor carry a conditional of their own: the
+/// caller's revalidation, which the cache steps aside for as it does for a caller's
+/// request-option headers, rather than replace its validator with the cache's and answer
+/// its 304 from an entry it never named.
+fn conditional(headers: &[(HeaderName, HeaderValue)]) -> bool {
+    headers
+        .iter()
+        .any(|(name, _)| *name == IF_NONE_MATCH || *name == IF_MODIFIED_SINCE)
+}
+
+/// A request as the SDK built it, before the caller's options: method, headers and body.
+type Outgoing = (Method, HeaderMap, Bytes);
+
+/// The request with the caller's headers, then its `configure` hook, after the SDK's last
+/// word on it — SPEC §13's order, on every request the call sends.
+fn dressed(
+    operation: &Operation,
+    caller: &[(HeaderName, HeaderValue)],
+    mut request: Request<Bytes>,
+) -> Result<Request<Bytes>, Error> {
+    if let Some(options) = operation.options.get() {
+        options.apply(caller, &mut request)?;
+    }
+    Ok(request)
+}
+
+/// Where a request is going: a `configure` hook may have moved it within the origin, and
+/// the answer is read, its `Link` and any `Location` resolved, against where it went.
+fn moved_to(operation: &Operation, url: &Url, request: &Request<Bytes>) -> Result<Url, Error> {
+    if operation.options.has_configure() {
+        Ok(Url::parse(&request.uri().to_string())?)
+    } else {
+        Ok(url.clone())
+    }
+}
+
+/// The request to send to `next`, from the one the SDK built for the hop before: the same,
+/// reduced to a GET when the status asks for it, and without the cache's validator
+/// (`validated`), which belonged to the URL the request left. A validator that is not the
+/// cache's is the caller's own and goes along.
 fn redirected(
-    (method, mut headers, body): (Method, HeaderMap, Bytes),
+    (method, mut headers, body): Outgoing,
+    validated: bool,
     status: StatusCode,
     next: &Url,
 ) -> Result<Request<Bytes>, Error> {
-    headers.remove(IF_NONE_MATCH);
+    if validated {
+        headers.remove(IF_NONE_MATCH);
+    }
     let keeps_method = method == Method::GET
         || method == Method::HEAD
         || status == StatusCode::TEMPORARY_REDIRECT
@@ -2025,6 +2079,22 @@ mod tests {
         assert_eq!(sent[0].0, Method::GET);
         assert_eq!(sent[0].1, "https://fizzy.test/my/identity.json");
         assert_eq!(sent[0].2[AUTHORIZATION], "Bearer secret");
+    }
+
+    #[test]
+    fn a_redirect_leaves_the_caches_validator_behind_and_keeps_anyone_elses() {
+        let next = Url::parse("https://fizzy.test/999/boards/2").unwrap();
+        let outgoing = || {
+            let mut headers = HeaderMap::new();
+            headers.insert(IF_NONE_MATCH, HeaderValue::from_static("\"v1\""));
+            (Method::GET, headers, Bytes::new())
+        };
+        // Not the cache's (a caller's, or one a default executor was handed): it goes along.
+        let kept = redirected(outgoing(), false, StatusCode::FOUND, &next).unwrap();
+        assert_eq!(kept.headers().get(IF_NONE_MATCH).unwrap(), "\"v1\"");
+        // The cache's belonged to the URL the request left.
+        let dropped = redirected(outgoing(), true, StatusCode::FOUND, &next).unwrap();
+        assert!(dropped.headers().get(IF_NONE_MATCH).is_none());
     }
 
     #[tokio::test]
