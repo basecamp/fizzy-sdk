@@ -208,8 +208,8 @@ Each operation carries its own retry policy from the model — how many attempts
 base delay, which statuses to resend on — and the client follows it on the first request and on
 every page after. `Retry-After` is honored, in seconds or as an HTTP date, up to
 `max_retry_after`. A `POST` is never resent unless the model marks the operation idempotent; a
-raw call can say so with `RequestOptions::idempotent`, or opt out with
-`RequestOptions::no_retry`. Retries back off exponentially with jitter. On the builder,
+raw call can say so with `RetryOptions::idempotent`, or opt out with
+`RetryOptions::no_retry`. Retries back off exponentially with jitter. On the builder,
 `max_attempts` is a ceiling over every route's budget (3 by default, counting the first
 request), `max_delay` caps every backoff, a route's first one included (set it below `base_delay` and
 the first wait shrinks to it) — a `Retry-After` the server sends is honored as is, up to

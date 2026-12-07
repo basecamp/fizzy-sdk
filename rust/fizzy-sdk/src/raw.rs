@@ -7,7 +7,7 @@
 use serde::Serialize;
 use url::Url;
 
-use crate::client::{AccountClient, Client, RequestOptions, Response};
+use crate::client::{AccountClient, Client, Response, RetryOptions};
 use crate::error::Error;
 use crate::http::Method;
 use crate::operation::Operation;
@@ -20,14 +20,14 @@ impl Client {
     }
 
     /// Reads a path under options of the caller's own.
-    pub async fn get_with(&self, path: &str, options: &RequestOptions) -> Result<Response, Error> {
+    pub async fn get_with(&self, path: &str, options: &RetryOptions) -> Result<Response, Error> {
         self.execute(options.apply(self.raw(Method::GET, path)?))
             .await
     }
 
     /// Posts a JSON body. Sent once unless the options say the call is idempotent.
     pub async fn post(&self, path: &str, body: &impl Serialize) -> Result<Response, Error> {
-        self.send_json(Method::POST, path, body, &RequestOptions::default())
+        self.send_json(Method::POST, path, body, &RetryOptions::default())
             .await
     }
 
@@ -36,14 +36,14 @@ impl Client {
         &self,
         path: &str,
         body: &impl Serialize,
-        options: &RequestOptions,
+        options: &RetryOptions,
     ) -> Result<Response, Error> {
         self.send_json(Method::POST, path, body, options).await
     }
 
     /// Puts a JSON body.
     pub async fn put(&self, path: &str, body: &impl Serialize) -> Result<Response, Error> {
-        self.send_json(Method::PUT, path, body, &RequestOptions::default())
+        self.send_json(Method::PUT, path, body, &RetryOptions::default())
             .await
     }
 
@@ -52,14 +52,14 @@ impl Client {
         &self,
         path: &str,
         body: &impl Serialize,
-        options: &RequestOptions,
+        options: &RetryOptions,
     ) -> Result<Response, Error> {
         self.send_json(Method::PUT, path, body, options).await
     }
 
     /// Patches with a JSON body.
     pub async fn patch(&self, path: &str, body: &impl Serialize) -> Result<Response, Error> {
-        self.send_json(Method::PATCH, path, body, &RequestOptions::default())
+        self.send_json(Method::PATCH, path, body, &RetryOptions::default())
             .await
     }
 
@@ -68,7 +68,7 @@ impl Client {
         &self,
         path: &str,
         body: &impl Serialize,
-        options: &RequestOptions,
+        options: &RetryOptions,
     ) -> Result<Response, Error> {
         self.send_json(Method::PATCH, path, body, options).await
     }
@@ -79,11 +79,7 @@ impl Client {
     }
 
     /// Deletes a path under options of the caller's own.
-    pub async fn delete_with(
-        &self,
-        path: &str,
-        options: &RequestOptions,
-    ) -> Result<Response, Error> {
+    pub async fn delete_with(&self, path: &str, options: &RetryOptions) -> Result<Response, Error> {
         self.execute(options.apply(self.raw(Method::DELETE, path)?))
             .await
     }
@@ -127,7 +123,7 @@ impl Client {
         method: Method,
         path: &str,
         body: &impl Serialize,
-        options: &RequestOptions,
+        options: &RetryOptions,
     ) -> Result<Response, Error> {
         let mut operation = self.raw(method, path)?;
         operation.json(body)?;
@@ -142,7 +138,7 @@ impl AccountClient {
     }
 
     /// Reads a path under the account, with options of the caller's own.
-    pub async fn get_with(&self, path: &str, options: &RequestOptions) -> Result<Response, Error> {
+    pub async fn get_with(&self, path: &str, options: &RetryOptions) -> Result<Response, Error> {
         self.client().get_with(&self.scoped(path), options).await
     }
 
@@ -156,7 +152,7 @@ impl AccountClient {
         &self,
         path: &str,
         body: &impl Serialize,
-        options: &RequestOptions,
+        options: &RetryOptions,
     ) -> Result<Response, Error> {
         self.client()
             .post_with(&self.scoped(path), body, options)
@@ -173,7 +169,7 @@ impl AccountClient {
         &self,
         path: &str,
         body: &impl Serialize,
-        options: &RequestOptions,
+        options: &RetryOptions,
     ) -> Result<Response, Error> {
         self.client()
             .put_with(&self.scoped(path), body, options)
@@ -190,7 +186,7 @@ impl AccountClient {
         &self,
         path: &str,
         body: &impl Serialize,
-        options: &RequestOptions,
+        options: &RetryOptions,
     ) -> Result<Response, Error> {
         self.client()
             .patch_with(&self.scoped(path), body, options)
@@ -203,11 +199,7 @@ impl AccountClient {
     }
 
     /// Deletes a path under the account, with options of the caller's own.
-    pub async fn delete_with(
-        &self,
-        path: &str,
-        options: &RequestOptions,
-    ) -> Result<Response, Error> {
+    pub async fn delete_with(&self, path: &str, options: &RetryOptions) -> Result<Response, Error> {
         self.client().delete_with(&self.scoped(path), options).await
     }
 

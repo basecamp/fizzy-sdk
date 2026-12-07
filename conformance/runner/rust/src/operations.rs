@@ -9,7 +9,7 @@ use std::time::Duration;
 use fizzy_sdk::http::Method;
 use fizzy_sdk::routes::{Pagination, Route};
 use fizzy_sdk::{
-    AccountClient, Client, ClientBuilder, Config, Error, Page, RequestOptions, Response,
+    AccountClient, Client, ClientBuilder, Config, Error, Page, Response, RetryOptions,
     StaticTokenProvider, routes,
 };
 use serde_json::Value;
@@ -228,7 +228,7 @@ async fn dispatch(client: &Client, case: &TestCase) -> Result<Outcome, Error> {
 
     // The behavior model's contract exceptions, as the Go runner applies them: a
     // non-POST with no retry policy opts out, an idempotent POST opts in.
-    let mut options = RequestOptions::new();
+    let mut options = RetryOptions::new();
     if route.retry.is_none() && method != Method::POST {
         options = options.no_retry();
     }
@@ -424,7 +424,7 @@ async fn bodiless(
     client: &Client,
     method: Method,
     full_path: &str,
-    options: &RequestOptions,
+    options: &RetryOptions,
 ) -> Result<Response, Error> {
     let mut operation = client.request(method, full_path);
     if options.idempotent {

@@ -229,29 +229,31 @@ impl Response {
     }
 }
 
-/// How a raw call is sent, where the defaults are not what the caller wants.
+/// How a raw call is retried, where the defaults are not what the caller wants. These are
+/// the SDK's own retry knobs for the raw verbs (`get_with`, `post_with`, ...), read by its
+/// retry loop; per-call options for the transport are [`crate::RequestOptions`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct RequestOptions {
+pub struct RetryOptions {
     /// Send once, whatever the method.
     pub no_retry: bool,
     /// Resend a POST the way a GET is resent.
     pub idempotent: bool,
 }
 
-impl RequestOptions {
+impl RetryOptions {
     /// The defaults: everything but a POST is retried.
-    pub fn new() -> RequestOptions {
-        RequestOptions::default()
+    pub fn new() -> RetryOptions {
+        RetryOptions::default()
     }
 
     /// Send once.
-    pub fn no_retry(mut self) -> RequestOptions {
+    pub fn no_retry(mut self) -> RetryOptions {
         self.no_retry = true;
         self
     }
 
     /// Treat the call as safe to resend.
-    pub fn idempotent(mut self) -> RequestOptions {
+    pub fn idempotent(mut self) -> RetryOptions {
         self.idempotent = true;
         self
     }

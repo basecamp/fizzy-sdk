@@ -6,6 +6,10 @@ what a Rust consumer needs to know before upgrading.
 
 ## Unreleased
 
+- **Breaking:** the raw verbs' retry knobs, `RequestOptions { no_retry, idempotent }`, are
+  renamed `RetryOptions` (same fields, same `new()`/`no_retry()`/`idempotent()`), and
+  `get_with`/`post_with`/`put_with`/`patch_with`/`delete_with` take `&RetryOptions`.
+  The name `RequestOptions` now means per-call request options (below).
 - A field is an instant (`DateTime`) when `openapi.json` says `format: date-time`,
   not because its name ends in `_at`. Every field that was `DateTime` still is, the
   request bodies' `created_at`/`last_active_at` included: the spec now marks those
