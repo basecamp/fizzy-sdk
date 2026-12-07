@@ -480,8 +480,9 @@ impl ClientBuilder {
     ///
     /// Credentials given beside an executor are accepted and never used: the executor
     /// authenticates. [`ClientBuilder::http_client`] or [`ClientBuilder::cache`] beside one
-    /// is refused at [`ClientBuilder::build`], since both belong to the default stack, and
-    /// `config.cache_enabled` is not read. To keep the SDK's own stack and wrap it, take it
+    /// is refused at [`ClientBuilder::build`], since both belong to the default stack, and so
+    /// is `config.cache_enabled` set to `true` (`FIZZY_CACHE_ENABLED` through
+    /// [`Config::with_env`](crate::Config::with_env) included). To keep the SDK's own stack and wrap it, take it
     /// from another client with [`Client::default_executor`].
     pub fn executor(mut self, executor: impl RequestExecutor + 'static) -> ClientBuilder {
         self.executor = Some(Arc::new(executor));
@@ -551,6 +552,11 @@ impl ClientBuilder {
         if self.cache.is_some() {
             return Err(Error::usage(
                 "a client with a request executor takes no response cache: the cache belongs to the default executor",
+            ));
+        }
+        if self.config.cache_enabled {
+            return Err(Error::usage(
+                "a client with a request executor takes no response cache: config.cache_enabled turns on the default executor's cache; leave it off beside an executor",
             ));
         }
         let base_url = parse_base_url(&self.config.base_url)?;

@@ -343,7 +343,8 @@ the SDK maps its own. A status outside 200–599 is refused as `usage`. A 304 yo
 `api_error`, because the client sent no validator; an executor that revalidates answers with
 its stored 200. A request options `configure` hook is refused, since the executor builds its own
 request. Cancellation is dropping the future. `ClientBuilder::http_client` or
-`ClientBuilder::cache` beside an executor is refused at `build`.
+`ClientBuilder::cache` beside an executor is refused at `build`, and so is
+`Config::cache_enabled` set to `true` (`FIZZY_CACHE_ENABLED` through `Config::with_env` too).
 
 `Client::default_executor()` hands out a client's own stack (credentials, retries, redirects,
 `ETag` cache, `HttpClient`), with none of its hooks, so an executor can wrap it. The resilience

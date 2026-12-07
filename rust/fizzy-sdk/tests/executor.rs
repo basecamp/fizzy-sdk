@@ -320,6 +320,21 @@ fn construction_refuses_an_http_client_or_a_cache_beside_an_executor_and_needs_n
 }
 
 #[test]
+fn construction_refuses_config_cache_enabled_beside_an_executor() {
+    let executor = AppExecutor::answering(vec![]);
+    let error = Client::builder(config().with_cache_enabled(true))
+        .executor(executor.clone())
+        .build()
+        .unwrap_err();
+    assert_eq!(error.code(), ErrorCode::Usage);
+    assert!(error.message().contains("cache_enabled"), "{error}");
+    let client = Client::builder(config().with_cache_enabled(false))
+        .executor(executor)
+        .build();
+    assert!(client.is_ok());
+}
+
+#[test]
 fn upload_progress_is_the_executors_declaration_and_the_default_stacks_true() {
     let quiet = Client::builder(config())
         .executor(AppExecutor::answering(vec![]))
