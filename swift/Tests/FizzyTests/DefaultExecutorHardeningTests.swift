@@ -111,6 +111,7 @@ struct DefaultExecutorHardeningTests {
         ["Authorization": "Bearer B"],
         ["if-none-match": "\"b\""],
         ["If-Modified-Since": "Mon, 07 Dec 2026 00:00:00 GMT"],
+        ["Cookie": "session_token=B", "If-None-Match": "\"b\""],
     ]
 
     @Test(arguments: identityOrValidator)
@@ -200,6 +201,44 @@ struct DefaultExecutorHardeningTests {
         #expect(throws: CancellationError.self) { try result.get() }
         // Give a stray second attempt the chance to show itself.
         try await Task.sleep(nanoseconds: 50_000_000)
+        #expect(hooks.events == ["start 1", "end 1", "retry 1"])
+        #expect(t.sent.count == 1)
+    }
+
+    /// Swallows cancellation on its second run (a token refresh that ignores
+    /// it) until the test opens the gate.
+    final class StubbornReauth: AuthStrategy, @unchecked Sendable {
+        private let lock = NSLock()
+        private var runs = 0, open = false
+        var entered: Bool { lock.withLock { runs >= 2 } }
+        func release() { lock.withLock { open = true } }
+        func authenticate(_ request: inout URLRequest) async throws {
+            let run = lock.withLock { runs += 1; return runs }
+            request.setValue("Bearer secret", forHTTPHeaderField: "Authorization")
+            guard run >= 2 else { return }
+            while !lock.withLock({ open }) {
+                try? await Task.sleep(nanoseconds: 1_000_000)
+                await Task.yield()
+            }
+        }
+    }
+
+    @Test func cancellationDuringReauthenticationBeforeARetryStartsNoOtherAttempt() async throws {
+        let hooks = Lifecycle()
+        let auth = StubbornReauth()
+        let t = Recorder { n, _ in n == 1 ? RequestOptionsTests.ok(Data(), status: 503) : RequestOptionsTests.ok() }
+        let inner = DefaultExecutor(auth: auth, userAgent: "test-suite", hooks: hooks, transport: t)
+        let request = Self.request(
+            "https://fizzy.do/999/boards/1",
+            retryPolicy: RetryConfig(maxAttempts: 3, baseDelayMs: 1, backoff: .constant, retryOn: [503]))
+        let task = Task { try await inner.execute(request) }
+        let deadline = Date().addingTimeInterval(10)
+        while !auth.entered, Date() < deadline { try await Task.sleep(nanoseconds: 2_000_000) }
+        #expect(auth.entered, "the retry's re-authentication began")
+        task.cancel()
+        auth.release()
+        let result = await task.result
+        #expect(throws: CancellationError.self) { try result.get() }
         #expect(hooks.events == ["start 1", "end 1", "retry 1"])
         #expect(t.sent.count == 1)
     }
