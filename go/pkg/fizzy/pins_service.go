@@ -9,7 +9,7 @@ import (
 
 // List returns pins.
 func (s *PinsService) List(ctx context.Context) ([]generated.Card, *Response, error) {
-	resp, err := s.client.Get(ctx, "/my/pins.json")
+	resp, err := s.client.Get(withOperation(ctx, "ListPins"), "/my/pins.json")
 	if err != nil {
 		return nil, nil, err
 	}

@@ -27,20 +27,25 @@ const (
 	CodeAPI        = "api_error"
 	CodeValidation = "validation"
 	CodeAmbiguous  = "ambiguous"
+	// CodeCacheMiss is a cache-only read that found nothing: a request
+	// executor's ErrCacheMiss, or a 504 answering a request whose
+	// Cache-Control carries only-if-cached. Never retryable.
+	CodeCacheMiss = "cache_miss"
 )
 
 // Exit codes for CLI tools.
 const (
-	ExitOK         = 0 // Success
-	ExitUsage      = 1 // Invalid arguments or flags
-	ExitNotFound   = 2 // Resource not found
-	ExitAuth       = 3 // Not authenticated
-	ExitForbidden  = 4 // Access denied (scope issue)
-	ExitRateLimit  = 5 // Rate limited (429)
-	ExitNetwork    = 6 // Connection/DNS/timeout error
-	ExitAPI        = 7 // Server returned error
-	ExitAmbiguous  = 8 // Multiple matches for name
-	ExitValidation = 9 // Validation error (422)
+	ExitOK         = 0  // Success
+	ExitUsage      = 1  // Invalid arguments or flags
+	ExitNotFound   = 2  // Resource not found
+	ExitAuth       = 3  // Not authenticated
+	ExitForbidden  = 4  // Access denied (scope issue)
+	ExitRateLimit  = 5  // Rate limited (429)
+	ExitNetwork    = 6  // Connection/DNS/timeout error
+	ExitAPI        = 7  // Server returned error
+	ExitAmbiguous  = 8  // Multiple matches for name
+	ExitValidation = 9  // Validation error (422)
+	ExitCacheMiss  = 11 // A cache-only read found nothing (basecamp-sdk's code)
 )
 
 // Error is a structured error with code, message, and optional hint.
@@ -93,6 +98,8 @@ func ExitCodeFor(code string) int {
 		return ExitValidation
 	case CodeAmbiguous:
 		return ExitAmbiguous
+	case CodeCacheMiss:
+		return ExitCacheMiss
 	default:
 		return ExitAPI
 	}

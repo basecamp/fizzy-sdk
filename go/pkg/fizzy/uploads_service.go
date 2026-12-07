@@ -9,7 +9,7 @@ import (
 
 // CreateDirectUpload creates an upload.
 func (s *UploadsService) CreateDirectUpload(ctx context.Context, req *generated.CreateDirectUploadRequest) (*generated.DirectUpload, *Response, error) {
-	resp, err := s.client.Post(ctx, "/rails/active_storage/direct_uploads", req)
+	resp, err := s.client.Post(withOperation(ctx, "CreateDirectUpload"), "/rails/active_storage/direct_uploads", req)
 	if err != nil {
 		return nil, nil, err
 	}

@@ -10,19 +10,19 @@ import (
 
 // ConfirmEmailAddressChange performs the ConfirmEmailAddressChange operation on a user.
 func (s *UsersService) ConfirmEmailAddressChange(ctx context.Context, userID string, emailAddressToken string) (*Response, error) {
-	resp, err := s.client.Post(ctx, fmt.Sprintf("/users/%s/email_addresses/%s/confirmation.json", userID, emailAddressToken), nil)
+	resp, err := s.client.Post(withOperation(ctx, "ConfirmEmailAddressChange"), fmt.Sprintf("/users/%s/email_addresses/%s/confirmation.json", userID, emailAddressToken), nil)
 	return resp, err
 }
 
 // CreatePushSubscription creates a push subscription.
 func (s *UsersService) CreatePushSubscription(ctx context.Context, userID string, req *generated.CreatePushSubscriptionRequest) (*Response, error) {
-	resp, err := s.client.Post(ctx, fmt.Sprintf("/users/%s/push_subscriptions.json", userID), req)
+	resp, err := s.client.Post(withOperation(ctx, "CreatePushSubscription"), fmt.Sprintf("/users/%s/push_subscriptions.json", userID), req)
 	return resp, err
 }
 
 // CreateUserDataExport creates a user data export.
 func (s *UsersService) CreateUserDataExport(ctx context.Context, userID string) (*generated.DataExport, *Response, error) {
-	resp, err := s.client.Post(ctx, fmt.Sprintf("/users/%s/data_exports.json", userID), nil)
+	resp, err := s.client.Post(withOperation(ctx, "CreateUserDataExport"), fmt.Sprintf("/users/%s/data_exports.json", userID), nil)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -35,22 +35,22 @@ func (s *UsersService) CreateUserDataExport(ctx context.Context, userID string) 
 
 // Deactivate performs the Deactivate operation on a user.
 func (s *UsersService) Deactivate(ctx context.Context, userID string) (*Response, error) {
-	return s.client.Delete(ctx, fmt.Sprintf("/users/%s", userID))
+	return s.client.Delete(withOperation(ctx, "DeactivateUser"), fmt.Sprintf("/users/%s", userID))
 }
 
 // DeletePushSubscription deletes a push subscription.
 func (s *UsersService) DeletePushSubscription(ctx context.Context, userID string, pushSubscriptionID string) (*Response, error) {
-	return s.client.Delete(ctx, fmt.Sprintf("/users/%s/push_subscriptions/%s", userID, pushSubscriptionID))
+	return s.client.Delete(withOperation(ctx, "DeletePushSubscription"), fmt.Sprintf("/users/%s/push_subscriptions/%s", userID, pushSubscriptionID))
 }
 
 // DeleteAvatar deletes an avatar.
 func (s *UsersService) DeleteAvatar(ctx context.Context, userID string) (*Response, error) {
-	return s.client.Delete(ctx, fmt.Sprintf("/users/%s/avatar", userID))
+	return s.client.Delete(withOperation(ctx, "DeleteUserAvatar"), fmt.Sprintf("/users/%s/avatar", userID))
 }
 
 // Get returns a user.
 func (s *UsersService) Get(ctx context.Context, userID string) (*generated.User, *Response, error) {
-	resp, err := s.client.Get(ctx, fmt.Sprintf("/users/%s", userID))
+	resp, err := s.client.Get(withOperation(ctx, "GetUser"), fmt.Sprintf("/users/%s", userID))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -63,7 +63,7 @@ func (s *UsersService) Get(ctx context.Context, userID string) (*generated.User,
 
 // GetUserDataExport returns a user data export.
 func (s *UsersService) GetUserDataExport(ctx context.Context, userID string, exportID string) (*generated.DataExport, *Response, error) {
-	resp, err := s.client.Get(ctx, fmt.Sprintf("/users/%s/data_exports/%s", userID, exportID))
+	resp, err := s.client.Get(withOperation(ctx, "GetUserDataExport"), fmt.Sprintf("/users/%s/data_exports/%s", userID, exportID))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -79,7 +79,7 @@ func (s *UsersService) List(ctx context.Context, path string) ([]generated.User,
 	if path == "" {
 		path = "/users.json"
 	}
-	resp, err := s.client.Get(ctx, path)
+	resp, err := s.client.Get(withOperation(ctx, "ListUsers"), path)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -113,13 +113,13 @@ func (s *UsersService) ListPage(ctx context.Context, path string, continuation s
 
 // RequestEmailAddressChange performs the RequestEmailAddressChange operation on a user.
 func (s *UsersService) RequestEmailAddressChange(ctx context.Context, userID string, req *generated.RequestEmailAddressChangeRequest) (*Response, error) {
-	resp, err := s.client.Post(ctx, fmt.Sprintf("/users/%s/email_addresses.json", userID), req)
+	resp, err := s.client.Post(withOperation(ctx, "RequestEmailAddressChange"), fmt.Sprintf("/users/%s/email_addresses.json", userID), req)
 	return resp, err
 }
 
 // Update updates a user.
 func (s *UsersService) Update(ctx context.Context, userID string, req *generated.UpdateUserRequest) (*generated.User, *Response, error) {
-	resp, err := s.client.Patch(ctx, fmt.Sprintf("/users/%s", userID), req)
+	resp, err := s.client.Patch(withOperation(ctx, "UpdateUser"), fmt.Sprintf("/users/%s", userID), req)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -132,6 +132,6 @@ func (s *UsersService) Update(ctx context.Context, userID string, req *generated
 
 // UpdateRole updates a role.
 func (s *UsersService) UpdateRole(ctx context.Context, userID string, req *generated.UpdateUserRoleRequest) (*Response, error) {
-	resp, err := s.client.Patch(ctx, fmt.Sprintf("/users/%s/role.json", userID), req)
+	resp, err := s.client.Patch(withOperation(ctx, "UpdateUserRole"), fmt.Sprintf("/users/%s/role.json", userID), req)
 	return resp, err
 }

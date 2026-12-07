@@ -10,13 +10,13 @@ import (
 
 // BulkRead performs the BulkRead operation on a notification.
 func (s *NotificationsService) BulkRead(ctx context.Context, req *generated.BulkReadNotificationsRequest) (*Response, error) {
-	resp, err := s.client.Post(ctx, "/notifications/bulk_reading.json", req)
+	resp, err := s.client.Post(withOperation(ctx, "BulkReadNotifications"), "/notifications/bulk_reading.json", req)
 	return resp, err
 }
 
 // GetSettings returns settings.
 func (s *NotificationsService) GetSettings(ctx context.Context) (*generated.NotificationSettings, *Response, error) {
-	resp, err := s.client.Get(ctx, "/notifications/settings.json")
+	resp, err := s.client.Get(withOperation(ctx, "GetNotificationSettings"), "/notifications/settings.json")
 	if err != nil {
 		return nil, nil, err
 	}
@@ -35,7 +35,7 @@ func (s *NotificationsService) GetTray(ctx context.Context, includeRead *bool) (
 		path += fmt.Sprintf("%sinclude_read=%t", sep, *includeRead)
 		sep = "&"
 	}
-	resp, err := s.client.Get(ctx, path)
+	resp, err := s.client.Get(withOperation(ctx, "GetNotificationTray"), path)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -51,7 +51,7 @@ func (s *NotificationsService) List(ctx context.Context, path string) ([]generat
 	if path == "" {
 		path = "/notifications.json"
 	}
-	resp, err := s.client.Get(ctx, path)
+	resp, err := s.client.Get(withOperation(ctx, "ListNotifications"), path)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -85,17 +85,17 @@ func (s *NotificationsService) ListPage(ctx context.Context, path string, contin
 
 // Read performs the Read operation on a notification.
 func (s *NotificationsService) Read(ctx context.Context, notificationID string) (*Response, error) {
-	resp, err := s.client.Post(WithIdempotent(ctx), fmt.Sprintf("/notifications/%s/reading.json", notificationID), nil)
+	resp, err := s.client.Post(WithIdempotent(withOperation(ctx, "ReadNotification")), fmt.Sprintf("/notifications/%s/reading.json", notificationID), nil)
 	return resp, err
 }
 
 // Unread performs the Unread operation on a notification.
 func (s *NotificationsService) Unread(ctx context.Context, notificationID string) (*Response, error) {
-	return s.client.Delete(ctx, fmt.Sprintf("/notifications/%s/reading.json", notificationID))
+	return s.client.Delete(withOperation(ctx, "UnreadNotification"), fmt.Sprintf("/notifications/%s/reading.json", notificationID))
 }
 
 // UpdateSettings updates settings.
 func (s *NotificationsService) UpdateSettings(ctx context.Context, req *generated.UpdateNotificationSettingsRequest) (*Response, error) {
-	resp, err := s.client.Patch(ctx, "/notifications/settings.json", req)
+	resp, err := s.client.Patch(withOperation(ctx, "UpdateNotificationSettings"), "/notifications/settings.json", req)
 	return resp, err
 }
