@@ -877,3 +877,118 @@ async fn cancellation_is_the_dropped_future() {
     .await;
     assert!(outcome.is_err());
 }
+
+/// A cached board at `/999/boards/b1` that now redirects to `b2`, which answers 304 only to
+/// the caller's own validator.
+async fn redirecting_to_a_callers_304() -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/999/boards/b1"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("etag", "\"v1\"")
+                .set_body_string(BOARD),
+        )
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/999/boards/b1"))
+        .respond_with(ResponseTemplate::new(302).insert_header("location", "/999/boards/b2"))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/999/boards/b2"))
+        .and(header("if-none-match", "\"mine\""))
+        .respond_with(ResponseTemplate::new(304))
+        .mount(&server)
+        .await;
+    server
+}
+
+/// The validators each request after the priming read carried, and where they went.
+async fn validators_after_priming(server: &MockServer) -> Vec<(String, Option<String>)> {
+    let received = server.received_requests().await.unwrap();
+    assert_eq!(
+        received.len(),
+        3,
+        "a priming read, then a redirect and its hop"
+    );
+    assert!(received[0].headers.get("if-none-match").is_none());
+    received[1..]
+        .iter()
+        .map(|request| {
+            (
+                request.url.path().to_string(),
+                request
+                    .headers
+                    .get("if-none-match")
+                    .map(|value| value.to_str().unwrap().to_string()),
+            )
+        })
+        .collect()
+}
+
+fn mine_on_both_hops() -> Vec<(String, Option<String>)> {
+    vec![
+        ("/999/boards/b1".to_string(), Some("\"mine\"".to_string())),
+        ("/999/boards/b2".to_string(), Some("\"mine\"".to_string())),
+    ]
+}
+
+#[tokio::test]
+async fn a_callers_validator_goes_along_a_redirect_through_a_wrapped_default_executor() {
+    let server = redirecting_to_a_callers_304().await;
+    let own = quick_builder(&server.uri())
+        .cache(InMemoryCache::new())
+        .build()
+        .unwrap();
+    // Primes the default executor's cache, which the caller's validator then steps aside.
+    own.for_account("999")
+        .unwrap()
+        .boards()
+        .get("b1")
+        .await
+        .unwrap();
+    let account = Client::builder(Config::default().with_base_url(server.uri()))
+        .executor(own.default_executor().unwrap())
+        .build()
+        .unwrap()
+        .for_account("999")
+        .unwrap()
+        .with_request_options(RequestOptions::new().header("If-None-Match", "\"mine\""));
+    let error = account.boards().get("b1").await.unwrap_err();
+    // The 304 answers the caller's own validator, so it reaches the caller as it is.
+    assert_eq!(error.http_status(), Some(304));
+    assert_eq!(validators_after_priming(&server).await, mine_on_both_hops());
+}
+
+#[tokio::test]
+async fn a_validator_handed_to_the_default_executor_goes_along_a_redirect() {
+    let server = redirecting_to_a_callers_304().await;
+    let executor = quick_builder(&server.uri())
+        .cache(InMemoryCache::new())
+        .build()
+        .unwrap()
+        .default_executor()
+        .unwrap();
+    let url: url::Url = format!("{}/999/boards/b1", server.uri()).parse().unwrap();
+    let primed = executor
+        .execute(ExecutorRequest::new(
+            info("GetBoard"),
+            Method::GET,
+            url.clone(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(primed.status, StatusCode::OK);
+    // In the request's own headers, with no request options: still the caller's, so the
+    // cache neither replaces it nor answers the 304 from its entry.
+    let mut request = ExecutorRequest::new(info("GetBoard"), Method::GET, url);
+    request
+        .headers
+        .insert("if-none-match", HeaderValue::from_static("\"mine\""));
+    let answer = executor.execute(request).await.unwrap();
+    assert_eq!(answer.status, StatusCode::NOT_MODIFIED);
+    assert_eq!(validators_after_priming(&server).await, mine_on_both_hops());
+}

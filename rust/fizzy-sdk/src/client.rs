@@ -23,7 +23,7 @@ use crate::executor::{
 };
 use crate::http::header::{
     ACCEPT, AUTHORIZATION, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, COOKIE, ETAG, HeaderName,
-    IF_NONE_MATCH, LINK, USER_AGENT,
+    IF_MODIFIED_SINCE, IF_NONE_MATCH, LINK, USER_AGENT,
 };
 use crate::http::{
     Body, HeaderMap, HeaderValue, HttpClient, Method, Request, Response as HttpResponse, StatusCode,
@@ -1401,6 +1401,7 @@ impl Client {
         if operation.no_cache
             || operation.method != Method::GET
             || operation.options.steps_aside_cache()
+            || (operation.as_given && conditional(&operation.headers))
         {
             None
         } else {
@@ -1790,6 +1791,16 @@ fn redirect_target(url: &Url, response: &HttpResponse<Body>) -> Option<Url> {
     } else {
         None
     }
+}
+
+/// Whether headers handed to the default executor carry a conditional of their own: the
+/// caller's revalidation, which the cache steps aside for as it does for a caller's
+/// request-option headers, rather than replace its validator with the cache's and answer
+/// its 304 from an entry it never named.
+fn conditional(headers: &[(HeaderName, HeaderValue)]) -> bool {
+    headers
+        .iter()
+        .any(|(name, _)| *name == IF_NONE_MATCH || *name == IF_MODIFIED_SINCE)
 }
 
 /// A request as the SDK built it, before the caller's options: method, headers and body.
