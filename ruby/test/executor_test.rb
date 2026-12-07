@@ -865,6 +865,64 @@ class FizzyExecutorTest < Minitest::Test
     end
   end
 
+  # A non-idempotent request is sent once, whatever policy it carries: a
+  # lost answer to a write must not repeat the write.
+  def test_the_default_executor_sends_a_non_idempotent_request_once_whatever_its_policy
+    with_webmock do
+      stub_request(:post, "#{BASE}/1/x.json").to_return({ status: 503, headers: { "Retry-After" => "0" } }, { status: 200, body: "{}" })
+      policy = Fizzy::RetryPolicy.for(retried: true, cap: 3)
+      request = Fizzy::ExecutorRequest.new(method: "POST", url: "#{BASE}/1/x.json", idempotent: false,
+        retry_policy: policy, body: Fizzy::RequestBody.bytes("{}", content_type: "application/json"))
+
+      assert_equal 503, default_executor.call(request).status
+      assert_requested(:post, "#{BASE}/1/x.json", times: 1)
+    end
+  end
+
+  # A streamed body is retried as any idempotent request is when it can be
+  # opened again; one that cannot (an IO that cannot seek back) is sent once.
+  def test_the_default_executor_retries_an_idempotent_reopenable_stream
+    with_webmock do
+      bodies = []
+      stub_request(:put, "#{BASE}/1/up").to_return do |req|
+        bodies << req.body
+        bodies.size == 1 ? { status: 503, headers: { "Retry-After" => "0" } } : { status: 200, body: "{}" }
+      end
+      opens = 0
+      body = Fizzy::RequestBody.stream(length: 6) { opens += 1; StringIO.new("abcdef") }
+      request = Fizzy::ExecutorRequest.new(method: "PUT", url: "#{BASE}/1/up", idempotent: true, body: body,
+        headers: { "Content-Type" => "text/plain" })
+
+      assert_equal 200, default_executor.call(request).status
+      assert_equal %w[abcdef abcdef], bodies
+      assert_equal 2, opens
+
+      bodies.clear
+      reader, writer = IO.pipe
+      writer.write("abcdef")
+      writer.close
+      once = request.with(body: Fizzy::RequestBody.coerce(reader))
+      assert_equal 503, default_executor.call(once).status
+      assert_equal 1, bodies.size
+    ensure
+      reader&.close
+    end
+  end
+
+  # A retried stream still answers an only-if-cached 504 once: that is the
+  # cache's "nothing stored", never retried.
+  def test_the_default_executor_answers_a_streamed_only_if_cached_504_once
+    with_webmock do
+      stub_request(:put, "#{BASE}/1/up").to_return(status: 504, body: "{}")
+      body = Fizzy::RequestBody.stream(length: 6) { StringIO.new("abcdef") }
+      request = Fizzy::ExecutorRequest.new(method: "PUT", url: "#{BASE}/1/up", idempotent: true, body: body,
+        headers: { "Cache-Control" => "only-if-cached" })
+
+      assert_equal 504, default_executor.call(request).status
+      assert_requested(:put, "#{BASE}/1/up", times: 1)
+    end
+  end
+
   # The retry matrix the default stack has always had, pinned: every method
   # but POST retried on a 503, unless the operation says otherwise.
   def test_the_default_stack_retry_matrix

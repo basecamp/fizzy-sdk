@@ -2,9 +2,11 @@
 
 module Fizzy
   # The SDK's own stack as a request executor (basecamp-sdk SPEC §13 "Request
-  # Executor"): auth with 401 refresh-and-replay, retry as the request's
-  # {RetryPolicy} says (every method but POST, unless the operation says
-  # otherwise, as the SDK has always done), the off-origin redirect refusal,
+  # Executor"): auth with 401 refresh-and-replay, retry of an idempotent
+  # request as its {RetryPolicy} says (every method but POST, unless the
+  # operation says otherwise, as the SDK has always done; a non-idempotent
+  # request is sent once whatever its policy, and a streamed body is retried
+  # when it can be opened again), the off-origin redirect refusal,
   # per-call headers and +configure+, and Faraday beneath: exactly what a
   # {Client} built with no executor uses. Its {#call} returns the final
   # response whatever its status; a transport failure that outlives the
