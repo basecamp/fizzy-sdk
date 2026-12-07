@@ -252,11 +252,12 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
       fetch: (request: Request) => executeOnce(executor, request, enableRetry, apiOrigin),
     });
     markExecutorClient(client);
-    client.use(createDescribeMiddleware(userAgent));
+    client.use(createDescribeMiddleware(userAgent, apiOrigin));
     if (hooksMiddleware) client.use(hooksMiddleware);
 
     // A walk's follow-up page, handed to the executor like any request.
-    fetchPage = (url, requestOptions, operation) => {
+    fetchPage = async (url, requestOptions, operation) => {
+      refuseOffApiOrigin(url, apiOrigin);
       const request = new Request(url, {
         headers: { "User-Agent": userAgent, Accept: "application/json" },
         signal: requestOptions?.signal,
@@ -419,10 +420,16 @@ function createAuthMiddleware(
 // The app executor's send path
 // =============================================================================
 
-/** The descriptive half of the auth middleware, for an executor client: no credential. */
-function createDescribeMiddleware(userAgent: string): Middleware {
+/**
+ * The descriptive half of the auth middleware, for an executor client: no
+ * credential. A request off the API origin is refused here, before the app's
+ * executor (which authenticates) ever sees it, as the auth middleware refuses
+ * it on the default stack.
+ */
+function createDescribeMiddleware(userAgent: string, apiOrigin: string): Middleware {
   return {
     async onRequest({ request }) {
+      refuseOffApiOrigin(request.url, apiOrigin);
       request.headers.set("User-Agent", userAgent);
       if (!request.headers.has("Content-Type")) {
         request.headers.set("Content-Type", "application/json");

@@ -13,6 +13,7 @@ import { createFizzyClient } from "../src/client.js";
 import { cookieAuth } from "../src/auth/cookie-auth.js";
 import type { AuthStrategy } from "../src/auth-strategy.js";
 import { FizzyError } from "../src/errors.js";
+import type { RequestExecutor } from "../src/executor.js";
 
 const SECRET = "SECRETQUERY";
 
@@ -135,5 +136,52 @@ describe("a request off the API origin", () => {
     expect((err as FizzyError).code).toBe("usage");
     expect((err as FizzyError).message).not.toContain(SECRET);
     expect(api.seen).toHaveLength(0);
+  });
+});
+
+describe("under an app executor, a request off the API origin", () => {
+  async function setupExecutor() {
+    const api = await listen("127.0.0.1");
+    const foreign = [await listen("127.0.0.1"), await listen("localhost")];
+    const handed: string[] = [];
+    const executor: RequestExecutor = async (request) => {
+      handed.push(request.url);
+      return new Response("[]", { headers: { "Content-Type": "application/json" } });
+    };
+    const client = createFizzyClient({ baseUrl: `${api.origin}/999`, executor, enableRetry: false });
+    return { api, foreign, handed, client, raw: client as unknown as Record<string, (path: string, init?: unknown) => Promise<unknown>> };
+  }
+
+  it("never reaches the executor (raw client baseUrl, GET and POST)", async () => {
+    const { api, foreign, handed, raw } = await setupExecutor();
+    for (const other of foreign) {
+      for (const [method, init] of [["GET", {}], ["POST", { body: { name: "x" } }]] as const) {
+        const err = await raw[method]!("/boards.json", {
+          ...init,
+          baseUrl: `${other.origin}/999`,
+          params: { query: { sig: SECRET } },
+        }).then(() => undefined, (e: unknown) => e);
+        expectRefused(err, other.origin, api.origin);
+      }
+    }
+    expect(handed).toEqual([]);
+    expect(foreign.map((f) => f.seen.length)).toEqual([0, 0]);
+  });
+
+  it("never reaches the executor on a walk's follow-up page", async () => {
+    const { api, foreign, handed, client } = await setupExecutor();
+    const fetchPage = (client as unknown as { __fetchPage: (url: string) => Promise<Response> }).__fetchPage;
+    for (const other of foreign) {
+      const err = await fetchPage(`${other.origin}/999/boards.json?sig=${SECRET}`).then(() => undefined, (e: unknown) => e);
+      expectRefused(err, other.origin, api.origin);
+    }
+    expect(handed).toEqual([]);
+  });
+
+  it("still reaches the executor on the API origin", async () => {
+    const { api, handed, raw } = await setupExecutor();
+    const result = (await raw.GET!("/boards.json", { baseUrl: `${api.origin}/999` })) as { error?: unknown };
+    expect(result.error).toBeUndefined();
+    expect(handed).toEqual([`${api.origin}/999/boards.json`]);
   });
 });
