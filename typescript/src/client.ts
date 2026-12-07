@@ -239,13 +239,17 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
   let client: RawClient;
   let fetchPage: (url: string, requestOptions?: RequestOptions, operation?: OperationInfo) => Promise<Response>;
 
+  // Caller headers and configure go only to requests on this origin (a
+  // client.use() middleware may move a request elsewhere; applyRequestOptions).
+  const apiOrigin = new URL(baseUrl).origin;
+
   if (executor) {
     // Every API request goes to the app's executor, exactly once: openapi-fetch
     // builds it, the describe middleware adds the SDK's descriptive headers
     // (no credential), and the hooks see one attempt per execute.
     client = createClient<WirePaths>({
       baseUrl,
-      fetch: (request: Request) => executeOnce(executor, request, enableRetry),
+      fetch: (request: Request) => executeOnce(executor, request, enableRetry, apiOrigin),
     });
     markExecutorClient(client);
     client.use(createDescribeMiddleware(userAgent));
@@ -258,7 +262,7 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
         signal: requestOptions?.signal,
       });
       bindRequestOptions(request, requestOptions);
-      return executeOnce(executor, request, enableRetry, operation);
+      return executeOnce(executor, request, enableRetry, apiOrigin, operation);
     };
   } else {
     const authStrategy: AuthStrategy = auth ?? bearerAuth(accessToken!);
@@ -274,7 +278,7 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
     // The response is marked from the headers actually sent, so a 504 answering
     // a caller's only-if-cached maps to cache_miss and is never retried.
     const sendApplied = async (request: Request, requestOptions: RequestOptions | undefined): Promise<Response> => {
-      const applied = applyRequestOptions(request, requestOptions);
+      const applied = applyRequestOptions(request, requestOptions, apiOrigin);
       return noteCacheDirective(applied.headers, await send(applied));
     };
     const sendWithOptions = (request: Request): Promise<Response> => sendApplied(request, requestOptionsFor(request));
@@ -452,11 +456,12 @@ async function executeOnce(
   executor: RequestExecutor,
   request: Request,
   enableRetry: boolean,
+  apiOrigin: string,
   operation?: OperationInfo,
 ): Promise<Response> {
   const options = requestOptionsFor(request);
   refuseConfigureUnderExecutor(options);
-  const prepared = applyRequestOptions(request, options);
+  const prepared = applyRequestOptions(request, options, apiOrigin);
   const method = prepared.method.toUpperCase();
   const url = prepared.url;
   const headers = new Headers(prepared.headers);
@@ -616,22 +621,14 @@ function pageHeadersOf(headers: Headers): CachedPageHeaders {
 
 function createCacheMiddleware(cache: ETagCache): Middleware {
   const cacheKeyStore = new WeakMap<Request, { cacheKey: string; entry: CacheEntry | undefined }>();
-  // Requests the cache steps aside for: a call carrying caller headers or
-  // configure (request-options.ts, cacheStepsAside). No validator, no 304
-  // answered from the store, nothing stored.
-  const aside = new WeakSet<Request>();
 
+  // The cache steps aside for a call carrying caller headers or configure
+  // (request-options.ts, cacheStepsAside): no validator, no 304 answered from
+  // the store, nothing stored. Both halves are decided on the request sent,
+  // which a client.use() middleware may have replaced since this one ran.
   return {
-    async onRequest({ request }) {
+    async onRequest({ request, options: fetchCall }) {
       if (request.method !== "GET") return request;
-
-      // Decided once the call's options are bound; a request no binder sees
-      // (a call without options, the raw client) keeps today's behaviour.
-      deferUntilOptions(request, (options) => {
-        if (!cacheStepsAside(options)) return;
-        aside.add(request);
-        request.headers.delete("If-None-Match");
-      });
 
       const cacheKey = await cache.getCacheKey(
         request.url,
@@ -645,12 +642,26 @@ function createCacheMiddleware(cache: ETagCache): Middleware {
         request.headers.set("If-None-Match", entry.etag);
       }
 
+      // Decided once the call's options are bound, on the request the binder
+      // was handed: a middleware's replacement carries a copy of this
+      // validator, and it is withdrawn there. Only the validator set here: a
+      // caller's own If-None-Match is set after this, on the copy sent. A call
+      // no binder sees (no options, the raw client) keeps today's behaviour.
+      deferUntilOptions(fetchCall, (options, sent) => {
+        if (!cacheStepsAside(options)) return;
+        if (entry?.etag && sent.headers.get("If-None-Match") === entry.etag) {
+          sent.headers.delete("If-None-Match");
+        }
+      });
+
       cacheKeyStore.set(request, { cacheKey, entry });
       return request;
     },
 
     async onResponse({ request, response }) {
-      if (request.method !== "GET" || aside.has(request)) return response;
+      // The request here is the one sent, which the binder bound to the
+      // call's options, whatever a middleware replaced on the way.
+      if (request.method !== "GET" || cacheStepsAside(requestOptionsFor(request))) return response;
 
       // A cloned Request loses the stored key and entry; recompute the key.
       const stored = cacheKeyStore.get(request);

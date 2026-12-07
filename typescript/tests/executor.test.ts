@@ -189,6 +189,16 @@ describe("what a client hands its executor", () => {
     expect(seen).toHaveLength(0);
   });
 
+  it("refuses caller headers on a request a client middleware moved off the API origin, before the executor runs", async () => {
+    const { seen, executor } = recording();
+    const client = createFizzyClient({ baseUrl: BASE_URL, executor });
+    client.use({ onRequest: ({ request }) => new Request(request.url.replace(ORIGIN, "https://evil.example.test"), request) });
+    const error = await rejection(client.boards.get("1", { headers: { "X-Tag": "secret" } }));
+    expect(error).toBeInstanceOf(FizzyError);
+    expect((error as FizzyError).code).toBe("usage");
+    expect(seen).toHaveLength(0);
+  });
+
   it("refuses an invalid caller header as usage before the executor runs", async () => {
     const { seen, executor } = recording();
     const client = createFizzyClient({ baseUrl: BASE_URL, executor });
