@@ -18,6 +18,18 @@ import {
   type RequestExecutor,
 } from "../src/index.js";
 import { BoardsService } from "../src/generated/services/boards.js";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
+
+// A full collection on demand: cancellation tests collect garbage mid-send.
+setFlagsFromString("--expose-gc");
+const gc = runInNewContext("gc") as () => void;
+async function collectGarbage(): Promise<void> {
+  for (let i = 0; i < 3; i++) {
+    gc();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+}
 
 const ORIGIN = "https://fizzy.example.test";
 const BASE_URL = `${ORIGIN}/999`;
@@ -427,11 +439,16 @@ describe("defaultExecutor", () => {
   });
 
   describe("a configure that returns a freshly built Request", () => {
-    /** Answers 200 after 300 ms unless the request it was handed aborts first. */
-    function slowTransport() {
+    /**
+     * Records each request, collects garbage, calls `sent`, then answers 200
+     * after 300 ms unless the request it was handed aborts first.
+     */
+    function slowTransport(sent?: () => void) {
       const seen: Request[] = [];
-      const fetch = (request: Request) => {
+      const fetch = async (request: Request) => {
         seen.push(request);
+        await collectGarbage();
+        sent?.();
         return new Promise<Response>((resolve, reject) => {
           if (request.signal.aborted) return reject(request.signal.reason);
           const timer = setTimeout(() => resolve(json(board(1))), 300);
@@ -447,17 +464,16 @@ describe("defaultExecutor", () => {
     const fresh = (request: Request) => new Request(`${BASE_URL}/boards/2`, { headers: request.headers });
 
     it("is still cancelled by the call's signal", async () => {
-      const t = slowTransport();
-      const execute = defaultExecutor({ accessToken: "t", baseUrl: BASE_URL, fetch: t.fetch, enableRetry: false });
       const controller = new AbortController();
-      const call = execute(hand({
+      const t = slowTransport(() => controller.abort(new Error("cancelled")));
+      const execute = defaultExecutor({ accessToken: "t", baseUrl: BASE_URL, fetch: t.fetch, enableRetry: false });
+
+      const error = await rejection(execute(hand({
         url: `${BASE_URL}/boards/1`,
         signal: controller.signal,
         requestOptions: { signal: controller.signal, configure: fresh },
-      }));
-      setTimeout(() => controller.abort(new Error("cancelled")), 30);
-
-      expect(await rejection(call)).toEqual(new Error("cancelled"));
+      })));
+      expect(error).toEqual(new Error("cancelled"));
       expect(t.seen.map((r) => r.url)).toEqual([`${BASE_URL}/boards/2`]);
       expect(t.seen[0]!.signal.aborted).toBe(true);
     });
