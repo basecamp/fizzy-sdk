@@ -71,6 +71,12 @@ pub struct Operation {
     /// The call's request options, from the client scope it was started on: sent with every
     /// request it makes, never read for its values.
     pub(crate) options: Carried,
+    /// A request executor's body, kept whole so a file or stream is opened per attempt and
+    /// progress reported; a bytes body is in `body` too. Only the default executor sets it.
+    pub(crate) upload: Option<crate::executor::RequestBody>,
+    /// The headers are sent as given: the default executor's request already carries the
+    /// `User-Agent`, `Accept` and `Content-Type` its client chose.
+    pub(crate) as_given: bool,
 }
 
 #[derive(Clone)]
@@ -138,6 +144,8 @@ impl Operation {
             no_cache: false,
             missing_query: Vec::new(),
             options: Carried::default(),
+            upload: None,
+            as_given: false,
         })
     }
 
@@ -170,6 +178,8 @@ impl Operation {
             no_cache: false,
             missing_query: Vec::new(),
             options: Carried::default(),
+            upload: None,
+            as_given: false,
         }
     }
 

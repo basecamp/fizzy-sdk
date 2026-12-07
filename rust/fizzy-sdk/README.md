@@ -199,8 +199,10 @@ match client.for_account("999")?.boards().get("nope").await {
 ```
 
 Codes: `usage`, `not_found`, `auth_required`, `forbidden`, `rate_limit`, `network`, `api_error`,
-`validation`, `ambiguous` — the same set, and the same CLI exit codes, as every other Fizzy SDK.
-A 401 is terminal: Fizzy has no refresh token to try.
+`validation`, `ambiguous`, `cache_miss` — the same set, and the same CLI exit codes, as every
+other Fizzy SDK. A 401 is terminal: Fizzy has no refresh token to try. `cache_miss` (exit 11) is
+a cache-only read (`Cache-Control: only-if-cached`) that nothing stored could answer: a 504 to
+such a request, or a request executor's `ExecutorError::CacheMiss`. It is never retried.
 
 ## Retries
 
@@ -308,9 +310,72 @@ that already has an HTTP stack implements the trait — one method, `send`, over
 crate's request and response types, with a streaming body — and hands it to
 `ClientBuilder::http_client`. A call carrying `RequestOptions` goes through `send_with_options`
 instead, which by default calls `send`. Implement it to read the options' values, and forward
-it from any wrapper that delegates to another `HttpClient`. Build with `--no-default-features` to leave `reqwest` out
+it from any wrapper that delegates to another `HttpClient`. `send_stream` sends a file or stream
+body handed to the default request executor (below); it defaults to reading the body whole and
+calling `send`, and the shipped client streams it. Build with `--no-default-features` to leave `reqwest` out
 entirely. An implementation must not follow redirects: the SDK does that itself so credentials
 stay on the Fizzy origin.
+
+## Request executor
+
+An app that owns its networking (its own cache, its own retry, an offline queue) replaces the
+SDK's whole send path with `ClientBuilder::executor`. The client still builds each request,
+checks the caller's headers, fires the hooks and maps the answer onto `Error`; the executor
+sends it.
+
+| Item | What it is |
+|------|------------|
+| `RequestExecutor` | The trait: `execute(ExecutorRequest) -> Result<ExecutorResponse, ExecutorError>`, and `supports_upload_progress()` (default `false`). |
+| `ExecutorRequest` | `operation`, `method`, `url`, `headers` (`User-Agent`, `Accept`, `Content-Type`, the caller's; no `Authorization`), `body`, `idempotent`, `request_options`, and `retry_policy()` / `with_retry_policy()`. |
+| `ExecutorResponse` | `status`, `headers`, `body`, and `url` (`with_url`) when it followed a redirect. |
+| `RequestBody` | `bytes`, `file` or `stream`, with `with_length` and `on_progress`; `open` / `open_with_progress` read it. |
+| `ExecutorError` | `CacheMiss` (`cache_miss`), `Timeout` (a retryable `network` error, `is_timeout()`), `Other(box)` (a retryable `network` error whose `executor_error()` is that same box). |
+| `DefaultExecutor` | The SDK's own stack, from `Client::default_executor()`, to wrap. |
+| `executor_conformance::run` | The suite to run an executor against (feature `executor-conformance`). |
+
+Under an app executor the client sends each request once: no credentials (given ones are
+accepted and unused), no retries, no redirects, no `ETag` cache. A walk is one `execute` per
+page. Return the final response whatever its status: a 401 or a 503 is an answer, mapped as
+the SDK maps its own. A status outside 200–599 is refused as `usage`. A 304 you hand back is
+`api_error`, because the client sent no validator; an executor that revalidates answers with
+its stored 200. A request options `configure` hook is refused, since the executor builds its own
+request. Cancellation is dropping the future. `ClientBuilder::http_client` or
+`ClientBuilder::cache` beside an executor is refused at `build`.
+
+`Client::default_executor()` hands out a client's own stack (credentials, retries, redirects,
+`ETag` cache, `HttpClient`), with none of its hooks, so an executor can wrap it. The resilience
+hooks (breaker, bulkhead, rate limiter) act on the client that carries them: install them on the
+client built on the executor.
+
+```rust,no_run
+use async_trait::async_trait;
+use fizzy_sdk::{
+    Client, Config, DefaultExecutor, ExecutorError, ExecutorRequest, ExecutorResponse,
+    RequestExecutor,
+};
+
+struct Logged(DefaultExecutor);
+
+#[async_trait]
+impl RequestExecutor for Logged {
+    async fn execute(&self, request: ExecutorRequest) -> Result<ExecutorResponse, ExecutorError> {
+        println!("{} {}", request.method, request.operation.operation);
+        self.0.execute(request).await
+    }
+}
+
+# fn main() -> Result<(), fizzy_sdk::Error> {
+let stack = Client::builder(Config::default()).access_token("tok_...").build()?;
+let client = Client::builder(Config::default())
+    .executor(Logged(stack.default_executor().expect("a client with its own stack")))
+    .build()?;
+# Ok(())
+# }
+```
+
+Check an executor with `fizzy_sdk::executor_conformance::run(executor).await`, which reports
+each case: sends-as-given, statuses-pass-through, non-idempotent-once, cache-miss, revalidation,
+streaming-body, cancellation, errors-pass-through.
 
 ## Resilience
 

@@ -7,16 +7,23 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
+use futures_util::StreamExt;
 use serde::de::DeserializeOwned;
 use url::Url;
 
-use crate::auth::{AuthStrategy, BearerAuth, CookieAuth, StaticTokenProvider, TokenProvider};
+use crate::auth::{
+    AuthStrategy, BearerAuth, CookieAuth, NoAuth, StaticTokenProvider, TokenProvider,
+};
 use crate::cache::{CachedResponse, FileCache, ResponseCache, cache_key};
 use crate::config::Config;
 use crate::error::{Error, ErrorCode, MAX_ERROR_BODY_BYTES, retry_after_seconds};
+use crate::executor::{
+    DefaultExecutor, ExecutorRequest, ExecutorResponse, RequestBody, RequestExecutor, final_status,
+    map_executor_error,
+};
 use crate::http::header::{
-    ACCEPT, AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE, COOKIE, ETAG, HeaderName, IF_NONE_MATCH,
-    LINK, USER_AGENT,
+    ACCEPT, AUTHORIZATION, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, COOKIE, ETAG, HeaderName,
+    IF_NONE_MATCH, LINK, USER_AGENT,
 };
 use crate::http::{
     Body, HeaderMap, HeaderValue, HttpClient, Method, Request, Response as HttpResponse, StatusCode,
@@ -28,7 +35,7 @@ use crate::operation::{DEFAULT_RETRY_ON, Operation, RetryPolicy};
 use crate::pagination::Page;
 use crate::request_options::{Carried, RequestOptions};
 use crate::route::Route;
-use crate::security::{is_same_origin, require_secure_endpoint};
+use crate::security::{is_localhost, is_same_origin, require_secure_endpoint};
 use crate::version::default_user_agent;
 
 /// How long the shipped HTTP client gives an answer to arrive.
@@ -86,6 +93,9 @@ pub(crate) struct Shared {
     pub(crate) max_response_body_bytes: usize,
     pub(crate) cache: Option<Arc<dyn ResponseCache>>,
     pub(crate) hooks: Arc<dyn Hooks>,
+    /// The app's request executor: every API request goes through it once, and none of
+    /// the above but the hooks, the base URL, the user agent and the caps is used.
+    pub(crate) executor: Option<Arc<dyn RequestExecutor>>,
 }
 
 /// A client scoped to one account: every path it sends starts with the account id. Made
@@ -169,6 +179,12 @@ impl AccountClient {
     /// The request options this client's calls carry, when it carries any.
     pub fn request_options(&self) -> Option<&RequestOptions> {
         self.client.request_options()
+    }
+
+    /// Whether upload progress is reported as bytes go out; see
+    /// [`Client::supports_upload_progress`].
+    pub fn supports_upload_progress(&self) -> bool {
+        self.client.supports_upload_progress()
     }
 }
 
@@ -329,6 +345,7 @@ pub struct ClientBuilder {
     max_response_body_bytes: usize,
     cache: Option<Arc<dyn ResponseCache>>,
     pub(crate) hooks: Arc<dyn Hooks>,
+    executor: Option<Arc<dyn RequestExecutor>>,
 }
 
 impl ClientBuilder {
@@ -349,6 +366,7 @@ impl ClientBuilder {
             max_response_body_bytes: DEFAULT_MAX_RESPONSE_BODY_BYTES,
             cache: None,
             hooks: Arc::new(NoopHooks),
+            executor: None,
         }
     }
 
@@ -455,9 +473,27 @@ impl ClientBuilder {
         self
     }
 
+    /// Sends every API request through an executor of the app's own, once (basecamp-sdk SPEC
+    /// §13 "Request Executor"). The client then has no stack of its own: no credentials,
+    /// no retries, no redirects, no response cache. Its hooks still fire, with the attempt
+    /// always 1, and the answer is mapped onto [`Error`] as the default stack maps its own.
+    ///
+    /// Credentials given beside an executor are accepted and never used: the executor
+    /// authenticates. [`ClientBuilder::http_client`] or [`ClientBuilder::cache`] beside one
+    /// is refused at [`ClientBuilder::build`], since both belong to the default stack, and
+    /// `config.cache_enabled` is not read. To keep the SDK's own stack and wrap it, take it
+    /// from another client with [`Client::default_executor`].
+    pub fn executor(mut self, executor: impl RequestExecutor + 'static) -> ClientBuilder {
+        self.executor = Some(Arc::new(executor));
+        self
+    }
+
     /// Builds the client, refusing a base URL that would carry credentials over plain HTTP
     /// anywhere but this machine.
-    pub fn build(self) -> Result<Client, Error> {
+    pub fn build(mut self) -> Result<Client, Error> {
+        if let Some(executor) = self.executor.take() {
+            return self.build_on_executor(executor);
+        }
         let base_url = parse_base_url(&self.config.base_url)?;
         let auth = self
             .auth
@@ -498,11 +534,78 @@ impl ClientBuilder {
             max_response_body_bytes,
             cache,
             hooks: self.hooks,
+            executor: None,
         };
         Ok(Client {
             shared: Arc::new(shared),
             options: None,
         })
+    }
+
+    fn build_on_executor(self, executor: Arc<dyn RequestExecutor>) -> Result<Client, Error> {
+        if self.http.is_some() {
+            return Err(Error::usage(
+                "a client with a request executor takes no HTTP client: the HTTP client belongs to the default executor",
+            ));
+        }
+        if self.cache.is_some() {
+            return Err(Error::usage(
+                "a client with a request executor takes no response cache: the cache belongs to the default executor",
+            ));
+        }
+        let base_url = parse_base_url(&self.config.base_url)?;
+        if self.max_pages == 0 {
+            return Err(Error::usage("max pages must be greater than zero"));
+        }
+        let max_response_body_bytes = match self.max_response_body_bytes {
+            0 => DEFAULT_MAX_RESPONSE_BODY_BYTES,
+            bytes => bytes,
+        };
+        let shared = Shared {
+            config: self.config,
+            base_url,
+            http: Arc::new(NoHttpClient),
+            auth: Arc::new(NoAuth),
+            user_agent: self.user_agent,
+            // Never retried here; these cap the retry policy each request hands the
+            // executor, as they would cap this client's own.
+            max_attempts: self.max_attempts,
+            base_delay: self.base_delay.min(self.max_delay),
+            max_delay: self.max_delay,
+            max_retry_after: self.max_retry_after,
+            max_jitter: self.max_jitter,
+            max_pages: self.max_pages,
+            max_response_body_bytes,
+            cache: None,
+            hooks: self.hooks,
+            executor: Some(executor),
+        };
+        Ok(Client {
+            shared: Arc::new(shared),
+            options: None,
+        })
+    }
+}
+
+/// The HTTP client of a client built on an executor: every API request goes through the
+/// executor, so nothing is ever sent on it.
+struct NoHttpClient;
+
+#[async_trait::async_trait]
+impl HttpClient for NoHttpClient {
+    async fn send(&self, _request: Request<Bytes>) -> Result<HttpResponse<Body>, Error> {
+        Err(Error::usage(
+            "a client built on a request executor sends through the executor",
+        ))
+    }
+}
+
+/// The retry policy of a request described from outside: the client defaults'.
+pub(crate) fn default_retry_policy() -> RetryPolicy {
+    RetryPolicy {
+        attempts: DEFAULT_MAX_ATTEMPTS,
+        base_delay: DEFAULT_BASE_DELAY,
+        retry_on: Cow::Borrowed(DEFAULT_RETRY_ON),
     }
 }
 
@@ -552,6 +655,52 @@ impl Client {
     /// The request options this client's calls carry, when it carries any.
     pub fn request_options(&self) -> Option<&RequestOptions> {
         self.options.as_deref()
+    }
+
+    /// Whether upload progress is reported as bytes go out: the executor's
+    /// [`RequestExecutor::supports_upload_progress`] on a client built with one, `true` for
+    /// the SDK's own stack. When it is `false`, a body's progress callback may never fire;
+    /// show an indeterminate state.
+    pub fn supports_upload_progress(&self) -> bool {
+        self.shared
+            .executor
+            .as_ref()
+            .is_none_or(RequestExecutor::supports_upload_progress)
+    }
+
+    /// This client's own stack as a [`DefaultExecutor`]: its credentials, retries,
+    /// redirects, response cache and HTTP client, to wrap and hand to another client's
+    /// [`ClientBuilder::executor`]. It fires none of this client's hooks, and carries no
+    /// request options of its own. `None` for a client built on an executor, which has no
+    /// stack of its own.
+    pub fn default_executor(&self) -> Option<DefaultExecutor> {
+        if self.shared.executor.is_some() {
+            return None;
+        }
+        let shared = &self.shared;
+        let stack = Shared {
+            config: shared.config.clone(),
+            base_url: shared.base_url.clone(),
+            http: shared.http.clone(),
+            auth: shared.auth.clone(),
+            user_agent: shared.user_agent.clone(),
+            max_attempts: shared.max_attempts,
+            base_delay: shared.base_delay,
+            max_delay: shared.max_delay,
+            max_retry_after: shared.max_retry_after,
+            max_jitter: shared.max_jitter,
+            max_pages: shared.max_pages,
+            max_response_body_bytes: shared.max_response_body_bytes,
+            cache: shared.cache.clone(),
+            hooks: Arc::new(NoopHooks),
+            executor: None,
+        };
+        Some(DefaultExecutor {
+            client: Client {
+                shared: Arc::new(stack),
+                options: None,
+            },
+        })
     }
 
     /// A client scoped to one account. The id is checked for shape here — it goes into
@@ -707,6 +856,11 @@ impl Client {
         let url = self.url_for(operation)?;
         // Refused here, before any request, never dropped or let through.
         let caller = operation.options.validated_headers()?;
+        if let Some(executor) = &self.shared.executor {
+            // Boxed: the executor branch is not the common path, and inline it would grow
+            // every call's future.
+            return Box::pin(self.once(executor, operation, url, &caller)).await;
+        }
         let answered = self.attempt(operation, &url, &caller).await?;
         let status = answered.status;
         let finished = self
@@ -719,7 +873,8 @@ impl Client {
                 answered.body,
                 answered.cached,
             )
-            .await;
+            .await
+            .map_err(|error| error.answering_only_if_cached(answered.only_if_cached));
         self.shared.hooks.on_request_end(
             &answered.info,
             &RequestResult {
@@ -732,6 +887,204 @@ impl Client {
             },
         );
         finished
+    }
+
+    /// The app-executor path (basecamp-sdk SPEC §13): one `execute`, the hooks around it
+    /// as attempt 1, and the answer mapped as the default stack maps its own. Nothing is
+    /// retried, redirected or cached here: that is the executor's to decide.
+    async fn once(
+        &self,
+        executor: &Arc<dyn RequestExecutor>,
+        operation: &Operation,
+        url: Url,
+        caller: &[(HeaderName, HeaderValue)],
+    ) -> Result<Response, Error> {
+        if operation.options.has_configure() {
+            return Err(Error::usage(
+                "request options configure hook is not available on a client with a request executor: the executor builds its own request",
+            ));
+        }
+        let mut headers = HeaderMap::new();
+        headers.insert(USER_AGENT, header_value(&self.shared.user_agent)?);
+        headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
+        for (name, value) in &operation.headers {
+            headers.append(name.clone(), value.clone());
+        }
+        let body = match &operation.upload {
+            Some(upload) => Some(upload.clone()),
+            None => operation
+                .body
+                .as_ref()
+                .map(|body| RequestBody::bytes(body.content_type.clone(), body.bytes.clone())),
+        };
+        if let Some(body) = &body {
+            headers.insert(CONTENT_TYPE, header_value(body.content_type())?);
+        }
+        for (name, value) in caller {
+            headers.insert(name.clone(), value.clone());
+        }
+        let only_if_cached = only_if_cached(&headers);
+        let request = ExecutorRequest {
+            operation: operation.info.clone(),
+            method: operation.method.clone(),
+            url: url.clone(),
+            headers,
+            body,
+            idempotent: operation.idempotent,
+            request_options: operation.options.get().cloned().unwrap_or_default(),
+            retry_policy: self.policy_for(operation),
+        };
+        let hooks = &self.shared.hooks;
+        let info = RequestInfo {
+            method: operation.method.clone(),
+            url: url.clone(),
+            attempt: 1,
+        };
+        hooks.on_request_start(&info);
+        let started = Instant::now();
+        let sent = executor.execute(request).await.map_err(map_executor_error);
+        let duration = started.elapsed();
+        let response = match sent {
+            Err(error) => {
+                hooks.on_request_end(
+                    &info,
+                    &RequestResult::failed(None, duration, &error, error.is_retryable(), None),
+                );
+                return Err(error);
+            }
+            Ok(response) => response,
+        };
+        let status = response.status;
+        let retry_after = retry_after_asked(status, &response.headers);
+        let limit = self.shared.max_response_body_bytes;
+        let finished = match final_status(status) {
+            Err(error) => Err(error),
+            Ok(()) if status.is_success() && response.body.len() > limit => Err(
+                Error::response_too_large(limit, &operation.method, url.path()),
+            ),
+            Ok(()) => {
+                let final_url = response.url.unwrap_or_else(|| url.clone());
+                // No cache entry: a 304 the executor hands back is the app's own
+                // revalidation, which this client cannot answer from a store it does not
+                // have, so it is an `api_error` as an unanswerable 304 always is.
+                self.finish(
+                    operation,
+                    &url,
+                    final_url,
+                    status,
+                    response.headers,
+                    response.body,
+                    None,
+                )
+                .await
+                .map_err(|error| error.answering_only_if_cached(only_if_cached))
+            }
+        };
+        hooks.on_request_end(
+            &info,
+            &RequestResult {
+                status: Some(status),
+                duration,
+                error: finished.as_ref().err(),
+                from_cache: false,
+                retryable: finished.as_ref().is_err_and(Error::is_retryable),
+                retry_after,
+            },
+        );
+        finished
+    }
+
+    /// The default executor's `execute`: this client's own loop over a request described
+    /// from outside, answering the final response whatever its status. A failure's body
+    /// is the diagnostic prefix the stack keeps, at most [`MAX_ERROR_BODY_BYTES`].
+    pub(crate) async fn execute_default(
+        &self,
+        request: ExecutorRequest,
+    ) -> Result<ExecutorResponse, Error> {
+        let ExecutorRequest {
+            operation: info,
+            method,
+            url,
+            headers,
+            body,
+            idempotent,
+            request_options,
+            retry_policy,
+        } = request;
+        require_secure_endpoint(&url)?;
+        if !url.username().is_empty() || url.password().is_some() {
+            return Err(Error::usage(format!(
+                "{} names a URL carrying credentials; use an access token or a session token",
+                info.operation
+            )));
+        }
+        // The stack authenticates what it sends: a URL an executor moved off the API origin
+        // is refused before any credential is read. A localhost target is exempt, as it is
+        // in basecamp-sdk, so a loopback test server is reachable.
+        if !is_localhost(&url) && !is_same_origin(&url, &self.shared.base_url) {
+            return Err(Error::usage(format!(
+                "refusing to attach credentials to a different origin than the base URL: {}",
+                url.origin().ascii_serialization()
+            )));
+        }
+        let mut operation = Operation::at(method, url.clone());
+        operation.id = info.operation.clone();
+        operation.info = info;
+        operation.headers = headers
+            .iter()
+            .map(|(name, value)| (name.clone(), value.clone()))
+            .collect();
+        if let Some(bytes) = body.as_ref().and_then(RequestBody::as_bytes) {
+            operation.body = Some(crate::operation::Body {
+                content_type: body
+                    .as_ref()
+                    .map(|body| body.content_type().to_string())
+                    .unwrap_or_default(),
+                bytes: bytes.clone(),
+            });
+        }
+        operation.upload = body;
+        operation.idempotent = idempotent;
+        operation.retry = Some(retry_policy);
+        operation.as_given = true;
+        operation.options =
+            Carried((!request_options.is_empty()).then(|| Arc::new(request_options)));
+
+        let answered = self.attempt(&operation, &url, &[]).await?;
+        let revalidated = answered.status == StatusCode::NOT_MODIFIED
+            && answered.url == url
+            && answered
+                .cached
+                .as_ref()
+                .is_some_and(|(_, entry)| !entry.etag.is_empty());
+        if answered.status.is_success() || revalidated {
+            let response = self
+                .finish(
+                    &operation,
+                    &url,
+                    answered.url,
+                    answered.status,
+                    answered.headers,
+                    answered.body,
+                    answered.cached,
+                )
+                .await?;
+            let moved = (response.url != url).then_some(response.url);
+            Ok(ExecutorResponse {
+                status: response.status,
+                headers: response.headers,
+                body: response.body,
+                url: moved,
+            })
+        } else {
+            let moved = (answered.url != url).then_some(answered.url);
+            Ok(ExecutorResponse {
+                status: answered.status,
+                headers: answered.headers,
+                body: answered.body,
+                url: moved,
+            })
+        }
     }
 
     /// The policy an operation is sent under: its own, or the client's defaults for a raw
@@ -794,6 +1147,7 @@ impl Client {
         let hooks = &self.shared.hooks;
         let attempt = backoff.attempt;
         let request = self.prepare(operation, url, caller, cached).await?;
+        let only_if_cached = only_if_cached(request.headers());
         // A `configure` hook may have moved the request within the origin; the answer is
         // read, and its `Link` resolved, against where it actually went.
         let target = if operation.options.has_configure() {
@@ -830,7 +1184,10 @@ impl Client {
         };
 
         let status = response.status();
-        let retryable = policy.retry_on.contains(&status.as_u16());
+        // A 504 to a cache-only request is the cache saying it has nothing: a resend asks
+        // the same cache the same question.
+        let cache_miss = only_if_cached && status == StatusCode::GATEWAY_TIMEOUT;
+        let retryable = policy.retry_on.contains(&status.as_u16()) && !cache_miss;
         let retry_after = retry_after_asked(status, response.headers());
         let wait = match retry_after {
             Some(seconds) if seconds > 0 => Some(Duration::from_secs(seconds)),
@@ -860,9 +1217,11 @@ impl Client {
                 duration,
                 retryable,
                 retry_after,
+                only_if_cached,
             })),
             Err(error) => {
                 let (error, retryable) = unread(operation, status, &parts.headers, error);
+                let error = error.answering_only_if_cached(only_if_cached);
                 hooks.on_request_end(
                     &info,
                     &RequestResult::failed(Some(status), duration, &error, retryable, retry_after),
@@ -961,14 +1320,26 @@ impl Client {
             .body(Bytes::new())
             .map_err(Error::from_std)?;
         let headers = request.headers_mut();
-        headers.insert(USER_AGENT, header_value(&self.shared.user_agent)?);
-        headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
+        if !operation.as_given {
+            headers.insert(USER_AGENT, header_value(&self.shared.user_agent)?);
+            headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
+        }
         for (name, value) in &operation.headers {
             headers.append(name.clone(), value.clone());
         }
+        let given_type = operation.as_given && headers.contains_key(CONTENT_TYPE);
         if let Some(body) = &operation.body {
-            headers.insert(CONTENT_TYPE, header_value(&body.content_type)?);
+            if !given_type {
+                headers.insert(CONTENT_TYPE, header_value(&body.content_type)?);
+            }
             *request.body_mut() = body.bytes.clone();
+        } else if let Some(upload) = &operation.upload {
+            if !given_type {
+                headers.insert(CONTENT_TYPE, header_value(upload.content_type())?);
+            }
+            if let Some(length) = upload.length() {
+                headers.insert(CONTENT_LENGTH, HeaderValue::from(length));
+            }
         }
         self.shared.auth.authenticate(&mut request).await?;
 
@@ -1051,17 +1422,36 @@ impl Client {
         mut request: Request<Bytes>,
     ) -> Result<(Url, HttpResponse<Body>), Error> {
         let mut hops = 0;
+        // A default executor's body: a file or stream goes out through `send_stream`, opened
+        // afresh for each request that carries it, a redirect that keeps the body included.
+        let mut upload = operation.upload.as_ref();
         loop {
             let outgoing = (
                 request.method().clone(),
                 request.headers().clone(),
                 request.body().clone(),
             );
-            // Empty options take the entry point the call always took.
-            let response = match operation.options.get() {
-                Some(options) => self.shared.http.send_with_options(request, options).await?,
-                None => self.shared.http.send(request).await?,
+            let response = match upload {
+                Some(body) if body.as_bytes().is_none() => {
+                    Box::pin(self.send_upload(operation, request, body)).await?
+                }
+                _ => {
+                    // Empty options take the entry point the call always took.
+                    let response = match operation.options.get() {
+                        Some(options) => {
+                            self.shared.http.send_with_options(request, options).await?
+                        }
+                        None => self.shared.http.send(request).await?,
+                    };
+                    if let Some(body) = upload
+                        && let Some(bytes) = body.as_bytes()
+                    {
+                        body.report_progress(bytes.len() as u64);
+                    }
+                    response
+                }
             };
+            let status = response.status();
             match redirect_target(&url, &response) {
                 None => return Ok((url, response)),
                 Some(next) => {
@@ -1091,12 +1481,33 @@ impl Client {
                         )
                         .retryable());
                     }
-                    request = redirected(outgoing, response.status(), &next)?;
+                    request = redirected(outgoing, status, &next)?;
+                    // A 307 or 308 sends the body again; any other hop drops it.
+                    if !matches!(status.as_u16(), 307 | 308) {
+                        upload = None;
+                    }
                     url = next;
                     hops += 1;
                 }
             }
         }
+    }
+
+    /// Sends one request whose body is a file or a stream: opened here, read as the
+    /// transport writes it, with progress reported per piece.
+    async fn send_upload(
+        &self,
+        operation: &Operation,
+        request: Request<Bytes>,
+        body: &RequestBody,
+    ) -> Result<HttpResponse<Body>, Error> {
+        let opened = body.open_with_progress().await.map_err(Error::network)?;
+        let stream = opened.map(|chunk| chunk.map_err(Error::network));
+        let (parts, _) = request.into_parts();
+        let request = Request::from_parts(parts, Body::from_stream(stream, body.length()));
+        let empty = RequestOptions::new();
+        let options = operation.options.get().unwrap_or(&empty);
+        self.shared.http.send_stream(request, options).await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1229,6 +1640,8 @@ struct Answered {
     duration: Duration,
     retryable: bool,
     retry_after: Option<u64>,
+    /// The request as sent asked for a cache-only answer (`Cache-Control: only-if-cached`).
+    only_if_cached: bool,
 }
 
 /// The credential a request carries, for keying the cache: the bearer token, else every
@@ -1442,6 +1855,18 @@ fn unread(
         Error::from_response(status, &operation.method, headers, &[]).refusing(error)
     };
     (error, retryable)
+}
+
+/// Whether a request asks for a cache-only answer: a `Cache-Control` field naming the
+/// `only-if-cached` directive, in any case, among any others.
+pub(crate) fn only_if_cached(headers: &HeaderMap) -> bool {
+    headers.get_all(CACHE_CONTROL).iter().any(|value| {
+        value.to_str().is_ok_and(|value| {
+            value
+                .split(',')
+                .any(|directive| directive.trim().eq_ignore_ascii_case("only-if-cached"))
+        })
+    })
 }
 
 /// Where the retry loop stands: which attempt is next, and how long the wait before it is.
