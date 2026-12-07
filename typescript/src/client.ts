@@ -492,22 +492,14 @@ function pageHeadersOf(headers: Headers): CachedPageHeaders {
 
 function createCacheMiddleware(cache: ETagCache): Middleware {
   const cacheKeyStore = new WeakMap<Request, { cacheKey: string; entry: CacheEntry | undefined }>();
-  // Requests the cache steps aside for: a call carrying caller headers or
-  // configure (request-options.ts, cacheStepsAside). No validator, no 304
-  // answered from the store, nothing stored.
-  const aside = new WeakSet<Request>();
 
+  // The cache steps aside for a call carrying caller headers or configure
+  // (request-options.ts, cacheStepsAside): no validator, no 304 answered from
+  // the store, nothing stored. Both halves are decided on the request sent,
+  // which a client.use() middleware may have replaced since this one ran.
   return {
-    async onRequest({ request }) {
+    async onRequest({ request, options: fetchCall }) {
       if (request.method !== "GET") return request;
-
-      // Decided once the call's options are bound; a request no binder sees
-      // (a call without options, the raw client) keeps today's behaviour.
-      deferUntilOptions(request, (options) => {
-        if (!cacheStepsAside(options)) return;
-        aside.add(request);
-        request.headers.delete("If-None-Match");
-      });
 
       const cacheKey = await cache.getCacheKey(
         request.url,
@@ -521,12 +513,26 @@ function createCacheMiddleware(cache: ETagCache): Middleware {
         request.headers.set("If-None-Match", entry.etag);
       }
 
+      // Decided once the call's options are bound, on the request the binder
+      // was handed: a middleware's replacement carries a copy of this
+      // validator, and it is withdrawn there. Only the validator set here: a
+      // caller's own If-None-Match is set after this, on the copy sent. A call
+      // no binder sees (no options, the raw client) keeps today's behaviour.
+      deferUntilOptions(fetchCall, (options, sent) => {
+        if (!cacheStepsAside(options)) return;
+        if (entry?.etag && sent.headers.get("If-None-Match") === entry.etag) {
+          sent.headers.delete("If-None-Match");
+        }
+      });
+
       cacheKeyStore.set(request, { cacheKey, entry });
       return request;
     },
 
     async onResponse({ request, response }) {
-      if (request.method !== "GET" || aside.has(request)) return response;
+      // The request here is the one sent, which the binder bound to the
+      // call's options, whatever a middleware replaced on the way.
+      if (request.method !== "GET" || cacheStepsAside(requestOptionsFor(request))) return response;
 
       // A cloned Request loses the stored key and entry; recompute the key.
       const stored = cacheKeyStore.get(request);

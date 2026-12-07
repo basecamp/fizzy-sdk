@@ -407,6 +407,25 @@ describe("the ETag cache and the call's options", () => {
     await client.boards.get("1");
     expect(h.wire.map((r) => r.headers.get("If-None-Match"))).toEqual([null, null, null, '"v1"']);
   });
+
+  it("steps aside for a call whose request a client middleware replaced with a clone", async () => {
+    const h = harness([
+      () => HttpResponse.json(board(1), { headers: { ETag: '"v1"' } }),
+      () => HttpResponse.json({ ...board(1), name: "Tagged" }, { headers: { ETag: '"v2"' } }),
+      () => new HttpResponse(null, { status: 304, headers: { ETag: '"v1"' } }),
+    ]);
+    const client = createFizzyClient({ accessToken: "t", baseUrl: BASE_URL, fetch: h.fetch, enableCache: true });
+    // Same URL, same headers, a different Request object.
+    client.use({ onRequest: ({ request }) => new Request(request) });
+    await client.boards.get("1");
+    // The caller header is not a validator, so it cannot mask the SDK's.
+    expect((await client.boards.get("1", { headers: { "X-Tag": "a" } })).name).toBe("Tagged");
+    expect(h.wire[1]!.headers.get("If-None-Match")).toBeNull();
+    // The tagged 200 did not replace the plain call's entry: the next plain
+    // call revalidates the first ETag and its 304 restores the first body.
+    expect((await client.boards.get("1")).name).toBe("Board 1");
+    expect(h.wire[2]!.headers.get("If-None-Match")).toBe('"v1"');
+  });
 });
 
 describe("cancellation", () => {

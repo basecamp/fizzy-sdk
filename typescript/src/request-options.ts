@@ -248,15 +248,29 @@ function changesRequest(options: RequestOptions | undefined): boolean {
  * Decisions a client middleware defers until the call's options are known.
  * The client's own middleware (auth, hooks, cache) runs before the per-call
  * binder, so it cannot read the options it is deciding for; it registers
- * here, and the binder runs the decision once it has bound them. A request
- * no binder sees (a raw client call, a call without options) never runs it,
- * so the middleware's default must be today's behaviour.
+ * here, and the binder runs the decision once it has bound them, on the
+ * request the binder was handed. A call no binder sees (a raw client call, a
+ * call without options) never runs it, so the middleware's default must be
+ * today's behaviour.
+ *
+ * Keyed by the call, not by a Request: a middleware added with
+ * `client.use()` runs between the SDK's own and the binder and may hand on a
+ * replacement (a clone, even), and the decision must still reach the request
+ * actually sent. The key is the per-call `options` object openapi-fetch hands
+ * every middleware of one call, which no middleware can replace.
  */
-const deferred = new WeakMap<Request, (options: RequestOptions | undefined) => void>();
+const deferred = new WeakMap<object, (options: RequestOptions | undefined, request: Request) => void>();
 
-/** Registers `decide` to run on `request` once the call's options are bound. */
-export function deferUntilOptions(request: Request, decide: (options: RequestOptions | undefined) => void): void {
-  deferred.set(request, decide);
+/**
+ * Registers `decide` to run once the call's options are bound. `call` is the
+ * `options` openapi-fetch passed the middleware; `decide` gets the request
+ * the binder was handed, which is the one sent.
+ */
+export function deferUntilOptions(
+  call: object,
+  decide: (options: RequestOptions | undefined, request: Request) => void,
+): void {
+  deferred.set(call, decide);
 }
 
 /**
@@ -271,11 +285,11 @@ export function requestCallInit(options: RequestOptions | undefined): RequestCal
   // snapshotted (and validated) now, once, for every request the call makes.
   const call = snapshotRequestOptions(options)!;
   const binder: Middleware = {
-    onRequest({ request }) {
+    onRequest({ request, options: fetchCall }) {
       bound.set(request, call);
-      const decide = deferred.get(request);
-      deferred.delete(request);
-      decide?.(call);
+      const decide = deferred.get(fetchCall);
+      deferred.delete(fetchCall);
+      decide?.(call, request);
       return undefined;
     },
   };
