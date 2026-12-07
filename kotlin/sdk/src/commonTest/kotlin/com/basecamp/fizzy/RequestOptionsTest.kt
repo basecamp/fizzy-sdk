@@ -444,6 +444,39 @@ class RequestOptionsTest {
     }
 
     @Test
+    fun aRelativeLocationResolvesAgainstTheUrlConfigureSent() = runTest {
+        // configure moves only the first request into another directory; the
+        // server answers there with a relative Location, which must resolve
+        // against the URL it answered, not the one the SDK built.
+        for (injected in listOf(false, true)) {
+            val seen = Seen()
+            val engine = MockEngine { request ->
+                seen.requests.add(request)
+                if (request.url.encodedPath == "/12345/moved/1.json") {
+                    respond("", HttpStatusCode.Found, headersOf(HttpHeaders.Location, "next.json"))
+                } else {
+                    respond(board, HttpStatusCode.OK, jsonHeaders)
+                }
+            }
+            val client = if (injected) appClient(seen, engine) else FizzyClient {
+                accessToken("test-token")
+                baseUrl = "http://localhost:3000"
+                this.engine = engine
+            }
+            var runs = 0
+            client.forAccount("12345").boards.get("1", requestOptions = RequestOptions(configure = {
+                if (++runs == 1) url.encodedPath = "/12345/moved/1.json"
+            }))
+            assertEquals(
+                listOf("/12345/moved/1.json", "/12345/moved/next.json"),
+                seen.requests.map { it.url.encodedPath },
+                "injected=$injected",
+            )
+            assertEquals(2, runs, "configure runs on the hop too (injected=$injected)")
+        }
+    }
+
+    @Test
     fun emptyOptionsChangeNothing() = runTest {
         val seen = Seen()
         val client = appClient(seen, engine(seen, ok(board)))
