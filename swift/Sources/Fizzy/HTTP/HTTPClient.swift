@@ -187,16 +187,6 @@ package final class HTTPClient: Sendable {
         return error
     }
 
-    /// The entries of an executor request's headers whose names the caller
-    /// set, compared case-insensitively, with the request's values.
-    static func callerHeaders(
-        in headers: [String: String], named names: Dictionary<String, String>.Keys
-    ) -> [String: String] {
-        headers.filter { header in
-            names.contains { $0.caseInsensitiveCompare(header.key) == .orderedSame }
-        }
-    }
-
     /// Headers that name who is asking or what the caller already holds:
     /// none of them is the SDK's on a request the ETag cache answers.
     static let identityAndValidatorHeaders: Set<String> = ["authorization", "cookie", "if-none-match", "if-modified-since"]
@@ -288,14 +278,13 @@ package final class HTTPClient: Sendable {
             request.setValue(String(length), forHTTPHeaderField: "Content-Length")
         }
 
-        // The caller's headers ride every attempt over the auth strategy's
-        // (owned ones were refused above): a re-authentication before a retry
-        // must not displace a same-named header the caller set. From an
-        // ExecutorRequest, the names the caller set with the values the
-        // request carries, so a wrapping executor's change to one (or its
-        // removal) holds on every attempt too.
-        let callerHeaders = headers.map { Self.callerHeaders(in: $0, named: requestOptions.headers.keys) }
-            ?? requestOptions.headers
+        // The given headers ride every attempt over the auth strategy's
+        // (a caller's owned ones were refused above): a re-authentication
+        // before a retry must not displace a same-named header. From an
+        // ExecutorRequest, its whole set as handed over, so whatever a
+        // wrapping executor set, changed or removed holds on every attempt as
+        // on the first, not only the names the caller's options carry.
+        let callerHeaders = headers ?? requestOptions.headers
 
         // Retry loop
         let maxAttempts = max(config.enableRetry ? effectiveConfig.maxAttempts : 1, 1)

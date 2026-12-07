@@ -154,4 +154,20 @@ struct DefaultExecutorHardeningTests {
         #expect(t.sent[1].request.value(forHTTPHeaderField: "If-None-Match") == nil, "B's ETag was not stored")
         #expect(plain.body == Self.aBody)
     }
+
+    // MARK: - The given headers hold on every attempt
+
+    @Test func aHeaderTheRequestCarriesHoldsOverReauthenticationOnARetry() async throws {
+        // Only in the executor request's headers, not among the request
+        // options' (a wrapper set it): the re-authentication before the retry
+        // must not put the strategy's value back.
+        let t = Recorder { n, _ in n == 1 ? RequestOptionsTests.ok(Data(), status: 503) : RequestOptionsTests.ok() }
+        let runs = RequestOptionsTests.Counter()
+        let inner = DefaultExecutor(auth: RequestOptionsTests.APIKeyAuth(runs: runs), userAgent: "test-suite", transport: t)
+        _ = try await inner.execute(Self.request(
+            "https://fizzy.do/999/boards/1", headers: ["X-API-Key": "wrapper-key"],
+            retryPolicy: RequestOptionsTests.fastRetry))
+        #expect(t.sent.count == 2)
+        #expect(t.sent.map { $0.request.value(forHTTPHeaderField: "X-API-Key") } == ["wrapper-key", "wrapper-key"])
+    }
 }
