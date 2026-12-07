@@ -41,7 +41,53 @@ data class TestCase(
      * the last page; requestCount counts every request across the chain.
      */
     val followNext: Int = 0,
+    /**
+     * Per-call request options for this case's call (README, Request options):
+     * the headers go on as caller headers, and the probe value under
+     * [PROBE_KEY], for [ProbePlugin] to read at the transport.
+     */
+    val requestOptions: RequestOptionsFixture? = null,
 )
+
+@Serializable
+data class RequestOptionsFixture(
+    val headers: Map<String, String> = emptyMap(),
+    val probe: String? = null,
+)
+
+/**
+ * The runner's own key for a fixture's `requestOptions.probe` value. The SDK
+ * never reads it; the probe plugin below — standing in for an app's — does.
+ */
+private val PROBE_KEY = io.ktor.util.AttributeKey<String>("com.basecamp.fizzy.conformance.Probe")
+
+/**
+ * The probe transport: a Ktor plugin installed on the case's injected
+ * HttpClient the way an app installs its own. It reads [PROBE_KEY] from each
+ * request's attributes and reflects it into `X-Conformance-Probe`, which is
+ * how a `headerInjected` assertion sees that the value reached the transport
+ * on that request.
+ */
+private val ProbePlugin = io.ktor.client.plugins.api.createClientPlugin("ConformanceProbe") {
+    onRequest { request, _ ->
+        request.attributes.getOrNull(PROBE_KEY)?.let { request.headers["X-Conformance-Probe"] = it }
+    }
+}
+
+/**
+ * Set by [requestOptionsOf] while a case runs, so a case that declares
+ * `requestOptions` but whose dispatch arm never forwarded them fails, rather
+ * than passing on assertions that never saw them.
+ */
+private var requestOptionsForwarded = false
+
+/** The case's request options, recording that its dispatch arm forwarded them. */
+private fun requestOptionsOf(tc: TestCase): RequestOptions {
+    requestOptionsForwarded = true
+    val fixture = tc.requestOptions ?: return RequestOptions.Default
+    val options = RequestOptions(headers = fixture.headers)
+    return fixture.probe?.let { options.with(PROBE_KEY, it) } ?: options
+}
 
 @Serializable
 data class ConfigOverrides(
@@ -92,6 +138,8 @@ data class RequestRecord(
     val body: String?,
     val headers: Headers,
     val responseStatus: Int = 0,
+    /** Ktor carries Content-Type on the outgoing body, not in [headers]. */
+    val contentType: String? = null,
 )
 
 // ---------------------------------------------------------------------------
@@ -270,6 +318,7 @@ fun runTest(tc: TestCase): Triple<ExecResult, List<RequestRecord>, List<RequestR
                     body = bodyText,
                     headers = request.headers,
                     responseStatus = mock.status,
+                    contentType = request.body.contentType?.toString(),
                 )
             )
             respond(
@@ -289,6 +338,7 @@ fun runTest(tc: TestCase): Triple<ExecResult, List<RequestRecord>, List<RequestR
                     body = bodyText,
                     headers = request.headers,
                     responseStatus = overflowStatus,
+                    contentType = request.body.contentType?.toString(),
                 )
             )
             if (hasLink) {
@@ -303,7 +353,11 @@ fun runTest(tc: TestCase): Triple<ExecResult, List<RequestRecord>, List<RequestR
         }
     }
 
+    requestOptionsForwarded = false
     val result = safeExecute(tc, mockEngine).copy(clientOrigin = clientOrigin)
+    if (tc.requestOptions != null && !requestOptionsForwarded) {
+        throw FixtureError("case declares requestOptions but the ${tc.operation} dispatch arm does not forward them")
+    }
     // If no error, propagate the last success status
     val finalResult = if (result.error == null) {
         result.copy(lastMockStatus = lastResponseStatus)
@@ -332,10 +386,15 @@ fun safeExecute(tc: TestCase, engine: MockEngine): ExecResult {
 fun executeOperation(tc: TestCase, engine: MockEngine): ExecResult {
     val baseUrl = tc.configOverrides?.baseUrl ?: "http://localhost:9876"
 
+    // A case with request options runs on an app-style HttpClient carrying the
+    // probe plugin, so the value is read where an app would read it.
+    val probeClient = tc.requestOptions?.let {
+        io.ktor.client.HttpClient(engine) { install(ProbePlugin) }
+    }
     val client = FizzyClient {
         if (tc.configOverrides?.auth == "cookie") auth(CookieAuth("test-token")) else accessToken("test-token")
         this.baseUrl = baseUrl
-        this.engine = engine
+        if (probeClient != null) httpClient = probeClient else this.engine = engine
         enableRetry = true
         // The transport floors the cap at one attempt, so a 0 here is "no
         // retries, exactly one attempt" rather than "no request". enableRetry
@@ -358,6 +417,8 @@ fun executeOperation(tc: TestCase, engine: MockEngine): ExecResult {
             ExecResult(error = e)
         } finally {
             client.close()
+            // FizzyClient leaves a caller's HttpClient open; the runner owns this one.
+            probeClient?.close()
         }
     }
 }
@@ -398,7 +459,10 @@ suspend fun dispatchOperation(tc: TestCase, account: AccountClient): Any? {
         // Page siblings (README, "Single-page reads"). The first call takes the
         // case's continuation verbatim; each follow passes the previous page's
         // next through its string form, as a caller persisting it would.
-        "ListBoardsPage" -> followPages(tc) { continuation -> account.boards.listPage(continuation) }
+        "ListBoardsPage" -> {
+            val ro = requestOptionsOf(tc)
+            followPages(tc) { continuation -> account.boards.listPage(continuation, ro) }
+        }
         "ListColumnCardsPage" -> followPages(tc) { continuation ->
             account.cards.listColumnCardsPage(pp.string("boardId"), pp.string("columnId"), continuation)
         }
@@ -409,14 +473,15 @@ suspend fun dispatchOperation(tc: TestCase, account: AccountClient): Any? {
         }
 
         // Boards
-        "ListBoards" -> account.boards.list(pageOpts)
+        "ListBoards" -> account.boards.list(pageOpts, requestOptionsOf(tc))
         "CreateBoard" -> account.boards.create(
             CreateBoardBody(
                 name = body?.str("name") ?: "",
                 allAccess = body?.boolOrNull("all_access"),
-            )
+            ),
+            requestOptionsOf(tc),
         )
-        "GetBoard" -> account.boards.get(pp.string("boardId"))
+        "GetBoard" -> account.boards.get(pp.string("boardId"), requestOptionsOf(tc))
         "ListBoardAccesses" -> account.boards.listBoardAccesses(
             pp.string("boardId"),
             ListBoardAccessesOptions(page = qp.longOrNull("page"))
@@ -429,7 +494,7 @@ suspend fun dispatchOperation(tc: TestCase, account: AccountClient): Any? {
                 userIds = body?.stringListOrNull("user_ids"),
             ),
         )
-        "DeleteBoard" -> account.boards.delete(pp.string("boardId"))
+        "DeleteBoard" -> account.boards.delete(pp.string("boardId"), requestOptionsOf(tc))
         "PublishBoard" -> account.boards.publishBoard(pp.string("boardId"))
         "UnpublishBoard" -> account.boards.unpublishBoard(pp.string("boardId"))
 
@@ -544,7 +609,7 @@ suspend fun dispatchOperation(tc: TestCase, account: AccountClient): Any? {
         "UnregisterDevice" -> account.devices.unregister(pp.string("deviceToken"))
 
         // Identity
-        "GetMyIdentity" -> account.identity.me()
+        "GetMyIdentity" -> account.identity.me(requestOptionsOf(tc))
         "UpdateMyTimezone" -> account.identity.updateTimezone(
             UpdateMyTimezoneBody(timezoneName = body?.str("timezone_name") ?: error("timezone_name is required"))
         )
@@ -937,6 +1002,34 @@ fun checkAssertion(
             val last = records.last()
             if (last.headers[headerName] == null) {
                 println("    ASSERT FAIL [headerPresent]: header \"$headerName\" not present")
+                return AssertResult.FAIL
+            }
+            return AssertResult.PASS
+        }
+
+        "headerInjected" -> {
+            val headerName = a.path
+            if (headerName.isNullOrEmpty()) {
+                println("    ASSERT FAIL [headerInjected]: no header named in path")
+                return AssertResult.FAIL
+            }
+            val expected = a.expected.asString()
+            val requestIndex = a.index ?: 0
+            val record = records.getOrNull(requestIndex)
+            if (record == null) {
+                println("    ASSERT FAIL [headerInjected]: no request recorded at index $requestIndex (${records.size} requests)")
+                return AssertResult.FAIL
+            }
+            val isContentType = headerName.equals(HttpHeaders.ContentType, ignoreCase = true)
+            val actual = record.headers[headerName] ?: if (isContentType) record.contentType else null
+            // Ktor renders Content-Type with its parameters (charset), so a media type matches its prefix.
+            val matches = if (isContentType) {
+                actual != null && actual.substringBefore(';').trim().equals(expected, ignoreCase = true)
+            } else {
+                actual == expected
+            }
+            if (!matches) {
+                println("    ASSERT FAIL [headerInjected]: request $requestIndex header \"$headerName\" expected \"$expected\", got \"$actual\"")
                 return AssertResult.FAIL
             }
             return AssertResult.PASS
