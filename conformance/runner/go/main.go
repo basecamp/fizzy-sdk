@@ -44,6 +44,49 @@ type TestCase struct {
 	// first, each with the previous page's continuation, stopping early on the
 	// last page. Assertions read the last page.
 	FollowNext int `json:"followNext"`
+	// RequestOptions are the case's per-call request options; nil means the
+	// call is made with none.
+	RequestOptions *RequestOptionsCase `json:"requestOptions"`
+}
+
+// RequestOptionsCase is a fixture's per-call request options (README,
+// "Request options"). Headers ride fizzy.WithRequestOptions; Probe rides the
+// call's context under a key this runner owns, and probeTransport (standing in
+// for an app's RoundTripper) reflects it into X-Conformance-Probe so the mock
+// server can see that it reached the transport.
+type RequestOptionsCase struct {
+	Headers map[string]string `json:"headers"`
+	Probe   string            `json:"probe"`
+}
+
+type conformanceProbeKey struct{}
+
+type probeTransport struct{ inner http.RoundTripper }
+
+func (p probeTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if v, ok := req.Context().Value(conformanceProbeKey{}).(string); ok {
+		req = req.Clone(req.Context())
+		req.Header.Set("X-Conformance-Probe", v)
+	}
+	return p.inner.RoundTrip(req)
+}
+
+// requestOptionsContext attaches a case's request options to ctx.
+func requestOptionsContext(ctx context.Context, ro *RequestOptionsCase) context.Context {
+	if ro == nil {
+		return ctx
+	}
+	if ro.Probe != "" {
+		ctx = context.WithValue(ctx, conformanceProbeKey{}, ro.Probe)
+	}
+	if len(ro.Headers) > 0 {
+		h := http.Header{}
+		for k, v := range ro.Headers {
+			h[k] = []string{v} // as written: the SDK, not the runner, canonicalizes
+		}
+		ctx = fizzy.WithRequestOptions(ctx, fizzy.RequestOptions{Header: h})
+	}
+	return ctx
 }
 
 // ConfigOverrides allows test cases to override client configuration.
@@ -561,9 +604,13 @@ func executeOperation(tc TestCase, serverURL string) *ExecResult {
 		opts = append(opts, fizzy.WithAuthStrategy(&fizzy.CookieAuth{TokenProvider: tokenProvider}))
 	}
 
+	if tc.RequestOptions != nil {
+		opts = append(opts, fizzy.WithTransport(probeTransport{inner: http.DefaultTransport}))
+	}
+
 	client := fizzy.NewClient(cfg, tokenProvider, opts...)
 
-	ctx := context.Background()
+	ctx := requestOptionsContext(context.Background(), tc.RequestOptions)
 	path := expandPath(tc.Path, tc.PathParams)
 
 	// Append query params from fixture to path
@@ -1258,6 +1305,15 @@ func checkAssertion(tc TestCase, a Assertion, result *ExecResult, records []Requ
 		return assertPass
 
 	case "headerInjected":
+		expected := fmt.Sprint(a.Expected)
+		if a.Index < 0 || a.Index >= len(records) {
+			fmt.Printf("    ASSERT FAIL [headerInjected]: expected %s=%q on request index %d, but %d requests were recorded\n", a.Path, expected, a.Index, len(records))
+			return assertFail
+		}
+		if actual := records[a.Index].Header.Get(a.Path); actual != expected {
+			fmt.Printf("    ASSERT FAIL [headerInjected]: expected %s=%q on request index %d, got %q\n", a.Path, expected, a.Index, actual)
+			return assertFail
+		}
 		return assertPass
 
 	case "requestScheme":

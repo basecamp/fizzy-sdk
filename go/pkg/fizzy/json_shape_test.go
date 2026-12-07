@@ -274,6 +274,7 @@ var untaggedTypes = map[string]string{
 	"NoopHooks":            "hook plumbing",
 	"OperationInfo":        "hook callback argument",
 	"RateLimitConfig":      "Go-side resilience settings",
+	"RequestOptions":       "per-call request carrier on the context; never serialized",
 	"RequestInfo":          "hook callback argument",
 	"RequestResult":        "hook callback argument",
 	"ResilienceConfig":     "Go-side resilience settings",
