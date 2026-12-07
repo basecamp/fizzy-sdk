@@ -14,6 +14,11 @@
  * body limits, error mapping and hooks are the client's own. Each step takes trailing
  * per-call request options, forwarded to the one generated call it makes (a caller
  * `Cookie` is refused like any owned header: the flow sends the cookies itself).
+ *
+ * With an `executor`, every call the flow makes goes through it, as a client's do. The SDK
+ * authenticates nothing under an app executor, so the flow hands the executor its own
+ * cookie in the {@link ExecutorRequest}'s headers: the pending token on redeem, the session
+ * on completeSignup. It is the flow's state, which the app's executor cannot know.
  */
 
 import type { AuthStrategy } from "../auth-strategy.js";
@@ -21,6 +26,7 @@ import { createFizzyClient, type FizzyClient, type FizzyClientOptions } from "..
 import { FizzyError } from "../errors.js";
 import { CookieAuth } from "./cookie-auth.js";
 import type { RequestOptions } from "../request-options.js";
+import type { ExecutorRequest, RequestExecutor } from "../executor.js";
 
 /** The cookie a pending sign-in is carried in between creating the session and redeeming the code. */
 const PENDING_COOKIE = "pending_authentication_token";
@@ -54,10 +60,13 @@ export interface MagicLinkRedeemResult {
   auth: AuthStrategy;
 }
 
-/** Options for the magic link flow: the client options that apply before there is a credential. */
+/**
+ * Options for the magic link flow: the client options that apply before there is a credential.
+ * `executor` sends the flow's requests, as {@link FizzyClientOptions.executor} does a client's.
+ */
 export type MagicLinkFlowOptions = Pick<
   FizzyClientOptions,
-  "baseUrl" | "userAgent" | "requestTimeoutMs" | "hooks"
+  "baseUrl" | "userAgent" | "requestTimeoutMs" | "hooks" | "executor"
 >;
 
 /** Sends no credential: there is none yet when a sign-in starts. */
@@ -131,7 +140,7 @@ export class MagicLinkFlow {
     }
     const pending = this.pending;
     const pendingCookie = new CookieAuth(cookieHeader(PENDING_COOKIE, pending));
-    const answer = await this.client(pendingCookie).sessions.redeemMagicLink({ code }, requestOptions);
+    const answer = await this.client(pendingCookie, cookieHeader(PENDING_COOKIE, pending)).sessions.redeemMagicLink({ code }, requestOptions);
     const sessionToken = answer?.session_token;
     if (typeof sessionToken !== "string" || sessionToken === "") {
       throw new FizzyError("api_error", "No session token in the magic link response");
@@ -157,10 +166,32 @@ export class MagicLinkFlow {
         hint: "Pass the session token redeem answered",
       });
     }
-    await this.client(new CookieAuth(cookieHeader(SESSION_COOKIE, sessionToken))).sessions.completeSignup({ fullName }, requestOptions);
+    const sessionCookie = cookieHeader(SESSION_COOKIE, sessionToken);
+    await this.client(new CookieAuth(sessionCookie), sessionCookie).sessions.completeSignup({ fullName }, requestOptions);
   }
 
-  private client(auth: AuthStrategy): FizzyClient {
-    return createFizzyClient({ ...this.options, auth });
+  /**
+   * A client for one step: on the SDK's own stack, `auth` sends the step's cookie; under an
+   * app executor, the executor is handed `cookie` in each request's headers instead.
+   */
+  private client(auth: AuthStrategy, cookie?: string): FizzyClient {
+    const { executor, ...rest } = this.options;
+    if (executor === undefined) return createFizzyClient({ ...rest, auth });
+    return createFizzyClient({ ...rest, executor: cookie === undefined ? executor : flowCookieExecutor(executor, cookie) });
   }
+}
+
+/**
+ * Hands the app's executor each request with the flow's `cookie` as its `Cookie` header. A
+ * caller Cookie is refused before any request, so none is replaced. A non-function executor
+ * is passed through unwrapped, for the client to refuse.
+ */
+function flowCookieExecutor(app: RequestExecutor, cookie: string): RequestExecutor {
+  if (typeof app !== "function") return app;
+  const execute = (request: ExecutorRequest) => {
+    const headers = new Headers(request.headers);
+    headers.set("Cookie", cookie);
+    return app({ ...request, headers });
+  };
+  return Object.assign(execute, { supportsUploadProgress: app.supportsUploadProgress === true });
 }

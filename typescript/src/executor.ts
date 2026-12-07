@@ -55,7 +55,11 @@ export interface ExecutorRequest {
   method: string;
   /** Absolute, on the API origin (a walk's next page: same-origin, checked). */
   url: string;
-  /** User-Agent, Accept, Content-Type and the caller's validated headers; never Authorization or Cookie. */
+  /**
+   * User-Agent, Accept, Content-Type and the caller's validated headers. Never Authorization,
+   * and never Cookie but the one a `MagicLinkFlow` sends (the pending token on redeem, the
+   * session on completeSignup): the flow's state, not a credential the executor could hold.
+   */
   headers: Headers;
   body: ExecutorRequestBody | null;
   /** Whether resending it after a lost answer is safe. */
