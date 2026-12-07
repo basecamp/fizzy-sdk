@@ -115,9 +115,10 @@ module Fizzy
       request(:get, path, params: params, operation: operation, request_options: request_options)
     end
 
-    # Performs a GET request to an absolute URL.
-    # Used for endpoints not on the base API.
-    # @param url [String] absolute URL
+    # Performs a GET request to an absolute URL. The URL must be on the
+    # configured base URL's origin, as every absolute URL must ({#build_url}):
+    # the request carries the client's credential.
+    # @param url [String] absolute URL on the base URL's origin
     # @param params [Hash] query parameters
     # @return [Response]
     def get_absolute(url, params: {})
@@ -174,7 +175,7 @@ module Fizzy
     # @return [Response]
     def post_raw(path, body:, content_type:, operation: nil, request_options: nil)
       RequestOptions.check!(request_options)
-      url = options_url!(build_url(path), request_options)
+      url = build_url(path)
       if @executor
         execute_app(:post, url, raw_body: body, content_type: content_type, operation: operation,
           request_options: request_options)
@@ -323,11 +324,13 @@ module Fizzy
     end
 
     # The response's Link rel="next" target resolved against the URL that
-    # answered: +request_url+ (this transport follows no redirects), or the
-    # final URL an app executor reports when it followed one. Nil when there is
-    # none. Shared by the walk (before following it) and the page read (before
-    # handing it out). Wherever the page came from, only a link on the
-    # request's origin, the API origin, is followed.
+    # answered ({Response#url}: where the default stack sent the request once
+    # configure or a transport middleware rewrote it, or the final URL an app
+    # executor reports when it followed a redirect; +request_url+ when there is
+    # none), or nil when there is no link. Shared by the walk (before following
+    # it) and the page read (before handing it out). The origin is checked
+    # against +request_url+, the URL this SDK asked for, never the answered one:
+    # wherever the page came from, only a link on the API origin is followed.
     # @raise [APIError] when the resolved URL is not same-origin with +request_url+
     def next_page_url(response, request_url)
       raw = parse_next_link(response.headers["Link"])
@@ -346,7 +349,7 @@ module Fizzy
     # A continuation is caller-held input, so it is checked before any request:
     # an absolute https URL (or http on localhost, as {#build_url} allows) on the
     # configured base URL's origin. The scheme is matched case-sensitively in
-    # its canonical lowercase form, as {#build_url} sniffs it, so the URL that
+    # its canonical lowercase form, so the URL that
     # passes here is the URL sent. Its path must also be +first_url+'s, the
     # first request this call's path parameters build (README, "Single-page
     # reads", step 2c), compared exactly as URI reports each, percent-encoding
@@ -432,7 +435,7 @@ module Fizzy
 
     def request(method, path, params: {}, body: nil, retryable: nil, operation: nil, request_options: nil)
       RequestOptions.check!(request_options)
-      url = options_url!(build_url(path), request_options)
+      url = build_url(path)
       should_retry = retried?(method, retryable)
 
       if @executor
@@ -443,20 +446,6 @@ module Fizzy
       else
         single_request(method, url, params: params, body: body, attempt: 1, request_options: request_options)
       end
-    end
-
-    # Caller headers and configure apply to API-origin requests only (never
-    # across an origin). build_url passes an absolute https URL through as it
-    # is, so a raw call to another origin carrying options is refused before
-    # anything is sent, rather than handing that origin the caller's headers.
-    # @return [String] the URL, unchanged
-    def options_url!(url, request_options)
-      if request_options && !request_options.empty? && !Security.same_origin?(url, @config.base_url)
-        raise Fizzy::UsageError.new("request_options apply only to requests to the configured base URL's origin; " \
-          "refusing to send them to #{Security.origin(url)}")
-      end
-
-      url
     end
 
     # Whether the default stack retries a request: every method but POST,
@@ -681,7 +670,8 @@ module Fizzy
         Response.new(
           body: response.body,
           status: response.status,
-          headers: response.headers
+          headers: response.headers,
+          url: response.env&.url&.to_s
         )
       rescue Faraday::Error => e
         # Only kept: see faraday_failure.
@@ -793,7 +783,8 @@ module Fizzy
         Response.new(
           body: response.body,
           status: response.status,
-          headers: response.headers
+          headers: response.headers,
+          url: response.env&.url&.to_s
         )
       rescue Faraday::Error => e
         # Only kept: see faraday_failure.
@@ -1024,16 +1015,30 @@ module Fizzy
       err
     end
 
+    # Where a request goes. Every request this stack sends carries the client's
+    # credential (the bearer token or the session cookie), so an absolute URL
+    # is taken only on the configured base URL's origin; anything else is
+    # refused as a usage error before a request is built, as Rust's client
+    # refuses it. Nor may it carry userinfo. Plain http stays refused off
+    # localhost. No message echoes the URL, whose path or query may be signed:
+    # only its origin.
+    # @raise [UsageError] for an absolute URL off the base URL's origin
     def build_url(path)
-      if path.start_with?("https://")
-        return path
-      elsif path.start_with?("http://")
-        return path if Security.localhost?(path)
-        raise Fizzy::UsageError.new("URL must use HTTPS: #{path}")
-      end
+      if path.match?(%r{\Ahttps?://}i)
+        if !path.match?(%r{\Ahttps://}i) && !Security.localhost?(path)
+          raise Fizzy::UsageError.new("URL must use HTTPS: #{Security.origin(path)}")
+        elsif !Security.same_origin?(path, @config.base_url)
+          raise Fizzy::UsageError.new("URL is not on the configured base URL's origin; " \
+            "refusing to send this client's credentials to #{Security.origin(path)}")
+        elsif Security.userinfo?(path)
+          raise Fizzy::UsageError.new("URL carries credentials of its own; refused")
+        end
 
-      path = "/#{path}" unless path.start_with?("/")
-      "#{@config.base_url}#{path}"
+        path
+      else
+        path = "/#{path}" unless path.start_with?("/")
+        "#{@config.base_url}#{path}"
+      end
     end
 
     def calculate_delay(attempt, server_retry_after, policy = nil)
@@ -1092,8 +1097,10 @@ module Fizzy
     # @return [Hash] response headers
     attr_reader :headers
 
-    # @return [String, nil] where the response came from, when an app
-    #   executor followed a redirect to it
+    # @return [String, nil] the URL that answered: where the default stack
+    #   sent the request (after a request_options +configure+ or a transport
+    #   middleware rewrote it), or where an app executor reports it ended up.
+    #   Pagination resolves a relative Link against it.
     attr_reader :url
 
     def initialize(body:, status:, headers:, url: nil)

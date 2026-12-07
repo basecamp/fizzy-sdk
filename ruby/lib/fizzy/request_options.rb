@@ -32,7 +32,8 @@ module Fizzy
   #   either is a {UsageError} and the request is not sent.
   #
   # Caller headers and +configure+ apply to API-origin requests only: a raw
-  # call to an absolute URL on another origin is refused when it carries any.
+  # call to an absolute URL on another origin is refused before anything is
+  # sent, with options or without, since it would carry the credential too.
   #
   # @example A cache policy chosen per call, read by the app's middleware
   #   CACHE_POLICY = Object.new.freeze  # a key the app owns

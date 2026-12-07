@@ -456,6 +456,68 @@ class FizzyRequestOptionsTest < Minitest::Test
     assert_requested(:get, url("/b.json"), times: 2)
     assert_requested(:get, url("/c.json"), times: 2)
   end
+  # A relative Link resolves against the URL that answered, which is where
+  # configure sent the request, not the URL from before configure. Only the
+  # first request is moved, into another directory; the Link is
+  # path-relative, so the two bases resolve it differently.
+  def moving_first_request
+    calls = 0
+    Fizzy::RequestOptions.new(configure: lambda { |req|
+      calls += 1
+      req.path = "/2/archive/boards.json" if calls == 1
+    })
+  end
+
+  def stub_moved_first_page
+    stub_request(:get, url("/2/archive/boards.json"))
+      .to_return(status: 200, body: [ BOARD ].to_json,
+        headers: JSON_HEADERS.merge("Link" => '<boards.json?page=2>; rel="next"'))
+    stub_request(:get, url("/2/archive/boards.json?page=2")).to_return(status: 200, body: [ BOARD ].to_json, headers: JSON_HEADERS)
+    stub_request(:get, url("/1/boards.json?page=2")).to_return(status: 200, body: [].to_json, headers: JSON_HEADERS)
+  end
+
+  def test_a_walk_resolves_a_relative_link_against_the_url_configure_sent
+    stub_moved_first_page
+
+    items = @http.paginate("/1/boards.json", request_options: moving_first_request).to_a
+
+    assert_equal 2, items.size
+    assert_requested(:get, url("/2/archive/boards.json?page=2"))
+    assert_not_requested(:get, url("/1/boards.json?page=2"))
+  end
+
+  def test_a_page_read_resolves_its_continuation_against_the_url_configure_sent
+    stub_moved_first_page
+
+    page = @http.read_page("/1/boards.json", request_options: moving_first_request)
+
+    assert_equal url("/2/archive/boards.json?page=2"), page.next
+  end
+
+  # The origin is still checked against the URL the SDK asked for: a transport
+  # middleware that moved the request to another origin cannot carry the walk
+  # there with a relative Link.
+  class MirrorMiddleware < Faraday::Middleware
+    def on_request(env)
+      env.url = URI("https://mirror.example/1/boards.json")
+    end
+  end
+
+  def test_a_relative_link_from_a_foreign_answered_url_is_refused
+    http = Fizzy::Http.new(config: @config, token_provider: provider,
+      faraday: lambda { |conn|
+        conn.use MirrorMiddleware
+        conn.adapter RecordingAdapter
+      })
+    stub_request(:get, "https://mirror.example/1/boards.json")
+      .to_return(status: 200, body: [ BOARD ].to_json, headers: JSON_HEADERS.merge("Link" => '<boards.json?page=2>; rel="next"'))
+
+    error = assert_raises(Fizzy::APIError) { http.paginate("/1/boards.json").to_a }
+
+    assert_match(/\ACross-origin pagination link rejected/, error.message)
+    assert_raises(Fizzy::APIError) { http.read_page("/1/boards.json") }
+    assert_not_requested(:get, "https://mirror.example/1/boards.json?page=2")
+  end
 end
 
 # Every generated operation, page siblings included, takes request options and
