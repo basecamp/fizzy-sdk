@@ -8,6 +8,8 @@ struct BehaviorRetryConfig {
     let baseDelayMs: Int
     let backoff: String
     let retryOn: [Int]
+    /// The model's `idempotent` mark: resending after a lost answer is safe.
+    let idempotent: Bool
 }
 
 /// Parses retry configurations from behavior-model.json.
@@ -42,7 +44,8 @@ func parseBehaviorModel(data: Data) throws -> [BehaviorRetryConfig] {
             maxAttempts: maxAttempts,
             baseDelayMs: baseDelayMs,
             backoff: backoff,
-            retryOn: retryOn
+            retryOn: retryOn,
+            idempotent: opDict["idempotent"] as? Bool ?? false
         ))
     }
 

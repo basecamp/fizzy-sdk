@@ -30,6 +30,7 @@ func conformanceCode(_ error: FizzyError) -> String {
     case .network: "network"
     case .usage: "usage"
     case .ambiguous: "ambiguous"
+    case .cacheMiss: "cache_miss"
     }
 }
 
@@ -179,11 +180,28 @@ func evaluateAssertions(
             guard let caughtError else {
                 return .fail("Expected error field \(fieldPath), but got no error")
             }
-            guard let expected = assertion.expected?.stringValue else {
+            guard let expectedJSON = assertion.expected else {
                 return .fail("errorField assertion missing expected value")
             }
             switch fieldPath {
+            case "httpStatus":
+                guard let expected = expectedJSON.intValue else {
+                    return .fail("errorField httpStatus expects a number")
+                }
+                if caughtError.httpStatusCode.map(Int64.init) != expected {
+                    return .fail("Expected error.httpStatus = \(expected), got \(caughtError.httpStatusCode.map(String.init) ?? "nil")")
+                }
+            case "retryable":
+                guard let expected = expectedJSON.boolValue else {
+                    return .fail("errorField retryable expects a boolean")
+                }
+                if caughtError.isRetryable != expected {
+                    return .fail("Expected error.retryable = \(expected), got \(caughtError.isRetryable)")
+                }
             case "requestId":
+                guard let expected = expectedJSON.stringValue else {
+                    return .fail("errorField requestId expects a string")
+                }
                 if caughtError.requestId != expected {
                     return .fail("Expected error.requestId = \"\(expected)\", got \(caughtError.requestId.map { "\"\($0)\"" } ?? "nil")")
                 }

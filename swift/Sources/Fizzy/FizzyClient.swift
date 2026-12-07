@@ -92,15 +92,7 @@ public final class FizzyClient: Sendable {
         hooks: (any FizzyHooks)? = nil,
         transport: (any Transport)? = nil
     ) {
-        let effectiveConfig = FizzyConfig(
-            baseURL: config.baseURL,
-            userAgent: userAgent,
-            enableRetry: config.enableRetry,
-            enableCache: config.enableCache,
-            maxPages: config.maxPages,
-            timeoutInterval: config.timeoutInterval,
-            allowInsecure: config.allowInsecure
-        )
+        let effectiveConfig = config.withUserAgent(userAgent)
         let effectiveHooks = hooks ?? NoopHooks()
         let effectiveTransport = transport ?? URLSessionTransport()
         let cache = config.enableCache ? ETagCache() : nil
@@ -122,6 +114,55 @@ public final class FizzyClient: Sendable {
             config: effectiveConfig,
             hooks: effectiveHooks,
             cache: cache
+        )
+    }
+
+    /// Creates a client that sends every API request through `executor`.
+    ///
+    /// The SDK steps aside: no auth, no retry, no ETag cache, no redirect
+    /// policy. Each request (each page of a walk) is exactly one
+    /// `RequestExecutor/execute(_:)`, and request hooks fire once around it.
+    /// `RequestOptions.configure` is refused (there is no `URLRequest` to
+    /// configure); headers and values reach the executor on the
+    /// `ExecutorRequest`. Errors the executor throws reach the caller
+    /// unchanged, except `ExecutorError.cacheMiss` (`FizzyError.cacheMiss`),
+    /// `ExecutorError.timedOut` (a retryable `FizzyError.network`) and
+    /// cancellation (`CancellationError`). To keep the SDK's stack, wrap a
+    /// `DefaultExecutor`.
+    ///
+    /// - Parameters:
+    ///   - executor: Sends each request and returns the final response.
+    ///   - userAgent: Required User-Agent identifying your app.
+    ///   - config: Configuration options. `enableCache` must be off: the ETag
+    ///     cache belongs to the default executor.
+    ///   - hooks: Optional observability hooks.
+    /// - Throws: `FizzyError.usage` when `config.enableCache` is on, or the
+    ///   base URL is not HTTPS (localhost aside, or `allowInsecure`).
+    public init(
+        executor: any RequestExecutor,
+        userAgent: String,
+        config: FizzyConfig = FizzyConfig(),
+        hooks: (any FizzyHooks)? = nil
+    ) throws {
+        if config.enableCache {
+            throw FizzyError.usage(
+                message: "enableCache cannot be combined with a RequestExecutor: the ETag cache belongs to the default executor",
+                hint: "Cache in your executor, or wrap a DefaultExecutor built with enableCache")
+        }
+        let effectiveConfig = config.withUserAgent(userAgent)
+        if let url = URL(string: effectiveConfig.baseURL) {
+            try HTTPClient.requireSecureTransport(url, allowInsecure: effectiveConfig.allowInsecure)
+        }
+        let effectiveHooks = hooks ?? NoopHooks()
+        self.config = effectiveConfig
+        self.hooks = effectiveHooks
+        self.httpClient = HTTPClient(
+            transport: ExecutorOwnsTransport(),
+            authStrategy: ExecutorOwnsAuth(),
+            config: effectiveConfig,
+            hooks: effectiveHooks,
+            cache: nil,
+            appExecutor: executor
         )
     }
 

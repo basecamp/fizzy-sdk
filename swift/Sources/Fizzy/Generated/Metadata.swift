@@ -120,4 +120,58 @@ enum Metadata {
     static func retryConfig(for operationId: String) -> RetryConfig? {
         configs[operationId]
     }
+
+    private static let idempotentOperations: Set<String> = [
+        "ActivateWebhook",
+        "CloseCard",
+        "DeactivateUser",
+        "DeleteAccessToken",
+        "DeleteBoard",
+        "DeleteCard",
+        "DeleteCardImage",
+        "DeleteCardReaction",
+        "DeleteColumn",
+        "DeleteComment",
+        "DeleteCommentReaction",
+        "DeletePushSubscription",
+        "DeleteStep",
+        "DeleteUserAvatar",
+        "DeleteWebhook",
+        "DestroySession",
+        "GoldCard",
+        "MarkCardRead",
+        "MarkCardUnread",
+        "MoveCard",
+        "PinCard",
+        "PublishBoard",
+        "ReadNotification",
+        "ReopenCard",
+        "UngoldCard",
+        "UnpublishBoard",
+        "UnreadNotification",
+        "UnregisterDevice",
+        "UnwatchCard",
+        "UpdateAccountEntropy",
+        "UpdateAccountSettings",
+        "UpdateBoard",
+        "UpdateBoardEntropy",
+        "UpdateBoardInvolvement",
+        "UpdateCard",
+        "UpdateColumn",
+        "UpdateComment",
+        "UpdateJoinCode",
+        "UpdateMyTimezone",
+        "UpdateNotificationSettings",
+        "UpdateStep",
+        "UpdateUser",
+        "UpdateUserRole",
+        "UpdateWebhook",
+        "WatchCard",
+    ]
+
+    /// Whether the behavior model marks the operation idempotent, so a
+    /// resend after a lost answer is safe whatever its method.
+    static func isIdempotent(for operationId: String) -> Bool {
+        idempotentOperations.contains(operationId)
+    }
 }
