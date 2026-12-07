@@ -208,6 +208,110 @@ struct RedirectTests {
         #expect(requests.last?.lowercased().contains("cookie: session_token=session-secret") == true)
     }
 
+    /// What a `configure` hook saw, one URL per request it configured.
+    final class Seen: @unchecked Sendable {
+        private let lock = NSLock()
+        private var urls: [String] = []
+        func record(_ url: URL?) { lock.withLock { urls.append(url?.path ?? "") } }
+        var paths: [String] { lock.withLock { urls } }
+    }
+
+    /// The value of one header in a recorded request head, or nil.
+    static func header(_ name: String, in head: String) -> String? {
+        let prefix = name.lowercased() + ":"
+        let line = head.components(separatedBy: "\r\n").first { $0.lowercased().hasPrefix(prefix) }
+        return line.map { $0.dropFirst(prefix.count).trimmingCharacters(in: .whitespaces) }
+    }
+
+    /// The shipped transport follows a same-origin redirect as the SDK sends the
+    /// first request: from the SDK's request, with the caller's headers, then
+    /// `configure` over the hop's own URL. A `configure` that signs the method
+    /// and path signs the second path on the second request, not the first's.
+    @Test("A same-origin redirect hop gets the caller's headers and configure again")
+    func reappliesRequestOptionsOnASameOriginHop() async throws {
+        let api = try Listener { head in
+            head.hasPrefix("GET /999/boards/abc123 ") ? Self.found("/999/boards/moved") : Self.ok(Self.board)
+        }
+        defer { api.stop() }
+
+        let seen = Seen()
+        let options = RequestOptions(headers: ["X-Trace": "caller-trace"]) { request in
+            seen.record(request.url)
+            let stamp = "\(request.httpMethod ?? "GET") \(request.url?.path ?? "")"
+            // addValue, so a stamp left from the first hop would show as a list.
+            request.addValue(stamp, forHTTPHeaderField: "X-Stamp")
+            // Set on the first path only: the hop must not inherit it.
+            if request.url?.path.hasSuffix("/abc123") == true {
+                request.setValue("first-only", forHTTPHeaderField: "X-First")
+            }
+            // configure may replace a caller header; the hop starts from the caller's again.
+            request.setValue("configured \(request.url?.path ?? "")", forHTTPHeaderField: "X-Trace")
+        }
+        let client = FizzyClient(
+            auth: CookieAuth(sessionToken: "session-secret"),
+            userAgent: "redirect-tests/1.0",
+            config: FizzyConfig(baseURL: api.origin)
+        )
+        let board = try await client.boards.get(accountId: "999", boardId: "abc123", requestOptions: options)
+
+        #expect(board.id == "abc123")
+        let requests = api.requests
+        try #require(requests.count == 2, "\(requests)")
+        #expect(seen.paths == ["/999/boards/abc123", "/999/boards/moved"])
+        #expect(Self.header("X-Stamp", in: requests[0]) == "GET /999/boards/abc123")
+        #expect(Self.header("X-Stamp", in: requests[1]) == "GET /999/boards/moved")
+        #expect(Self.header("X-First", in: requests[0]) == "first-only")
+        #expect(Self.header("X-First", in: requests[1]) == nil)
+        #expect(Self.header("X-Trace", in: requests[1]) == "configured /999/boards/moved")
+        #expect(Self.header("Cookie", in: requests[1]) == "session_token=session-secret")
+    }
+
+    /// Without `configure`, the caller's headers ride the hop as they rode the first request.
+    @Test("A same-origin redirect hop carries the caller's headers")
+    func carriesCallerHeadersOnASameOriginHop() async throws {
+        let api = try Listener { head in
+            head.hasPrefix("GET /999/boards/abc123 ") ? Self.found("/999/boards/moved") : Self.ok(Self.board)
+        }
+        defer { api.stop() }
+
+        let client = FizzyClient(
+            auth: CookieAuth(sessionToken: "session-secret"),
+            userAgent: "redirect-tests/1.0",
+            config: FizzyConfig(baseURL: api.origin)
+        )
+        _ = try await client.boards.get(
+            accountId: "999", boardId: "abc123", requestOptions: RequestOptions(headers: ["X-Trace": "caller-trace"]))
+
+        let requests = api.requests
+        try #require(requests.count == 2, "\(requests)")
+        #expect(Self.header("X-Trace", in: requests[1]) == "caller-trace")
+    }
+
+    /// configure's method guard holds on a hop: the hop is not sent, and the
+    /// usage error, not the redirect, is the answer.
+    @Test("A configure that changes a hop's method is refused with the hop unsent")
+    func refusesAConfigureChangingAHopsMethod() async throws {
+        let api = try Listener { head in
+            head.hasPrefix("GET /999/boards/abc123 ") ? Self.found("/999/boards/moved") : Self.ok(Self.board)
+        }
+        defer { api.stop() }
+
+        let options = RequestOptions { request in
+            if request.url?.path.hasSuffix("/moved") == true { request.httpMethod = "DELETE" }
+        }
+        let client = FizzyClient(
+            auth: CookieAuth(sessionToken: "session-secret"),
+            userAgent: "redirect-tests/1.0",
+            config: FizzyConfig(baseURL: api.origin)
+        )
+        let message = await Self.usageMessage {
+            _ = try await client.boards.get(accountId: "999", boardId: "abc123", requestOptions: options)
+        }
+
+        #expect(api.requests.count == 1, "followed: \(api.requests)")
+        #expect(message == "RequestOptions.configure may not change the request's method")
+    }
+
     @Test("A same-origin redirect carrying userinfo is refused, the userinfo unnamed")
     func refusesASameOriginRedirectCarryingCredentials() async throws {
         let api = try Listener { head in

@@ -59,3 +59,10 @@ an existing `Transport` keeps compiling and ignores the values.
 - Neither headers nor `configure` cross an origin: `URLSessionTransport`
   never follows a redirect off the API origin, and the SDK refuses one a custom
   transport hands back.
+- A same-origin redirect `URLSessionTransport` follows is sent like the first
+  request: from the SDK's request, with your headers, then `configure` over
+  the hop's own URL, so a header `configure` signs or derives from the URL is
+  the hop's. A `configure` that changes a hop's origin or method stops the
+  call with `FizzyError.usage`, the hop unsent. A custom `Transport` that
+  follows redirects itself gets none of this: it is handed the first request
+  only.

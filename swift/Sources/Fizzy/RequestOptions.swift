@@ -46,9 +46,15 @@ public protocol RequestOptionKey {
 ///
 /// Caller headers and `configure` apply only to API-origin requests.
 /// ``URLSessionTransport`` never follows a redirect off the API origin, so
-/// neither travels to another origin.
+/// neither travels to another origin. A redirect it follows on the origin is
+/// sent like the first request: from the SDK's request, with the caller's
+/// headers and then `configure`, which sees the hop's own URL.
 public struct RequestOptions: Sendable {
     private var values: [ObjectIdentifier: any Sendable]
+
+    /// The request this attempt or page started from, for rebuilding a
+    /// redirect hop. Set by the SDK; not a value the caller reads.
+    var redirectBase: RedirectBase?
 
     /// Extra headers sent on every request the call makes. A same-named header
     /// the SDK set but does not own (such as an ETag-cache `If-None-Match`) is
@@ -66,6 +72,7 @@ public struct RequestOptions: Sendable {
         configure: (@Sendable (inout URLRequest) -> Void)? = nil
     ) {
         self.values = [:]
+        self.redirectBase = nil
         self.headers = headers
         self.configure = configure
     }
@@ -166,6 +173,48 @@ public struct RequestOptions: Sendable {
         for (name, value) in headers {
             request.setValue(value, forHTTPHeaderField: name)
         }
+    }
+
+    /// The SDK's request for one attempt or page, before the caller's headers
+    /// and `configure`, and the request as the SDK handed it to the transport.
+    struct RedirectBase: Sendable {
+        let sdkRequest: URLRequest
+        let sent: URLRequest
+    }
+
+    /// These options carrying the request an attempt started from, so
+    /// ``URLSessionTransport`` can rebuild a redirect hop from it. Unchanged
+    /// when there are no headers and no `configure`: a hop is then sent as
+    /// URLSession built it.
+    func redirecting(from sdkRequest: URLRequest, sent: URLRequest) -> RequestOptions {
+        guard !headers.isEmpty || configure != nil else { return self }
+        var copy = self
+        copy.redirectBase = RedirectBase(sdkRequest: sdkRequest, sent: sent)
+        return copy
+    }
+
+    /// A same-origin redirect hop, sent as the first request was: URLSession's
+    /// next request with every header the caller's headers or `configure` set,
+    /// changed or removed on the first one put back as the SDK had it, then the
+    /// caller's headers, then `configure` with its origin and method checks. So
+    /// `configure` never sees its own previous edit, and a header it derives
+    /// from the URL is the hop's. A header the transport added before URLSession
+    /// sent the first request stays. Throws `usage` as ``configured(_:)`` does.
+    func redirectHop(_ next: URLRequest) throws -> URLRequest {
+        guard !headers.isEmpty || configure != nil else { return next }
+        var hop = next
+        if let base = redirectBase {
+            for (name, value) in base.sent.allHTTPHeaderFields ?? [:]
+            where base.sdkRequest.value(forHTTPHeaderField: name) != value {
+                hop.setValue(base.sdkRequest.value(forHTTPHeaderField: name), forHTTPHeaderField: name)
+            }
+            for (name, value) in base.sdkRequest.allHTTPHeaderFields ?? [:]
+            where base.sent.value(forHTTPHeaderField: name) == nil {
+                hop.setValue(value, forHTTPHeaderField: name)
+            }
+        }
+        applyHeaders(to: &hop)
+        return try configured(hop)
     }
 
     /// `configure`, with its origin and method checks, over a request that

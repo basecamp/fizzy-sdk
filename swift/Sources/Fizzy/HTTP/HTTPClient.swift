@@ -118,7 +118,8 @@ package final class HTTPClient: Sendable {
             let startTime = CFAbsoluteTimeGetCurrent()
 
             do {
-                let (data, response) = try await transport.data(for: outgoing, requestOptions: requestOptions)
+                let (data, response) = try await transport.data(
+                    for: outgoing, requestOptions: requestOptions.redirecting(from: request, sent: outgoing))
 
                 guard let httpResponse = response as? HTTPURLResponse else {
                     throw FizzyError.network(message: "Invalid response type", cause: nil)
@@ -269,7 +270,8 @@ package final class HTTPClient: Sendable {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await transport.data(for: outgoing, requestOptions: requestOptions)
+            (data, response) = try await transport.data(
+                for: outgoing, requestOptions: requestOptions.redirecting(from: request, sent: outgoing))
         } catch {
             // A follow-up page's URL carries the server's query; the failure
             // propagates as the caller has always seen it, projected.
