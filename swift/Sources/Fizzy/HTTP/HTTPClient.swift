@@ -103,6 +103,7 @@ package final class HTTPClient: Sendable {
     /// `DefaultExecutor/execute(_:)` runs, and what a client with no executor
     /// runs.
     package func perform(_ request: ExecutorRequest) async throws -> (Data, HTTPURLResponse) {
+        try refuseOffOrigin(request.url)
         let url = request.url.absoluteString
         switch request.kind {
         case .page:
@@ -506,6 +507,28 @@ package final class HTTPClient: Sendable {
         }
 
         return (data, httpResponse)
+    }
+
+    /// Credentials go only to the API origin: an `ExecutorRequest` for any
+    /// other is refused as `usage` before the auth strategy runs or anything
+    /// is sent. A wrapper can hand the default stack any URL, and this stack
+    /// authenticates whatever it sends. Loopback is the one exception, as in
+    /// the other SDKs' default executors: the shipped conformance suite serves
+    /// from 127.0.0.1 and runs against an executor configured for the real
+    /// API, so a local server on any port gets this stack's credential. The
+    /// refusal names only the origin, since the path and query can be signed.
+    private func refuseOffOrigin(_ url: URL) throws {
+        if Self.isLoopback(url) || isSameOrigin(url.absoluteString, config.baseURL) { return }
+        throw FizzyError.usage(
+            message: "The default executor sends only API requests; \(Self.origin(of: url)) is not the configured base URL's origin",
+            hint: "Send requests for other origins through your own HTTP stack")
+    }
+
+    /// localhost, a `.localhost` name (RFC 6761), 127.0.0.1 or ::1.
+    static func isLoopback(_ url: URL) -> Bool {
+        guard var host = url.host?.lowercased() else { return false }
+        if host.hasPrefix("["), host.hasSuffix("]") { host = String(host.dropFirst().dropLast()) }
+        return host == "localhost" || host.hasSuffix(".localhost") || host == "127.0.0.1" || host == "::1"
     }
 
     /// The statuses a Location rides on.
