@@ -106,6 +106,15 @@ let client = try FizzyClient(executor: AppExecutor(), userAgent: "my-app/1.0")
   let client = try FizzyClient(executor: Logging(inner), userAgent: "my-app/1.0")
   ```
 
+  It authenticates only requests on its `FizzyConfig.baseURL` origin: a
+  request a wrapper points anywhere else is `FizzyError.usage` before a
+  credential is fetched or anything is sent. Loopback (localhost, 127.0.0.1,
+  ::1) is the exception, on any port, so the conformance suite below can run
+  against an executor configured for the real API. Its ETag cache steps
+  aside for a request whose headers carry `Authorization`, `Cookie`,
+  `If-None-Match` or `If-Modified-Since`: another identity or the caller's
+  own revalidation, which a cached body keyed by URL must not answer.
+
 - `MagicLinkFlow(userAgent:executor:)` sends the sign-in through an
   executor too; the flow's cookie rides on each request's `Cookie` header.
 
