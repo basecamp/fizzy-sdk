@@ -74,7 +74,9 @@ type ExecutorRequest struct {
 	// same-origin by the SDK's Link validation.
 	URL *url.URL
 	// Header holds User-Agent, Accept, Content-Type and the caller's
-	// validated headers. Never Authorization or Cookie.
+	// validated headers. Never Authorization, and never Cookie but the one a
+	// MagicLinkFlow sends: its pending token on RedeemMagicLink, the flow's
+	// state rather than a credential the executor could hold.
 	Header http.Header
 	// Body is nil for a request without one. JSON bodies are bytes.
 	Body *RequestBody

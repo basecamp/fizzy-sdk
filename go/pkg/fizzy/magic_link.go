@@ -29,15 +29,42 @@ const PendingAuthenticationCookie = "pending_authentication_token"
 // /session/magic_link.json) and their generated request and response types.
 type MagicLinkFlow struct {
 	client *Client
+	// redeemClient builds the client a redeem goes out on, the pending cookie
+	// bound to it; nil sends the redeem on client, whose auth strategy adds the
+	// cookie.
+	redeemClient func(cookie string) *Client
 
 	mu      sync.Mutex
 	pending string
 }
 
+// MagicLinkOption configures a MagicLinkFlow.
+type MagicLinkOption func(*magicLinkConfig)
+
+type magicLinkConfig struct {
+	executor Executor
+}
+
+// WithMagicLinkExecutor sends the flow's requests through e, as WithExecutor does
+// a Client's. The SDK authenticates nothing under an app executor, and a caller
+// Cookie is refused, so the flow hands e the pending token itself: RedeemMagicLink's
+// ExecutorRequest carries Cookie: pending_authentication_token=<token>. It is the
+// flow's state, which e cannot know; CreateSession carries no Cookie. An httpClient
+// with a Transport given beside e is refused, as WithExecutor refuses WithTransport.
+func WithMagicLinkExecutor(e Executor) MagicLinkOption {
+	return func(c *magicLinkConfig) {
+		c.executor = e
+	}
+}
+
 // NewMagicLinkFlow creates a flow against baseURL. A non-nil httpClient lends its
 // Transport and Timeout; the flow sends no credentials, since there are none yet. Like
 // NewClient, it panics on a base URL that is not HTTPS (localhost aside).
-func NewMagicLinkFlow(baseURL string, httpClient *http.Client) *MagicLinkFlow {
+func NewMagicLinkFlow(baseURL string, httpClient *http.Client, options ...MagicLinkOption) *MagicLinkFlow {
+	var cfg magicLinkConfig
+	for _, option := range options {
+		option(&cfg)
+	}
 	var opts []ClientOption
 	if httpClient != nil {
 		if httpClient.Transport != nil {
@@ -47,16 +74,27 @@ func NewMagicLinkFlow(baseURL string, httpClient *http.Client) *MagicLinkFlow {
 			opts = append(opts, WithTimeout(httpClient.Timeout))
 		}
 	}
-	opts = append(opts, WithAuthStrategy(pendingCookieAuth{}))
+	clientConfig := &Config{BaseURL: NormalizeBaseURL(baseURL)}
+	if cfg.executor == nil {
+		opts = append(opts, WithAuthStrategy(pendingCookieAuth{}))
+		return &MagicLinkFlow{client: NewClient(clientConfig, nil, opts...)}
+	}
+	app := cfg.executor
+	clientWith := func(e Executor) *Client {
+		return NewClient(clientConfig, nil, append(opts[:len(opts):len(opts)], WithExecutor(e))...)
+	}
 	return &MagicLinkFlow{
-		client: NewClient(&Config{BaseURL: NormalizeBaseURL(baseURL)}, nil, opts...),
+		client: clientWith(app),
+		redeemClient: func(cookie string) *Client {
+			return clientWith(flowCookieExecutor{app: app, cookie: cookie})
+		},
 	}
 }
 
 // ResumeMagicLinkFlow creates a flow that picks up where another left off, with the
 // pending token that one handed out through PendingToken.
-func ResumeMagicLinkFlow(baseURL string, httpClient *http.Client, pendingToken string) *MagicLinkFlow {
-	flow := NewMagicLinkFlow(baseURL, httpClient)
+func ResumeMagicLinkFlow(baseURL string, httpClient *http.Client, pendingToken string, options ...MagicLinkOption) *MagicLinkFlow {
+	flow := NewMagicLinkFlow(baseURL, httpClient, options...)
 	flow.pending = pendingToken
 	return flow
 }
@@ -94,8 +132,15 @@ func (f *MagicLinkFlow) RedeemMagicLink(ctx context.Context, code string) (*gene
 			Hint:    "call CreateSession first, or resume with the pending token",
 		}
 	}
-	ctx = context.WithValue(ctx, pendingTokenKey{}, pending)
-	session, _, err := f.client.Sessions().RedeemMagicLink(ctx, &generated.RedeemMagicLinkRequest{Code: code})
+	client := f.client
+	if f.redeemClient != nil {
+		// The cookie is bound to the token read here, so a sign-in that starts while
+		// this one is under way cannot pair this code with another's pending token.
+		client = f.redeemClient(PendingAuthenticationCookie + "=" + escapeCookieValue(pending))
+	} else {
+		ctx = context.WithValue(ctx, pendingTokenKey{}, pending)
+	}
+	session, _, err := client.Sessions().RedeemMagicLink(ctx, &generated.RedeemMagicLinkRequest{Code: code})
 	if err != nil {
 		return nil, err
 	}
@@ -133,6 +178,28 @@ func (pendingCookieAuth) Authenticate(ctx context.Context, req *http.Request) er
 		req.Header.Add("Cookie", PendingAuthenticationCookie+"="+escapeCookieValue(token))
 	}
 	return nil
+}
+
+// flowCookieExecutor hands the app's executor each request with the flow's cookie
+// as its Cookie header. A caller Cookie is refused before any request, so none is
+// replaced.
+type flowCookieExecutor struct {
+	app    Executor
+	cookie string
+}
+
+func (e flowCookieExecutor) Execute(ctx context.Context, req *ExecutorRequest) (*http.Response, error) {
+	withCookie := *req
+	withCookie.Header = req.Header.Clone()
+	if withCookie.Header == nil {
+		withCookie.Header = http.Header{}
+	}
+	withCookie.Header.Set("Cookie", e.cookie)
+	return e.app.Execute(ctx, &withCookie)
+}
+
+func (e flowCookieExecutor) SupportsUploadProgress() bool {
+	return ExecutorSupportsUploadProgress(e.app)
 }
 
 // escapeCookieValue percent-encodes everything but ASCII letters, digits and -_.~, as

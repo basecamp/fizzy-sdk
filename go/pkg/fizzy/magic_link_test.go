@@ -3,9 +3,11 @@ package fizzy
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -159,5 +161,114 @@ func TestMagicLinkFlowLoginSavesTheSessionToken(t *testing.T) {
 	}
 	if session.SessionToken != "st-1" {
 		t.Errorf("session = %+v", session)
+	}
+}
+
+// recordingFlowExecutor answers the magic-link steps in order and keeps each
+// request it was handed.
+type recordingFlowExecutor struct {
+	requests []*ExecutorRequest
+}
+
+func (e *recordingFlowExecutor) Execute(_ context.Context, req *ExecutorRequest) (*http.Response, error) {
+	e.requests = append(e.requests, req)
+	status, body := http.StatusCreated, `{"pending_authentication_token":"pend 1/é"}`
+	if req.OperationID == "RedeemMagicLink" {
+		status, body = http.StatusOK, `{"session_token":"st-1","requires_signup_completion":false}`
+	}
+	return &http.Response{
+		StatusCode: status,
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Body:       io.NopCloser(strings.NewReader(body)),
+	}, nil
+}
+
+func TestMagicLinkFlowUnderAnExecutorSendsThePendingCookieOnRedeem(t *testing.T) {
+	executor := &recordingFlowExecutor{}
+	flow := NewMagicLinkFlow("https://fizzy.example", nil, WithMagicLinkExecutor(executor))
+
+	if _, err := flow.CreateSession(context.Background(), "jane@example.com"); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	session, err := flow.RedeemMagicLink(context.Background(), "ABC123")
+	if err != nil {
+		t.Fatalf("RedeemMagicLink: %v", err)
+	}
+	if session.SessionToken != "st-1" {
+		t.Errorf("session token = %q, want st-1", session.SessionToken)
+	}
+
+	if len(executor.requests) != 2 {
+		t.Fatalf("executor saw %d requests, want 2", len(executor.requests))
+	}
+	create, redeem := executor.requests[0], executor.requests[1]
+	if create.OperationID != "CreateSession" || redeem.OperationID != "RedeemMagicLink" {
+		t.Fatalf("operations = %q, %q", create.OperationID, redeem.OperationID)
+	}
+	for _, name := range []string{"Cookie", "Authorization"} {
+		if v := create.Header.Values(name); len(v) != 0 {
+			t.Errorf("CreateSession carried %s %q, want none", name, v)
+		}
+	}
+	if got, want := redeem.Header.Values("Cookie"), []string{"pending_authentication_token=pend%201%2F%C3%A9"}; len(got) != 1 || got[0] != want[0] {
+		t.Errorf("RedeemMagicLink Cookie = %q, want %q", got, want)
+	}
+	if v := redeem.Header.Values("Authorization"); len(v) != 0 {
+		t.Errorf("RedeemMagicLink carried Authorization %q", v)
+	}
+	if flow.PendingToken() != "" {
+		t.Errorf("pending token %q left after a redeem", flow.PendingToken())
+	}
+}
+
+func TestMagicLinkFlowResumedUnderAnExecutorSendsTheResumedCookie(t *testing.T) {
+	executor := &recordingFlowExecutor{}
+	flow := ResumeMagicLinkFlow("https://fizzy.example", nil, "resumed", WithMagicLinkExecutor(executor))
+
+	if _, err := flow.RedeemMagicLink(context.Background(), "ABC123"); err != nil {
+		t.Fatalf("RedeemMagicLink: %v", err)
+	}
+	if len(executor.requests) != 1 || executor.requests[0].Header.Get("Cookie") != "pending_authentication_token=resumed" {
+		t.Fatalf("requests = %+v, want one redeem with the resumed cookie", executor.requests)
+	}
+}
+
+func TestMagicLinkFlowUnderAnExecutorRefusesACallerCookie(t *testing.T) {
+	executor := &recordingFlowExecutor{}
+	flow := ResumeMagicLinkFlow("https://fizzy.example", nil, "resumed", WithMagicLinkExecutor(executor))
+	ctx := WithRequestOptions(context.Background(), RequestOptions{Header: http.Header{"Cookie": []string{"session_token=theirs"}}})
+
+	_, err := flow.RedeemMagicLink(ctx, "ABC123")
+	var apiErr *Error
+	if !errors.As(err, &apiErr) || apiErr.Code != CodeUsage {
+		t.Fatalf("err = %v, want a usage error", err)
+	}
+	if len(executor.requests) != 0 {
+		t.Errorf("executor was called %d times, want 0", len(executor.requests))
+	}
+	if flow.PendingToken() != "resumed" {
+		t.Errorf("a refused redeem consumed the pending token")
+	}
+}
+
+func TestMagicLinkFlowRefusesATransportBesideAnExecutor(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Fatal("NewMagicLinkFlow accepted an httpClient Transport beside an executor")
+		}
+	}()
+	NewMagicLinkFlow("https://fizzy.example", &http.Client{Transport: http.DefaultTransport}, WithMagicLinkExecutor(&recordingFlowExecutor{}))
+}
+
+type progressFlowExecutor struct{ recordingFlowExecutor }
+
+func (*progressFlowExecutor) SupportsUploadProgress() bool { return true }
+
+func TestMagicLinkFlowCookieExecutorKeepsTheAppsUploadProgress(t *testing.T) {
+	if !ExecutorSupportsUploadProgress(flowCookieExecutor{app: &progressFlowExecutor{}}) {
+		t.Error("the flow's cookie executor hid the app executor's upload progress")
+	}
+	if ExecutorSupportsUploadProgress(flowCookieExecutor{app: &recordingFlowExecutor{}}) {
+		t.Error("the flow's cookie executor declared upload progress its app executor does not")
 	}
 }
