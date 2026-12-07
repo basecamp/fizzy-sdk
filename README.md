@@ -122,6 +122,7 @@ develop loop.
 | Observability hooks | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | Structured errors | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | Circuit breaker | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Per-call request options | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 
 ## Single-page reads
 
@@ -217,6 +218,68 @@ The same contract, with the same names, is in basecamp-sdk's SPEC.md §8
 record `PageRead<T>`, because its `Page<T>` is the walk's cursor. Fizzy's Rust
 `Page<T>` already was a single page, so it gains `next()` and the `*_page` siblings
 rather than a second type.
+
+## Request options
+
+An app that brings its own transport often needs to tell it something about one
+call: a cache policy its repository layer chose, a tracing tag, an idempotency key it
+minted. The SDK can't know what those mean, so it doesn't try. **Request options**
+carry them. The caller attaches values to a call. The SDK passes them to the transport
+on every request the call makes, without reading them. Nothing reaches the wire unless
+the caller asked for a header.
+
+```
+RECORD RequestOptions
+  values    : TypedMap            -- caller-defined keys; the SDK never reads, logs or sends them
+  headers   : Map<String, String> -- extra headers, sent on every request the call makes
+  configure : (NativeRequest) -> void?  -- mutates the native request just before it is sent
+  signal    : AbortSignal?        -- TypeScript only
+END
+```
+
+The empty default changes nothing: a call made with it sends exactly what it sent
+before.
+
+- **Every operation takes them**, including walks and page siblings (`listPage`, ...),
+  in the language's idiom (table below). The options are threaded through the shared
+  request and pagination paths, not per method.
+- **They reach every request a call makes:** every retry attempt, the replay after a
+  401 token refresh where the SDK replays one, every page a walk
+  fetches, and both reads of a page sibling and the continuation it hands out (each one
+  its own call). Options never outlive the call.
+- **Owned headers are refused.** `Authorization`, `Cookie`, `User-Agent`, `Accept` and
+  `Content-Type` belong to the SDK. `Cookie` is Fizzy's addition to basecamp-sdk's list,
+  because `CookieAuth` carries the session in it. A caller header naming one of them, in
+  any case, is a `usage` error raised before anything is sent. So is a transport header
+  (`Host`, `Content-Length`, `Transfer-Encoding`, `Connection`, `Keep-Alive`,
+  `Upgrade`, `Expect`, `TE`, `Trailer`), a name that isn't an RFC 9110 token, a value
+  carrying CR, LF or NUL, and two names that differ only by case. An SDK whose HTTP stack
+  refuses more refuses those too.
+- **The ETag cache steps aside.** A call carrying caller headers is sent as given: the
+  cache adds no `If-None-Match` of its own and answers no 304 from its store.
+- **`configure` is the escape hatch.** It runs last on every attempt and page, after the
+  SDK's own changes, so it can change anything but the origin and the method. A
+  `configure` that changes either is refused with `usage`, and the request isn't sent.
+  Go has none: the `http.RoundTripper` you give the client already is one.
+- **Never across an origin.** Caller headers and `configure` apply only to requests to
+  the API origin.
+
+| SDK | Argument | Values | What the transport receives |
+|-----|----------|--------|-----------------------------|
+| Go | none: `ctx`. `fizzy.WithRequestOptions(ctx, fizzy.RequestOptions{Header: h})` | `context.WithValue` | `req.Context()` in your `http.RoundTripper`; `fizzy.RequestOptionsFromContext` |
+| TypeScript | trailing `requestOptions?: RequestOptions` | `values` keyed by your symbol or string; `signal` | `requestOptionsFor(request)` inside the `fetch` client option |
+| Ruby | `request_options:` keyword (`Fizzy::RequestOptions.new(values:, headers:, configure:)`) | `values` hash | `env.request.context[Fizzy::RequestOptions::CONTEXT_KEY]` in middleware installed with `Fizzy::Client.new(faraday: ->(conn) { ... })` |
+| Swift | `requestOptions: RequestOptions = .init()` | your `RequestOptionKey` types, `.with(Key.self, value)` | `Transport.data(for:requestOptions:)`, defaulting to `data(for:)` |
+| Kotlin | `requestOptions: RequestOptions = RequestOptions.Default` | Ktor `AttributeKey<T>`, `RequestOptions.with(key, value)` | each value in `HttpRequestBuilder.attributes` (the whole set under `RequestOptions.Key`), for any Ktor plugin on your `HttpClient` |
+| Rust | none: a scope. `account.with_request_options(...)` and `client.with_request_options(...)` return a client whose every call carries them | `http::Extensions` via `.value(v)`, keyed by type | `HttpClient::send_with_options(request, &options)`, defaulting to `send` |
+
+The conformance cases are in `conformance/tests/request_options.json`. The mock server
+sees only the wire, and a value never reaches it. So each runner installs a probe at its
+transport seam that reflects a value it passed into an `X-Conformance-Probe` header.
+That header is what proves the value reached the transport on each request.
+
+The same contract, with the same names, is in basecamp-sdk's SPEC.md §13 "Per-Call
+Request Options". Fizzy's one difference is that `Cookie` is owned.
 
 ## License
 

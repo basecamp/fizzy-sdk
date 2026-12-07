@@ -8,6 +8,37 @@ you upgrade, not after.
 
 # Unreleased
 
+## Per-call request options
+
+Every generated operation, page sibling and walk takes per-call request options (README,
+"Request options"): opaque values the SDK hands to your transport unread, extra headers,
+and a `configure` hook. Calls made without them behave as before.
+
+- **Rust (breaking).** The raw verbs' `RequestOptions { no_retry, idempotent }` is renamed
+  `RetryOptions`, with the same fields and builder methods. `get_with`, `post_with` and the
+  other raw `*_with` verbs take `&RetryOptions`. `RequestOptions` is now the per-call
+  options type: `client.with_request_options(...)` and `account.with_request_options(...)`
+  return a client whose every call carries it, and `HttpClient` gains
+  `send_with_options`, defaulting to `send`, so existing implementations still compile.
+- **Kotlin (binary).** Every generated method gains a trailing
+  `requestOptions: RequestOptions = RequestOptions.Default`. Source compatible; callers
+  must recompile.
+- **Ruby.** Every generated method takes `request_options:`, and a test double standing
+  in for `Fizzy::Client` under a generated service must accept a
+  `request_options:` keyword on `get`, `post`, `put`, `patch`, `delete`, `post_raw`,
+  `paginate` and `read_page`. `Fizzy::Client.new(faraday: ->(conn) { ... })` installs your
+  own middleware or adapter.
+- **TypeScript.** Every generated method takes an optional trailing `requestOptions`.
+  `BaseService.fetchPage` gains an optional `requestOptions` parameter; subclasses
+  that override it must accept it.
+- **Swift.** Every generated method takes `requestOptions: RequestOptions = .init()`.
+  `Transport` gains `data(for:requestOptions:)` with a default, so existing transports
+  still compile.
+- **Go.** No signature changes: attach options with `fizzy.WithRequestOptions(ctx, ...)`.
+- **Every SDK.** A caller header naming `Authorization`, `Cookie`, `User-Agent`, `Accept`,
+  `Content-Type` or a transport header is refused as `usage` before anything is sent. A
+  call that carries caller headers bypasses the ETag cache for that call.
+
 ## Typed instants and open enums
 
 `openapi.json` now says which strings are instants and which status and role
