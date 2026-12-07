@@ -544,6 +544,159 @@ async fn a_same_origin_redirect_hop_carries_the_options() {
 }
 
 #[tokio::test]
+async fn a_callers_validator_and_configure_go_along_every_same_origin_redirect_hop() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/999/boards/1"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("ETag", "\"v1\"")
+                .set_body_json(board(1)),
+        )
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/999/boards/1"))
+        .respond_with(ResponseTemplate::new(302).insert_header("Location", "/999/boards/2"))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/999/boards/2"))
+        .and(header("If-None-Match", "\"mine\""))
+        .respond_with(ResponseTemplate::new(304))
+        .mount(&server)
+        .await;
+    let transport = Shared::new();
+    let account = builder(&server, &transport)
+        .cache(InMemoryCache::new())
+        .build()
+        .unwrap()
+        .for_account("999")
+        .unwrap();
+    // Primes the cache, which the caller's own validator then steps aside.
+    account.boards().get("1").await.unwrap();
+
+    let hops = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&hops);
+    let options = RequestOptions::new()
+        .header("If-None-Match", "\"mine\"")
+        .configure(move |request| {
+            seen.lock().unwrap().push(request.uri().path().to_string());
+        });
+    let error = account
+        .with_request_options(options)
+        .boards()
+        .get("1")
+        .await
+        .unwrap_err();
+    // The 304 answers the caller's own validator, so it reaches the caller as it is.
+    assert_eq!(error.http_status(), Some(304));
+    assert_eq!(
+        *hops.lock().unwrap(),
+        vec!["/999/boards/1", "/999/boards/2"]
+    );
+    let received = server.received_requests().await.unwrap();
+    let validators: Vec<_> = received[1..]
+        .iter()
+        .map(|request| request.headers.get("if-none-match").cloned())
+        .collect();
+    assert_eq!(
+        validators,
+        vec![Some("\"mine\"".parse().unwrap()); 2],
+        "both hops carry the caller's validator, never the cache's"
+    );
+}
+
+#[tokio::test]
+async fn configure_moves_a_redirect_hop_and_its_location_resolves_from_where_it_went() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/999/boards/1"))
+        .respond_with(ResponseTemplate::new(302).insert_header("Location", "/999/old/a"))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/999/new/a"))
+        .respond_with(ResponseTemplate::new(302).insert_header("Location", "b"))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/999/new/b"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(board(2)))
+        .mount(&server)
+        .await;
+    let transport = Shared::new();
+    let options = RequestOptions::new().configure(|request| {
+        let moved = request.uri().to_string().replace("/999/old/", "/999/new/");
+        *request.uri_mut() = moved.parse().unwrap();
+    });
+    account(&server, &transport)
+        .with_request_options(options)
+        .boards()
+        .get("1")
+        .await
+        .unwrap();
+    let paths: Vec<_> = server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .map(|request| request.url.path().to_string())
+        .collect();
+    assert_eq!(paths, vec!["/999/boards/1", "/999/new/a", "/999/new/b"]);
+}
+
+#[tokio::test]
+async fn the_caches_validator_stays_behind_on_a_redirect() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/999/boards/1"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("ETag", "\"v1\"")
+                .set_body_json(board(1)),
+        )
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/999/boards/1"))
+        .respond_with(ResponseTemplate::new(302).insert_header("Location", "/999/boards/2"))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/999/boards/2"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(board(2)))
+        .mount(&server)
+        .await;
+    let transport = Shared::new();
+    let account = builder(&server, &transport)
+        .cache(InMemoryCache::new())
+        .build()
+        .unwrap()
+        .for_account("999")
+        .unwrap();
+    account.boards().get("1").await.unwrap();
+    // A value alone leaves the cache in use: its validator goes to the URL it is for only.
+    account
+        .with_request_options(RequestOptions::new().value(CachePolicy::CacheThenNetwork))
+        .boards()
+        .get("1")
+        .await
+        .unwrap();
+    let received = server.received_requests().await.unwrap();
+    let validators: Vec<_> = received
+        .iter()
+        .map(|request| request.headers.get("if-none-match").cloned())
+        .collect();
+    assert_eq!(
+        validators,
+        vec![None, Some("\"v1\"".parse().unwrap()), None]
+    );
+}
+
+#[tokio::test]
 async fn empty_options_change_nothing_and_options_do_not_outlive_their_scope() {
     let server = MockServer::start().await;
     mount_board(&server).await;
