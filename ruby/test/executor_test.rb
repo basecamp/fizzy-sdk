@@ -465,6 +465,40 @@ class FizzyExecutorTest < Minitest::Test
     assert_equal 1, executor.requests.size
   end
 
+  # Ported from basecamp-sdk's test_walks_resolve_links_against_each_pages_final_url:
+  # every page's link resolves against that page's own final URL, not the first's.
+  def test_walks_resolve_each_pages_link_against_that_pages_final_url
+    executor = ScriptedExecutor.new(
+      Fizzy::ExecutorResponse.new(status: 200, headers: { "Link" => "<next.json?page=2>; rel=\"next\"" },
+        body: [ BOARD ].to_json, url: "#{BASE}/1/moved/first.json"),
+      Fizzy::ExecutorResponse.new(status: 200, headers: { "Link" => "<after.json?page=3>; rel=\"next\"" },
+        body: [ BOARD ].to_json, url: "#{BASE}/1/elsewhere/second.json"),
+      json(200, [ BOARD ])
+    )
+
+    client(executor).boards.list(account_id: "1").to_a
+
+    assert_equal [ "#{BASE}/1/moved/next.json?page=2", "#{BASE}/1/elsewhere/after.json?page=3" ],
+      executor.requests.drop(1).map(&:url)
+  end
+
+  # Ported from basecamp-sdk's
+  # test_walks_check_a_followed_pages_link_against_the_url_requested_not_its_final_url:
+  # a followed page whose final URL is foreign cannot hand the walk a link on
+  # that foreign origin; the check is against the URL the SDK requested.
+  def test_a_walk_checks_a_followed_pages_link_against_the_url_requested_not_its_final_url
+    mirror = "https://mirror.example/1"
+    executor = ScriptedExecutor.new(
+      json(200, [ BOARD ], "Link" => "<#{BASE}/1/boards.json?page=2>; rel=\"next\""),
+      Fizzy::ExecutorResponse.new(status: 200, headers: { "Link" => "<#{mirror}/third.json?page=3>; rel=\"next\"" },
+        body: [ BOARD ].to_json, url: "#{mirror}/second.json"),
+      json(200, [ BOARD ])
+    )
+
+    assert_raises(Fizzy::APIError) { client(executor).boards.list(account_id: "1").to_a }
+    assert_equal 2, executor.requests.size
+  end
+
   def test_a_blank_executor_url_is_no_url
     assert_nil Fizzy::ExecutorResponse.new(status: 200, url: " ").url
     assert_nil Fizzy::ExecutorResponse.new(status: 200, url: "").url
