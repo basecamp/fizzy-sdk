@@ -251,8 +251,14 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
     // (no credential), and the hooks see one attempt per execute.
     client = createClient<WirePaths>({
       baseUrl,
-      fetch: (request: Request) => executeOnce(executor, request, enableRetry, apiOrigin),
+      // A falsy rejection is boxed past openapi-fetch, which rethrows only a
+      // truthy one, and unboxed by the client's methods (unboxFalsyRejections).
+      fetch: (request: Request) =>
+        executeOnce(executor, request, enableRetry, apiOrigin).catch((error: unknown) => {
+          throw error ? error : new FalsyRejection(error);
+        }),
     });
+    unboxFalsyRejections(client);
     markExecutorClient(client);
     client.use(createDescribeMiddleware(userAgent, apiOrigin));
     if (hooksMiddleware) client.use(hooksMiddleware);
@@ -452,6 +458,37 @@ function createDescribeMiddleware(userAgent: string, apiOrigin: string): Middlew
   };
 }
 
+/**
+ * An app executor's falsy rejection (false, 0, "", null, undefined, NaN, 0n),
+ * carried past openapi-fetch: it rethrows a fetch rejection only when it is
+ * truthy, and otherwise reads a response that isn't there, so the caller
+ * would get a TypeError instead of the value. The client's request methods
+ * and the hooks unbox it, so a caller and the hooks get the value. An app's
+ * own `client.use({ onError })` middleware runs inside openapi-fetch, before
+ * the unboxing, and is handed the box.
+ */
+class FalsyRejection {
+  constructor(readonly value: unknown) {}
+}
+
+/** The value an app executor rejected with, unboxed. */
+function unboxed(error: unknown): unknown {
+  return error instanceof FalsyRejection ? error.value : error;
+}
+
+/** Makes each of the raw client's request methods, in place, reject with the executor's value unboxed. */
+function unboxFalsyRejections(client: RawClient): void {
+  const methods = client as unknown as Record<string, unknown>;
+  for (const name of ["request", "GET", "PUT", "POST", "DELETE", "OPTIONS", "HEAD", "PATCH", "TRACE"]) {
+    const original = methods[name];
+    if (typeof original !== "function") continue;
+    methods[name] = (...args: unknown[]) =>
+      (original as (...a: unknown[]) => Promise<unknown>).apply(client, args).catch((error: unknown) => {
+        throw unboxed(error);
+      });
+  }
+}
+
 /** A credential never reaches an app executor (none is set on its client; this is the backstop). */
 const NOT_FOR_EXECUTOR = ["authorization", "cookie"];
 
@@ -562,7 +599,8 @@ function createHooksMiddleware(hooks: FizzyHooks): Middleware & { reportFailure:
 
   // A request that ended without a response (a refused redirect, a transport
   // failure) still ends: report it, and drop its timing.
-  const reportFailure: FailureReporter = ({ request, error }) => {
+  const reportFailure: FailureReporter = ({ request, error: reported }) => {
+    const error = unboxed(reported);
     const requestId = request.headers.get("X-SDK-Request-Id") ?? "";
     const timing = timings.get(requestId);
     timings.delete(requestId);

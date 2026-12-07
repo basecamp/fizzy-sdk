@@ -676,3 +676,40 @@ describe("a walk whose first page was redirected, over a fetch that builds its r
     expect(response.url).toBe(`${BASE_URL}/archive/boards.json`);
   });
 });
+
+describe("an executor rejecting with a falsy value", () => {
+  // openapi-fetch rethrows a fetch rejection only when it is truthy, and reads
+  // a response that isn't there otherwise: the caller must still get exactly
+  // the value the executor rejected with.
+  const falsy: unknown[] = [false, 0, -0, 0n, "", null, undefined, NaN];
+  for (const value of falsy) {
+    const label = typeof value === "bigint" ? "0n" : Object.is(value, -0) ? "-0" : typeof value === "string" ? '""' : String(value);
+    it(`reaches the caller as that value, and the hooks as an Error carrying it (${label})`, async () => {
+      const ends: unknown[] = [];
+      const client = createFizzyClient({
+        baseUrl: BASE_URL,
+        executor: () => Promise.reject(value),
+        hooks: { onRequestEnd: (_info, result) => { ends.push(result.error); } },
+      });
+      expect(await rejection(client.boards.get("1"))).toBe(value);
+      expect(await rejection(client.GET("/boards/{boardId}", { params: { path: { boardId: "1" } } }))).toBe(value);
+      expect(await rejection(client.raw.GET("/boards/{boardId}", { params: { path: { boardId: "1" } } }))).toBe(value);
+      expect(await rejection(new BoardsService(client.raw).get("1"))).toBe(value);
+      expect(ends).toHaveLength(4);
+      for (const end of ends) {
+        expect(end).toBeInstanceOf(Error);
+        expect((end as Error).cause).toBe(value);
+      }
+    });
+
+    it(`reaches the caller as that value from a walk's second page (${label})`, async () => {
+      const client = createFizzyClient({
+        baseUrl: BASE_URL,
+        executor: recording((_r, n) => n === 1
+          ? json([board(1)], { headers: { Link: `<${BASE_URL}/boards.json?page=2>; rel="next"` } })
+          : Promise.reject(value)).executor,
+      });
+      expect(await rejection(client.boards.list())).toBe(value);
+    });
+  }
+});
