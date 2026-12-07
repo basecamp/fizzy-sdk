@@ -207,14 +207,17 @@ module Fizzy
       end
     end
 
-    # The response's Link rel="next" target resolved against +request_url+ (the
-    # URL that answered: this transport follows no redirects), or nil when there
-    # is none. Shared by the walk (before following it) and the page read
-    # (before handing it out).
+    # The response's Link rel="next" target resolved against the URL that
+    # answered ({Response#url}: where the request went once configure or a
+    # transport middleware rewrote it; +request_url+ when it reports none), or
+    # nil when there is none. Shared by the walk (before following it) and the
+    # page read (before handing it out). The origin is checked against
+    # +request_url+, the URL this SDK asked for, never the answered one, so a
+    # transport that moved the request cannot carry the walk off the origin.
     # @raise [APIError] when the resolved URL is not same-origin with +request_url+
     def next_page_url(response, request_url)
       raw = parse_next_link(response.headers["Link"])
-      next_url = raw && Security.resolve_url(request_url, raw)
+      next_url = raw && Security.resolve_url(response.url || request_url, raw)
 
       if next_url && !Security.same_origin?(next_url, request_url)
         raise Fizzy::APIError.new(
@@ -383,7 +386,8 @@ module Fizzy
         Response.new(
           body: response.body,
           status: response.status,
-          headers: response.headers
+          headers: response.headers,
+          url: response.env&.url&.to_s
         )
       rescue Faraday::Error => e
         # Only kept: see faraday_failure.
@@ -481,7 +485,8 @@ module Fizzy
         Response.new(
           body: response.body,
           status: response.status,
-          headers: response.headers
+          headers: response.headers,
+          url: response.env&.url&.to_s
         )
       rescue Faraday::Error => e
         # Only kept: see faraday_failure.
@@ -748,10 +753,16 @@ module Fizzy
     # @return [Hash] response headers
     attr_reader :headers
 
-    def initialize(body:, status:, headers:)
+    # @return [String, nil] the URL that answered: the URL the request was
+    #   sent to, after a request_options +configure+ or a transport
+    #   middleware rewrote it. Pagination resolves a relative Link against it.
+    attr_reader :url
+
+    def initialize(body:, status:, headers:, url: nil)
       @body = body
       @status = status
       @headers = headers
+      @url = url
     end
 
     # Parses the response body as JSON.
