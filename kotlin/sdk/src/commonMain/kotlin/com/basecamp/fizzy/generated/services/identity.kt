@@ -14,8 +14,9 @@ class IdentityService(client: AccountClient) : BaseService(client) {
 
     /**
      * me operation
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun me(): Identity {
+    suspend fun me(requestOptions: RequestOptions = RequestOptions.Default): Identity {
         val info = OperationInfo(
             service = "Identity",
             operation = "GetMyIdentity",
@@ -24,7 +25,7 @@ class IdentityService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = null,
         )
-        return request(info, {
+        return request(info, requestOptions, {
             httpGetRoot("/my/identity.json", operationName = info.operation)
         }) { body ->
             json.decodeFromString<Identity>(body)
@@ -34,8 +35,9 @@ class IdentityService(client: AccountClient) : BaseService(client) {
     /**
      * Sets the caller's time zone. The name isn't validated: one that ActiveSupport::TimeZone doesn't recognize is stored, succeeds with 204, and reads back as UTC.
      * @param body Request body
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun updateTimezone(body: UpdateMyTimezoneBody): Unit {
+    suspend fun updateTimezone(body: UpdateMyTimezoneBody, requestOptions: RequestOptions = RequestOptions.Default): Unit {
         val info = OperationInfo(
             service = "Identity",
             operation = "UpdateMyTimezone",
@@ -44,7 +46,7 @@ class IdentityService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = null,
         )
-        request(info, {
+        request(info, requestOptions, {
             httpPatch("/my/timezone.json", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
                 put("timezone_name", kotlinx.serialization.json.JsonPrimitive(body.timezoneName))
             }), operationName = info.operation)

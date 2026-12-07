@@ -15,8 +15,9 @@ class WebhooksService(client: AccountClient) : BaseService(client) {
     /**
      * Lists the board's webhooks. Fizzy pages this list (a Link header with rel="next"); this operation returns the first page.
      * @param boardId The board ID
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun list(boardId: String): List<Webhook> {
+    suspend fun list(boardId: String, requestOptions: RequestOptions = RequestOptions.Default): List<Webhook> {
         val info = OperationInfo(
             service = "Webhooks",
             operation = "ListWebhooks",
@@ -25,7 +26,7 @@ class WebhooksService(client: AccountClient) : BaseService(client) {
             boardId = boardId,
             resourceId = null,
         )
-        return request(info, {
+        return request(info, requestOptions, {
             httpGet("/boards/${boardId}/webhooks.json", operationName = info.operation)
         }) { body ->
             json.decodeFromString<List<Webhook>>(body)
@@ -36,8 +37,9 @@ class WebhooksService(client: AccountClient) : BaseService(client) {
      * create operation
      * @param boardId The board ID
      * @param body Request body
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun create(boardId: String, body: CreateWebhookBody): Webhook {
+    suspend fun create(boardId: String, body: CreateWebhookBody, requestOptions: RequestOptions = RequestOptions.Default): Webhook {
         val info = OperationInfo(
             service = "Webhooks",
             operation = "CreateWebhook",
@@ -46,7 +48,7 @@ class WebhooksService(client: AccountClient) : BaseService(client) {
             boardId = boardId,
             resourceId = null,
         )
-        return request(info, {
+        return request(info, requestOptions, {
             httpPost("/boards/${boardId}/webhooks.json", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
                 put("name", kotlinx.serialization.json.JsonPrimitive(body.name))
                 put("url", kotlinx.serialization.json.JsonPrimitive(body.url))
@@ -61,8 +63,9 @@ class WebhooksService(client: AccountClient) : BaseService(client) {
      * get operation
      * @param boardId The board ID
      * @param webhookId The webhook ID
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun get(boardId: String, webhookId: String): Webhook {
+    suspend fun get(boardId: String, webhookId: String, requestOptions: RequestOptions = RequestOptions.Default): Webhook {
         val info = OperationInfo(
             service = "Webhooks",
             operation = "GetWebhook",
@@ -71,7 +74,7 @@ class WebhooksService(client: AccountClient) : BaseService(client) {
             boardId = boardId,
             resourceId = webhookId,
         )
-        return request(info, {
+        return request(info, requestOptions, {
             httpGet("/boards/${boardId}/webhooks/${webhookId}", operationName = info.operation)
         }) { body ->
             json.decodeFromString<Webhook>(body)
@@ -83,8 +86,9 @@ class WebhooksService(client: AccountClient) : BaseService(client) {
      * @param boardId The board ID
      * @param webhookId The webhook ID
      * @param body Request body
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun update(boardId: String, webhookId: String, body: UpdateWebhookBody): Webhook {
+    suspend fun update(boardId: String, webhookId: String, body: UpdateWebhookBody, requestOptions: RequestOptions = RequestOptions.Default): Webhook {
         val info = OperationInfo(
             service = "Webhooks",
             operation = "UpdateWebhook",
@@ -93,7 +97,7 @@ class WebhooksService(client: AccountClient) : BaseService(client) {
             boardId = boardId,
             resourceId = webhookId,
         )
-        return request(info, {
+        return request(info, requestOptions, {
             httpPatch("/boards/${boardId}/webhooks/${webhookId}", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
                 body.name?.let { put("name", kotlinx.serialization.json.JsonPrimitive(it)) }
                 body.subscribedActions?.let { put("subscribed_actions", kotlinx.serialization.json.JsonArray(it.map { kotlinx.serialization.json.JsonPrimitive(it) })) }
@@ -107,8 +111,9 @@ class WebhooksService(client: AccountClient) : BaseService(client) {
      * delete operation
      * @param boardId The board ID
      * @param webhookId The webhook ID
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun delete(boardId: String, webhookId: String): Unit {
+    suspend fun delete(boardId: String, webhookId: String, requestOptions: RequestOptions = RequestOptions.Default): Unit {
         val info = OperationInfo(
             service = "Webhooks",
             operation = "DeleteWebhook",
@@ -117,7 +122,7 @@ class WebhooksService(client: AccountClient) : BaseService(client) {
             boardId = boardId,
             resourceId = webhookId,
         )
-        request(info, {
+        request(info, requestOptions, {
             httpDelete("/boards/${boardId}/webhooks/${webhookId}", operationName = info.operation)
         }) { Unit }
     }
@@ -126,8 +131,9 @@ class WebhooksService(client: AccountClient) : BaseService(client) {
      * activate operation
      * @param boardId The board ID
      * @param webhookId The webhook ID
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun activate(boardId: String, webhookId: String): Unit {
+    suspend fun activate(boardId: String, webhookId: String, requestOptions: RequestOptions = RequestOptions.Default): Unit {
         val info = OperationInfo(
             service = "Webhooks",
             operation = "ActivateWebhook",
@@ -136,7 +142,7 @@ class WebhooksService(client: AccountClient) : BaseService(client) {
             boardId = boardId,
             resourceId = webhookId,
         )
-        request(info, {
+        request(info, requestOptions, {
             httpPost("/boards/${boardId}/webhooks/${webhookId}/activation.json", operationName = info.operation)
         }) { Unit }
     }
@@ -146,8 +152,9 @@ class WebhooksService(client: AccountClient) : BaseService(client) {
      * @param boardId The board ID
      * @param webhookId The webhook ID
      * @param options Optional query parameters and pagination control
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun listWebhookDeliveries(boardId: String, webhookId: String, options: PaginationOptions? = null): ListResult<WebhookDelivery> {
+    suspend fun listWebhookDeliveries(boardId: String, webhookId: String, options: PaginationOptions? = null, requestOptions: RequestOptions = RequestOptions.Default): ListResult<WebhookDelivery> {
         val info = OperationInfo(
             service = "Webhooks",
             operation = "ListWebhookDeliveries",
@@ -156,7 +163,7 @@ class WebhooksService(client: AccountClient) : BaseService(client) {
             boardId = boardId,
             resourceId = webhookId,
         )
-        return requestPaginated(info, options, {
+        return requestPaginated(info, options, requestOptions, {
             httpGet("/boards/${boardId}/webhooks/${webhookId}/deliveries.json", operationName = info.operation)
         }) { body ->
             json.decodeFromString<List<WebhookDelivery>>(body)
@@ -176,8 +183,9 @@ class WebhooksService(client: AccountClient) : BaseService(client) {
      *   an absolute URL on the configured base URL's origin whose path is the one
      *   this call's path parameters build: a continuation saved from another list,
      *   operation or account is refused, not read as this one.
+     * @param requestOptions Per-call options carried to the transport on the request this call makes
      */
-    suspend fun listWebhookDeliveriesPage(boardId: String, webhookId: String, continuation: String? = null): Page<WebhookDelivery> {
+    suspend fun listWebhookDeliveriesPage(boardId: String, webhookId: String, continuation: String? = null, requestOptions: RequestOptions = RequestOptions.Default): Page<WebhookDelivery> {
         val info = OperationInfo(
             service = "Webhooks",
             operation = "ListWebhookDeliveries",
@@ -186,7 +194,7 @@ class WebhooksService(client: AccountClient) : BaseService(client) {
             boardId = boardId,
             resourceId = webhookId,
         )
-        return requestPage(info, continuation, accountUrl("/boards/${boardId}/webhooks/${webhookId}/deliveries.json"), {
+        return requestPage(info, continuation, accountUrl("/boards/${boardId}/webhooks/${webhookId}/deliveries.json"), requestOptions, {
             httpGet("/boards/${boardId}/webhooks/${webhookId}/deliveries.json", operationName = info.operation)
         }) { body ->
             json.decodeFromString<List<WebhookDelivery>>(body)

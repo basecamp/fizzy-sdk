@@ -15,8 +15,9 @@ class DevicesService(client: AccountClient) : BaseService(client) {
     /**
      * register operation
      * @param body Request body
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun register(body: RegisterDeviceBody): Unit {
+    suspend fun register(body: RegisterDeviceBody, requestOptions: RequestOptions = RequestOptions.Default): Unit {
         val info = OperationInfo(
             service = "Devices",
             operation = "RegisterDevice",
@@ -25,7 +26,7 @@ class DevicesService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = null,
         )
-        request(info, {
+        request(info, requestOptions, {
             httpPost("/devices", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
                 put("token", kotlinx.serialization.json.JsonPrimitive(body.token))
                 put("platform", kotlinx.serialization.json.JsonPrimitive(body.platform))
@@ -37,8 +38,9 @@ class DevicesService(client: AccountClient) : BaseService(client) {
     /**
      * unregister operation
      * @param deviceToken The device token
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun unregister(deviceToken: String): Unit {
+    suspend fun unregister(deviceToken: String, requestOptions: RequestOptions = RequestOptions.Default): Unit {
         val info = OperationInfo(
             service = "Devices",
             operation = "UnregisterDevice",
@@ -47,7 +49,7 @@ class DevicesService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = null,
         )
-        request(info, {
+        request(info, requestOptions, {
             httpDelete("/devices/${deviceToken}", operationName = info.operation)
         }) { Unit }
     }

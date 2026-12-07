@@ -59,14 +59,14 @@ class PageSiblingTest {
     fun `a link-paginated operation gets a page sibling beside its walk`() {
         val out = ServiceEmitter(api).generateService(service("Widgets", op("ListWidgets", "list", queryParams = listOf(status))))
 
-        assertTrue("suspend fun list(options: ListWidgetsOptions? = null): ListResult<JsonElement>" in out, out)
+        assertTrue("suspend fun list(options: ListWidgetsOptions? = null, requestOptions: RequestOptions = RequestOptions.Default): ListResult<JsonElement>" in out, out)
         assertTrue(
-            "suspend fun listPage(options: ListWidgetsPageOptions? = null, continuation: String? = null): Page<JsonElement>" in out,
+            "suspend fun listPage(options: ListWidgetsPageOptions? = null, continuation: String? = null, requestOptions: RequestOptions = RequestOptions.Default): Page<JsonElement>" in out,
             out,
         )
         val sibling = out.substringAfter("suspend fun listPage(")
         // The first request's URL, without its query, goes along for the continuation's path check (step 2c).
-        assertTrue("return requestPage(info, continuation, accountUrl(\"/widgets.json\"), {" in sibling, out)
+        assertTrue("return requestPage(info, continuation, accountUrl(\"/widgets.json\"), requestOptions, {" in sibling, out)
         assertTrue("operation = \"ListWidgets\"" in sibling, "hooks name the walking operation")
         assertTrue("\"status\" to options?.status" in sibling, out)
     }
@@ -85,13 +85,13 @@ class PageSiblingTest {
             )
         )
 
-        assertTrue("suspend fun searchPage(boardId: String, q: String? = null, continuation: String? = null): Page<JsonElement>" in out, out)
+        assertTrue("suspend fun searchPage(boardId: String, q: String? = null, continuation: String? = null, requestOptions: RequestOptions = RequestOptions.Default): Page<JsonElement>" in out, out)
         // The walk's own signature is unchanged.
-        assertTrue("suspend fun search(boardId: String, q: String, options: PaginationOptions? = null)" in out, out)
+        assertTrue("suspend fun search(boardId: String, q: String, options: PaginationOptions? = null, requestOptions: RequestOptions = RequestOptions.Default)" in out, out)
         val sibling = out.substringAfter("suspend fun searchPage(")
         assertFalse("maxItems" in sibling, out)
         // The continuation's path check compares with the path the path parameter builds.
-        assertTrue("return requestPage(info, continuation, accountUrl(\"/boards/\${boardId}/widgets.json\"), {" in sibling, out)
+        assertTrue("return requestPage(info, continuation, accountUrl(\"/boards/\${boardId}/widgets.json\"), requestOptions, {" in sibling, out)
         // The missing-q refusal sits inside the first-request lambda, which requestPage runs only
         // without a continuation, and comes before the request.
         val firstRequest = sibling.substringAfter("return requestPage(").substringBefore("}) { body ->")

@@ -15,8 +15,9 @@ class ColumnsService(client: AccountClient) : BaseService(client) {
     /**
      * list operation
      * @param boardId The board ID
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun list(boardId: String): List<Column> {
+    suspend fun list(boardId: String, requestOptions: RequestOptions = RequestOptions.Default): List<Column> {
         val info = OperationInfo(
             service = "Columns",
             operation = "ListColumns",
@@ -25,7 +26,7 @@ class ColumnsService(client: AccountClient) : BaseService(client) {
             boardId = boardId,
             resourceId = null,
         )
-        return request(info, {
+        return request(info, requestOptions, {
             httpGet("/boards/${boardId}/columns.json", operationName = info.operation)
         }) { body ->
             json.decodeFromString<List<Column>>(body)
@@ -36,8 +37,9 @@ class ColumnsService(client: AccountClient) : BaseService(client) {
      * create operation
      * @param boardId The board ID
      * @param body Request body
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun create(boardId: String, body: CreateColumnBody): Column {
+    suspend fun create(boardId: String, body: CreateColumnBody, requestOptions: RequestOptions = RequestOptions.Default): Column {
         val info = OperationInfo(
             service = "Columns",
             operation = "CreateColumn",
@@ -46,7 +48,7 @@ class ColumnsService(client: AccountClient) : BaseService(client) {
             boardId = boardId,
             resourceId = null,
         )
-        return request(info, {
+        return request(info, requestOptions, {
             httpPost("/boards/${boardId}/columns.json", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
                 put("name", kotlinx.serialization.json.JsonPrimitive(body.name))
                 body.color?.let { put("color", kotlinx.serialization.json.JsonPrimitive(it)) }
@@ -60,8 +62,9 @@ class ColumnsService(client: AccountClient) : BaseService(client) {
      * get operation
      * @param boardId The board ID
      * @param columnId The column ID
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun get(boardId: String, columnId: String): Column {
+    suspend fun get(boardId: String, columnId: String, requestOptions: RequestOptions = RequestOptions.Default): Column {
         val info = OperationInfo(
             service = "Columns",
             operation = "GetColumn",
@@ -70,7 +73,7 @@ class ColumnsService(client: AccountClient) : BaseService(client) {
             boardId = boardId,
             resourceId = columnId,
         )
-        return request(info, {
+        return request(info, requestOptions, {
             httpGet("/boards/${boardId}/columns/${columnId}", operationName = info.operation)
         }) { body ->
             json.decodeFromString<Column>(body)
@@ -82,8 +85,9 @@ class ColumnsService(client: AccountClient) : BaseService(client) {
      * @param boardId The board ID
      * @param columnId The column ID
      * @param body Request body
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun update(boardId: String, columnId: String, body: UpdateColumnBody): Column {
+    suspend fun update(boardId: String, columnId: String, body: UpdateColumnBody, requestOptions: RequestOptions = RequestOptions.Default): Column {
         val info = OperationInfo(
             service = "Columns",
             operation = "UpdateColumn",
@@ -92,7 +96,7 @@ class ColumnsService(client: AccountClient) : BaseService(client) {
             boardId = boardId,
             resourceId = columnId,
         )
-        return request(info, {
+        return request(info, requestOptions, {
             httpPatch("/boards/${boardId}/columns/${columnId}", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
                 body.name?.let { put("name", kotlinx.serialization.json.JsonPrimitive(it)) }
                 body.color?.let { put("color", kotlinx.serialization.json.JsonPrimitive(it)) }
@@ -106,8 +110,9 @@ class ColumnsService(client: AccountClient) : BaseService(client) {
      * delete operation
      * @param boardId The board ID
      * @param columnId The column ID
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun delete(boardId: String, columnId: String): Unit {
+    suspend fun delete(boardId: String, columnId: String, requestOptions: RequestOptions = RequestOptions.Default): Unit {
         val info = OperationInfo(
             service = "Columns",
             operation = "DeleteColumn",
@@ -116,7 +121,7 @@ class ColumnsService(client: AccountClient) : BaseService(client) {
             boardId = boardId,
             resourceId = columnId,
         )
-        request(info, {
+        request(info, requestOptions, {
             httpDelete("/boards/${boardId}/columns/${columnId}", operationName = info.operation)
         }) { Unit }
     }
