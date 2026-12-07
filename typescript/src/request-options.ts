@@ -48,7 +48,8 @@ export interface RequestOptions {
    * handed to the transport. Mutate the request in place, or return a
    * replacement; a replacement to another origin or with another method, or a
    * return that is not a Request, is refused with a `usage` error and nothing
-   * is sent.
+   * is sent. A replacement is sent bound to the call's cancellation (its
+   * `signal` and the SDK's timeout), whatever signal it was built with.
    */
   readonly configure?: (request: Request) => Request | void;
   /**
@@ -327,7 +328,7 @@ export function applyRequestOptions(request: Request, options: RequestOptions | 
       { hint: "A client middleware moved the request off the API origin; send it without per-call headers or configure." },
     );
   }
-  const copy = new Request(request, { headers: new Headers(request.headers) });
+  const copy = retainSignalSources(new Request(request, { headers: new Headers(request.headers) }), request);
   const headers = callerHeaders(call);
   if (headers) {
     for (const [name, value] of Object.entries(headers)) copy.headers.set(name, value);
@@ -335,6 +336,23 @@ export function applyRequestOptions(request: Request, options: RequestOptions | 
   const final = call.configure ? runConfigure(copy, call.configure) : copy;
   bound.set(final, call);
   return final;
+}
+
+/** What each Request the SDK derives keeps alive: see {@link retainSignalSources}. */
+const signalSources = new WeakMap<Request, readonly Request[]>();
+
+/**
+ * Keeps `sources` alive for as long as `derived` is, and returns `derived`.
+ * A Request built over another's signal follows it only weakly (undici links
+ * a signal to its followers by WeakRef), so when the SDK derives the request
+ * it sends from one nothing else holds (the auth middleware's rebuild, the
+ * options copy, configure's replacement), garbage collection
+ * can take that one mid-send, and an abort of the call's signal, or the
+ * timeout, then never reaches the request in flight.
+ */
+export function retainSignalSources(derived: Request, ...sources: Request[]): Request {
+  signalSources.set(derived, sources);
+  return derived;
 }
 
 /** Runs `configure` and returns the request to send, refusing a bad return. */
@@ -358,5 +376,29 @@ function runConfigure(request: Request, configure: (request: Request) => Request
   if (final.method.toUpperCase() !== method) {
     throw new FizzyError("usage", "Request option configure may not change the request's method");
   }
-  return final;
+  // A replacement built afresh (new Request(url, { headers })) has a signal of
+  // its own that nothing aborts: the call's (its caller's signal and the SDK's
+  // timeout, on the request configure was handed) must still cancel what is
+  // sent. A signal the replacement carries is kept too.
+  return final === request
+    ? final
+    : retainSignalSources(new Request(final, { signal: eitherAborts(request.signal, final.signal) }), request, final);
+}
+
+/**
+ * A signal that aborts when either does, with that one's reason. Hand-rolled:
+ * AbortSignal.any needs Node 20.3, and the package supports 20.0.
+ */
+function eitherAborts(a: AbortSignal, b: AbortSignal): AbortSignal {
+  const controller = new AbortController();
+  for (const signal of [a, b]) {
+    if (signal.aborted) {
+      controller.abort(signal.reason);
+      return controller.signal;
+    }
+  }
+  for (const signal of [a, b]) {
+    signal.addEventListener("abort", () => controller.abort(signal.reason), { once: true });
+  }
+  return controller.signal;
 }
