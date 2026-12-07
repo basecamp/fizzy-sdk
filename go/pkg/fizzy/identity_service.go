@@ -9,7 +9,7 @@ import (
 
 // GetMyIdentity returns an identity.
 func (s *IdentityService) GetMyIdentity(ctx context.Context) (*generated.Identity, *Response, error) {
-	resp, err := s.client.Get(ctx, "/my/identity.json")
+	resp, err := s.client.Get(withOperation(ctx, "GetMyIdentity"), "/my/identity.json")
 	if err != nil {
 		return nil, nil, err
 	}
@@ -26,6 +26,6 @@ func (s *IdentityService) UpdateMyTimezone(ctx context.Context, accountID string
 	if !ok {
 		return nil, ErrUsage("missing generated route for UpdateMyTimezone")
 	}
-	resp, err := s.client.Patch(ctx, path, req)
+	resp, err := s.client.Patch(withOperation(ctx, "UpdateMyTimezone"), path, req)
 	return resp, err
 }

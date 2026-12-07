@@ -349,7 +349,7 @@ func (w *opaqueWrapperError) Unwrap() error { return w.cause }
 func TestCallerAbsoluteURLRendersNoSignedURL(t *testing.T) {
 	const origin = "https://127.0.0.1:1"
 	hooks := &requestRecordingHooks{}
-	client := NewClient(&Config{BaseURL: origin}, &StaticTokenProvider{Token: "test"},
+	client := testNewClient(&Config{BaseURL: origin}, &StaticTokenProvider{Token: "test"},
 		WithMaxRetries(1), WithBaseDelay(time.Millisecond), WithMaxJitter(time.Millisecond), WithHooks(hooks))
 	signed := origin + "/rails/active_storage/disk/SECRETVALUE/file.txt"
 
@@ -393,7 +393,7 @@ func TestCallerAbsoluteURLRendersNoSignedURL(t *testing.T) {
 // TestCallerInsecureURLRendersNoSignedURL hands Get a signed http URL, which buildURL
 // rejects, and checks the rejection names the origin alone.
 func TestCallerInsecureURLRendersNoSignedURL(t *testing.T) {
-	client := NewClient(&Config{BaseURL: "https://127.0.0.1:1"}, &StaticTokenProvider{Token: "test"})
+	client := testNewClient(&Config{BaseURL: "https://127.0.0.1:1"}, &StaticTokenProvider{Token: "test"})
 
 	_, err := client.Get(context.Background(), "http://storage.example/blob?signature=SECRETVALUE")
 	if err == nil {

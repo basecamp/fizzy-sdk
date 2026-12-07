@@ -17,7 +17,7 @@ func (s *SearchService) Search(ctx context.Context, q *string) ([]generated.Card
 		path += fmt.Sprintf("%sq=%s", sep, url.QueryEscape(*q))
 		sep = "&"
 	}
-	resp, err := s.client.Get(ctx, path)
+	resp, err := s.client.Get(withOperation(ctx, "SearchCards"), path)
 	if err != nil {
 		return nil, nil, err
 	}

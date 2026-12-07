@@ -954,7 +954,8 @@ func generatePaginatedListBody(op ParsedOp, fmtStr string, goParams []string) st
 	} else {
 		fmt.Fprintf(&buf, "\tif path == \"\" {\n\t\tpath = %q\n\t}\n", fmtStr)
 	}
-	buf.WriteString("\tresp, err := s.client.Get(ctx, path)\n")
+	// The operation id rides ctx, for an executor (ExecutorRequest.OperationID).
+	fmt.Fprintf(&buf, "\tresp, err := s.client.Get(withOperation(ctx, %q), path)\n", op.OperationID)
 	buf.WriteString("\tif err != nil {\n\t\treturn nil, nil, err\n\t}\n")
 	buf.WriteString(generateUnmarshalReturn(op))
 
@@ -1059,9 +1060,11 @@ func generateMethodBody(op ParsedOp, fmtStr string, hasFormatParams bool, pathPa
 		pathExpr = fmt.Sprintf("%q", fmtStr)
 	}
 
-	ctxArg := "ctx"
+	// The operation id rides ctx, for an executor (ExecutorRequest.OperationID).
+	opCtx := fmt.Sprintf("withOperation(ctx, %q)", op.OperationID)
+	ctxArg := opCtx
 	if op.NoRetry {
-		ctxArg = "WithNoRetry(ctx)"
+		ctxArg = "WithNoRetry(" + opCtx + ")"
 	}
 
 	switch op.HTTPMethod {
@@ -1075,9 +1078,9 @@ func generateMethodBody(op ParsedOp, fmtStr string, hasFormatParams bool, pathPa
 		if op.HasRequestBody {
 			bodyArg = "req"
 		}
-		postCtx := "ctx"
+		postCtx := ctxArg
 		if op.IdempotentPost {
-			postCtx = "WithIdempotent(ctx)"
+			postCtx = "WithIdempotent(" + ctxArg + ")"
 		}
 
 		if returnsData {

@@ -64,6 +64,30 @@ func TestGenerateMethod_TypedSingularReturn(t *testing.T) {
 	}
 }
 
+// Every generated call names its operation on ctx (for an executor's
+// ExecutorRequest.OperationID), inside the retry markers.
+func TestGenerateMethod_NamesTheOperationOnCtx(t *testing.T) {
+	for _, tc := range []struct {
+		op   ParsedOp
+		want string
+	}{
+		{ParsedOp{OperationID: "GetBoard", HTTPMethod: "GET", Path: "/{accountId}/boards/{boardId}", PathParams: []string{"accountId", "boardId"}},
+			`s.client.Get(withOperation(ctx, "GetBoard"), `},
+		{ParsedOp{OperationID: "ListBoards", HTTPMethod: "GET", Path: "/{accountId}/boards.json", PathParams: []string{"accountId"}, HasResponseData: true, HasPagination: true, ResponseGoType: "generated.Board", ResponseIsList: true},
+			`s.client.Get(withOperation(ctx, "ListBoards"), path)`},
+		{ParsedOp{OperationID: "UnpinCard", HTTPMethod: "DELETE", Path: "/{accountId}/cards/{cardNumber}/pin.json", PathParams: []string{"accountId", "cardNumber"}, NoRetry: true},
+			`s.client.Delete(WithNoRetry(withOperation(ctx, "UnpinCard")), `},
+		{ParsedOp{OperationID: "PublishBoard", HTTPMethod: "POST", Path: "/{accountId}/boards/{boardId}/publication.json", PathParams: []string{"accountId", "boardId"}, IdempotentPost: true},
+			`s.client.Post(WithIdempotent(withOperation(ctx, "PublishBoard")), `},
+		{ParsedOp{OperationID: "CreateBoard", HTTPMethod: "POST", Path: "/{accountId}/boards.json", PathParams: []string{"accountId"}, HasRequestBody: true, BodyRefName: "CreateBoardRequestContent"},
+			`s.client.Post(withOperation(ctx, "CreateBoard"), `},
+	} {
+		if code := generateMethod("Boards", tc.op); !strings.Contains(code, tc.want) {
+			t.Errorf("%s: want %q in:\n%s", tc.op.OperationID, tc.want, code)
+		}
+	}
+}
+
 func TestGenerateMethod_TypedListReturn(t *testing.T) {
 	op := ParsedOp{
 		OperationID:     "ListBoards",

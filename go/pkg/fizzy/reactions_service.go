@@ -10,7 +10,7 @@ import (
 
 // CreateCard creates a reaction.
 func (s *ReactionsService) CreateCard(ctx context.Context, cardNumber string, req *generated.CreateCardReactionRequest) (*generated.Reaction, *Response, error) {
-	resp, err := s.client.Post(ctx, fmt.Sprintf("/cards/%s/reactions.json", cardNumber), req)
+	resp, err := s.client.Post(withOperation(ctx, "CreateCardReaction"), fmt.Sprintf("/cards/%s/reactions.json", cardNumber), req)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -23,7 +23,7 @@ func (s *ReactionsService) CreateCard(ctx context.Context, cardNumber string, re
 
 // CreateComment creates a reaction.
 func (s *ReactionsService) CreateComment(ctx context.Context, cardNumber string, commentID string, req *generated.CreateCommentReactionRequest) (*generated.Reaction, *Response, error) {
-	resp, err := s.client.Post(ctx, fmt.Sprintf("/cards/%s/comments/%s/reactions.json", cardNumber, commentID), req)
+	resp, err := s.client.Post(withOperation(ctx, "CreateCommentReaction"), fmt.Sprintf("/cards/%s/comments/%s/reactions.json", cardNumber, commentID), req)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -36,17 +36,17 @@ func (s *ReactionsService) CreateComment(ctx context.Context, cardNumber string,
 
 // DeleteCard deletes a reaction.
 func (s *ReactionsService) DeleteCard(ctx context.Context, cardNumber string, reactionID string) (*Response, error) {
-	return s.client.Delete(ctx, fmt.Sprintf("/cards/%s/reactions/%s", cardNumber, reactionID))
+	return s.client.Delete(withOperation(ctx, "DeleteCardReaction"), fmt.Sprintf("/cards/%s/reactions/%s", cardNumber, reactionID))
 }
 
 // DeleteComment deletes a reaction.
 func (s *ReactionsService) DeleteComment(ctx context.Context, cardNumber string, commentID string, reactionID string) (*Response, error) {
-	return s.client.Delete(ctx, fmt.Sprintf("/cards/%s/comments/%s/reactions/%s", cardNumber, commentID, reactionID))
+	return s.client.Delete(withOperation(ctx, "DeleteCommentReaction"), fmt.Sprintf("/cards/%s/comments/%s/reactions/%s", cardNumber, commentID, reactionID))
 }
 
 // ListCard returns reactions.
 func (s *ReactionsService) ListCard(ctx context.Context, cardNumber string) ([]generated.Reaction, *Response, error) {
-	resp, err := s.client.Get(ctx, fmt.Sprintf("/cards/%s/reactions.json", cardNumber))
+	resp, err := s.client.Get(withOperation(ctx, "ListCardReactions"), fmt.Sprintf("/cards/%s/reactions.json", cardNumber))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -59,7 +59,7 @@ func (s *ReactionsService) ListCard(ctx context.Context, cardNumber string) ([]g
 
 // ListComment returns reactions.
 func (s *ReactionsService) ListComment(ctx context.Context, cardNumber string, commentID string) ([]generated.Reaction, *Response, error) {
-	resp, err := s.client.Get(ctx, fmt.Sprintf("/cards/%s/comments/%s/reactions.json", cardNumber, commentID))
+	resp, err := s.client.Get(withOperation(ctx, "ListCommentReactions"), fmt.Sprintf("/cards/%s/comments/%s/reactions.json", cardNumber, commentID))
 	if err != nil {
 		return nil, nil, err
 	}

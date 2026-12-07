@@ -12,7 +12,7 @@ func (s *TagsService) List(ctx context.Context, path string) ([]generated.Tag, *
 	if path == "" {
 		path = "/tags.json"
 	}
-	resp, err := s.client.Get(ctx, path)
+	resp, err := s.client.Get(withOperation(ctx, "ListTags"), path)
 	if err != nil {
 		return nil, nil, err
 	}

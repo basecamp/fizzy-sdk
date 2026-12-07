@@ -10,7 +10,7 @@ import (
 
 // Create creates a step.
 func (s *StepsService) Create(ctx context.Context, cardNumber string, req *generated.CreateStepRequest) (*generated.Step, *Response, error) {
-	resp, err := s.client.Post(ctx, fmt.Sprintf("/cards/%s/steps.json", cardNumber), req)
+	resp, err := s.client.Post(withOperation(ctx, "CreateStep"), fmt.Sprintf("/cards/%s/steps.json", cardNumber), req)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -23,12 +23,12 @@ func (s *StepsService) Create(ctx context.Context, cardNumber string, req *gener
 
 // Delete deletes a step.
 func (s *StepsService) Delete(ctx context.Context, cardNumber string, stepID string) (*Response, error) {
-	return s.client.Delete(ctx, fmt.Sprintf("/cards/%s/steps/%s", cardNumber, stepID))
+	return s.client.Delete(withOperation(ctx, "DeleteStep"), fmt.Sprintf("/cards/%s/steps/%s", cardNumber, stepID))
 }
 
 // Get returns a step.
 func (s *StepsService) Get(ctx context.Context, cardNumber string, stepID string) (*generated.Step, *Response, error) {
-	resp, err := s.client.Get(ctx, fmt.Sprintf("/cards/%s/steps/%s", cardNumber, stepID))
+	resp, err := s.client.Get(withOperation(ctx, "GetStep"), fmt.Sprintf("/cards/%s/steps/%s", cardNumber, stepID))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -41,7 +41,7 @@ func (s *StepsService) Get(ctx context.Context, cardNumber string, stepID string
 
 // List returns steps.
 func (s *StepsService) List(ctx context.Context, cardNumber string) ([]generated.Step, *Response, error) {
-	resp, err := s.client.Get(ctx, fmt.Sprintf("/cards/%s/steps.json", cardNumber))
+	resp, err := s.client.Get(withOperation(ctx, "ListSteps"), fmt.Sprintf("/cards/%s/steps.json", cardNumber))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -54,7 +54,7 @@ func (s *StepsService) List(ctx context.Context, cardNumber string) ([]generated
 
 // Update updates a step.
 func (s *StepsService) Update(ctx context.Context, cardNumber string, stepID string, req *generated.UpdateStepRequest) (*generated.Step, *Response, error) {
-	resp, err := s.client.Patch(ctx, fmt.Sprintf("/cards/%s/steps/%s", cardNumber, stepID), req)
+	resp, err := s.client.Patch(withOperation(ctx, "UpdateStep"), fmt.Sprintf("/cards/%s/steps/%s", cardNumber, stepID), req)
 	if err != nil {
 		return nil, nil, err
 	}
