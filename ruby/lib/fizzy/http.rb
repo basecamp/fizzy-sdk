@@ -15,10 +15,6 @@ module Fizzy
     # The statuses a Location rides on.
     REDIRECT_STATUSES = [ 301, 302, 303, 307, 308 ].freeze
 
-    # The methods whose resend after a lost answer is safe (SPEC §7), unless
-    # the operation says otherwise.
-    IDEMPOTENT_METHODS = %i[get head put delete].freeze
-
     # Faraday's :json request middleware, except that a body that reads (a
     # RequestBody's stream, an IO) passes through as its bytes: :json would
     # otherwise encode the IO object itself whenever the Content-Type is JSON.
@@ -326,14 +322,16 @@ module Fizzy
       end
     end
 
-    # The response's Link rel="next" target resolved against +request_url+ (the
-    # URL that answered: this transport follows no redirects), or nil when there
-    # is none. Shared by the walk (before following it) and the page read
-    # (before handing it out).
+    # The response's Link rel="next" target resolved against the URL that
+    # answered: +request_url+ (this transport follows no redirects), or the
+    # final URL an app executor reports when it followed one. Nil when there is
+    # none. Shared by the walk (before following it) and the page read (before
+    # handing it out). Wherever the page came from, only a link on the
+    # request's origin, the API origin, is followed.
     # @raise [APIError] when the resolved URL is not same-origin with +request_url+
     def next_page_url(response, request_url)
       raw = parse_next_link(response.headers["Link"])
-      next_url = raw && Security.resolve_url(request_url, raw)
+      next_url = raw && Security.resolve_url(response.url || request_url, raw)
 
       if next_url && !Security.same_origin?(next_url, request_url)
         raise Fizzy::APIError.new(
@@ -499,11 +497,13 @@ module Fizzy
       headers["Content-Type"] = body.content_type if body&.content_type
       headers.merge!(options.headers)
 
-      idempotent = IDEMPOTENT_METHODS.include?(method) ? retryable != false : retryable == true
+      # Idempotent is what the default stack resends: every method but POST,
+      # PATCH included, unless the operation says otherwise.
+      idempotent = retried?(method, retryable)
       request = ExecutorRequest.new(
         operation: operation, operation_id: operation&.operation, method: method.to_s.upcase,
         url: executor_url(url, params), headers: headers.freeze, body: body, idempotent: idempotent,
-        retry_policy: RetryPolicy.for(retried: retried?(method, retryable), cap: @config.max_retries,
+        retry_policy: RetryPolicy.for(retried: idempotent, cap: @config.max_retries,
           base_delay: @config.base_delay),
         request_options: options
       )
@@ -568,13 +568,14 @@ module Fizzy
       else
         headers = Faraday::Utils::Headers.new.update(reply.headers || {})
         body = reply.body.to_s
+        final_url = reply.respond_to?(:url) ? ExecutorResponse.url_or_nil(reply.url) : nil
         if reply.status >= 400
           cache_only = Http.only_if_cached?(request.header("Cache-Control"))
           [ nil, map_status(reply.status, body, headers, refresh_on_401: false, cache_only: cache_only) ]
         elsif reply.status >= 300
-          [ nil, status_3xx_error(reply.status, body, headers, request.url) ]
+          [ nil, status_3xx_error(reply.status, body, headers, final_url || request.url) ]
         else
-          [ Response.new(body: body, status: reply.status, headers: headers), nil ]
+          [ Response.new(body: body, status: reply.status, headers: headers, url: final_url), nil ]
         end
       end
     end
@@ -1091,10 +1092,15 @@ module Fizzy
     # @return [Hash] response headers
     attr_reader :headers
 
-    def initialize(body:, status:, headers:)
+    # @return [String, nil] where the response came from, when an app
+    #   executor followed a redirect to it
+    attr_reader :url
+
+    def initialize(body:, status:, headers:, url: nil)
       @body = body
       @status = status
       @headers = headers
+      @url = url
     end
 
     # Parses the response body as JSON.

@@ -16,9 +16,10 @@ module Fizzy
   #   interceptor that appends a User-Agent doubles it). Never Authorization
   #   or Cookie: the executor authenticates, adding headers of its own.
   # - +body+: a {RequestBody}, or nil.
-  # - +idempotent+: whether resending after a lost answer is safe (GET, HEAD,
-  #   PUT, DELETE unless the operation says otherwise, or an operation
-  #   declared retryable).
+  # - +idempotent+: whether resending after a lost answer is safe: what the
+  #   default stack resends, every method but POST (PATCH included, as
+  #   Fizzy's PATCH updates are), unless the operation says otherwise (a
+  #   DELETE marked not retryable, a POST marked retryable).
   # - +retry_policy+: the {RetryPolicy} the default executor would apply,
   #   read-only. The SDK never retries under an app executor; one that wants
   #   the SDK's behaviour honours this. Left nil on a request built by hand,

@@ -208,7 +208,7 @@ class FizzyExecutorTest < Minitest::Test
     c.boards.create(account_id: "1", name: "x")
 
     seen = executor.requests.map { |r| [ r.operation_id, r.idempotent?, r.retry_policy.max_attempts ] }
-    assert_equal [ [ "GetBoard", true, 3 ], [ "UpdateBoard", false, 3 ], [ "DeleteBoard", true, 3 ],
+    assert_equal [ [ "GetBoard", true, 3 ], [ "UpdateBoard", true, 3 ], [ "DeleteBoard", true, 3 ],
                    [ "UnpinCard", false, 1 ], [ "PublishBoard", true, 3 ], [ "CreateBoard", false, 1 ] ], seen
     assert executor.requests.first.retry_policy.retries?(503)
     assert executor.requests.first.retry_policy.retries?(429)
@@ -429,6 +429,54 @@ class FizzyExecutorTest < Minitest::Test
     assert_equal 504, error.http_status
     assert_equal [ "ListBoards" ] * 2, executor.requests.map(&:operation_id)
     executor.requests.each { |request| assert_same options, request.request_options }
+  end
+
+  def test_walks_resolve_links_against_the_final_url_and_stay_on_the_api_origin
+    moved = "#{BASE}/moved/boards.json"
+    executor = ScriptedExecutor.new(
+      Fizzy::ExecutorResponse.new(status: 200, headers: { "Link" => "<boards.json?page=2>; rel=\"next\"" },
+        body: [ BOARD ].to_json, url: moved),
+      json(200, [ BOARD ])
+    )
+
+    client(executor).boards.list(account_id: "1").to_a
+
+    assert_equal "#{BASE}/moved/boards.json?page=2", executor.requests.last.url
+  end
+
+  def test_a_walk_follows_an_absolute_link_back_to_the_api_origin_from_a_foreign_final_url
+    executor = ScriptedExecutor.new(
+      Fizzy::ExecutorResponse.new(status: 200, headers: { "Link" => "<#{BASE}/1/boards.json?page=2>; rel=\"next\"" },
+        body: [ BOARD ].to_json, url: "https://cdn.example/1/boards.json"),
+      json(200, [ BOARD ])
+    )
+
+    assert_equal 2, client(executor).boards.list(account_id: "1").to_a.size
+    assert_equal "#{BASE}/1/boards.json?page=2", executor.requests.last.url
+  end
+
+  def test_a_walk_refuses_a_relative_link_on_a_foreign_final_url
+    executor = ScriptedExecutor.new(
+      Fizzy::ExecutorResponse.new(status: 200, headers: { "Link" => "</1/boards.json?page=2>; rel=\"next\"" },
+        body: [ BOARD ].to_json, url: "https://cdn.example/1/boards.json")
+    )
+
+    assert_raises(Fizzy::APIError) { client(executor).boards.list(account_id: "1").to_a }
+    assert_equal 1, executor.requests.size
+  end
+
+  def test_a_blank_executor_url_is_no_url
+    assert_nil Fizzy::ExecutorResponse.new(status: 200, url: " ").url
+    assert_nil Fizzy::ExecutorResponse.new(status: 200, url: "").url
+    executor = ScriptedExecutor.new(
+      Fizzy::ExecutorResponse.new(status: 200, headers: { "Link" => "<boards.json?page=2>; rel=\"next\"" },
+        body: [ BOARD ].to_json, url: " "),
+      json(200, [ BOARD ])
+    )
+
+    client(executor).boards.list(account_id: "1").to_a
+
+    assert_equal "#{BASE}/1/boards.json?page=2", executor.requests.last.url
   end
 
   # -- refusals --
