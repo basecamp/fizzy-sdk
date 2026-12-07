@@ -7,6 +7,7 @@
 
 import { BaseService, type FetchResponse } from "../../services/base.js";
 import { ListResult, type PaginationOptions } from "../../pagination.js";
+import type { RequestOptions } from "../../request-options.js";
 import type { components } from "../schema.js";
 
 export interface CreateAccessTokenRequest {
@@ -61,7 +62,7 @@ export class MiscellaneousService extends BaseService {
   /**
    * ListAccessTokens
    */
-  async listAccessTokens(): Promise<ListResult<components["schemas"]["AccessToken"]>> {
+  async listAccessTokens(requestOptions?: RequestOptions): Promise<ListResult<components["schemas"]["AccessToken"]>> {
     return this.request(
       {
         service: "Access tokens",
@@ -69,15 +70,17 @@ export class MiscellaneousService extends BaseService {
         resourceType: "access_tokens",
         isMutation: false,
       },
-      () => this.client.GET("/my/access_tokens.json" as never, {
+      (init) => this.client.GET("/my/access_tokens.json" as never, {
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * CreateAccessToken
    */
-  async createAccessToken(body: CreateAccessTokenRequest): Promise<components["schemas"]["AccessToken"]> {
+  async createAccessToken(body: CreateAccessTokenRequest, requestOptions?: RequestOptions): Promise<components["schemas"]["AccessToken"]> {
     return this.request(
       {
         service: "Access token",
@@ -85,16 +88,18 @@ export class MiscellaneousService extends BaseService {
         resourceType: "access_token",
         isMutation: true,
       },
-      () => this.client.POST("/my/access_tokens.json" as never, {
+      (init) => this.client.POST("/my/access_tokens.json" as never, {
         body: { description: body.description, permission: body.permission } as never,
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * DeleteAccessToken
    */
-  async deleteAccessToken(accessTokenId: string): Promise<void> {
+  async deleteAccessToken(accessTokenId: string, requestOptions?: RequestOptions): Promise<void> {
     return this.request(
       {
         service: "Access token",
@@ -102,16 +107,18 @@ export class MiscellaneousService extends BaseService {
         resourceType: "access_token",
         isMutation: true,
       },
-      () => this.client.DELETE("/my/access_tokens/{accessTokenId}" as never, {
+      (init) => this.client.DELETE("/my/access_tokens/{accessTokenId}" as never, {
         params: { path: { accessTokenId } },
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * UpdateAccountEntropy
    */
-  async updateAccountEntropy(body: UpdateAccountEntropyRequest): Promise<components["schemas"]["AccountSettings"]> {
+  async updateAccountEntropy(body: UpdateAccountEntropyRequest, requestOptions?: RequestOptions): Promise<components["schemas"]["AccountSettings"]> {
     return this.request(
       {
         service: "Account entropy",
@@ -119,16 +126,18 @@ export class MiscellaneousService extends BaseService {
         resourceType: "account_entropy",
         isMutation: true,
       },
-      () => this.client.PUT("/account/entropy.json" as never, {
+      (init) => this.client.PUT("/account/entropy.json" as never, {
         body: { auto_postpone_period_in_days: body.autoPostponePeriodInDays } as never,
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * CreateAccountExport
    */
-  async createAccountExport(): Promise<components["schemas"]["AccountExport"]> {
+  async createAccountExport(requestOptions?: RequestOptions): Promise<components["schemas"]["AccountExport"]> {
     return this.request(
       {
         service: "Account export",
@@ -136,15 +145,17 @@ export class MiscellaneousService extends BaseService {
         resourceType: "account_export",
         isMutation: true,
       },
-      () => this.client.POST("/account/exports.json" as never, {
+      (init) => this.client.POST("/account/exports.json" as never, {
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * GetAccountExport
    */
-  async accountExport(exportId: string): Promise<components["schemas"]["AccountExport"]> {
+  async accountExport(exportId: string, requestOptions?: RequestOptions): Promise<components["schemas"]["AccountExport"]> {
     return this.request(
       {
         service: "Account export",
@@ -152,16 +163,18 @@ export class MiscellaneousService extends BaseService {
         resourceType: "account_export",
         isMutation: false,
       },
-      () => this.client.GET("/account/exports/{exportId}" as never, {
+      (init) => this.client.GET("/account/exports/{exportId}" as never, {
         params: { path: { exportId } },
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * Replaces the join code with a newly generated one and resets its usage count. Each call mints a different code and invalidates the previous one, so a retry invalidates the code the first call issued: not idempotent.
    */
-  async resetJoinCode(): Promise<void> {
+  async resetJoinCode(requestOptions?: RequestOptions): Promise<void> {
     return this.request(
       {
         service: "Resetjoincode",
@@ -169,15 +182,17 @@ export class MiscellaneousService extends BaseService {
         resourceType: "resetjoincode",
         isMutation: true,
       },
-      () => this.client.DELETE("/account/join_code.json" as never, {
+      (init) => this.client.DELETE("/account/join_code.json" as never, {
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * GetJoinCode
    */
-  async joinCode(): Promise<components["schemas"]["JoinCode"]> {
+  async joinCode(requestOptions?: RequestOptions): Promise<components["schemas"]["JoinCode"]> {
     return this.request(
       {
         service: "Join code",
@@ -185,15 +200,17 @@ export class MiscellaneousService extends BaseService {
         resourceType: "join_code",
         isMutation: false,
       },
-      () => this.client.GET("/account/join_code.json" as never, {
+      (init) => this.client.GET("/account/join_code.json" as never, {
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * UpdateJoinCode
    */
-  async updateJoinCode(body: UpdateJoinCodeRequest): Promise<void> {
+  async updateJoinCode(body: UpdateJoinCodeRequest, requestOptions?: RequestOptions): Promise<void> {
     return this.request(
       {
         service: "Join code",
@@ -201,16 +218,18 @@ export class MiscellaneousService extends BaseService {
         resourceType: "join_code",
         isMutation: true,
       },
-      () => this.client.PATCH("/account/join_code.json" as never, {
+      (init) => this.client.PATCH("/account/join_code.json" as never, {
         body: { usage_limit: body.usageLimit } as never,
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * GetAccountSettings
    */
-  async accountSettings(): Promise<components["schemas"]["AccountSettings"]> {
+  async accountSettings(requestOptions?: RequestOptions): Promise<components["schemas"]["AccountSettings"]> {
     return this.request(
       {
         service: "Account settings",
@@ -218,15 +237,17 @@ export class MiscellaneousService extends BaseService {
         resourceType: "account_settings",
         isMutation: false,
       },
-      () => this.client.GET("/account/settings.json" as never, {
+      (init) => this.client.GET("/account/settings.json" as never, {
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * UpdateAccountSettings
    */
-  async updateAccountSettings(body: UpdateAccountSettingsRequest): Promise<void> {
+  async updateAccountSettings(body: UpdateAccountSettingsRequest, requestOptions?: RequestOptions): Promise<void> {
     return this.request(
       {
         service: "Account settings",
@@ -234,16 +255,18 @@ export class MiscellaneousService extends BaseService {
         resourceType: "account_settings",
         isMutation: true,
       },
-      () => this.client.PATCH("/account/settings.json" as never, {
+      (init) => this.client.PATCH("/account/settings.json" as never, {
         body: { name: body.name } as never,
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * UpdateBoardEntropy
    */
-  async updateBoardEntropy(boardId: string, body: UpdateBoardEntropyRequest): Promise<components["schemas"]["Board"]> {
+  async updateBoardEntropy(boardId: string, body: UpdateBoardEntropyRequest, requestOptions?: RequestOptions): Promise<components["schemas"]["Board"]> {
     return this.request(
       {
         service: "Board entropy",
@@ -251,17 +274,19 @@ export class MiscellaneousService extends BaseService {
         resourceType: "board_entropy",
         isMutation: true,
       },
-      () => this.client.PUT("/boards/{boardId}/entropy.json" as never, {
+      (init) => this.client.PUT("/boards/{boardId}/entropy.json" as never, {
         params: { path: { boardId } },
         body: { auto_postpone_period_in_days: body.autoPostponePeriodInDays } as never,
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * UpdateBoardInvolvement
    */
-  async updateBoardInvolvement(boardId: string, body: UpdateBoardInvolvementRequest): Promise<void> {
+  async updateBoardInvolvement(boardId: string, body: UpdateBoardInvolvementRequest, requestOptions?: RequestOptions): Promise<void> {
     return this.request(
       {
         service: "Board involvement",
@@ -269,17 +294,19 @@ export class MiscellaneousService extends BaseService {
         resourceType: "board_involvement",
         isMutation: true,
       },
-      () => this.client.PATCH("/boards/{boardId}/involvement.json" as never, {
+      (init) => this.client.PATCH("/boards/{boardId}/involvement.json" as never, {
         params: { path: { boardId } },
         body: { involvement: body.involvement } as never,
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * Marks the caller's notification for the card unread. When the caller has no notification for the card, the call succeeds without changing anything.
    */
-  async markCardUnread(cardNumber: number): Promise<void> {
+  async markCardUnread(cardNumber: number, requestOptions?: RequestOptions): Promise<void> {
     return this.request(
       {
         service: "Markcardunread",
@@ -287,16 +314,18 @@ export class MiscellaneousService extends BaseService {
         resourceType: "markcardunread",
         isMutation: true,
       },
-      () => this.client.DELETE("/cards/{cardNumber}/reading.json" as never, {
+      (init) => this.client.DELETE("/cards/{cardNumber}/reading.json" as never, {
         params: { path: { cardNumber } },
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * Marks the caller's notification for the card read. When the caller has no notification for the card, the call succeeds without changing anything.
    */
-  async markCardRead(cardNumber: number): Promise<void> {
+  async markCardRead(cardNumber: number, requestOptions?: RequestOptions): Promise<void> {
     return this.request(
       {
         service: "Markcardread",
@@ -304,16 +333,18 @@ export class MiscellaneousService extends BaseService {
         resourceType: "markcardread",
         isMutation: true,
       },
-      () => this.client.POST("/cards/{cardNumber}/reading.json" as never, {
+      (init) => this.client.POST("/cards/{cardNumber}/reading.json" as never, {
         params: { path: { cardNumber } },
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * Swaps the column with its left neighbor. Each call moves it again, so it is not idempotent; at the leftmost edge there is no neighbor and the call succeeds without changing anything.
    */
-  async moveColumnLeft(columnId: string): Promise<void> {
+  async moveColumnLeft(columnId: string, requestOptions?: RequestOptions): Promise<void> {
     return this.request(
       {
         service: "Column left",
@@ -321,16 +352,18 @@ export class MiscellaneousService extends BaseService {
         resourceType: "column_left",
         isMutation: true,
       },
-      () => this.client.POST("/columns/{columnId}/left_position.json" as never, {
+      (init) => this.client.POST("/columns/{columnId}/left_position.json" as never, {
         params: { path: { columnId } },
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * Swaps the column with its right neighbor. Each call moves it again, so it is not idempotent; at the rightmost edge there is no neighbor and the call succeeds without changing anything.
    */
-  async moveColumnRight(columnId: string): Promise<void> {
+  async moveColumnRight(columnId: string, requestOptions?: RequestOptions): Promise<void> {
     return this.request(
       {
         service: "Column right",
@@ -338,16 +371,18 @@ export class MiscellaneousService extends BaseService {
         resourceType: "column_right",
         isMutation: true,
       },
-      () => this.client.POST("/columns/{columnId}/right_position.json" as never, {
+      (init) => this.client.POST("/columns/{columnId}/right_position.json" as never, {
         params: { path: { columnId } },
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * GetNotificationSettings
    */
-  async notificationSettings(): Promise<components["schemas"]["NotificationSettings"]> {
+  async notificationSettings(requestOptions?: RequestOptions): Promise<components["schemas"]["NotificationSettings"]> {
     return this.request(
       {
         service: "Notification settings",
@@ -355,15 +390,17 @@ export class MiscellaneousService extends BaseService {
         resourceType: "notification_settings",
         isMutation: false,
       },
-      () => this.client.GET("/notifications/settings.json" as never, {
+      (init) => this.client.GET("/notifications/settings.json" as never, {
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * UpdateNotificationSettings
    */
-  async updateNotificationSettings(body: UpdateNotificationSettingsRequest): Promise<void> {
+  async updateNotificationSettings(body: UpdateNotificationSettingsRequest, requestOptions?: RequestOptions): Promise<void> {
     return this.request(
       {
         service: "Notification settings",
@@ -371,16 +408,18 @@ export class MiscellaneousService extends BaseService {
         resourceType: "notification_settings",
         isMutation: true,
       },
-      () => this.client.PATCH("/notifications/settings.json" as never, {
+      (init) => this.client.PATCH("/notifications/settings.json" as never, {
         body: { bundle_email_frequency: body.bundleEmailFrequency } as never,
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * DeleteUserAvatar
    */
-  async deleteUserAvatar(userId: string): Promise<void> {
+  async deleteUserAvatar(userId: string, requestOptions?: RequestOptions): Promise<void> {
     return this.request(
       {
         service: "User avatar",
@@ -388,16 +427,18 @@ export class MiscellaneousService extends BaseService {
         resourceType: "user_avatar",
         isMutation: true,
       },
-      () => this.client.DELETE("/users/{userId}/avatar" as never, {
+      (init) => this.client.DELETE("/users/{userId}/avatar" as never, {
         params: { path: { userId } },
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * CreatePushSubscription
    */
-  async createPushSubscription(userId: string, body: CreatePushSubscriptionRequest): Promise<void> {
+  async createPushSubscription(userId: string, body: CreatePushSubscriptionRequest, requestOptions?: RequestOptions): Promise<void> {
     return this.request(
       {
         service: "Push subscription",
@@ -405,17 +446,19 @@ export class MiscellaneousService extends BaseService {
         resourceType: "push_subscription",
         isMutation: true,
       },
-      () => this.client.POST("/users/{userId}/push_subscriptions.json" as never, {
+      (init) => this.client.POST("/users/{userId}/push_subscriptions.json" as never, {
         params: { path: { userId } },
         body: { endpoint: body.endpoint, p256dh_key: body.p256dhKey, auth_key: body.authKey } as never,
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * DeletePushSubscription
    */
-  async deletePushSubscription(userId: string, pushSubscriptionId: string): Promise<void> {
+  async deletePushSubscription(userId: string, pushSubscriptionId: string, requestOptions?: RequestOptions): Promise<void> {
     return this.request(
       {
         service: "Push subscription",
@@ -423,16 +466,18 @@ export class MiscellaneousService extends BaseService {
         resourceType: "push_subscription",
         isMutation: true,
       },
-      () => this.client.DELETE("/users/{userId}/push_subscriptions/{pushSubscriptionId}" as never, {
+      (init) => this.client.DELETE("/users/{userId}/push_subscriptions/{pushSubscriptionId}" as never, {
         params: { path: { userId, pushSubscriptionId } },
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * UpdateUserRole
    */
-  async updateUserRole(userId: string, body: UpdateUserRoleRequest): Promise<void> {
+  async updateUserRole(userId: string, body: UpdateUserRoleRequest, requestOptions?: RequestOptions): Promise<void> {
     return this.request(
       {
         service: "User role",
@@ -440,10 +485,12 @@ export class MiscellaneousService extends BaseService {
         resourceType: "user_role",
         isMutation: true,
       },
-      () => this.client.PATCH("/users/{userId}/role.json" as never, {
+      (init) => this.client.PATCH("/users/{userId}/role.json" as never, {
         params: { path: { userId } },
         body: { role: body.role } as never,
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 }

@@ -6,6 +6,7 @@
  */
 
 import { BaseService, type FetchResponse } from "../../services/base.js";
+import type { RequestOptions } from "../../request-options.js";
 import type { components } from "../schema.js";
 
 export type Identity = components["schemas"]["Identity"];
@@ -20,7 +21,7 @@ export class IdentityService extends BaseService {
   /**
    * GetMyIdentity
    */
-  async me(): Promise<Identity> {
+  async me(requestOptions?: RequestOptions): Promise<Identity> {
     return this.request(
       {
         service: "My identity",
@@ -28,15 +29,17 @@ export class IdentityService extends BaseService {
         resourceType: "my_identity",
         isMutation: false,
       },
-      () => this.client.GET("/my/identity.json" as never, {
+      (init) => this.client.GET("/my/identity.json" as never, {
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * Sets the caller's time zone. The name isn't validated: one that ActiveSupport::TimeZone doesn't recognize is stored, succeeds with 204, and reads back as UTC.
    */
-  async updateTimezone(body: UpdateMyTimezoneRequest): Promise<void> {
+  async updateTimezone(body: UpdateMyTimezoneRequest, requestOptions?: RequestOptions): Promise<void> {
     return this.request(
       {
         service: "My timezone",
@@ -44,9 +47,11 @@ export class IdentityService extends BaseService {
         resourceType: "my_timezone",
         isMutation: true,
       },
-      () => this.client.PATCH("/my/timezone.json" as never, {
+      (init) => this.client.PATCH("/my/timezone.json" as never, {
         body: { timezone_name: body.timezoneName } as never,
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 }

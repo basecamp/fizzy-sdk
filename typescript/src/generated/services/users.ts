@@ -8,6 +8,7 @@
 import { BaseService, type FetchResponse } from "../../services/base.js";
 import { ListResult, type PaginationOptions } from "../../pagination.js";
 import type { Page, PageReadOptions } from "../../pagination.js";
+import type { RequestOptions } from "../../request-options.js";
 import type { components } from "../schema.js";
 
 export type User = components["schemas"]["User"];
@@ -26,7 +27,7 @@ export class UsersService extends BaseService {
   /**
    * ListUsers
    */
-  async list(options?: PaginationOptions): Promise<ListResult<User>> {
+  async list(options?: PaginationOptions, requestOptions?: RequestOptions): Promise<ListResult<User>> {
     return this.requestPaginated(
       {
         service: "Users",
@@ -34,9 +35,11 @@ export class UsersService extends BaseService {
         resourceType: "users",
         isMutation: false,
       },
-      () => this.client.GET("/users.json" as never, {
+      (init) => this.client.GET("/users.json" as never, {
+        ...init,
       } as never),
       options,
+      requestOptions,
     );
   }
 
@@ -52,7 +55,7 @@ export class UsersService extends BaseService {
    * that is not an absolute URL on the configured origin or whose path is not
    * the one this call's path parameters build (the account's included)
    */
-  async listPage(options?: PageReadOptions): Promise<Page<User>> {
+  async listPage(options?: PageReadOptions, requestOptions?: RequestOptions): Promise<Page<User>> {
     return this.requestPage(
       {
         service: "Users",
@@ -64,13 +67,15 @@ export class UsersService extends BaseService {
         ...init,
       } as never),
       options?.continuation,
+      undefined,
+      requestOptions,
     );
   }
 
   /**
    * DeactivateUser
    */
-  async deactivate(userId: string): Promise<void> {
+  async deactivate(userId: string, requestOptions?: RequestOptions): Promise<void> {
     return this.request(
       {
         service: "User",
@@ -78,16 +83,18 @@ export class UsersService extends BaseService {
         resourceType: "user",
         isMutation: true,
       },
-      () => this.client.DELETE("/users/{userId}" as never, {
+      (init) => this.client.DELETE("/users/{userId}" as never, {
         params: { path: { userId } },
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * GetUser
    */
-  async get(userId: string): Promise<User> {
+  async get(userId: string, requestOptions?: RequestOptions): Promise<User> {
     return this.request(
       {
         service: "User",
@@ -95,16 +102,18 @@ export class UsersService extends BaseService {
         resourceType: "user",
         isMutation: false,
       },
-      () => this.client.GET("/users/{userId}" as never, {
+      (init) => this.client.GET("/users/{userId}" as never, {
         params: { path: { userId } },
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * UpdateUser
    */
-  async update(userId: string, body: UpdateUserRequest): Promise<User> {
+  async update(userId: string, body: UpdateUserRequest, requestOptions?: RequestOptions): Promise<User> {
     return this.request(
       {
         service: "User",
@@ -112,17 +121,19 @@ export class UsersService extends BaseService {
         resourceType: "user",
         isMutation: true,
       },
-      () => this.client.PATCH("/users/{userId}" as never, {
+      (init) => this.client.PATCH("/users/{userId}" as never, {
         params: { path: { userId } },
         body: { name: body.name } as never,
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * CreateUserDataExport
    */
-  async createUserDataExport(userId: string): Promise<components["schemas"]["DataExport"]> {
+  async createUserDataExport(userId: string, requestOptions?: RequestOptions): Promise<components["schemas"]["DataExport"]> {
     return this.request(
       {
         service: "User data export",
@@ -130,16 +141,18 @@ export class UsersService extends BaseService {
         resourceType: "user_data_export",
         isMutation: true,
       },
-      () => this.client.POST("/users/{userId}/data_exports.json" as never, {
+      (init) => this.client.POST("/users/{userId}/data_exports.json" as never, {
         params: { path: { userId } },
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * GetUserDataExport
    */
-  async userDataExport(userId: string, exportId: string): Promise<components["schemas"]["DataExport"]> {
+  async userDataExport(userId: string, exportId: string, requestOptions?: RequestOptions): Promise<components["schemas"]["DataExport"]> {
     return this.request(
       {
         service: "User data export",
@@ -147,16 +160,18 @@ export class UsersService extends BaseService {
         resourceType: "user_data_export",
         isMutation: false,
       },
-      () => this.client.GET("/users/{userId}/data_exports/{exportId}" as never, {
+      (init) => this.client.GET("/users/{userId}/data_exports/{exportId}" as never, {
         params: { path: { userId, exportId } },
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * RequestEmailAddressChange
    */
-  async requestEmailAddressChange(userId: string, body: RequestEmailAddressChangeRequest): Promise<void> {
+  async requestEmailAddressChange(userId: string, body: RequestEmailAddressChangeRequest, requestOptions?: RequestOptions): Promise<void> {
     return this.request(
       {
         service: "Requestemailaddresschange",
@@ -164,17 +179,19 @@ export class UsersService extends BaseService {
         resourceType: "requestemailaddresschange",
         isMutation: true,
       },
-      () => this.client.POST("/users/{userId}/email_addresses.json" as never, {
+      (init) => this.client.POST("/users/{userId}/email_addresses.json" as never, {
         params: { path: { userId } },
         body: { email_address: body.emailAddress } as never,
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * ConfirmEmailAddressChange
    */
-  async confirmEmailAddressChange(userId: string, emailAddressToken: string): Promise<void> {
+  async confirmEmailAddressChange(userId: string, emailAddressToken: string, requestOptions?: RequestOptions): Promise<void> {
     return this.request(
       {
         service: "Confirmemailaddresschange",
@@ -182,9 +199,11 @@ export class UsersService extends BaseService {
         resourceType: "confirmemailaddresschange",
         isMutation: true,
       },
-      () => this.client.POST("/users/{userId}/email_addresses/{emailAddressToken}/confirmation.json" as never, {
+      (init) => this.client.POST("/users/{userId}/email_addresses/{emailAddressToken}/confirmation.json" as never, {
         params: { path: { userId, emailAddressToken } },
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 }

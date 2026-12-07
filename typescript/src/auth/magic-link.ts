@@ -11,13 +11,16 @@
  *    when the redemption says one needs it.
  *
  * Every request goes through a client from {@link createFizzyClient}, so HTTPS enforcement,
- * body limits, error mapping and hooks are the client's own.
+ * body limits, error mapping and hooks are the client's own. Each step takes trailing
+ * per-call request options, forwarded to the one generated call it makes (a caller
+ * `Cookie` is refused like any owned header: the flow sends the cookies itself).
  */
 
 import type { AuthStrategy } from "../auth-strategy.js";
 import { createFizzyClient, type FizzyClient, type FizzyClientOptions } from "../client.js";
 import { FizzyError } from "../errors.js";
 import { CookieAuth } from "./cookie-auth.js";
+import type { RequestOptions } from "../request-options.js";
 
 /** The cookie a pending sign-in is carried in between creating the session and redeeming the code. */
 const PENDING_COOKIE = "pending_authentication_token";
@@ -105,8 +108,8 @@ export class MagicLinkFlow {
    * Asks Fizzy to email a sign-in code to the address, and keeps the pending token its 201
    * answer carries for {@link MagicLinkFlow.redeem}.
    */
-  async createSession(emailAddress: string): Promise<MagicLinkRequestResult> {
-    const answer = await this.client(noCredentials).sessions.create({ emailAddress });
+  async createSession(emailAddress: string, requestOptions?: RequestOptions): Promise<MagicLinkRequestResult> {
+    const answer = await this.client(noCredentials).sessions.create({ emailAddress }, requestOptions);
     const token = answer?.pending_authentication_token;
     if (typeof token !== "string" || token === "") {
       throw new FizzyError("api_error", "No pending authentication token in the session response");
@@ -120,7 +123,7 @@ export class MagicLinkFlow {
    * signed in. Without a pending token, from {@link MagicLinkFlow.createSession} or
    * {@link MagicLinkFlow.resume}, there is nothing to redeem against.
    */
-  async redeem(code: string): Promise<MagicLinkRedeemResult> {
+  async redeem(code: string, requestOptions?: RequestOptions): Promise<MagicLinkRedeemResult> {
     if (!this.pending) {
       throw new FizzyError("usage", "No sign-in is pending", {
         hint: "Call createSession first, or resume with the pending token",
@@ -128,7 +131,7 @@ export class MagicLinkFlow {
     }
     const pending = this.pending;
     const pendingCookie = new CookieAuth(cookieHeader(PENDING_COOKIE, pending));
-    const answer = await this.client(pendingCookie).sessions.redeemMagicLink({ code });
+    const answer = await this.client(pendingCookie).sessions.redeemMagicLink({ code }, requestOptions);
     const sessionToken = answer?.session_token;
     if (typeof sessionToken !== "string" || sessionToken === "") {
       throw new FizzyError("api_error", "No session token in the magic link response");
@@ -148,13 +151,13 @@ export class MagicLinkFlow {
    * SDK's flow: a flow keeps no session of its own, so overlapping sign-ins cannot sign one
    * person's sign-up under another's session.
    */
-  async completeSignup(fullName: string, sessionToken: string): Promise<void> {
+  async completeSignup(fullName: string, sessionToken: string, requestOptions?: RequestOptions): Promise<void> {
     if (!sessionToken) {
       throw new FizzyError("usage", "No session to complete the sign-up under", {
         hint: "Pass the session token redeem answered",
       });
     }
-    await this.client(new CookieAuth(cookieHeader(SESSION_COOKIE, sessionToken))).sessions.completeSignup({ fullName });
+    await this.client(new CookieAuth(cookieHeader(SESSION_COOKIE, sessionToken))).sessions.completeSignup({ fullName }, requestOptions);
   }
 
   private client(auth: AuthStrategy): FizzyClient {

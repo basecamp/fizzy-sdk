@@ -7,6 +7,7 @@
 
 import { BaseService, type FetchResponse } from "../../services/base.js";
 import { ListResult, type PaginationOptions } from "../../pagination.js";
+import type { RequestOptions } from "../../request-options.js";
 import type { components } from "../schema.js";
 
 export type Column = components["schemas"]["Column"];
@@ -30,7 +31,7 @@ export class ColumnsService extends BaseService {
   /**
    * ListColumns
    */
-  async list(boardId: string): Promise<ListResult<Column>> {
+  async list(boardId: string, requestOptions?: RequestOptions): Promise<ListResult<Column>> {
     return this.request(
       {
         service: "Columns",
@@ -38,16 +39,18 @@ export class ColumnsService extends BaseService {
         resourceType: "columns",
         isMutation: false,
       },
-      () => this.client.GET("/boards/{boardId}/columns.json" as never, {
+      (init) => this.client.GET("/boards/{boardId}/columns.json" as never, {
         params: { path: { boardId } },
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * CreateColumn
    */
-  async create(boardId: string, body: CreateColumnRequest): Promise<Column> {
+  async create(boardId: string, body: CreateColumnRequest, requestOptions?: RequestOptions): Promise<Column> {
     return this.request(
       {
         service: "Column",
@@ -55,17 +58,19 @@ export class ColumnsService extends BaseService {
         resourceType: "column",
         isMutation: true,
       },
-      () => this.client.POST("/boards/{boardId}/columns.json" as never, {
+      (init) => this.client.POST("/boards/{boardId}/columns.json" as never, {
         params: { path: { boardId } },
         body: { name: body.name, color: body.color } as never,
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * DeleteColumn
    */
-  async delete(boardId: string, columnId: string): Promise<void> {
+  async delete(boardId: string, columnId: string, requestOptions?: RequestOptions): Promise<void> {
     return this.request(
       {
         service: "Column",
@@ -73,16 +78,18 @@ export class ColumnsService extends BaseService {
         resourceType: "column",
         isMutation: true,
       },
-      () => this.client.DELETE("/boards/{boardId}/columns/{columnId}" as never, {
+      (init) => this.client.DELETE("/boards/{boardId}/columns/{columnId}" as never, {
         params: { path: { boardId, columnId } },
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * GetColumn
    */
-  async get(boardId: string, columnId: string): Promise<Column> {
+  async get(boardId: string, columnId: string, requestOptions?: RequestOptions): Promise<Column> {
     return this.request(
       {
         service: "Column",
@@ -90,16 +97,18 @@ export class ColumnsService extends BaseService {
         resourceType: "column",
         isMutation: false,
       },
-      () => this.client.GET("/boards/{boardId}/columns/{columnId}" as never, {
+      (init) => this.client.GET("/boards/{boardId}/columns/{columnId}" as never, {
         params: { path: { boardId, columnId } },
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * Updates a column. Send at least one of name or color: the controller expects a `column` object, so an empty body is a 400.
    */
-  async update(boardId: string, columnId: string, body?: UpdateColumnRequest): Promise<Column> {
+  async update(boardId: string, columnId: string, body?: UpdateColumnRequest, requestOptions?: RequestOptions): Promise<Column> {
     return this.request(
       {
         service: "Column",
@@ -107,10 +116,12 @@ export class ColumnsService extends BaseService {
         resourceType: "column",
         isMutation: true,
       },
-      () => this.client.PATCH("/boards/{boardId}/columns/{columnId}" as never, {
+      (init) => this.client.PATCH("/boards/{boardId}/columns/{columnId}" as never, {
         params: { path: { boardId, columnId } },
         body: { name: body?.name, color: body?.color } as never,
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 }

@@ -8,6 +8,7 @@
 import { BaseService, type FetchResponse } from "../../services/base.js";
 import { ListResult, type PaginationOptions } from "../../pagination.js";
 import type { Page, PageReadOptions } from "../../pagination.js";
+import type { RequestOptions } from "../../request-options.js";
 import type { components } from "../schema.js";
 
 export type Card = components["schemas"]["Card"];
@@ -113,7 +114,7 @@ export class CardsService extends BaseService {
   /**
    * ListActivities
    */
-  async listActivities(options?: ListActivitiesActivitiesOptions): Promise<ListResult<components["schemas"]["Activity"]>> {
+  async listActivities(options?: ListActivitiesActivitiesOptions, requestOptions?: RequestOptions): Promise<ListResult<components["schemas"]["Activity"]>> {
     return this.requestPaginated(
       {
         service: "Activities",
@@ -121,10 +122,12 @@ export class CardsService extends BaseService {
         resourceType: "activities",
         isMutation: false,
       },
-      () => this.client.GET("/activities.json" as never, {
+      (init) => this.client.GET("/activities.json" as never, {
         params: { query: { "creator_ids[]": options?.creatorIds, "board_ids[]": options?.boardIds } },
+        ...init,
       } as never),
       options,
+      requestOptions,
     );
   }
 
@@ -142,7 +145,7 @@ export class CardsService extends BaseService {
    * that is not an absolute URL on the configured origin or whose path is not
    * the one this call's path parameters build (the account's included)
    */
-  async listActivitiesPage(options?: ListActivitiesPageActivitiesOptions): Promise<Page<components["schemas"]["Activity"]>> {
+  async listActivitiesPage(options?: ListActivitiesPageActivitiesOptions, requestOptions?: RequestOptions): Promise<Page<components["schemas"]["Activity"]>> {
     return this.requestPage(
       {
         service: "Activities",
@@ -155,13 +158,15 @@ export class CardsService extends BaseService {
         ...init,
       } as never),
       options?.continuation,
+      undefined,
+      requestOptions,
     );
   }
 
   /**
    * ListClosedCards
    */
-  async listClosedCards(boardId: string, options?: PaginationOptions): Promise<ListResult<Card>> {
+  async listClosedCards(boardId: string, options?: PaginationOptions, requestOptions?: RequestOptions): Promise<ListResult<Card>> {
     return this.requestPaginated(
       {
         service: "Closed cards",
@@ -169,10 +174,12 @@ export class CardsService extends BaseService {
         resourceType: "closed_cards",
         isMutation: false,
       },
-      () => this.client.GET("/boards/{boardId}/columns/closed.json" as never, {
+      (init) => this.client.GET("/boards/{boardId}/columns/closed.json" as never, {
         params: { path: { boardId } },
+        ...init,
       } as never),
       options,
+      requestOptions,
     );
   }
 
@@ -190,7 +197,7 @@ export class CardsService extends BaseService {
    * that is not an absolute URL on the configured origin or whose path is not
    * the one this call's path parameters build (the account's included)
    */
-  async listClosedCardsPage(boardId: string, options?: PageReadOptions): Promise<Page<Card>> {
+  async listClosedCardsPage(boardId: string, options?: PageReadOptions, requestOptions?: RequestOptions): Promise<Page<Card>> {
     return this.requestPage(
       {
         service: "Closed cards",
@@ -203,13 +210,15 @@ export class CardsService extends BaseService {
         ...init,
       } as never),
       options?.continuation,
+      undefined,
+      requestOptions,
     );
   }
 
   /**
    * ListPostponedCards
    */
-  async listPostponedCards(boardId: string, options?: PaginationOptions): Promise<ListResult<Card>> {
+  async listPostponedCards(boardId: string, options?: PaginationOptions, requestOptions?: RequestOptions): Promise<ListResult<Card>> {
     return this.requestPaginated(
       {
         service: "Postponed cards",
@@ -217,10 +226,12 @@ export class CardsService extends BaseService {
         resourceType: "postponed_cards",
         isMutation: false,
       },
-      () => this.client.GET("/boards/{boardId}/columns/not_now.json" as never, {
+      (init) => this.client.GET("/boards/{boardId}/columns/not_now.json" as never, {
         params: { path: { boardId } },
+        ...init,
       } as never),
       options,
+      requestOptions,
     );
   }
 
@@ -238,7 +249,7 @@ export class CardsService extends BaseService {
    * that is not an absolute URL on the configured origin or whose path is not
    * the one this call's path parameters build (the account's included)
    */
-  async listPostponedCardsPage(boardId: string, options?: PageReadOptions): Promise<Page<Card>> {
+  async listPostponedCardsPage(boardId: string, options?: PageReadOptions, requestOptions?: RequestOptions): Promise<Page<Card>> {
     return this.requestPage(
       {
         service: "Postponed cards",
@@ -251,13 +262,15 @@ export class CardsService extends BaseService {
         ...init,
       } as never),
       options?.continuation,
+      undefined,
+      requestOptions,
     );
   }
 
   /**
    * ListStreamCards
    */
-  async listStreamCards(boardId: string, options?: PaginationOptions): Promise<ListResult<Card>> {
+  async listStreamCards(boardId: string, options?: PaginationOptions, requestOptions?: RequestOptions): Promise<ListResult<Card>> {
     return this.requestPaginated(
       {
         service: "Stream cards",
@@ -265,10 +278,12 @@ export class CardsService extends BaseService {
         resourceType: "stream_cards",
         isMutation: false,
       },
-      () => this.client.GET("/boards/{boardId}/columns/stream.json" as never, {
+      (init) => this.client.GET("/boards/{boardId}/columns/stream.json" as never, {
         params: { path: { boardId } },
+        ...init,
       } as never),
       options,
+      requestOptions,
     );
   }
 
@@ -286,7 +301,7 @@ export class CardsService extends BaseService {
    * that is not an absolute URL on the configured origin or whose path is not
    * the one this call's path parameters build (the account's included)
    */
-  async listStreamCardsPage(boardId: string, options?: PageReadOptions): Promise<Page<Card>> {
+  async listStreamCardsPage(boardId: string, options?: PageReadOptions, requestOptions?: RequestOptions): Promise<Page<Card>> {
     return this.requestPage(
       {
         service: "Stream cards",
@@ -299,13 +314,15 @@ export class CardsService extends BaseService {
         ...init,
       } as never),
       options?.continuation,
+      undefined,
+      requestOptions,
     );
   }
 
   /**
    * ListColumnCards
    */
-  async listColumnCards(boardId: string, columnId: string, options?: PaginationOptions): Promise<ListResult<Card>> {
+  async listColumnCards(boardId: string, columnId: string, options?: PaginationOptions, requestOptions?: RequestOptions): Promise<ListResult<Card>> {
     return this.requestPaginated(
       {
         service: "Column cards",
@@ -313,10 +330,12 @@ export class CardsService extends BaseService {
         resourceType: "column_cards",
         isMutation: false,
       },
-      () => this.client.GET("/boards/{boardId}/columns/{columnId}/cards.json" as never, {
+      (init) => this.client.GET("/boards/{boardId}/columns/{columnId}/cards.json" as never, {
         params: { path: { boardId, columnId } },
+        ...init,
       } as never),
       options,
+      requestOptions,
     );
   }
 
@@ -334,7 +353,7 @@ export class CardsService extends BaseService {
    * that is not an absolute URL on the configured origin or whose path is not
    * the one this call's path parameters build (the account's included)
    */
-  async listColumnCardsPage(boardId: string, columnId: string, options?: PageReadOptions): Promise<Page<Card>> {
+  async listColumnCardsPage(boardId: string, columnId: string, options?: PageReadOptions, requestOptions?: RequestOptions): Promise<Page<Card>> {
     return this.requestPage(
       {
         service: "Column cards",
@@ -347,13 +366,15 @@ export class CardsService extends BaseService {
         ...init,
       } as never),
       options?.continuation,
+      undefined,
+      requestOptions,
     );
   }
 
   /**
    * ListCards
    */
-  async list(options?: ListCardsOptions): Promise<ListResult<Card>> {
+  async list(options?: ListCardsOptions, requestOptions?: RequestOptions): Promise<ListResult<Card>> {
     return this.requestPaginated(
       {
         service: "Cards",
@@ -361,10 +382,12 @@ export class CardsService extends BaseService {
         resourceType: "cards",
         isMutation: false,
       },
-      () => this.client.GET("/cards.json" as never, {
+      (init) => this.client.GET("/cards.json" as never, {
         params: { query: { "board_ids[]": options?.boardIds, "tag_ids[]": options?.tagIds, "assignee_ids[]": options?.assigneeIds, "creator_ids[]": options?.creatorIds, "closer_ids[]": options?.closerIds, "card_ids[]": options?.cardIds, "column_ids[]": options?.columnIds, "indexed_by": options?.indexedBy, "sorted_by": options?.sortedBy, "assignment_status": options?.assignmentStatus, "creation": options?.creation, "closure": options?.closure, "terms[]": options?.terms } },
+        ...init,
       } as never),
       options,
+      requestOptions,
     );
   }
 
@@ -382,7 +405,7 @@ export class CardsService extends BaseService {
    * that is not an absolute URL on the configured origin or whose path is not
    * the one this call's path parameters build (the account's included)
    */
-  async listPage(options?: ListPageCardsOptions): Promise<Page<Card>> {
+  async listPage(options?: ListPageCardsOptions, requestOptions?: RequestOptions): Promise<Page<Card>> {
     return this.requestPage(
       {
         service: "Cards",
@@ -395,13 +418,15 @@ export class CardsService extends BaseService {
         ...init,
       } as never),
       options?.continuation,
+      undefined,
+      requestOptions,
     );
   }
 
   /**
    * CreateCard
    */
-  async create(body: CreateCardRequest): Promise<Card> {
+  async create(body: CreateCardRequest, requestOptions?: RequestOptions): Promise<Card> {
     return this.request(
       {
         service: "Card",
@@ -409,16 +434,18 @@ export class CardsService extends BaseService {
         resourceType: "card",
         isMutation: true,
       },
-      () => this.client.POST("/cards.json" as never, {
+      (init) => this.client.POST("/cards.json" as never, {
         body: { title: body.title, board_id: body.boardId, description: body.description, image: body.image, created_at: body.createdAt, last_active_at: body.lastActiveAt } as never,
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * DeleteCard
    */
-  async delete(cardNumber: number): Promise<void> {
+  async delete(cardNumber: number, requestOptions?: RequestOptions): Promise<void> {
     return this.request(
       {
         service: "Card",
@@ -426,16 +453,18 @@ export class CardsService extends BaseService {
         resourceType: "card",
         isMutation: true,
       },
-      () => this.client.DELETE("/cards/{cardNumber}" as never, {
+      (init) => this.client.DELETE("/cards/{cardNumber}" as never, {
         params: { path: { cardNumber } },
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * GetCard
    */
-  async get(cardNumber: number): Promise<Card> {
+  async get(cardNumber: number, requestOptions?: RequestOptions): Promise<Card> {
     return this.request(
       {
         service: "Card",
@@ -443,16 +472,18 @@ export class CardsService extends BaseService {
         resourceType: "card",
         isMutation: false,
       },
-      () => this.client.GET("/cards/{cardNumber}" as never, {
+      (init) => this.client.GET("/cards/{cardNumber}" as never, {
         params: { path: { cardNumber } },
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * Updates a card. Send at least one of title, description, image or created_at: the controller expects a `card` object, so an empty body is a 400. Moving a card between columns is TriageCard, and between boards MoveCard.
    */
-  async update(cardNumber: number, body?: UpdateCardRequest): Promise<Card> {
+  async update(cardNumber: number, body?: UpdateCardRequest, requestOptions?: RequestOptions): Promise<Card> {
     return this.request(
       {
         service: "Card",
@@ -460,17 +491,19 @@ export class CardsService extends BaseService {
         resourceType: "card",
         isMutation: true,
       },
-      () => this.client.PATCH("/cards/{cardNumber}" as never, {
+      (init) => this.client.PATCH("/cards/{cardNumber}" as never, {
         params: { path: { cardNumber } },
         body: { title: body?.title, description: body?.description, image: body?.image, created_at: body?.createdAt } as never,
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * Assigns the user to the card, or unassigns them if they are already assigned. This is a toggle: calling it again undoes it, and both outcomes return 204, so a retry or a repeat reverses the first call. Check the card first when the outcome matters.
    */
-  async assign(cardNumber: number, body: AssignCardRequest): Promise<void> {
+  async assign(cardNumber: number, body: AssignCardRequest, requestOptions?: RequestOptions): Promise<void> {
     return this.request(
       {
         service: "Card",
@@ -478,17 +511,19 @@ export class CardsService extends BaseService {
         resourceType: "card",
         isMutation: true,
       },
-      () => this.client.POST("/cards/{cardNumber}/assignments.json" as never, {
+      (init) => this.client.POST("/cards/{cardNumber}/assignments.json" as never, {
         params: { path: { cardNumber } },
         body: { assignee_id: body.assigneeId } as never,
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * MoveCard
    */
-  async move(cardNumber: number, body: MoveCardRequest): Promise<Card> {
+  async move(cardNumber: number, body: MoveCardRequest, requestOptions?: RequestOptions): Promise<Card> {
     return this.request(
       {
         service: "Card",
@@ -496,17 +531,19 @@ export class CardsService extends BaseService {
         resourceType: "card",
         isMutation: true,
       },
-      () => this.client.PATCH("/cards/{cardNumber}/board.json" as never, {
+      (init) => this.client.PATCH("/cards/{cardNumber}/board.json" as never, {
         params: { path: { cardNumber } },
         body: { board_id: body.boardId } as never,
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * ReopenCard
    */
-  async reopen(cardNumber: number): Promise<void> {
+  async reopen(cardNumber: number, requestOptions?: RequestOptions): Promise<void> {
     return this.request(
       {
         service: "Card",
@@ -514,16 +551,18 @@ export class CardsService extends BaseService {
         resourceType: "card",
         isMutation: true,
       },
-      () => this.client.DELETE("/cards/{cardNumber}/closure.json" as never, {
+      (init) => this.client.DELETE("/cards/{cardNumber}/closure.json" as never, {
         params: { path: { cardNumber } },
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * CloseCard
    */
-  async close(cardNumber: number): Promise<void> {
+  async close(cardNumber: number, requestOptions?: RequestOptions): Promise<void> {
     return this.request(
       {
         service: "Card",
@@ -531,16 +570,18 @@ export class CardsService extends BaseService {
         resourceType: "card",
         isMutation: true,
       },
-      () => this.client.POST("/cards/{cardNumber}/closure.json" as never, {
+      (init) => this.client.POST("/cards/{cardNumber}/closure.json" as never, {
         params: { path: { cardNumber } },
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * UngoldCard
    */
-  async ungold(cardNumber: number): Promise<void> {
+  async ungold(cardNumber: number, requestOptions?: RequestOptions): Promise<void> {
     return this.request(
       {
         service: "Card",
@@ -548,16 +589,18 @@ export class CardsService extends BaseService {
         resourceType: "card",
         isMutation: true,
       },
-      () => this.client.DELETE("/cards/{cardNumber}/goldness.json" as never, {
+      (init) => this.client.DELETE("/cards/{cardNumber}/goldness.json" as never, {
         params: { path: { cardNumber } },
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * GoldCard
    */
-  async gold(cardNumber: number): Promise<void> {
+  async gold(cardNumber: number, requestOptions?: RequestOptions): Promise<void> {
     return this.request(
       {
         service: "Card",
@@ -565,16 +608,18 @@ export class CardsService extends BaseService {
         resourceType: "card",
         isMutation: true,
       },
-      () => this.client.POST("/cards/{cardNumber}/goldness.json" as never, {
+      (init) => this.client.POST("/cards/{cardNumber}/goldness.json" as never, {
         params: { path: { cardNumber } },
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * DeleteCardImage
    */
-  async deleteImage(cardNumber: number): Promise<void> {
+  async deleteImage(cardNumber: number, requestOptions?: RequestOptions): Promise<void> {
     return this.request(
       {
         service: "Card image",
@@ -582,16 +627,18 @@ export class CardsService extends BaseService {
         resourceType: "card_image",
         isMutation: true,
       },
-      () => this.client.DELETE("/cards/{cardNumber}/image.json" as never, {
+      (init) => this.client.DELETE("/cards/{cardNumber}/image.json" as never, {
         params: { path: { cardNumber } },
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * Moves the card to Not Now. Each call records an event, which notifies webhooks and adds a system comment to the card, even when the card's state doesn't change, so it is not safe to retry.
    */
-  async postpone(cardNumber: number): Promise<void> {
+  async postpone(cardNumber: number, requestOptions?: RequestOptions): Promise<void> {
     return this.request(
       {
         service: "Card",
@@ -599,16 +646,18 @@ export class CardsService extends BaseService {
         resourceType: "card",
         isMutation: true,
       },
-      () => this.client.POST("/cards/{cardNumber}/not_now.json" as never, {
+      (init) => this.client.POST("/cards/{cardNumber}/not_now.json" as never, {
         params: { path: { cardNumber } },
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * Unpins the card for the caller. Unpinning a card the caller hasn't pinned currently fails with a 500 (Card::Pinnable#unpin_by destroys a pin it didn't find), so a retry after a success fails: not idempotent.
    */
-  async unpin(cardNumber: number): Promise<void> {
+  async unpin(cardNumber: number, requestOptions?: RequestOptions): Promise<void> {
     return this.request(
       {
         service: "Card",
@@ -616,16 +665,18 @@ export class CardsService extends BaseService {
         resourceType: "card",
         isMutation: true,
       },
-      () => this.client.DELETE("/cards/{cardNumber}/pin.json" as never, {
+      (init) => this.client.DELETE("/cards/{cardNumber}/pin.json" as never, {
         params: { path: { cardNumber } },
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * PinCard
    */
-  async pin(cardNumber: number): Promise<void> {
+  async pin(cardNumber: number, requestOptions?: RequestOptions): Promise<void> {
     return this.request(
       {
         service: "Card",
@@ -633,16 +684,18 @@ export class CardsService extends BaseService {
         resourceType: "card",
         isMutation: true,
       },
-      () => this.client.POST("/cards/{cardNumber}/pin.json" as never, {
+      (init) => this.client.POST("/cards/{cardNumber}/pin.json" as never, {
         params: { path: { cardNumber } },
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * PublishCard
    */
-  async publishCard(cardNumber: number): Promise<void> {
+  async publishCard(cardNumber: number, requestOptions?: RequestOptions): Promise<void> {
     return this.request(
       {
         service: "Publishcard",
@@ -650,16 +703,18 @@ export class CardsService extends BaseService {
         resourceType: "publishcard",
         isMutation: true,
       },
-      () => this.client.POST("/cards/{cardNumber}/publish.json" as never, {
+      (init) => this.client.POST("/cards/{cardNumber}/publish.json" as never, {
         params: { path: { cardNumber } },
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * Assigns the caller to the card, or unassigns them if they are already assigned. This is a toggle: calling it again undoes it, and both outcomes return 204, so a retry or a repeat reverses the first call. Check the card first when the outcome matters.
    */
-  async selfAssign(cardNumber: number): Promise<void> {
+  async selfAssign(cardNumber: number, requestOptions?: RequestOptions): Promise<void> {
     return this.request(
       {
         service: "Card",
@@ -667,16 +722,18 @@ export class CardsService extends BaseService {
         resourceType: "card",
         isMutation: true,
       },
-      () => this.client.POST("/cards/{cardNumber}/self_assignment.json" as never, {
+      (init) => this.client.POST("/cards/{cardNumber}/self_assignment.json" as never, {
         params: { path: { cardNumber } },
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * Tags the card, or untags it if it already has the tag. The tag is created when the account has none with that title. This is a toggle: calling it again undoes it, and both outcomes return 204, so a retry or a repeat reverses the first call. Check the card first when the outcome matters.
    */
-  async tag(cardNumber: number, body: TagCardRequest): Promise<void> {
+  async tag(cardNumber: number, body: TagCardRequest, requestOptions?: RequestOptions): Promise<void> {
     return this.request(
       {
         service: "Card",
@@ -684,17 +741,19 @@ export class CardsService extends BaseService {
         resourceType: "card",
         isMutation: true,
       },
-      () => this.client.POST("/cards/{cardNumber}/taggings.json" as never, {
+      (init) => this.client.POST("/cards/{cardNumber}/taggings.json" as never, {
         params: { path: { cardNumber } },
         body: { tag_title: body.tagTitle } as never,
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * Sends the card back to triage (Maybe?). Each call records an event, which notifies webhooks and adds a system comment to the card, even when the card's state doesn't change, so it is not safe to retry.
    */
-  async untriage(cardNumber: number): Promise<void> {
+  async untriage(cardNumber: number, requestOptions?: RequestOptions): Promise<void> {
     return this.request(
       {
         service: "Card",
@@ -702,16 +761,18 @@ export class CardsService extends BaseService {
         resourceType: "card",
         isMutation: true,
       },
-      () => this.client.DELETE("/cards/{cardNumber}/triage.json" as never, {
+      (init) => this.client.DELETE("/cards/{cardNumber}/triage.json" as never, {
         params: { path: { cardNumber } },
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * Triages the card into a column of its board. Each call records an event, which notifies webhooks and adds a system comment to the card, even when the card's state doesn't change, so it is not safe to retry.
    */
-  async triage(cardNumber: number, body: TriageCardRequest): Promise<void> {
+  async triage(cardNumber: number, body: TriageCardRequest, requestOptions?: RequestOptions): Promise<void> {
     return this.request(
       {
         service: "Card",
@@ -719,17 +780,19 @@ export class CardsService extends BaseService {
         resourceType: "card",
         isMutation: true,
       },
-      () => this.client.POST("/cards/{cardNumber}/triage.json" as never, {
+      (init) => this.client.POST("/cards/{cardNumber}/triage.json" as never, {
         params: { path: { cardNumber } },
         body: { column_id: body.columnId } as never,
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * UnwatchCard
    */
-  async unwatch(cardNumber: number): Promise<void> {
+  async unwatch(cardNumber: number, requestOptions?: RequestOptions): Promise<void> {
     return this.request(
       {
         service: "Card",
@@ -737,16 +800,18 @@ export class CardsService extends BaseService {
         resourceType: "card",
         isMutation: true,
       },
-      () => this.client.DELETE("/cards/{cardNumber}/watch.json" as never, {
+      (init) => this.client.DELETE("/cards/{cardNumber}/watch.json" as never, {
         params: { path: { cardNumber } },
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * WatchCard
    */
-  async watch(cardNumber: number): Promise<void> {
+  async watch(cardNumber: number, requestOptions?: RequestOptions): Promise<void> {
     return this.request(
       {
         service: "Card",
@@ -754,16 +819,18 @@ export class CardsService extends BaseService {
         resourceType: "card",
         isMutation: true,
       },
-      () => this.client.POST("/cards/{cardNumber}/watch.json" as never, {
+      (init) => this.client.POST("/cards/{cardNumber}/watch.json" as never, {
         params: { path: { cardNumber } },
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * SearchCards
    */
-  async searchCards(options?: SearchCardsSearchcardsOptions): Promise<ListResult<Card>> {
+  async searchCards(options?: SearchCardsSearchcardsOptions, requestOptions?: RequestOptions): Promise<ListResult<Card>> {
     return this.requestPaginated(
       {
         service: "Searchcards",
@@ -771,10 +838,12 @@ export class CardsService extends BaseService {
         resourceType: "searchcards",
         isMutation: false,
       },
-      () => this.client.GET("/search.json" as never, {
+      (init) => this.client.GET("/search.json" as never, {
         params: { query: { "q": options?.q } },
+        ...init,
       } as never),
       options,
+      requestOptions,
     );
   }
 
@@ -794,7 +863,7 @@ export class CardsService extends BaseService {
    * the one this call's path parameters build (the account's included),
    * or for a first page missing a required query parameter
    */
-  async searchCardsPage(options?: SearchCardsPageSearchcardsOptions): Promise<Page<Card>> {
+  async searchCardsPage(options?: SearchCardsPageSearchcardsOptions, requestOptions?: RequestOptions): Promise<Page<Card>> {
     return this.requestPage(
       {
         service: "Searchcards",
@@ -808,6 +877,7 @@ export class CardsService extends BaseService {
       } as never),
       options?.continuation,
       { "q": options?.q },
+      requestOptions,
     );
   }
 }

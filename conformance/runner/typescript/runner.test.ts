@@ -8,8 +8,10 @@ import {
   createFizzyClient,
   CookieAuth,
   FizzyError,
+  requestOptionsFor,
   type FizzyClient,
   type Page,
+  type RequestOptions,
 } from "@37signals/fizzy";
 
 // ---------------------------------------------------------------------------
@@ -59,6 +61,51 @@ interface TestCase {
    * page has no next. Assertions read the last page.
    */
   followNext?: number;
+  /**
+   * Per-call request options for this case's call: headers become caller
+   * headers, and probe travels as an opaque value under the runner's PROBE key.
+   */
+  requestOptions?: {
+    headers?: Record<string, string>;
+    probe?: string;
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Request options probe
+// ---------------------------------------------------------------------------
+
+/**
+ * The runner's own request-options value key. The fixture's
+ * `requestOptions.probe` travels under it, opaque to the SDK; the probe
+ * transport below, standing in for an app's `fetch`, reads it back with
+ * `requestOptionsFor` and reflects it into X-Conformance-Probe, the only way
+ * the value can reach the wire.
+ */
+const PROBE = Symbol("conformance-probe");
+
+/**
+ * Cases whose dispatch arm forwarded their request options. A case carrying
+ * requestOptions on an arm that drops them would run without them, and could
+ * pass for the wrong reason, so such a case fails.
+ */
+const forwardedOptions = new WeakSet<TestCase>();
+
+function requestOptionsOf(tc: TestCase): RequestOptions | undefined {
+  const ro = tc.requestOptions;
+  if (!ro) return undefined;
+  forwardedOptions.add(tc);
+  return {
+    ...(ro.headers ? { headers: ro.headers } : {}),
+    ...(ro.probe !== undefined ? { values: { [PROBE]: ro.probe } } : {}),
+  };
+}
+
+async function probeTransport(request: Request): Promise<Response> {
+  const probe = requestOptionsFor(request)?.values?.[PROBE];
+  if (typeof probe === "string") request.headers.set("X-Conformance-Probe", probe);
+  // Resolved per request so MSW's interception of globalThis.fetch applies.
+  return globalThis.fetch(request);
 }
 
 // ---------------------------------------------------------------------------
@@ -73,10 +120,12 @@ interface RequestLog {
   paths: string[];
   /** Every request's full URL, in order. */
   urls: string[];
+  /** Every request's headers (names lower-cased), in order, for headerInjected. */
+  headers: Record<string, string>[];
 }
 
 function freshLog(): RequestLog {
-  return { count: 0, times: [], lastRequest: null, bodies: [], paths: [], urls: [] };
+  return { count: 0, times: [], lastRequest: null, bodies: [], paths: [], urls: [], headers: [] };
 }
 
 /** The mock server's origin: the configured base URL's, which `{origin}` in a case stands for. */
@@ -118,7 +167,9 @@ function resolveHeaders(headers: Record<string, string> | undefined): Record<str
 // Retry-enabled test suites
 // ---------------------------------------------------------------------------
 
-const RETRY_ENABLED_FILES = new Set(["retry.json", "idempotency.json", "error-mapping.json", "status-codes.json"]);
+// request_options.json pins that options reach every retry attempt, so the
+// SDK must retry there.
+const RETRY_ENABLED_FILES = new Set(["retry.json", "idempotency.json", "error-mapping.json", "status-codes.json", "request_options.json"]);
 
 /**
  * A case carrying configOverrides.maxRetries decides for itself and wins over
@@ -212,11 +263,11 @@ async function dispatch(
     switch (tc.operation) {
       // Boards
       case "ListBoards":
-        data = await (client as any).boards.list();
+        data = await client.boards.list(undefined, requestOptionsOf(tc));
         break;
       case "ListBoardsPage":
         data = pageMeta(await readPageChain(tc, (continuation) =>
-          client.boards.listPage(continuation === undefined ? undefined : { continuation })));
+          client.boards.listPage(continuation === undefined ? undefined : { continuation }, requestOptionsOf(tc))));
         break;
       case "ListColumnCardsPage":
         data = pageMeta(await readPageChain(tc, (continuation) =>
@@ -237,10 +288,10 @@ async function dispatch(
         break;
       }
       case "CreateBoard":
-        data = await (client as any).boards.create(body);
+        data = await (client as any).boards.create(body, requestOptionsOf(tc));
         break;
       case "GetBoard":
-        data = await (client as any).boards.get(p.boardId as number);
+        data = await (client as any).boards.get(p.boardId as number, requestOptionsOf(tc));
         break;
       case "ListBoardAccesses": {
         const qb = tc.queryParams ?? {};
@@ -259,7 +310,7 @@ async function dispatch(
         });
         break;
       case "DeleteBoard":
-        data = await (client as any).boards.delete(p.boardId as number);
+        data = await (client as any).boards.delete(p.boardId as number, requestOptionsOf(tc));
         break;
       case "PublishBoard":
         data = await (client as any).boards.publishBoard(p.boardId as number);
@@ -483,7 +534,7 @@ async function dispatch(
 
       // Identity
       case "GetMyIdentity":
-        data = await (client as any).identity.me();
+        data = await (client as any).identity.me(requestOptionsOf(tc));
         break;
       case "UpdateMyTimezone":
         data = await (client as any).identity.updateTimezone({ timezoneName: body.timezone_name });
@@ -705,7 +756,8 @@ for (const file of testFiles) {
         // creation, to fail: it is dispatched like any other case.
         // A page read refusing a call (a missing required query parameter)
         // is dispatched too.
-        if (hasUsageErrorAssertion && hasZeroRequestAssertion && tc.continuation === undefined && !tc.operation.endsWith("Page")) {
+        // A case carrying request options expects the call to refuse them.
+        if (hasUsageErrorAssertion && hasZeroRequestAssertion && tc.continuation === undefined && !tc.operation.endsWith("Page") && tc.requestOptions === undefined) {
           // This test expects client creation to fail
           try {
             createFizzyClient({
@@ -736,6 +788,7 @@ for (const file of testFiles) {
           into.lastRequest = request.clone();
           into.paths.push(new URL(request.url).pathname);
           into.urls.push(request.url);
+          into.headers.push(Object.fromEntries(request.headers));
 
           // Parse body
           try {
@@ -801,10 +854,18 @@ for (const file of testFiles) {
             : { accessToken: "test-token" }),
           baseUrl: accountId ? `${baseUrl}/${accountId}` : baseUrl,
           enableRetry: shouldEnableRetry(tc, filename),
+          // The probe transport only where a case carries request options;
+          // every other case keeps the default transport.
+          ...(tc.requestOptions ? { fetch: probeTransport } : {}),
         });
 
         // Dispatch operation
         const { data, error } = await dispatch(client, tc);
+        if (tc.requestOptions !== undefined && !forwardedOptions.has(tc)) {
+          throw new Error(
+            `${tc.name}: the case carries requestOptions, but the ${tc.operation} arm of dispatch does not forward them (pass requestOptionsOf(tc) to its SDK call)`,
+          );
+        }
 
         // Check assertions
         for (const assertion of tc.assertions) {
@@ -976,7 +1037,12 @@ function checkAssertion(
     }
 
     case "headerInjected": {
-      expect(log.lastRequest, `headerInjected: no request captured`).not.toBeNull();
+      const headerName = assertion.path!;
+      const expected = String(assertion.expected);
+      const index = assertion.index ?? 0;
+      expect(log.headers.length, `headerInjected: no request at index ${index} (${log.headers.length} recorded)`).toBeGreaterThan(index);
+      const actual = log.headers[index]![headerName.toLowerCase()];
+      expect(actual, `headerInjected: expected ${headerName}="${expected}" on request ${index}`).toBe(expected);
       break;
     }
 

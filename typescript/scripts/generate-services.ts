@@ -702,6 +702,7 @@ function generateServiceFile(service: ServiceDefinition): string {
   if (service.operations.some(hasPageSibling)) {
     lines.push('import type { Page, PageReadOptions } from "../../pagination.js";');
   }
+  lines.push('import type { RequestOptions } from "../../request-options.js";');
   lines.push('import type { components } from "../schema.js";');
   lines.push("");
 
@@ -883,6 +884,8 @@ function generatePageSiblingMethod(op: ParsedOperation, localTypes: Map<string, 
   const requiredQuery = op.queryParams.filter((q) => q.required);
   const params = op.pathParams.map((pp) => `${toCamelCase(pp.name)}: ${pp.type}`);
   params.push(`options?: ${op.queryParams.length > 0 ? makePageOptionsName(op) : "PageReadOptions"}`);
+  // Per-call request options, carried to the page's request.
+  params.push("requestOptions?: RequestOptions");
   const element = op.responseSchemaRef && localTypes.has(op.responseSchemaRef)
     ? localTypes.get(op.responseSchemaRef)!.name
     : `components["schemas"]["${op.responseSchemaRef}"]`;
@@ -961,6 +964,9 @@ function generateMethodSignature(op: ParsedOperation, localTypes: Map<string, Ty
     params.push("options?: PaginationOptions");
   }
 
+  // Per-call request options: every generated operation takes them, last.
+  params.push("requestOptions?: RequestOptions");
+
   // Return type — use local alias if exported by this service, otherwise full schema path
   function resolveEntityType(schemaRef: string | undefined): string {
     if (!schemaRef) return "unknown";
@@ -1000,9 +1006,10 @@ function generateMethodBody(op: ParsedOperation, pageRead?: "requestPage"): stri
   lines.push(`${indent}  },`);
 
   // Build the fetch call
-  // A page read hands its first request the PageRequestInit (the recording
-  // Request constructor) to spread into the request options.
-  lines.push(`${indent}  (${pageRead ? "init" : ""}) => this.client.${op.httpMethod}("${op.path}" as never, {`);
+  // Every call closure takes the init its base entry point hands it (the
+  // per-call request options' binder and signal; a page read's also carries
+  // the recording Request constructor) and spreads it into the request.
+  lines.push(`${indent}  (init) => this.client.${op.httpMethod}("${op.path}" as never, {`);
 
   const fetchOpts: string[] = [];
 
@@ -1042,9 +1049,7 @@ function generateMethodBody(op: ParsedOperation, pageRead?: "requestPage"): stri
   for (const opt of fetchOpts) {
     lines.push(`${opt},`);
   }
-  if (pageRead) {
-    lines.push(`${indent}    ...init,`);
-  }
+  lines.push(`${indent}    ...init,`);
 
   lines.push(`${indent}  } as never),`);
 
@@ -1056,10 +1061,13 @@ function generateMethodBody(op: ParsedOperation, pageRead?: "requestPage"): stri
     if (required.length > 0) {
       const entries = required.map((q) => `${JSON.stringify(q.name)}: options?.${toCamelCase(q.name)}`).join(", ");
       lines.push(`${indent}  { ${entries} },`);
+    } else {
+      lines.push(`${indent}  undefined,`);
     }
   } else if (op.hasPagination) {
     lines.push(`${indent}  options,`);
   }
+  lines.push(`${indent}  requestOptions,`);
 
   lines.push(`${indent});`);
 

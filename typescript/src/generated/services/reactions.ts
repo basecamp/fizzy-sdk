@@ -7,6 +7,7 @@
 
 import { BaseService, type FetchResponse } from "../../services/base.js";
 import { ListResult, type PaginationOptions } from "../../pagination.js";
+import type { RequestOptions } from "../../request-options.js";
 import type { components } from "../schema.js";
 
 export type Reaction = components["schemas"]["Reaction"];
@@ -26,7 +27,7 @@ export class ReactionsService extends BaseService {
   /**
    * ListCommentReactions
    */
-  async listForComment(cardNumber: number, commentId: string): Promise<ListResult<Reaction>> {
+  async listForComment(cardNumber: number, commentId: string, requestOptions?: RequestOptions): Promise<ListResult<Reaction>> {
     return this.request(
       {
         service: "Comment reactions",
@@ -34,16 +35,18 @@ export class ReactionsService extends BaseService {
         resourceType: "comment_reactions",
         isMutation: false,
       },
-      () => this.client.GET("/cards/{cardNumber}/comments/{commentId}/reactions.json" as never, {
+      (init) => this.client.GET("/cards/{cardNumber}/comments/{commentId}/reactions.json" as never, {
         params: { path: { cardNumber, commentId } },
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * CreateCommentReaction
    */
-  async createForComment(cardNumber: number, commentId: string, body: CreateCommentReactionRequest): Promise<Reaction> {
+  async createForComment(cardNumber: number, commentId: string, body: CreateCommentReactionRequest, requestOptions?: RequestOptions): Promise<Reaction> {
     return this.request(
       {
         service: "Comment reaction",
@@ -51,17 +54,19 @@ export class ReactionsService extends BaseService {
         resourceType: "comment_reaction",
         isMutation: true,
       },
-      () => this.client.POST("/cards/{cardNumber}/comments/{commentId}/reactions.json" as never, {
+      (init) => this.client.POST("/cards/{cardNumber}/comments/{commentId}/reactions.json" as never, {
         params: { path: { cardNumber, commentId } },
         body: { content: body.content } as never,
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * DeleteCommentReaction
    */
-  async deleteForComment(cardNumber: number, commentId: string, reactionId: string): Promise<void> {
+  async deleteForComment(cardNumber: number, commentId: string, reactionId: string, requestOptions?: RequestOptions): Promise<void> {
     return this.request(
       {
         service: "Comment reaction",
@@ -69,16 +74,18 @@ export class ReactionsService extends BaseService {
         resourceType: "comment_reaction",
         isMutation: true,
       },
-      () => this.client.DELETE("/cards/{cardNumber}/comments/{commentId}/reactions/{reactionId}" as never, {
+      (init) => this.client.DELETE("/cards/{cardNumber}/comments/{commentId}/reactions/{reactionId}" as never, {
         params: { path: { cardNumber, commentId, reactionId } },
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * ListCardReactions
    */
-  async listForCard(cardNumber: number): Promise<ListResult<Reaction>> {
+  async listForCard(cardNumber: number, requestOptions?: RequestOptions): Promise<ListResult<Reaction>> {
     return this.request(
       {
         service: "Card reactions",
@@ -86,16 +93,18 @@ export class ReactionsService extends BaseService {
         resourceType: "card_reactions",
         isMutation: false,
       },
-      () => this.client.GET("/cards/{cardNumber}/reactions.json" as never, {
+      (init) => this.client.GET("/cards/{cardNumber}/reactions.json" as never, {
         params: { path: { cardNumber } },
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * CreateCardReaction
    */
-  async createForCard(cardNumber: number, body: CreateCardReactionRequest): Promise<Reaction> {
+  async createForCard(cardNumber: number, body: CreateCardReactionRequest, requestOptions?: RequestOptions): Promise<Reaction> {
     return this.request(
       {
         service: "Card reaction",
@@ -103,17 +112,19 @@ export class ReactionsService extends BaseService {
         resourceType: "card_reaction",
         isMutation: true,
       },
-      () => this.client.POST("/cards/{cardNumber}/reactions.json" as never, {
+      (init) => this.client.POST("/cards/{cardNumber}/reactions.json" as never, {
         params: { path: { cardNumber } },
         body: { content: body.content } as never,
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * DeleteCardReaction
    */
-  async deleteForCard(cardNumber: number, reactionId: string): Promise<void> {
+  async deleteForCard(cardNumber: number, reactionId: string, requestOptions?: RequestOptions): Promise<void> {
     return this.request(
       {
         service: "Card reaction",
@@ -121,9 +132,11 @@ export class ReactionsService extends BaseService {
         resourceType: "card_reaction",
         isMutation: true,
       },
-      () => this.client.DELETE("/cards/{cardNumber}/reactions/{reactionId}" as never, {
+      (init) => this.client.DELETE("/cards/{cardNumber}/reactions/{reactionId}" as never, {
         params: { path: { cardNumber, reactionId } },
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 }

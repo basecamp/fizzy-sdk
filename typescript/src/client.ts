@@ -19,6 +19,13 @@ import { parseNextLink, resolveURL, isSameOrigin, resolveNextLink } from "./pagi
 import { type AuthStrategy, bearerAuth } from "./auth-strategy.js";
 import { ETagCache, type CacheEntry, type CachedPageHeaders } from "./cache/etag-cache.js";
 import { CONTINUED_OPERATION } from "./services/base.js";
+import {
+  applyRequestOptions,
+  cacheStepsAside,
+  deferUntilOptions,
+  requestOptionsFor,
+  type RequestOptions,
+} from "./request-options.js";
 import { BoardsService } from "./generated/services/boards.js";
 import { CardsService } from "./generated/services/cards.js";
 import { ColumnsService } from "./generated/services/columns.js";
@@ -107,6 +114,20 @@ export interface FizzyClientOptions {
   requestTimeoutMs?: number;
   /** Hooks for observability (logging, metrics, tracing) */
   hooks?: FizzyHooks;
+  /**
+   * The transport every service-method request to the API origin is handed
+   * to: each attempt of each call, each redirect hop, each page a walk
+   * follows and each page read. Receives a fully built `Request` (auth,
+   * User-Agent, caller headers and `configure` already applied); read the
+   * call's per-call options with `requestOptionsFor(request)`. Defaults to
+   * `globalThis.fetch`, resolved per request.
+   *
+   * Redirects stay the SDK's: every request reaches it with
+   * `redirect: "manual"`, and the SDK follows a redirect itself only while it
+   * stays on the API origin, handing each hop to this transport too. Not used
+   * by the standalone `fetchAllPages`/`paginateAll` helpers.
+   */
+  fetch?: (request: Request) => Promise<Response>;
 }
 
 export const VERSION = "0.3.0";
@@ -142,7 +163,12 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
     enableRetry = true,
     requestTimeoutMs = 30000,
     hooks,
+    fetch: customFetch,
   } = options;
+
+  if (customFetch !== undefined && typeof customFetch !== "function") {
+    throw new FizzyError("usage", "'fetch' must be a function taking a Request");
+  }
 
   // Resolve base URL: if accountId provided, scope to that account
   const baseUrl = baseUrlOption ??
@@ -170,9 +196,18 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
     throw new FizzyError("usage", `Invalid base URL: ${baseUrl}`);
   }
 
-  // Every request follows redirects only on the base URL's origin (see redirect.ts).
-  const apiOrigin = new URL(baseUrl).origin;
-  const client = createClient<WirePaths>({ baseUrl, fetch: sameOriginFetch(baseUrl) });
+  // Every request follows redirects only on the base URL's origin (see redirect.ts),
+  // each hop handed to the transport. globalThis.fetch is resolved per request
+  // rather than captured here, so test interceptors that patch it (MSW) apply.
+  const transport: (request: Request) => Promise<Response> = customFetch ?? ((request) => globalThis.fetch(request));
+  const send = sameOriginFetch(baseUrl, transport as typeof fetch);
+  // The caller's headers and configure are applied to a copy of the request the
+  // middleware built, just before it is sent (per-call options, bound to it by
+  // the per-request binder): the built request keeps the SDK's own headers, so
+  // a retry rebuilds from them and configure never sees its previous edits.
+  const sendWithOptions = (request: Request): Promise<Response> =>
+    send(applyRequestOptions(request, requestOptionsFor(request)));
+  const client = createClient<WirePaths>({ baseUrl, fetch: sendWithOptions });
 
   // Apply middleware in order: auth first, then hooks, then cache, then retry
   client.use(createAuthMiddleware(authStrategy, userAgent, requestTimeoutMs));
@@ -191,7 +226,7 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
     // A retry that throws (a refused redirect) skips the later middlewares'
     // onResponse, and openapi-fetch's onError covers only the first fetch, so the
     // hooks middleware hears of it from here.
-    client.use(createRetryMiddleware(apiOrigin, hooks, authStrategy, hooksMiddleware?.reportFailure));
+    client.use(createRetryMiddleware(send, hooks, authStrategy, hooksMiddleware?.reportFailure));
   }
 
   const enhancedClient = client as FizzyClient;
@@ -219,14 +254,16 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
     enumerable: false,
   });
 
-  // Authenticated fetchPage closure for pagination
-  const fetchPage = async (url: string): Promise<Response> => {
+  // Authenticated fetchPage closure for a walk's follow-up pages: the call's
+  // options (headers, configure, values, signal) reach every page.
+  const fetchPage = async (url: string, requestOptions?: RequestOptions): Promise<Response> => {
     const headers = new Headers({
       "User-Agent": userAgent,
       Accept: "application/json",
     });
     await authenticate(authStrategy, headers);
-    return fetchOnOrigin(apiOrigin, new Request(url, { headers }));
+    const request = new Request(url, { headers, signal: requestOptions?.signal });
+    return send(applyRequestOptions(request, requestOptions));
   };
 
   // Lazy-initialized service cache
@@ -331,9 +368,15 @@ function createAuthMiddleware(authStrategy: AuthStrategy, userAgent: string, req
       const controller = new AbortController();
       setTimeout(() => controller.abort(), requestTimeoutMs);
       if (request.signal) {
-        request.signal.addEventListener("abort", () => controller.abort(), {
-          once: true,
-        });
+        // A signal already aborted fires no event: carry it over now.
+        if (request.signal.aborted) {
+          controller.abort(request.signal.reason);
+        } else {
+          const caller = request.signal;
+          caller.addEventListener("abort", () => controller.abort(caller.reason), {
+            once: true,
+          });
+        }
       }
 
       return new Request(request.url, {
@@ -448,10 +491,22 @@ function pageHeadersOf(headers: Headers): CachedPageHeaders {
 
 function createCacheMiddleware(cache: ETagCache): Middleware {
   const cacheKeyStore = new WeakMap<Request, { cacheKey: string; entry: CacheEntry | undefined }>();
+  // Requests the cache steps aside for: a call carrying caller headers or
+  // configure (request-options.ts, cacheStepsAside). No validator, no 304
+  // answered from the store, nothing stored.
+  const aside = new WeakSet<Request>();
 
   return {
     async onRequest({ request }) {
       if (request.method !== "GET") return request;
+
+      // Decided once the call's options are bound; a request no binder sees
+      // (a call without options, the raw client) keeps today's behaviour.
+      deferUntilOptions(request, (options) => {
+        if (!cacheStepsAside(options)) return;
+        aside.add(request);
+        request.headers.delete("If-None-Match");
+      });
 
       const cacheKey = await cache.getCacheKey(
         request.url,
@@ -470,7 +525,7 @@ function createCacheMiddleware(cache: ETagCache): Middleware {
     },
 
     async onResponse({ request, response }) {
-      if (request.method !== "GET") return response;
+      if (request.method !== "GET" || aside.has(request)) return response;
 
       // A cloned Request loses the stored key and entry; recompute the key.
       const stored = cacheKeyStore.get(request);
@@ -636,7 +691,7 @@ function getRetryConfigForRequest(method: string, url: string, params?: unknown)
 type FailureReporter = (options: { request: Request; error: unknown }) => void;
 
 function createRetryMiddleware(
-  apiOrigin: string,
+  send: (request: Request) => Promise<Response>,
   hooks?: FizzyHooks,
   authStrategy?: AuthStrategy,
   onFailure?: FailureReporter,
@@ -696,7 +751,8 @@ function createRetryMiddleware(
             } catch { /* hooks must not interrupt */ }
           }
 
-          await sleep(delay);
+          // The call's cancellation also cancels the backoff.
+          await sleepUnlessAborted(delay, request.signal);
           attempt++;
 
           // Build retry request
@@ -711,12 +767,15 @@ function createRetryMiddleware(
             await authenticate(authStrategy, retryHeaders);
           }
 
-          currentResponse = await fetchOnOrigin(apiOrigin, new Request(request.url, {
+          // Rebuilt from the request the middleware built (the SDK's own
+          // headers), then the call's options applied again, as on attempt 1.
+          const retryRequest = new Request(request.url, {
             method: request.method,
             headers: retryHeaders,
             body,
             signal: request.signal,
-          }));
+          });
+          currentResponse = await send(applyRequestOptions(retryRequest, requestOptionsFor(request)));
         }
 
         return currentResponse;
@@ -750,8 +809,20 @@ function calculateBackoffDelay(config: RetryConfig, attempt: number): number {
   return delay + jitter;
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+/** Waits `ms`, rejecting with the signal's reason as soon as it aborts. */
+function sleepUnlessAborted(ms: number, signal: AbortSignal | null | undefined): Promise<void> {
+  if (signal?.aborted) return Promise.reject(signal.reason);
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal!.reason);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
 }
 
 // =============================================================================

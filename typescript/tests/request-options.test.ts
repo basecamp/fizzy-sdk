@@ -1,0 +1,461 @@
+/**
+ * Per-call request options (basecamp-sdk SPEC §13 "Per-Call Request Options"),
+ * ported from basecamp-sdk's tests of the same behaviour: propagation to every
+ * attempt, redirect hop, walk page and page read; refusals before anything is
+ * sent; configure's limits; the ETag cache stepping aside; cancellation.
+ */
+import { describe, it, expect, beforeAll, afterAll, afterEach } from "vitest";
+import { setupServer } from "msw/node";
+import { http, HttpResponse } from "msw";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  createFizzyClient,
+  CookieAuth,
+  FizzyError,
+  MagicLinkFlow,
+  requestOptionsFor,
+  type FizzyHooks,
+  type RequestOptions,
+} from "../src/index.js";
+
+const ORIGIN = "https://fizzy.example.test";
+const BASE_URL = `${ORIGIN}/999`;
+const EVIL = "https://evil.example.test";
+const KEY = Symbol("app-key");
+
+const board = (id: number) => ({
+  id: String(id),
+  name: `Board ${id}`,
+  all_access: true,
+  created_at: "2026-01-01T00:00:00Z",
+  url: `${BASE_URL}/boards/${id}`,
+});
+
+const server = setupServer();
+beforeAll(() => server.listen({ onUnhandledRequest: "error" }));
+afterEach(() => server.resetHandlers());
+afterAll(() => server.close());
+
+interface Sent {
+  url: string;
+  method: string;
+  headers: Headers;
+  options: RequestOptions | undefined;
+}
+
+/**
+ * Serves `responses` in order on the API origin, and returns what the
+ * transport was handed (with the options bound to each request) and what the
+ * wire saw.
+ */
+function harness(responses: Array<() => Response>) {
+  const wire: Request[] = [];
+  const transport: Sent[] = [];
+  server.use(
+    http.all(`${ORIGIN}/*`, ({ request }) => {
+      wire.push(request.clone());
+      const next = responses[wire.length - 1];
+      return next ? next() : HttpResponse.json({ error: "unexpected" }, { status: 500 });
+    }),
+    http.all(`${EVIL}/*`, ({ request }) => {
+      wire.push(request.clone());
+      return HttpResponse.json({ error: "foreign" }, { status: 500 });
+    }),
+  );
+  const fetch = (request: Request) => {
+    transport.push({
+      url: request.url,
+      method: request.method,
+      headers: new Headers(request.headers),
+      options: requestOptionsFor(request),
+    });
+    return globalThis.fetch(request);
+  };
+  return { wire, transport, fetch };
+}
+
+async function refusal(promise: Promise<unknown>): Promise<FizzyError> {
+  const err = await promise.then(() => undefined, (e: unknown) => e);
+  expect(err).toBeInstanceOf(FizzyError);
+  return err as FizzyError;
+}
+
+const json = (body: unknown, init?: ResponseInit) => () => HttpResponse.json(body as never, init);
+
+describe("per-call request options", () => {
+  it("reach the transport, with caller headers, on every retry attempt; configure runs on each from the SDK's request", async () => {
+    const h = harness([
+      json({ error: "slow down" }, { status: 429, headers: { "Retry-After": "0" } }),
+      json([board(1)]),
+    ]);
+    const client = createFizzyClient({ accessToken: "t", baseUrl: BASE_URL, fetch: h.fetch });
+    const seenByConfigure: (string | null)[] = [];
+    const options: RequestOptions = {
+      headers: { "X-Tag": "a" },
+      values: { [KEY]: "v" },
+      configure: (request) => {
+        seenByConfigure.push(request.headers.get("X-Configured"));
+        request.headers.append("X-Configured", "1");
+      },
+    };
+    const boards = await client.boards.list(undefined, options);
+    expect(boards).toHaveLength(1);
+    expect(h.wire).toHaveLength(2);
+    for (const request of h.wire) {
+      expect(request.headers.get("X-Tag")).toBe("a");
+      // Appended once per attempt: a retry rebuilds from the SDK's request.
+      expect(request.headers.get("X-Configured")).toBe("1");
+      expect(request.headers.get("Authorization")).toBe("Bearer t");
+    }
+    expect(seenByConfigure).toEqual([null, null]);
+    expect(h.transport.map((s) => s.options?.values?.[KEY])).toEqual(["v", "v"]);
+    // The call's frozen snapshot, equal to but not the caller's object.
+    expect(h.transport[0]!.options).not.toBe(options);
+    expect(Object.isFrozen(h.transport[0]!.options)).toBe(true);
+    expect(h.transport[0]!.options).toBe(h.transport[1]!.options);
+  });
+
+  it("reach the transport on every page of a walk", async () => {
+    const h = harness([
+      () => HttpResponse.json([board(1)], { headers: { Link: `<${BASE_URL}/boards.json?page=2>; rel="next"` } }),
+      () => HttpResponse.json([board(2)], { headers: { Link: `</999/boards.json?page=3>; rel="next"` } }),
+      json([board(3)]),
+    ]);
+    const client = createFizzyClient({ accessToken: "t", baseUrl: BASE_URL, fetch: h.fetch });
+    const configured: string[] = [];
+    const boards = await client.boards.list(undefined, {
+      headers: { "X-Tag": "walk" },
+      values: { [KEY]: "w" },
+      configure: (request) => { configured.push(new URL(request.url).search); },
+    });
+    expect(boards.map((b) => b.id)).toEqual(["1", "2", "3"]);
+    expect(h.wire.map((r) => r.headers.get("X-Tag"))).toEqual(["walk", "walk", "walk"]);
+    expect(h.wire.map((r) => r.headers.get("Authorization"))).toEqual(["Bearer t", "Bearer t", "Bearer t"]);
+    expect(h.transport.map((s) => s.options?.values?.[KEY])).toEqual(["w", "w", "w"]);
+    expect(configured).toEqual(["", "?page=2", "?page=3"]);
+  });
+
+  it("reach the transport on a page read and on the read of its continuation", async () => {
+    const h = harness([
+      () => HttpResponse.json([board(1)], { headers: { Link: `</999/boards.json?page=2>; rel="next"` } }),
+      json([board(2)]),
+    ]);
+    const client = createFizzyClient({ accessToken: "t", baseUrl: BASE_URL, fetch: h.fetch });
+    const options = { headers: { "X-Tag": "page" }, values: { [KEY]: "p" } };
+    const first = await client.boards.listPage(undefined, options);
+    const second = await client.boards.listPage({ continuation: first.next! }, options);
+    expect(second.items.map((b) => b.id)).toEqual(["2"]);
+    expect(h.wire.map((r) => r.headers.get("X-Tag"))).toEqual(["page", "page"]);
+    expect(h.transport.map((s) => s.options?.values?.[KEY])).toEqual(["p", "p"]);
+  });
+
+  it("reach the transport on single-resource, mutation and no-content calls, and on a same-origin redirect hop", async () => {
+    const h = harness([
+      () => new HttpResponse(null, { status: 307, headers: { Location: `${BASE_URL}/boards/2` } }),
+      json(board(2)),
+      json(board(3), { status: 201 }),
+      () => new HttpResponse(null, { status: 204 }),
+    ]);
+    const client = createFizzyClient({ accessToken: "t", baseUrl: BASE_URL, fetch: h.fetch });
+    const options = { headers: { "Idempotency-Key": "k" }, values: { [KEY]: "x" } };
+    await client.boards.get("1", options);
+    await client.boards.create({ name: "New" }, options);
+    await client.boards.delete("3", options);
+    expect(h.wire.map((r) => r.headers.get("Idempotency-Key"))).toEqual(["k", "k", "k", "k"]);
+    expect(h.transport.map((s) => s.options?.values?.[KEY])).toEqual(["x", "x", "x", "x"]);
+    expect(h.wire[2]!.headers.get("Content-Type")).toBe("application/json");
+  });
+
+  it("a call without options sends exactly what it did before, with nothing bound", async () => {
+    const h = harness([json(board(1))]);
+    const client = createFizzyClient({ accessToken: "t", baseUrl: BASE_URL, fetch: h.fetch });
+    await client.boards.get("1");
+    expect(h.transport[0]!.options).toBeUndefined();
+    expect(h.wire[0]!.headers.get("X-Tag")).toBeNull();
+  });
+
+  it("never puts a value on the wire", async () => {
+    const h = harness([json(board(1))]);
+    const client = createFizzyClient({ accessToken: "t", baseUrl: BASE_URL, fetch: h.fetch });
+    await client.boards.get("1", { values: { [KEY]: "secret-value", plain: "also-secret" } });
+    const wire = [...h.wire[0]!.headers].map(([n, v]) => `${n}:${v}`).join("\n");
+    expect(wire).not.toContain("secret-value");
+    expect(wire).not.toContain("also-secret");
+  });
+
+  it("keeps concurrent calls' options apart", async () => {
+    server.use(http.get(`${ORIGIN}/999/boards/:id`, async ({ params }) => {
+      await new Promise((r) => setTimeout(r, params.id === "1" ? 20 : 0));
+      return HttpResponse.json(board(Number(params.id)));
+    }));
+    const seen = new Map<string, unknown>();
+    const client = createFizzyClient({
+      accessToken: "t", baseUrl: BASE_URL,
+      fetch: (request) => {
+        seen.set(new URL(request.url).pathname, requestOptionsFor(request)?.values?.[KEY]);
+        return globalThis.fetch(request);
+      },
+    });
+    await Promise.all([
+      client.boards.get("1", { values: { [KEY]: "one" } }),
+      client.boards.get("2", { values: { [KEY]: "two" } }),
+    ]);
+    expect(seen.get("/999/boards/1")).toBe("one");
+    expect(seen.get("/999/boards/2")).toBe("two");
+  });
+
+  it("hands the transport the Request configure returned, bound to the options", async () => {
+    const h = harness([json(board(1))]);
+    const client = createFizzyClient({ accessToken: "t", baseUrl: BASE_URL, fetch: h.fetch });
+    await client.boards.get("1", {
+      values: { [KEY]: "r" },
+      configure: (request) => new Request(`${BASE_URL}/boards/1?via=configure`, request),
+    });
+    expect(h.transport[0]!.url).toBe(`${BASE_URL}/boards/1?via=configure`);
+    expect(h.transport[0]!.options?.values?.[KEY]).toBe("r");
+  });
+
+  it("configure may change an owned header; the refusal applies only to caller headers", async () => {
+    const h = harness([json(board(1))]);
+    const client = createFizzyClient({ accessToken: "t", baseUrl: BASE_URL, fetch: h.fetch });
+    await client.boards.get("1", { configure: (r) => { r.headers.set("User-Agent", "my-app/1"); } });
+    expect(h.wire[0]!.headers.get("User-Agent")).toBe("my-app/1");
+  });
+
+  it("a configure that changes the origin or the method, or returns something else, is refused with nothing sent", async () => {
+    const h = harness([json(board(1))]);
+    const client = createFizzyClient({ accessToken: "t", baseUrl: BASE_URL, fetch: h.fetch });
+    const origin = await refusal(client.boards.get("1", { configure: (r) => new Request(`${EVIL}/boards/1`, r) }));
+    expect(origin.code).toBe("usage");
+    const method = await refusal(client.boards.get("1", { configure: (r) => new Request(r, { method: "DELETE" }) }));
+    expect(method.code).toBe("usage");
+    const other = await refusal(client.boards.get("1", { configure: (() => "nope") as never }));
+    expect(other.code).toBe("usage");
+    expect(h.wire).toHaveLength(0);
+  });
+
+  it("a configure that moves a walk's follow-up page to another origin is refused, that page unsent", async () => {
+    const h = harness([
+      () => HttpResponse.json([board(1)], { headers: { Link: `</999/boards.json?page=2>; rel="next"` } }),
+    ]);
+    const client = createFizzyClient({ accessToken: "t", baseUrl: BASE_URL, fetch: h.fetch });
+    const err = await refusal(client.boards.list(undefined, {
+      configure: (r) => (r.url.includes("page=2") ? new Request(r.url.replace(ORIGIN, EVIL), r) : undefined),
+    }));
+    expect(err.code).toBe("usage");
+    expect(h.wire).toHaveLength(1);
+  });
+
+  it("sends the headers it validated, even when the caller mutates its object mid-call", async () => {
+    const h = harness([
+      () => HttpResponse.json([board(1)], { headers: { Link: `</999/boards.json?page=2>; rel="next"` } }),
+      json([board(2)]),
+    ]);
+    const headers: Record<string, string> = { "X-Tag": "before" };
+    const values: Record<symbol, unknown> = { [KEY]: "before" };
+    const client = createFizzyClient({
+      accessToken: "t", baseUrl: BASE_URL,
+      fetch: (request) => {
+        headers["X-Tag"] = "after";
+        headers.Authorization = "Bearer someone-else";
+        values[KEY] = "after";
+        return h.fetch(request);
+      },
+    });
+    await client.boards.list(undefined, { headers, values });
+    expect(h.wire.map((r) => r.headers.get("X-Tag"))).toEqual(["before", "before"]);
+    expect(h.wire.map((r) => r.headers.get("Authorization"))).toEqual(["Bearer t", "Bearer t"]);
+    expect(h.transport.map((s) => s.options?.values?.[KEY])).toEqual(["before", "before"]);
+  });
+
+  it("options never persist past the call", async () => {
+    const h = harness([json(board(1)), json(board(2))]);
+    const client = createFizzyClient({ accessToken: "t", baseUrl: BASE_URL, fetch: h.fetch });
+    await client.boards.get("1", { headers: { "X-Tag": "once" }, values: { [KEY]: "once" } });
+    await client.boards.get("2");
+    expect(h.wire[1]!.headers.get("X-Tag")).toBeNull();
+    expect(h.transport[1]!.options).toBeUndefined();
+  });
+});
+
+describe("refusals before any request", () => {
+  const cases: Array<[string, Record<string, string>]> = [
+    ["Authorization", { authorization: "Bearer x" }],
+    ["Cookie (Fizzy's owned addition)", { COOKIE: "session_token=x" }],
+    ["User-Agent", { "User-Agent": "x" }],
+    ["Accept", { accept: "text/html" }],
+    ["Content-Type", { "content-type": "text/plain" }],
+    ["Host", { Host: "evil.example" }],
+    ["Content-Length", { "Content-Length": "1" }],
+    ["Transfer-Encoding", { "transfer-encoding": "chunked" }],
+    ["Connection", { Connection: "close" }],
+    ["Keep-Alive", { "Keep-Alive": "1" }],
+    ["Upgrade", { Upgrade: "h2c" }],
+    ["Expect", { Expect: "100-continue" }],
+    ["TE", { te: "trailers" }],
+    ["Trailer", { Trailer: "X" }],
+    ["a CR LF in a value", { "X-Tag": "a\r\nX-Injected: 1" }],
+    ["a NUL in a value", { "X-Tag": "a\0b" }],
+    ["a name that is not a token", { "X Tag": "a" }],
+    ["two names equal ignoring case", { "X-Tag": "a", "x-tag": "b" }],
+    ["a value above U+00FF", { "X-Tag": "\u2603" }],
+    ["a non-string value", { "X-Tag": 7 as unknown as string }],
+  ];
+  for (const [what, headers] of cases) {
+    it(`refuses ${what} as usage, sending nothing and firing no hook`, async () => {
+      const h = harness([json([board(1)])]);
+      const fired: string[] = [];
+      const hooks: FizzyHooks = {
+        onOperationStart: () => fired.push("operationStart"),
+        onRequestStart: () => fired.push("requestStart"),
+      };
+      const client = createFizzyClient({ accessToken: "t", baseUrl: BASE_URL, fetch: h.fetch, hooks });
+      for (const call of [
+        () => client.boards.list(undefined, { headers }),
+        () => client.boards.listPage(undefined, { headers }),
+        () => client.boards.get("1", { headers }),
+        () => client.boards.create({ name: "x" }, { headers }),
+        () => client.identity.me({ headers }),
+      ]) {
+        expect((await refusal(call())).code).toBe("usage");
+      }
+      expect(h.wire).toHaveLength(0);
+      expect(h.transport).toHaveLength(0);
+      expect(fired).toEqual([]);
+    });
+  }
+
+  it("refuses a caller Cookie under CookieAuth too, and the error does not carry the value", async () => {
+    const h = harness([json([board(1)])]);
+    const client = createFizzyClient({ auth: new CookieAuth("session_token=mine"), baseUrl: BASE_URL, fetch: h.fetch });
+    const err = await refusal(client.boards.list(undefined, { headers: { Cookie: "session_token=theirs" } }));
+    expect(err.code).toBe("usage");
+    expect(err.message).not.toContain("theirs");
+    expect(h.wire).toHaveLength(0);
+  });
+
+  it("a header value refusal does not quote the value", async () => {
+    harness([]);
+    const client = createFizzyClient({ accessToken: "t", baseUrl: BASE_URL });
+    const err = await refusal(client.boards.get("1", { headers: { "X-Secret": "s3cret\r\n" } }));
+    expect(err.message).not.toContain("s3cret");
+  });
+});
+
+describe("the ETag cache and the call's options", () => {
+  it("steps aside for a caller If-None-Match: no validator of its own, no 304 answered from the store", async () => {
+    const h = harness([
+      () => HttpResponse.json(board(1), { headers: { ETag: '"v1"' } }),
+      () => new HttpResponse(null, { status: 304, headers: { ETag: '"v1"' } }),
+      () => new HttpResponse(null, { status: 304, headers: { ETag: '"v1"' } }),
+    ]);
+    const client = createFizzyClient({ accessToken: "t", baseUrl: BASE_URL, fetch: h.fetch, enableCache: true });
+    await client.boards.get("1");
+    // Without options, the store revalidates and answers its 304.
+    expect((await client.boards.get("1")).id).toBe("1");
+    expect(h.wire[1]!.headers.get("If-None-Match")).toBe('"v1"');
+    // The caller's own conditional GET: its validator goes out, and its 304 reaches it.
+    const err = await refusal(client.boards.get("1", { headers: { "If-None-Match": '"mine"' } }));
+    expect(err.httpStatus).toBe(304);
+    expect(h.wire[2]!.headers.get("If-None-Match")).toBe('"mine"');
+  });
+
+  it("steps aside, adding no validator and storing nothing, for a call with any caller header or configure", async () => {
+    const h = harness([
+      () => HttpResponse.json(board(1), { headers: { ETag: '"v1"' } }),
+      () => HttpResponse.json(board(1), { headers: { ETag: '"v2"' } }),
+      () => HttpResponse.json(board(1), { headers: { ETag: '"v3"' } }),
+      () => HttpResponse.json(board(1), { headers: { ETag: '"v4"' } }),
+    ]);
+    const client = createFizzyClient({ accessToken: "t", baseUrl: BASE_URL, fetch: h.fetch, enableCache: true });
+    await client.boards.get("1");
+    await client.boards.get("1", { headers: { "X-Tag": "a" } });
+    await client.boards.get("1", { configure: () => {} });
+    await client.boards.get("1");
+    expect(h.wire.map((r) => r.headers.get("If-None-Match"))).toEqual([null, null, null, '"v1"']);
+  });
+});
+
+describe("cancellation", () => {
+  it("an already-aborted signal sends nothing", async () => {
+    const h = harness([json(board(1))]);
+    const client = createFizzyClient({ accessToken: "t", baseUrl: BASE_URL, fetch: h.fetch });
+    const controller = new AbortController();
+    controller.abort(new Error("gone"));
+    await expect(client.boards.get("1", { signal: controller.signal })).rejects.toThrow();
+    expect(h.wire).toHaveLength(0);
+  });
+
+  it("the signal cancels the backoff between attempts", async () => {
+    const h = harness([
+      json({ error: "slow down" }, { status: 429, headers: { "Retry-After": "30" } }),
+      json(board(1)),
+    ]);
+    const client = createFizzyClient({ accessToken: "t", baseUrl: BASE_URL, fetch: h.fetch });
+    const controller = new AbortController();
+    const started = Date.now();
+    const call = client.boards.get("1", { signal: controller.signal });
+    setTimeout(() => controller.abort(new Error("cancelled")), 50);
+    await expect(call).rejects.toThrow("cancelled");
+    expect(Date.now() - started).toBeLessThan(5000);
+    expect(h.wire).toHaveLength(1);
+  });
+
+  it("the signal cancels a walk's follow-up page", async () => {
+    const controller = new AbortController();
+    const h = harness([
+      () => {
+        controller.abort(new Error("cancelled"));
+        return HttpResponse.json([board(1)], { headers: { Link: `</999/boards.json?page=2>; rel="next"` } });
+      },
+      json([board(2)]),
+    ]);
+    const client = createFizzyClient({ accessToken: "t", baseUrl: BASE_URL, fetch: h.fetch });
+    await expect(client.boards.list(undefined, { signal: controller.signal })).rejects.toThrow();
+    expect(h.wire).toHaveLength(1);
+  });
+});
+
+describe("MagicLinkFlow forwards request options to each call it makes", () => {
+  it("createSession, redeem and completeSignup each carry them", async () => {
+    const h = harness([
+      json({ pending_authentication_token: "pending" }, { status: 201 }),
+      json({ session_token: "session", requires_signup_completion: true }),
+      () => new HttpResponse(null, { status: 201 }),
+    ]);
+    const flow = new MagicLinkFlow({ baseUrl: ORIGIN });
+    // The flow's clients are its own; the options reach the wire as headers.
+    const options = { headers: { "X-Tag": "flow" } };
+    await flow.createSession("a@example.com", options);
+    const { sessionToken } = await flow.redeem("123456", options);
+    await flow.completeSignup("Ada", sessionToken, options);
+    expect(h.wire.map((r) => r.headers.get("X-Tag"))).toEqual(["flow", "flow", "flow"]);
+    expect(h.wire[1]!.headers.get("Cookie")).toBe("pending_authentication_token=pending");
+  });
+});
+
+describe("every generated operation takes request options", () => {
+  const dir = join(fileURLToPath(new URL(".", import.meta.url)), "../src/generated/services");
+  const files = readdirSync(dir).filter((f) => f.endsWith(".ts") && f !== "index.ts");
+  let methods = 0;
+  for (const file of files) {
+    const source = readFileSync(join(dir, file), "utf8");
+    it(`${file}: each method's last parameter is requestOptions, passed to its base call, and its closure spreads init`, () => {
+      const bodies = source.split(/\n  async /).slice(1);
+      expect(bodies.length).toBeGreaterThan(0);
+      for (const body of bodies) {
+        methods++;
+        const signature = body.slice(0, body.indexOf("{\n"));
+        expect(signature, signature).toMatch(/requestOptions\?: RequestOptions\): Promise</);
+        expect(body).toContain("(init) => this.client.");
+        expect(body).toContain("        ...init,\n");
+        expect(body).toMatch(/\n      requestOptions,\n    \);/);
+      }
+    });
+  }
+  afterAll(() => {
+    expect(methods).toBeGreaterThan(0);
+  });
+});

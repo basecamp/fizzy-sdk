@@ -8,6 +8,7 @@
 import { BaseService, type FetchResponse } from "../../services/base.js";
 import { ListResult, type PaginationOptions } from "../../pagination.js";
 import type { Page, PageReadOptions } from "../../pagination.js";
+import type { RequestOptions } from "../../request-options.js";
 import type { components } from "../schema.js";
 
 export type Comment = components["schemas"]["Comment"];
@@ -29,7 +30,7 @@ export class CommentsService extends BaseService {
   /**
    * ListComments
    */
-  async list(cardNumber: number, options?: PaginationOptions): Promise<ListResult<Comment>> {
+  async list(cardNumber: number, options?: PaginationOptions, requestOptions?: RequestOptions): Promise<ListResult<Comment>> {
     return this.requestPaginated(
       {
         service: "Comments",
@@ -37,10 +38,12 @@ export class CommentsService extends BaseService {
         resourceType: "comments",
         isMutation: false,
       },
-      () => this.client.GET("/cards/{cardNumber}/comments.json" as never, {
+      (init) => this.client.GET("/cards/{cardNumber}/comments.json" as never, {
         params: { path: { cardNumber } },
+        ...init,
       } as never),
       options,
+      requestOptions,
     );
   }
 
@@ -58,7 +61,7 @@ export class CommentsService extends BaseService {
    * that is not an absolute URL on the configured origin or whose path is not
    * the one this call's path parameters build (the account's included)
    */
-  async listPage(cardNumber: number, options?: PageReadOptions): Promise<Page<Comment>> {
+  async listPage(cardNumber: number, options?: PageReadOptions, requestOptions?: RequestOptions): Promise<Page<Comment>> {
     return this.requestPage(
       {
         service: "Comments",
@@ -71,13 +74,15 @@ export class CommentsService extends BaseService {
         ...init,
       } as never),
       options?.continuation,
+      undefined,
+      requestOptions,
     );
   }
 
   /**
    * CreateComment
    */
-  async create(cardNumber: number, body: CreateCommentRequest): Promise<Comment> {
+  async create(cardNumber: number, body: CreateCommentRequest, requestOptions?: RequestOptions): Promise<Comment> {
     return this.request(
       {
         service: "Comment",
@@ -85,17 +90,19 @@ export class CommentsService extends BaseService {
         resourceType: "comment",
         isMutation: true,
       },
-      () => this.client.POST("/cards/{cardNumber}/comments.json" as never, {
+      (init) => this.client.POST("/cards/{cardNumber}/comments.json" as never, {
         params: { path: { cardNumber } },
         body: { body: body.body, created_at: body.createdAt } as never,
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * DeleteComment
    */
-  async delete(cardNumber: number, commentId: string): Promise<void> {
+  async delete(cardNumber: number, commentId: string, requestOptions?: RequestOptions): Promise<void> {
     return this.request(
       {
         service: "Comment",
@@ -103,16 +110,18 @@ export class CommentsService extends BaseService {
         resourceType: "comment",
         isMutation: true,
       },
-      () => this.client.DELETE("/cards/{cardNumber}/comments/{commentId}" as never, {
+      (init) => this.client.DELETE("/cards/{cardNumber}/comments/{commentId}" as never, {
         params: { path: { cardNumber, commentId } },
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * GetComment
    */
-  async get(cardNumber: number, commentId: string): Promise<Comment> {
+  async get(cardNumber: number, commentId: string, requestOptions?: RequestOptions): Promise<Comment> {
     return this.request(
       {
         service: "Comment",
@@ -120,16 +129,18 @@ export class CommentsService extends BaseService {
         resourceType: "comment",
         isMutation: false,
       },
-      () => this.client.GET("/cards/{cardNumber}/comments/{commentId}" as never, {
+      (init) => this.client.GET("/cards/{cardNumber}/comments/{commentId}" as never, {
         params: { path: { cardNumber, commentId } },
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * UpdateComment
    */
-  async update(cardNumber: number, commentId: string, body: UpdateCommentRequest): Promise<Comment> {
+  async update(cardNumber: number, commentId: string, body: UpdateCommentRequest, requestOptions?: RequestOptions): Promise<Comment> {
     return this.request(
       {
         service: "Comment",
@@ -137,10 +148,12 @@ export class CommentsService extends BaseService {
         resourceType: "comment",
         isMutation: true,
       },
-      () => this.client.PATCH("/cards/{cardNumber}/comments/{commentId}" as never, {
+      (init) => this.client.PATCH("/cards/{cardNumber}/comments/{commentId}" as never, {
         params: { path: { cardNumber, commentId } },
         body: { body: body.body } as never,
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 }

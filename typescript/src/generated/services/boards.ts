@@ -8,6 +8,7 @@
 import { BaseService, type FetchResponse } from "../../services/base.js";
 import { ListResult, type PaginationOptions } from "../../pagination.js";
 import type { Page, PageReadOptions } from "../../pagination.js";
+import type { RequestOptions } from "../../request-options.js";
 import type { components } from "../schema.js";
 
 export type Board = components["schemas"]["Board"];
@@ -41,7 +42,7 @@ export class BoardsService extends BaseService {
   /**
    * ListBoards
    */
-  async list(options?: PaginationOptions): Promise<ListResult<Board>> {
+  async list(options?: PaginationOptions, requestOptions?: RequestOptions): Promise<ListResult<Board>> {
     return this.requestPaginated(
       {
         service: "Boards",
@@ -49,9 +50,11 @@ export class BoardsService extends BaseService {
         resourceType: "boards",
         isMutation: false,
       },
-      () => this.client.GET("/boards.json" as never, {
+      (init) => this.client.GET("/boards.json" as never, {
+        ...init,
       } as never),
       options,
+      requestOptions,
     );
   }
 
@@ -67,7 +70,7 @@ export class BoardsService extends BaseService {
    * that is not an absolute URL on the configured origin or whose path is not
    * the one this call's path parameters build (the account's included)
    */
-  async listPage(options?: PageReadOptions): Promise<Page<Board>> {
+  async listPage(options?: PageReadOptions, requestOptions?: RequestOptions): Promise<Page<Board>> {
     return this.requestPage(
       {
         service: "Boards",
@@ -79,13 +82,15 @@ export class BoardsService extends BaseService {
         ...init,
       } as never),
       options?.continuation,
+      undefined,
+      requestOptions,
     );
   }
 
   /**
    * CreateBoard
    */
-  async create(body: CreateBoardRequest): Promise<Board> {
+  async create(body: CreateBoardRequest, requestOptions?: RequestOptions): Promise<Board> {
     return this.request(
       {
         service: "Board",
@@ -93,16 +98,18 @@ export class BoardsService extends BaseService {
         resourceType: "board",
         isMutation: true,
       },
-      () => this.client.POST("/boards.json" as never, {
+      (init) => this.client.POST("/boards.json" as never, {
         body: { name: body.name, all_access: body.allAccess, auto_postpone_period_in_days: body.autoPostponePeriodInDays, public_description: body.publicDescription } as never,
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * DeleteBoard
    */
-  async delete(boardId: string): Promise<void> {
+  async delete(boardId: string, requestOptions?: RequestOptions): Promise<void> {
     return this.request(
       {
         service: "Board",
@@ -110,16 +117,18 @@ export class BoardsService extends BaseService {
         resourceType: "board",
         isMutation: true,
       },
-      () => this.client.DELETE("/boards/{boardId}" as never, {
+      (init) => this.client.DELETE("/boards/{boardId}" as never, {
         params: { path: { boardId } },
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * GetBoard
    */
-  async get(boardId: string): Promise<Board> {
+  async get(boardId: string, requestOptions?: RequestOptions): Promise<Board> {
     return this.request(
       {
         service: "Board",
@@ -127,16 +136,18 @@ export class BoardsService extends BaseService {
         resourceType: "board",
         isMutation: false,
       },
-      () => this.client.GET("/boards/{boardId}" as never, {
+      (init) => this.client.GET("/boards/{boardId}" as never, {
         params: { path: { boardId } },
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * Updates a board. Send at least one of name, all_access, auto_postpone_period_in_days or public_description: the controller expects a `board` object, so a body without any of them (including one carrying only user_ids) is a 400.
    */
-  async update(boardId: string, body?: UpdateBoardRequest): Promise<Board> {
+  async update(boardId: string, body?: UpdateBoardRequest, requestOptions?: RequestOptions): Promise<Board> {
     return this.request(
       {
         service: "Board",
@@ -144,17 +155,19 @@ export class BoardsService extends BaseService {
         resourceType: "board",
         isMutation: true,
       },
-      () => this.client.PATCH("/boards/{boardId}" as never, {
+      (init) => this.client.PATCH("/boards/{boardId}" as never, {
         params: { path: { boardId } },
         body: { name: body?.name, all_access: body?.allAccess, auto_postpone_period_in_days: body?.autoPostponePeriodInDays, public_description: body?.publicDescription, user_ids: body?.userIds } as never,
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * ListBoardAccesses
    */
-  async listBoardAccesses(boardId: string, options?: ListBoardAccessesBoardaccessesOptions): Promise<components["schemas"]["BoardAccesses"]> {
+  async listBoardAccesses(boardId: string, options?: ListBoardAccessesBoardaccessesOptions, requestOptions?: RequestOptions): Promise<components["schemas"]["BoardAccesses"]> {
     return this.request(
       {
         service: "Board accesses",
@@ -162,16 +175,18 @@ export class BoardsService extends BaseService {
         resourceType: "board_accesses",
         isMutation: false,
       },
-      () => this.client.GET("/boards/{boardId}/accesses.json" as never, {
+      (init) => this.client.GET("/boards/{boardId}/accesses.json" as never, {
         params: { path: { boardId }, query: { "page": options?.page } },
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * UnpublishBoard
    */
-  async unpublishBoard(boardId: string): Promise<void> {
+  async unpublishBoard(boardId: string, requestOptions?: RequestOptions): Promise<void> {
     return this.request(
       {
         service: "Unpublishboard",
@@ -179,16 +194,18 @@ export class BoardsService extends BaseService {
         resourceType: "unpublishboard",
         isMutation: true,
       },
-      () => this.client.DELETE("/boards/{boardId}/publication.json" as never, {
+      (init) => this.client.DELETE("/boards/{boardId}/publication.json" as never, {
         params: { path: { boardId } },
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * PublishBoard
    */
-  async publishBoard(boardId: string): Promise<void> {
+  async publishBoard(boardId: string, requestOptions?: RequestOptions): Promise<void> {
     return this.request(
       {
         service: "Publishboard",
@@ -196,9 +213,11 @@ export class BoardsService extends BaseService {
         resourceType: "publishboard",
         isMutation: true,
       },
-      () => this.client.POST("/boards/{boardId}/publication.json" as never, {
+      (init) => this.client.POST("/boards/{boardId}/publication.json" as never, {
         params: { path: { boardId } },
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 }
