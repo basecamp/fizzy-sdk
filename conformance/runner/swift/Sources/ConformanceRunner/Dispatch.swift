@@ -203,7 +203,7 @@ let operationsHonoringMaxItems: Set<String> = [
 /// empty default while the fixture believed it had attached headers and a
 /// probe value.
 let operationsHonoringRequestOptions: Set<String> = [
-    "ListBoards", "ListBoardsPage", "GetBoard", "CreateBoard", "DeleteBoard",
+    "ListBoards", "ListBoardsPage", "GetBoard", "CreateBoard", "DeleteBoard", "GetMyIdentity",
 ]
 
 /// The item cap handed to a paginating operation.
@@ -518,7 +518,7 @@ func dispatchOperation(_ tc: TestCase, _ client: FizzyClient) async throws -> Di
 
     // Identity, sessions
     case "GetMyIdentity":
-        _ = try await client.identity.me()
+        _ = try await client.identity.me(requestOptions: ro)
     case "UpdateMyTimezone":
         try await client.identity.updateTimezone(
             accountId: account(), req: UpdateMyTimezoneRequest(timezoneName: rb.stringParam("timezone_name")))
