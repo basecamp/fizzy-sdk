@@ -181,6 +181,45 @@ struct RequestOptionsTests {
         #expect(t.sent.first?.options?[PolicyKey.self] == "cache-only")
     }
 
+    /// An auth strategy that sets a header the SDK does not own, counting
+    /// its runs.
+    struct APIKeyAuth: AuthStrategy {
+        let runs: Counter
+        func authenticate(_ request: inout URLRequest) async throws {
+            _ = runs.next()
+            request.setValue("strategy-key", forHTTPHeaderField: "X-API-Key")
+        }
+    }
+
+    final class Seen: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _values: [String?] = []
+        var values: [String?] { lock.withLock { _values } }
+        func append(_ value: String?) { lock.withLock { _values.append(value) } }
+    }
+
+    @Test func callerHeaderWinsOverTheAuthStrategysOnEveryAttempt() async throws {
+        // The re-authentication before a retry sets the strategy's X-API-Key
+        // again; the caller's value must still win on that attempt, as on
+        // the first, at the transport and inside configure.
+        let t = Recorder { n, _ in n == 1 ? Self.ok(Data(), status: 503) : Self.ok() }
+        let runs = Counter()
+        let seen = Seen()
+        let options = RequestOptions(headers: ["X-API-Key": "caller-key"]) { request in
+            seen.append(request.value(forHTTPHeaderField: "X-API-Key"))
+        }
+        let _: Board = try await Self.client(t, auth: APIKeyAuth(runs: runs)).boards.request(
+            OperationInfo(service: "Boards", operation: "GetBoard", resourceType: "board", isMutation: false),
+            method: "GET", path: "/999/boards/1", retryConfig: Self.fastRetry, requestOptions: options)
+        #expect(runs.next() == 3, "authenticated once per attempt")
+        #expect(t.sent.count == 2)
+        #expect(t.sent.first?.request.value(forHTTPHeaderField: "X-API-Key") == "caller-key")
+        #expect(t.sent.last?.request.value(forHTTPHeaderField: "X-API-Key") == "caller-key")
+        #expect(seen.values.count == 2)
+        #expect(seen.values.first == "caller-key")
+        #expect(seen.values.last == "caller-key")
+    }
+
     @Test func configureRunsOnEveryAttemptAfterTheSDKsHeaders() async throws {
         let t = Recorder { n, _ in n == 1 ? Self.ok(Data(), status: 503) : Self.ok(Data(), status: 204) }
         let options = RequestOptions(headers: ["X-Request-Tag": "tag"]) { request in
