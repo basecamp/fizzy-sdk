@@ -50,6 +50,21 @@ export { fetchAllPages, paginateAll } from "./client.js";
 // Per-call request options
 export { requestOptionsFor, type RequestOptions } from "./request-options.js";
 
+// Request executor (the seam above the SDK's auth, retry and cache loop)
+export {
+  defaultExecutor,
+  retryPolicyFor,
+  CacheMissError,
+  TimeoutError,
+  type DefaultExecutorOptions,
+  type ExecutorRequest,
+  type ExecutorRequestBody,
+  type RequestBody,
+  type RequestBodySource,
+  type RequestExecutor,
+  type RetryPolicy,
+} from "./executor.js";
+
 // Pagination types and utilities
 export { ListResult, type ListMeta, type PaginationOptions, type Page, type PageReadOptions } from "./pagination.js";
 export { parseNextLink, resolveURL, isSameOrigin } from "./pagination-utils.js";

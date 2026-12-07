@@ -15,6 +15,7 @@
 
 import type { Middleware } from "openapi-fetch";
 import { FizzyError } from "./errors.js";
+import type { OperationInfo } from "./hooks.js";
 
 /**
  * Options attached to one SDK call and carried to the transport on every
@@ -260,13 +261,18 @@ export function deferUntilOptions(request: Request, decide: (options: RequestOpt
  * cache, retry) and binds the final Request to the call's options, plus the
  * signal. Undefined for a call without options.
  */
-export function requestCallInit(options: RequestOptions | undefined): RequestCallInit | undefined {
-  if (!options) return undefined;
+export function requestCallInit(
+  options: RequestOptions | undefined,
+  operation?: OperationInfo,
+): RequestCallInit | undefined {
+  if (!options && !operation) return undefined;
   // Only a snapshot is ever bound: a caller's object reaching here is
   // snapshotted (and validated) now, once, for every request the call makes.
-  const call = snapshotRequestOptions(options)!;
+  const call = snapshotRequestOptions(options);
   const binder: Middleware = {
     onRequest({ request }) {
+      if (operation) operations.set(request, operation);
+      if (!call) return undefined;
       bound.set(request, call);
       const decide = deferred.get(request);
       deferred.delete(request);
@@ -274,7 +280,47 @@ export function requestCallInit(options: RequestOptions | undefined): RequestCal
       return undefined;
     },
   };
-  return call.signal ? { middleware: [binder], signal: call.signal } : { middleware: [binder] };
+  return call?.signal ? { middleware: [binder], signal: call.signal } : { middleware: [binder] };
+}
+
+/**
+ * The operation each request was built for, bound only on a client with an
+ * executor (which hands it to the executor as `ExecutorRequest.operation`).
+ */
+const operations = new WeakMap<Request, OperationInfo>();
+
+/** The operation `request` was built for, when the SDK bound one. */
+export function operationFor(request: Request): OperationInfo | undefined {
+  return operations.get(request);
+}
+
+/**
+ * Refuses `configure` under an app executor, as `usage` before the executor
+ * is called: it is a hook on the SDK's own `Request`, and an app executor
+ * sends what it builds from the `ExecutorRequest`, so the edit would be lost
+ * or, worse, half-applied.
+ */
+export function refuseConfigureUnderExecutor(options: RequestOptions | undefined): void {
+  if (options?.configure !== undefined) {
+    throw new FizzyError(
+      "usage",
+      "Request option configure is not available on a client with a request executor",
+      { hint: "Change the request inside your executor; caller headers and values still reach it." },
+    );
+  }
+}
+
+/**
+ * Runs a call's `configure` alone on a request whose headers are already the
+ * complete set (the default executor's: an `ExecutorRequest`'s headers carry
+ * the caller's), binding the request to send to the options.
+ */
+export function applyConfigure(request: Request, options: RequestOptions | undefined): Request {
+  if (!options) return request;
+  const call = snapshotRequestOptions(options)!;
+  const final = call.configure ? runConfigure(request, call.configure) : request;
+  bound.set(final, call);
+  return final;
 }
 
 /**
