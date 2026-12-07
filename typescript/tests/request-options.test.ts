@@ -19,6 +19,7 @@ import {
   type FizzyHooks,
   type RequestOptions,
 } from "../src/index.js";
+import { BoardsService } from "../src/generated/services/boards.js";
 
 const ORIGIN = "https://fizzy.example.test";
 const BASE_URL = `${ORIGIN}/999`;
@@ -507,5 +508,116 @@ describe("every generated operation takes request options", () => {
   }
   afterAll(() => {
     expect(methods).toBeGreaterThan(0);
+  });
+});
+
+describe("a configure that returns a freshly built Request", () => {
+  /**
+   * A transport that answers 200 after 300 ms unless the request it was handed
+   * is aborted first, recording each request. A request whose signal nothing
+   * aborts resolves: the assertion fails, not the test's timeout.
+   */
+  function slowTransport() {
+    const seen: Request[] = [];
+    const fetch = (request: Request) => {
+      seen.push(request);
+      return new Promise<Response>((resolve, reject) => {
+        if (request.signal.aborted) return reject(request.signal.reason);
+        const timer = setTimeout(() => resolve(Response.json(board(1))), 300);
+        request.signal.addEventListener("abort", () => {
+          clearTimeout(timer);
+          reject(request.signal.reason);
+        }, { once: true });
+      });
+    };
+    return { seen, fetch };
+  }
+  // Same origin and method, another path, the headers copied: no signal.
+  const fresh = (request: Request) => new Request(`${BASE_URL}/boards/2`, { headers: request.headers });
+
+  it("is still cancelled by the call's signal", async () => {
+    const t = slowTransport();
+    const client = createFizzyClient({ accessToken: "t", baseUrl: BASE_URL, fetch: t.fetch, enableRetry: false });
+    const controller = new AbortController();
+    const call = client.boards.get("1", { signal: controller.signal, configure: fresh });
+    setTimeout(() => controller.abort(new Error("cancelled")), 30);
+
+    await expect(call).rejects.toThrow("cancelled");
+    expect(t.seen).toHaveLength(1);
+    expect(t.seen[0]!.url).toBe(`${BASE_URL}/boards/2`);
+    expect(t.seen[0]!.signal.aborted).toBe(true);
+  });
+
+  it("is still cancelled by the SDK's timeout", async () => {
+    const t = slowTransport();
+    const client = createFizzyClient({
+      accessToken: "t", baseUrl: BASE_URL, fetch: t.fetch, enableRetry: false, requestTimeoutMs: 30,
+    });
+
+    await expect(client.boards.get("1", { configure: fresh })).rejects.toThrow();
+    expect(t.seen).toHaveLength(1);
+    expect(t.seen[0]!.url).toBe(`${BASE_URL}/boards/2`);
+    expect(t.seen[0]!.signal.aborted).toBe(true);
+  });
+
+  it("still honours a signal the replacement was built with", async () => {
+    const t = slowTransport();
+    const client = createFizzyClient({ accessToken: "t", baseUrl: BASE_URL, fetch: t.fetch, enableRetry: false });
+    const own = new AbortController();
+    const call = client.boards.get("1", {
+      configure: (request) => new Request(`${BASE_URL}/boards/2`, { headers: request.headers, signal: own.signal }),
+    });
+    setTimeout(() => own.abort(new Error("own signal")), 30);
+
+    await expect(call).rejects.toThrow("own signal");
+    expect(t.seen[0]!.signal.aborted).toBe(true);
+  });
+
+  it("sends the replacement's body", async () => {
+    const h = harness([json(board(7))]);
+    const client = createFizzyClient({ accessToken: "t", baseUrl: BASE_URL, fetch: h.fetch, enableRetry: false });
+    const created = await client.boards.create({ name: "Seven" }, {
+      configure: (request) => new Request(`${BASE_URL}/boards.json?via=configure`, {
+        method: request.method,
+        headers: request.headers,
+        body: request.body,
+        duplex: "half",
+      } as RequestInit),
+    });
+
+    expect(created.name).toBe("Board 7");
+    expect(h.wire).toHaveLength(1);
+    expect(h.wire[0]!.method).toBe("POST");
+    expect(h.wire[0]!.url).toBe(`${BASE_URL}/boards.json?via=configure`);
+    expect(await h.wire[0]!.json()).toEqual({ name: "Seven" });
+  });
+});
+
+describe("a service constructed directly over client.raw", () => {
+  it("carries the call's headers, configure and values to every page of a walk, through the configured transport", async () => {
+    const h = harness([
+      () => HttpResponse.json([board(1)], { headers: { Link: `</999/boards.json?page=2>; rel="next"` } }),
+      json([board(2)]),
+    ]);
+    const client = createFizzyClient({ accessToken: "t", baseUrl: BASE_URL, fetch: h.fetch });
+    const direct = new BoardsService(client.raw);
+
+    const boards = await direct.list(undefined, {
+      headers: { "X-Caller": "c" },
+      configure: (request) => { request.headers.set("X-Configured", "yes"); },
+      values: { [KEY]: "v" },
+    });
+
+    expect(boards.map((b) => b.id)).toEqual(["1", "2"]);
+    expect(h.transport.map((s) => new URL(s.url).search)).toEqual(["", "?page=2"]);
+    expect(h.wire).toHaveLength(2);
+    for (const sent of h.transport) {
+      expect(sent.headers.get("X-Caller")).toBe("c");
+      expect(sent.headers.get("X-Configured")).toBe("yes");
+      expect(sent.options?.values?.[KEY]).toBe("v");
+    }
+    // Authenticated with the client's credential (read off the wire: the
+    // transport record's copy of SDK-set headers is not exact).
+    expect(h.wire.map((w) => w.headers.get("Authorization"))).toEqual(["Bearer t", "Bearer t"]);
   });
 });
