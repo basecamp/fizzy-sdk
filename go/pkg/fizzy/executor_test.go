@@ -1132,3 +1132,80 @@ func (h *cancelRecordingHooks) errorTexts() []string {
 	}
 	return out
 }
+
+// The executor request's headers win over an auth strategy's same-named
+// header on every send, a retry and a same-origin redirect included, as the
+// caller's do on the default stack: the caller's value, or the replacement a
+// wrapper made before delegating.
+func TestDefaultExecutor_RequestHeadersWinOverAuthOnEverySend(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		replace string
+		want    string
+	}{
+		{"caller's header", "", "caller"},
+		{"wrapper's replacement", "wrapper", "wrapper"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var tenants [][]string
+			var auths []string
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				tenants = append(tenants, r.Header.Values("X-Tenant"))
+				auths = append(auths, r.Header.Get("Authorization"))
+				n := len(tenants)
+				mu.Unlock()
+				switch n {
+				case 1:
+					w.Header().Set("Retry-After", "0")
+					w.WriteHeader(http.StatusServiceUnavailable)
+				case 2:
+					http.Redirect(w, r, "/moved.json", http.StatusFound)
+				default:
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte("[]"))
+				}
+			}))
+			defer srv.Close()
+
+			d := NewDefaultExecutor(&Config{BaseURL: srv.URL}, nil,
+				WithAuthStrategy(tenantAuth{}), WithTransport(srv.Client().Transport),
+				WithMaxRetries(3), WithBaseDelay(time.Millisecond), WithMaxJitter(time.Millisecond))
+			var e Executor = d
+			if tc.replace != "" {
+				e = ExecutorFunc(func(ctx context.Context, req *ExecutorRequest) (*http.Response, error) {
+					req.Header.Set("X-Tenant", tc.replace)
+					return d.Execute(ctx, req)
+				})
+			}
+			client := NewClient(&Config{BaseURL: srv.URL}, nil, WithExecutor(e),
+				WithMaxRetries(3), WithBaseDelay(time.Millisecond), WithMaxJitter(time.Millisecond))
+
+			ctx := WithRequestOptions(context.Background(), RequestOptions{Header: http.Header{"X-Tenant": {"caller"}}})
+			if _, err := client.Get(ctx, "/x.json"); err != nil {
+				t.Fatal(err)
+			}
+			if len(tenants) != 3 {
+				t.Fatalf("%d sends, want 3 (503, 302, 200)", len(tenants))
+			}
+			for i, got := range tenants {
+				if len(got) != 1 || got[0] != tc.want {
+					t.Errorf("send %d carried X-Tenant %q, want only %q", i+1, got, tc.want)
+				}
+				if auths[i] != "Bearer t" {
+					t.Errorf("send %d carried Authorization %q", i+1, auths[i])
+				}
+			}
+		})
+	}
+}
+
+// tenantAuth authenticates and also sets a header a caller may set.
+type tenantAuth struct{}
+
+func (tenantAuth) Authenticate(_ context.Context, req *http.Request) error {
+	req.Header.Set("Authorization", "Bearer t")
+	req.Header.Set("X-Tenant", "auth")
+	return nil
+}
