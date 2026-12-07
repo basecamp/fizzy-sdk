@@ -186,7 +186,8 @@ module Fizzy
     end
 
     # One request as the default executor sends it ({DefaultExecutor#call}):
-    # the request's URL, method, headers and body as given, authenticated
+    # the request's URL (refused off the API origin, as {#build_url} refuses
+    # any), method, headers and body as given, authenticated
     # here, retried as its {RetryPolicy} says (derived from +idempotent+ when
     # it carries none), its values in the Faraday context and its configure
     # run. Returns the final response whatever its status; a transport
@@ -196,6 +197,7 @@ module Fizzy
     # @param request [ExecutorRequest]
     # @return [ExecutorResponse]
     def execute_default(request)
+      url = default_executor_url!(request.url.to_s)
       method = request.method.to_s.downcase.to_sym
       options = request.request_options
       options = nil if options.nil? || options.empty?
@@ -205,13 +207,13 @@ module Fizzy
       response = begin
         if body.is_a?(RequestBody) && !(body.bytes? && body.on_progress.nil?)
           # A stream, a file, or bytes whose progress is reported as they go out.
-          single_request_raw(method, request.url, body: body, content_type: nil, attempt: 1, \
+          single_request_raw(method, url, body: body, content_type: nil, attempt: 1, \
             request_options: options, base_headers: request.headers)
         elsif policy.max_attempts > 1
-          request_with_retry(method, request.url, body: body&.data, request_options: options, \
+          request_with_retry(method, url, body: body&.data, request_options: options, \
             base_headers: request.headers, policy: policy)
         else
-          single_request(method, request.url, params: {}, body: body&.data, attempt: 1, \
+          single_request(method, url, params: {}, body: body&.data, attempt: 1, \
             request_options: options, base_headers: request.headers)
         end
       rescue Fizzy::Error => e
@@ -222,6 +224,19 @@ module Fizzy
 
       response.is_a?(ExecutorResponse) ? response : \
         ExecutorResponse.new(status: response.status, headers: response.headers, body: response.body.to_s)
+    end
+
+    # The URL a default-executor request may go to. It is the one entry that
+    # does not come through #request: an app wrapping the executor builds the
+    # request and may point it anywhere, and it carries this client's
+    # credential. So it passes {#build_url}'s check before anything is sent,
+    # except that a localhost URL (without userinfo) is taken as it is, as
+    # basecamp-sdk's credential-origin check takes one: the shipped executor
+    # conformance suite serves its cases from 127.0.0.1 and runs against an
+    # app's DefaultExecutor configured for the real API.
+    # @raise [UsageError] for a URL off the API origin
+    def default_executor_url!(url)
+      Security.localhost?(url) && !Security.userinfo?(url) ? url : build_url(url)
     end
 
     # Fetches all pages of a paginated resource.

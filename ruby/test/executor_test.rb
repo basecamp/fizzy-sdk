@@ -489,6 +489,40 @@ class FizzyExecutorTest < Minitest::Test
     assert_empty executor.requests
   end
 
+  # The default executor takes its URL from the request an app hands it, past
+  # #request's build_url; one off the API origin is refused before anything is
+  # sent, so neither credential reaches it.
+  def test_the_default_executor_refuses_a_request_off_the_api_origin_with_nothing_sent
+    with_webmock do
+      stub_request(:any, /.*/).to_return(status: 200, body: "[]", headers: JSON_HEADERS)
+
+      [ Fizzy::DefaultExecutor.new(config: @config, token_provider: Fizzy::StaticTokenProvider.new("bearer-secret")),
+        Fizzy::DefaultExecutor.new(config: @config, auth_strategy: Fizzy::CookieAuth.new("session-secret")) ].each do |default|
+        [ "https://elsewhere.example/1/boards.json?sig=1", "https://user:pw@fizzy.do/1/boards.json",
+          "http://fizzy.do/1/boards.json", "http://user:pw@127.0.0.1:9/1/boards.json" ].each do |target|
+          error = assert_raises(Fizzy::UsageError, target) do
+            default.call(Fizzy::ExecutorRequest.new(method: "GET", url: target, headers: {}, idempotent: true))
+          end
+          refute_includes error.message, "sig=1"
+        end
+      end
+
+      assert_not_requested(:any, /.*/)
+    end
+  end
+
+  def test_the_default_executor_sends_a_request_on_the_api_origin_with_the_credential
+    with_webmock do
+      stub_request(:get, "#{BASE}/1/boards.json").to_return(status: 200, body: "[]", headers: JSON_HEADERS)
+      default = Fizzy::DefaultExecutor.new(config: @config, auth_strategy: Fizzy::CookieAuth.new("session-secret"))
+
+      response = default.call(Fizzy::ExecutorRequest.new(method: "GET", url: "#{BASE}/1/boards.json", headers: {}))
+
+      assert_equal 200, response.status
+      assert_requested(:get, "#{BASE}/1/boards.json", headers: { "Cookie" => "session_token=session-secret" })
+    end
+  end
+
   def test_a_raw_upload_hands_over_a_request_body
     executor = ScriptedExecutor.new(json(201, {}))
     body = Fizzy::RequestBody.stream(length: 3) { StringIO.new("abc") }
