@@ -501,8 +501,8 @@ class FizzyExecutorTest < Minitest::Test
     refute request.idempotent?
   end
 
-  def test_magic_link_flow_goes_through_the_executor_with_no_cookie
-    executor = ScriptedExecutor.new(json(201, { "pending_authentication_token" => "p" }),
+  def test_magic_link_flow_hands_the_executor_the_pending_cookie_on_redeem_only
+    executor = ScriptedExecutor.new(json(201, { "pending_authentication_token" => "p 1/é" }),
       json(200, { "session_token" => "s", "requires_signup_completion" => false }))
     flow = Fizzy::MagicLinkFlow.new(executor: executor)
 
@@ -510,7 +510,39 @@ class FizzyExecutorTest < Minitest::Test
     assert_equal({ "session_token" => "s", "requires_signup_completion" => false }, flow.redeem(code: "123456"))
 
     assert_equal [ "CreateSession", "RedeemMagicLink" ], executor.requests.map(&:operation_id)
-    executor.requests.each { |request| assert_nil request.header("Cookie") }
+    create, redeem = executor.requests
+    assert_nil create.header("Cookie")
+    assert_nil create.header("Authorization")
+    assert_equal "pending_authentication_token=p%201%2F%C3%A9", redeem.header("Cookie")
+    assert_nil redeem.header("Authorization")
+    assert_nil flow.pending_token
+  end
+
+  def test_magic_link_flow_resumed_on_an_executor_sends_the_resumed_cookie
+    executor = ScriptedExecutor.new(json(200, { "session_token" => "s", "requires_signup_completion" => false }))
+
+    Fizzy::MagicLinkFlow.new(executor: executor, pending_token: "resumed").redeem(code: "123456")
+
+    assert_equal "pending_authentication_token=resumed", sole(executor.requests).header("Cookie")
+  end
+
+  def test_magic_link_flow_on_an_executor_refuses_a_caller_cookie
+    executor = ScriptedExecutor.new
+    flow = Fizzy::MagicLinkFlow.new(executor: executor, pending_token: "resumed")
+
+    assert_raises(Fizzy::UsageError) do
+      flow.redeem(code: "123456", request_options: Fizzy::RequestOptions.new(headers: { "Cookie" => "session_token=theirs" }))
+    end
+    assert_empty executor.requests
+    assert_equal "resumed", flow.pending_token
+  end
+
+  def test_magic_link_flow_cookie_executor_keeps_the_apps_upload_progress
+    reporting = ScriptedExecutor.new
+    def reporting.supports_upload_progress? = true
+
+    assert Fizzy::Executor.supports_upload_progress?(Fizzy::MagicLinkFlow::FlowCookieExecutor.new(reporting, "c=1"))
+    refute Fizzy::Executor.supports_upload_progress?(Fizzy::MagicLinkFlow::FlowCookieExecutor.new(ScriptedExecutor.new, "c=1"))
   end
 
   # -- the default executor --

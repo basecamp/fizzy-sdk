@@ -22,10 +22,10 @@ module Fizzy
   #   client = Fizzy.client(auth: Fizzy::CookieAuth.new(session["session_token"]))
   #
   # @example Through an app executor
-  #   # The SDK authenticates nothing under an app executor, so the pending
-  #   # cookie is the executor's to send: on RedeemMagicLink it adds
-  #   # Cookie: pending_authentication_token=<flow.pending_token>, built
-  #   # with Fizzy::MagicLinkFlow.cookie.
+  #   # The SDK authenticates nothing under an app executor, so the flow hands
+  #   # the executor its own cookie: RedeemMagicLink's ExecutorRequest carries
+  #   # Cookie: pending_authentication_token=<the pending token>. It is the
+  #   # flow's state, which the executor cannot know; CreateSession carries none.
   #   flow = Fizzy::MagicLinkFlow.new(executor: my_executor)
   #
   # @example Finishing in another process
@@ -46,7 +46,7 @@ module Fizzy
     # @param pending_token [String, nil] the pending token of a sign-in another flow started
     # @param faraday [#call, nil] the app's transport seam, as {Client#initialize} takes it
     # @param executor [#call, nil] the app's request executor, as {Client#initialize} takes
-    #   it; the pending cookie is then the executor's to send (see the example above)
+    #   it; the flow sets the pending cookie in the requests it hands it (see the example above)
     def initialize(base_url: Config::DEFAULT_BASE_URL, hooks: nil, pending_token: nil, faraday: nil, executor: nil)
       @pending_token = pending_token
       @lock = Mutex.new
@@ -113,8 +113,31 @@ module Fizzy
 
     private
 
+    # On the SDK's own stack, auth_strategy sends the step's cookie; under an app executor,
+    # the executor is handed that cookie in each request's headers instead.
     def client_with(auth_strategy)
-      Client.new(config: @config, auth_strategy: auth_strategy, hooks: @hooks, faraday: @faraday, executor: @executor)
+      cookie = auth_strategy.cookie
+      executor = @executor && cookie ? FlowCookieExecutor.new(@executor, cookie) : @executor
+      Client.new(config: @config, auth_strategy: auth_strategy, hooks: @hooks, faraday: @faraday, executor: executor)
+    end
+
+    # Hands the app's executor each request with the flow's cookie as its +Cookie+ header. A
+    # caller Cookie is refused before any request, so none is replaced.
+    # @api private
+    class FlowCookieExecutor
+      def initialize(app, cookie)
+        @app = app
+        @cookie = cookie
+      end
+
+      def call(request)
+        headers = request.headers.reject { |name, _| name.to_s.casecmp?("cookie") }
+        @app.call(request.with(headers: headers.merge("Cookie" => @cookie)))
+      end
+
+      def supports_upload_progress?
+        Executor.supports_upload_progress?(@app)
+      end
     end
 
     # Sends one pending token, when given one, as the cookie Fizzy reads the pending sign-in
@@ -128,7 +151,12 @@ module Fizzy
       end
 
       def authenticate(headers)
-        headers["Cookie"] = MagicLinkFlow.cookie(PENDING_COOKIE, @token) unless @token.nil? || @token.empty?
+        headers["Cookie"] = cookie if cookie
+      end
+
+      # The +Cookie+ header value carrying the pending token, or nil when there is none.
+      def cookie
+        MagicLinkFlow.cookie(PENDING_COOKIE, @token) unless @token.nil? || @token.empty?
       end
     end
   end
