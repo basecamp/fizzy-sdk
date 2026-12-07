@@ -14,8 +14,9 @@ class PinsService(client: AccountClient) : BaseService(client) {
 
     /**
      * list operation
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun list(): List<Card> {
+    suspend fun list(requestOptions: RequestOptions = RequestOptions.Default): List<Card> {
         val info = OperationInfo(
             service = "Pins",
             operation = "ListPins",
@@ -24,7 +25,7 @@ class PinsService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = null,
         )
-        return request(info, {
+        return request(info, requestOptions, {
             httpGet("/my/pins.json", operationName = info.operation)
         }) { body ->
             json.decodeFromString<List<Card>>(body)

@@ -57,6 +57,7 @@ internal class FizzyHttpClient(
         method: HttpMethod,
         url: String,
         body: String? = null,
+        requestOptions: RequestOptions = RequestOptions.Default,
     ): HttpResponse = followOnOrigin(method, url) { target ->
         try {
             httpClient.request(target) {
@@ -68,6 +69,7 @@ internal class FizzyHttpClient(
                     header(HttpHeaders.ContentType, "application/json")
                     setBody(body)
                 }
+                applyRequestOptions(this, requestOptions)
             }
         } catch (e: ResponseException) {
             // External HttpClient with expectSuccess=true throws on non-2xx.
@@ -146,6 +148,7 @@ internal class FizzyHttpClient(
         body: String? = null,
         attempt: Int = 1,
         operationName: String? = null,
+        requestOptions: RequestOptions = RequestOptions.Default,
     ): HttpResponse {
         val info = RequestInfo(method = method.value, url = url, attempt = attempt)
         hooks.safeOnRequestStart(info)
@@ -153,9 +156,11 @@ internal class FizzyHttpClient(
         val startTime = currentTimeMillis()
         val response: HttpResponse
         try {
-            response = request(method, url, body)
+            response = request(method, url, body, requestOptions)
         } catch (e: CancellationException) {
             throw e
+        } catch (e: CallerCodeFailure) {
+            throw callerFailureEnded(info, startTime, e)
         } catch (e: FizzyException) {
             // A refused redirect: the SDK's own verdict, already URL-free.
             hooks.safeOnRequestEnd(info, RequestResult(
@@ -214,7 +219,7 @@ internal class FizzyHttpClient(
             ), delayMs)
 
             kotlinx.coroutines.delay(delayMs)
-            return requestWithRetry(method, url, body, attempt + 1, operationName)
+            return requestWithRetry(method, url, body, attempt + 1, operationName, requestOptions)
         }
 
         return response
@@ -230,6 +235,7 @@ internal class FizzyHttpClient(
         url: String,
         data: ByteArray,
         contentType: String,
+        requestOptions: RequestOptions = RequestOptions.Default,
     ): HttpResponse = followOnOrigin(method, url) { target ->
         try {
             httpClient.request(target) {
@@ -239,6 +245,7 @@ internal class FizzyHttpClient(
                 header(HttpHeaders.Accept, "application/json")
                 header(HttpHeaders.ContentType, contentType)
                 setBody(data)
+                applyRequestOptions(this, requestOptions)
             }
         } catch (e: ResponseException) {
             e.response
@@ -254,6 +261,7 @@ internal class FizzyHttpClient(
         data: ByteArray,
         contentType: String,
         attempt: Int = 1,
+        requestOptions: RequestOptions = RequestOptions.Default,
     ): HttpResponse {
         val info = RequestInfo(method = method.value, url = url, attempt = attempt)
         hooks.safeOnRequestStart(info)
@@ -261,9 +269,11 @@ internal class FizzyHttpClient(
         val startTime = currentTimeMillis()
         val response: HttpResponse
         try {
-            response = requestBinary(method, url, data, contentType)
+            response = requestBinary(method, url, data, contentType, requestOptions)
         } catch (e: CancellationException) {
             throw e
+        } catch (e: CallerCodeFailure) {
+            throw callerFailureEnded(info, startTime, e)
         } catch (e: FizzyException) {
             // A refused redirect: the SDK's own verdict, already URL-free.
             hooks.safeOnRequestEnd(info, RequestResult(
@@ -297,6 +307,47 @@ internal class FizzyHttpClient(
         // POST is not idempotent, so no retry for binary uploads
         return response
     }
+
+    /**
+     * Applies the call's [RequestOptions] (basecamp-sdk SPEC §13 "Per-Call Request
+     * Options") as the builder's last step: after authentication and the SDK's
+     * own headers, so caller headers replace same-named non-owned ones and
+     * `configure` sees the SDK's final request. Runs inside every attempt and
+     * every same-origin redirect hop, so each carries the same options.
+     *
+     * A throwing `configure` is caller code failing, not the transport: it is
+     * tagged [CallerCodeFailure] so the retry loop surfaces it raw, on the
+     * attempt that raised it, instead of projecting it as a network error.
+     * The SDK's own refusals (a configure that moved the origin or method) are
+     * [FizzyException.Usage] and pass as they are.
+     */
+    private fun applyRequestOptions(builder: HttpRequestBuilder, requestOptions: RequestOptions) {
+        try {
+            requestOptions.applyTo(builder)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: FizzyException) {
+            throw e
+        } catch (e: Exception) {
+            throw CallerCodeFailure(e)
+        }
+    }
+
+    /** Ends the attempt's request hook with the caller's own error and returns it, unwrapped. */
+    private fun callerFailureEnded(info: RequestInfo, startTime: Long, failure: CallerCodeFailure): Throwable {
+        hooks.safeOnRequestEnd(info, RequestResult(
+            statusCode = 0,
+            duration = (currentTimeMillis() - startTime).millisToDuration(),
+            error = failure.cause,
+        ))
+        return failure.cause
+    }
+
+    /**
+     * What a caller's `configure` threw while an attempt was being built. Never
+     * escapes the retry entry points, which unwrap it to [cause].
+     */
+    private class CallerCodeFailure(override val cause: Exception) : Exception(cause)
 
     companion object {
         /** Statuses a Location rides on. */

@@ -15,8 +15,9 @@ class StepsService(client: AccountClient) : BaseService(client) {
     /**
      * list operation
      * @param cardNumber The card number
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun list(cardNumber: Long): List<Step> {
+    suspend fun list(cardNumber: Long, requestOptions: RequestOptions = RequestOptions.Default): List<Step> {
         val info = OperationInfo(
             service = "Steps",
             operation = "ListSteps",
@@ -25,7 +26,7 @@ class StepsService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = cardNumber,
         )
-        return request(info, {
+        return request(info, requestOptions, {
             httpGet("/cards/${cardNumber}/steps.json", operationName = info.operation)
         }) { body ->
             json.decodeFromString<List<Step>>(body)
@@ -36,8 +37,9 @@ class StepsService(client: AccountClient) : BaseService(client) {
      * create operation
      * @param cardNumber The card number
      * @param body Request body
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun create(cardNumber: Long, body: CreateStepBody): Step {
+    suspend fun create(cardNumber: Long, body: CreateStepBody, requestOptions: RequestOptions = RequestOptions.Default): Step {
         val info = OperationInfo(
             service = "Steps",
             operation = "CreateStep",
@@ -46,7 +48,7 @@ class StepsService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = cardNumber,
         )
-        return request(info, {
+        return request(info, requestOptions, {
             httpPost("/cards/${cardNumber}/steps.json", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
                 put("content", kotlinx.serialization.json.JsonPrimitive(body.content))
                 body.completed?.let { put("completed", kotlinx.serialization.json.JsonPrimitive(it)) }
@@ -60,8 +62,9 @@ class StepsService(client: AccountClient) : BaseService(client) {
      * get operation
      * @param cardNumber The card number
      * @param stepId The step ID
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun get(cardNumber: Long, stepId: String): Step {
+    suspend fun get(cardNumber: Long, stepId: String, requestOptions: RequestOptions = RequestOptions.Default): Step {
         val info = OperationInfo(
             service = "Steps",
             operation = "GetStep",
@@ -70,7 +73,7 @@ class StepsService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = cardNumber,
         )
-        return request(info, {
+        return request(info, requestOptions, {
             httpGet("/cards/${cardNumber}/steps/${stepId}", operationName = info.operation)
         }) { body ->
             json.decodeFromString<Step>(body)
@@ -82,8 +85,9 @@ class StepsService(client: AccountClient) : BaseService(client) {
      * @param cardNumber The card number
      * @param stepId The step ID
      * @param body Request body
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun update(cardNumber: Long, stepId: String, body: UpdateStepBody): Step {
+    suspend fun update(cardNumber: Long, stepId: String, body: UpdateStepBody, requestOptions: RequestOptions = RequestOptions.Default): Step {
         val info = OperationInfo(
             service = "Steps",
             operation = "UpdateStep",
@@ -92,7 +96,7 @@ class StepsService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = cardNumber,
         )
-        return request(info, {
+        return request(info, requestOptions, {
             httpPatch("/cards/${cardNumber}/steps/${stepId}", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
                 body.content?.let { put("content", kotlinx.serialization.json.JsonPrimitive(it)) }
                 body.completed?.let { put("completed", kotlinx.serialization.json.JsonPrimitive(it)) }
@@ -106,8 +110,9 @@ class StepsService(client: AccountClient) : BaseService(client) {
      * delete operation
      * @param cardNumber The card number
      * @param stepId The step ID
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun delete(cardNumber: Long, stepId: String): Unit {
+    suspend fun delete(cardNumber: Long, stepId: String, requestOptions: RequestOptions = RequestOptions.Default): Unit {
         val info = OperationInfo(
             service = "Steps",
             operation = "DeleteStep",
@@ -116,7 +121,7 @@ class StepsService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = cardNumber,
         )
-        request(info, {
+        request(info, requestOptions, {
             httpDelete("/cards/${cardNumber}/steps/${stepId}", operationName = info.operation)
         }) { Unit }
     }

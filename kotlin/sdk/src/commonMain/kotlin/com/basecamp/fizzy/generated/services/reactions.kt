@@ -16,8 +16,9 @@ class ReactionsService(client: AccountClient) : BaseService(client) {
      * listForComment operation
      * @param cardNumber The card number
      * @param commentId The comment ID
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun listForComment(cardNumber: Long, commentId: String): List<Reaction> {
+    suspend fun listForComment(cardNumber: Long, commentId: String, requestOptions: RequestOptions = RequestOptions.Default): List<Reaction> {
         val info = OperationInfo(
             service = "Reactions",
             operation = "ListCommentReactions",
@@ -26,7 +27,7 @@ class ReactionsService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = cardNumber,
         )
-        return request(info, {
+        return request(info, requestOptions, {
             httpGet("/cards/${cardNumber}/comments/${commentId}/reactions.json", operationName = info.operation)
         }) { body ->
             json.decodeFromString<List<Reaction>>(body)
@@ -38,8 +39,9 @@ class ReactionsService(client: AccountClient) : BaseService(client) {
      * @param cardNumber The card number
      * @param commentId The comment ID
      * @param body Request body
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun createForComment(cardNumber: Long, commentId: String, body: CreateCommentReactionBody): Reaction {
+    suspend fun createForComment(cardNumber: Long, commentId: String, body: CreateCommentReactionBody, requestOptions: RequestOptions = RequestOptions.Default): Reaction {
         val info = OperationInfo(
             service = "Reactions",
             operation = "CreateCommentReaction",
@@ -48,7 +50,7 @@ class ReactionsService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = cardNumber,
         )
-        return request(info, {
+        return request(info, requestOptions, {
             httpPost("/cards/${cardNumber}/comments/${commentId}/reactions.json", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
                 put("content", kotlinx.serialization.json.JsonPrimitive(body.content))
             }), operationName = info.operation)
@@ -62,8 +64,9 @@ class ReactionsService(client: AccountClient) : BaseService(client) {
      * @param cardNumber The card number
      * @param commentId The comment ID
      * @param reactionId The reaction ID
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun deleteForComment(cardNumber: Long, commentId: String, reactionId: String): Unit {
+    suspend fun deleteForComment(cardNumber: Long, commentId: String, reactionId: String, requestOptions: RequestOptions = RequestOptions.Default): Unit {
         val info = OperationInfo(
             service = "Reactions",
             operation = "DeleteCommentReaction",
@@ -72,7 +75,7 @@ class ReactionsService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = cardNumber,
         )
-        request(info, {
+        request(info, requestOptions, {
             httpDelete("/cards/${cardNumber}/comments/${commentId}/reactions/${reactionId}", operationName = info.operation)
         }) { Unit }
     }
@@ -80,8 +83,9 @@ class ReactionsService(client: AccountClient) : BaseService(client) {
     /**
      * listForCard operation
      * @param cardNumber The card number
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun listForCard(cardNumber: Long): List<Reaction> {
+    suspend fun listForCard(cardNumber: Long, requestOptions: RequestOptions = RequestOptions.Default): List<Reaction> {
         val info = OperationInfo(
             service = "Reactions",
             operation = "ListCardReactions",
@@ -90,7 +94,7 @@ class ReactionsService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = cardNumber,
         )
-        return request(info, {
+        return request(info, requestOptions, {
             httpGet("/cards/${cardNumber}/reactions.json", operationName = info.operation)
         }) { body ->
             json.decodeFromString<List<Reaction>>(body)
@@ -101,8 +105,9 @@ class ReactionsService(client: AccountClient) : BaseService(client) {
      * createForCard operation
      * @param cardNumber The card number
      * @param body Request body
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun createForCard(cardNumber: Long, body: CreateCardReactionBody): Reaction {
+    suspend fun createForCard(cardNumber: Long, body: CreateCardReactionBody, requestOptions: RequestOptions = RequestOptions.Default): Reaction {
         val info = OperationInfo(
             service = "Reactions",
             operation = "CreateCardReaction",
@@ -111,7 +116,7 @@ class ReactionsService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = cardNumber,
         )
-        return request(info, {
+        return request(info, requestOptions, {
             httpPost("/cards/${cardNumber}/reactions.json", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
                 put("content", kotlinx.serialization.json.JsonPrimitive(body.content))
             }), operationName = info.operation)
@@ -124,8 +129,9 @@ class ReactionsService(client: AccountClient) : BaseService(client) {
      * deleteForCard operation
      * @param cardNumber The card number
      * @param reactionId The reaction ID
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun deleteForCard(cardNumber: Long, reactionId: String): Unit {
+    suspend fun deleteForCard(cardNumber: Long, reactionId: String, requestOptions: RequestOptions = RequestOptions.Default): Unit {
         val info = OperationInfo(
             service = "Reactions",
             operation = "DeleteCardReaction",
@@ -134,7 +140,7 @@ class ReactionsService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = cardNumber,
         )
-        request(info, {
+        request(info, requestOptions, {
             httpDelete("/cards/${cardNumber}/reactions/${reactionId}", operationName = info.operation)
         }) { Unit }
     }

@@ -15,8 +15,9 @@ class TagsService(client: AccountClient) : BaseService(client) {
     /**
      * list operation
      * @param options Optional query parameters and pagination control
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun list(options: PaginationOptions? = null): ListResult<Tag> {
+    suspend fun list(options: PaginationOptions? = null, requestOptions: RequestOptions = RequestOptions.Default): ListResult<Tag> {
         val info = OperationInfo(
             service = "Tags",
             operation = "ListTags",
@@ -25,7 +26,7 @@ class TagsService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = null,
         )
-        return requestPaginated(info, options, {
+        return requestPaginated(info, options, requestOptions, {
             httpGet("/tags.json", operationName = info.operation)
         }) { body ->
             json.decodeFromString<List<Tag>>(body)
@@ -43,8 +44,9 @@ class TagsService(client: AccountClient) : BaseService(client) {
      *   an absolute URL on the configured base URL's origin whose path is the one
      *   this call's path parameters build: a continuation saved from another list,
      *   operation or account is refused, not read as this one.
+     * @param requestOptions Per-call options carried to the transport on the request this call makes
      */
-    suspend fun listPage(continuation: String? = null): Page<Tag> {
+    suspend fun listPage(continuation: String? = null, requestOptions: RequestOptions = RequestOptions.Default): Page<Tag> {
         val info = OperationInfo(
             service = "Tags",
             operation = "ListTags",
@@ -53,7 +55,7 @@ class TagsService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = null,
         )
-        return requestPage(info, continuation, accountUrl("/tags.json"), {
+        return requestPage(info, continuation, accountUrl("/tags.json"), requestOptions, {
             httpGet("/tags.json", operationName = info.operation)
         }) { body ->
             json.decodeFromString<List<Tag>>(body)

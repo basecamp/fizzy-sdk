@@ -14,8 +14,9 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
 
     /**
      * listAccessTokens operation
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun listAccessTokens(): List<AccessToken> {
+    suspend fun listAccessTokens(requestOptions: RequestOptions = RequestOptions.Default): List<AccessToken> {
         val info = OperationInfo(
             service = "Miscellaneous",
             operation = "ListAccessTokens",
@@ -24,7 +25,7 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = null,
         )
-        return request(info, {
+        return request(info, requestOptions, {
             httpGetRoot("/my/access_tokens.json", operationName = info.operation)
         }) { body ->
             json.decodeFromString<List<AccessToken>>(body)
@@ -34,8 +35,9 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
     /**
      * createAccessToken operation
      * @param body Request body
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun createAccessToken(body: CreateAccessTokenBody): AccessToken {
+    suspend fun createAccessToken(body: CreateAccessTokenBody, requestOptions: RequestOptions = RequestOptions.Default): AccessToken {
         val info = OperationInfo(
             service = "Miscellaneous",
             operation = "CreateAccessToken",
@@ -44,7 +46,7 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = null,
         )
-        return request(info, {
+        return request(info, requestOptions, {
             httpPostRoot("/my/access_tokens.json", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
                 put("description", kotlinx.serialization.json.JsonPrimitive(body.description))
                 put("permission", kotlinx.serialization.json.JsonPrimitive(body.permission))
@@ -57,8 +59,9 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
     /**
      * deleteAccessToken operation
      * @param accessTokenId The access token ID
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun deleteAccessToken(accessTokenId: String): Unit {
+    suspend fun deleteAccessToken(accessTokenId: String, requestOptions: RequestOptions = RequestOptions.Default): Unit {
         val info = OperationInfo(
             service = "Miscellaneous",
             operation = "DeleteAccessToken",
@@ -67,7 +70,7 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = accessTokenId,
         )
-        request(info, {
+        request(info, requestOptions, {
             httpDeleteRoot("/my/access_tokens/${accessTokenId}", operationName = info.operation)
         }) { Unit }
     }
@@ -75,8 +78,9 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
     /**
      * updateAccountEntropy operation
      * @param body Request body
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun updateAccountEntropy(body: UpdateAccountEntropyBody): AccountSettings {
+    suspend fun updateAccountEntropy(body: UpdateAccountEntropyBody, requestOptions: RequestOptions = RequestOptions.Default): AccountSettings {
         val info = OperationInfo(
             service = "Miscellaneous",
             operation = "UpdateAccountEntropy",
@@ -85,7 +89,7 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = null,
         )
-        return request(info, {
+        return request(info, requestOptions, {
             httpPut("/account/entropy.json", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
                 put("auto_postpone_period_in_days", kotlinx.serialization.json.JsonPrimitive(body.autoPostponePeriodInDays))
             }), operationName = info.operation)
@@ -96,8 +100,9 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
 
     /**
      * createAccountExport operation
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun createAccountExport(): AccountExport {
+    suspend fun createAccountExport(requestOptions: RequestOptions = RequestOptions.Default): AccountExport {
         val info = OperationInfo(
             service = "Miscellaneous",
             operation = "CreateAccountExport",
@@ -106,7 +111,7 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = null,
         )
-        return request(info, {
+        return request(info, requestOptions, {
             httpPost("/account/exports.json", operationName = info.operation)
         }) { body ->
             json.decodeFromString<AccountExport>(body)
@@ -116,8 +121,9 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
     /**
      * accountExport operation
      * @param exportId The export ID
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun accountExport(exportId: String): AccountExport {
+    suspend fun accountExport(exportId: String, requestOptions: RequestOptions = RequestOptions.Default): AccountExport {
         val info = OperationInfo(
             service = "Miscellaneous",
             operation = "GetAccountExport",
@@ -126,7 +132,7 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = exportId,
         )
-        return request(info, {
+        return request(info, requestOptions, {
             httpGet("/account/exports/${exportId}", operationName = info.operation)
         }) { body ->
             json.decodeFromString<AccountExport>(body)
@@ -135,8 +141,9 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
 
     /**
      * joinCode operation
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun joinCode(): JsonElement {
+    suspend fun joinCode(requestOptions: RequestOptions = RequestOptions.Default): JsonElement {
         val info = OperationInfo(
             service = "Miscellaneous",
             operation = "GetJoinCode",
@@ -145,7 +152,7 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = null,
         )
-        return request(info, {
+        return request(info, requestOptions, {
             httpGet("/account/join_code.json", operationName = info.operation)
         }) { body ->
             json.decodeFromString<JsonElement>(body)
@@ -155,8 +162,9 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
     /**
      * updateJoinCode operation
      * @param body Request body
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun updateJoinCode(body: UpdateJoinCodeBody): Unit {
+    suspend fun updateJoinCode(body: UpdateJoinCodeBody, requestOptions: RequestOptions = RequestOptions.Default): Unit {
         val info = OperationInfo(
             service = "Miscellaneous",
             operation = "UpdateJoinCode",
@@ -165,7 +173,7 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = null,
         )
-        request(info, {
+        request(info, requestOptions, {
             httpPatch("/account/join_code.json", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
                 put("usage_limit", kotlinx.serialization.json.JsonPrimitive(body.usageLimit))
             }), operationName = info.operation)
@@ -174,8 +182,9 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
 
     /**
      * Replaces the join code with a newly generated one and resets its usage count. Each call mints a different code and invalidates the previous one, so a retry invalidates the code the first call issued: not idempotent.
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun resetJoinCode(): Unit {
+    suspend fun resetJoinCode(requestOptions: RequestOptions = RequestOptions.Default): Unit {
         val info = OperationInfo(
             service = "Miscellaneous",
             operation = "ResetJoinCode",
@@ -184,15 +193,16 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = null,
         )
-        request(info, {
+        request(info, requestOptions, {
             httpDelete("/account/join_code.json", operationName = info.operation)
         }) { Unit }
     }
 
     /**
      * accountSettings operation
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun accountSettings(): AccountSettings {
+    suspend fun accountSettings(requestOptions: RequestOptions = RequestOptions.Default): AccountSettings {
         val info = OperationInfo(
             service = "Miscellaneous",
             operation = "GetAccountSettings",
@@ -201,7 +211,7 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = null,
         )
-        return request(info, {
+        return request(info, requestOptions, {
             httpGet("/account/settings.json", operationName = info.operation)
         }) { body ->
             json.decodeFromString<AccountSettings>(body)
@@ -211,8 +221,9 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
     /**
      * updateAccountSettings operation
      * @param body Request body
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun updateAccountSettings(body: UpdateAccountSettingsBody): Unit {
+    suspend fun updateAccountSettings(body: UpdateAccountSettingsBody, requestOptions: RequestOptions = RequestOptions.Default): Unit {
         val info = OperationInfo(
             service = "Miscellaneous",
             operation = "UpdateAccountSettings",
@@ -221,7 +232,7 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = null,
         )
-        request(info, {
+        request(info, requestOptions, {
             httpPatch("/account/settings.json", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
                 put("name", kotlinx.serialization.json.JsonPrimitive(body.name))
             }), operationName = info.operation)
@@ -232,8 +243,9 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
      * updateBoardEntropy operation
      * @param boardId The board ID
      * @param body Request body
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun updateBoardEntropy(boardId: String, body: UpdateBoardEntropyBody): Board {
+    suspend fun updateBoardEntropy(boardId: String, body: UpdateBoardEntropyBody, requestOptions: RequestOptions = RequestOptions.Default): Board {
         val info = OperationInfo(
             service = "Miscellaneous",
             operation = "UpdateBoardEntropy",
@@ -242,7 +254,7 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
             boardId = boardId,
             resourceId = null,
         )
-        return request(info, {
+        return request(info, requestOptions, {
             httpPut("/boards/${boardId}/entropy.json", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
                 put("auto_postpone_period_in_days", kotlinx.serialization.json.JsonPrimitive(body.autoPostponePeriodInDays))
             }), operationName = info.operation)
@@ -255,8 +267,9 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
      * updateBoardInvolvement operation
      * @param boardId The board ID
      * @param body Request body
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun updateBoardInvolvement(boardId: String, body: UpdateBoardInvolvementBody): Unit {
+    suspend fun updateBoardInvolvement(boardId: String, body: UpdateBoardInvolvementBody, requestOptions: RequestOptions = RequestOptions.Default): Unit {
         val info = OperationInfo(
             service = "Miscellaneous",
             operation = "UpdateBoardInvolvement",
@@ -265,7 +278,7 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
             boardId = boardId,
             resourceId = null,
         )
-        request(info, {
+        request(info, requestOptions, {
             httpPatch("/boards/${boardId}/involvement.json", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
                 put("involvement", kotlinx.serialization.json.JsonPrimitive(body.involvement))
             }), operationName = info.operation)
@@ -275,8 +288,9 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
     /**
      * Marks the caller's notification for the card read. When the caller has no notification for the card, the call succeeds without changing anything.
      * @param cardNumber The card number
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun markCardRead(cardNumber: Long): Unit {
+    suspend fun markCardRead(cardNumber: Long, requestOptions: RequestOptions = RequestOptions.Default): Unit {
         val info = OperationInfo(
             service = "Miscellaneous",
             operation = "MarkCardRead",
@@ -285,7 +299,7 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = cardNumber,
         )
-        request(info, {
+        request(info, requestOptions, {
             httpPost("/cards/${cardNumber}/reading.json", operationName = info.operation)
         }) { Unit }
     }
@@ -293,8 +307,9 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
     /**
      * Marks the caller's notification for the card unread. When the caller has no notification for the card, the call succeeds without changing anything.
      * @param cardNumber The card number
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun markCardUnread(cardNumber: Long): Unit {
+    suspend fun markCardUnread(cardNumber: Long, requestOptions: RequestOptions = RequestOptions.Default): Unit {
         val info = OperationInfo(
             service = "Miscellaneous",
             operation = "MarkCardUnread",
@@ -303,7 +318,7 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = cardNumber,
         )
-        request(info, {
+        request(info, requestOptions, {
             httpDelete("/cards/${cardNumber}/reading.json", operationName = info.operation)
         }) { Unit }
     }
@@ -311,8 +326,9 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
     /**
      * Swaps the column with its left neighbor. Each call moves it again, so it is not idempotent; at the leftmost edge there is no neighbor and the call succeeds without changing anything.
      * @param columnId The column ID
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun moveColumnLeft(columnId: String): Unit {
+    suspend fun moveColumnLeft(columnId: String, requestOptions: RequestOptions = RequestOptions.Default): Unit {
         val info = OperationInfo(
             service = "Miscellaneous",
             operation = "MoveColumnLeft",
@@ -321,7 +337,7 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = columnId,
         )
-        request(info, {
+        request(info, requestOptions, {
             httpPost("/columns/${columnId}/left_position.json", operationName = info.operation)
         }) { Unit }
     }
@@ -329,8 +345,9 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
     /**
      * Swaps the column with its right neighbor. Each call moves it again, so it is not idempotent; at the rightmost edge there is no neighbor and the call succeeds without changing anything.
      * @param columnId The column ID
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun moveColumnRight(columnId: String): Unit {
+    suspend fun moveColumnRight(columnId: String, requestOptions: RequestOptions = RequestOptions.Default): Unit {
         val info = OperationInfo(
             service = "Miscellaneous",
             operation = "MoveColumnRight",
@@ -339,15 +356,16 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = columnId,
         )
-        request(info, {
+        request(info, requestOptions, {
             httpPost("/columns/${columnId}/right_position.json", operationName = info.operation)
         }) { Unit }
     }
 
     /**
      * notificationSettings operation
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun notificationSettings(): NotificationSettings {
+    suspend fun notificationSettings(requestOptions: RequestOptions = RequestOptions.Default): NotificationSettings {
         val info = OperationInfo(
             service = "Miscellaneous",
             operation = "GetNotificationSettings",
@@ -356,7 +374,7 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = null,
         )
-        return request(info, {
+        return request(info, requestOptions, {
             httpGet("/notifications/settings.json", operationName = info.operation)
         }) { body ->
             json.decodeFromString<NotificationSettings>(body)
@@ -366,8 +384,9 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
     /**
      * updateNotificationSettings operation
      * @param body Request body
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun updateNotificationSettings(body: UpdateNotificationSettingsBody): Unit {
+    suspend fun updateNotificationSettings(body: UpdateNotificationSettingsBody, requestOptions: RequestOptions = RequestOptions.Default): Unit {
         val info = OperationInfo(
             service = "Miscellaneous",
             operation = "UpdateNotificationSettings",
@@ -376,7 +395,7 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = null,
         )
-        request(info, {
+        request(info, requestOptions, {
             httpPatch("/notifications/settings.json", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
                 put("bundle_email_frequency", kotlinx.serialization.json.JsonPrimitive(body.bundleEmailFrequency))
             }), operationName = info.operation)
@@ -386,8 +405,9 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
     /**
      * deleteUserAvatar operation
      * @param userId The user ID
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun deleteUserAvatar(userId: String): Unit {
+    suspend fun deleteUserAvatar(userId: String, requestOptions: RequestOptions = RequestOptions.Default): Unit {
         val info = OperationInfo(
             service = "Miscellaneous",
             operation = "DeleteUserAvatar",
@@ -396,7 +416,7 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = userId,
         )
-        request(info, {
+        request(info, requestOptions, {
             httpDelete("/users/${userId}/avatar", operationName = info.operation)
         }) { Unit }
     }
@@ -405,8 +425,9 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
      * createPushSubscription operation
      * @param userId The user ID
      * @param body Request body
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun createPushSubscription(userId: String, body: CreatePushSubscriptionBody): Unit {
+    suspend fun createPushSubscription(userId: String, body: CreatePushSubscriptionBody, requestOptions: RequestOptions = RequestOptions.Default): Unit {
         val info = OperationInfo(
             service = "Miscellaneous",
             operation = "CreatePushSubscription",
@@ -415,7 +436,7 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = userId,
         )
-        request(info, {
+        request(info, requestOptions, {
             httpPost("/users/${userId}/push_subscriptions.json", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
                 put("endpoint", kotlinx.serialization.json.JsonPrimitive(body.endpoint))
                 put("p256dh_key", kotlinx.serialization.json.JsonPrimitive(body.p256dhKey))
@@ -428,8 +449,9 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
      * deletePushSubscription operation
      * @param userId The user ID
      * @param pushSubscriptionId The push subscription ID
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun deletePushSubscription(userId: String, pushSubscriptionId: String): Unit {
+    suspend fun deletePushSubscription(userId: String, pushSubscriptionId: String, requestOptions: RequestOptions = RequestOptions.Default): Unit {
         val info = OperationInfo(
             service = "Miscellaneous",
             operation = "DeletePushSubscription",
@@ -438,7 +460,7 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = userId,
         )
-        request(info, {
+        request(info, requestOptions, {
             httpDelete("/users/${userId}/push_subscriptions/${pushSubscriptionId}", operationName = info.operation)
         }) { Unit }
     }
@@ -447,8 +469,9 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
      * updateUserRole operation
      * @param userId The user ID
      * @param body Request body
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun updateUserRole(userId: String, body: UpdateUserRoleBody): Unit {
+    suspend fun updateUserRole(userId: String, body: UpdateUserRoleBody, requestOptions: RequestOptions = RequestOptions.Default): Unit {
         val info = OperationInfo(
             service = "Miscellaneous",
             operation = "UpdateUserRole",
@@ -457,7 +480,7 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = userId,
         )
-        request(info, {
+        request(info, requestOptions, {
             httpPatch("/users/${userId}/role.json", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
                 put("role", kotlinx.serialization.json.JsonPrimitive(body.role))
             }), operationName = info.operation)

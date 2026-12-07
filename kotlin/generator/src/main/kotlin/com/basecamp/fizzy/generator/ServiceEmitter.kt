@@ -1,6 +1,18 @@
 package com.basecamp.fizzy.generator
 
 /**
+ * The trailing parameter every generated operation takes (basecamp-sdk SPEC §13
+ * "Per-Call Request Options"): the caller's options, carried unread to every
+ * request the call makes. Last, so positional calls written before it existed
+ * keep compiling.
+ */
+internal const val REQUEST_OPTIONS_PARAM = "requestOptions: RequestOptions = RequestOptions.Default"
+
+/** [params] (a comma-separated parameter list, possibly empty) with [REQUEST_OPTIONS_PARAM] appended. */
+internal fun withRequestOptionsParam(params: String): String =
+    if (params.isBlank()) REQUEST_OPTIONS_PARAM else "$params, $REQUEST_OPTIONS_PARAM"
+
+/**
  * Generates Kotlin service classes from parsed operation data.
  */
 class ServiceEmitter(private val api: OpenApiParser) {
@@ -65,10 +77,11 @@ class ServiceEmitter(private val api: OpenApiParser) {
         if (op.queryParams.any { !it.required } || (op.hasPagination && op.returnsArray)) {
             sb.appendLine("     * @param options Optional query parameters and pagination control")
         }
+        sb.appendLine("     * @param requestOptions Per-call options carried to the transport on every request this call makes")
         sb.appendLine("     */")
 
         // Method signature
-        sb.appendLine("    suspend fun ${op.methodName}($params): $returnType {")
+        sb.appendLine("    suspend fun ${op.methodName}(${withRequestOptionsParam(params)}): $returnType {")
 
         appendOperationInfo(sb, op, serviceName)
 
@@ -93,13 +106,13 @@ class ServiceEmitter(private val api: OpenApiParser) {
             val optionsArg = if (hasOptionalQuery) "options?.toPaginationOptions()" else "options"
 
             val paginatedSuffix = if (op.isAccountScoped) "" else "Root"
-            sb.appendLine("        return requestPaginated(info, $optionsArg, {")
+            sb.appendLine("        return requestPaginated(info, $optionsArg, requestOptions, {")
             sb.appendLine("            httpGet$paginatedSuffix($pathWithQuery, operationName = info.operation)")
             sb.appendLine("        }) { body ->")
             sb.appendLine("            json.decodeFromString<List<$entityType>>(body)")
             sb.appendLine("        }")
         } else if (op.returnsVoid) {
-            sb.appendLine("        request(info, {")
+            sb.appendLine("        request(info, requestOptions, {")
             sb.append(generateHttpCall(op, pathWithQuery))
             sb.appendLine("        }) { Unit }")
         } else {
@@ -111,7 +124,7 @@ class ServiceEmitter(private val api: OpenApiParser) {
                 else -> "JsonElement"
             }
 
-            sb.appendLine("        return request(info, {")
+            sb.appendLine("        return request(info, requestOptions, {")
             sb.append(generateHttpCall(op, pathWithQuery))
             sb.appendLine("        }) { body ->")
             sb.appendLine("            json.decodeFromString<$decodeType>(body)")
@@ -165,6 +178,7 @@ class ServiceEmitter(private val api: OpenApiParser) {
         for (q in requiredQuery) parts += "${q.name.snakeToCamelCase()}: ${q.type}? = null"
         if (optionsClass != null) parts += "options: $optionsClass? = null"
         parts += "continuation: String? = null"
+        parts += REQUEST_OPTIONS_PARAM
 
         sb.appendLine("    /**")
         sb.appendLine("     * $description -- one page.")
@@ -194,6 +208,7 @@ class ServiceEmitter(private val api: OpenApiParser) {
         sb.appendLine("     *   an absolute URL on the configured base URL's origin whose path is the one")
         sb.appendLine("     *   this call's path parameters build: a continuation saved from another list,")
         sb.appendLine("     *   operation or account is refused, not read as this one.")
+        sb.appendLine("     * @param requestOptions Per-call options carried to the transport on the request this call makes")
         sb.appendLine("     */")
         sb.appendLine("    suspend fun $name(${parts.joinToString(", ")}): Page<$entityType> {")
         appendOperationInfo(sb, op, serviceName)
@@ -207,7 +222,7 @@ class ServiceEmitter(private val api: OpenApiParser) {
         val suffix = if (op.isAccountScoped) "" else "Root"
 
         val urlBuilder = if (op.isAccountScoped) "accountUrl" else "rootUrl"
-        sb.appendLine("        return requestPage(info, continuation, $urlBuilder($pathExpr), {")
+        sb.appendLine("        return requestPage(info, continuation, $urlBuilder($pathExpr), requestOptions, {")
         for (q in requiredQuery) {
             val camelName = q.name.snakeToCamelCase()
             sb.appendLine("            if ($camelName == null) {")

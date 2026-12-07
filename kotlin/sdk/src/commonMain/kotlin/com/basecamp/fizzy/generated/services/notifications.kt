@@ -15,8 +15,9 @@ class NotificationsService(client: AccountClient) : BaseService(client) {
     /**
      * Lists the caller's notifications. It takes no read/unread filter: the first page holds up to 100 unread notifications followed by a page of read ones, and later pages hold read ones only.
      * @param options Optional query parameters and pagination control
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun list(options: PaginationOptions? = null): ListResult<Notification> {
+    suspend fun list(options: PaginationOptions? = null, requestOptions: RequestOptions = RequestOptions.Default): ListResult<Notification> {
         val info = OperationInfo(
             service = "Notifications",
             operation = "ListNotifications",
@@ -25,7 +26,7 @@ class NotificationsService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = null,
         )
-        return requestPaginated(info, options, {
+        return requestPaginated(info, options, requestOptions, {
             httpGet("/notifications.json", operationName = info.operation)
         }) { body ->
             json.decodeFromString<List<Notification>>(body)
@@ -43,8 +44,9 @@ class NotificationsService(client: AccountClient) : BaseService(client) {
      *   an absolute URL on the configured base URL's origin whose path is the one
      *   this call's path parameters build: a continuation saved from another list,
      *   operation or account is refused, not read as this one.
+     * @param requestOptions Per-call options carried to the transport on the request this call makes
      */
-    suspend fun listPage(continuation: String? = null): Page<Notification> {
+    suspend fun listPage(continuation: String? = null, requestOptions: RequestOptions = RequestOptions.Default): Page<Notification> {
         val info = OperationInfo(
             service = "Notifications",
             operation = "ListNotifications",
@@ -53,7 +55,7 @@ class NotificationsService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = null,
         )
-        return requestPage(info, continuation, accountUrl("/notifications.json"), {
+        return requestPage(info, continuation, accountUrl("/notifications.json"), requestOptions, {
             httpGet("/notifications.json", operationName = info.operation)
         }) { body ->
             json.decodeFromString<List<Notification>>(body)
@@ -63,8 +65,9 @@ class NotificationsService(client: AccountClient) : BaseService(client) {
     /**
      * Marks every unread notification of the caller read. It takes no selection.
      * @param body Request body
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun bulkRead(body: BulkReadNotificationsBody): Unit {
+    suspend fun bulkRead(body: BulkReadNotificationsBody, requestOptions: RequestOptions = RequestOptions.Default): Unit {
         val info = OperationInfo(
             service = "Notifications",
             operation = "BulkReadNotifications",
@@ -73,7 +76,7 @@ class NotificationsService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = null,
         )
-        request(info, {
+        request(info, requestOptions, {
             httpPost("/notifications/bulk_reading.json", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
                 body.notificationIds?.let { put("notification_ids", kotlinx.serialization.json.JsonArray(it.map { kotlinx.serialization.json.JsonPrimitive(it) })) }
             }), operationName = info.operation)
@@ -83,8 +86,9 @@ class NotificationsService(client: AccountClient) : BaseService(client) {
     /**
      * tray operation
      * @param options Optional query parameters and pagination control
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun tray(options: GetNotificationTrayOptions? = null): List<Notification> {
+    suspend fun tray(options: GetNotificationTrayOptions? = null, requestOptions: RequestOptions = RequestOptions.Default): List<Notification> {
         val info = OperationInfo(
             service = "Notifications",
             operation = "GetNotificationTray",
@@ -96,7 +100,7 @@ class NotificationsService(client: AccountClient) : BaseService(client) {
         val qs = buildQueryString(
             "include_read" to options?.includeRead,
         )
-        return request(info, {
+        return request(info, requestOptions, {
             httpGet("/notifications/tray.json" + qs, operationName = info.operation)
         }) { body ->
             json.decodeFromString<List<Notification>>(body)
@@ -106,8 +110,9 @@ class NotificationsService(client: AccountClient) : BaseService(client) {
     /**
      * read operation
      * @param notificationId The notification ID
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun read(notificationId: String): Unit {
+    suspend fun read(notificationId: String, requestOptions: RequestOptions = RequestOptions.Default): Unit {
         val info = OperationInfo(
             service = "Notifications",
             operation = "ReadNotification",
@@ -116,7 +121,7 @@ class NotificationsService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = notificationId,
         )
-        request(info, {
+        request(info, requestOptions, {
             httpPost("/notifications/${notificationId}/reading.json", operationName = info.operation)
         }) { Unit }
     }
@@ -124,8 +129,9 @@ class NotificationsService(client: AccountClient) : BaseService(client) {
     /**
      * unread operation
      * @param notificationId The notification ID
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun unread(notificationId: String): Unit {
+    suspend fun unread(notificationId: String, requestOptions: RequestOptions = RequestOptions.Default): Unit {
         val info = OperationInfo(
             service = "Notifications",
             operation = "UnreadNotification",
@@ -134,7 +140,7 @@ class NotificationsService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = notificationId,
         )
-        request(info, {
+        request(info, requestOptions, {
             httpDelete("/notifications/${notificationId}/reading.json", operationName = info.operation)
         }) { Unit }
     }
