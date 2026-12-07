@@ -16,6 +16,7 @@ import io.ktor.http.Headers
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.encodedPath
 import io.ktor.http.headersOf
 import io.ktor.utils.io.ByteReadChannel
 import kotlinx.coroutines.test.runTest
@@ -211,6 +212,26 @@ class DefaultExecutorStackTest {
             else respond("[]", HttpStatusCode.OK, json)
         }.use { it.execute(request()) }
         assertEquals("$base/12345/boards/all.json", response.url)
+    }
+
+    @Test
+    fun aRelativeLocationResolvesAgainstTheUrlConfigureSent() = runTest {
+        // configure moves only the first hop into another directory on the origin;
+        // the relative Location answered there resolves against that sent URL.
+        val sent = mutableListOf<HttpRequestData>()
+        var runs = 0
+        val options = RequestOptions(configure = { if (++runs == 1) url.encodedPath = "/12345/moved/boards.json" })
+        val response = stack(sent = sent) { n ->
+            if (n == 1) respond("", HttpStatusCode.Found, headersOf(HttpHeaders.Location, "next.json"))
+            else respond("[]", HttpStatusCode.OK, json)
+        }.use {
+            it.execute(ExecutorRequest(
+                OperationInfo(service = "Boards", operation = "ListBoards", resourceType = "board", isMutation = false),
+                HttpMethod.Get, "$base/12345/boards.json", Headers.Empty, null, true, options, RetryPolicy.OPERATION_DEFAULT,
+            ))
+        }
+        assertEquals(listOf("/12345/moved/boards.json", "/12345/moved/next.json"), sent.map { it.url.encodedPath })
+        assertEquals("$base/12345/moved/next.json", response.url)
     }
 
     @Test

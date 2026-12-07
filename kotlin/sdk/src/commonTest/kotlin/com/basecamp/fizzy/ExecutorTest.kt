@@ -482,6 +482,79 @@ class ExecutorTest {
         }
     }
 
+    // -- Walks resolve against the final URL and check the API origin --
+    // (ported from basecamp-sdk's ExecutorTest; fizzy has no localhost carve-out)
+
+    /** An executor answering request n with finals[n] as its final URL and links[n] as its next link. */
+    private fun pages(finals: List<String>, links: List<String>) = Recording { r, n ->
+        status(200, "[$board]", url = finals.getOrNull(n - 1) ?: r.url, link = links.getOrNull(n - 1)?.let { "<$it>; rel=\"next\"" })
+    }
+
+    /** What the default stack throws for a first page whose next link is [target]. */
+    private suspend fun defaultStackRefusal(target: String): Throwable? {
+        val stack = FizzyClient {
+            accessToken("t")
+            baseUrl = base
+            engine = MockEngine {
+                respond("[$board]", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType to listOf("application/json"), HttpHeaders.Link to listOf("<$target>; rel=\"next\"")))
+            }
+        }
+        return try {
+            stack.forAccount("12345").boards.list(); null
+        } catch (e: FizzyException) {
+            e
+        } finally {
+            stack.close()
+        }
+    }
+
+    @Test
+    fun walksResolveAgainstTheFinalUrlAndCheckTheApiOrigin() = runTest {
+        // A relative link resolves against each page's final URL.
+        run {
+            val ex = pages(
+                listOf("$base/12345/moved/first.json", "$base/12345/elsewhere/second.json"),
+                listOf("next.json?page=2", "after.json?page=3"),
+            )
+            client(ex).forAccount("12345").boards.list()
+            assertEquals(3, ex.requests.size)
+            assertEquals("$base/12345/moved/next.json?page=2", ex.requests[1].url)
+            assertEquals("$base/12345/elsewhere/after.json?page=3", ex.requests[2].url)
+        }
+        // An absolute link back to the API origin from a foreign final URL is followed.
+        run {
+            val ex = pages(listOf("https://mirror.example.com/12345/first.json"), listOf("$base/12345/boards.json?page=2"))
+            client(ex).forAccount("12345").boards.list()
+            assertEquals(2, ex.requests.size)
+            assertEquals("$base/12345/boards.json?page=2", ex.requests[1].url)
+        }
+        // A link on the final URL's foreign origin is refused as the default stack refuses it.
+        for (link in listOf("next.json?page=2", "https://mirror.example.com/12345/next.json?page=2")) {
+            val ex = pages(listOf("https://mirror.example.com/12345/first.json"), listOf(link))
+            val thrown = assertFailsWith<FizzyException.Validation>(link) { client(ex).forAccount("12345").boards.list() }
+            val want = defaultStackRefusal("https://mirror.example.com/12345/next.json?page=2")
+            assertTrue(want is FizzyException.Validation, "default stack gave $want")
+            assertEquals(want.message, thrown.message, link)
+            assertEquals(1, ex.requests.size, "$link was never sent")
+        }
+    }
+
+    @Test
+    fun aRelativeNextLinkResolvesAgainstTheExecutorsUrlByRfc3986() = runTest {
+        val page = "$base/12345/boards/9/cards.json"
+        for ((link, expected) in listOf(
+            "cards.json?page=2" to "$page?page=2",
+            "?page=2" to "$page?page=2",
+            "/12345/boards/9/cards.json?page=2" to "$page?page=2",
+            "../8/cards.json?page=2" to "$base/12345/boards/8/cards.json?page=2",
+        )) {
+            val ex = pages(listOf(page), listOf(link))
+            client(ex).forAccount("12345").boards.list()
+            assertEquals(2, ex.requests.size, link)
+            assertEquals(expected, ex.requests[1].url, link)
+        }
+    }
+
     // -- A binary body goes through the executor once --
 
     @Test
