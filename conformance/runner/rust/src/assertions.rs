@@ -252,10 +252,9 @@ fn check_error_field(run: &Run, assertion: &Assertion) -> Result<(), String> {
             }
         }
         "retryable" => {
-            let expected = assertion
-                .expected
-                .as_bool()
-                .ok_or_else(|| format!("expected a boolean, got {}", display(&assertion.expected)))?;
+            let expected = assertion.expected.as_bool().ok_or_else(|| {
+                format!("expected a boolean, got {}", display(&assertion.expected))
+            })?;
             let actual = error.is_retryable();
             if actual == expected {
                 Ok(())
