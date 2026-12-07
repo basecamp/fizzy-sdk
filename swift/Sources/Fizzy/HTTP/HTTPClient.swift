@@ -116,9 +116,13 @@ package final class HTTPClient: Sendable {
             safeInvokeHooks { $0.onRequestStart(info) }
 
             let startTime = CFAbsoluteTimeGetCurrent()
+            // Whether this attempt's end hook ran, so a FizzyError thrown after it
+            // (a refused redirect) does not end the attempt twice.
+            var ended = false
 
             do {
-                let (data, response) = try await transport.data(for: outgoing, requestOptions: requestOptions)
+                let (data, response) = try await transport.data(
+                    for: outgoing, requestOptions: requestOptions.redirecting(from: request, sent: outgoing))
 
                 guard let httpResponse = response as? HTTPURLResponse else {
                     throw FizzyError.network(message: "Invalid response type", cause: nil)
@@ -170,6 +174,7 @@ package final class HTTPClient: Sendable {
                     cache.store(url: url, data: data, etag: etag, headers: bodyHeaders)
                 }
 
+                ended = true
                 safeInvokeHooks {
                     $0.onRequestEnd(info, result: RequestResult(
                         statusCode: httpResponse.statusCode, durationMs: durationMs))
@@ -206,7 +211,16 @@ package final class HTTPClient: Sendable {
             } catch let error as FizzyError {
                 // The transport's own verdict, rethrown — with a .network's
                 // cause projected like a raw failure (SPEC §9), since a
-                // transport wrapping URLSession chains its URLError.
+                // transport wrapping URLSession chains its URLError. One
+                // thrown before a response was read (URLSessionTransport's
+                // refusal of a redirect hop configure moved) ends the
+                // attempt it started, with no status.
+                if !ended {
+                    let durationMs = Int((CFAbsoluteTimeGetCurrent() - startTime) * 1000)
+                    safeInvokeHooks {
+                        $0.onRequestEnd(info, result: RequestResult(statusCode: 0, durationMs: durationMs))
+                    }
+                }
                 throw Self.projectedTransportError(error)
             } catch {
                 // Network-level error. Projected once, before anything
@@ -269,7 +283,8 @@ package final class HTTPClient: Sendable {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await transport.data(for: outgoing, requestOptions: requestOptions)
+            (data, response) = try await transport.data(
+                for: outgoing, requestOptions: requestOptions.redirecting(from: request, sent: outgoing))
         } catch {
             // A follow-up page's URL carries the server's query; the failure
             // propagates as the caller has always seen it, projected.
