@@ -130,9 +130,14 @@ private final class SameOriginRedirectDelegate: NSObject, URLSessionTaskDelegate
     private let lock = NSLock()
     // Guarded by `lock`: the callback runs on the session's delegate queue.
     private var storedRefusal: (any Error)?
+    // Guarded by `lock`: the request the next hop is rebuilt from, advanced on
+    // each hop followed, so a chain of redirects resets what `configure` set on
+    // the hop before, not only on the first request.
+    private var base: RequestOptions.RedirectBase?
 
     init(requestOptions: RequestOptions) {
         self.requestOptions = requestOptions
+        self.base = requestOptions.redirectBase
     }
 
     /// Why a hop was not followed, when `configure` refused it.
@@ -157,11 +162,17 @@ private final class SameOriginRedirectDelegate: NSObject, URLSessionTaskDelegate
             completionHandler(nil)
             return
         }
+        let hop: URLRequest?
         do {
-            completionHandler(try requestOptions.redirectHop(request))
+            hop = try lock.withLock {
+                let (next, nextBase) = try requestOptions.redirectHop(request, from: base)
+                base = nextBase
+                return next
+            }
         } catch {
             lock.withLock { storedRefusal = error }
-            completionHandler(nil)
+            hop = nil
         }
+        completionHandler(hop)
     }
 }

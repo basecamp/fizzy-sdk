@@ -136,8 +136,9 @@ struct RedirectTests {
 
     static let board = #"{"id":"abc123","name":"Board","all_access":true,"created_at":"2026-01-01T00:00:00Z","url":"https://fizzy.do/999/boards/abc123"}"#
 
-    static func ok(_ body: String) -> String {
-        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
+    static func ok(_ body: String, link: String? = nil) -> String {
+        let linkLine = link.map { "Link: \($0)\r\n" } ?? ""
+        return "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\(linkLine)Content-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
     }
 
     static func found(_ location: String) -> String {
@@ -299,10 +300,12 @@ struct RedirectTests {
         let options = RequestOptions { request in
             if request.url?.path.hasSuffix("/moved") == true { request.httpMethod = "DELETE" }
         }
+        let hooks = RequestOptionsTests.StartEnd()
         let client = FizzyClient(
             auth: CookieAuth(sessionToken: "session-secret"),
             userAgent: "redirect-tests/1.0",
-            config: FizzyConfig(baseURL: api.origin)
+            config: FizzyConfig(baseURL: api.origin),
+            hooks: hooks
         )
         let message = await Self.usageMessage {
             _ = try await client.boards.get(accountId: "999", boardId: "abc123", requestOptions: options)
@@ -310,6 +313,77 @@ struct RedirectTests {
 
         #expect(api.requests.count == 1, "followed: \(api.requests)")
         #expect(message == "RequestOptions.configure may not change the request's method")
+        // The attempt that started ends, though no response was read.
+        #expect(hooks.counts == (1, 1))
+    }
+
+    /// Each hop of a chain starts from the SDK's request, not from the hop before:
+    /// a header `configure` set on the second request only is not on the third.
+    @Test("Every hop of a same-origin redirect chain is rebuilt from the SDK's request")
+    func rebuildsEveryHopOfAChain() async throws {
+        let api = try Listener { head in
+            if head.hasPrefix("GET /999/boards/abc123 ") { return Self.found("/999/boards/moved") }
+            if head.hasPrefix("GET /999/boards/moved ") { return Self.found("/999/boards/final") }
+            return Self.ok(Self.board)
+        }
+        defer { api.stop() }
+
+        let seen = Seen()
+        let options = RequestOptions { request in
+            seen.record(request.url)
+            request.addValue("\(request.httpMethod ?? "GET") \(request.url?.path ?? "")", forHTTPHeaderField: "X-Stamp")
+            if request.url?.path.hasSuffix("/moved") == true {
+                request.setValue("second-only", forHTTPHeaderField: "X-Second")
+            }
+        }
+        let client = FizzyClient(
+            auth: CookieAuth(sessionToken: "session-secret"),
+            userAgent: "redirect-tests/1.0",
+            config: FizzyConfig(baseURL: api.origin)
+        )
+        _ = try await client.boards.get(accountId: "999", boardId: "abc123", requestOptions: options)
+
+        let requests = api.requests
+        try #require(requests.count == 3, "\(requests)")
+        #expect(seen.paths == ["/999/boards/abc123", "/999/boards/moved", "/999/boards/final"])
+        #expect(requests.map { Self.header("X-Stamp", in: $0) } == [
+            "GET /999/boards/abc123", "GET /999/boards/moved", "GET /999/boards/final",
+        ])
+        #expect(Self.header("X-Second", in: requests[1]) == "second-only")
+        #expect(Self.header("X-Second", in: requests[2]) == nil)
+    }
+
+    /// A walk's follow-up page is sent through the same transport entry point: a
+    /// redirect on it is followed with `configure` over the hop's own URL.
+    @Test("A redirect on a walk's next page gets configure again")
+    func reappliesRequestOptionsOnANextPageHop() async throws {
+        let api = try Listener { head in
+            if head.hasPrefix("GET /999/boards.json?page=2 ") { return Self.found("/999/boards.json?page=3") }
+            if head.hasPrefix("GET /999/boards.json?page=3 ") { return Self.ok("[\(Self.board)]") }
+            return Self.ok("[\(Self.board)]", link: "</999/boards.json?page=2>; rel=\"next\"")
+        }
+        defer { api.stop() }
+
+        let seen = Seen()
+        let options = RequestOptions { request in
+            seen.record(request.url)
+            let target = [request.url?.path, request.url?.query].compactMap { $0 }.joined(separator: "?")
+            request.addValue(target, forHTTPHeaderField: "X-Stamp")
+        }
+        let client = FizzyClient(
+            auth: CookieAuth(sessionToken: "session-secret"),
+            userAgent: "redirect-tests/1.0",
+            config: FizzyConfig(baseURL: api.origin)
+        )
+        let boards = try await client.boards.list(accountId: "999", requestOptions: options)
+
+        #expect(boards.count == 2)
+        let requests = api.requests
+        try #require(requests.count == 3, "\(requests)")
+        #expect(requests.map { Self.header("X-Stamp", in: $0) } == [
+            "/999/boards.json", "/999/boards.json?page=2", "/999/boards.json?page=3",
+        ])
+        #expect(seen.paths.count == 3)
     }
 
     @Test("A same-origin redirect carrying userinfo is refused, the userinfo unnamed")

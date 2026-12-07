@@ -195,15 +195,17 @@ public struct RequestOptions: Sendable {
 
     /// A same-origin redirect hop, sent as the first request was: URLSession's
     /// next request with every header the caller's headers or `configure` set,
-    /// changed or removed on the first one put back as the SDK had it, then the
-    /// caller's headers, then `configure` with its origin and method checks. So
-    /// `configure` never sees its own previous edit, and a header it derives
-    /// from the URL is the hop's. A header the transport added before URLSession
-    /// sent the first request stays. Throws `usage` as ``configured(_:)`` does.
-    func redirectHop(_ next: URLRequest) throws -> URLRequest {
-        guard !headers.isEmpty || configure != nil else { return next }
+    /// changed or removed on the previous request put back as the SDK had it,
+    /// then the caller's headers, then `configure` with its origin and method
+    /// checks. So `configure` never sees its own previous edit, and a header it
+    /// derives from the URL is the hop's. A header the transport added before
+    /// URLSession sent the first request stays. Returns the hop and the base the
+    /// next hop starts from (nil for empty options, whose hops are sent as
+    /// URLSession built them). Throws `usage` as ``configured(_:)`` does.
+    func redirectHop(_ next: URLRequest, from base: RedirectBase?) throws -> (request: URLRequest, base: RedirectBase?) {
+        guard !headers.isEmpty || configure != nil else { return (next, nil) }
         var hop = next
-        if let base = redirectBase {
+        if let base {
             for (name, value) in base.sent.allHTTPHeaderFields ?? [:]
             where base.sdkRequest.value(forHTTPHeaderField: name) != value {
                 hop.setValue(base.sdkRequest.value(forHTTPHeaderField: name), forHTTPHeaderField: name)
@@ -213,8 +215,10 @@ public struct RequestOptions: Sendable {
                 hop.setValue(value, forHTTPHeaderField: name)
             }
         }
+        let rebuilt = hop
         applyHeaders(to: &hop)
-        return try configured(hop)
+        let sent = try configured(hop)
+        return (sent, RedirectBase(sdkRequest: rebuilt, sent: sent))
     }
 
     /// `configure`, with its origin and method checks, over a request that
