@@ -199,6 +199,12 @@ internal class FizzyHttpClient(
         try {
             response = send()
         } catch (e: CancellationException) {
+            // Cancellation ends the attempt too: one onRequestEnd per start.
+            hooks.safeOnRequestEnd(info, RequestResult(
+                statusCode = 0,
+                duration = (currentTimeMillis() - startTime).millisToDuration(),
+                error = e,
+            ))
             throw e
         } catch (e: CallerCodeFailure) {
             throw callerFailureEnded(info, startTime, e)
@@ -320,6 +326,12 @@ internal class FizzyHttpClient(
         try {
             response = requestBinary(method, url, data, contentType, requestOptions)
         } catch (e: CancellationException) {
+            // Cancellation ends the attempt too: one onRequestEnd per start.
+            hooks.safeOnRequestEnd(info, RequestResult(
+                statusCode = 0,
+                duration = (currentTimeMillis() - startTime).millisToDuration(),
+                error = e,
+            ))
             throw e
         } catch (e: CallerCodeFailure) {
             throw callerFailureEnded(info, startTime, e)
