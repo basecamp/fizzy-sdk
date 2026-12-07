@@ -273,9 +273,11 @@ class ExecutorTest {
     }
 
     @Test
-    fun anEmptyFinalUrlIsNone() = runTest {
-        val boards = client(Recording { _, _ -> status(200, "[$board]", url = "") }).forAccount("12345").boards.list()
-        assertEquals(1, boards.size)
+    fun anEmptyFinalUrlIsNoneAndALinkResolvesAgainstTheRequest() = runTest {
+        val ex = Recording { _, n -> status(200, "[$board]", url = "", link = if (n == 1) "<?page=2>; rel=\"next\"" else null) }
+        val boards = client(ex).forAccount("12345").boards.list()
+        assertEquals(2, boards.size)
+        assertEquals("$base/12345/boards.json?page=2", ex.requests[1].url)
     }
 
     // -- Typed outcomes --
