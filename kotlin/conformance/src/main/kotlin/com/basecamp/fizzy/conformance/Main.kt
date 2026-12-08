@@ -1016,6 +1016,13 @@ fun checkAssertion(
                         return AssertResult.FAIL
                     }
                 }
+                // The error's own message, exactly: errorMessage only checks containment.
+                "message" -> {
+                    if (err.message != expected) {
+                        println("    ASSERT FAIL [errorField.message]: expected \"$expected\", got \"${err.message}\"")
+                        return AssertResult.FAIL
+                    }
+                }
                 else -> {
                     println("    ASSERT FAIL [errorField]: unknown field path \"${a.path}\"")
                     return AssertResult.FAIL

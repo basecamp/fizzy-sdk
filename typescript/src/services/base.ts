@@ -522,7 +522,11 @@ export abstract class BaseService {
       return error;
     }
     const requestId = response.headers.get("X-Request-Id") ?? undefined;
-    return errorFromResponse(response, requestId);
+    // openapi-fetch has already read an error's body into `error`. A 422's
+    // message is built from that body, so hand it over; other statuses keep
+    // the message they have always had.
+    const readBody = response.status === 422 && response.bodyUsed ? error : undefined;
+    return errorFromResponse(response, requestId, readBody);
   }
 }
 

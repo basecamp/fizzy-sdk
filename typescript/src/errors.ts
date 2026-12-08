@@ -43,6 +43,8 @@ export interface FizzyErrorOptions {
   retryAfter?: number;
   /** Request ID from the server for debugging */
   requestId?: string;
+  /** The response body of a 422, as received (see {@link FizzyError.body}) */
+  body?: string;
 }
 
 const EXIT_CODES: Record<ErrorCode, number> = {
@@ -142,6 +144,12 @@ export class FizzyError extends Error {
   readonly retryable: boolean;
   readonly retryAfter?: number;
   readonly requestId?: string;
+  /**
+   * The response body of a 422: Fizzy describes the fields it objected to
+   * there, as Rails' `{"field": ["message", ...]}`. Undefined for every other
+   * error, and for a 422 with an empty body.
+   */
+  readonly body?: string;
   declare readonly cause?: Error;
 
   constructor(code: ErrorCode, message: string, options?: FizzyErrorOptions) {
@@ -153,6 +161,9 @@ export class FizzyError extends Error {
     this.retryable = options?.retryable ?? false;
     this.retryAfter = options?.retryAfter;
     this.requestId = options?.requestId;
+    if (options?.body !== undefined) {
+      this.body = options.body;
+    }
 
     if (options?.cause) {
       this.cause = options.cause;
@@ -248,10 +259,16 @@ export const Errors = {
 
 /**
  * Creates a FizzyError from an HTTP response.
+ *
+ * `readBody` is the body when something already read it off `response`, as
+ * openapi-fetch does for an error (the text, parsed as JSON where it parses);
+ * a parsed body is re-serialized, so a 422's {@link FizzyError.body} is then
+ * its compact JSON rather than the bytes as sent.
  */
 export async function errorFromResponse(
   response: Response,
-  requestId?: string
+  requestId?: string,
+  readBody?: unknown
 ): Promise<FizzyError> {
   const httpStatus = response.status;
   const retryAfter = parseRetryAfter(response.headers.get("Retry-After"));
@@ -259,8 +276,19 @@ export async function errorFromResponse(
   let message = response.statusText || "Request failed";
   let hint: string | undefined;
 
+  let text = "";
+  if (readBody !== undefined) {
+    text = typeof readBody === "string" ? readBody : JSON.stringify(readBody);
+  } else {
+    try {
+      text = await response.text();
+    } catch {
+      // Body could not be read
+    }
+  }
+
   try {
-    const body = await response.json();
+    const body: unknown = JSON.parse(text);
     if (typeof body === "object" && body !== null) {
       if ("error" in body && typeof body.error === "string") {
         message = truncateErrorMessage(body.error);
@@ -289,8 +317,14 @@ export async function errorFromResponse(
         requestId,
       });
     case 400:
-    case 422:
       return new FizzyError("validation", message, { httpStatus, hint, requestId });
+    case 422:
+      return new FizzyError("validation", truncateErrorMessage(validationMessage(text)), {
+        httpStatus,
+        hint,
+        requestId,
+        ...(text !== "" ? { body: text } : {}),
+      });
     case 504:
       // A 504 answering only-if-cached is RFC 9111's "nothing stored", not a
       // gateway failure: the request asked not to reach the origin, so a
@@ -347,4 +381,60 @@ export function isFizzyError(error: unknown): error is FizzyError {
  */
 export function isErrorCode(error: unknown, code: ErrorCode): error is FizzyError {
   return isFizzyError(error) && error.code === code;
+}
+
+/**
+ * The message for a 422. Fizzy answers one with `{"error": "..."}`, or with
+ * Rails' per-field errors, `{"avatar": ["must be a JPEG, PNG, GIF, or WebP
+ * image"]}` (Fizzy's docs/api/README.md, "Error Responses"). The message is
+ * the server's own non-empty `error` string, then its `message` string;
+ * failing those, the field errors, each `field: message, message`, joined
+ * with `; ` in sorted key order (code point order, as every SDK sorts, so
+ * the message does not depend on how a JSON parser orders keys); failing that,
+ * "Validation failed". A field's value counts when it is a non-empty string
+ * or a list of strings (empty strings and nulls dropped); any other value,
+ * including a `message` or `error` that is not a string, is skipped as a
+ * message, though a list-valued one is rendered as a field like any other.
+ */
+function validationMessage(text: string): string {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return "Validation failed";
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    return "Validation failed";
+  }
+  const body = parsed as Record<string, unknown>;
+  if (typeof body.error === "string" && body.error !== "") return body.error;
+  if (typeof body.message === "string" && body.message !== "") return body.message;
+  const parts: string[] = [];
+  for (const field of Object.keys(body).sort(compareCodePoints)) {
+    const messages = fieldMessages(body[field]);
+    if (messages.length > 0) parts.push(`${field}: ${messages.join(", ")}`);
+  }
+  return parts.length > 0 ? parts.join("; ") : "Validation failed";
+}
+
+/** A field's messages: one non-empty string, or a list of strings and nulls. */
+function fieldMessages(value: unknown): string[] {
+  if (typeof value === "string") return value === "" ? [] : [value];
+  if (!Array.isArray(value)) return [];
+  if (!value.every((m) => typeof m === "string" || m === null)) return [];
+  return value.filter((m): m is string => typeof m === "string" && m !== "");
+}
+
+/**
+ * Orders strings by code point, the order Go, Ruby and Rust give a byte-wise
+ * UTF-8 sort, where the default sort compares UTF-16 code units.
+ */
+function compareCodePoints(a: string, b: string): number {
+  const x = Array.from(a);
+  const y = Array.from(b);
+  for (let i = 0; i < Math.min(x.length, y.length); i++) {
+    const d = x[i]!.codePointAt(0)! - y[i]!.codePointAt(0)!;
+    if (d !== 0) return d;
+  }
+  return x.length - y.length;
 }

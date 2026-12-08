@@ -31,6 +31,40 @@ change to compile.
   `Record<string, string>`, Ruby `Hash`, Swift `[String: String]`, Kotlin `JsonObject`,
   Rust `BTreeMap<String, String>`). Send every entry on the PUT to `direct_upload.url`.
 
+||||||| parent of 8890de1 (Bring every SDK's 422 message and body to Go's)
+
+## A 422's message names the fields Fizzy rejected, in every SDK
+
+A 422 (`validation`) now has the same message in all six SDKs: the server's own non-empty
+`error` string, then its `message` string; failing those, Rails' per-field errors
+(`{"avatar": ["must be a JPEG, PNG, GIF, or WebP image"]}`), each written
+`field: message, message` and joined with `; ` in sorted key order; failing that,
+`Validation failed`. A list-valued `message` is read as a field. Each SDK still cuts the
+message to its usual 500. A 400 is unchanged.
+
+The 422's response body is kept on the error for a caller that wants the fields as data:
+
+- **Go.** `Error.Body` (`string`), empty for every other error and for a 422 over
+  `MaxErrorBodyBytes`.
+- **TypeScript.** `FizzyError.body` (`string | undefined`). Through a service call it is
+  the body openapi-fetch parsed, re-serialized as compact JSON. Code that matched a 422's
+  message against the status text (`"Unprocessable Entity"`) now sees the rendered message.
+- **Ruby.** `ValidationError#body`. A 422 whose `error` or `message` was a list used to
+  raise `NoMethodError`; it is now a `ValidationError`.
+- **Kotlin.** `FizzyException.Validation.body`, a new last constructor parameter with a
+  default, so existing calls compile. A 422 whose body had both strings used to take
+  `message` over `error`; `error` now wins.
+- **Swift.** `FizzyError.body`, backed by a new last associated value on
+  `.validation(message:httpStatus:hint:requestId:body:)`, which defaults to `nil` when you
+  build one. A pattern that binds `.validation`'s values positionally needs a fifth:
+  `case .validation(let message, _, _, _)` becomes `case .validation(let message, _, _, _, _)`.
+  `case .validation:` is unchanged.
+- **Rust.** `Error::body()` already held it. A 422's `message()` used to be the fixed
+  `"Validation failed"` with the server's text as the `hint()`, so `to_string()` read
+  `Validation failed: Name can't be blank`. The rendered text is now the `message()`, a 422
+  carries no hint, and `to_string()` reads `Name can't be blank`. A 422 body with both
+  strings used to take `message` over `error`; `error` now wins.
+
 ## Cancellation, construction and cookies (executor follow-ups)
 
 - **TypeScript.** A `client.raw` call's `signal` reaches an app executor as

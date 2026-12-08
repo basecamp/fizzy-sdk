@@ -1225,8 +1225,9 @@ func NewWebhooksService(client *AccountClient) *WebhooksService {
 // Rails' per-field errors, {"avatar": ["must be a JPEG, PNG, GIF, or WebP
 // image"]} (Fizzy's docs/api/README.md, "Error Responses"). The message is the
 // server's own "error" or "message" string; failing that, the field errors,
-// each "field: message, message", joined with "; " in field order; failing
-// that, "Validation failed". Body keeps the answer for a caller that wants the
+// each "field: message, message", joined with "; " in sorted key order (byte
+// order, as every SDK sorts, so the message does not depend on the order a
+// body lists its fields in); failing that, "Validation failed". Body keeps the answer for a caller that wants the
 // fields themselves, as the Rust SDK's Error::body does.
 func validationError(body []byte, requestID string) *Error {
 	msg := "Validation failed"
@@ -1257,8 +1258,8 @@ func jsonString(raw json.RawMessage) string {
 }
 
 // fieldErrors renders Rails' {"field": ["message", ...]} errors, a field whose
-// value is one string included, in field order. Values of any other shape are
-// left to Body.
+// value is one string included, in sorted key order. Empty strings and nulls in
+// a list are dropped; values of any other shape are left to Body.
 func fieldErrors(parsed map[string]json.RawMessage) string {
 	fields := make([]string, 0, len(parsed))
 	for field := range parsed {

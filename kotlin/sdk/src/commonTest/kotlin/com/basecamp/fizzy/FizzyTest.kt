@@ -4,6 +4,7 @@ import com.basecamp.fizzy.generated.boards
 import com.basecamp.fizzy.generated.columns
 import com.basecamp.fizzy.generated.identity
 import com.basecamp.fizzy.generated.pins
+import com.basecamp.fizzy.generated.services.CreateBoardBody
 import com.basecamp.fizzy.generated.services.UpdateMyTimezoneBody
 import com.basecamp.fizzy.http.FizzyHttpClient
 import io.ktor.client.engine.mock.*
@@ -157,6 +158,51 @@ class FizzyTest {
     @Test
     fun testFromHttpStatus422() {
         assertIs<FizzyException.Validation>(FizzyException.fromHttpStatus(422))
+    }
+
+    /** The body-to-message table every SDK's unit tests share. */
+    @Test
+    fun testValidationMessageTable() {
+        val cases = listOf(
+            "{\"title\":[\"can't be blank\",\"is too short\"],\"avatar\":[\"must be a JPEG, PNG, GIF, or WebP image\"]}" to "avatar: must be a JPEG, PNG, GIF, or WebP image; title: can't be blank, is too short",
+            "{\"error\":\"Name can't be blank\"}" to "Name can't be blank",
+            "{\"message\":\"Name can't be blank\",\"name\":[\"blank\"]}" to "Name can't be blank",
+            "{\"error\":\"first\",\"message\":\"second\"}" to "first",
+            "{\"message\":[\"can't be blank\"]}" to "message: can't be blank",
+            "{\"error\":\"\",\"name\":\"is taken\"}" to "name: is taken",
+            "{\"error\":3,\"title\":[\"a\",3],\"name\":[\"b\",null,\"\"]}" to "name: b",
+            "" to "Validation failed",
+            "not json" to "Validation failed",
+            "{}" to "Validation failed",
+            "{\"base\":[]}" to "Validation failed",
+            "{\"count\":3}" to "Validation failed",
+            "[]" to "Validation failed",
+            "null" to "Validation failed",
+        )
+        for ((body, want) in cases) {
+            assertEquals(want, FizzyException.validationMessage(body), "body $body")
+        }
+    }
+
+    @Test
+    fun test422KeepsFieldErrorsAndBody() = runTest {
+        val body = """{"title":["can't be blank"],"avatar":["is invalid"]}"""
+        val engine = MockEngine {
+            respond(body, HttpStatusCode.UnprocessableEntity, headersOf(HttpHeaders.ContentType, "application/json"))
+        }
+        val client = FizzyClient(
+            authStrategy = BearerAuth(StaticTokenProvider("test-token")),
+            config = FizzyConfig(baseUrl = "https://fizzy.do", userAgent = "test/1.0", timeout = Duration.INFINITE),
+            hooks = NoopHooks,
+            engine = engine,
+            externalHttpClient = null,
+        )
+        val e = assertFailsWith<FizzyException.Validation> {
+            client.forAccount("999").boards.create(CreateBoardBody(name = ""))
+        }
+        assertEquals("avatar: is invalid; title: can't be blank", e.message)
+        assertEquals(body, e.body)
+        client.close()
     }
 
     @Test

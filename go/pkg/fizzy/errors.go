@@ -60,7 +60,8 @@ type Error struct {
 	// Body is the response body of a 422: Fizzy describes the fields it
 	// objected to there, as Rails' {"field": ["message", ...]}. Empty for
 	// every other error, and for a 422 whose body exceeds MaxErrorBodyBytes,
-	// which is not read (as the Rust SDK's Error::body is None for one). A
+	// which is not read: a cut body is not JSON and names no field. (Rust's
+	// Error::body keeps such a body's first MAX_ERROR_BODY_BYTES instead.) A
 	// string, not []byte, so Error stays comparable.
 	Body string
 }

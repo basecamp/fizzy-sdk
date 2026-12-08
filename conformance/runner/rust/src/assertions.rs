@@ -263,6 +263,16 @@ fn check_error_field(run: &Run, assertion: &Assertion) -> Result<(), String> {
                 Err(format!("expected retryable {expected}, got {actual}"))
             }
         }
+        // The error's own message, exactly: errorMessage only checks containment.
+        "message" => {
+            let expected = expected_string(assertion)?;
+            let actual = error.message();
+            if actual == expected {
+                Ok(())
+            } else {
+                Err(format!("expected message {expected:?}, got {actual:?}"))
+            }
+        }
         field => Err(format!("unknown error field {field:?}")),
     }
 }

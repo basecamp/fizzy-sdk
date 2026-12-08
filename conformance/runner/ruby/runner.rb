@@ -861,6 +861,15 @@ class ConformanceRunner
             else
               true
             end
+          when "message"
+            # The error's own message, exactly: errorMessage only checks containment.
+            actual = error.message
+            if actual != expected
+              puts "    ASSERT FAIL [errorField.message]: expected #{expected.inspect}, got #{actual.inspect}"
+              false
+            else
+              true
+            end
           else
             puts "    ASSERT FAIL [errorField]: unknown field path #{path.inspect}"
             false

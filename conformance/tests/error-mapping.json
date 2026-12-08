@@ -72,9 +72,120 @@
     ],
     "assertions": [
       { "type": "errorCode", "expected": "validation" },
+      { "type": "errorField", "path": "message", "expected": "Name can't be blank" },
       { "type": "requestCount", "expected": 1 }
     ],
     "tags": ["errors"]
+  },
+  {
+    "name": "422 field errors become the message, fields sorted by name",
+    "description": "Rails' per-field errors with no error or message string: each field rendered 'field: msg, msg', joined with '; ', fields in sorted (ordinal) key order whatever order the body lists them in.",
+    "operation": "CreateBoard",
+    "method": "POST",
+    "path": "/{accountId}/boards.json",
+    "pathParams": { "accountId": "999" },
+    "requestBody": { "name": "" },
+    "mockResponses": [
+      {
+        "status": 422,
+        "headers": { "Content-Type": "application/json", "X-Request-Id": "req-422" },
+        "body": { "title": ["can't be blank", "is too short"], "avatar": ["must be a JPEG, PNG, GIF, or WebP image"] }
+      }
+    ],
+    "assertions": [
+      { "type": "errorCode", "expected": "validation" },
+      { "type": "errorField", "path": "message", "expected": "avatar: must be a JPEG, PNG, GIF, or WebP image; title: can't be blank, is too short" },
+      { "type": "requestCount", "expected": 1 }
+    ],
+    "tags": ["errors", "validation"]
+  },
+  {
+    "name": "422 error string wins over message and fields",
+    "description": "A non-empty error string is the message, ahead of a message string and any field errors.",
+    "operation": "CreateBoard",
+    "method": "POST",
+    "path": "/{accountId}/boards.json",
+    "pathParams": { "accountId": "999" },
+    "requestBody": { "name": "" },
+    "mockResponses": [
+      {
+        "status": 422,
+        "headers": { "Content-Type": "application/json", "X-Request-Id": "req-422" },
+        "body": { "name": ["is invalid"], "message": "second", "error": "Name can't be blank" }
+      }
+    ],
+    "assertions": [
+      { "type": "errorCode", "expected": "validation" },
+      { "type": "errorField", "path": "message", "expected": "Name can't be blank" },
+      { "type": "requestCount", "expected": 1 }
+    ],
+    "tags": ["errors", "validation"]
+  },
+  {
+    "name": "422 message string wins over fields",
+    "description": "With no error string, a non-empty message string is the message, ahead of field errors.",
+    "operation": "CreateBoard",
+    "method": "POST",
+    "path": "/{accountId}/boards.json",
+    "pathParams": { "accountId": "999" },
+    "requestBody": { "name": "" },
+    "mockResponses": [
+      {
+        "status": 422,
+        "headers": { "Content-Type": "application/json", "X-Request-Id": "req-422" },
+        "body": { "name": ["is invalid"], "message": "Name can't be blank" }
+      }
+    ],
+    "assertions": [
+      { "type": "errorCode", "expected": "validation" },
+      { "type": "errorField", "path": "message", "expected": "Name can't be blank" },
+      { "type": "requestCount", "expected": 1 }
+    ],
+    "tags": ["errors", "validation"]
+  },
+  {
+    "name": "422 list-valued message is read as a field",
+    "description": "A message key whose value is a list is a Rails field named message, not the server's message.",
+    "operation": "CreateBoard",
+    "method": "POST",
+    "path": "/{accountId}/boards.json",
+    "pathParams": { "accountId": "999" },
+    "requestBody": { "name": "" },
+    "mockResponses": [
+      {
+        "status": 422,
+        "headers": { "Content-Type": "application/json", "X-Request-Id": "req-422" },
+        "body": { "message": ["can't be blank"], "board": ["must exist"] }
+      }
+    ],
+    "assertions": [
+      { "type": "errorCode", "expected": "validation" },
+      { "type": "errorField", "path": "message", "expected": "board: must exist; message: can't be blank" },
+      { "type": "requestCount", "expected": 1 }
+    ],
+    "tags": ["errors", "validation"]
+  },
+  {
+    "name": "422 with no usable message says Validation failed",
+    "description": "An object with no error or message string and no string or list-of-strings fields: the message is 'Validation failed'.",
+    "operation": "CreateBoard",
+    "method": "POST",
+    "path": "/{accountId}/boards.json",
+    "pathParams": { "accountId": "999" },
+    "requestBody": { "name": "" },
+    "mockResponses": [
+      {
+        "status": 422,
+        "headers": { "Content-Type": "application/json", "X-Request-Id": "req-422" },
+        "body": { "count": 3, "base": [] }
+      }
+    ],
+    "assertions": [
+      { "type": "errorCode", "expected": "validation" },
+      { "type": "errorField", "path": "message", "expected": "Validation failed" },
+      { "type": "requestCount", "expected": 1 }
+    ],
+    "tags": ["errors", "validation"]
   },
   {
     "name": "429 maps to rate_limit error and is retryable",
