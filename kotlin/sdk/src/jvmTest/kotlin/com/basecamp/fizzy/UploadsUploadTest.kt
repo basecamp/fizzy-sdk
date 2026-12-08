@@ -470,6 +470,21 @@ class UploadsUploadTest {
     }
 
     @Test
+    fun aStreamLongerOnSendSendsExactlyTheHashedLength() = runTest {
+        val (client, sent) = scripted()
+        var opens = 0
+        val body = RequestBody.stream("text/plain", 12) {
+            opens++
+            ByteReadChannel(if (opens <= 2) data else data + "and more".encodeToByteArray())
+        }
+        val file = client.forAccount("9").uploads.upload(body, "hello.txt")
+        assertEquals(12L, file.byteSize)
+        assertEquals(2, sent.size)
+        assertEquals(12L, sent[1].contentLength)
+        assertContentEquals(data, sent[1].body)
+    }
+
+    @Test
     fun anUnreadableFileIsRefusedBeforeAnyRequest() = runTest {
         val (client, sent) = scripted()
         assertFailsWith<FizzyException.Usage> { client.forAccount("9").uploads.uploadFile("/nonexistent/x.png") }

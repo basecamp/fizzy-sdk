@@ -56,9 +56,11 @@ typealias UploadProgress = (sent: Long, total: Long) -> Unit
  * [requestOptions]), never redirected, firing no request hooks, resent on a
  * network error, 429, 502, 503 or 504 under the client's retry settings. The
  * PUT runs on a client of the SDK's own ([FizzyClientBuilder.storageEngine]),
- * and each attempt is checked against the hashed length and Content-MD5 as it
- * is sent: a source that gives other bytes fails as usage before its last
- * bytes go, and is not resent.
+ * and each attempt sends exactly the hashed number of bytes, from the first.
+ * The storage service checks them against the Content-Length and Content-MD5
+ * the create signed, so a source changed since its hash is refused there (a
+ * 422 from Disk, with its hint; a 400 from S3). A source that ends early or
+ * cannot be read fails as usage, and is not resent.
  *
  * On a failed PUT the created blob is left unattached, and Active Storage
  * purges it; start a new upload. The URL expires (on Fizzy, after a period its
@@ -135,6 +137,11 @@ suspend fun UploadsService.upload(
  * expires: store a [PreparedUpload] as you would a credential, and once the
  * storage service refuses it as expired (403 or 404), prepare a new one.
  *
+ * Its [PreparedUpload.signedId] names the blob before any byte is sent: keep the
+ * file unchanged until its PUT has answered, and once a PUT has answered 2xx,
+ * never send that prepared upload again (a resend of a changed file can replace
+ * the stored one and then be refused, losing both).
+ *
  * @throws FizzyException.Usage if the file cannot be read or [filename] is
  *   blank, before any request; for a `direct_upload.url` it would refuse to send to.
  */
@@ -187,7 +194,7 @@ suspend fun UploadsService.sendPreparedUpload(
             "The file changed size since its upload was prepared (${prepared.byteSize} bytes, now $size); start a new upload"
         )
     }
-    client.putToStorage(prepared.url, headers, RequestBody.file(prepared.filePath, prepared.contentType), size, prepared.checksum, onProgress)
+    client.putToStorage(prepared.url, headers, RequestBody.file(prepared.filePath, prepared.contentType), size, onProgress)
     return prepared.uploadedFile
 }
 
@@ -247,7 +254,7 @@ class PreparedUpload internal constructor(
     /** The local file the PUT sends. */
     @SerialName("file_path") val filePath: String,
     @SerialName("byte_size") val byteSize: Long,
-    /** The file's Content-MD5 as hashed before the create: what the PUT must send. */
+    /** The file's Content-MD5 as hashed before the create, which the storage service checks the PUT's bytes against. */
     val checksum: String,
     @SerialName("content_type") val contentType: String,
     val filename: String,
@@ -309,7 +316,7 @@ private suspend fun UploadsService.uploadBody(
     val md5 = hashForUpload(body, size)
     val created = createDirect(CreateDirectUploadBody(DirectUploadBlob(filename, type, size, md5)), requestOptions)
     val target = storageTarget(created)
-    client.putToStorage(target.url, target.headers, body, size, md5, onProgress)
+    client.putToStorage(target.url, target.headers, body, size, onProgress)
     return uploadedFile(created, filename, type, size)
 }
 
@@ -493,20 +500,21 @@ private const val CHUNK = 64 * 1024
 private class StorageAnswer(val status: Int, val retryAfter: String?)
 
 /**
- * PUTs [body] ([size] bytes exactly, whose Content-MD5 is [md5]) to [url] with [headers], on the client's
+ * PUTs [body] ([size] bytes exactly) to [url] with [headers], on the client's
  * storage transport ([FizzyClient.withStorageClient]): no executor, no auth
  * strategy, no caller options, no hooks, no redirect. Each attempt reopens the
  * body from its first byte and sends the same headers; a network error, 429,
  * 502, 503 or 504 is resent under the client's retry settings (its attempt
  * cap, base delay and exponential backoff, a Retry-After in seconds replacing
- * the computed wait). No error renders more of [url] than its origin.
+ * the computed wait). A 2xx is success: the storage service checked the bytes
+ * against the length and Content-MD5 the create signed. No error renders more
+ * of [url] than its origin.
  */
 internal suspend fun FizzyClient.putToStorage(
     url: String,
     headers: List<Pair<String, String>>,
     body: RequestBody,
     size: Long,
-    md5: String,
     onProgress: UploadProgress?,
 ) {
     val origin = displayOrigin(url)
@@ -514,7 +522,8 @@ internal suspend fun FizzyClient.putToStorage(
     withStorageClient { http ->
         var attempt = 1
         while (true) {
-            val state = AttemptState()
+            // This attempt's own: a body failure never outlives the attempt it failed.
+            val sourceFailure = SourceFailure()
             var failure: Exception? = null
             val answer: StorageAnswer? = try {
                 http.prepareRequest(url) {
@@ -525,32 +534,25 @@ internal suspend fun FizzyClient.putToStorage(
                     if (headers.none { it.first.equals(HttpHeaders.UserAgent, ignoreCase = true) }) {
                         this.headers[HttpHeaders.UserAgent] = config.userAgent
                     }
-                    setBody(StorageBody(body, size, md5, onProgress, state))
+                    setBody(StorageBody(body, size, onProgress, sourceFailure))
                 }.execute { response -> StorageAnswer(response.status.value, response.headers[HttpHeaders.RetryAfter]) }
             } catch (e: Throwable) {
-                // The body's own refusal (the file changed, a progress callback
-                // threw) ends the upload as itself, whatever the engine wrapped it in.
-                state.aborted?.let { throw it }
+                // The body's own failure (a source that ended early or could not
+                // be read, a progress callback that threw) ends the upload as
+                // itself, whatever the engine wrapped it in: never a network
+                // error, never resent.
+                sourceFailure.callback?.let { throw it }
+                sourceFailure.error?.let { throw it }
                 if (e is CancellationException || e !is Exception) throw e
                 failure = e
                 null
             }
-            // Read after the answer too: an engine can hand back the server's
-            // answer while the body's writer is refusing, and the refusal
-            // decides the upload, never retried.
-            state.aborted?.let { throw it }
+            // The caller's own progress callback threw: that decides the upload, whatever was answered.
+            sourceFailure.callback?.let { throw it }
             val status = answer?.status
-            if (status != null && status in 200..299) {
-                if (state.verified) return@withStorageClient
-                // A success before the body passed its check is not this
-                // file's bytes stored: never reported as success.
-                throw FizzyException.Api(
-                    "The storage service at $origin answered the upload (HTTP $status) before its body was sent",
-                    status,
-                    hint = "Start a new upload",
-                    retryable = false,
-                )
-            }
+            if (status != null && status in 200..299) return@withStorageClient
+            // A failed attempt whose body failed: the body's failure decides it.
+            sourceFailure.error?.let { throw it }
             val retryable = status == null || status in STORAGE_RETRY_STATUSES
             if (retryable && attempt < maxAttempts) {
                 val wait = answer?.retryAfter?.let(::retryAfterMillis)
@@ -620,37 +622,22 @@ internal fun storageError(status: Int, retryAfter: String?, origin: String): Fiz
  * the Disk service compares it). No content type of its own: the request's
  * Content-Type header is the create's, as written.
  *
- * Every attempt is bound to what was hashed before the create: the bytes are
- * hashed again as they are read, and the last chunk read is held back until
- * the source ends, so a source that gives more or fewer bytes than [size], or
- * bytes whose MD5 is not [md5] (a file changed since it was hashed, a stream
- * whose factory gives other bytes), fails the upload as usage, through
- * [AttemptState.aborted], before the request's last bytes go: the storage service never
- * receives a whole body, and the upload is not resent.
+ * It hands over at most [size] bytes: a source that has grown is cut at [size],
+ * and the storage service checks those bytes against the Content-MD5 it was
+ * created with. A source that ends before [size], or cannot be opened or read,
+ * is recorded in [sourceFailure] and fails the body.
  */
-/**
- * One PUT attempt's body outcome, written by the engine's body writer and read
- * by the attempt loop, on whichever threads the engine runs them.
- */
-private class AttemptState {
-    /** The body's refusal: decides the upload as itself, whatever the engine answered. */
-    @Volatile var aborted: Throwable? = null
-
-    /** Set once every byte read matched the hashed length and MD5, before the last bytes are written. */
-    @Volatile var verified: Boolean = false
-}
-
 private class StorageBody(
     private val body: RequestBody,
     private val size: Long,
-    private val md5: String,
     private val onProgress: UploadProgress?,
-    private val state: AttemptState,
+    private val sourceFailure: SourceFailure,
 ) : OutgoingContent.WriteChannelContent() {
     override val contentLength: Long get() = size
 
     override suspend fun writeTo(channel: ByteWriteChannel) {
         report(0)
+        if (size == 0L) return
         val source = try {
             body.open()
         } catch (e: CancellationException) {
@@ -659,42 +646,25 @@ private class StorageBody(
             fail(FizzyException.Usage("The upload's ${sourceName(body)} could not be opened again to send it"))
         }
         try {
-            val digest = platformMd5()
-            var read = ByteArray(CHUNK)
-            var held = ByteArray(CHUNK)
-            var heldCount = 0
-            var seen = 0L
+            val buffer = ByteArray(CHUNK)
             var sent = 0L
-            while (true) {
+            while (sent < size) {
+                val want = minOf(buffer.size.toLong(), size - sent).toInt()
                 val count = try {
-                    source.readAvailable(read, 0, read.size)
+                    source.readAvailable(buffer, 0, want)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     fail(FizzyException.Usage("The upload's ${sourceName(body)} could not be read to send it"))
                 }
-                if (count == -1) break
-                if (count == 0) continue
-                seen += count
-                if (seen > size) fail(changed("more than $size bytes"))
-                digest.update(read, 0, count)
-                if (heldCount > 0) {
-                    channel.writeFully(held, 0, heldCount)
-                    sent += heldCount
-                    report(sent)
+                if (count == -1) {
+                    fail(FizzyException.Usage(
+                        "The upload's ${sourceName(body)} gave only $sent bytes when sent, not the $size it was hashed with; start a new upload"
+                    ))
                 }
-                val swap = held
-                held = read
-                read = swap
-                heldCount = count
-            }
-            if (seen != size) fail(changed("only $seen bytes"))
-            if (base64Md5(digest.digest()) != md5) fail(changed("other bytes"))
-            // Before the last bytes go, so no answer to them can precede it.
-            state.verified = true
-            if (heldCount > 0) {
-                channel.writeFully(held, 0, heldCount)
-                sent += heldCount
+                if (count == 0) continue
+                channel.writeFully(buffer, 0, count)
+                sent += count
                 report(sent)
             }
         } finally {
@@ -702,23 +672,32 @@ private class StorageBody(
         }
     }
 
-    private fun changed(what: String) = FizzyException.Usage(
-        "The upload's ${sourceName(body)} gave $what when sent, not the $size it was hashed with; start a new upload"
-    )
-
     private fun report(sent: Long) {
         val progress = onProgress ?: return
         try {
             progress(sent, size)
         } catch (e: Throwable) {
-            fail(e)
+            sourceFailure.callback = e
+            throw e
         }
     }
 
     private fun fail(e: Throwable): Nothing {
-        state.aborted = e
+        sourceFailure.error = e
         throw e
     }
+}
+
+/**
+ * One PUT attempt's body failures, written by the engine's body writer and read
+ * by the attempt loop, on whichever threads the engine runs them.
+ */
+private class SourceFailure {
+    /** The source ended early or could not be opened or read: read only once the attempt has failed. */
+    @Volatile var error: Throwable? = null
+
+    /** The caller's progress callback threw: rethrown as itself, whatever the storage service answered. */
+    @Volatile var callback: Throwable? = null
 }
 
 /**

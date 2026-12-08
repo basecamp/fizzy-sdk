@@ -38,9 +38,13 @@ OkHttp client's interceptors and cookie jar never see it. To run it on an
 engine of your own, opt in with `FizzyClient { storageEngine = ... }`; that
 engine must add no credential and follow no redirect itself. The PUT is resent
 from the first byte on a network error or 429, 502, 503 or 504 under the
-client's retry settings, and every attempt is checked against the length and
-Content-MD5 hashed before the create: a source that gives other bytes fails as
-a usage error before its last bytes are sent, and is not resent. Its URL is a
+client's retry settings, and every attempt sends exactly the number of bytes
+hashed before the create. The storage service checks them against the
+Content-Length and Content-MD5 the create signed, so a file changed since its
+hash is refused there (a 422 from Disk, with a hint; a 400 from S3), not stored
+as other bytes. A
+source that ends early or cannot be read fails as a usage error, and is not
+resent. Its URL is a
 signed credential until it expires; no error renders more of it than its
 origin. A failed PUT leaves an unattached blob, which Active Storage purges:
 start a new upload.
@@ -53,3 +57,6 @@ and follows no redirect, then read the answer with
 `sendPreparedUpload`. It is `@Serializable` for a worker's input, and it holds
 the signed URL: store it as a credential (its `toString` names the origin
 only), and once the storage service refuses it as expired, prepare a new one.
+Its `signedId` names the blob before any byte is sent: keep the file unchanged
+until its PUT has answered, and once a PUT has answered 2xx, never send that
+prepared upload again.
