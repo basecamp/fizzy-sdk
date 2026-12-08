@@ -482,19 +482,28 @@ class FizzyCachePolicyTest < Minitest::Test
   def test_a_write_that_fails_partway_leaves_the_old_entry_whole
     cache = store
     cache.store(BOARD_URL, etag: '"v1"', body: "old", identity: { "authorization" => "Bearer t" })
-    partial = lambda do |path, data|
-      File.open(path, "w") { |f| f.write(data[0, data.size / 2]) }
-      raise IOError, "disk full"
+    # The temporary file takes half the entry, then the disk fills.
+    original = File.method(:open)
+    File.define_singleton_method(:open) do |path, *args, &block|
+      if path.to_s.end_with?(".tmp")
+        original.call(path, *args) do |file|
+          block.call(Object.new.tap do |partial|
+            partial.define_singleton_method(:write) do |data|
+              file.write(data[0, data.size / 2])
+              raise IOError, "disk full"
+            end
+          end)
+        end
+      else
+        original.call(path, *args, &block)
+      end
     end
-
-    original = File.method(:write)
-    File.define_singleton_method(:write) { |path, data, *| partial.call(path, data) }
     begin
       assert_raises(IOError) do
         cache.store(BOARD_URL, etag: '"v2"', body: "new", identity: { "authorization" => "Bearer t" })
       end
     ensure
-      File.define_singleton_method(:write, original)
+      File.define_singleton_method(:open, original)
     end
 
     assert_equal "old", cache.get(BOARD_URL, identity: { "authorization" => "Bearer t" })

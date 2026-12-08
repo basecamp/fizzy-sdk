@@ -18,8 +18,12 @@ module Fizzy
   # Faraday middleware adds below the SDK is not part of it.
   # It keeps the response's ETag and body with its Link, X-Total-Count and
   # final URL, so a walk answered from the store resolves its pages as the
-  # network walk would. The files hold response bodies: keep +dir+ private
-  # to the app.
+  # network walk would. The files hold response bodies, so they are kept
+  # private to the user the process runs as, as the Go and Rust stores keep
+  # theirs: the directory is created 0700 (and an existing one the process
+  # owns is tightened to 0700), and every entry is created 0600 before a
+  # byte of it is written. Give it a directory of its own, under the
+  # user's home rather than a shared one such as /tmp.
   #
   # Thread-safe within one object: {#store}'s compare-and-set, {#invalidate}
   # and {#clear} share its lock. Share one object per directory within a
@@ -27,7 +31,7 @@ module Fizzy
   # their own lock and are not guarded against each other.
   #
   # @example
-  #   cache = Fizzy::Cache.new(dir: "/tmp/fizzy-cache")
+  #   cache = Fizzy::Cache.new(dir: File.join(Dir.home, ".cache", "fizzy"))
   #   client = Fizzy::Client.new(config: config, token_provider: provider, cache: cache)
   class Cache
     # @param dir [String] directory for cache files
@@ -36,7 +40,8 @@ module Fizzy
       @dir = dir
       @max_entries = max_entries
       @lock = Mutex.new
-      FileUtils.mkdir_p(@dir)
+      FileUtils.mkdir_p(@dir, mode: 0o700)
+      make_private(@dir)
     end
 
     # Returns cached response headers for conditional request.
@@ -100,7 +105,7 @@ module Fizzy
       path = entry_path(url, identity)
       tmp = "#{path}.#{SecureRandom.hex(8)}.tmp"
       begin
-        File.write(tmp, JSON.generate(entry))
+        File.open(tmp, File::WRONLY | File::CREAT | File::EXCL, 0o600) { |f| f.write(JSON.generate(entry)) }
         File.rename(tmp, path)
       ensure
         FileUtils.rm_f(tmp)
@@ -133,6 +138,17 @@ module Fizzy
     end
 
     private
+
+    # Tightens a directory the process owns, made before the store kept its
+    # files private (an entry written then is 0644), to 0700, so no other
+    # user reads those entries either. A directory another user owns is left
+    # as it is: the process cannot change it, and it is not the store's.
+    def make_private(dir)
+      stat = File.stat(dir)
+      File.chmod(0o700, dir) if stat.owned? && (stat.mode & 0o077) != 0
+    rescue SystemCallError
+      nil
+    end
 
     # The URL, then one "name:value" line per credential header (names
     # lower-cased, sorted), hashed. With no credential, the URL alone. Never
