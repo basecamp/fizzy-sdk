@@ -51,7 +51,7 @@ module Fizzy
       # update operation
       # @param account_id [String] account id ID
       # @param user_id [String] user id ID
-      # @param name [String] Required: the controller expects a `user` object, so an empty body is a 400.
+      # @param name [String] The user's display name. Required: it is the one field this operation sends, and a body without it is a 400; a blank name is rejected with 422.
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Hash] response data
       def update(account_id:, user_id:, name:, request_options: nil)

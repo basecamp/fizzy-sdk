@@ -18,7 +18,8 @@ import kotlinx.serialization.json.JsonElement
 interface StepsApi {
     /**
      * list operation
-     * @param cardNumber The card number
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
     suspend fun list(cardNumber: Long, requestOptions: RequestOptions = RequestOptions.Default): List<Step> =
@@ -26,7 +27,8 @@ interface StepsApi {
 
     /**
      * create operation
-     * @param cardNumber The card number
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param body Request body
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
@@ -35,7 +37,8 @@ interface StepsApi {
 
     /**
      * get operation
-     * @param cardNumber The card number
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param stepId The step ID
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
@@ -43,8 +46,9 @@ interface StepsApi {
         throw NotImplementedError("StepsApi.get is not faked: override it in your fake")
 
     /**
-     * Updates a step. Send at least one of content or completed: the controller expects a `step` object, so an empty body is a 400.
-     * @param cardNumber The card number
+     * Updates a step. Send at least one of content or completed: an empty body is a 400.
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param stepId The step ID
      * @param body Request body
      * @param requestOptions Per-call options carried to the transport on every request this call makes
@@ -54,7 +58,8 @@ interface StepsApi {
 
     /**
      * delete operation
-     * @param cardNumber The card number
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param stepId The step ID
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
@@ -71,7 +76,8 @@ class StepsService(client: AccountClient) : BaseService(client), StepsApi {
 
     /**
      * list operation
-     * @param cardNumber The card number
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
     override suspend fun list(cardNumber: Long, requestOptions: RequestOptions): List<Step> {
@@ -92,7 +98,8 @@ class StepsService(client: AccountClient) : BaseService(client), StepsApi {
 
     /**
      * create operation
-     * @param cardNumber The card number
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param body Request body
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
@@ -117,7 +124,8 @@ class StepsService(client: AccountClient) : BaseService(client), StepsApi {
 
     /**
      * get operation
-     * @param cardNumber The card number
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param stepId The step ID
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
@@ -138,8 +146,9 @@ class StepsService(client: AccountClient) : BaseService(client), StepsApi {
     }
 
     /**
-     * Updates a step. Send at least one of content or completed: the controller expects a `step` object, so an empty body is a 400.
-     * @param cardNumber The card number
+     * Updates a step. Send at least one of content or completed: an empty body is a 400.
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param stepId The step ID
      * @param body Request body
      * @param requestOptions Per-call options carried to the transport on every request this call makes
@@ -165,7 +174,8 @@ class StepsService(client: AccountClient) : BaseService(client), StepsApi {
 
     /**
      * delete operation
-     * @param cardNumber The card number
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param stepId The step ID
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */

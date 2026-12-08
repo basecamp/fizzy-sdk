@@ -40,7 +40,7 @@ module Fizzy
 
       # update_account_entropy operation
       # @param account_id [String] account id ID
-      # @param auto_postpone_period_in_days [Integer] Days of inactivity before a card is auto-postponed. One of 3, 7, 11, 30, 90 or 365 (Entropy::AUTO_POSTPONE_PERIODS_IN_DAYS); any other value is rejected with 422. Required: an empty body is a 400.
+      # @param auto_postpone_period_in_days [Integer] Days of inactivity before a card is auto-postponed. One of 3, 7, 11, 30, 90 or 365; any other value is rejected with 422. Required: an empty body is a 400.
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Hash] response data
       def update_account_entropy(account_id:, auto_postpone_period_in_days:, request_options: nil)
@@ -115,7 +115,7 @@ module Fizzy
 
       # update_account_settings operation
       # @param account_id [String] account id ID
-      # @param name [String] The account name. Required: the controller expects an `account` object, so an empty body is a 400.
+      # @param name [String] The account name. Required: an empty body is a 400.
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
       def update_account_settings(account_id:, name:, request_options: nil)
@@ -128,7 +128,7 @@ module Fizzy
       # update_board_entropy operation
       # @param account_id [String] account id ID
       # @param board_id [String] board id ID
-      # @param auto_postpone_period_in_days [Integer] Days of inactivity before a card is auto-postponed. One of 3, 7, 11, 30, 90 or 365 (Entropy::AUTO_POSTPONE_PERIODS_IN_DAYS); any other value is rejected with 422. Required: an empty body is a 400.
+      # @param auto_postpone_period_in_days [Integer] Days of inactivity before a card is auto-postponed. One of 3, 7, 11, 30, 90 or 365; any other value is rejected with 422. Required: an empty body is a 400.
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Hash] response data
       def update_board_entropy(account_id:, board_id:, auto_postpone_period_in_days:, request_options: nil)
@@ -140,7 +140,7 @@ module Fizzy
       # update_board_involvement operation
       # @param account_id [String] account id ID
       # @param board_id [String] board id ID
-      # @param involvement [String] The caller's involvement with the board: "access_only" or "watching" (Access#involvement). Required: the controller assigns it unconditionally.
+      # @param involvement [String] The caller's involvement with the board: "access_only" or "watching". Required.
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
       def update_board_involvement(account_id:, board_id:, involvement:, request_options: nil)
@@ -152,7 +152,8 @@ module Fizzy
 
       # Marks the caller's notification for the card read. When the caller has no notification for the card, the call succeeds without changing anything.
       # @param account_id [String] account id ID
-      # @param card_number [Integer] card number ID
+      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
       def mark_card_read(account_id:, card_number:, request_options: nil)
@@ -164,7 +165,8 @@ module Fizzy
 
       # Marks the caller's notification for the card unread. When the caller has no notification for the card, the call succeeds without changing anything.
       # @param account_id [String] account id ID
-      # @param card_number [Integer] card number ID
+      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
       def mark_card_unread(account_id:, card_number:, request_options: nil)
@@ -210,7 +212,7 @@ module Fizzy
 
       # update_notification_settings operation
       # @param account_id [String] account id ID
-      # @param bundle_email_frequency [String] "never", "every_few_hours", "daily" or "weekly" (User::Settings#bundle_email_frequency). Required: an empty body is a 400.
+      # @param bundle_email_frequency [String] "never", "every_few_hours", "daily" or "weekly". Required: an empty body is a 400.
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
       def update_notification_settings(account_id:, bundle_email_frequency:, request_options: nil)
@@ -263,7 +265,7 @@ module Fizzy
       # update_user_role operation
       # @param account_id [String] account id ID
       # @param user_id [String] user id ID
-      # @param role [String] "member" or "admin". Any other value, including "owner", sets the role to "member" (Users::RolesController#role_params), so a typo demotes.
+      # @param role [String] "member" or "admin". Any other value, including "owner", sets the role to "member", so a typo demotes.
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
       def update_user_role(account_id:, user_id:, role:, request_options: nil)

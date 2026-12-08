@@ -2,8 +2,7 @@
 import Foundation
 import FizzySDKCore
 
-/// An export's progress. Values from fizzy app/models/export.rb
-/// (`enum :status`), shared by Account::Export and User::DataExport.
+/// An export's progress, for an account export and a user's data export alike.
 /// Open: Fizzy can add a value. A value this SDK does not list still decodes,
 /// keeps its exact string, and is sent back unchanged.
 ///

@@ -4,8 +4,7 @@ import FizzySDKCore
 import FizzySharedBoard
 import FizzySharedUser
 
-/// How a user follows a board they can access. Values from fizzy
-/// app/models/access.rb (`enum :involvement`).
+/// How a user follows a board they can access.
 /// Open: Fizzy can add a value. A value this SDK does not list still decodes,
 /// keeps its exact string, and is sent back unchanged.
 ///

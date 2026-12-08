@@ -5,8 +5,7 @@ import FizzySharedBoard
 import FizzySharedExportStatus
 import FizzySharedUser
 
-/// What an access token may do. Values from fizzy
-/// app/models/identity/access_token.rb (`enum :permission`).
+/// What an access token may do.
 /// Open: Fizzy can add a value. A value this SDK does not list still decodes,
 /// keeps its exact string, and is sent back unchanged.
 ///

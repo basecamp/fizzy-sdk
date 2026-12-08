@@ -182,11 +182,11 @@ module Fizzy
       # @param closer_ids [Array, nil] closer ids
       # @param card_ids [Array, nil] card ids
       # @param column_ids [Array, nil] column ids
-      # @param indexed_by [String, nil] Which cards to list: "all" (default, open cards), "maybe" (awaiting triage), "closed", "not_now", "stalled", "postponing_soon" or "golden". Any other value lists the same cards as "all".
+      # @param indexed_by [String, nil] Which cards to list. Only published cards are ever listed, and every index but "not_now" leaves out cards postponed to Not Now (unless card_ids names them). "all" (default): open cards. "maybe": open cards awaiting triage (in no column). "closed": closed cards. "not_now": open cards postponed to Not Now, always most recently active first (sorted_by only breaks ties). "stalled", "postponing_soon" and "golden": those open cards. "draft" lists nothing, since drafts are never listed. Any other value lists the same cards as "all".
       # @param sorted_by [String, nil] "latest" (default, most recently active first), "newest" or "oldest" (by creation). Any other value sorts as "latest".
       # @param assignment_status [String, nil] "unassigned" lists only cards with no assignee; any other value is ignored.
-      # @param creation [String, nil] Created within: "today", "yesterday", "thisweek", "lastweek", "thismonth", "lastmonth", "thisyear" or "lastyear" (TimeWindowParser); any other value is ignored.
-      # @param closure [String, nil] Closed within: "today", "yesterday", "thisweek", "lastweek", "thismonth", "lastmonth", "thisyear" or "lastyear" (TimeWindowParser); any other value is ignored.
+      # @param creation [String, nil] Created within: "today", "yesterday", "thisweek", "lastweek", "thismonth", "lastmonth", "thisyear" or "lastyear"; any other value is ignored.
+      # @param closure [String, nil] Closed within: "today", "yesterday", "thisweek", "lastweek", "thismonth", "lastmonth", "thisyear" or "lastyear"; any other value is ignored.
       # @param terms [Array, nil] terms
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Enumerator<Hash>] paginated results
@@ -213,11 +213,11 @@ module Fizzy
       # @param closer_ids [Array, nil] closer ids
       # @param card_ids [Array, nil] card ids
       # @param column_ids [Array, nil] column ids
-      # @param indexed_by [String, nil] Which cards to list: "all" (default, open cards), "maybe" (awaiting triage), "closed", "not_now", "stalled", "postponing_soon" or "golden". Any other value lists the same cards as "all".
+      # @param indexed_by [String, nil] Which cards to list. Only published cards are ever listed, and every index but "not_now" leaves out cards postponed to Not Now (unless card_ids names them). "all" (default): open cards. "maybe": open cards awaiting triage (in no column). "closed": closed cards. "not_now": open cards postponed to Not Now, always most recently active first (sorted_by only breaks ties). "stalled", "postponing_soon" and "golden": those open cards. "draft" lists nothing, since drafts are never listed. Any other value lists the same cards as "all".
       # @param sorted_by [String, nil] "latest" (default, most recently active first), "newest" or "oldest" (by creation). Any other value sorts as "latest".
       # @param assignment_status [String, nil] "unassigned" lists only cards with no assignee; any other value is ignored.
-      # @param creation [String, nil] Created within: "today", "yesterday", "thisweek", "lastweek", "thismonth", "lastmonth", "thisyear" or "lastyear" (TimeWindowParser); any other value is ignored.
-      # @param closure [String, nil] Closed within: "today", "yesterday", "thisweek", "lastweek", "thismonth", "lastmonth", "thisyear" or "lastyear" (TimeWindowParser); any other value is ignored.
+      # @param creation [String, nil] Created within: "today", "yesterday", "thisweek", "lastweek", "thismonth", "lastmonth", "thisyear" or "lastyear"; any other value is ignored.
+      # @param closure [String, nil] Closed within: "today", "yesterday", "thisweek", "lastweek", "thismonth", "lastmonth", "thisyear" or "lastyear"; any other value is ignored.
       # @param terms [Array, nil] terms
       # @param continuation [String, nil] a previous page's #next from this method; nil or empty
       #   reads the first page. It must be an absolute URL on the configured base URL's origin,
@@ -234,7 +234,7 @@ module Fizzy
       # create operation
       # @param account_id [String] account id ID
       # @param title [String] title
-      # @param board_id [String] The board to create the card on. Required: CardsController finds it unconditionally.
+      # @param board_id [String] The board to create the card on. Required: without it the request is a 404.
       # @param description [String, nil] description
       # @param image [String, nil] The signed blob id of an image uploaded with CreateDirectUpload. A caller that can't make the upload has no value to send here.
       # @param created_at [String, nil] created at (RFC3339 (e.g., 2024-12-15T09:00:00Z))
@@ -249,7 +249,8 @@ module Fizzy
 
       # get operation
       # @param account_id [String] account id ID
-      # @param card_number [Integer] card number ID
+      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Hash] response data
       def get(account_id:, card_number:, request_options: nil)
@@ -258,9 +259,10 @@ module Fizzy
         end
       end
 
-      # Updates a card. Send at least one of title, description, image or created_at: the controller expects a `card` object, so an empty body is a 400. Moving a card between columns is TriageCard, and between boards MoveCard.
+      # Updates a card. Send at least one of title, description, image or created_at: an empty body is a 400. Moving a card between columns is TriageCard, and between boards MoveCard.
       # @param account_id [String] account id ID
-      # @param card_number [Integer] card number ID
+      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
       # @param title [String, nil] title
       # @param description [String, nil] description
       # @param image [String, nil] The signed blob id of an image uploaded with CreateDirectUpload. A caller that can't make the upload has no value to send here.
@@ -275,7 +277,8 @@ module Fizzy
 
       # delete operation
       # @param account_id [String] account id ID
-      # @param card_number [Integer] card number ID
+      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
       def delete(account_id:, card_number:, request_options: nil)
@@ -287,7 +290,8 @@ module Fizzy
 
       # Assigns the user to the card, or unassigns them if they are already assigned. This is a toggle: calling it again undoes it, and both outcomes return 204, so a retry or a repeat reverses the first call. Check the card first when the outcome matters.
       # @param account_id [String] account id ID
-      # @param card_number [Integer] card number ID
+      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
       # @param assignee_id [String] assignee id
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
@@ -300,8 +304,9 @@ module Fizzy
 
       # move operation
       # @param account_id [String] account id ID
-      # @param card_number [Integer] card number ID
-      # @param board_id [String] The destination board. Cards::BoardsController reads no column.
+      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
+      # @param board_id [String] The destination board. No column can be named: the card arrives there in no column, awaiting triage.
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Hash] response data
       def move(account_id:, card_number:, board_id:, request_options: nil)
@@ -312,7 +317,8 @@ module Fizzy
 
       # close operation
       # @param account_id [String] account id ID
-      # @param card_number [Integer] card number ID
+      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
       def close(account_id:, card_number:, request_options: nil)
@@ -324,7 +330,8 @@ module Fizzy
 
       # reopen operation
       # @param account_id [String] account id ID
-      # @param card_number [Integer] card number ID
+      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
       def reopen(account_id:, card_number:, request_options: nil)
@@ -336,7 +343,8 @@ module Fizzy
 
       # gold operation
       # @param account_id [String] account id ID
-      # @param card_number [Integer] card number ID
+      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
       def gold(account_id:, card_number:, request_options: nil)
@@ -348,7 +356,8 @@ module Fizzy
 
       # ungold operation
       # @param account_id [String] account id ID
-      # @param card_number [Integer] card number ID
+      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
       def ungold(account_id:, card_number:, request_options: nil)
@@ -360,7 +369,8 @@ module Fizzy
 
       # delete_image operation
       # @param account_id [String] account id ID
-      # @param card_number [Integer] card number ID
+      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
       def delete_image(account_id:, card_number:, request_options: nil)
@@ -372,7 +382,8 @@ module Fizzy
 
       # Moves the card to Not Now. Each call records an event, which notifies webhooks and adds a system comment to the card, even when the card's state doesn't change, so it is not safe to retry.
       # @param account_id [String] account id ID
-      # @param card_number [Integer] card number ID
+      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
       def postpone(account_id:, card_number:, request_options: nil)
@@ -384,7 +395,8 @@ module Fizzy
 
       # pin operation
       # @param account_id [String] account id ID
-      # @param card_number [Integer] card number ID
+      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
       def pin(account_id:, card_number:, request_options: nil)
@@ -394,9 +406,10 @@ module Fizzy
         end
       end
 
-      # Unpins the card for the caller. Unpinning a card the caller hasn't pinned currently fails with a 500 (Card::Pinnable#unpin_by destroys a pin it didn't find), so a retry after a success fails: not idempotent.
+      # Unpins the card for the caller. Unpinning a card the caller hasn't pinned currently fails with a 500, so a retry after a success fails: not idempotent.
       # @param account_id [String] account id ID
-      # @param card_number [Integer] card number ID
+      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
       def unpin(account_id:, card_number:, request_options: nil)
@@ -408,7 +421,8 @@ module Fizzy
 
       # publish_card operation
       # @param account_id [String] account id ID
-      # @param card_number [Integer] card number ID
+      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
       def publish_card(account_id:, card_number:, request_options: nil)
@@ -420,7 +434,8 @@ module Fizzy
 
       # Assigns the caller to the card, or unassigns them if they are already assigned. This is a toggle: calling it again undoes it, and both outcomes return 204, so a retry or a repeat reverses the first call. Check the card first when the outcome matters.
       # @param account_id [String] account id ID
-      # @param card_number [Integer] card number ID
+      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
       def self_assign(account_id:, card_number:, request_options: nil)
@@ -432,7 +447,8 @@ module Fizzy
 
       # Tags the card, or untags it if it already has the tag. The tag is created when the account has none with that title. This is a toggle: calling it again undoes it, and both outcomes return 204, so a retry or a repeat reverses the first call. Check the card first when the outcome matters.
       # @param account_id [String] account id ID
-      # @param card_number [Integer] card number ID
+      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
       # @param tag_title [String] The tag's title; surrounding whitespace and a leading "#" are stripped.
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
@@ -445,7 +461,8 @@ module Fizzy
 
       # Triages the card into a column of its board. Each call records an event, which notifies webhooks and adds a system comment to the card, even when the card's state doesn't change, so it is not safe to retry.
       # @param account_id [String] account id ID
-      # @param card_number [Integer] card number ID
+      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
       # @param column_id [String] A column on the card's board. Required: the controller finds it unconditionally.
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
@@ -458,7 +475,8 @@ module Fizzy
 
       # Sends the card back to triage (Maybe?). Each call records an event, which notifies webhooks and adds a system comment to the card, even when the card's state doesn't change, so it is not safe to retry.
       # @param account_id [String] account id ID
-      # @param card_number [Integer] card number ID
+      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
       def untriage(account_id:, card_number:, request_options: nil)
@@ -470,7 +488,8 @@ module Fizzy
 
       # watch operation
       # @param account_id [String] account id ID
-      # @param card_number [Integer] card number ID
+      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
       def watch(account_id:, card_number:, request_options: nil)
@@ -482,7 +501,8 @@ module Fizzy
 
       # unwatch operation
       # @param account_id [String] account id ID
-      # @param card_number [Integer] card number ID
+      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
       def unwatch(account_id:, card_number:, request_options: nil)

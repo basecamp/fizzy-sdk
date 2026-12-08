@@ -256,7 +256,7 @@ export interface paths {
         delete: operations["DeleteBoard"];
         options?: never;
         head?: never;
-        /** @description Updates a board. Send at least one of name, all_access, auto_postpone_period_in_days or public_description: the controller expects a `board` object, so a body without any of them (including one carrying only user_ids) is a 400. */
+        /** @description Updates a board. Send at least one of name, all_access, auto_postpone_period_in_days or public_description: a body without any of them (including one carrying only user_ids) is a 400. */
         patch: operations["UpdateBoard"];
         trace?: never;
     };
@@ -353,7 +353,7 @@ export interface paths {
         delete: operations["DeleteColumn"];
         options?: never;
         head?: never;
-        /** @description Updates a column. Send at least one of name or color: the controller expects a `column` object, so an empty body is a 400. */
+        /** @description Updates a column. Send at least one of name or color: an empty body is a 400. */
         patch: operations["UpdateColumn"];
         trace?: never;
     };
@@ -451,7 +451,7 @@ export interface paths {
         delete: operations["DeleteWebhook"];
         options?: never;
         head?: never;
-        /** @description Updates a webhook's name or subscribed actions. Send at least one: the controller expects a `webhook` object, so an empty body is a 400. The URL can't change after creation; delete the webhook and create a new one. */
+        /** @description Updates a webhook's name or subscribed actions. Send at least one: an empty body is a 400. The URL can't change after creation; delete the webhook and create a new one. */
         patch: operations["UpdateWebhook"];
         trace?: never;
     };
@@ -516,7 +516,7 @@ export interface paths {
         delete: operations["DeleteCard"];
         options?: never;
         head?: never;
-        /** @description Updates a card. Send at least one of title, description, image or created_at: the controller expects a `card` object, so an empty body is a 400. Moving a card between columns is TriageCard, and between boards MoveCard. */
+        /** @description Updates a card. Send at least one of title, description, image or created_at: an empty body is a 400. Moving a card between columns is TriageCard, and between boards MoveCard. */
         patch: operations["UpdateCard"];
         trace?: never;
     };
@@ -692,7 +692,7 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["PinCard"];
-        /** @description Unpins the card for the caller. Unpinning a card the caller hasn't pinned currently fails with a 500 (Card::Pinnable#unpin_by destroys a pin it didn't find), so a retry after a success fails: not idempotent. */
+        /** @description Unpins the card for the caller. Unpinning a card the caller hasn't pinned currently fails with a 500, so a retry after a success fails: not idempotent. */
         delete: operations["UnpinCard"];
         options?: never;
         head?: never;
@@ -811,7 +811,7 @@ export interface paths {
         delete: operations["DeleteStep"];
         options?: never;
         head?: never;
-        /** @description Updates a step. Send at least one of content or completed: the controller expects a `step` object, so an empty body is a 400. */
+        /** @description Updates a step. Send at least one of content or completed: an empty body is a 400. */
         patch: operations["UpdateStep"];
         trace?: never;
     };
@@ -961,7 +961,7 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        /** @description Sets the caller's time zone. The name isn't validated: one that ActiveSupport::TimeZone doesn't recognize is stored, succeeds with 204, and reads back as UTC. */
+        /** @description Sets the caller's time zone. The name isn't validated: an unrecognized one is stored, succeeds with 204, and reads back as UTC. */
         patch: operations["UpdateMyTimezone"];
         trace?: never;
     };
@@ -1268,8 +1268,7 @@ export interface components {
             token?: string;
         };
         /**
-         * @description What an access token may do. Values from fizzy
-         *     app/models/identity/access_token.rb (`enum :permission`).
+         * @description What an access token may do.
          *     Open: Fizzy can add a value. A value this SDK does not list still decodes,
          *     keeps its exact string, and is sent back unchanged.
          * @enum {string}
@@ -1294,7 +1293,10 @@ export interface components {
         AccountSettings: {
             id: string;
             name: string;
-            /** Format: int32 */
+            /**
+             * Format: int64
+             * @description Fizzy stores the count as a 64-bit integer; it is also the highest card number the account has issued.
+             */
             cards_count: number;
             /** Format: date-time */
             created_at: string;
@@ -1316,7 +1318,11 @@ export interface components {
         };
         ActivityEventable: {
             id: string;
-            /** Format: int32 */
+            /**
+             * Format: int64
+             * @description A card's number: the one shown on it, sequential within the account. Fizzy
+             *     stores it as a 64-bit integer.
+             */
             number?: number;
             title?: string;
             status?: components["schemas"]["CardStatus"];
@@ -1371,6 +1377,7 @@ export interface components {
             public_description?: string;
             public_description_html?: string;
             public_url?: string;
+            /** @description The ids of every user with access to the board. Present only when all_access is false, and only on a single board's read (GetBoard, CreateBoard, UpdateBoard), never in ListBoards. */
             user_ids?: string[];
             url: string;
             creator?: components["schemas"]["User"];
@@ -1396,20 +1403,18 @@ export interface components {
             users: components["schemas"]["BoardAccessUser"][];
         };
         /**
-         * @description How a user follows a board they can access. Values from fizzy
-         *     app/models/access.rb (`enum :involvement`).
+         * @description How a user follows a board they can access.
          *     Open: Fizzy can add a value. A value this SDK does not list still decodes,
          *     keeps its exact string, and is sent back unchanged.
          * @enum {string}
          */
         BoardInvolvement: "access_only" | "watching" | (string & {});
         BulkReadNotificationsRequestContent: {
-            /** @description Ignored: Notifications::BulkReadingsController reads no ids and marks every unread notification read whatever this holds. */
+            /** @description Ignored: Fizzy reads no ids and marks every unread notification read whatever this holds. */
             notification_ids?: string[];
         };
         /**
-         * @description How often notification emails are bundled. Values from fizzy
-         *     app/models/user/settings.rb (`enum :bundle_email_frequency`).
+         * @description How often notification emails are bundled.
          *     Open: Fizzy can add a value. A value this SDK does not list still decodes,
          *     keeps its exact string, and is sent back unchanged.
          * @enum {string}
@@ -1417,7 +1422,11 @@ export interface components {
         BundleEmailFrequency: "never" | "every_few_hours" | "daily" | "weekly" | (string & {});
         Card: {
             id: string;
-            /** Format: int32 */
+            /**
+             * Format: int64
+             * @description A card's number: the one shown on it, sequential within the account. Fizzy
+             *     stores it as a 64-bit integer.
+             */
             number: number;
             title: string;
             status: components["schemas"]["CardStatus"];
@@ -1448,9 +1457,8 @@ export interface components {
             url: string;
         };
         /**
-         * @description A card's publication state. Values from fizzy app/models/card/statuses.rb
-         *     (`enum :status`). Whether a card is closed or postponed is its `closed` and
-         *     `postponed` flags, not this field.
+         * @description A card's publication state. Whether a card is closed or postponed is its
+         *     `closed` and `postponed` flags, not this field.
          *     Open: Fizzy can add a value. A value this SDK does not list still decodes,
          *     keeps its exact string, and is sent back unchanged.
          * @enum {string}
@@ -1499,7 +1507,7 @@ export interface components {
             all_access?: boolean;
             /**
              * Format: int32
-             * @description Days of inactivity before a card is auto-postponed. One of 3, 7, 11, 30, 90 or 365 (Entropy::AUTO_POSTPONE_PERIODS_IN_DAYS); any other value is rejected with 422.
+             * @description Days of inactivity before a card is auto-postponed. One of 3, 7, 11, 30, 90 or 365; any other value is rejected with 422.
              */
             auto_postpone_period_in_days?: number;
             public_description?: string;
@@ -1511,7 +1519,7 @@ export interface components {
         CreateCardReactionResponseContent: components["schemas"]["Reaction"];
         CreateCardRequestContent: {
             title: string;
-            /** @description The board to create the card on. Required: CardsController finds it unconditionally. */
+            /** @description The board to create the card on. Required: without it the request is a 404. */
             board_id: string;
             description?: string;
             /** @description The signed blob id of an image uploaded with CreateDirectUpload. A caller that can't make the upload has no value to send here. */
@@ -1524,7 +1532,7 @@ export interface components {
         CreateCardResponseContent: components["schemas"]["Card"];
         CreateColumnRequestContent: {
             name: string;
-            /** @description The column color, as its CSS value: "var(--color-card-default)" (Blue), "var(--color-card-1)" (Gray), "var(--color-card-2)" (Tan), "var(--color-card-3)" (Yellow), "var(--color-card-4)" (Lime), "var(--color-card-5)" (Aqua), "var(--color-card-6)" (Violet), "var(--color-card-7)" (Purple) or "var(--color-card-8)" (Pink) (Color::COLORS). Any other value is stored but reads back as Blue. */
+            /** @description The column color, as its CSS value: "var(--color-card-default)" (Blue), "var(--color-card-1)" (Gray), "var(--color-card-2)" (Tan), "var(--color-card-3)" (Yellow), "var(--color-card-4)" (Lime), "var(--color-card-5)" (Aqua), "var(--color-card-6)" (Violet), "var(--color-card-7)" (Purple) or "var(--color-card-8)" (Pink). Any other value is stored but reads back as Blue. */
             color?: string;
         };
         CreateColumnResponseContent: components["schemas"]["Column"];
@@ -1561,7 +1569,7 @@ export interface components {
         CreateWebhookRequestContent: {
             name: string;
             url: string;
-            /** @description The events to deliver, from: "card_assigned", "card_closed", "card_postponed", "card_auto_postponed", "card_board_changed", "card_published", "card_reopened", "card_sent_back_to_triage", "card_triaged", "card_unassigned" and "comment_created" (Webhook::PERMITTED_ACTIONS). Unknown actions are dropped silently. A webhook created without any receives no deliveries. */
+            /** @description The events to deliver, from: "card_assigned", "card_closed", "card_postponed", "card_auto_postponed", "card_board_changed", "card_published", "card_reopened", "card_sent_back_to_triage", "card_triaged", "card_unassigned" and "comment_created". Unknown actions are dropped silently. A webhook created without any receives no deliveries. */
             subscribed_actions?: string[];
         };
         CreateWebhookResponseContent: components["schemas"]["Webhook"];
@@ -1601,8 +1609,7 @@ export interface components {
             headers: components["schemas"]["StringMap"];
         };
         /**
-         * @description An export's progress. Values from fizzy app/models/export.rb
-         *     (`enum :status`), shared by Account::Export and User::DataExport.
+         * @description An export's progress, for an account export and a user's data export alike.
          *     Open: Fizzy can add a value. A value this SDK does not list still decodes,
          *     keeps its exact string, and is sent back unchanged.
          * @enum {string}
@@ -1672,7 +1679,7 @@ export interface components {
         ListWebhookDeliveriesResponseContent: components["schemas"]["WebhookDelivery"][];
         ListWebhooksResponseContent: components["schemas"]["Webhook"][];
         MoveCardRequestContent: {
-            /** @description The destination board. Cards::BoardsController reads no column. */
+            /** @description The destination board. No column can be named: the card arrives there in no column, awaiting triage. */
             board_id: string;
         };
         MoveCardResponseContent: components["schemas"]["Card"];
@@ -1697,7 +1704,11 @@ export interface components {
         };
         NotificationCard: {
             id: string;
-            /** Format: int32 */
+            /**
+             * Format: int64
+             * @description A card's number: the one shown on it, sequential within the account. Fizzy
+             *     stores it as a 64-bit integer.
+             */
             number: number;
             title: string;
             status: components["schemas"]["CardStatus"];
@@ -1774,25 +1785,25 @@ export interface components {
         UpdateAccountEntropyRequestContent: {
             /**
              * Format: int32
-             * @description Days of inactivity before a card is auto-postponed. One of 3, 7, 11, 30, 90 or 365 (Entropy::AUTO_POSTPONE_PERIODS_IN_DAYS); any other value is rejected with 422. Required: an empty body is a 400.
+             * @description Days of inactivity before a card is auto-postponed. One of 3, 7, 11, 30, 90 or 365; any other value is rejected with 422. Required: an empty body is a 400.
              */
             auto_postpone_period_in_days: number;
         };
         UpdateAccountEntropyResponseContent: components["schemas"]["AccountSettings"];
         UpdateAccountSettingsRequestContent: {
-            /** @description The account name. Required: the controller expects an `account` object, so an empty body is a 400. */
+            /** @description The account name. Required: an empty body is a 400. */
             name: string;
         };
         UpdateBoardEntropyRequestContent: {
             /**
              * Format: int32
-             * @description Days of inactivity before a card is auto-postponed. One of 3, 7, 11, 30, 90 or 365 (Entropy::AUTO_POSTPONE_PERIODS_IN_DAYS); any other value is rejected with 422. Required: an empty body is a 400.
+             * @description Days of inactivity before a card is auto-postponed. One of 3, 7, 11, 30, 90 or 365; any other value is rejected with 422. Required: an empty body is a 400.
              */
             auto_postpone_period_in_days: number;
         };
         UpdateBoardEntropyResponseContent: components["schemas"]["Board"];
         UpdateBoardInvolvementRequestContent: {
-            /** @description The caller's involvement with the board: "access_only" or "watching" (Access#involvement). Required: the controller assigns it unconditionally. */
+            /** @description The caller's involvement with the board: "access_only" or "watching". Required. */
             involvement: string;
         };
         UpdateBoardRequestContent: {
@@ -1800,11 +1811,11 @@ export interface components {
             all_access?: boolean;
             /**
              * Format: int32
-             * @description Days of inactivity before a card is auto-postponed. One of 3, 7, 11, 30, 90 or 365 (Entropy::AUTO_POSTPONE_PERIODS_IN_DAYS); any other value is rejected with 422.
+             * @description Days of inactivity before a card is auto-postponed. One of 3, 7, 11, 30, 90 or 365; any other value is rejected with 422.
              */
             auto_postpone_period_in_days?: number;
             public_description?: string;
-            /** @description Replaces the board's membership: users listed are granted access and every current member not listed loses it. Omit it to leave access unchanged. It can't be sent alone (see the operation). */
+            /** @description Replaces the membership of a board whose all_access is false (after this update's all_access, if sent, applies): the users listed are granted access and every current member not listed loses it, the caller included, in which case the reply is a 204 with no board. On a board whose access is open to everyone (all_access true), it revokes nobody: every active user keeps access and the list changes nothing. Ids that aren't active users of the account are ignored. Omit it to leave access unchanged. It can't be sent alone (see the operation). */
             user_ids?: string[];
         };
         UpdateBoardResponseContent: components["schemas"]["Board"];
@@ -1819,7 +1830,7 @@ export interface components {
         UpdateCardResponseContent: components["schemas"]["Card"];
         UpdateColumnRequestContent: {
             name?: string;
-            /** @description The column color, as its CSS value: "var(--color-card-default)" (Blue), "var(--color-card-1)" (Gray), "var(--color-card-2)" (Tan), "var(--color-card-3)" (Yellow), "var(--color-card-4)" (Lime), "var(--color-card-5)" (Aqua), "var(--color-card-6)" (Violet), "var(--color-card-7)" (Purple) or "var(--color-card-8)" (Pink) (Color::COLORS). Any other value is stored but reads back as Blue. */
+            /** @description The column color, as its CSS value: "var(--color-card-default)" (Blue), "var(--color-card-1)" (Gray), "var(--color-card-2)" (Tan), "var(--color-card-3)" (Yellow), "var(--color-card-4)" (Lime), "var(--color-card-5)" (Aqua), "var(--color-card-6)" (Violet), "var(--color-card-7)" (Purple) or "var(--color-card-8)" (Pink). Any other value is stored but reads back as Blue. */
             color?: string;
         };
         UpdateColumnResponseContent: components["schemas"]["Column"];
@@ -1839,7 +1850,7 @@ export interface components {
             timezone_name: string;
         };
         UpdateNotificationSettingsRequestContent: {
-            /** @description "never", "every_few_hours", "daily" or "weekly" (User::Settings#bundle_email_frequency). Required: an empty body is a 400. */
+            /** @description "never", "every_few_hours", "daily" or "weekly". Required: an empty body is a 400. */
             bundle_email_frequency: string;
         };
         UpdateStepRequestContent: {
@@ -1848,17 +1859,17 @@ export interface components {
         };
         UpdateStepResponseContent: components["schemas"]["Step"];
         UpdateUserRequestContent: {
-            /** @description Required: the controller expects a `user` object, so an empty body is a 400. */
+            /** @description The user's display name. Required: it is the one field this operation sends, and a body without it is a 400; a blank name is rejected with 422. */
             name: string;
         };
         UpdateUserResponseContent: components["schemas"]["User"];
         UpdateUserRoleRequestContent: {
-            /** @description "member" or "admin". Any other value, including "owner", sets the role to "member" (Users::RolesController#role_params), so a typo demotes. */
+            /** @description "member" or "admin". Any other value, including "owner", sets the role to "member", so a typo demotes. */
             role: string;
         };
         UpdateWebhookRequestContent: {
             name?: string;
-            /** @description The events to deliver, from: "card_assigned", "card_closed", "card_postponed", "card_auto_postponed", "card_board_changed", "card_published", "card_reopened", "card_sent_back_to_triage", "card_triaged", "card_unassigned" and "comment_created" (Webhook::PERMITTED_ACTIONS). Unknown actions are dropped silently. The list replaces the current subscription. */
+            /** @description The events to deliver, from: "card_assigned", "card_closed", "card_postponed", "card_auto_postponed", "card_board_changed", "card_published", "card_reopened", "card_sent_back_to_triage", "card_triaged", "card_unassigned" and "comment_created". Unknown actions are dropped silently. The list replaces the current subscription. */
             subscribed_actions?: string[];
         };
         UpdateWebhookResponseContent: components["schemas"]["Webhook"];
@@ -1876,8 +1887,7 @@ export interface components {
             avatar_url?: string;
         };
         /**
-         * @description A user's role in the account. Values from fizzy app/models/user/role.rb
-         *     (`enum :role`).
+         * @description A user's role in the account.
          *     Open: Fizzy can add a value. A value this SDK does not list still decodes,
          *     keeps its exact string, and is sent back unchanged.
          * @enum {string}
@@ -1939,8 +1949,7 @@ export interface components {
             error?: string;
         };
         /**
-         * @description A webhook delivery's progress. Values from fizzy
-         *     app/models/webhook/delivery.rb (`enum :state`).
+         * @description A webhook delivery's progress.
          *     Open: Fizzy can add a value. A value this SDK does not list still decodes,
          *     keeps its exact string, and is sent back unchanged.
          * @enum {string}
@@ -5719,15 +5728,15 @@ export interface operations {
                 "closer_ids[]"?: string[];
                 "card_ids[]"?: string[];
                 "column_ids[]"?: string[];
-                /** @description Which cards to list: "all" (default, open cards), "maybe" (awaiting triage), "closed", "not_now", "stalled", "postponing_soon" or "golden". Any other value lists the same cards as "all". */
+                /** @description Which cards to list. Only published cards are ever listed, and every index but "not_now" leaves out cards postponed to Not Now (unless card_ids names them). "all" (default): open cards. "maybe": open cards awaiting triage (in no column). "closed": closed cards. "not_now": open cards postponed to Not Now, always most recently active first (sorted_by only breaks ties). "stalled", "postponing_soon" and "golden": those open cards. "draft" lists nothing, since drafts are never listed. Any other value lists the same cards as "all". */
                 indexed_by?: string;
                 /** @description "latest" (default, most recently active first), "newest" or "oldest" (by creation). Any other value sorts as "latest". */
                 sorted_by?: string;
                 /** @description "unassigned" lists only cards with no assignee; any other value is ignored. */
                 assignment_status?: string;
-                /** @description Created within: "today", "yesterday", "thisweek", "lastweek", "thismonth", "lastmonth", "thisyear" or "lastyear" (TimeWindowParser); any other value is ignored. */
+                /** @description Created within: "today", "yesterday", "thisweek", "lastweek", "thismonth", "lastmonth", "thisyear" or "lastyear"; any other value is ignored. */
                 creation?: string;
-                /** @description Closed within: "today", "yesterday", "thisweek", "lastweek", "thismonth", "lastmonth", "thisyear" or "lastyear" (TimeWindowParser); any other value is ignored. */
+                /** @description Closed within: "today", "yesterday", "thisweek", "lastweek", "thismonth", "lastmonth", "thisyear" or "lastyear"; any other value is ignored. */
                 closure?: string;
                 "terms[]"?: string[];
             };
@@ -5903,6 +5912,10 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /**
+                 * @description A card's number: the one shown on it, sequential within the account. Fizzy
+                 *     stores it as a 64-bit integer.
+                 */
                 cardNumber: number;
             };
             cookie?: never;
@@ -5988,6 +6001,10 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /**
+                 * @description A card's number: the one shown on it, sequential within the account. Fizzy
+                 *     stores it as a 64-bit integer.
+                 */
                 cardNumber: number;
             };
             cookie?: never;
@@ -6071,6 +6088,10 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /**
+                 * @description A card's number: the one shown on it, sequential within the account. Fizzy
+                 *     stores it as a 64-bit integer.
+                 */
                 cardNumber: number;
             };
             cookie?: never;
@@ -6160,6 +6181,10 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /**
+                 * @description A card's number: the one shown on it, sequential within the account. Fizzy
+                 *     stores it as a 64-bit integer.
+                 */
                 cardNumber: number;
             };
             cookie?: never;
@@ -6247,6 +6272,10 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /**
+                 * @description A card's number: the one shown on it, sequential within the account. Fizzy
+                 *     stores it as a 64-bit integer.
+                 */
                 cardNumber: number;
             };
             cookie?: never;
@@ -6336,6 +6365,10 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /**
+                 * @description A card's number: the one shown on it, sequential within the account. Fizzy
+                 *     stores it as a 64-bit integer.
+                 */
                 cardNumber: number;
             };
             cookie?: never;
@@ -6419,6 +6452,10 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /**
+                 * @description A card's number: the one shown on it, sequential within the account. Fizzy
+                 *     stores it as a 64-bit integer.
+                 */
                 cardNumber: number;
             };
             cookie?: never;
@@ -6502,6 +6539,10 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /**
+                 * @description A card's number: the one shown on it, sequential within the account. Fizzy
+                 *     stores it as a 64-bit integer.
+                 */
                 cardNumber: number;
             };
             cookie?: never;
@@ -6587,6 +6628,10 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /**
+                 * @description A card's number: the one shown on it, sequential within the account. Fizzy
+                 *     stores it as a 64-bit integer.
+                 */
                 cardNumber: number;
             };
             cookie?: never;
@@ -6676,6 +6721,10 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /**
+                 * @description A card's number: the one shown on it, sequential within the account. Fizzy
+                 *     stores it as a 64-bit integer.
+                 */
                 cardNumber: number;
                 commentId: string;
             };
@@ -6762,6 +6811,10 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /**
+                 * @description A card's number: the one shown on it, sequential within the account. Fizzy
+                 *     stores it as a 64-bit integer.
+                 */
                 cardNumber: number;
                 commentId: string;
             };
@@ -6846,6 +6899,10 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /**
+                 * @description A card's number: the one shown on it, sequential within the account. Fizzy
+                 *     stores it as a 64-bit integer.
+                 */
                 cardNumber: number;
                 commentId: string;
             };
@@ -6936,6 +6993,10 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /**
+                 * @description A card's number: the one shown on it, sequential within the account. Fizzy
+                 *     stores it as a 64-bit integer.
+                 */
                 cardNumber: number;
                 commentId: string;
             };
@@ -7022,6 +7083,10 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /**
+                 * @description A card's number: the one shown on it, sequential within the account. Fizzy
+                 *     stores it as a 64-bit integer.
+                 */
                 cardNumber: number;
                 commentId: string;
             };
@@ -7112,6 +7177,10 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /**
+                 * @description A card's number: the one shown on it, sequential within the account. Fizzy
+                 *     stores it as a 64-bit integer.
+                 */
                 cardNumber: number;
                 commentId: string;
                 reactionId: string;
@@ -7197,6 +7266,10 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /**
+                 * @description A card's number: the one shown on it, sequential within the account. Fizzy
+                 *     stores it as a 64-bit integer.
+                 */
                 cardNumber: number;
             };
             cookie?: never;
@@ -7280,6 +7353,10 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /**
+                 * @description A card's number: the one shown on it, sequential within the account. Fizzy
+                 *     stores it as a 64-bit integer.
+                 */
                 cardNumber: number;
             };
             cookie?: never;
@@ -7363,6 +7440,10 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /**
+                 * @description A card's number: the one shown on it, sequential within the account. Fizzy
+                 *     stores it as a 64-bit integer.
+                 */
                 cardNumber: number;
             };
             cookie?: never;
@@ -7446,6 +7527,10 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /**
+                 * @description A card's number: the one shown on it, sequential within the account. Fizzy
+                 *     stores it as a 64-bit integer.
+                 */
                 cardNumber: number;
             };
             cookie?: never;
@@ -7529,6 +7614,10 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /**
+                 * @description A card's number: the one shown on it, sequential within the account. Fizzy
+                 *     stores it as a 64-bit integer.
+                 */
                 cardNumber: number;
             };
             cookie?: never;
@@ -7612,6 +7701,10 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /**
+                 * @description A card's number: the one shown on it, sequential within the account. Fizzy
+                 *     stores it as a 64-bit integer.
+                 */
                 cardNumber: number;
             };
             cookie?: never;
@@ -7695,6 +7788,10 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /**
+                 * @description A card's number: the one shown on it, sequential within the account. Fizzy
+                 *     stores it as a 64-bit integer.
+                 */
                 cardNumber: number;
             };
             cookie?: never;
@@ -7778,6 +7875,10 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /**
+                 * @description A card's number: the one shown on it, sequential within the account. Fizzy
+                 *     stores it as a 64-bit integer.
+                 */
                 cardNumber: number;
             };
             cookie?: never;
@@ -7863,6 +7964,10 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /**
+                 * @description A card's number: the one shown on it, sequential within the account. Fizzy
+                 *     stores it as a 64-bit integer.
+                 */
                 cardNumber: number;
             };
             cookie?: never;
@@ -7952,6 +8057,10 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /**
+                 * @description A card's number: the one shown on it, sequential within the account. Fizzy
+                 *     stores it as a 64-bit integer.
+                 */
                 cardNumber: number;
                 reactionId: string;
             };
@@ -8036,6 +8145,10 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /**
+                 * @description A card's number: the one shown on it, sequential within the account. Fizzy
+                 *     stores it as a 64-bit integer.
+                 */
                 cardNumber: number;
             };
             cookie?: never;
@@ -8119,6 +8232,10 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /**
+                 * @description A card's number: the one shown on it, sequential within the account. Fizzy
+                 *     stores it as a 64-bit integer.
+                 */
                 cardNumber: number;
             };
             cookie?: never;
@@ -8202,6 +8319,10 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /**
+                 * @description A card's number: the one shown on it, sequential within the account. Fizzy
+                 *     stores it as a 64-bit integer.
+                 */
                 cardNumber: number;
             };
             cookie?: never;
@@ -8285,6 +8406,10 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /**
+                 * @description A card's number: the one shown on it, sequential within the account. Fizzy
+                 *     stores it as a 64-bit integer.
+                 */
                 cardNumber: number;
             };
             cookie?: never;
@@ -8370,6 +8495,10 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /**
+                 * @description A card's number: the one shown on it, sequential within the account. Fizzy
+                 *     stores it as a 64-bit integer.
+                 */
                 cardNumber: number;
             };
             cookie?: never;
@@ -8459,6 +8588,10 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /**
+                 * @description A card's number: the one shown on it, sequential within the account. Fizzy
+                 *     stores it as a 64-bit integer.
+                 */
                 cardNumber: number;
                 stepId: string;
             };
@@ -8545,6 +8678,10 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /**
+                 * @description A card's number: the one shown on it, sequential within the account. Fizzy
+                 *     stores it as a 64-bit integer.
+                 */
                 cardNumber: number;
                 stepId: string;
             };
@@ -8629,6 +8766,10 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /**
+                 * @description A card's number: the one shown on it, sequential within the account. Fizzy
+                 *     stores it as a 64-bit integer.
+                 */
                 cardNumber: number;
                 stepId: string;
             };
@@ -8719,6 +8860,10 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /**
+                 * @description A card's number: the one shown on it, sequential within the account. Fizzy
+                 *     stores it as a 64-bit integer.
+                 */
                 cardNumber: number;
             };
             cookie?: never;
@@ -8806,6 +8951,10 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /**
+                 * @description A card's number: the one shown on it, sequential within the account. Fizzy
+                 *     stores it as a 64-bit integer.
+                 */
                 cardNumber: number;
             };
             cookie?: never;
@@ -8893,6 +9042,10 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /**
+                 * @description A card's number: the one shown on it, sequential within the account. Fizzy
+                 *     stores it as a 64-bit integer.
+                 */
                 cardNumber: number;
             };
             cookie?: never;
@@ -8976,6 +9129,10 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /**
+                 * @description A card's number: the one shown on it, sequential within the account. Fizzy
+                 *     stores it as a 64-bit integer.
+                 */
                 cardNumber: number;
             };
             cookie?: never;
@@ -9059,6 +9216,10 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /**
+                 * @description A card's number: the one shown on it, sequential within the account. Fizzy
+                 *     stores it as a 64-bit integer.
+                 */
                 cardNumber: number;
             };
             cookie?: never;

@@ -15,7 +15,7 @@ import kotlin.time.Instant
 data class AccountSettings(
     val id: String,
     val name: String,
-    @SerialName("cards_count") val cardsCount: Int,
+    @SerialName("cards_count") val cardsCount: Long,
     @SerialName("created_at") val createdAt: Instant,
     @SerialName("auto_postpone_period_in_days") val autoPostponePeriodInDays: Int = 0
 )

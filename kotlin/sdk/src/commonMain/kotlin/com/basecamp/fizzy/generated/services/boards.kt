@@ -57,7 +57,7 @@ interface BoardsApi {
         throw NotImplementedError("BoardsApi.get is not faked: override it in your fake")
 
     /**
-     * Updates a board. Send at least one of name, all_access, auto_postpone_period_in_days or public_description: the controller expects a `board` object, so a body without any of them (including one carrying only user_ids) is a 400.
+     * Updates a board. Send at least one of name, all_access, auto_postpone_period_in_days or public_description: a body without any of them (including one carrying only user_ids) is a 400.
      * @param boardId The board ID
      * @param body Request body
      * @param requestOptions Per-call options carried to the transport on every request this call makes
@@ -204,7 +204,7 @@ class BoardsService(client: AccountClient) : BaseService(client), BoardsApi {
     }
 
     /**
-     * Updates a board. Send at least one of name, all_access, auto_postpone_period_in_days or public_description: the controller expects a `board` object, so a body without any of them (including one carrying only user_ids) is a 400.
+     * Updates a board. Send at least one of name, all_access, auto_postpone_period_in_days or public_description: a body without any of them (including one carrying only user_ids) is a 400.
      * @param boardId The board ID
      * @param body Request body
      * @param requestOptions Per-call options carried to the transport on every request this call makes

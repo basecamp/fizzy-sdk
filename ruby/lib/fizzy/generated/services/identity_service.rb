@@ -16,7 +16,7 @@ module Fizzy
         end
       end
 
-      # Sets the caller's time zone. The name isn't validated: one that ActiveSupport::TimeZone doesn't recognize is stored, succeeds with 204, and reads back as UTC.
+      # Sets the caller's time zone. The name isn't validated: an unrecognized one is stored, succeeds with 204, and reads back as UTC.
       # @param account_id [String] account id ID
       # @param timezone_name [String] An IANA or Rails time zone name, such as "America/Chicago" or "Central Time (US & Canada)".
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport

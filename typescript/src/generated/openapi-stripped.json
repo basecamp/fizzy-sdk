@@ -2212,7 +2212,7 @@
         }
       },
       "patch": {
-        "description": "Updates a board. Send at least one of name, all_access, auto_postpone_period_in_days or public_description: the controller expects a `board` object, so a body without any of them (including one carrying only user_ids) is a 400.",
+        "description": "Updates a board. Send at least one of name, all_access, auto_postpone_period_in_days or public_description: a body without any of them (including one carrying only user_ids) is a 400.",
         "operationId": "UpdateBoard",
         "requestBody": {
           "content": {
@@ -3220,7 +3220,7 @@
         }
       },
       "patch": {
-        "description": "Updates a column. Send at least one of name or color: the controller expects a `column` object, so an empty body is a 400.",
+        "description": "Updates a column. Send at least one of name or color: an empty body is a 400.",
         "operationId": "UpdateColumn",
         "requestBody": {
           "content": {
@@ -4345,7 +4345,7 @@
         }
       },
       "patch": {
-        "description": "Updates a webhook's name or subscribed actions. Send at least one: the controller expects a `webhook` object, so an empty body is a 400. The URL can't change after creation; delete the webhook and create a new one.",
+        "description": "Updates a webhook's name or subscribed actions. Send at least one: an empty body is a 400. The URL can't change after creation; delete the webhook and create a new one.",
         "operationId": "UpdateWebhook",
         "requestBody": {
           "content": {
@@ -4792,10 +4792,10 @@
           {
             "name": "indexed_by",
             "in": "query",
-            "description": "Which cards to list: \"all\" (default, open cards), \"maybe\" (awaiting triage), \"closed\", \"not_now\", \"stalled\", \"postponing_soon\" or \"golden\". Any other value lists the same cards as \"all\".",
+            "description": "Which cards to list. Only published cards are ever listed, and every index but \"not_now\" leaves out cards postponed to Not Now (unless card_ids names them). \"all\" (default): open cards. \"maybe\": open cards awaiting triage (in no column). \"closed\": closed cards. \"not_now\": open cards postponed to Not Now, always most recently active first (sorted_by only breaks ties). \"stalled\", \"postponing_soon\" and \"golden\": those open cards. \"draft\" lists nothing, since drafts are never listed. Any other value lists the same cards as \"all\".",
             "schema": {
               "type": "string",
-              "description": "Which cards to list: \"all\" (default, open cards), \"maybe\" (awaiting triage), \"closed\", \"not_now\", \"stalled\", \"postponing_soon\" or \"golden\". Any other value lists the same cards as \"all\"."
+              "description": "Which cards to list. Only published cards are ever listed, and every index but \"not_now\" leaves out cards postponed to Not Now (unless card_ids names them). \"all\" (default): open cards. \"maybe\": open cards awaiting triage (in no column). \"closed\": closed cards. \"not_now\": open cards postponed to Not Now, always most recently active first (sorted_by only breaks ties). \"stalled\", \"postponing_soon\" and \"golden\": those open cards. \"draft\" lists nothing, since drafts are never listed. Any other value lists the same cards as \"all\"."
             }
           },
           {
@@ -4819,19 +4819,19 @@
           {
             "name": "creation",
             "in": "query",
-            "description": "Created within: \"today\", \"yesterday\", \"thisweek\", \"lastweek\", \"thismonth\", \"lastmonth\", \"thisyear\" or \"lastyear\" (TimeWindowParser); any other value is ignored.",
+            "description": "Created within: \"today\", \"yesterday\", \"thisweek\", \"lastweek\", \"thismonth\", \"lastmonth\", \"thisyear\" or \"lastyear\"; any other value is ignored.",
             "schema": {
               "type": "string",
-              "description": "Created within: \"today\", \"yesterday\", \"thisweek\", \"lastweek\", \"thismonth\", \"lastmonth\", \"thisyear\" or \"lastyear\" (TimeWindowParser); any other value is ignored."
+              "description": "Created within: \"today\", \"yesterday\", \"thisweek\", \"lastweek\", \"thismonth\", \"lastmonth\", \"thisyear\" or \"lastyear\"; any other value is ignored."
             }
           },
           {
             "name": "closure",
             "in": "query",
-            "description": "Closed within: \"today\", \"yesterday\", \"thisweek\", \"lastweek\", \"thismonth\", \"lastmonth\", \"thisyear\" or \"lastyear\" (TimeWindowParser); any other value is ignored.",
+            "description": "Closed within: \"today\", \"yesterday\", \"thisweek\", \"lastweek\", \"thismonth\", \"lastmonth\", \"thisyear\" or \"lastyear\"; any other value is ignored.",
             "schema": {
               "type": "string",
-              "description": "Closed within: \"today\", \"yesterday\", \"thisweek\", \"lastweek\", \"thismonth\", \"lastmonth\", \"thisyear\" or \"lastyear\" (TimeWindowParser); any other value is ignored."
+              "description": "Closed within: \"today\", \"yesterday\", \"thisweek\", \"lastweek\", \"thismonth\", \"lastmonth\", \"thisyear\" or \"lastyear\"; any other value is ignored."
             }
           },
           {
@@ -5051,9 +5051,11 @@
           {
             "name": "cardNumber",
             "in": "path",
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
             "schema": {
               "type": "integer",
-              "format": "int32"
+              "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+              "format": "int64"
             },
             "required": true
           }
@@ -5153,9 +5155,11 @@
           {
             "name": "cardNumber",
             "in": "path",
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
             "schema": {
               "type": "integer",
-              "format": "int32"
+              "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+              "format": "int64"
             },
             "required": true
           }
@@ -5257,7 +5261,7 @@
         }
       },
       "patch": {
-        "description": "Updates a card. Send at least one of title, description, image or created_at: the controller expects a `card` object, so an empty body is a 400. Moving a card between columns is TriageCard, and between boards MoveCard.",
+        "description": "Updates a card. Send at least one of title, description, image or created_at: an empty body is a 400. Moving a card between columns is TriageCard, and between boards MoveCard.",
         "operationId": "UpdateCard",
         "requestBody": {
           "content": {
@@ -5272,9 +5276,11 @@
           {
             "name": "cardNumber",
             "in": "path",
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
             "schema": {
               "type": "integer",
-              "format": "int32"
+              "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+              "format": "int64"
             },
             "required": true
           }
@@ -5394,9 +5400,11 @@
           {
             "name": "cardNumber",
             "in": "path",
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
             "schema": {
               "type": "integer",
-              "format": "int32"
+              "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+              "format": "int64"
             },
             "required": true
           }
@@ -5498,9 +5506,11 @@
           {
             "name": "cardNumber",
             "in": "path",
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
             "schema": {
               "type": "integer",
-              "format": "int32"
+              "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+              "format": "int64"
             },
             "required": true
           }
@@ -5609,9 +5619,11 @@
           {
             "name": "cardNumber",
             "in": "path",
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
             "schema": {
               "type": "integer",
-              "format": "int32"
+              "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+              "format": "int64"
             },
             "required": true
           }
@@ -5711,9 +5723,11 @@
           {
             "name": "cardNumber",
             "in": "path",
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
             "schema": {
               "type": "integer",
-              "format": "int32"
+              "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+              "format": "int64"
             },
             "required": true
           }
@@ -5815,9 +5829,11 @@
           {
             "name": "cardNumber",
             "in": "path",
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
             "schema": {
               "type": "integer",
-              "format": "int32"
+              "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+              "format": "int64"
             },
             "required": true
           }
@@ -5935,9 +5951,11 @@
           {
             "name": "cardNumber",
             "in": "path",
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
             "schema": {
               "type": "integer",
-              "format": "int32"
+              "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+              "format": "int64"
             },
             "required": true
           }
@@ -6036,9 +6054,11 @@
           {
             "name": "cardNumber",
             "in": "path",
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
             "schema": {
               "type": "integer",
-              "format": "int32"
+              "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+              "format": "int64"
             },
             "required": true
           },
@@ -6146,9 +6166,11 @@
           {
             "name": "cardNumber",
             "in": "path",
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
             "schema": {
               "type": "integer",
-              "format": "int32"
+              "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+              "format": "int64"
             },
             "required": true
           },
@@ -6273,9 +6295,11 @@
           {
             "name": "cardNumber",
             "in": "path",
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
             "schema": {
               "type": "integer",
-              "format": "int32"
+              "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+              "format": "int64"
             },
             "required": true
           },
@@ -6392,9 +6416,11 @@
           {
             "name": "cardNumber",
             "in": "path",
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
             "schema": {
               "type": "integer",
-              "format": "int32"
+              "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+              "format": "int64"
             },
             "required": true
           },
@@ -6516,9 +6542,11 @@
           {
             "name": "cardNumber",
             "in": "path",
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
             "schema": {
               "type": "integer",
-              "format": "int32"
+              "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+              "format": "int64"
             },
             "required": true
           },
@@ -6625,9 +6653,11 @@
           {
             "name": "cardNumber",
             "in": "path",
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
             "schema": {
               "type": "integer",
-              "format": "int32"
+              "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+              "format": "int64"
             },
             "required": true
           },
@@ -6745,9 +6775,11 @@
           {
             "name": "cardNumber",
             "in": "path",
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
             "schema": {
               "type": "integer",
-              "format": "int32"
+              "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+              "format": "int64"
             },
             "required": true
           }
@@ -6847,9 +6879,11 @@
           {
             "name": "cardNumber",
             "in": "path",
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
             "schema": {
               "type": "integer",
-              "format": "int32"
+              "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+              "format": "int64"
             },
             "required": true
           }
@@ -6951,9 +6985,11 @@
           {
             "name": "cardNumber",
             "in": "path",
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
             "schema": {
               "type": "integer",
-              "format": "int32"
+              "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+              "format": "int64"
             },
             "required": true
           }
@@ -7056,9 +7092,11 @@
           {
             "name": "cardNumber",
             "in": "path",
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
             "schema": {
               "type": "integer",
-              "format": "int32"
+              "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+              "format": "int64"
             },
             "required": true
           }
@@ -7145,15 +7183,17 @@
     },
     "/cards/{cardNumber}/pin.json": {
       "delete": {
-        "description": "Unpins the card for the caller. Unpinning a card the caller hasn't pinned currently fails with a 500 (Card::Pinnable#unpin_by destroys a pin it didn't find), so a retry after a success fails: not idempotent.",
+        "description": "Unpins the card for the caller. Unpinning a card the caller hasn't pinned currently fails with a 500, so a retry after a success fails: not idempotent.",
         "operationId": "UnpinCard",
         "parameters": [
           {
             "name": "cardNumber",
             "in": "path",
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
             "schema": {
               "type": "integer",
-              "format": "int32"
+              "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+              "format": "int64"
             },
             "required": true
           }
@@ -7243,9 +7283,11 @@
           {
             "name": "cardNumber",
             "in": "path",
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
             "schema": {
               "type": "integer",
-              "format": "int32"
+              "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+              "format": "int64"
             },
             "required": true
           }
@@ -7347,9 +7389,11 @@
           {
             "name": "cardNumber",
             "in": "path",
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
             "schema": {
               "type": "integer",
-              "format": "int32"
+              "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+              "format": "int64"
             },
             "required": true
           }
@@ -7441,9 +7485,11 @@
           {
             "name": "cardNumber",
             "in": "path",
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
             "schema": {
               "type": "integer",
-              "format": "int32"
+              "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+              "format": "int64"
             },
             "required": true
           }
@@ -7557,9 +7603,11 @@
           {
             "name": "cardNumber",
             "in": "path",
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
             "schema": {
               "type": "integer",
-              "format": "int32"
+              "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+              "format": "int64"
             },
             "required": true
           }
@@ -7658,9 +7706,11 @@
           {
             "name": "cardNumber",
             "in": "path",
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
             "schema": {
               "type": "integer",
-              "format": "int32"
+              "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+              "format": "int64"
             },
             "required": true
           },
@@ -7771,9 +7821,11 @@
           {
             "name": "cardNumber",
             "in": "path",
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
             "schema": {
               "type": "integer",
-              "format": "int32"
+              "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+              "format": "int64"
             },
             "required": true
           }
@@ -7874,9 +7926,11 @@
           {
             "name": "cardNumber",
             "in": "path",
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
             "schema": {
               "type": "integer",
-              "format": "int32"
+              "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+              "format": "int64"
             },
             "required": true
           }
@@ -7979,9 +8033,11 @@
           {
             "name": "cardNumber",
             "in": "path",
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
             "schema": {
               "type": "integer",
-              "format": "int32"
+              "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+              "format": "int64"
             },
             "required": true
           }
@@ -8073,9 +8129,11 @@
           {
             "name": "cardNumber",
             "in": "path",
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
             "schema": {
               "type": "integer",
-              "format": "int32"
+              "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+              "format": "int64"
             },
             "required": true
           }
@@ -8189,9 +8247,11 @@
           {
             "name": "cardNumber",
             "in": "path",
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
             "schema": {
               "type": "integer",
-              "format": "int32"
+              "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+              "format": "int64"
             },
             "required": true
           }
@@ -8290,9 +8350,11 @@
           {
             "name": "cardNumber",
             "in": "path",
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
             "schema": {
               "type": "integer",
-              "format": "int32"
+              "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+              "format": "int64"
             },
             "required": true
           },
@@ -8400,9 +8462,11 @@
           {
             "name": "cardNumber",
             "in": "path",
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
             "schema": {
               "type": "integer",
-              "format": "int32"
+              "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+              "format": "int64"
             },
             "required": true
           },
@@ -8512,7 +8576,7 @@
         }
       },
       "patch": {
-        "description": "Updates a step. Send at least one of content or completed: the controller expects a `step` object, so an empty body is a 400.",
+        "description": "Updates a step. Send at least one of content or completed: an empty body is a 400.",
         "operationId": "UpdateStep",
         "requestBody": {
           "content": {
@@ -8527,9 +8591,11 @@
           {
             "name": "cardNumber",
             "in": "path",
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
             "schema": {
               "type": "integer",
-              "format": "int32"
+              "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+              "format": "int64"
             },
             "required": true
           },
@@ -8657,9 +8723,11 @@
           {
             "name": "cardNumber",
             "in": "path",
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
             "schema": {
               "type": "integer",
-              "format": "int32"
+              "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+              "format": "int64"
             },
             "required": true
           }
@@ -8752,9 +8820,11 @@
           {
             "name": "cardNumber",
             "in": "path",
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
             "schema": {
               "type": "integer",
-              "format": "int32"
+              "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+              "format": "int64"
             },
             "required": true
           }
@@ -8855,9 +8925,11 @@
           {
             "name": "cardNumber",
             "in": "path",
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
             "schema": {
               "type": "integer",
-              "format": "int32"
+              "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+              "format": "int64"
             },
             "required": true
           }
@@ -8949,9 +9021,11 @@
           {
             "name": "cardNumber",
             "in": "path",
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
             "schema": {
               "type": "integer",
-              "format": "int32"
+              "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+              "format": "int64"
             },
             "required": true
           }
@@ -9051,9 +9125,11 @@
           {
             "name": "cardNumber",
             "in": "path",
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
             "schema": {
               "type": "integer",
-              "format": "int32"
+              "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+              "format": "int64"
             },
             "required": true
           }
@@ -9633,7 +9709,7 @@
     },
     "/my/timezone.json": {
       "patch": {
-        "description": "Sets the caller's time zone. The name isn't validated: one that ActiveSupport::TimeZone doesn't recognize is stored, succeeds with 204, and reads back as UTC.",
+        "description": "Sets the caller's time zone. The name isn't validated: an unrecognized one is stored, succeeds with 204, and reads back as UTC.",
         "operationId": "UpdateMyTimezone",
         "requestBody": {
           "content": {
@@ -12072,7 +12148,7 @@
       },
       "AccessTokenPermission": {
         "type": "string",
-        "description": "What an access token may do. Values from fizzy\napp/models/identity/access_token.rb (`enum :permission`).\nOpen: Fizzy can add a value. A value this SDK does not list still decodes,\nkeeps its exact string, and is sent back unchanged.",
+        "description": "What an access token may do.\nOpen: Fizzy can add a value. A value this SDK does not list still decodes,\nkeeps its exact string, and is sent back unchanged.",
         "enum": [
           "read",
           "write"
@@ -12144,7 +12220,8 @@
           },
           "cards_count": {
             "type": "integer",
-            "format": "int32"
+            "description": "Fizzy stores the count as a 64-bit integer; it is also the highest card number the account has issued.",
+            "format": "int64"
           },
           "created_at": {
             "type": "string",
@@ -12218,7 +12295,8 @@
           },
           "number": {
             "type": "integer",
-            "format": "int32"
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+            "format": "int64"
           },
           "title": {
             "type": "string"
@@ -12391,7 +12469,8 @@
             "type": "array",
             "items": {
               "type": "string"
-            }
+            },
+            "description": "The ids of every user with access to the board. Present only when all_access is false, and only on a single board's read (GetBoard, CreateBoard, UpdateBoard), never in ListBoards."
           },
           "url": {
             "type": "string"
@@ -12484,7 +12563,7 @@
       },
       "BoardInvolvement": {
         "type": "string",
-        "description": "How a user follows a board they can access. Values from fizzy\napp/models/access.rb (`enum :involvement`).\nOpen: Fizzy can add a value. A value this SDK does not list still decodes,\nkeeps its exact string, and is sent back unchanged.",
+        "description": "How a user follows a board they can access.\nOpen: Fizzy can add a value. A value this SDK does not list still decodes,\nkeeps its exact string, and is sent back unchanged.",
         "enum": [
           "access_only",
           "watching"
@@ -12499,13 +12578,13 @@
             "items": {
               "type": "string"
             },
-            "description": "Ignored: Notifications::BulkReadingsController reads no ids and marks every unread notification read whatever this holds."
+            "description": "Ignored: Fizzy reads no ids and marks every unread notification read whatever this holds."
           }
         }
       },
       "BundleEmailFrequency": {
         "type": "string",
-        "description": "How often notification emails are bundled. Values from fizzy\napp/models/user/settings.rb (`enum :bundle_email_frequency`).\nOpen: Fizzy can add a value. A value this SDK does not list still decodes,\nkeeps its exact string, and is sent back unchanged.",
+        "description": "How often notification emails are bundled.\nOpen: Fizzy can add a value. A value this SDK does not list still decodes,\nkeeps its exact string, and is sent back unchanged.",
         "enum": [
           "never",
           "every_few_hours",
@@ -12522,7 +12601,8 @@
           },
           "number": {
             "type": "integer",
-            "format": "int32"
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+            "format": "int64"
           },
           "title": {
             "type": "string"
@@ -12629,7 +12709,7 @@
       },
       "CardStatus": {
         "type": "string",
-        "description": "A card's publication state. Values from fizzy app/models/card/statuses.rb\n(`enum :status`). Whether a card is closed or postponed is its `closed` and\n`postponed` flags, not this field.\nOpen: Fizzy can add a value. A value this SDK does not list still decodes,\nkeeps its exact string, and is sent back unchanged.",
+        "description": "A card's publication state. Whether a card is closed or postponed is its\n`closed` and `postponed` flags, not this field.\nOpen: Fizzy can add a value. A value this SDK does not list still decodes,\nkeeps its exact string, and is sent back unchanged.",
         "enum": [
           "drafted",
           "published"
@@ -12772,7 +12852,7 @@
           },
           "auto_postpone_period_in_days": {
             "type": "integer",
-            "description": "Days of inactivity before a card is auto-postponed. One of 3, 7, 11, 30, 90 or 365 (Entropy::AUTO_POSTPONE_PERIODS_IN_DAYS); any other value is rejected with 422.",
+            "description": "Days of inactivity before a card is auto-postponed. One of 3, 7, 11, 30, 90 or 365; any other value is rejected with 422.",
             "format": "int32"
           },
           "public_description": {
@@ -12808,7 +12888,7 @@
           },
           "board_id": {
             "type": "string",
-            "description": "The board to create the card on. Required: CardsController finds it unconditionally."
+            "description": "The board to create the card on. Required: without it the request is a 404."
           },
           "description": {
             "type": "string"
@@ -12842,7 +12922,7 @@
           },
           "color": {
             "type": "string",
-            "description": "The column color, as its CSS value: \"var(--color-card-default)\" (Blue), \"var(--color-card-1)\" (Gray), \"var(--color-card-2)\" (Tan), \"var(--color-card-3)\" (Yellow), \"var(--color-card-4)\" (Lime), \"var(--color-card-5)\" (Aqua), \"var(--color-card-6)\" (Violet), \"var(--color-card-7)\" (Purple) or \"var(--color-card-8)\" (Pink) (Color::COLORS). Any other value is stored but reads back as Blue."
+            "description": "The column color, as its CSS value: \"var(--color-card-default)\" (Blue), \"var(--color-card-1)\" (Gray), \"var(--color-card-2)\" (Tan), \"var(--color-card-3)\" (Yellow), \"var(--color-card-4)\" (Lime), \"var(--color-card-5)\" (Aqua), \"var(--color-card-6)\" (Violet), \"var(--color-card-7)\" (Purple) or \"var(--color-card-8)\" (Pink). Any other value is stored but reads back as Blue."
           }
         },
         "required": [
@@ -12970,7 +13050,7 @@
             "items": {
               "type": "string"
             },
-            "description": "The events to deliver, from: \"card_assigned\", \"card_closed\", \"card_postponed\", \"card_auto_postponed\", \"card_board_changed\", \"card_published\", \"card_reopened\", \"card_sent_back_to_triage\", \"card_triaged\", \"card_unassigned\" and \"comment_created\" (Webhook::PERMITTED_ACTIONS). Unknown actions are dropped silently. A webhook created without any receives no deliveries."
+            "description": "The events to deliver, from: \"card_assigned\", \"card_closed\", \"card_postponed\", \"card_auto_postponed\", \"card_board_changed\", \"card_published\", \"card_reopened\", \"card_sent_back_to_triage\", \"card_triaged\", \"card_unassigned\" and \"comment_created\". Unknown actions are dropped silently. A webhook created without any receives no deliveries."
           }
         },
         "required": [
@@ -13094,7 +13174,7 @@
       },
       "ExportStatus": {
         "type": "string",
-        "description": "An export's progress. Values from fizzy app/models/export.rb\n(`enum :status`), shared by Account::Export and User::DataExport.\nOpen: Fizzy can add a value. A value this SDK does not list still decodes,\nkeeps its exact string, and is sent back unchanged.",
+        "description": "An export's progress, for an account export and a user's data export alike.\nOpen: Fizzy can add a value. A value this SDK does not list still decodes,\nkeeps its exact string, and is sent back unchanged.",
         "enum": [
           "pending",
           "processing",
@@ -13350,7 +13430,7 @@
         "properties": {
           "board_id": {
             "type": "string",
-            "description": "The destination board. Cards::BoardsController reads no column."
+            "description": "The destination board. No column can be named: the card arrives there in no column, awaiting triage."
           }
         },
         "required": [
@@ -13429,7 +13509,8 @@
           },
           "number": {
             "type": "integer",
-            "format": "int32"
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+            "format": "int64"
           },
           "title": {
             "type": "string"
@@ -13695,7 +13776,7 @@
         "properties": {
           "auto_postpone_period_in_days": {
             "type": "integer",
-            "description": "Days of inactivity before a card is auto-postponed. One of 3, 7, 11, 30, 90 or 365 (Entropy::AUTO_POSTPONE_PERIODS_IN_DAYS); any other value is rejected with 422. Required: an empty body is a 400.",
+            "description": "Days of inactivity before a card is auto-postponed. One of 3, 7, 11, 30, 90 or 365; any other value is rejected with 422. Required: an empty body is a 400.",
             "format": "int32"
           }
         },
@@ -13711,7 +13792,7 @@
         "properties": {
           "name": {
             "type": "string",
-            "description": "The account name. Required: the controller expects an `account` object, so an empty body is a 400."
+            "description": "The account name. Required: an empty body is a 400."
           }
         },
         "required": [
@@ -13723,7 +13804,7 @@
         "properties": {
           "auto_postpone_period_in_days": {
             "type": "integer",
-            "description": "Days of inactivity before a card is auto-postponed. One of 3, 7, 11, 30, 90 or 365 (Entropy::AUTO_POSTPONE_PERIODS_IN_DAYS); any other value is rejected with 422. Required: an empty body is a 400.",
+            "description": "Days of inactivity before a card is auto-postponed. One of 3, 7, 11, 30, 90 or 365; any other value is rejected with 422. Required: an empty body is a 400.",
             "format": "int32"
           }
         },
@@ -13739,7 +13820,7 @@
         "properties": {
           "involvement": {
             "type": "string",
-            "description": "The caller's involvement with the board: \"access_only\" or \"watching\" (Access#involvement). Required: the controller assigns it unconditionally."
+            "description": "The caller's involvement with the board: \"access_only\" or \"watching\". Required."
           }
         },
         "required": [
@@ -13757,7 +13838,7 @@
           },
           "auto_postpone_period_in_days": {
             "type": "integer",
-            "description": "Days of inactivity before a card is auto-postponed. One of 3, 7, 11, 30, 90 or 365 (Entropy::AUTO_POSTPONE_PERIODS_IN_DAYS); any other value is rejected with 422.",
+            "description": "Days of inactivity before a card is auto-postponed. One of 3, 7, 11, 30, 90 or 365; any other value is rejected with 422.",
             "format": "int32"
           },
           "public_description": {
@@ -13768,7 +13849,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Replaces the board's membership: users listed are granted access and every current member not listed loses it. Omit it to leave access unchanged. It can't be sent alone (see the operation)."
+            "description": "Replaces the membership of a board whose all_access is false (after this update's all_access, if sent, applies): the users listed are granted access and every current member not listed loses it, the caller included, in which case the reply is a 204 with no board. On a board whose access is open to everyone (all_access true), it revokes nobody: every active user keeps access and the list changes nothing. Ids that aren't active users of the account are ignored. Omit it to leave access unchanged. It can't be sent alone (see the operation)."
           }
         }
       },
@@ -13805,7 +13886,7 @@
           },
           "color": {
             "type": "string",
-            "description": "The column color, as its CSS value: \"var(--color-card-default)\" (Blue), \"var(--color-card-1)\" (Gray), \"var(--color-card-2)\" (Tan), \"var(--color-card-3)\" (Yellow), \"var(--color-card-4)\" (Lime), \"var(--color-card-5)\" (Aqua), \"var(--color-card-6)\" (Violet), \"var(--color-card-7)\" (Purple) or \"var(--color-card-8)\" (Pink) (Color::COLORS). Any other value is stored but reads back as Blue."
+            "description": "The column color, as its CSS value: \"var(--color-card-default)\" (Blue), \"var(--color-card-1)\" (Gray), \"var(--color-card-2)\" (Tan), \"var(--color-card-3)\" (Yellow), \"var(--color-card-4)\" (Lime), \"var(--color-card-5)\" (Aqua), \"var(--color-card-6)\" (Violet), \"var(--color-card-7)\" (Purple) or \"var(--color-card-8)\" (Pink). Any other value is stored but reads back as Blue."
           }
         }
       },
@@ -13856,7 +13937,7 @@
         "properties": {
           "bundle_email_frequency": {
             "type": "string",
-            "description": "\"never\", \"every_few_hours\", \"daily\" or \"weekly\" (User::Settings#bundle_email_frequency). Required: an empty body is a 400."
+            "description": "\"never\", \"every_few_hours\", \"daily\" or \"weekly\". Required: an empty body is a 400."
           }
         },
         "required": [
@@ -13882,7 +13963,7 @@
         "properties": {
           "name": {
             "type": "string",
-            "description": "Required: the controller expects a `user` object, so an empty body is a 400."
+            "description": "The user's display name. Required: it is the one field this operation sends, and a body without it is a 400; a blank name is rejected with 422."
           }
         },
         "required": [
@@ -13897,7 +13978,7 @@
         "properties": {
           "role": {
             "type": "string",
-            "description": "\"member\" or \"admin\". Any other value, including \"owner\", sets the role to \"member\" (Users::RolesController#role_params), so a typo demotes."
+            "description": "\"member\" or \"admin\". Any other value, including \"owner\", sets the role to \"member\", so a typo demotes."
           }
         },
         "required": [
@@ -13915,7 +13996,7 @@
             "items": {
               "type": "string"
             },
-            "description": "The events to deliver, from: \"card_assigned\", \"card_closed\", \"card_postponed\", \"card_auto_postponed\", \"card_board_changed\", \"card_published\", \"card_reopened\", \"card_sent_back_to_triage\", \"card_triaged\", \"card_unassigned\" and \"comment_created\" (Webhook::PERMITTED_ACTIONS). Unknown actions are dropped silently. The list replaces the current subscription."
+            "description": "The events to deliver, from: \"card_assigned\", \"card_closed\", \"card_postponed\", \"card_auto_postponed\", \"card_board_changed\", \"card_published\", \"card_reopened\", \"card_sent_back_to_triage\", \"card_triaged\", \"card_unassigned\" and \"comment_created\". Unknown actions are dropped silently. The list replaces the current subscription."
           }
         }
       },
@@ -13969,7 +14050,7 @@
       },
       "UserRole": {
         "type": "string",
-        "description": "A user's role in the account. Values from fizzy app/models/user/role.rb\n(`enum :role`).\nOpen: Fizzy can add a value. A value this SDK does not list still decodes,\nkeeps its exact string, and is sent back unchanged.",
+        "description": "A user's role in the account.\nOpen: Fizzy can add a value. A value this SDK does not list still decodes,\nkeeps its exact string, and is sent back unchanged.",
         "enum": [
           "owner",
           "admin",
@@ -14162,7 +14243,7 @@
       },
       "WebhookDeliveryState": {
         "type": "string",
-        "description": "A webhook delivery's progress. Values from fizzy\napp/models/webhook/delivery.rb (`enum :state`).\nOpen: Fizzy can add a value. A value this SDK does not list still decodes,\nkeeps its exact string, and is sent back unchanged.",
+        "description": "A webhook delivery's progress.\nOpen: Fizzy can add a value. A value this SDK does not list still decodes,\nkeeps its exact string, and is sent back unchanged.",
         "enum": [
           "pending",
           "in_progress",

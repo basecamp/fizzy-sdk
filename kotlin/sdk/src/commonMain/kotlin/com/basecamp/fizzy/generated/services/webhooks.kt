@@ -43,7 +43,7 @@ interface WebhooksApi {
         throw NotImplementedError("WebhooksApi.get is not faked: override it in your fake")
 
     /**
-     * Updates a webhook's name or subscribed actions. Send at least one: the controller expects a `webhook` object, so an empty body is a 400. The URL can't change after creation; delete the webhook and create a new one.
+     * Updates a webhook's name or subscribed actions. Send at least one: an empty body is a 400. The URL can't change after creation; delete the webhook and create a new one.
      * @param boardId The board ID
      * @param webhookId The webhook ID
      * @param body Request body
@@ -176,7 +176,7 @@ class WebhooksService(client: AccountClient) : BaseService(client), WebhooksApi 
     }
 
     /**
-     * Updates a webhook's name or subscribed actions. Send at least one: the controller expects a `webhook` object, so an empty body is a 400. The URL can't change after creation; delete the webhook and create a new one.
+     * Updates a webhook's name or subscribed actions. Send at least one: an empty body is a 400. The URL can't change after creation; delete the webhook and create a new one.
      * @param boardId The board ID
      * @param webhookId The webhook ID
      * @param body Request body

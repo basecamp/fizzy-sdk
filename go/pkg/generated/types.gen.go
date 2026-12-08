@@ -163,16 +163,14 @@ type AccessToken struct {
 	Description string    `json:"description"`
 	Id          string    `json:"id"`
 
-	// Permission What an access token may do. Values from fizzy
-	// app/models/identity/access_token.rb (`enum :permission`).
+	// Permission What an access token may do.
 	// Open: Fizzy can add a value. A value this SDK does not list still decodes,
 	// keeps its exact string, and is sent back unchanged.
 	Permission AccessTokenPermission `json:"permission"`
 	Token      string                `json:"token,omitempty"`
 }
 
-// AccessTokenPermission What an access token may do. Values from fizzy
-// app/models/identity/access_token.rb (`enum :permission`).
+// AccessTokenPermission What an access token may do.
 // Open: Fizzy can add a value. A value this SDK does not list still decodes,
 // keeps its exact string, and is sent back unchanged.
 type AccessTokenPermission string
@@ -193,8 +191,7 @@ type AccountExport struct {
 	DownloadUrl string    `json:"download_url,omitempty"`
 	Id          string    `json:"id"`
 
-	// Status An export's progress. Values from fizzy app/models/export.rb
-	// (`enum :status`), shared by Account::Export and User::DataExport.
+	// Status An export's progress, for an account export and a user's data export alike.
 	// Open: Fizzy can add a value. A value this SDK does not list still decodes,
 	// keeps its exact string, and is sent back unchanged.
 	Status ExportStatus `json:"status"`
@@ -202,11 +199,13 @@ type AccountExport struct {
 
 // AccountSettings defines model for AccountSettings.
 type AccountSettings struct {
-	AutoPostponePeriodInDays int32     `json:"auto_postpone_period_in_days,omitempty"`
-	CardsCount               int32     `json:"cards_count"`
-	CreatedAt                time.Time `json:"created_at,omitzero"`
-	Id                       string    `json:"id"`
-	Name                     string    `json:"name"`
+	AutoPostponePeriodInDays int32 `json:"auto_postpone_period_in_days,omitempty"`
+
+	// CardsCount Fizzy stores the count as a 64-bit integer; it is also the highest card number the account has issued.
+	CardsCount int64     `json:"cards_count"`
+	CreatedAt  time.Time `json:"created_at,omitzero"`
+	Id         string    `json:"id"`
+	Name       string    `json:"name"`
 }
 
 // Activity defines model for Activity.
@@ -242,13 +241,15 @@ type ActivityEventable struct {
 	Id               string       `json:"id"`
 	ImageUrl         string       `json:"image_url,omitempty"`
 	LastActiveAt     time.Time    `json:"last_active_at,omitzero"`
-	Number           int32        `json:"number,omitempty"`
-	Postponed        bool         `json:"postponed,omitempty"`
-	ReactionsUrl     string       `json:"reactions_url,omitempty"`
 
-	// Status A card's publication state. Values from fizzy app/models/card/statuses.rb
-	// (`enum :status`). Whether a card is closed or postponed is its `closed` and
-	// `postponed` flags, not this field.
+	// Number A card's number: the one shown on it, sequential within the account. Fizzy
+	// stores it as a 64-bit integer.
+	Number       int64  `json:"number,omitempty"`
+	Postponed    bool   `json:"postponed,omitempty"`
+	ReactionsUrl string `json:"reactions_url,omitempty"`
+
+	// Status A card's publication state. Whether a card is closed or postponed is its
+	// `closed` and `postponed` flags, not this field.
 	// Open: Fizzy can add a value. A value this SDK does not list still decodes,
 	// keeps its exact string, and is sent back unchanged.
 	Status    CardStatus `json:"status,omitempty"`
@@ -291,7 +292,9 @@ type Board struct {
 	PublicDescriptionHtml    string    `json:"public_description_html,omitempty"`
 	PublicUrl                string    `json:"public_url,omitempty"`
 	Url                      string    `json:"url"`
-	UserIds                  []string  `json:"user_ids,omitzero"`
+
+	// UserIds The ids of every user with access to the board. Present only when all_access is false, and only on a single board's read (GetBoard, CreateBoard, UpdateBoard), never in ListBoards.
+	UserIds []string `json:"user_ids,omitzero"`
 }
 
 // BoardAccessUser defines model for BoardAccessUser.
@@ -303,15 +306,13 @@ type BoardAccessUser struct {
 	HasAccess    bool      `json:"has_access"`
 	Id           string    `json:"id"`
 
-	// Involvement How a user follows a board they can access. Values from fizzy
-	// app/models/access.rb (`enum :involvement`).
+	// Involvement How a user follows a board they can access.
 	// Open: Fizzy can add a value. A value this SDK does not list still decodes,
 	// keeps its exact string, and is sent back unchanged.
 	Involvement BoardInvolvement `json:"involvement,omitempty"`
 	Name        string           `json:"name"`
 
-	// Role A user's role in the account. Values from fizzy app/models/user/role.rb
-	// (`enum :role`).
+	// Role A user's role in the account.
 	// Open: Fizzy can add a value. A value this SDK does not list still decodes,
 	// keeps its exact string, and is sent back unchanged.
 	Role UserRole `json:"role"`
@@ -325,20 +326,18 @@ type BoardAccesses struct {
 	Users     []BoardAccessUser `json:"users,omitzero"`
 }
 
-// BoardInvolvement How a user follows a board they can access. Values from fizzy
-// app/models/access.rb (`enum :involvement`).
+// BoardInvolvement How a user follows a board they can access.
 // Open: Fizzy can add a value. A value this SDK does not list still decodes,
 // keeps its exact string, and is sent back unchanged.
 type BoardInvolvement string
 
 // BulkReadNotificationsRequestContent defines model for BulkReadNotificationsRequestContent.
 type BulkReadNotificationsRequestContent struct {
-	// NotificationIds Ignored: Notifications::BulkReadingsController reads no ids and marks every unread notification read whatever this holds.
+	// NotificationIds Ignored: Fizzy reads no ids and marks every unread notification read whatever this holds.
 	NotificationIds []string `json:"notification_ids,omitzero"`
 }
 
-// BundleEmailFrequency How often notification emails are bundled. Values from fizzy
-// app/models/user/settings.rb (`enum :bundle_email_frequency`).
+// BundleEmailFrequency How often notification emails are bundled.
 // Open: Fizzy can add a value. A value this SDK does not list still decodes,
 // keeps its exact string, and is sent back unchanged.
 type BundleEmailFrequency string
@@ -360,13 +359,15 @@ type Card struct {
 	Id               string    `json:"id"`
 	ImageUrl         string    `json:"image_url,omitempty"`
 	LastActiveAt     time.Time `json:"last_active_at,omitzero"`
-	Number           int32     `json:"number"`
-	Postponed        bool      `json:"postponed"`
-	ReactionsUrl     string    `json:"reactions_url,omitempty"`
 
-	// Status A card's publication state. Values from fizzy app/models/card/statuses.rb
-	// (`enum :status`). Whether a card is closed or postponed is its `closed` and
-	// `postponed` flags, not this field.
+	// Number A card's number: the one shown on it, sequential within the account. Fizzy
+	// stores it as a 64-bit integer.
+	Number       int64  `json:"number"`
+	Postponed    bool   `json:"postponed"`
+	ReactionsUrl string `json:"reactions_url,omitempty"`
+
+	// Status A card's publication state. Whether a card is closed or postponed is its
+	// `closed` and `postponed` flags, not this field.
 	// Open: Fizzy can add a value. A value this SDK does not list still decodes,
 	// keeps its exact string, and is sent back unchanged.
 	Status CardStatus `json:"status"`
@@ -382,9 +383,8 @@ type CardRef struct {
 	Url string `json:"url"`
 }
 
-// CardStatus A card's publication state. Values from fizzy app/models/card/statuses.rb
-// (`enum :status`). Whether a card is closed or postponed is its `closed` and
-// `postponed` flags, not this field.
+// CardStatus A card's publication state. Whether a card is closed or postponed is its
+// `closed` and `postponed` flags, not this field.
 // Open: Fizzy can add a value. A value this SDK does not list still decodes,
 // keeps its exact string, and is sent back unchanged.
 type CardStatus string
@@ -442,7 +442,7 @@ type CreateAccountExportResponseContent = AccountExport
 type CreateBoardRequestContent struct {
 	AllAccess bool `json:"all_access,omitempty"`
 
-	// AutoPostponePeriodInDays Days of inactivity before a card is auto-postponed. One of 3, 7, 11, 30, 90 or 365 (Entropy::AUTO_POSTPONE_PERIODS_IN_DAYS); any other value is rejected with 422.
+	// AutoPostponePeriodInDays Days of inactivity before a card is auto-postponed. One of 3, 7, 11, 30, 90 or 365; any other value is rejected with 422.
 	AutoPostponePeriodInDays int32  `json:"auto_postpone_period_in_days,omitempty"`
 	Name                     string `json:"name"`
 	PublicDescription        string `json:"public_description,omitempty"`
@@ -461,7 +461,7 @@ type CreateCardReactionResponseContent = Reaction
 
 // CreateCardRequestContent defines model for CreateCardRequestContent.
 type CreateCardRequestContent struct {
-	// BoardId The board to create the card on. Required: CardsController finds it unconditionally.
+	// BoardId The board to create the card on. Required: without it the request is a 404.
 	BoardId     string    `json:"board_id"`
 	CreatedAt   time.Time `json:"created_at,omitzero"`
 	Description string    `json:"description,omitempty"`
@@ -477,7 +477,7 @@ type CreateCardResponseContent = Card
 
 // CreateColumnRequestContent defines model for CreateColumnRequestContent.
 type CreateColumnRequestContent struct {
-	// Color The column color, as its CSS value: "var(--color-card-default)" (Blue), "var(--color-card-1)" (Gray), "var(--color-card-2)" (Tan), "var(--color-card-3)" (Yellow), "var(--color-card-4)" (Lime), "var(--color-card-5)" (Aqua), "var(--color-card-6)" (Violet), "var(--color-card-7)" (Purple) or "var(--color-card-8)" (Pink) (Color::COLORS). Any other value is stored but reads back as Blue.
+	// Color The column color, as its CSS value: "var(--color-card-default)" (Blue), "var(--color-card-1)" (Gray), "var(--color-card-2)" (Tan), "var(--color-card-3)" (Yellow), "var(--color-card-4)" (Lime), "var(--color-card-5)" (Aqua), "var(--color-card-6)" (Violet), "var(--color-card-7)" (Purple) or "var(--color-card-8)" (Pink). Any other value is stored but reads back as Blue.
 	Color string `json:"color,omitempty"`
 	Name  string `json:"name"`
 }
@@ -542,7 +542,7 @@ type CreateUserDataExportResponseContent = DataExport
 type CreateWebhookRequestContent struct {
 	Name string `json:"name"`
 
-	// SubscribedActions The events to deliver, from: "card_assigned", "card_closed", "card_postponed", "card_auto_postponed", "card_board_changed", "card_published", "card_reopened", "card_sent_back_to_triage", "card_triaged", "card_unassigned" and "comment_created" (Webhook::PERMITTED_ACTIONS). Unknown actions are dropped silently. A webhook created without any receives no deliveries.
+	// SubscribedActions The events to deliver, from: "card_assigned", "card_closed", "card_postponed", "card_auto_postponed", "card_board_changed", "card_published", "card_reopened", "card_sent_back_to_triage", "card_triaged", "card_unassigned" and "comment_created". Unknown actions are dropped silently. A webhook created without any receives no deliveries.
 	SubscribedActions []string `json:"subscribed_actions,omitzero"`
 	Url               string   `json:"url"`
 }
@@ -556,8 +556,7 @@ type DataExport struct {
 	DownloadUrl string    `json:"download_url,omitempty"`
 	Id          string    `json:"id"`
 
-	// Status An export's progress. Values from fizzy app/models/export.rb
-	// (`enum :status`), shared by Account::Export and User::DataExport.
+	// Status An export's progress, for an account export and a user's data export alike.
 	// Open: Fizzy can add a value. A value this SDK does not list still decodes,
 	// keeps its exact string, and is sent back unchanged.
 	Status ExportStatus `json:"status"`
@@ -597,8 +596,7 @@ type DirectUploadMetadata struct {
 	Url string `json:"url"`
 }
 
-// ExportStatus An export's progress. Values from fizzy app/models/export.rb
-// (`enum :status`), shared by Account::Export and User::DataExport.
+// ExportStatus An export's progress, for an account export and a user's data export alike.
 // Open: Fizzy can add a value. A value this SDK does not list still decodes,
 // keeps its exact string, and is sent back unchanged.
 type ExportStatus string
@@ -738,7 +736,7 @@ type ListWebhooksResponseContent = []Webhook
 
 // MoveCardRequestContent defines model for MoveCardRequestContent.
 type MoveCardRequestContent struct {
-	// BoardId The destination board. Cards::BoardsController reads no column.
+	// BoardId The destination board. No column can be named: the card arrives there in no column, awaiting triage.
 	BoardId string `json:"board_id"`
 }
 
@@ -771,12 +769,14 @@ type NotificationCard struct {
 	Closed    bool   `json:"closed"`
 	Column    Column `json:"column,omitempty"`
 	Id        string `json:"id"`
-	Number    int32  `json:"number"`
-	Postponed bool   `json:"postponed"`
 
-	// Status A card's publication state. Values from fizzy app/models/card/statuses.rb
-	// (`enum :status`). Whether a card is closed or postponed is its `closed` and
-	// `postponed` flags, not this field.
+	// Number A card's number: the one shown on it, sequential within the account. Fizzy
+	// stores it as a 64-bit integer.
+	Number    int64 `json:"number"`
+	Postponed bool  `json:"postponed"`
+
+	// Status A card's publication state. Whether a card is closed or postponed is its
+	// `closed` and `postponed` flags, not this field.
 	// Open: Fizzy can add a value. A value this SDK does not list still decodes,
 	// keeps its exact string, and is sent back unchanged.
 	Status CardStatus `json:"status"`
@@ -786,8 +786,7 @@ type NotificationCard struct {
 
 // NotificationSettings defines model for NotificationSettings.
 type NotificationSettings struct {
-	// BundleEmailFrequency How often notification emails are bundled. Values from fizzy
-	// app/models/user/settings.rb (`enum :bundle_email_frequency`).
+	// BundleEmailFrequency How often notification emails are bundled.
 	// Open: Fizzy can add a value. A value this SDK does not list still decodes,
 	// keeps its exact string, and is sent back unchanged.
 	BundleEmailFrequency BundleEmailFrequency `json:"bundle_email_frequency"`
@@ -884,7 +883,7 @@ type UnauthorizedErrorResponseContent struct {
 
 // UpdateAccountEntropyRequestContent defines model for UpdateAccountEntropyRequestContent.
 type UpdateAccountEntropyRequestContent struct {
-	// AutoPostponePeriodInDays Days of inactivity before a card is auto-postponed. One of 3, 7, 11, 30, 90 or 365 (Entropy::AUTO_POSTPONE_PERIODS_IN_DAYS); any other value is rejected with 422. Required: an empty body is a 400.
+	// AutoPostponePeriodInDays Days of inactivity before a card is auto-postponed. One of 3, 7, 11, 30, 90 or 365; any other value is rejected with 422. Required: an empty body is a 400.
 	AutoPostponePeriodInDays int32 `json:"auto_postpone_period_in_days"`
 }
 
@@ -893,13 +892,13 @@ type UpdateAccountEntropyResponseContent = AccountSettings
 
 // UpdateAccountSettingsRequestContent defines model for UpdateAccountSettingsRequestContent.
 type UpdateAccountSettingsRequestContent struct {
-	// Name The account name. Required: the controller expects an `account` object, so an empty body is a 400.
+	// Name The account name. Required: an empty body is a 400.
 	Name string `json:"name"`
 }
 
 // UpdateBoardEntropyRequestContent defines model for UpdateBoardEntropyRequestContent.
 type UpdateBoardEntropyRequestContent struct {
-	// AutoPostponePeriodInDays Days of inactivity before a card is auto-postponed. One of 3, 7, 11, 30, 90 or 365 (Entropy::AUTO_POSTPONE_PERIODS_IN_DAYS); any other value is rejected with 422. Required: an empty body is a 400.
+	// AutoPostponePeriodInDays Days of inactivity before a card is auto-postponed. One of 3, 7, 11, 30, 90 or 365; any other value is rejected with 422. Required: an empty body is a 400.
 	AutoPostponePeriodInDays int32 `json:"auto_postpone_period_in_days"`
 }
 
@@ -908,7 +907,7 @@ type UpdateBoardEntropyResponseContent = Board
 
 // UpdateBoardInvolvementRequestContent defines model for UpdateBoardInvolvementRequestContent.
 type UpdateBoardInvolvementRequestContent struct {
-	// Involvement The caller's involvement with the board: "access_only" or "watching" (Access#involvement). Required: the controller assigns it unconditionally.
+	// Involvement The caller's involvement with the board: "access_only" or "watching". Required.
 	Involvement string `json:"involvement"`
 }
 
@@ -916,12 +915,12 @@ type UpdateBoardInvolvementRequestContent struct {
 type UpdateBoardRequestContent struct {
 	AllAccess bool `json:"all_access,omitempty"`
 
-	// AutoPostponePeriodInDays Days of inactivity before a card is auto-postponed. One of 3, 7, 11, 30, 90 or 365 (Entropy::AUTO_POSTPONE_PERIODS_IN_DAYS); any other value is rejected with 422.
+	// AutoPostponePeriodInDays Days of inactivity before a card is auto-postponed. One of 3, 7, 11, 30, 90 or 365; any other value is rejected with 422.
 	AutoPostponePeriodInDays int32  `json:"auto_postpone_period_in_days,omitempty"`
 	Name                     string `json:"name,omitempty"`
 	PublicDescription        string `json:"public_description,omitempty"`
 
-	// UserIds Replaces the board's membership: users listed are granted access and every current member not listed loses it. Omit it to leave access unchanged. It can't be sent alone (see the operation).
+	// UserIds Replaces the membership of a board whose all_access is false (after this update's all_access, if sent, applies): the users listed are granted access and every current member not listed loses it, the caller included, in which case the reply is a 204 with no board. On a board whose access is open to everyone (all_access true), it revokes nobody: every active user keeps access and the list changes nothing. Ids that aren't active users of the account are ignored. Omit it to leave access unchanged. It can't be sent alone (see the operation).
 	UserIds []string `json:"user_ids,omitzero"`
 }
 
@@ -943,7 +942,7 @@ type UpdateCardResponseContent = Card
 
 // UpdateColumnRequestContent defines model for UpdateColumnRequestContent.
 type UpdateColumnRequestContent struct {
-	// Color The column color, as its CSS value: "var(--color-card-default)" (Blue), "var(--color-card-1)" (Gray), "var(--color-card-2)" (Tan), "var(--color-card-3)" (Yellow), "var(--color-card-4)" (Lime), "var(--color-card-5)" (Aqua), "var(--color-card-6)" (Violet), "var(--color-card-7)" (Purple) or "var(--color-card-8)" (Pink) (Color::COLORS). Any other value is stored but reads back as Blue.
+	// Color The column color, as its CSS value: "var(--color-card-default)" (Blue), "var(--color-card-1)" (Gray), "var(--color-card-2)" (Tan), "var(--color-card-3)" (Yellow), "var(--color-card-4)" (Lime), "var(--color-card-5)" (Aqua), "var(--color-card-6)" (Violet), "var(--color-card-7)" (Purple) or "var(--color-card-8)" (Pink). Any other value is stored but reads back as Blue.
 	Color string `json:"color,omitempty"`
 	Name  string `json:"name,omitempty"`
 }
@@ -973,7 +972,7 @@ type UpdateMyTimezoneRequestContent struct {
 
 // UpdateNotificationSettingsRequestContent defines model for UpdateNotificationSettingsRequestContent.
 type UpdateNotificationSettingsRequestContent struct {
-	// BundleEmailFrequency "never", "every_few_hours", "daily" or "weekly" (User::Settings#bundle_email_frequency). Required: an empty body is a 400.
+	// BundleEmailFrequency "never", "every_few_hours", "daily" or "weekly". Required: an empty body is a 400.
 	BundleEmailFrequency string `json:"bundle_email_frequency"`
 }
 
@@ -988,7 +987,7 @@ type UpdateStepResponseContent = Step
 
 // UpdateUserRequestContent defines model for UpdateUserRequestContent.
 type UpdateUserRequestContent struct {
-	// Name Required: the controller expects a `user` object, so an empty body is a 400.
+	// Name The user's display name. Required: it is the one field this operation sends, and a body without it is a 400; a blank name is rejected with 422.
 	Name string `json:"name"`
 }
 
@@ -997,7 +996,7 @@ type UpdateUserResponseContent = User
 
 // UpdateUserRoleRequestContent defines model for UpdateUserRoleRequestContent.
 type UpdateUserRoleRequestContent struct {
-	// Role "member" or "admin". Any other value, including "owner", sets the role to "member" (Users::RolesController#role_params), so a typo demotes.
+	// Role "member" or "admin". Any other value, including "owner", sets the role to "member", so a typo demotes.
 	Role string `json:"role"`
 }
 
@@ -1005,7 +1004,7 @@ type UpdateUserRoleRequestContent struct {
 type UpdateWebhookRequestContent struct {
 	Name string `json:"name,omitempty"`
 
-	// SubscribedActions The events to deliver, from: "card_assigned", "card_closed", "card_postponed", "card_auto_postponed", "card_board_changed", "card_published", "card_reopened", "card_sent_back_to_triage", "card_triaged", "card_unassigned" and "comment_created" (Webhook::PERMITTED_ACTIONS). Unknown actions are dropped silently. The list replaces the current subscription.
+	// SubscribedActions The events to deliver, from: "card_assigned", "card_closed", "card_postponed", "card_auto_postponed", "card_board_changed", "card_published", "card_reopened", "card_sent_back_to_triage", "card_triaged", "card_unassigned" and "comment_created". Unknown actions are dropped silently. The list replaces the current subscription.
 	SubscribedActions []string `json:"subscribed_actions,omitzero"`
 }
 
@@ -1021,16 +1020,14 @@ type User struct {
 	Id           string    `json:"id"`
 	Name         string    `json:"name"`
 
-	// Role A user's role in the account. Values from fizzy app/models/user/role.rb
-	// (`enum :role`).
+	// Role A user's role in the account.
 	// Open: Fizzy can add a value. A value this SDK does not list still decodes,
 	// keeps its exact string, and is sent back unchanged.
 	Role UserRole `json:"role"`
 	Url  string   `json:"url"`
 }
 
-// UserRole A user's role in the account. Values from fizzy app/models/user/role.rb
-// (`enum :role`).
+// UserRole A user's role in the account.
 // Open: Fizzy can add a value. A value this SDK does not list still decodes,
 // keeps its exact string, and is sent back unchanged.
 type UserRole string
@@ -1063,8 +1060,7 @@ type WebhookDelivery struct {
 	Request   WebhookDeliveryRequest  `json:"request,omitempty"`
 	Response  WebhookDeliveryResponse `json:"response,omitempty"`
 
-	// State A webhook delivery's progress. Values from fizzy
-	// app/models/webhook/delivery.rb (`enum :state`).
+	// State A webhook delivery's progress.
 	// Open: Fizzy can add a value. A value this SDK does not list still decodes,
 	// keeps its exact string, and is sent back unchanged.
 	State     WebhookDeliveryState `json:"state"`
@@ -1104,8 +1100,7 @@ type WebhookDeliveryResponse struct {
 	Error string `json:"error,omitempty"`
 }
 
-// WebhookDeliveryState A webhook delivery's progress. Values from fizzy
-// app/models/webhook/delivery.rb (`enum :state`).
+// WebhookDeliveryState A webhook delivery's progress.
 // Open: Fizzy can add a value. A value this SDK does not list still decodes,
 // keeps its exact string, and is sent back unchanged.
 type WebhookDeliveryState string
@@ -1131,7 +1126,7 @@ type ListCardsParams struct {
 	CardIds     []string `form:"card_ids[],omitempty" json:"card_ids[],omitempty"`
 	ColumnIds   []string `form:"column_ids[],omitempty" json:"column_ids[],omitempty"`
 
-	// IndexedBy Which cards to list: "all" (default, open cards), "maybe" (awaiting triage), "closed", "not_now", "stalled", "postponing_soon" or "golden". Any other value lists the same cards as "all".
+	// IndexedBy Which cards to list. Only published cards are ever listed, and every index but "not_now" leaves out cards postponed to Not Now (unless card_ids names them). "all" (default): open cards. "maybe": open cards awaiting triage (in no column). "closed": closed cards. "not_now": open cards postponed to Not Now, always most recently active first (sorted_by only breaks ties). "stalled", "postponing_soon" and "golden": those open cards. "draft" lists nothing, since drafts are never listed. Any other value lists the same cards as "all".
 	IndexedBy string `form:"indexed_by,omitempty" json:"indexed_by,omitempty"`
 
 	// SortedBy "latest" (default, most recently active first), "newest" or "oldest" (by creation). Any other value sorts as "latest".
@@ -1140,10 +1135,10 @@ type ListCardsParams struct {
 	// AssignmentStatus "unassigned" lists only cards with no assignee; any other value is ignored.
 	AssignmentStatus string `form:"assignment_status,omitempty" json:"assignment_status,omitempty"`
 
-	// Creation Created within: "today", "yesterday", "thisweek", "lastweek", "thismonth", "lastmonth", "thisyear" or "lastyear" (TimeWindowParser); any other value is ignored.
+	// Creation Created within: "today", "yesterday", "thisweek", "lastweek", "thismonth", "lastmonth", "thisyear" or "lastyear"; any other value is ignored.
 	Creation string `form:"creation,omitempty" json:"creation,omitempty"`
 
-	// Closure Closed within: "today", "yesterday", "thisweek", "lastweek", "thismonth", "lastmonth", "thisyear" or "lastyear" (TimeWindowParser); any other value is ignored.
+	// Closure Closed within: "today", "yesterday", "thisweek", "lastweek", "thismonth", "lastmonth", "thisyear" or "lastyear"; any other value is ignored.
 	Closure string   `form:"closure,omitempty" json:"closure,omitempty"`
 	Terms   []string `form:"terms[],omitempty" json:"terms[],omitempty"`
 }

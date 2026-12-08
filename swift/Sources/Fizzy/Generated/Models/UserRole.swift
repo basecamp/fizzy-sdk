@@ -2,8 +2,7 @@
 import Foundation
 import FizzySDKCore
 
-/// A user's role in the account. Values from fizzy app/models/user/role.rb
-/// (`enum :role`).
+/// A user's role in the account.
 /// Open: Fizzy can add a value. A value this SDK does not list still decodes,
 /// keeps its exact string, and is sent back unchanged.
 ///

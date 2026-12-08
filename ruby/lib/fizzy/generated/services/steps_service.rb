@@ -9,7 +9,8 @@ module Fizzy
 
       # list operation
       # @param account_id [String] account id ID
-      # @param card_number [Integer] card number ID
+      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Hash] response data
       def list(account_id:, card_number:, request_options: nil)
@@ -20,7 +21,8 @@ module Fizzy
 
       # create operation
       # @param account_id [String] account id ID
-      # @param card_number [Integer] card number ID
+      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
       # @param content [String] content
       # @param completed [Boolean, nil] completed
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
@@ -33,7 +35,8 @@ module Fizzy
 
       # get operation
       # @param account_id [String] account id ID
-      # @param card_number [Integer] card number ID
+      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
       # @param step_id [String] step id ID
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Hash] response data
@@ -43,9 +46,10 @@ module Fizzy
         end
       end
 
-      # Updates a step. Send at least one of content or completed: the controller expects a `step` object, so an empty body is a 400.
+      # Updates a step. Send at least one of content or completed: an empty body is a 400.
       # @param account_id [String] account id ID
-      # @param card_number [Integer] card number ID
+      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
       # @param step_id [String] step id ID
       # @param content [String, nil] content
       # @param completed [Boolean, nil] completed
@@ -59,7 +63,8 @@ module Fizzy
 
       # delete operation
       # @param account_id [String] account id ID
-      # @param card_number [Integer] card number ID
+      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
       # @param step_id [String] step id ID
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]

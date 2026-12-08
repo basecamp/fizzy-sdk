@@ -6,14 +6,14 @@ import FizzySharedExportStatus
 import FizzySharedUser
 
 public struct AccountSettings: Codable, Sendable {
-    public let cardsCount: Int32
+    public let cardsCount: Int
     public let createdAt: Date
     public let id: String
     public let name: String
     public var autoPostponePeriodInDays: Int32?
 
     public init(
-        cardsCount: Int32,
+        cardsCount: Int,
         createdAt: Date,
         id: String,
         name: String,
@@ -28,7 +28,7 @@ public struct AccountSettings: Codable, Sendable {
 
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: WireKey.self)
-        self.cardsCount = try container.decode(Int32.self, forKey: "cardsCount")
+        self.cardsCount = try container.decode(Int.self, forKey: "cardsCount")
         self.createdAt = try container.decodeWireInstant(forKey: "createdAt")
         self.id = try container.decode(String.self, forKey: "id")
         self.name = try container.decode(String.self, forKey: "name")
