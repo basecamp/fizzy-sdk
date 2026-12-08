@@ -631,6 +631,10 @@ func (s *suite) cancellation() {
 		}
 		select {
 		case <-r.Context().Done():
+			// Abort rather than answer: a 200 written now can race the
+			// caller's cancel and reach it as a success, failing a correct
+			// executor.
+			panic(http.ErrAbortHandler)
 		case <-release:
 		case <-time.After(caseTimeout):
 		}
