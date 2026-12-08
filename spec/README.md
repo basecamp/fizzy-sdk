@@ -7,6 +7,10 @@ This directory contains the canonical Fizzy spec used for SDK generation.
 - `fizzy.smithy` — canonical model (types + operations)
 - `fizzy-traits.smithy` — custom Fizzy traits used by the spec
 - `api-provenance.json` — upstream revision tracking for the Fizzy app and API docs
+- `url-resolution.md` — the URL resolver's contract: which Fizzy URLs resolve to which reads, in every SDK
+- `resource-routes.json` — the resolver's route table, generated from the `@fizzyResourceRoute` traits (`make resource-routes`); never edit it by hand
+- `resource-route-origins.json` — the hosted origins one client accepts, with evidence
+- `resource-route-evidence.yml` — the routes.rb draw and controller behind every resolver path, at the provenance pin
 
 ## Grounding
 
