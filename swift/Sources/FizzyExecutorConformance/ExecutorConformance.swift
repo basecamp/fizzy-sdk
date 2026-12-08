@@ -718,9 +718,11 @@ extension ExecutorConformance {
 extension Suite {
     /// Part of the revalidation case: two executes of the probe board,
     /// directly. A response carrying `notModified` fails unless the server
-    /// received a request during that execute, the last of them carried the
-    /// board's ETag as If-None-Match (so it was answered 304), and the
-    /// response is the 200 with the stored body. The flag is never required.
+    /// received a request during that execute, the server's actual reply to
+    /// the last of them was a 304 (judged from the reply the route gave, as
+    /// the policy probe does, so a validator sent with only-if-cached, which
+    /// the server answers 504, does not pass), and the response is the 200
+    /// with the stored body. The flag is never required.
     func revalidationFlag() async -> [String] {
         var failures: [String] = []
         let path = "/1/boards/\(ExecutorConformance.probeBoardId)"
@@ -740,8 +742,8 @@ extension Suite {
             let sent = server.requests.filter { $0.path == path }.dropFirst(before)
             if sent.isEmpty {
                 failures.append("probe \(probe): notModified set, but the server received no request during that execute; a response the cache served without asking the origin is not a revalidation")
-            } else if sent.last?.header("If-None-Match") != ExecutorConformance.probeETag {
-                failures.append("probe \(probe): notModified set, but the last request carried If-None-Match \(sent.last?.header("If-None-Match") ?? "none"), not the board's ETag, so the origin did not answer it 304")
+            } else if let last = sent.last, case .respond(let status, _, _) = ExecutorConformance.route(last), status != 304 {
+                failures.append("probe \(probe): notModified set, but the server answered the last request \(status), not 304 (it carried If-None-Match \(last.header("If-None-Match") ?? "none") and Cache-Control \(last.combined("Cache-Control") ?? "none"))")
             }
             if response.status != 200 || response.body != Data(ExecutorConformance.probeBody.utf8) {
                 failures.append("probe \(probe): notModified set on HTTP \(response.status) without the stored body; a revalidation returns the stored 200")

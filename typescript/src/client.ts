@@ -26,6 +26,8 @@ import {
   observePages,
   policyOf,
   continuesCall,
+  noteSettledGet,
+  recordedAnswer,
   untalliedSignal,
   type Observed,
   type ObservedPages,
@@ -104,10 +106,20 @@ export interface FizzyClient extends RawClient {
    * read was a revalidation. An error ends the stream after any cache
    * emission; leaving a `for await` early aborts the read in flight.
    *
+   * A flagged value is what the store held when the network GET was sent:
+   * usually the cache emission's, but another read through the same store
+   * can refresh it between the passes. Skip the redraw only when this stream
+   * rendered its cache emission and nothing else wrote the store meanwhile;
+   * when unsure, render.
+   *
    * @example
    * ```ts
+   * let renderedCache = false;
    * for await (const { value, source, notModified } of client.observe((o) => client.boards.get(id, o))) {
-   *   if (!notModified) render(value, source);
+   *   // storeShared: true when anything else reads through this client meanwhile.
+   *   if (notModified && renderedCache && !storeShared) continue;
+   *   render(value, source);
+   *   renderedCache = source === "cache";
    * }
    * ```
    */
@@ -316,6 +328,7 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
         }),
     });
     unboxFalsyRejections(client);
+    tallySettledGets(client);
     markExecutorClient(client);
     client.use(createDescribeMiddleware(userAgent, apiOrigin));
     if (hooksMiddleware) client.use(hooksMiddleware);
@@ -380,7 +393,7 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
           ? await store.send(request, requestOptions, (sent) => sendApplied(sent, requestOptions))
           : { response: await sendApplied(request, requestOptions), revalidated: false };
         noteRevalidation(requestOptions, request, revalidated);
-        return response;
+        return recordedAnswer(response);
       } catch (error) {
         noteRevalidation(requestOptions, request, false);
         throw error;
@@ -388,6 +401,7 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
     };
     const sendWithOptions = (request: Request): Promise<Response> => sendThroughStore(request, requestOptionsFor(request));
     client = createClient<WirePaths>({ baseUrl, fetch: sendWithOptions });
+    tallySettledGets(client);
     if (store) markRawCallerHeaders(client);
 
     // Apply middleware in order: auth first, then hooks, then retry (the ETag
@@ -639,6 +653,35 @@ function unboxFalsyRejections(client: RawClient): void {
   }
 }
 
+/**
+ * Makes the raw client's GET (and `request` given GET), in place, count
+ * toward an observe network pass the GET the caller got back: the one place
+ * that sees every GET a call makes through openapi-fetch, a `client.use()`
+ * middleware's own answer included (noteSettledGet). Its signal is the one
+ * the call's options carry, which keys the pass.
+ */
+function tallySettledGets(client: RawClient): void {
+  const methods = client as unknown as Record<string, unknown>;
+  const wrap = (name: string, signalOf: (args: unknown[]) => AbortSignal | undefined | null): void => {
+    const original = methods[name];
+    if (typeof original !== "function") return;
+    methods[name] = async (...args: unknown[]) => {
+      const signal = signalOf(args) ?? undefined;
+      let response: Response | undefined;
+      try {
+        const result = await (original as (...a: unknown[]) => Promise<{ response: Response }>).apply(client, args);
+        response = result.response;
+        return result;
+      } finally {
+        noteSettledGet(signal, response);
+      }
+    };
+  };
+  const signalIn = (init: unknown) => (init as { signal?: AbortSignal | null } | undefined)?.signal;
+  wrap("GET", (args) => signalIn(args[1]));
+  wrap("request", (args) => (String(args[0]).toUpperCase() === "GET" ? signalIn(args[2]) : undefined));
+}
+
 /** A credential never reaches an app executor (none is set on its client; this is the backstop). */
 const NOT_FOR_EXECUTOR = ["authorization", "cookie"];
 
@@ -751,8 +794,9 @@ async function executeOnce(
   // The executor's notModified (basecamp-sdk SPEC §13 "Revalidated
   // responses"), read on a GET answered 2xx only (executorRevalidated):
   // observe's tally counts every GET execute.
-  if (method === "GET") noteRevalidation(options, request, executorRevalidated(method, response));
-  return noteCacheDirective(headers, response);
+  if (method !== "GET") return noteCacheDirective(headers, response);
+  noteRevalidation(options, request, executorRevalidated(method, response));
+  return recordedAnswer(noteCacheDirective(headers, response));
 }
 
 /**

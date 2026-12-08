@@ -1064,3 +1064,151 @@ describe("the hooks read an executor's flag per call, not per response", () => {
     expect(seen).toEqual([["GET", true], ["DELETE", false]]);
   });
 });
+
+
+// ---------------------------------------------------------------------------
+// A client.use() middleware's own answer counts (round-2 finding 1)
+// ---------------------------------------------------------------------------
+
+describe("observe counts a GET a client middleware answered, or whose answer it replaced, as no revalidation", () => {
+  const networkOf = async <T>(stream: AsyncIterable<Observed<T>>) => {
+    const out: Array<[string, boolean, T]> = [];
+    for await (const e of stream) out.push([e.source, e.notModified, e.value]);
+    return out.filter(([source]) => source === "network");
+  };
+
+  /** Answers every GET of board 2 itself, with a body that changes each time. */
+  const answersBoard2 = () => {
+    let n = 0;
+    return {
+      onRequest({ request }: { request: Request }) {
+        return new URL(request.url).pathname.endsWith("/boards/2") ? json(board(2, `changed ${++n}`)) : undefined;
+      },
+    };
+  };
+
+  const read = (c: FizzyClient) => async (o: RequestOptions) => [await c.boards.get(1, o), await c.boards.get(2, o)];
+
+  it("on the default stack, after the store revalidated the other GET", async () => {
+    const t = scripted([
+      json(board(1), { headers: { ETag: '"a"' } }),
+      new Response(null, { status: 304, headers: { ETag: '"a"' } }),
+    ]);
+    const c = onFetch(t.fetch, { enableCache: true });
+    await c.boards.get(1);
+    c.use(answersBoard2());
+    const network = await networkOf(c.observe(read(c)));
+    expect(network.map(([s, nm]) => [s, nm])).toEqual([["network", false]]);
+    // The store did revalidate board 1: the false comes from board 2 alone.
+    expect(t.seen).toHaveLength(2);
+    expect(t.seen[1]!.headers["if-none-match"]).toBe('"a"');
+  });
+
+  it("the same read with the middleware letting board 2 through to a store 304 is notModified (control)", async () => {
+    const t = scripted([
+      json(board(1), { headers: { ETag: '"a"' } }),
+      json(board(2), { headers: { ETag: '"b"' } }),
+      new Response(null, { status: 304, headers: { ETag: '"a"' } }),
+      new Response(null, { status: 304, headers: { ETag: '"b"' } }),
+    ]);
+    const c = onFetch(t.fetch, { enableCache: true });
+    await c.boards.get(1);
+    await c.boards.get(2);
+    c.use({ onRequest: () => undefined, onResponse: () => undefined });
+    expect((await networkOf(c.observe(read(c)))).map(([s, nm]) => [s, nm])).toEqual([["network", true]]);
+  });
+
+  it("on an executor client, after the executor flagged the other GET", async () => {
+    const t = cachingExecutor(() => markNotModified(json(board(1))));
+    const c = onExecutor(t.executor);
+    await c.boards.get(1, { values: { [CACHE_POLICY]: "network-only" } });
+    c.use(answersBoard2());
+    const network = await networkOf(c.observe(read(c)));
+    expect(network.map(([s, nm]) => [s, nm])).toEqual([["network", false]]);
+  });
+
+  it("a middleware that replaces a store-revalidated answer on its way back", async () => {
+    const t = scripted([
+      json(board(1), { headers: { ETag: '"a"' } }),
+      new Response(null, { status: 304, headers: { ETag: '"a"' } }),
+    ]);
+    const c = onFetch(t.fetch, { enableCache: true });
+    await c.boards.get(1);
+    c.use({ onResponse: ({ response }) => (response.status === 200 ? json(board(1, "rewritten")) : undefined) });
+    const network = await networkOf(c.observe(getBoard(c)));
+    expect(network.map(([s, nm, v]) => [s, nm, v.name])).toEqual([["network", false, "rewritten"]]);
+  });
+
+  it("a middleware's answer under observePages counts too", async () => {
+    const t = scripted([
+      json([board(1)], { headers: { ETag: '"p1"', ...next(2) } }),
+      json([board(2)], { headers: { ETag: '"p2"' } }),
+      new Response(null, { status: 304, headers: { ETag: '"p1"' } }),
+    ]);
+    const c = onFetch(t.fetch, { enableCache: true });
+    const first = await c.boards.listPage();
+    await c.boards.listPage({ continuation: first.next! });
+    // Reads 1 and 2 are the cache pass's store hits; read 3 is the network
+    // pass's page 1, a store 304; the middleware answers read 4, page 2.
+    let reads = 0;
+    c.use({ onRequest: () => (++reads === 4 ? json([board(2, "elsewhere")]) : undefined) });
+    const out: Array<[string, boolean, number]> = [];
+    for await (const e of c.observePages((continuation, o) => c.boards.listPage({ continuation }, o))) {
+      out.push([e.source, e.notModified, e.pages.length]);
+    }
+    expect(out).toEqual([["cache", false, 2], ["network", false, 2]]);
+    expect(t.seen).toHaveLength(3);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The observe redraw sample (round-2 finding 2)
+// ---------------------------------------------------------------------------
+
+describe("the observe doc sample's redraw rule", () => {
+  /** client.ts's @example for observe, verbatim but for render and storeShared. */
+  const sample = async (client: FizzyClient, id: number, storeShared: boolean) => {
+    const rendered: Array<[string, string]> = [];
+    const render = (value: { name: string }, source: string) => rendered.push([source, value.name]);
+    let renderedCache = false;
+    for await (const { value, source, notModified } of client.observe((o) => client.boards.get(id, o))) {
+      if (notModified && renderedCache && !storeShared) continue;
+      render(value, source);
+      renderedCache = source === "cache";
+    }
+    return rendered;
+  };
+
+  it("renders a flagged network value after a cache miss", async () => {
+    // The executor's cache is empty, so the cache pass misses; its network answer comes flagged.
+    const t = cachingExecutor(() => markNotModified(json(board(1))));
+    expect(await sample(onExecutor(t.executor), 1, false)).toEqual([["network", "Board 1"]]);
+  });
+
+  it("skips the flagged redraw only after rendering the cache emission", async () => {
+    const t = cachingExecutor(() => markNotModified(json(board(1))));
+    const c = onExecutor(t.executor);
+    await c.boards.get(1, { values: { [CACHE_POLICY]: "network-only" } });
+    expect(await sample(c, 1, false)).toEqual([["cache", "Board 1"]]);
+    expect(await sample(c, 1, true)).toEqual([["cache", "Board 1"], ["network", "Board 1"]]);
+  });
+
+  it("a store another read refreshed between the passes: the flagged network value differs from the cache emission", async () => {
+    // Why the rule needs storeShared: the network GET revalidates what is
+    // stored when it is sent, which a concurrent read changed from A to B.
+    const t = scripted([
+      json(board(1, "A"), { headers: { ETag: '"a"' } }),
+      json(board(1, "B"), { headers: { ETag: '"b"' } }),
+      new Response(null, { status: 304, headers: { ETag: '"b"' } }),
+    ]);
+    const c = onFetch(t.fetch, { enableCache: true });
+    await c.boards.get(1);
+    const out: Array<[string, boolean, string]> = [];
+    for await (const e of c.observe(getBoard(c))) {
+      out.push([e.source, e.notModified, e.value.name]);
+      // Another reader refreshes the store before the network pass starts.
+      if (e.source === "cache") await c.boards.get(1, { values: { [CACHE_POLICY]: "network-only" } });
+    }
+    expect(out).toEqual([["cache", false, "A"], ["network", true, "B"]]);
+  });
+});

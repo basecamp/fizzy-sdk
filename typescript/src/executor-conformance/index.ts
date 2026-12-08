@@ -18,7 +18,9 @@
  * runs on an executor of its own and never calls the one given. The ninth,
  * `not-modified`, holds an executor that marks a response revalidated to
  * what the mark means; one that never marks passes it. The tenth,
- * `not-modified-cache-only`, holds it to never marking a cache-only answer.
+ * `not-modified-cache-only`, holds it to never marking a cache-only answer,
+ * and the eleventh, `not-modified-network-only`, to marking a network-only
+ * answer only when the server answered it 304.
  */
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -40,6 +42,7 @@ export const EXECUTOR_CONFORMANCE_CASES = [
   "errors-pass-through",
   "not-modified",
   "not-modified-cache-only",
+  "not-modified-network-only",
 ] as const;
 
 export type ExecutorConformanceCaseName = (typeof EXECUTOR_CONFORMANCE_CASES)[number];
@@ -648,6 +651,70 @@ const CASES: Record<ExecutorConformanceCaseName, CaseFn> = {
     check(
       !isNotModified(response),
       `a cache-only read of a primed resource came back ${response.status} flagged notModified; it never asks the origin, so it is never a revalidation`,
+    );
+  },
+
+  /**
+   * The notModified flag on a network-only read (basecamp-sdk SPEC §13
+   * "Revalidated responses"), the policy `observe`'s network pass uses: a
+   * resource (ETag "v10") is read once as usual, then once with the
+   * network-only policy (`Cache-Control: no-cache`). If that answer carries
+   * `markNotModified`, the server must have answered this execute's last
+   * request for the resource 304 (as the server routed it, not as its headers
+   * suggest), and the answer must be the stored 200 with the stored body. A
+   * local hit or a fresh 200 flagged here fails. An executor that never marks
+   * passes, as does one that keeps no cache.
+   */
+  async "not-modified-network-only"(executor, loopback) {
+    const primed = { id: "10", name: "Network", all_access: true, created_at: "2025-01-01T00:00:00Z", url: loopback.url("/999/boards/10") };
+    const PRIMED_PATH = "/999/boards/10.json";
+    // The status the server answered each request with, by arrival.
+    const answered: number[] = [];
+    loopback.reset((received, res) => {
+      if (carriesOnlyIfCached(received)) {
+        answered.push(504);
+        res.writeHead(504);
+        res.end();
+      } else if (received.headers["if-none-match"] === '"v10"') {
+        answered.push(304);
+        res.writeHead(304, { ETag: '"v10"' });
+        res.end();
+      } else {
+        answered.push(200);
+        res.writeHead(200, { "Content-Type": "application/json", ETag: '"v10"' });
+        res.end(JSON.stringify(primed));
+      }
+    });
+    const first = await executor(request(loopback, { method: "GET", path: PRIMED_PATH }));
+    await first.arrayBuffer();
+    const before = loopback.received.length;
+    const response = await executor(
+      request(loopback, {
+        method: "GET",
+        path: PRIMED_PATH,
+        headers: { "Cache-Control": "no-cache" },
+        values: { [CACHE_POLICY]: "network-only" },
+      }),
+    );
+    if (!isNotModified(response)) {
+      await response.arrayBuffer().catch(() => undefined);
+      return;
+    }
+    const during = loopback.received
+      .map((received, i) => ({ received, status: answered[i] }))
+      .slice(before)
+      .filter(({ received }) => received.method === "GET" && received.path === PRIMED_PATH);
+    check(during.length > 0, "a network-only read was flagged notModified, but no request reached the server during it");
+    const last = during.at(-1)!;
+    check(
+      last.status === 304,
+      `a network-only read was flagged notModified, but the server answered its last request ${last.status}, not 304`,
+    );
+    check(response.status === 200, `a network-only read was flagged notModified with status ${response.status}, not the stored 200`);
+    const text = await response.text();
+    check(
+      text === JSON.stringify(primed),
+      `a network-only read was flagged notModified, but came back with ${JSON.stringify(text.slice(0, 200))}, not the stored body`,
     );
   },
 };

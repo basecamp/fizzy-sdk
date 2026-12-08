@@ -594,7 +594,8 @@ const PROBED: &str = r#"{"id": "6001", "name": "Probed"}"#;
 /// The probed resource's entity tag.
 const PROBED_ETAG: &str = "\"v2\"";
 
-/// What the not-modified case's cache-only probe reads: primed, then read cache-only.
+/// What the not-modified case's cache-only probe reads: primed, read cache-only, then read
+/// network-only.
 const CACHE_ONLY_PROBED: &str = r#"{"id": "6002", "name": "Probed cache-only"}"#;
 
 /// basecamp-sdk SPEC §13 "Revalidated responses": one resource, executed twice directly. The
@@ -606,18 +607,24 @@ const CACHE_ONLY_PROBED: &str = r#"{"id": "6002", "name": "Probed cache-only"}"#
 /// SDK sends a [`CachePolicy::CacheOnly`](crate::CachePolicy::CacheOnly) call. Whatever
 /// answers that (the executor's own store, or a miss) never asked the origin, and the server
 /// answers only-if-cached 504, so no answer to it may be marked.
+///
+/// Last, that resource is read network-only, as the SDK sends a
+/// [`CachePolicy::NetworkOnly`](crate::CachePolicy::NetworkOnly) call (the policy an observing
+/// app's network pass uses): that read must ask the origin, so a marked answer must be the stored
+/// 200 for a 304 the server sent during it, never a local hit or a fresh 200.
 async fn not_modified(server: &Server, executor: &Arc<dyn RequestExecutor>) -> CaseReport {
     let mut failures = Vec::new();
     let path = "/999/boards/6001";
     server.script(path, Reply::new(200).etag(PROBED_ETAG).body(PROBED));
     for probe in ["first probe", "second probe"] {
-        probe_revalidation(server, executor, probe, path, PROBED, false, &mut failures).await;
+        probe_revalidation(server, executor, probe, path, PROBED, None, &mut failures).await;
     }
     let path = "/999/boards/6002";
     server.script(path, Reply::new(200).etag("\"v3\"").body(CACHE_ONLY_PROBED));
-    for (probe, cache_only) in [
-        ("cache-only probe's priming read", false),
-        ("cache-only probe", true),
+    for (probe, policy) in [
+        ("cache-only probe's priming read", None),
+        ("cache-only probe", Some(crate::CachePolicy::CacheOnly)),
+        ("network-only probe", Some(crate::CachePolicy::NetworkOnly)),
     ] {
         probe_revalidation(
             server,
@@ -625,7 +632,7 @@ async fn not_modified(server: &Server, executor: &Arc<dyn RequestExecutor>) -> C
             probe,
             path,
             CACHE_ONLY_PROBED,
-            cache_only,
+            policy,
             &mut failures,
         )
         .await;
@@ -636,25 +643,29 @@ async fn not_modified(server: &Server, executor: &Arc<dyn RequestExecutor>) -> C
 /// One direct execute of a probed resource. Unmarked, anything goes, a cache miss included;
 /// marked, the server must have had a request during it and answered the last of them 304 (the
 /// status it wrote, not one inferred from the request), and the answer must be the stored 200.
+/// A `policy` sends the read as the SDK sends a call under it: its directive and its value.
 async fn probe_revalidation(
     server: &Server,
     executor: &Arc<dyn RequestExecutor>,
     probe: &str,
     path: &str,
     body: &str,
-    cache_only: bool,
+    policy: Option<crate::CachePolicy>,
     failures: &mut Vec<String>,
 ) {
+    let cache_only = policy == Some(crate::CachePolicy::CacheOnly);
     let Some(mut sent) = request(server, "NotModified", Method::GET, path, true) else {
         failures.push("the probe URL could not be built".into());
         return;
     };
-    if cache_only {
+    if let Some(policy) = policy
+        && let Some(directive) = policy.directive()
+    {
         sent.headers.insert(
             crate::http::header::CACHE_CONTROL,
-            HeaderValue::from_static("only-if-cached"),
+            HeaderValue::from_static(directive),
         );
-        sent.request_options = RequestOptions::new().value(crate::CachePolicy::CacheOnly);
+        sent.request_options = RequestOptions::new().value(policy);
     }
     let before = server.received(path).len();
     match executor.execute(sent).await {

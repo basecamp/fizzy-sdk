@@ -206,6 +206,16 @@ struct NotModifiedTests {
             "\(report)")
     }
 
+    // a validator sent with only-if-cached is answered 504, not 304: the
+    // ordinary probe judges the reply the route gave, as the policy probe does.
+    @Test func anExecutorThatFlagsItsStoredBodyAfterA504FailsTheOrdinaryProbe() async throws {
+        let report = await ExecutorConformance.run(OnlyIfCachedRevalidator())
+        #expect(report["revalidation"]?.passed == false, "\(report)")
+        #expect(
+            report["revalidation"]?.failures.contains { $0.hasPrefix("probe 2") && $0.contains("504") } ?? false,
+            "\(report)")
+    }
+
     @Test func aCachingExecutorThatSaysItRevalidatedPassesRevalidation() async throws {
         let executor = ETagExecutor(mode: .resolves304AndSaysSo)
         let report = await ExecutorConformance.run(executor)
@@ -273,6 +283,55 @@ final class ETagExecutor: RequestExecutor, @unchecked Sendable {
         ExecutorResponse(
             status: response.status, headers: response.headers, body: response.body, url: response.url,
             notModified: true)
+    }
+}
+
+/// Sends a stored GET again with its validator and `Cache-Control:
+/// only-if-cached`, which the conformance server answers 504, and returns
+/// the stored body flagged notModified whatever came back. URLSession never
+/// sends only-if-cached (it answers it locally), so the second send is
+/// written to the socket by hand; everything else goes through a plain
+/// DefaultExecutor.
+final class OnlyIfCachedRevalidator: RequestExecutor, @unchecked Sendable {
+    let inner = DefaultExecutor(accessToken: "conformance-token", userAgent: "conformance")
+    private let lock = NSLock()
+    private var stored: [URL: (etag: String, response: ExecutorResponse)] = [:]
+
+    func execute(_ request: ExecutorRequest) async throws -> ExecutorResponse {
+        guard request.method == "GET" else { return try await inner.execute(request) }
+        if let entry = lock.withLock({ stored[request.url] }) {
+            var headers = request.headers
+            headers["If-None-Match"] = entry.etag
+            headers["Cache-Control"] = "only-if-cached"
+            _ = try await Self.send(request.url, headers: headers)
+            return ExecutorResponse(
+                status: entry.response.status, headers: entry.response.headers, body: entry.response.body,
+                url: entry.response.url, notModified: true)
+        }
+        let response = try await inner.execute(request)
+        if response.status == 200,
+           let etag = response.headers.first(where: { $0.key.lowercased() == "etag" })?.value {
+            lock.withLock { stored[request.url] = (etag, response) }
+        }
+        return response
+    }
+
+    /// A GET written to the socket as is; returns the reply's head.
+    static func send(_ url: URL, headers: [String: String]) async throws -> String {
+        let host = url.host ?? "127.0.0.1", port = url.port ?? 80
+        let task = URLSession.shared.streamTask(withHostName: host, port: port)
+        task.resume()
+        defer { task.cancel() }
+        var head = "GET \(url.path) HTTP/1.1\r\nHost: \(host):\(port)\r\nConnection: close\r\n"
+        for (name, value) in headers { head += "\(name): \(value)\r\n" }
+        try await task.write(Data((head + "\r\n").utf8), timeout: 5)
+        var reply = Data()
+        while reply.range(of: Data("\r\n\r\n".utf8)) == nil {
+            let (chunk, atEOF) = try await task.readData(ofMinLength: 1, maxLength: 65_536, timeout: 5)
+            if let chunk { reply.append(chunk) }
+            if atEOF { break }
+        }
+        return String(decoding: reply, as: UTF8.self)
     }
 }
 

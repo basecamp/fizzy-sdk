@@ -242,12 +242,15 @@ struct RevalidationOutcomeTests {
     // MARK: - What the flag says
 
     /// The README's rendering pattern: a flagged network emission is skipped
-    /// only once a cache emission was rendered.
-    static func rendered<T>(_ stream: AsyncThrowingStream<Observed<T>, any Error>) async throws -> [T] {
+    /// only once a cache emission was rendered, and only by an app that is
+    /// the store's sole reader meanwhile.
+    static func rendered<T>(
+        _ stream: AsyncThrowingStream<Observed<T>, any Error>, soleReader: Bool = true
+    ) async throws -> [T] {
         var renders: [T] = []
         var renderedCache = false
         for try await update in stream {
-            if update.source == .network, update.notModified, renderedCache { continue }
+            if update.source == .network, update.notModified, renderedCache, soleReader { continue }
             renders.append(update.value)
             renderedCache = update.source == .cache
         }
@@ -263,6 +266,62 @@ struct RevalidationOutcomeTests {
         let renders = try await Self.rendered(client.observe { try await ObserveTests.get(client, "1", $0) }).map(\.name)
 
         #expect(renders == ["fresh"], "no cache value was rendered, so the network one is")
+    }
+
+    /// A flagged network emission's bodies are what the store held when its
+    /// GETs went out, not necessarily the cache emission's: another read can
+    /// refresh the store between the passes, and the 304 then confirms the
+    /// newer entry. The README's pattern renders it unless the app says it is
+    /// the store's sole reader.
+    @Test func aStoreRefreshedBetweenThePassesIsRevalidatedAndRendered() async throws {
+        final class Version: @unchecked Sendable {
+            private let lock = NSLock()
+            private var _name = "A"
+            var name: String {
+                get { lock.withLock { _name } }
+                set { lock.withLock { _name = newValue } }
+            }
+        }
+        let version = Version()
+        let t = Recorder { _, request in
+            let current = version.name
+            let etag = "\"\(current)\""
+            if request.value(forHTTPHeaderField: "If-None-Match") == etag {
+                return RequestOptionsTests.ok(Data(), status: 304, headers: ["ETag": etag])
+            }
+            return RequestOptionsTests.ok(ObserveTests.board(current), headers: ["ETag": etag])
+        }
+        let client = RequestOptionsTests.client(t, enableCache: true)
+        _ = try await Self.get(client, "1", .init())  // stores A
+
+        let waiting = ObserveTests.Flag(), release = ObserveTests.Flag()
+        let stream = client.observe { options in
+            if options[CachePolicy.Key.self] == .networkOnly {
+                waiting.set()
+                while !release.value { try await Task.sleep(nanoseconds: 5_000_000) }
+            }
+            return try await Self.get(client, "1", options)
+        }
+        let collecting = Task { await ObserveTests.collect(stream) }
+        for _ in 0..<500 where !waiting.value { try await Task.sleep(nanoseconds: 10_000_000) }
+        #expect(waiting.value, "the network pass is held after the cache pass")
+        version.name = "B"
+        _ = try await Self.get(client, "1", .init())  // another read refreshes the store to B
+        release.set()
+        let (emissions, error) = await collecting.value
+
+        #expect(error == nil)
+        #expect(emissions.map(\.source) == [.cache, .network])
+        #expect(emissions.map(\.value.name) == ["A", "B"])
+        #expect(emissions.last?.notModified == true, "the network GET was the store's 304, for the newer entry")
+        let replay = { AsyncThrowingStream<Observed<Board>, any Error> { c in
+            emissions.forEach { c.yield($0) }
+            c.finish()
+        } }
+        #expect(try await Self.rendered(replay(), soleReader: false).map(\.name) == ["A", "B"],
+                "the refreshed value reaches the screen")
+        #expect(try await Self.rendered(replay(), soleReader: true).map(\.name) == ["A"],
+                "skipping on the flag alone would leave the stale cache render up")
     }
 
     @Test func aNotModifiedWalkTakesTheContinuationThe304Carried() async throws {

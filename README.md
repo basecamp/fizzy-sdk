@@ -464,7 +464,12 @@ walk of a page sibling.
   emits, or ends the stream with its error after any cache emission, which stands.
 - **`notModified`** on the network emission is true when every GET of that pass was a
   304 the SDK's store answered, or, under an app executor, came back 2xx with the
-  executor's `notModified` flag set (below), so an app can skip a redraw. A redirected
+  executor's `notModified` flag set (below). The bodies are then what was stored when
+  each GET was sent: usually the cache emission's value, but another read can refresh the
+  store between the passes. Skip a redraw only if this stream's cache emission was
+  rendered and nothing else wrote the store meanwhile; when unsure, render. A 304 can
+  still carry a new `Link` or `X-Total-Count`, so take continuations from the network
+  pages. A redirected
   304 is never the store's to answer, so it is no revalidation. A pass that sent nothing
   is not `notModified`.
 - **`observePages`** emits the stored prefix of the walk (up to the first miss), then the
@@ -554,8 +559,10 @@ cancellation; the app's own errors pass through; and `not-modified`. That one ch
 only the flags an executor sets: a flag passes only when the suite's server really
 answered that request 304 and the stored 200 came back. It also reads a primed resource
 under cacheOnly and networkOnly, and a cacheOnly hit must never be flagged. An executor
-that never sets the flag passes. Kotlin and TypeScript run the policy probe as a case of
-its own, `not-modified-cache-only`; Swift runs both checks inside `revalidation`. `conformance/tests/executor.json`
+that never sets the flag passes. TypeScript runs the policy probes as cases of their own
+(`not-modified-cache-only`, `not-modified-network-only`), Kotlin as
+`not-modified-cache-only`, Ruby and Rust inside `not-modified`, and Swift inside
+`revalidation`. `conformance/tests/executor.json`
 holds the shared cache-miss case every runner plays.
 
 The same design is in basecamp-sdk's SPEC.md §13 "Request Executor", including

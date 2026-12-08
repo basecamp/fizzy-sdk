@@ -47,8 +47,13 @@ export interface Observed<T> {
    * Network emissions only: every request of the read (each page of a walk)
    * was answered 304 and served from the SDK's ETag store (`enableCache`),
    * or, on a client built with an app executor, came back 2xx marked with
-   * `markNotModified`, so `value` equals what is stored. False for a read
-   * that sent nothing, and always false with neither a store nor an executor.
+   * `markNotModified`. Each GET revalidated what the store held when it was
+   * sent, so `value` is what was stored then: usually the cache emission's
+   * value, but another read through the same store can refresh it between
+   * the passes. Skip a redraw on it only when this stream rendered its cache
+   * emission and nothing else wrote the store meanwhile; when unsure, render.
+   * False for a read that sent nothing, and always false with neither a
+   * store nor an executor.
    */
   notModified: boolean;
 }
@@ -59,7 +64,7 @@ export interface Observed<T> {
  * was a revalidation; and the signal an app executor is handed in its place.
  */
 interface Pass {
-  answers: Map<Request, boolean>;
+  answers: Map<object, boolean>;
   untallied: AbortSignal;
 }
 
@@ -93,6 +98,32 @@ export function continuesCall(retry: Request, attempt: Request): void {
 export function noteRevalidation(options: RequestOptions | undefined, request: Request, notModified: boolean): void {
   const pass = options?.signal ? passes.get(options.signal) : undefined;
   pass?.answers.set(firstAttempts.get(request) ?? request, notModified);
+}
+
+/**
+ * The GET answers the recording point handed back (the ETag store's send, or
+ * an app executor's execute), each one whose answer it recorded.
+ */
+const recorded = new WeakSet<Response>();
+
+/** Marks `response` as a GET answer the recording point recorded, and returns it. */
+export function recordedAnswer(response: Response): Response {
+  recorded.add(response);
+  return response;
+}
+
+/**
+ * Counts a GET made through the client's request methods toward the network
+ * pass its signal keys, as no revalidation, when the answer it got is not one
+ * the recording point handed back, or when it threw. A `client.use()`
+ * middleware can answer a GET in place of sending it, which skips the fetch
+ * the recording point sits in (and every `onResponse`), or replace the answer
+ * on its way back; either way the pass never saw what the caller got. A
+ * revalidation, when the answer was one, is already recorded per attempt.
+ */
+export function noteSettledGet(signal: AbortSignal | undefined, response: Response | undefined): void {
+  const pass = signal ? passes.get(signal) : undefined;
+  if (pass && !(response && recorded.has(response))) pass.answers.set({}, false);
 }
 
 /**
@@ -335,8 +366,9 @@ export interface ObservedPages<T> {
   complete: boolean;
   /**
    * Network emissions only, by {@link Observed.notModified}'s rule: every
-   * page's request was a revalidation, so `pages` equal what is stored.
-   * Always false on a cache emission.
+   * page's request was a revalidation of what the store held when it was
+   * sent, which another read may have refreshed since the cache emission
+   * (the same redraw rule applies). Always false on a cache emission.
    */
   notModified: boolean;
 }

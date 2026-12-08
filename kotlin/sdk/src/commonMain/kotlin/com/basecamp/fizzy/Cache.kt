@@ -62,13 +62,20 @@ enum class ObservedSource { Cache, Network }
  * reads").
  *
  * [notModified] is true only on a [ObservedSource.Network] emission whose
- * every GET was a revalidation, so [value] equals the cached emission's and a
- * redraw can be skipped: a 304 the SDK's ETag store answered with its stored
- * 200 ([FizzyClientBuilder.enableCache]), or, under an app executor, a 2xx
- * with [ExecutorResponse.notModified] set (SPEC §13 "Revalidated responses").
- * One fresh answer, a failed or cancelled GET, a cache-only answer, or an
- * executor that leaves the flag false makes it false, as does a read that
- * sent nothing. Always false on a [ObservedSource.Cache] emission.
+ * every GET was a revalidation: a 304 the SDK's ETag store answered with its
+ * stored 200 ([FizzyClientBuilder.enableCache]), or, under an app executor, a
+ * 2xx with [ExecutorResponse.notModified] set (SPEC §13 "Revalidated
+ * responses"). One fresh answer, a failed or cancelled GET, a cache-only
+ * answer, or an executor that leaves the flag false makes it false, as does a
+ * read that sent nothing. Always false on a [ObservedSource.Cache] emission.
+ *
+ * Each of those GETs was answered 304 for what the store (or the executor's
+ * cache) held when it was sent, so [value] was built from what was stored
+ * then. Usually that is the cache emission's value, but another read can
+ * refresh the store between the passes, so the two are not promised equal.
+ * After a flagged emission an app may skip a redraw only if it rendered this
+ * flow's cache emission and nothing else wrote the store meanwhile; when
+ * unsure, render.
  */
 data class Observed<out T>(
     val value: T,
@@ -89,8 +96,10 @@ data class Observed<out T>(
  * what it did not read.
  *
  * [notModified] is [Observed.notModified]'s rule over the network walk: true
- * when every page's request was a revalidation. Always false on a
- * [ObservedSource.Cache] emission.
+ * when every page's request was a revalidation, so the pages were built from
+ * what the store held when each was requested, not necessarily the cache
+ * emission's pages; skip a redraw on it only as [Observed.notModified] says.
+ * Always false on a [ObservedSource.Cache] emission.
  */
 data class ObservedPages<T>(
     val pages: List<Page<T>>,

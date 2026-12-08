@@ -810,4 +810,74 @@ class ObserveTest {
         assertTrue(cancelled, "the executor's read was cancelled")
         assertTrue(job.isCancelled)
     }
+    // -- An Error from the cache pass (an app executor's NotImplementedError) --
+
+    @Test
+    fun anErrorFromTheCacheReadIsACacheErrorAndTheNetworkPassStillRuns() = runTest {
+        // A selectively implemented executor: no cache, so CacheOnly is TODO().
+        val ex = Recording { r, _ -> if (r.cacheOnly) TODO("no cache") else status(200, "[$board]") }
+        val c = client(ex)
+        val seen = c.observe { o -> c.forAccount("12345").boards.list(requestOptions = o) }.toList()
+        assertEquals(listOf(ObservedSource.Network), seen.map { it.source })
+        assertEquals(listOf(CachePolicy.CacheOnly, CachePolicy.NetworkOnly), ex.requests.map { it.requestOptions[CachePolicy.Key] })
+    }
+
+    @Test
+    fun anErrorOnPageTwoOfTheCachePassKeepsTheCachedPrefix() = runTest {
+        val ex = Recording { r, _ ->
+            when {
+                r.url == page2 && r.cacheOnly -> TODO("no cache past page 1")
+                r.url == page2 -> status(200, "[$board,$board]")
+                else -> firstPage(page2)
+            }
+        }
+        val seen = client(ex).observeBoardPages().toList()
+        assertEquals(listOf(ObservedSource.Cache, ObservedSource.Network), seen.map { it.source })
+        assertEquals(1, seen[0].pages.size)
+        assertFalse(seen[0].complete)
+        assertEquals(listOf(1, 2), seen[1].pages.map { it.items.size })
+    }
+
+    // -- No page read after the collector is cancelled --
+
+    /**
+     * Cancels the collector while the first page read of [policy]'s pass is
+     * suspended; that read catches the cancellation and returns a page with a
+     * next link anyway. Returns how many page reads that pass made.
+     */
+    private suspend fun kotlinx.coroutines.test.TestScope.pageReadsAfterCancellingDuring(policy: CachePolicy): Int {
+        val started = CompletableDeferred<Unit>()
+        var reads = 0
+        // An executor makes the cache pass run; the reads below never reach it.
+        val c = client(Recording { _, _ -> error("unused") })
+        val job = launch {
+            c.observePages { continuation, o ->
+                if (o[CachePolicy.Key] != policy) throw ExecutorException.CacheMiss()
+                reads++
+                if (continuation == null) {
+                    started.complete(Unit)
+                    try {
+                        awaitCancellation()
+                    } catch (_: CancellationException) {
+                        // A fallback page despite the cancellation.
+                    }
+                }
+                Page(listOf(1), page2, null)
+            }.collect { }
+        }
+        started.await()
+        job.cancelAndJoin()
+        assertTrue(job.isCancelled)
+        return reads
+    }
+
+    @Test
+    fun noCachePageIsReadAfterTheCollectorIsCancelled() = runTest {
+        assertEquals(1, pageReadsAfterCancellingDuring(CachePolicy.CacheOnly))
+    }
+
+    @Test
+    fun noNetworkPageIsReadAfterTheCollectorIsCancelled() = runTest {
+        assertEquals(1, pageReadsAfterCancellingDuring(CachePolicy.NetworkOnly))
+    }
 }

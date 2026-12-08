@@ -92,12 +92,15 @@ an existing `Transport` keeps compiling and ignores the values.
 server says. Hand it any read that passes on the options it is given:
 
 ```swift
+// True only if nothing else reads this board through `client` while it is
+// observed; when unsure, leave it false and render every emission.
+let soleReader = false
 var renderedCache = false
 for try await update in client.observe({ options in
     try await client.boards.get(accountId: "12345", boardId: "1", requestOptions: options)
 }) {
     // Skip only a redraw of what is already on screen: the cached value.
-    if update.source == .network, update.notModified, renderedCache { continue }
+    if update.source == .network, update.notModified, renderedCache, soleReader { continue }
     render(update.value)                                            // .cache, then .network
     renderedCache = update.source == .cache
 }
@@ -112,16 +115,21 @@ own cache. With neither, `observe` yields once, from the network. Cancelling
 the iterating task, or dropping the stream, cancels the request in flight.
 
 A network emission's `notModified` says the bodies its value was built from
-are the stored ones: every GET of the pass was a 304 the ETag cache
-answered, or, under an app executor, a 2xx it returned with
-`ExecutorResponse.notModified` set. One fresh answer, a GET that failed, one
-answered from the cache without a request, or a read that sent nothing makes
-it false, and a cache emission is never `notModified`. Requests made beneath
-a call don't count, only the call's own outcome: not those a client makes
-inside your executor's `execute` or your auth strategy. Skip a redraw on it
-only when this stream's cache emission was rendered, as above: the cache pass
-can miss or fail while the network pass still comes back all 304s, and then
-nothing is on screen yet.
+are what the store held when each GET was sent: every GET of the pass was a
+304 the ETag cache answered, or, under an app executor, a 2xx it returned
+with `ExecutorResponse.notModified` set. One fresh answer, a GET that failed,
+one answered from the cache without a request, or a read that sent nothing
+makes it false, and a cache emission is never `notModified`. Requests made
+beneath a call don't count, only the call's own outcome: not those a client
+makes inside your executor's `execute` or your auth strategy.
+
+Those stored bodies are usually the cache emission's value, but another read
+can refresh the store between the passes, and the network pass's 304 then
+confirms the newer entry. So skip a redraw on a flagged emission only when
+this stream's cache emission was rendered and nothing else wrote the store
+meanwhile, as above; when unsure, render. The cache pass can also miss or
+fail while the network pass still comes back all 304s, and then nothing is on
+screen yet.
 
 `observePages` does the same for a list, a page at a time, over a page
 sibling:
@@ -195,8 +203,8 @@ let client = try FizzyClient(executor: AppExecutor(), userAgent: "my-app/1.0")
 - **Say when you revalidated.** When your cache sent validators, the origin
   answered that request 304, and you return the stored 200, pass
   `notModified: true` to `ExecutorResponse`. `observe` and `observePages`
-  count it as the ETag cache's 304, so a network emission can say its value
-  is the cached one and the app skips a redraw, and `onRequestEnd` reports
+  count it as the ETag cache's 304, so a network emission can say its bodies
+  are what your cache held and the app can skip a redraw, and `onRequestEnd` reports
   it as `fromCache`. It is read only on a GET answered 2xx (a returned 304
   is still an `api` error). Leaving it false costs only that redraw; setting
   it wrongly hides a change, so never set it for an answer your cache served

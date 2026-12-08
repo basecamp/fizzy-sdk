@@ -996,9 +996,12 @@ class FizzyExecutorTest < Minitest::Test
     report = Fizzy::ExecutorConformance.run(executor, cases: %w[revalidation not-modified])
 
     assert report.passed?, report.to_s
-    assert_equal 2, executor.validated, "the second client read and the second probe should each be a 304"
-    assert_equal 2, executor.flagged.size, "the second client read and the second probe should both be flagged"
-    assert_match(%r{/boards/#{Fizzy::ExecutorConformance::PROBED_ID}\.json\z}, executor.flagged.last)
+    assert_equal 3, executor.validated,
+      "the second client read, the second probe and the network-only probe should each be a 304"
+    assert_equal 3, executor.flagged.size,
+      "the second client read, the second probe and the network-only probe should all be flagged"
+    assert_match(%r{/boards/#{Fizzy::ExecutorConformance::PROBED_ID}\.json\z}, executor.flagged[1])
+    assert_match(%r{/boards/#{Fizzy::ExecutorConformance::CACHE_ONLY_PROBED_ID}\.json\z}, executor.flagged.last)
   end
 
   def test_a_client_on_a_flagging_executor_reports_the_revalidated_read_from_cache
@@ -1078,6 +1081,46 @@ class FizzyExecutorTest < Minitest::Test
 
     refute report.passed?
     assert_match(/the cache-only probe came back not_modified, but the server answered its last request 504/,
+      report["not-modified"].message)
+  end
+
+  # Honest on ordinary and cache-only reads (it flags only the 304s it
+  # resolves), but under no-cache either answers from what it stored without
+  # sending anything (fresh: false), or sends the read with no validator and
+  # flags the origin's fresh 200 (fresh: true).
+  class FlagsNetworkOnlyReads
+    def initialize(wire, fresh:)
+      @wire = wire
+      @inner = RevalidatingExecutor.new(wire, flag: true)
+      @fresh = fresh
+      @stored = {}
+    end
+
+    def call(request)
+      stored = @stored[request.url]
+      if request.header("Cache-Control") == "no-cache" && stored
+        (@fresh ? @wire.call(request) : stored).with(not_modified: true)
+      else
+        @inner.call(request).tap { |r| @stored[request.url] = r if r.status == 200 && request.method == "GET" }
+      end
+    end
+  end
+
+  def test_an_executor_that_flags_a_network_only_local_hit_fails_not_modified
+    report = Fizzy::ExecutorConformance.run(FlagsNetworkOnlyReads.new(default_executor, fresh: false),
+      cases: %w[not-modified])
+
+    refute report.passed?
+    assert_match(/the network-only probe came back not_modified, but no request reached the server/,
+      report["not-modified"].message)
+  end
+
+  def test_an_executor_that_flags_a_network_only_fresh_200_fails_not_modified
+    report = Fizzy::ExecutorConformance.run(FlagsNetworkOnlyReads.new(default_executor, fresh: true),
+      cases: %w[not-modified])
+
+    refute report.passed?
+    assert_match(/the network-only probe came back not_modified, but the server answered its last request 200/,
       report["not-modified"].message)
   end
 

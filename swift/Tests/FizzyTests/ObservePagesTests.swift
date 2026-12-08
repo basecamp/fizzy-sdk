@@ -257,6 +257,70 @@ struct ObservePagesTests {
         #expect(cancelled.value, "the in-flight read saw the cancellation")
     }
 
+    /// Opens once; a wait on it ignores cancellation, as a page callback
+    /// that finishes its read anyway does.
+    final class Gate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var opened = false
+        private var waiters: [CheckedContinuation<Void, Never>] = []
+
+        func wait() async {
+            await withCheckedContinuation { (waiter: CheckedContinuation<Void, Never>) in
+                let go = lock.withLock { () -> Bool in
+                    if opened { return true }
+                    waiters.append(waiter)
+                    return false
+                }
+                if go { waiter.resume() }
+            }
+        }
+
+        func open() {
+            let woken = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+                opened = true
+                defer { waiters = [] }
+                return waiters
+            }
+            woken.forEach { $0.resume() }
+        }
+    }
+
+    final class Continuations: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _seen: [String?] = []
+        var seen: [String?] { lock.withLock { _seen } }
+        func append(_ continuation: String?) { lock.withLock { _seen.append(continuation) } }
+    }
+
+    /// A page callback that returns a page with a next link after the stream
+    /// was cancelled is the last one called, in the cache pass (with the ETag
+    /// cache) and in the network pass (without it).
+    @Test(arguments: [true, false])
+    func noPageIsReadAfterCancellation(enableCache: Bool) async throws {
+        let client = Self.client(TwoPages(page2Stored: true), enableCache: enableCache)
+        let entered = ObserveTests.Flag(), returned = ObserveTests.Flag()
+        let gate = Gate(), calls = Continuations()
+        let stream = client.observePages { continuation, _ -> Page<Board> in
+            calls.append(continuation)
+            if continuation == nil {
+                entered.set()
+                await gate.wait()
+                returned.set()
+            }
+            return Page([], next: continuation == nil ? "\(TwoPages.listURL)?page=2" : nil, totalCount: nil)
+        }
+        let consumer = Task { @Sendable () async -> Int in await Self.collect(stream).0.count }
+        for _ in 0..<500 where !entered.value { try await Task.sleep(nanoseconds: 10_000_000) }
+        #expect(entered.value)
+        consumer.cancel()
+        _ = await consumer.value
+        gate.open()
+        for _ in 0..<500 where !returned.value { try await Task.sleep(nanoseconds: 10_000_000) }
+        try await Task.sleep(nanoseconds: 200_000_000)
+
+        #expect(calls.seen == [nil], "page 1 returned after cancellation, and page 2 was never read")
+    }
+
     // MARK: - notModified (SPEC §13 "Reactive reads", observePages)
 
     @Test func aWalkTheStoreAnsweredWith304sIsNotModified() async throws {

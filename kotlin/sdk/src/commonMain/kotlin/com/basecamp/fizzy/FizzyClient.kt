@@ -331,7 +331,7 @@ class FizzyClient internal constructor(
         if (hasCache) {
             val cached: Observed<T>? = try {
                 Observed(read(options.with(CachePolicy.Key, CachePolicy.CacheOnly)), ObservedSource.Cache)
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 cacheFailed()
             }
             if (cached != null) emit(cached)
@@ -385,9 +385,13 @@ class FizzyClient internal constructor(
             val hits = mutableListOf<Page<T>>()
             var continuation: String? = null
             while (hits.size < maxPages && (hits.isEmpty() || continuation != null)) {
+                // A page read that returned (or caught its cancellation and
+                // returned a fallback) as the collector was cancelled: read no
+                // further page.
+                currentCoroutineContext().ensureActive()
                 val page = try {
                     readPage(continuation, cacheOnly)
-                } catch (_: Exception) {
+                } catch (_: Throwable) {
                     cacheFailed()
                 } ?: break
                 hits.add(page)
@@ -403,6 +407,7 @@ class FizzyClient internal constructor(
                 val walked = mutableListOf<Page<T>>()
                 var continuation: String? = null
                 while (walked.size < maxPages && (walked.isEmpty() || continuation != null)) {
+                    currentCoroutineContext().ensureActive()
                     val page = readPage(continuation, networkOnly)
                     walked.add(page)
                     continuation = page.next
@@ -420,9 +425,13 @@ class FizzyClient internal constructor(
 
     /**
      * A cache pass's failure: nothing to emit, unless the collector itself was
-     * cancelled, which ends the flow. A [kotlinx.coroutines.CancellationException]
-     * from inside the read (a `withTimeout` around it, an executor's own) with
-     * the collector still active is a cache error like any other.
+     * cancelled, which ends the flow. Any [Throwable] the read throws counts,
+     * not only an [Exception]: an app executor's error passes as itself (a
+     * selectively implemented executor's `NotImplementedError` for
+     * [CachePolicy.CacheOnly]), and it must not cost the network pass. A
+     * [kotlinx.coroutines.CancellationException] from inside the read (a
+     * `withTimeout` around it, an executor's own) with the collector still
+     * active is a cache error like any other.
      */
     private suspend fun cacheFailed(): Nothing? {
         currentCoroutineContext().ensureActive()

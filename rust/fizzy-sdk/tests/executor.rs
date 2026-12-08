@@ -2199,8 +2199,9 @@ async fn the_suite_passes_an_executor_that_resolves_its_304s_marked_or_not() {
     let marked = Arc::new(Revalidates::new(true, true));
     let report = executor_conformance::run(marked.clone()).await;
     assert!(report.passed(), "{report}");
-    // The second client read and the second probe were each a 304 it answered, flagged.
-    assert_eq!(marked.flagged(), 2);
+    // The second client read, the second probe and the network-only probe were each a 304 it
+    // answered, flagged.
+    assert_eq!(marked.flagged(), 3);
 }
 
 #[tokio::test]
@@ -2355,6 +2356,74 @@ async fn the_suite_catches_an_executor_that_marks_a_cache_only_read_the_server_a
     assert!(
         case.failures.iter().any(|failure| failure.contains(
             "the cache-only probe was marked not_modified, but the server answered its last request 504, not 304"
+        )),
+        "{report}"
+    );
+}
+
+/// Honest on ordinary and cache-only reads (it marks only the 304s it resolves), but under
+/// `no-cache` either answers from what it stored without sending anything, or (with `fresh`)
+/// sends the read on with no validator and marks the origin's fresh 200.
+struct MarksNetworkOnlyReads {
+    inner: Revalidates,
+    fresh: bool,
+}
+
+#[async_trait]
+impl RequestExecutor for MarksNetworkOnlyReads {
+    async fn execute(&self, request: ExecutorRequest) -> Result<ExecutorResponse, ExecutorError> {
+        let network_only = request
+            .headers
+            .get("cache-control")
+            .is_some_and(|value| value.to_str().unwrap().contains("no-cache"));
+        let stored = self
+            .inner
+            .stored
+            .lock()
+            .unwrap()
+            .get(request.url.as_str())
+            .cloned();
+        match stored {
+            Some((_, response)) if network_only => Ok(if self.fresh {
+                self.inner.inner.execute(request).await?
+            } else {
+                response
+            }
+            .with_not_modified()),
+            _ => self.inner.execute(request).await,
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_suite_catches_an_executor_that_marks_a_network_only_local_hit() {
+    let executor = MarksNetworkOnlyReads {
+        inner: Revalidates::new(true, true),
+        fresh: false,
+    };
+    let report = executor_conformance::run(executor).await;
+    let case = report.case("not-modified").unwrap();
+    assert!(!case.passed(), "{report}");
+    assert!(
+        case.failures.iter().any(|failure| failure.contains(
+            "the network-only probe was marked not_modified, but no request reached the server"
+        )),
+        "{report}"
+    );
+}
+
+#[tokio::test]
+async fn the_suite_catches_an_executor_that_marks_a_network_only_fresh_200() {
+    let executor = MarksNetworkOnlyReads {
+        inner: Revalidates::new(true, true),
+        fresh: true,
+    };
+    let report = executor_conformance::run(executor).await;
+    let case = report.case("not-modified").unwrap();
+    assert!(!case.passed(), "{report}");
+    assert!(
+        case.failures.iter().any(|failure| failure.contains(
+            "the network-only probe was marked not_modified, but the server answered its last request 200, not 304"
         )),
         "{report}"
     );

@@ -83,8 +83,8 @@ module Fizzy
     # The not-modified case's resource, which it executes directly.
     PROBED_ID = 4243
     PROBED_BODY = %({"id":"#{PROBED_ID}","name":"Probed"})
-    # The not-modified case's cache-only probe's resource, primed then read
-    # cache-only.
+    # The not-modified case's cache-only probe's resource, primed, read
+    # cache-only, then read network-only.
     CACHE_ONLY_PROBED_ID = 4244
     CACHE_ONLY_PROBED_BODY = %({"id":"#{CACHE_ONLY_PROBED_ID}","name":"Probed cache-only"})
     # How long the cancellation case waits for the held request to arrive,
@@ -357,6 +357,12 @@ module Fizzy
       # answers it (the executor's own store, or a miss) never asked the
       # origin, and the server answers only-if-cached 504, so no answer to it
       # may be marked not_modified.
+      #
+      # Last, that resource is read network-only, as the SDK sends a
+      # CachePolicy::NETWORK_ONLY call (the policy observe's network pass
+      # uses): that read must ask the origin, so an answer marked not_modified
+      # must be the stored 200 for a 304 the server sent during it, never a
+      # local hit or a fresh 200.
       def not_modified
         2.times { |index| probe_revalidation("probe #{index + 1}", "/1/boards/#{PROBED_ID}.json", PROBED_BODY) }
         cache_only_path = "/1/boards/#{CACHE_ONLY_PROBED_ID}.json"
@@ -364,6 +370,9 @@ module Fizzy
         probe_revalidation("the cache-only probe", cache_only_path, CACHE_ONLY_PROBED_BODY,
           headers: { "Cache-Control" => "only-if-cached" },
           options: RequestOptions.new(values: { CachePolicy::KEY => CachePolicy::CACHE_ONLY }))
+        probe_revalidation("the network-only probe", cache_only_path, CACHE_ONLY_PROBED_BODY,
+          headers: { "Cache-Control" => "no-cache" },
+          options: RequestOptions.new(values: { CachePolicy::KEY => CachePolicy::NETWORK_ONLY }))
       end
 
       private

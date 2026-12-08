@@ -3,8 +3,8 @@
  * executor that breaks one promise fails that case by name. Ported from
  * basecamp-sdk's tests of the same suite. basecamp-sdk checks the notModified
  * flag inside its revalidation case; here it is a case of its own,
- * `not-modified`, appended after the others, and `not-modified-cache-only`
- * after it.
+ * `not-modified`, appended after the others, then `not-modified-cache-only`
+ * and `not-modified-network-only` after it.
  */
 import { describe, it, expect } from "vitest";
 import { CacheMissError, FizzyError, defaultExecutor, isNotModified, markNotModified, type RequestExecutor } from "../src/index.js";
@@ -19,15 +19,15 @@ const base = defaultExecutor({ accessToken: "tok" });
 const board = JSON.stringify({ id: "1", name: "B", all_access: true, created_at: "2025-01-01T00:00:00Z", url: "x" });
 
 describe("runExecutorConformance", () => {
-  it("the default executor passes all ten cases", async () => {
+  it("the default executor passes all eleven cases", async () => {
     const report = await runExecutorConformance(base);
     expect(report.cases.map((c) => c.name)).toEqual([...EXECUTOR_CONFORMANCE_CASES]);
     expect(report.cases.filter((c) => !c.passed)).toEqual([]);
-    expect(report.passed).toHaveLength(10);
+    expect(report.passed).toHaveLength(11);
   }, 60_000);
 
   it("errors-pass-through comes after cancellation and checks the SDK, never calling the given executor", async () => {
-    expect(EXECUTOR_CONFORMANCE_CASES.slice(-4, -2)).toEqual(["cancellation", "errors-pass-through"]);
+    expect(EXECUTOR_CONFORMANCE_CASES.slice(-5, -3)).toEqual(["cancellation", "errors-pass-through"]);
     let calls = 0;
     const counted: RequestExecutor = (r) => { calls++; return base(r); };
     const report = await runExecutorConformance(counted, { only: ["errors-pass-through"] });
@@ -111,7 +111,7 @@ describe("runExecutorConformance", () => {
     };
 
     it("comes after errors-pass-through", () => {
-      expect(EXECUTOR_CONFORMANCE_CASES.at(-2)).toBe("not-modified");
+      expect(EXECUTOR_CONFORMANCE_CASES.at(-3)).toBe("not-modified");
     });
 
     it("the default executor passes and flags nothing: it holds no cache", async () => {
@@ -401,8 +401,8 @@ describe("runExecutorConformance", () => {
       return { executor, cacheOnly };
     };
 
-    it("is last, after not-modified", () => {
-      expect(EXECUTOR_CONFORMANCE_CASES.at(-1)).toBe("not-modified-cache-only");
+    it("comes after not-modified", () => {
+      expect(EXECUTOR_CONFORMANCE_CASES.at(-2)).toBe("not-modified-cache-only");
     });
 
     it("the default executor passes: it holds no cache, and flags nothing", async () => {
@@ -432,5 +432,76 @@ describe("runExecutorConformance", () => {
       };
       expect((await runExecutorConformance(missing, { only: ["not-modified-cache-only"] })).failed).toEqual([]);
     });
+  });
+
+  describe("not-modified-network-only (a network-only flag needs the server's 304)", () => {
+    /**
+     * Caches what a GET brings back, revalidates with its ETag (a 304 becomes
+     * the stored 200, flagged), and answers only-if-cached from its store
+     * unflagged: honest on ordinary and cache-only reads. Under no-cache,
+     * `lie` decides: "hit" answers from the store, flagged, without asking;
+     * "fresh" sends no validator and flags the fresh 200.
+     */
+    const caching = (lie?: "hit" | "fresh") => {
+      const store = new Map<string, { etag: string; body: string }>();
+      const flags: boolean[] = [];
+      const stored = (entry: { etag: string; body: string }) =>
+        new Response(entry.body, { status: 200, headers: { "Content-Type": "application/json", ETag: entry.etag } });
+      const inner: RequestExecutor = async (r) => {
+        const entry = r.method === "GET" ? store.get(r.url) : undefined;
+        const cacheControl = r.headers.get("Cache-Control");
+        if (cacheControl === "only-if-cached") return entry ? stored(entry) : new Response(null, { status: 504 });
+        const networkOnly = cacheControl === "no-cache";
+        if (networkOnly && lie === "hit" && entry) return markNotModified(stored(entry));
+        const headers = new Headers(r.headers);
+        if (entry && !(networkOnly && lie === "fresh")) headers.set("If-None-Match", entry.etag);
+        const response = await base({ ...r, headers });
+        if (response.status === 304 && entry) return markNotModified(stored(entry));
+        const etag = response.headers.get("ETag");
+        if (r.method === "GET" && response.ok && etag) {
+          const body = await response.text();
+          store.set(r.url, { etag, body });
+          const fresh = new Response(body, { status: response.status, headers: response.headers });
+          return networkOnly && lie === "fresh" ? markNotModified(fresh) : fresh;
+        }
+        return response;
+      };
+      const executor: RequestExecutor = async (r) => {
+        const response = await inner(r);
+        if (r.headers.get("Cache-Control") === "no-cache") flags.push(isNotModified(response));
+        return response;
+      };
+      return { executor, flags };
+    };
+
+    it("is last, after not-modified-cache-only", () => {
+      expect(EXECUTOR_CONFORMANCE_CASES.at(-1)).toBe("not-modified-network-only");
+    });
+
+    it("the default executor passes: it holds no cache, and flags nothing", async () => {
+      expect((await runExecutorConformance(base, { only: ["not-modified-network-only"] })).failed).toEqual([]);
+    });
+
+    it("an honest caching executor passes, and its network-only read really was flagged", async () => {
+      const t = caching();
+      expect((await runExecutorConformance(t.executor, { only: ["not-modified-network-only"] })).failed).toEqual([]);
+      expect(t.flags).toEqual([true]);
+    });
+
+    it("an executor that flags a network-only local hit fails this case alone", async () => {
+      const t = caching("hit");
+      const report = await runExecutorConformance(t.executor);
+      expect(report.failed).toEqual(["not-modified-network-only"]);
+      expect(report.cases.at(-1)?.detail).toMatch(/network-only read was flagged notModified, but no request reached the server/);
+      expect(t.flags).toEqual([true]);
+    }, 60_000);
+
+    it("an executor that flags a network-only fresh 200 fails this case alone", async () => {
+      const t = caching("fresh");
+      const report = await runExecutorConformance(t.executor);
+      expect(report.failed).toEqual(["not-modified-network-only"]);
+      expect(report.cases.at(-1)?.detail).toMatch(/server answered its last request 200, not 304/);
+      expect(t.flags).toEqual([true]);
+    }, 60_000);
   });
 });

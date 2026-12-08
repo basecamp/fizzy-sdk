@@ -73,11 +73,14 @@ public struct Observed<Value: Sendable>: Sendable {
     /// For a network emission: every GET of the read was a 304 answered from
     /// the store, or, under an app executor, came back 2xx with
     /// `ExecutorResponse/notModified` set, so the bodies it was built from are
-    /// the stored ones. A redraw can be skipped only if this stream's cache
-    /// emission was rendered: with no cache emission there is nothing on
-    /// screen to keep. False for a read that sent nothing, one with a GET
-    /// that failed or was answered from the cache without a request, and
-    /// always false for a cache emission.
+    /// what the store held when each GET was sent. That is usually the cache
+    /// emission's value, but not always: another read can refresh the store
+    /// between the passes, and the 304 then confirms the newer entry. Skip a
+    /// redraw on it only if this stream's cache emission was rendered and
+    /// nothing else wrote the store meanwhile; when unsure, render. False for
+    /// a read that sent nothing, one with a GET that failed or was answered
+    /// from the cache without a request, and always false for a cache
+    /// emission.
     public let notModified: Bool
 
     public init(value: Value, source: Source, notModified: Bool) {
@@ -102,8 +105,9 @@ public struct ObservedPages<Item: Sendable>: Sendable {
     /// False for a walk cut short by the client's `maxPages`.
     public let complete: Bool
     /// For a network emission: every page's request was a revalidation, by
-    /// `Observed/notModified`'s rule, so the pages' items are the stored
-    /// ones. It speaks for the bodies only: a 304 may carry a new `Link` or
+    /// `Observed/notModified`'s rule, so the pages' items are what the store
+    /// held when each page's GET was sent, not necessarily the cache
+    /// emission's (see `Observed/notModified`). It speaks for the bodies only: a 304 may carry a new `Link` or
     /// `X-Total-Count`, so take `next` and `totalCount` from these pages
     /// even when it is set. Always false for a cache emission.
     public let notModified: Bool
@@ -260,6 +264,9 @@ extension FizzyClient {
                         var hits: [Page<Item>] = []
                         var next: String?
                         repeat {
+                            // A page that returned as cancellation arrived
+                            // ends the walk: no further page is read.
+                            try Task.checkCancellation()
                             do {
                                 hits.append(try await readPage(next, cacheOnly))
                             } catch {
@@ -282,6 +289,7 @@ extension FizzyClient {
                     let log = Revalidation()
                     try await Revalidation.$current.withValue(log) {
                         repeat {
+                            try Task.checkCancellation()
                             pages.append(try await readPage(next, networkOnly))
                             next = pages.last?.next
                         } while next != nil && pages.count < maxPages
