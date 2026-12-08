@@ -689,14 +689,15 @@ module Fizzy
     # added here.
     def single_request(method, url, params:, body:, attempt:, retry_count: 0, request_options: nil, base_headers: nil)
       info = RequestInfo.new(method: method.to_s.upcase, url: url, attempt: attempt)
-      @hooks.on_request_start(info)
+      pair = RequestPair.new(@hooks)
+      pair.start(info)
 
       start_time = Process.clock_gettime(Process::CLOCK_MONOTONIC)
 
       failure = nil
       cache_only = false
       result = begin
-        headers = authenticated_headers(info, start_time, json_body: !body.nil?, base_headers: base_headers)
+        headers = authenticated_headers(info, start_time, pair: pair, json_body: !body.nil?, base_headers: base_headers)
         response = @faraday.run_request(method, url, body, headers) do |req|
           req.params.merge!(params) if params.any?
           apply_request_options(req, request_options, merge_headers: base_headers.nil?)
@@ -706,7 +707,7 @@ module Fizzy
         duration = Process.clock_gettime(Process::CLOCK_MONOTONIC) - start_time
         refusal = off_origin_redirect_refusal(response, url)
         result = RequestResult.new(status_code: response.status, duration: duration, error: refusal)
-        @hooks.on_request_end(info, result)
+        pair.on_request_end(info, result)
         raise refusal if refusal
 
         Response.new(
@@ -719,13 +720,13 @@ module Fizzy
         # Only kept: see faraday_failure.
         failure = e
       rescue ConfigureRefused => e
-        refused(e.error, info: info, start_time: start_time)
+        refused(e.error, info: info, start_time: start_time, pair: pair)
       end
 
       if failure.nil?
         result
       else
-        error = faraday_failure(failure, info: info, start_time: start_time, cache_only: cache_only)
+        error = faraday_failure(failure, info: info, start_time: start_time, pair: pair, cache_only: cache_only)
         # After a successful token refresh on 401, retry the request once
         if retry_count < 1 && replay_after_refresh?(error)
           single_request(method, url, params: params, body: body, attempt: attempt, retry_count: retry_count + 1,
@@ -734,6 +735,15 @@ module Fizzy
           raise error, cause: error.cause
         end
       end
+    rescue Exception => e # rubocop:disable Lint/RescueException -- kept for the end below, then re-raised
+      abandoned = e
+      raise
+    ensure
+      # Ends this attempt if nothing above did: a cancellation (Thread#kill,
+      # which raises nothing and runs only ensure; Timeout.timeout) or an
+      # error no rescue above maps. The end then carries that exception, or
+      # nothing for a kill. A no-op once the attempt has ended.
+      pair&.abandon(abandoned)
     end
 
     # request_headers, with a failure to build them (the SDK's refusal of a
@@ -742,13 +752,13 @@ module Fizzy
     # error (a provider fetching its token over Faraday) is left to the
     # caller's rescue, which maps, scrubs and reports it as it maps any
     # transport failure of the request.
-    def authenticated_headers(info, start_time, json_body: false, base_headers: nil)
+    def authenticated_headers(info, start_time, pair:, json_body: false, base_headers: nil)
       base_headers ? callers_over_auth(base_headers.to_h) : request_headers(json_body: json_body)
     rescue Faraday::Error
       raise
     rescue StandardError => e
       duration = Process.clock_gettime(Process::CLOCK_MONOTONIC) - start_time
-      @hooks.on_request_end(info, RequestResult.new(duration: duration, error: e))
+      pair.on_request_end(info, RequestResult.new(duration: duration, error: e))
       raise
     end
 
@@ -820,7 +830,8 @@ module Fizzy
     # IO goes to Faraday as it always has.
     def single_request_raw(method, url, body:, content_type:, attempt:, request_options: nil, base_headers: nil)
       info = RequestInfo.new(method: method.to_s.upcase, url: url, attempt: attempt)
-      @hooks.on_request_start(info)
+      pair = RequestPair.new(@hooks)
+      pair.start(info)
 
       start_time = Process.clock_gettime(Process::CLOCK_MONOTONIC)
 
@@ -828,7 +839,7 @@ module Fizzy
       stream = nil
       cache_only = false
       result = begin
-        headers = authenticated_headers(info, start_time, base_headers: base_headers)
+        headers = authenticated_headers(info, start_time, pair: pair, base_headers: base_headers)
         headers["Content-Type"] = content_type || (body.content_type if body.is_a?(RequestBody)) if base_headers.nil?
         payload = body
         payload, stream = streamed_payload(body, headers) if body.is_a?(RequestBody)
@@ -840,7 +851,7 @@ module Fizzy
         duration = Process.clock_gettime(Process::CLOCK_MONOTONIC) - start_time
         refusal = off_origin_redirect_refusal(response, url)
         result = RequestResult.new(status_code: response.status, duration: duration, error: refusal)
-        @hooks.on_request_end(info, result)
+        pair.on_request_end(info, result)
         raise refusal if refusal
 
         Response.new(
@@ -853,7 +864,7 @@ module Fizzy
         # Only kept: see faraday_failure.
         failure = e
       rescue ConfigureRefused => e
-        refused(e.error, info: info, start_time: start_time)
+        refused(e.error, info: info, start_time: start_time, pair: pair)
       ensure
         # A stream factory may hand back anything that reads; close it when it can.
         stream.close if stream.respond_to?(:close)
@@ -862,9 +873,15 @@ module Fizzy
       if failure.nil?
         result
       else
-        error = faraday_failure(failure, info: info, start_time: start_time, cache_only: cache_only)
+        error = faraday_failure(failure, info: info, start_time: start_time, pair: pair, cache_only: cache_only)
         raise error, cause: error.cause
       end
+    rescue Exception => e # rubocop:disable Lint/RescueException -- kept for the end below, then re-raised
+      abandoned = e
+      raise
+    ensure
+      # As in single_request: an attempt nothing above ended ends here.
+      pair&.abandon(abandoned)
     end
 
     # A RequestBody as Faraday's payload for one attempt: bytes as a String
@@ -906,9 +923,9 @@ module Fizzy
     # A request refused before it was sent (configure moved its origin or
     # method): it started, so the hooks see it end, with the refusal. Raised
     # with no cause, which would otherwise be the internal ConfigureRefused.
-    def refused(error, info:, start_time:)
+    def refused(error, info:, start_time:, pair:)
       duration = Process.clock_gettime(Process::CLOCK_MONOTONIC) - start_time
-      @hooks.on_request_end(info, RequestResult.new(duration: duration, error: error))
+      pair.on_request_end(info, RequestResult.new(duration: duration, error: error))
       raise error, cause: nil
     end
 
@@ -985,16 +1002,16 @@ module Fizzy
     # and anything raised inside that rescue would take it as Ruby's own
     # cause: the mapped error, a token provider's error from the refresh a 401
     # runs, anything the replay after that refresh raises.
-    def faraday_failure(exception, info:, start_time:, cache_only: false)
+    def faraday_failure(exception, info:, start_time:, pair:, cache_only: false)
       # Faraday::TimeoutError < Faraday::ServerError: named first, or a
       # stalled read classifies as a status-less api_error.
       if exception.is_a?(Faraday::TimeoutError) || \
           !(exception.is_a?(Faraday::ServerError) || exception.is_a?(Faraday::ClientError))
-        transport_failure(exception, info: info, start_time: start_time)
+        transport_failure(exception, info: info, start_time: start_time, pair: pair)
       else
         duration = Process.clock_gettime(Process::CLOCK_MONOTONIC) - start_time
         error = handle_error(exception, cache_only: cache_only)
-        @hooks.on_request_end(info, RequestResult.new(
+        pair.on_request_end(info, RequestResult.new(
           status_code: exception.response&.dig(:status),
           duration: duration,
           error: error,
@@ -1016,11 +1033,11 @@ module Fizzy
     # network error the caller and on_request_end both see: a timeout by name,
     # anything else as a connection failure, both retryable. Its cause is the
     # Faraday error's scrubbed stand-in ({Error.scrubbed_cause}).
-    def transport_failure(exception, info:, start_time:)
+    def transport_failure(exception, info:, start_time:, pair:)
       duration = Process.clock_gettime(Process::CLOCK_MONOTONIC) - start_time
       message = exception.is_a?(Faraday::TimeoutError) ? "Request timed out" : "Connection failed"
       error = Fizzy::NetworkError.new(message, cause: exception)
-      @hooks.on_request_end(info, RequestResult.new(duration: duration, error: error))
+      pair.on_request_end(info, RequestResult.new(duration: duration, error: error))
       error
     end
 

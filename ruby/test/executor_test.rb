@@ -332,6 +332,82 @@ class FizzyExecutorTest < Minitest::Test
     assert_nil hooks.events.last.last
   end
 
+  # A listener on 127.0.0.1 that takes one request at a time, signals once it
+  # has read the request's head, and holds it unanswered until stopped.
+  class HoldingListener
+    attr_reader :arrived
+
+    def initialize
+      @server = TCPServer.new("127.0.0.1", 0)
+      @arrived = Queue.new
+      @held = []
+      @thread = Thread.new do
+        loop do
+          socket = @server.accept
+          @held << socket
+          while (line = socket.gets) && line != "\r\n"; end
+          @arrived << true
+        end
+      rescue IOError, Errno::EBADF
+        nil
+      end
+    end
+
+    def origin = "http://127.0.0.1:#{@server.addr[1]}"
+
+    def stop
+      @server.close
+      @held.each(&:close)
+      @thread.join(1)
+    end
+  end
+
+  # Kills the thread running the block once the listener holds its request.
+  def kill_once_sent(listener, &block)
+    thread = Thread.new(&block)
+    arrived = listener.arrived.pop(timeout: 5)
+    thread.kill
+    thread.join
+    assert arrived, "the listener never saw the request"
+  end
+
+  # Thread#kill while Faraday waits on the server raises nothing and runs only
+  # ensure: the default stack's attempt still ends, with no status and no error.
+  def test_killing_the_thread_while_the_default_stack_waits_still_ends_the_attempt
+    listener = HoldingListener.new
+    config = Fizzy::Config.new(base_url: listener.origin)
+    hooks = RecordingHooks.new
+    c = Fizzy::Client.new(config: config, token_provider: provider, hooks: hooks)
+
+    kill_once_sent(listener) { c.get("/1/x.json") }
+    kill_once_sent(listener) { c.post_raw("/1/up", body: Fizzy::RequestBody.bytes("abc"), content_type: "text/plain") }
+
+    assert_equal [ :start, :end, :start, :end ], hooks.events.map(&:first)
+    hooks.events.select { |event| event.first == :end }.each { |event| assert_equal [ :end, nil, nil ], event }
+  ensure
+    listener&.stop
+  end
+
+  # An app executor delegating to an instrumented DefaultExecutor: a kill once
+  # the delegated send reaches the server ends both the client's request and
+  # the default executor's own attempt.
+  def test_killing_the_thread_inside_a_delegated_default_executor_ends_both_requests
+    listener = HoldingListener.new
+    config = Fizzy::Config.new(base_url: listener.origin)
+    outer = RecordingHooks.new
+    inner = RecordingHooks.new
+    default = Fizzy::DefaultExecutor.new(config: config, token_provider: provider, hooks: inner)
+    c = Fizzy::Client.new(config: config, executor: ->(request) { default.call(request) }, hooks: outer)
+
+    kill_once_sent(listener) { c.get("/1/x.json") }
+
+    assert_equal [ :start, :end ], outer.events.map(&:first)
+    assert_equal [ :start, :end ], inner.events.map(&:first)
+    assert_equal [ :end, nil, nil ], inner.events.last
+  ensure
+    listener&.stop
+  end
+
   def test_an_invalid_reply_is_a_usage_error_and_ends_the_request
     [ nil, "200", Fizzy::ExecutorResponse.new(status: 100), Fizzy::ExecutorResponse.new(status: 600),
       Fizzy::ExecutorResponse.new(status: "200"), Fizzy::ExecutorResponse.new(status: 200, headers: [ %w[a b] ]) ].each do |reply|
