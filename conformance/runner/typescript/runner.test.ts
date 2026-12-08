@@ -1041,10 +1041,15 @@ function checkAssertion(
     }
 
     case "headerPresent": {
-      // The request at index, the first when absent, as every indexed assertion reads.
-      const index = assertion.index ?? 0;
-      expect(log.headers.length, `headerPresent: no request at index ${index}`).toBeGreaterThan(index);
       const headerName = assertion.path!;
+      if (assertion.index === undefined) {
+        // Un-indexed: the last request, as ever.
+        expect(log.lastRequest, `headerPresent: no request captured`).not.toBeNull();
+        expect(log.lastRequest!.headers.has(headerName), `headerPresent: expected header '${headerName}'`).toBe(true);
+        break;
+      }
+      const index = assertion.index;
+      expect(log.headers.length, `headerPresent: no request at index ${index}`).toBeGreaterThan(index);
       expect(
         log.headers[index]![headerName.toLowerCase()] !== undefined,
         `headerPresent: expected header '${headerName}' on request ${index}`,
@@ -1053,9 +1058,15 @@ function checkAssertion(
     }
 
     case "headerValue": {
-      const index = assertion.index ?? 0;
-      expect(log.headers.length, `headerValue: no request at index ${index}`).toBeGreaterThan(index);
       const headerName = assertion.path!;
+      if (assertion.index === undefined) {
+        // Un-indexed: the last request, as ever.
+        expect(log.lastRequest, `headerValue: no request captured`).not.toBeNull();
+        expect(log.lastRequest!.headers.get(headerName), `headerValue: ${headerName}`).toBe(assertion.expected as string);
+        break;
+      }
+      const index = assertion.index;
+      expect(log.headers.length, `headerValue: no request at index ${index}`).toBeGreaterThan(index);
       expect(log.headers[index]![headerName.toLowerCase()], `headerValue: ${headerName} on request ${index}`).toBe(
         assertion.expected as string,
       );
@@ -1154,8 +1165,10 @@ function checkAssertion(
 
     case "requestBodyField": {
       const fieldName = assertion.expected as string;
-      const lastBody = log.bodies.find((b) => b !== null);
-      expect(lastBody, `requestBodyField: no request body captured`).toBeDefined();
+      // Un-indexed: the last request with a body (schema.json); indexed: that request's.
+      const lastBody =
+        assertion.index === undefined ? log.bodies.findLast((b) => b !== null) : (log.bodies[assertion.index] ?? undefined);
+      expect(lastBody, `requestBodyField: no request body captured${assertion.index === undefined ? "" : ` at index ${assertion.index}`}`).toBeDefined();
       expect(
         fieldName in lastBody!,
         `requestBodyField: expected field '${fieldName}' in body ${JSON.stringify(lastBody)}`,
