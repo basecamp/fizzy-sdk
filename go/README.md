@@ -1,0 +1,39 @@
+# Fizzy Go SDK
+
+The repository's [README](../README.md) covers the client, request options and the
+request executor. This file covers what is Go's alone.
+
+## Uploads
+
+`UploadsService.Upload` stores a file in one call and returns an `UploadedFile`:
+
+```go
+file, err := fizzy.FileBody("", "/path/to/logo.png")
+if err != nil {
+	return err
+}
+uploaded, err := account.Uploads().Upload(ctx, file, nil)
+if err != nil {
+	return err
+}
+description := "<p>Our logo</p>" + uploaded.RichTextTag("The logo") // embeds AttachableSGID
+// uploaded.SignedID sets a card's image.
+```
+
+The source is a `RequestBody`: `FileBody`, `BytesBody` (give `UploadOptions.Filename`), or
+`StreamBody` with its exact length and an `Open` that yields the same bytes each time it
+is called. A stream of unknown length is refused before anything is sent. The content
+type defaults to the one the filename's extension names, else
+`application/octet-stream`; `UploadOptions.OnProgress` reports the bytes sent.
+
+`Upload` reads the source once to take its MD5, which Active Storage requires, then
+creates the direct upload (`CreateDirectUpload`, with ctx's request options and the
+client's hooks), then PUTs the bytes to the `direct_upload.url` it answered: S3 on Fizzy
+SaaS, the Disk service on the API's own origin when self-hosted. That PUT carries no
+credential of the client's, none of ctx's request-option headers, and no hook fires for
+it; it never goes through `WithTransport`, `WithHTTPClient` or an executor, and follows
+no redirect. It is resent from the first byte on a network error or a 429, 502, 503 or
+504, under the client's retry settings. The URL is a five-minute credential, so errors
+and logs name only its origin; a 403, 404 or 422 from storage carries a hint. A failed
+upload leaves an unattached blob, which Active Storage purges on its own: start a new
+upload.
