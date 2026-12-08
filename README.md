@@ -600,17 +600,18 @@ END
   PUT is resent on network errors and 429, 502, 503 and 504 under the client's retry
   settings; the create is not. A source that changes after it was hashed is a usage
   error, and storage refuses different bytes under the same checksum.
-- **The URL is a capability.** It lasts five minutes from the create. No error, log line
+- **The URL is a capability.** It expires after the server's direct-upload lifetime
+  (Fizzy's default is 48 hours). No error, log line
   or description renders it past its origin, and the storage service's error body
   (which can echo the signed request) is never read.
-- **Errors.** 403: the URL expired, or the size, type or checksum didn't match what it
-  was made for; start a new upload. 404: the URL expired or was never valid. 422: the
+- **Errors.** 403: the URL expired, or the request didn't match the size, type or
+  checksum it was made for; start a new upload. 404: the URL expired or was never valid. 422: the
   file didn't match the size, type or checksum it was created with.
 - **Prepared uploads (Swift, Kotlin).** `prepareUpload` hashes a file and creates the
   upload, returning a `PreparedUpload` an app can hand to a background session;
   `sendPreparedUpload`, or the app's own session or worker, sends it, and
   `decode` turns the answer into the `UploadedFile`. It holds the signed URL: treat it as
-  a five-minute secret.
+  a secret until it expires.
 
 Each SDK's README shows its spelling: [Go](go/README.md#uploads),
 [TypeScript](typescript/README.md#uploads), [Ruby](ruby/README.md#uploads),

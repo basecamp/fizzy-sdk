@@ -236,6 +236,24 @@
     ],
     "assertions": [
       {
+        "type": "headerValue",
+        "index": 1,
+        "path": "Content-MD5",
+        "expected": "u5DT3gEmPtJ7lZyy7/An+Q=="
+      },
+      {
+        "type": "headerValue",
+        "index": 2,
+        "path": "Content-MD5",
+        "expected": "u5DT3gEmPtJ7lZyy7/An+Q=="
+      },
+      {
+        "type": "headerValue",
+        "index": 2,
+        "path": "Content-Length",
+        "expected": "12"
+      },
+      {
         "type": "requestCount",
         "expected": 3
       },
