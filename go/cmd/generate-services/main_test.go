@@ -227,7 +227,7 @@ func TestGeneratePageSibling_EmitsSibling(t *testing.T) {
 		"ctx, endOperation, err := s.client.parent.startOperation(ctx, \"ListColumnCards\", OperationInfo{Service: \"Cards\", Operation: \"ListColumnCards\", ResourceType: \"column_cards\", IsMutation: false})",
 		"defer func() { endOperation(err) }()",
 		"return readPage(withOperation(ctx, \"ListColumnCards\"), s.client.parent, continuation, func(ctx context.Context) ([]generated.Board, *Response, error) {",
-		"return s.ListColumnCards(ctx, boardID, columnID, path)",
+		"return s.listColumnCards(ctx, boardID, columnID, path)",
 	} {
 		if !strings.Contains(code, want) {
 			t.Errorf("missing %q in:\n%s", want, code)

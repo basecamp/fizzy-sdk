@@ -56,13 +56,15 @@ public struct URLSessionTransport: Transport, Sendable {
     /// cookies off (none stored, none sent, none accepted) and no `URLCache`.
     /// The auth strategy is the only source of a credential: `CookieAuth`
     /// sets its `Cookie` header itself, and `MagicLinkFlow` sends its cookie
-    /// explicitly. Credential storage stays, for a proxy's or server's auth
-    /// challenge, which adds no header to a request.
+    /// explicitly. No credential storage either: a credential an app stored
+    /// in `URLCredentialStorage.shared` never answers the API's auth
+    /// challenge in the strategy's place.
     static let defaultSession: URLSession = {
         let configuration = URLSessionConfiguration.default
         configuration.httpCookieStorage = nil
         configuration.httpShouldSetCookies = false
         configuration.httpCookieAcceptPolicy = .never
+        configuration.urlCredentialStorage = nil
         configuration.urlCache = nil
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         return URLSession(configuration: configuration)

@@ -190,8 +190,44 @@ func TestOperationHooks_GateRefusalSendsNothing(t *testing.T) {
 	if !errors.Is(err, refusal) {
 		t.Fatalf("page read error %v, want the gate's", err)
 	}
+	// A context that already went through an operation of the same id (one an
+	// executor or hook forwarded, or one kept after its call) is gated again.
+	marked := context.WithValue(context.Background(), activeOperationKey{}, activeOperation{id: "ListBoards"})
+	if _, _, err = account.Boards().List(marked, ""); !errors.Is(err, refusal) {
+		t.Fatalf("a call on an operation's context: error %v, want the gate's", err)
+	}
 	if got := len(ps.recorded()); got != 0 {
 		t.Fatalf("%d requests sent past a refusing gate", got)
+	}
+}
+
+func TestOperationHooks_ResilienceKeepsTheWrappedGate(t *testing.T) {
+	ps := newPageServer(t, pageReply{body: "[]"})
+	refusal := errors.New("refused by the app's gate")
+	h := &operationRecordingHooks{gateErr: refusal}
+	cfg := &ResilienceConfig{Bulkhead: &BulkheadConfig{MaxConcurrent: 1}}
+	account := NewClient(&Config{BaseURL: ps.URL}, &StaticTokenProvider{Token: "test"},
+		WithHooks(h), WithResilience(cfg)).ForAccount("999")
+
+	if _, _, err := account.Boards().List(context.Background(), ""); !errors.Is(err, refusal) {
+		t.Fatalf("error %v, want the wrapped hooks' refusal", err)
+	}
+	if got := len(ps.recorded()); got != 0 {
+		t.Fatalf("%d requests sent past the wrapped gate's refusal", got)
+	}
+	// The refusal gave back the bulkhead's only slot.
+	h.gateErr = nil
+	if _, _, err := account.Boards().List(context.Background(), ""); err != nil {
+		t.Fatalf("after a refusal: %v (the bulkhead slot was kept)", err)
+	}
+}
+
+func TestOperationHooks_CacheMissDoesNotTripTheCircuit(t *testing.T) {
+	if shouldTripCircuit(&Error{Code: CodeCacheMiss, HTTPStatus: http.StatusGatewayTimeout}) {
+		t.Fatal("a cache-only miss (a 504) counts as a circuit failure")
+	}
+	if !shouldTripCircuit(&Error{Code: CodeAPI, HTTPStatus: http.StatusGatewayTimeout}) {
+		t.Fatal("a server's 504 no longer counts as a circuit failure")
 	}
 }
 

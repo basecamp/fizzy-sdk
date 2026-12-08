@@ -12,10 +12,11 @@ import FoundationNetworking
 /// on the next request. Asserted on the wire, against a loopback listener.
 @Suite("The default transport keeps cookie stores out", .serialized)
 struct DefaultSessionCookieTests {
-    @Test("The SDK's session stores, sends and accepts no cookie, and has no URLCache")
+    @Test("The SDK's session stores, sends and accepts no cookie, and has no credential storage or URLCache")
     func defaultSessionConfiguration() {
         let configuration = URLSessionTransport.defaultSession.configuration
         #expect(configuration.httpCookieStorage == nil)
+        #expect(configuration.urlCredentialStorage == nil)
         #expect(configuration.httpShouldSetCookies == false)
         #expect(configuration.httpCookieAcceptPolicy == .never)
         #expect(configuration.urlCache == nil)
@@ -23,19 +24,23 @@ struct DefaultSessionCookieTests {
 
     @Test("A shared-store cookie and a server's Set-Cookie never reach the wire")
     func noAmbientCookies() async throws {
+        // Names of this test's own, so cleanup touches no other cookie on the
+        // loopback host (cookies ignore the port).
+        let ambientName = "ambient_\(UUID().uuidString.prefix(8))"
+        let serverName = "set_by_server_\(UUID().uuidString.prefix(8))"
         let api = try RedirectTests.Listener { _ in
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nSet-Cookie: set_by_server=replayed; path=/\r\n"
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nSet-Cookie: \(serverName)=replayed; path=/\r\n"
                 + "Content-Length: \(RedirectTests.board.utf8.count)\r\nConnection: close\r\n\r\n\(RedirectTests.board)"
         }
         defer { api.stop() }
         let origin = try #require(URL(string: api.origin))
         let ambient = try #require(HTTPCookie(properties: [
-            .name: "ambient_session", .value: "from-the-shared-store", .domain: origin.host ?? "127.0.0.1", .path: "/",
+            .name: ambientName, .value: "from-the-shared-store", .domain: origin.host ?? "127.0.0.1", .path: "/",
         ]))
         HTTPCookieStorage.shared.setCookie(ambient)
         defer {
             HTTPCookieStorage.shared.deleteCookie(ambient)
-            for cookie in HTTPCookieStorage.shared.cookies(for: origin) ?? [] where cookie.name == "set_by_server" {
+            for cookie in HTTPCookieStorage.shared.cookies(for: origin) ?? [] where cookie.name == serverName {
                 HTTPCookieStorage.shared.deleteCookie(cookie)
             }
         }
@@ -50,9 +55,12 @@ struct DefaultSessionCookieTests {
 
         let heads = api.requests
         try #require(heads.count == 2)
-        for head in heads {
-            #expect(!head.lowercased().contains("\r\ncookie:"), "no Cookie header: \(head)")
-            #expect(head.contains("Bearer bearer-secret"), "the strategy's credential: \(head)")
+        // Header presence only: a failure names no cookie or credential value.
+        for (index, head) in heads.enumerated() {
+            #expect(!head.lowercased().contains("\r\ncookie:"), "request \(index + 1) carried a Cookie header")
+            #expect(head.contains("Bearer bearer-secret"), "request \(index + 1) lacked the strategy's credential")
         }
+        #expect(HTTPCookieStorage.shared.cookies(for: origin)?.contains { $0.name == serverName } != true,
+                "the server's Set-Cookie reached the shared store")
     }
 }

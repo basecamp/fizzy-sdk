@@ -15,7 +15,9 @@ you upgrade, not after.
   operation at all, so `WithResilience`'s circuit breaker, bulkhead and rate limiter never
   engaged. Each call is one operation: a page sibling (`ListPage`, first page or
   continuation) reports its list operation once, as basecamp-sdk's do. A refusing gate ends the call with its
-  error and nothing sent. Generated methods name their error result (`err error`); their
+  error and nothing sent. Now that the gates run, `WithResilience` (and `WithCircuitBreaker`,
+  `WithBulkhead`, `WithRateLimit`) also runs the gate of the hooks it wraps, which it used to
+  skip, and a `cache_miss` no longer counts toward opening the circuit. Generated methods name their error result (`err error`); their
   types are unchanged.
 - **TypeScript.** A `client.raw` call's `signal` reaches an app executor as
   `ExecutorRequest.signal`, so aborting it cancels as a generated call's does.
@@ -29,10 +31,13 @@ you upgrade, not after.
 - **Swift.** `URLSessionTransport()` (the default transport) sends over the SDK's own
   session instead of `URLSession.shared`: no cookie store (a cookie in
   `HTTPCookieStorage.shared` no longer rides beside the auth strategy's credential, and a
-  `Set-Cookie` is not stored) and no `URLCache`, so SDK requests no longer read or fill
+  `Set-Cookie` is not stored), no credential storage (a credential in
+  `URLCredentialStorage.shared` no longer answers an auth challenge) and no `URLCache`, so SDK requests no longer read or fill
   `URLCache.shared`, and a `URLProtocol` registered with `URLProtocol.registerClass` (a test
   stub, a network inspector) no longer sees them. `URLSessionTransport(session:)` keeps the
-  session you pass as it is; pass `.shared` for the old behavior.
+  session you pass as it is; pass `.shared` for the old behavior. It no longer has a
+  default argument, so an initializer stored as a value (`URLSessionTransport.init`) is
+  ambiguous: write `URLSessionTransport.init(session:)`.
 
 ## Request executor
 

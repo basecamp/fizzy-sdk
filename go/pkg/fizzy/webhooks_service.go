@@ -72,6 +72,12 @@ func (s *WebhooksService) ListWebhookDeliveries(ctx context.Context, boardID str
 		return nil, nil, err
 	}
 	defer func() { endOperation(err) }()
+	return s.listWebhookDeliveries(ctx, boardID, webhookID, path)
+}
+
+// listWebhookDeliveries is ListWebhookDeliveries without its operation hooks, for ListWebhookDeliveriesPage, which runs it
+// inside its own operation.
+func (s *WebhooksService) listWebhookDeliveries(ctx context.Context, boardID string, webhookID string, path string) ([]generated.WebhookDelivery, *Response, error) {
 	if path == "" {
 		path = fmt.Sprintf("/boards/%s/webhooks/%s/deliveries.json", boardID, webhookID)
 	}
@@ -108,7 +114,7 @@ func (s *WebhooksService) ListWebhookDeliveriesPage(ctx context.Context, boardID
 		return nil, err
 	}
 	return readPage(withOperation(ctx, "ListWebhookDeliveries"), s.client.parent, continuation, func(ctx context.Context) ([]generated.WebhookDelivery, *Response, error) {
-		return s.ListWebhookDeliveries(ctx, boardID, webhookID, path)
+		return s.listWebhookDeliveries(ctx, boardID, webhookID, path)
 	})
 }
 

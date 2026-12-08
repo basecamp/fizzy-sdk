@@ -121,6 +121,12 @@ func (s *UsersService) List(ctx context.Context, path string) (_ []generated.Use
 		return nil, nil, err
 	}
 	defer func() { endOperation(err) }()
+	return s.list(ctx, path)
+}
+
+// list is List without its operation hooks, for ListPage, which runs it
+// inside its own operation.
+func (s *UsersService) list(ctx context.Context, path string) ([]generated.User, *Response, error) {
 	if path == "" {
 		path = "/users.json"
 	}
@@ -157,7 +163,7 @@ func (s *UsersService) ListPage(ctx context.Context, path string, continuation s
 		return nil, err
 	}
 	return readPage(withOperation(ctx, "ListUsers"), s.client.parent, continuation, func(ctx context.Context) ([]generated.User, *Response, error) {
-		return s.List(ctx, path)
+		return s.list(ctx, path)
 	})
 }
 

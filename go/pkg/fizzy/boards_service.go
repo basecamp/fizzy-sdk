@@ -85,6 +85,12 @@ func (s *BoardsService) List(ctx context.Context, path string) (_ []generated.Bo
 		return nil, nil, err
 	}
 	defer func() { endOperation(err) }()
+	return s.list(ctx, path)
+}
+
+// list is List without its operation hooks, for ListPage, which runs it
+// inside its own operation.
+func (s *BoardsService) list(ctx context.Context, path string) ([]generated.Board, *Response, error) {
 	if path == "" {
 		path = "/boards.json"
 	}
@@ -121,7 +127,7 @@ func (s *BoardsService) ListPage(ctx context.Context, path string, continuation 
 		return nil, err
 	}
 	return readPage(withOperation(ctx, "ListBoards"), s.client.parent, continuation, func(ctx context.Context) ([]generated.Board, *Response, error) {
-		return s.List(ctx, path)
+		return s.list(ctx, path)
 	})
 }
 
@@ -132,6 +138,12 @@ func (s *BoardsService) ListClosed(ctx context.Context, boardID string, path str
 		return nil, nil, err
 	}
 	defer func() { endOperation(err) }()
+	return s.listClosed(ctx, boardID, path)
+}
+
+// listClosed is ListClosed without its operation hooks, for ListClosedPage, which runs it
+// inside its own operation.
+func (s *BoardsService) listClosed(ctx context.Context, boardID string, path string) ([]generated.Card, *Response, error) {
 	if path == "" {
 		path = fmt.Sprintf("/boards/%s/columns/closed.json", boardID)
 	}
@@ -168,7 +180,7 @@ func (s *BoardsService) ListClosedPage(ctx context.Context, boardID string, path
 		return nil, err
 	}
 	return readPage(withOperation(ctx, "ListClosedCards"), s.client.parent, continuation, func(ctx context.Context) ([]generated.Card, *Response, error) {
-		return s.ListClosed(ctx, boardID, path)
+		return s.listClosed(ctx, boardID, path)
 	})
 }
 
@@ -179,6 +191,12 @@ func (s *BoardsService) ListPostponed(ctx context.Context, boardID string, path 
 		return nil, nil, err
 	}
 	defer func() { endOperation(err) }()
+	return s.listPostponed(ctx, boardID, path)
+}
+
+// listPostponed is ListPostponed without its operation hooks, for ListPostponedPage, which runs it
+// inside its own operation.
+func (s *BoardsService) listPostponed(ctx context.Context, boardID string, path string) ([]generated.Card, *Response, error) {
 	if path == "" {
 		path = fmt.Sprintf("/boards/%s/columns/not_now.json", boardID)
 	}
@@ -215,7 +233,7 @@ func (s *BoardsService) ListPostponedPage(ctx context.Context, boardID string, p
 		return nil, err
 	}
 	return readPage(withOperation(ctx, "ListPostponedCards"), s.client.parent, continuation, func(ctx context.Context) ([]generated.Card, *Response, error) {
-		return s.ListPostponed(ctx, boardID, path)
+		return s.listPostponed(ctx, boardID, path)
 	})
 }
 
@@ -226,6 +244,12 @@ func (s *BoardsService) ListStream(ctx context.Context, boardID string, path str
 		return nil, nil, err
 	}
 	defer func() { endOperation(err) }()
+	return s.listStream(ctx, boardID, path)
+}
+
+// listStream is ListStream without its operation hooks, for ListStreamPage, which runs it
+// inside its own operation.
+func (s *BoardsService) listStream(ctx context.Context, boardID string, path string) ([]generated.Card, *Response, error) {
 	if path == "" {
 		path = fmt.Sprintf("/boards/%s/columns/stream.json", boardID)
 	}
@@ -262,7 +286,7 @@ func (s *BoardsService) ListStreamPage(ctx context.Context, boardID string, path
 		return nil, err
 	}
 	return readPage(withOperation(ctx, "ListStreamCards"), s.client.parent, continuation, func(ctx context.Context) ([]generated.Card, *Response, error) {
-		return s.ListStream(ctx, boardID, path)
+		return s.listStream(ctx, boardID, path)
 	})
 }
 

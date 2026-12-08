@@ -59,6 +59,11 @@ func shouldTripCircuit(err error) bool {
 	}
 
 	if e, ok := err.(*Error); ok {
+		// A cache-only read that found nothing says nothing of the server,
+		// though it arrives as a 504.
+		if e.Code == CodeCacheMiss {
+			return false
+		}
 		if e.Code == CodeNetwork {
 			return true
 		}
@@ -105,6 +110,22 @@ func (h *resilienceHooks) OnOperationGate(ctx context.Context, op OperationInfo)
 			}
 			return ctx, ErrRateLimited
 		}
+	}
+
+	// The hooks this wraps may gate too (an app's GatingHooks, or another
+	// resilience option): they run after this one's gates, and a refusal
+	// gives back the bulkhead slot taken above.
+	if gater, ok := h.inner.(GatingHooks); ok {
+		gated, err := gater.OnOperationGate(ctx, op)
+		if err != nil {
+			if pendingID, ok := ctx.Value(bulkheadPendingKey{}).(uint64); ok {
+				if release, loaded := h.pendingReleases.LoadAndDelete(pendingID); loaded {
+					release.(func())()
+				}
+			}
+			return ctx, err
+		}
+		ctx = gated
 	}
 
 	return ctx, nil

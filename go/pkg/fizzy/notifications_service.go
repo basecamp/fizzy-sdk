@@ -68,6 +68,12 @@ func (s *NotificationsService) List(ctx context.Context, path string) (_ []gener
 		return nil, nil, err
 	}
 	defer func() { endOperation(err) }()
+	return s.list(ctx, path)
+}
+
+// list is List without its operation hooks, for ListPage, which runs it
+// inside its own operation.
+func (s *NotificationsService) list(ctx context.Context, path string) ([]generated.Notification, *Response, error) {
 	if path == "" {
 		path = "/notifications.json"
 	}
@@ -104,7 +110,7 @@ func (s *NotificationsService) ListPage(ctx context.Context, path string, contin
 		return nil, err
 	}
 	return readPage(withOperation(ctx, "ListNotifications"), s.client.parent, continuation, func(ctx context.Context) ([]generated.Notification, *Response, error) {
-		return s.List(ctx, path)
+		return s.list(ctx, path)
 	})
 }
 

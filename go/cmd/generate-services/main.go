@@ -661,6 +661,21 @@ func generateMethod(serviceName string, op ParsedOp) string {
 	}
 	buf.WriteString(operationHooksPrelude(serviceName, methodName, op, failReturn))
 
+	// A list with a page sibling keeps its request in an unhooked private
+	// method, which the sibling reads its first page through inside its own
+	// operation (upstream's ListPage calls listFirst the same way).
+	if hasPageSibling(op) {
+		private := unhookedName(methodName)
+		callArgs := make([]string, 0, 1+len(params))
+		callArgs = append(callArgs, "ctx")
+		for _, p := range params {
+			callArgs = append(callArgs, p.Name)
+		}
+		fmt.Fprintf(&buf, "\treturn s.%s(%s)\n}\n\n", private, strings.Join(callArgs, ", "))
+		fmt.Fprintf(&buf, "// %s is %s without its operation hooks, for %s, which runs it\n// inside its own operation.\n", private, methodName, pageSiblingName(serviceName, op))
+		fmt.Fprintf(&buf, "func (%s) %s(%s) %s {\n", receiver, private, strings.Join(sigParams, ", "), strings.NewReplacer("_ ", "", "err error", "error").Replace(returnType))
+	}
+
 	// Method body
 	if isPaginatedList {
 		buf.WriteString(generatePaginatedListBody(op, fmtStr, goParams))
@@ -670,6 +685,12 @@ func generateMethod(serviceName string, op ParsedOp) string {
 
 	buf.WriteString("}\n")
 	return buf.String()
+}
+
+// unhookedName is the private method holding a list's request without its
+// operation hooks: "List" is "list", "ListClosed" is "listClosed".
+func unhookedName(methodName string) string {
+	return strings.ToLower(methodName[:1]) + methodName[1:]
 }
 
 // goParam is one parameter of a generated method, after ctx.
@@ -859,9 +880,8 @@ func generatePageSibling(serviceName string, op ParsedOp) string {
 
 	fmt.Fprintf(&buf, "func (s *%sService) %s(%s) (_ *Page[%s], err error) {\n",
 		serviceName, sibling, strings.Join(sigParams, ", "), itemType)
-	// One operation, the list's, whichever page is read: the list method
-	// readPage calls for the first page runs inside it and fires no pair of
-	// its own.
+	// One operation, the list's, whichever page is read: the first page is
+	// read through the list's unhooked request, which fires no pair of its own.
 	buf.WriteString(operationHooksPrelude(serviceName, methodName, op, "return nil, err"))
 	if hasPath {
 		buf.WriteString("\tif err := checkPagePath(path); err != nil {\n\t\treturn nil, err\n\t}\n")
@@ -878,7 +898,7 @@ func generatePageSibling(serviceName string, op ParsedOp) string {
 	// names it to hooks and an executor as the first page's request does.
 	fmt.Fprintf(&buf, "\treturn readPage(withOperation(ctx, %q), %s, continuation, func(ctx context.Context) ([]%s, *Response, error) {\n",
 		op.OperationID, clientExpr, itemType)
-	fmt.Fprintf(&buf, "\t\treturn s.%s(%s)\n", methodName, strings.Join(callArgs, ", "))
+	fmt.Fprintf(&buf, "\t\treturn s.%s(%s)\n", unhookedName(methodName), strings.Join(callArgs, ", "))
 	buf.WriteString("\t})\n")
 	buf.WriteString("}\n")
 	return buf.String()

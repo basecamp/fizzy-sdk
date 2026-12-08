@@ -14,6 +14,12 @@ func (s *TagsService) List(ctx context.Context, path string) (_ []generated.Tag,
 		return nil, nil, err
 	}
 	defer func() { endOperation(err) }()
+	return s.list(ctx, path)
+}
+
+// list is List without its operation hooks, for ListPage, which runs it
+// inside its own operation.
+func (s *TagsService) list(ctx context.Context, path string) ([]generated.Tag, *Response, error) {
 	if path == "" {
 		path = "/tags.json"
 	}
@@ -50,6 +56,6 @@ func (s *TagsService) ListPage(ctx context.Context, path string, continuation st
 		return nil, err
 	}
 	return readPage(withOperation(ctx, "ListTags"), s.client.parent, continuation, func(ctx context.Context) ([]generated.Tag, *Response, error) {
-		return s.List(ctx, path)
+		return s.list(ctx, path)
 	})
 }

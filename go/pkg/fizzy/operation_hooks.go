@@ -5,8 +5,8 @@ import (
 	"time"
 )
 
-// activeOperationKey marks a context already inside a generated operation's
-// hooks, holding an activeOperation.
+// activeOperationKey marks a context inside a generated operation's hooks,
+// holding an activeOperation, for the executor seam to name the operation.
 type activeOperationKey struct{}
 
 // activeOperation is the generated operation a context is inside: its id and
@@ -22,16 +22,13 @@ type activeOperation struct {
 // returned, which every request of the operation is sent on, and the end to
 // defer with the method's error.
 //
-// A call already inside the same operation fires nothing: a page sibling
-// (ListPage) is one operation, so the list method it runs for the first page,
-// and the path probe that checks a continuation, add no pair of their own.
+// Every public call is its own operation, whatever context it is given. A
+// page sibling (ListPage) reads its first page, and probes a continuation's
+// path, through the list's unhooked private method, so it is one operation.
 //
 // A gate that refuses ends the call with its error before OnOperationStart,
 // and no OnOperationEnd follows.
 func (c *Client) startOperation(ctx context.Context, operationID string, op OperationInfo) (context.Context, func(error), error) {
-	if active, ok := ctx.Value(activeOperationKey{}).(activeOperation); ok && active.id == operationID {
-		return ctx, func(error) {}, nil
-	}
 	if gater, ok := c.hooks.(GatingHooks); ok {
 		gated, err := gater.OnOperationGate(ctx, op)
 		if err != nil {

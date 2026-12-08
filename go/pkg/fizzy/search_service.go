@@ -16,6 +16,12 @@ func (s *SearchService) Search(ctx context.Context, q *string) (_ []generated.Ca
 		return nil, nil, err
 	}
 	defer func() { endOperation(err) }()
+	return s.search(ctx, q)
+}
+
+// search is Search without its operation hooks, for SearchPage, which runs it
+// inside its own operation.
+func (s *SearchService) search(ctx context.Context, q *string) ([]generated.Card, *Response, error) {
 	path := "/search.json"
 	sep := "?"
 	if q != nil {
@@ -55,6 +61,6 @@ func (s *SearchService) SearchPage(ctx context.Context, q *string, continuation 
 		return nil, ErrUsage("SearchPage: q is required without a continuation")
 	}
 	return readPage(withOperation(ctx, "SearchCards"), s.client.parent, continuation, func(ctx context.Context) ([]generated.Card, *Response, error) {
-		return s.Search(ctx, q)
+		return s.search(ctx, q)
 	})
 }

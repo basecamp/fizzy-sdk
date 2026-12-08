@@ -61,6 +61,12 @@ func (s *CommentsService) List(ctx context.Context, cardNumber string, path stri
 		return nil, nil, err
 	}
 	defer func() { endOperation(err) }()
+	return s.list(ctx, cardNumber, path)
+}
+
+// list is List without its operation hooks, for ListPage, which runs it
+// inside its own operation.
+func (s *CommentsService) list(ctx context.Context, cardNumber string, path string) ([]generated.Comment, *Response, error) {
 	if path == "" {
 		path = fmt.Sprintf("/cards/%s/comments.json", cardNumber)
 	}
@@ -97,7 +103,7 @@ func (s *CommentsService) ListPage(ctx context.Context, cardNumber string, path 
 		return nil, err
 	}
 	return readPage(withOperation(ctx, "ListComments"), s.client.parent, continuation, func(ctx context.Context) ([]generated.Comment, *Response, error) {
-		return s.List(ctx, cardNumber, path)
+		return s.list(ctx, cardNumber, path)
 	})
 }
 

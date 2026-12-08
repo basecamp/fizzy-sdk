@@ -104,6 +104,12 @@ func (s *CardsService) ListActivities(ctx context.Context, path string) (_ []gen
 		return nil, nil, err
 	}
 	defer func() { endOperation(err) }()
+	return s.listActivities(ctx, path)
+}
+
+// listActivities is ListActivities without its operation hooks, for ListActivitiesPage, which runs it
+// inside its own operation.
+func (s *CardsService) listActivities(ctx context.Context, path string) ([]generated.Activity, *Response, error) {
 	if path == "" {
 		path = "/activities.json"
 	}
@@ -140,7 +146,7 @@ func (s *CardsService) ListActivitiesPage(ctx context.Context, path string, cont
 		return nil, err
 	}
 	return readPage(withOperation(ctx, "ListActivities"), s.client.parent, continuation, func(ctx context.Context) ([]generated.Activity, *Response, error) {
-		return s.ListActivities(ctx, path)
+		return s.listActivities(ctx, path)
 	})
 }
 
@@ -151,6 +157,12 @@ func (s *CardsService) List(ctx context.Context, path string) (_ []generated.Car
 		return nil, nil, err
 	}
 	defer func() { endOperation(err) }()
+	return s.list(ctx, path)
+}
+
+// list is List without its operation hooks, for ListPage, which runs it
+// inside its own operation.
+func (s *CardsService) list(ctx context.Context, path string) ([]generated.Card, *Response, error) {
 	if path == "" {
 		path = "/cards.json"
 	}
@@ -187,7 +199,7 @@ func (s *CardsService) ListPage(ctx context.Context, path string, continuation s
 		return nil, err
 	}
 	return readPage(withOperation(ctx, "ListCards"), s.client.parent, continuation, func(ctx context.Context) ([]generated.Card, *Response, error) {
-		return s.List(ctx, path)
+		return s.list(ctx, path)
 	})
 }
 
@@ -198,6 +210,12 @@ func (s *CardsService) ListColumnCards(ctx context.Context, boardID string, colu
 		return nil, nil, err
 	}
 	defer func() { endOperation(err) }()
+	return s.listColumnCards(ctx, boardID, columnID, path)
+}
+
+// listColumnCards is ListColumnCards without its operation hooks, for ListColumnCardsPage, which runs it
+// inside its own operation.
+func (s *CardsService) listColumnCards(ctx context.Context, boardID string, columnID string, path string) ([]generated.Card, *Response, error) {
 	if path == "" {
 		path = fmt.Sprintf("/boards/%s/columns/%s/cards.json", boardID, columnID)
 	}
@@ -234,7 +252,7 @@ func (s *CardsService) ListColumnCardsPage(ctx context.Context, boardID string, 
 		return nil, err
 	}
 	return readPage(withOperation(ctx, "ListColumnCards"), s.client.parent, continuation, func(ctx context.Context) ([]generated.Card, *Response, error) {
-		return s.ListColumnCards(ctx, boardID, columnID, path)
+		return s.listColumnCards(ctx, boardID, columnID, path)
 	})
 }
 

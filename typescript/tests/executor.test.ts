@@ -912,7 +912,9 @@ describe("a call's signal reaches the executor, whichever client made the call",
       const { seen, executor } = waitingForAbort();
       const client = createFizzyClient({ baseUrl: BASE_URL, executor });
       const controller = new AbortController();
-      const reason = new Error("cancelled first");
+      // A timeout's reason (AbortSignal.timeout's), which mapExecutorError
+      // would make a network error unless it knows the call was aborted.
+      const reason = new DOMException("timed out first", "TimeoutError");
       controller.abort(reason);
 
       const error = await rejection(call(client, controller.signal) as Promise<unknown>);
@@ -927,7 +929,7 @@ describe("a call's signal reaches the executor, whichever client made the call",
       const { events, hooks } = recordingHooks();
       const client = createFizzyClient({ baseUrl: BASE_URL, executor, hooks });
       const controller = new AbortController();
-      const reason = new Error("cancelled mid-send");
+      const reason = new DOMException("timed out mid-send", "TimeoutError");
 
       const pending = rejection(call(client, controller.signal) as Promise<unknown>);
       await waiting;
