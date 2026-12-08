@@ -283,7 +283,12 @@ class FizzyErrorFromResponseTest < Minitest::Test
 
   def test_422_validation_message_is_truncated
     e = Fizzy.error_from_response(422, { title: [ "x" * 1000 ] }.to_json)
-    assert_operator e.message.bytesize, :<=, Fizzy::Security::MAX_ERROR_MESSAGE_BYTES
+    assert_equal "title: #{"x" * (Fizzy::Security::MAX_ERROR_MESSAGE_BYTES - 10)}...", e.message
+  end
+
+  def test_400_reads_a_body_faraday_middleware_parsed
+    e = Fizzy.error_from_response(400, { "error" => "details" })
+    assert_equal "details", e.message
   end
 
   def test_400_with_list_valued_error_keeps_the_default_message

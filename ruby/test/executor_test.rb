@@ -665,6 +665,24 @@ class FizzyExecutorTest < Minitest::Test
     end
   end
 
+  def test_a_delegated_default_executor_maps_a_parsed_400_and_409_as_the_direct_path_does
+    with_webmock do
+      [ 400, 409 ].each do |status|
+        stub_request(:post, "#{BASE}/1/boards.json") \
+          .to_return(status: status, body: '{"error":"details"}', headers: JSON_HEADERS)
+        direct = assert_raises(Fizzy::Error) do
+          Fizzy::Client.new(config: @config, token_provider: provider, faraday: ->(conn) { conn.response :json }) \
+            .boards.create(account_id: "1", name: "x")
+        end
+        delegated = assert_raises(Fizzy::Error) do
+          client(default_executor(faraday: ->(conn) { conn.response :json })).boards.create(account_id: "1", name: "x")
+        end
+
+        assert_equal [ direct.class, direct.message ], [ delegated.class, delegated.message ], "HTTP #{status}"
+      end
+    end
+  end
+
   def test_a_raw_upload_hands_over_a_request_body
     executor = ScriptedExecutor.new(json(201, {}))
     body = Fizzy::RequestBody.stream(length: 3) { StringIO.new("abc") }

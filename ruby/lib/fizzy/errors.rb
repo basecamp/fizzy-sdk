@@ -339,10 +339,13 @@ module Fizzy
   end
 
   # Parses error message from response body.
-  # @param body [String, nil]
+  # A body a caller's Faraday middleware already parsed is read as its JSON,
+  # as {validation_error} and a delegated DefaultExecutor read it.
+  # @param body [String, Hash, Array, nil]
   # @return [String, nil]
   def self.parse_error_message(body)
-    return nil unless body.is_a?(String) && !body.empty?
+    body = body_text(body)
+    return nil if body.empty?
 
     # Guard against oversized error bodies before parsing
     Fizzy::Security.check_body_size!(body, Fizzy::Security::MAX_ERROR_BODY_BYTES, "Error")

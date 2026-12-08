@@ -33,7 +33,7 @@ change to compile.
 
 ## A 422's message names the fields Fizzy rejected, in every SDK
 
-A 422 (`validation`) now has the same message in all six SDKs: the server's own non-empty
+A 422 (`validation`) now has the same message in all six SDKs, for any body Fizzy sends: the server's own non-empty
 `error` string, then its `message` string; failing those, Rails' per-field errors
 (`{"avatar": ["must be a JPEG, PNG, GIF, or WebP image"]}`), each written
 `field: message, message` and joined with `; ` in sorted key order; failing that,
@@ -44,7 +44,8 @@ message is unchanged, but for Ruby (below).
 The 422's response body is kept on the error for a caller that wants the fields as data:
 
 - **Go.** `Error.Body` (`string`), empty for every other error and for a 422 over
-  `MaxErrorBodyBytes`.
+  `MaxErrorBodyBytes`. A positional `fizzy.Error{...}` literal no longer compiles; name
+  its fields.
 - **TypeScript.** `FizzyError.body` (`string | undefined`). Through a service call it is
   the value openapi-fetch parsed, re-serialized as compact JSON (a number beyond
   JavaScript's safe range comes back rounded, a JSON string body comes back unquoted, and an

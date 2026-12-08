@@ -102,7 +102,8 @@ func TestValidationErrorWithoutDetails(t *testing.T) {
 
 func TestValidationErrorMessageIsTruncated(t *testing.T) {
 	long := strings.Repeat("x", 2*MaxErrorMessageBytes)
-	if got := validationErrorFor(t, `{"title":["`+long+`"]}`).Message; len(got) > MaxErrorMessageBytes {
-		t.Errorf("Message is %d bytes, want at most %d", len(got), MaxErrorMessageBytes)
+	want := "title: " + strings.Repeat("x", MaxErrorMessageBytes-len("title: ")-3) + "..."
+	if got := validationErrorFor(t, `{"title":["`+long+`"]}`).Message; got != want {
+		t.Errorf("Message = %q (%d bytes), want %q", got, len(got), want)
 	}
 }
