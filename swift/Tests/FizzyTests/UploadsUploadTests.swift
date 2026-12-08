@@ -655,6 +655,40 @@ struct UploadsHardeningTests {
         #expect(try prepared.decode(response: answered, request: canonical) == prepared.uploadedFile)
     }
 
+    @Test("a Disk-style answer with no Content-MD5 header: the prepared checksum still binds the send")
+    func diskStylePrepared() async throws {
+        let (dir, path) = try PreparedUploadTests.file()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let wire = UploadWire(createBody: directUploadAnswer(
+            url: "https://fizzy.do/rails/active_storage/disk/TOKEN/a.txt", headers: ["Content-Type": "text/plain"]))
+        let client = UploadsUploadTests.client(wire, retry: true)
+        let prepared = try await client.uploads.prepareUpload(accountId: "999", file: path)
+        #expect(prepared.headers.keys.contains { $0.lowercased() == "content-md5" } == false)
+        #expect(prepared.contentMD5 == "u5DT3gEmPtJ7lZyy7/An+Q==")
+        #expect(try PreparedUpload(serialized: try prepared.serialized()).contentMD5 == prepared.contentMD5)
+
+        try Data("hello UPLOAD".utf8).write(to: path)
+        do {
+            _ = try await client.uploads.sendPreparedUpload(prepared)
+            Issue.record("a same-size edit should be refused")
+        } catch let error as FizzyError {
+            guard case .usage = error else { Issue.record("\(error)"); return }
+        }
+        #expect(wire.puts.count == 1)
+        #expect((wire.puts.first?.body.count ?? 0) < 12, "the last bytes were withheld")
+
+        try UploadsUploadTests.hello.write(to: path)
+        #expect(try await client.uploads.sendPreparedUpload(prepared) == prepared.uploadedFile)
+        #expect(wire.puts.last?.body == UploadsUploadTests.hello)
+
+        // A prepared upload without a usable checksum is refused before any send.
+        let stripped = try prepared.serialized().replacingOccurrences(of: prepared.contentMD5.replacingOccurrences(of: "/", with: "\\/"), with: "")
+        let unbound = try PreparedUpload(serialized: stripped)
+        #expect(unbound.contentMD5.isEmpty)
+        await #expect(throws: FizzyError.self) { _ = try await client.uploads.sendPreparedUpload(unbound) }
+        #expect(wire.puts.count == 2)
+    }
+
     @Test("sendPreparedUpload stops a file whose bytes changed at the same size")
     func preparedChangedBytes() async throws {
         let (dir, path) = try PreparedUploadTests.file()
@@ -714,7 +748,7 @@ struct PreparedUploadTests {
         let restored = try PreparedUpload(serialized: try prepared.serialized())
         #expect(restored == prepared)
         #expect(throws: FizzyError.self) { _ = try PreparedUpload(serialized: "{}") }
-        let future = try prepared.serialized().replacingOccurrences(of: "\"formatVersion\":1", with: "\"formatVersion\":2")
+        let future = try prepared.serialized().replacingOccurrences(of: "\"formatVersion\":2", with: "\"formatVersion\":1")
         #expect(throws: FizzyError.self) { _ = try PreparedUpload(serialized: future) }
     }
 
