@@ -634,7 +634,10 @@ internal class FizzyHttpClient(
             try {
                 httpClient.request(target) {
                     this.method = request.method
-                    authenticate(this)
+                    // A request that skips auth (a MagicLinkFlow's) gets no
+                    // strategy credential on any attempt or hop, so its own
+                    // Cookie, if any, is the only one sent.
+                    if (!request.skipAuth) authenticate(this)
                     // A credential the auth strategy set (Authorization, Cookie)
                     // wins over a same-named one the request carries (a hand-built
                     // or wrapper's credential), as on the SDK's own path, where a

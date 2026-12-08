@@ -498,6 +498,7 @@ class ExecutorTest {
         assertEquals("pending_authentication_token=pend%2F1%2B2%3D", ex.requests[1].headers[HttpHeaders.Cookie])
         assertEquals("session_token=st-1", ex.requests[2].headers[HttpHeaders.Cookie])
         assertTrue(ex.requests.all { it.headers[HttpHeaders.Authorization] == null })
+        assertTrue(ex.requests.all { it.skipAuth }, "every flow request skips the client's auth")
         assertTrue(ex.requests.all { it.requestOptions[key] == "flow" })
         flow.close()
     }

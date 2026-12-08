@@ -213,7 +213,7 @@ class ExecutorConformanceTest {
     private fun withHeader(request: ExecutorRequest, name: String, value: String) = ExecutorRequest(
         request.operation, request.method, request.url,
         Headers.build { appendAll(request.headers); set(name, value) },
-        request.body, request.idempotent, request.requestOptions, request.retryPolicy,
+        request.body, request.idempotent, request.requestOptions, request.retryPolicy, request.skipAuth,
     )
 
     /** Revalidates with its stored ETag; [resolve304] decides whether a 304 becomes the stored 200. */
