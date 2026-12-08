@@ -307,4 +307,50 @@ struct DefaultExecutorHardeningTests {
         #expect(t.sent.isEmpty, "nothing sent for \(url)")
         #expect(hooks.events.isEmpty, "no attempt started for \(url)")
     }
+
+    // MARK: - The ETag cache answers and stores only for the URL requested
+
+    /// Answers from a handler given the call number, with the response URL
+    /// the handler names: a custom transport that followed a redirect.
+    final class Following: Transport, @unchecked Sendable {
+        private let lock = NSLock()
+        private var _sent: [URLRequest] = []
+        let handler: @Sendable (Int) -> (status: Int, url: String, headers: [String: String], body: Data)
+        init(_ handler: @escaping @Sendable (Int) -> (status: Int, url: String, headers: [String: String], body: Data)) {
+            self.handler = handler
+        }
+        var sent: [URLRequest] { lock.withLock { _sent } }
+        func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+            let n = lock.withLock { _sent.append(request); return _sent.count }
+            let answer = handler(n)
+            return (answer.body, HTTPURLResponse(
+                url: URL(string: answer.url)!, statusCode: answer.status, httpVersion: "HTTP/1.1", headerFields: answer.headers)!)
+        }
+    }
+
+    @Test func a304FromARedirectsTargetIsNotAnsweredFromTheFirstURLsEntry() async throws {
+        let t = Following { n in
+            n == 1 ? (200, Self.listURL, Self.aHeaders, Self.aBody)
+                   : (304, "https://fizzy.do/999/moved.json", ["ETag": "\"a\""], Data())
+        }
+        let inner = DefaultExecutor(
+            accessToken: "secret", userAgent: "test-suite", config: FizzyConfig(enableCache: true), transport: t)
+        _ = try await inner.execute(Self.request(Self.listURL, operation: Self.listBoards))
+        let second = try await inner.execute(Self.request(Self.listURL, operation: Self.listBoards))
+        #expect(second.status == 304, "the target's 304 is not the first URL's cached 200")
+        #expect(second.body != Self.aBody)
+        #expect(second.headers["Link"] == nil && second.headers["X-Total-Count"] == nil)
+    }
+
+    @Test func aRedirectsTargetsAnswerIsNotStoredForTheFirstURL() async throws {
+        let t = Following { n in
+            n == 1 ? (200, "https://fizzy.do/999/moved.json", ["ETag": "\"b\""], Data(#"[{"id": "B"}]"#.utf8))
+                   : (200, Self.listURL, Self.aHeaders, Self.aBody)
+        }
+        let inner = DefaultExecutor(
+            accessToken: "secret", userAgent: "test-suite", config: FizzyConfig(enableCache: true), transport: t)
+        _ = try await inner.execute(Self.request(Self.listURL, operation: Self.listBoards))
+        _ = try await inner.execute(Self.request(Self.listURL, operation: Self.listBoards))
+        #expect(t.sent[1].value(forHTTPHeaderField: "If-None-Match") == nil, "the target's ETag was not stored for the first URL")
+    }
 }

@@ -56,6 +56,13 @@ public struct RequestOptions: Sendable {
     /// redirect hop. Set by the SDK; not a value the caller reads.
     var redirectBase: RedirectBase?
 
+    /// Set by the SDK when its ETag cache put an `If-None-Match` on the
+    /// request: that validator names the requested URL's entry, so
+    /// `URLSessionTransport` drops it from every redirect hop. Never set when
+    /// the caller's headers or `configure` are in play (the cache steps aside
+    /// for those), so a caller's own validator still goes.
+    var dropsSDKValidatorOnRedirect = false
+
     /// Extra headers sent on every request the call makes. A same-named header
     /// the SDK set but does not own (such as an ETag-cache `If-None-Match`) is
     /// replaced; an owned header is refused with a `usage` error.
@@ -73,6 +80,7 @@ public struct RequestOptions: Sendable {
     ) {
         self.values = [:]
         self.redirectBase = nil
+        self.dropsSDKValidatorOnRedirect = false
         self.headers = headers
         self.configure = configure
     }

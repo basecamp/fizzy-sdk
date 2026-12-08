@@ -546,4 +546,95 @@ struct RedirectTests {
         let message = await Self.usageMessage { _ = try await client.boards.get(accountId: "999", boardId: "abc123") }
         #expect(message == "Redirect off the Fizzy origin to http://fizzy.do refused")
     }
+
+    // MARK: - The ETag cache never answers a redirect's target with the first URL's entry
+
+    final class Hits: @unchecked Sendable {
+        private let lock = NSLock()
+        private var n = 0
+        func next() -> Int { lock.withLock { n += 1; return n } }
+    }
+
+    /// /999/boards.json answers once with A (ETag "1"), then redirects to
+    /// /999/moved.json, which also uses ETag "1" for its own body B and
+    /// answers that validator with 304.
+    static func cachedThenRedirected() throws -> Listener {
+        let hits = Hits()
+        return try Listener { head in
+            if head.hasPrefix("GET /999/moved.json ") {
+                if header("If-None-Match", in: head) == "\"1\"" {
+                    return "HTTP/1.1 304 Not Modified\r\nETag: \"1\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                }
+                return etagged(#"[{"id":"B"}]"#, link: "</999/moved.json?page=2>; rel=\"next\"")
+            }
+            return hits.next() == 1
+                ? etagged(#"[{"id":"A"}]"#, link: "</999/boards.json?page=2>; rel=\"next\"")
+                : found("/999/moved.json")
+        }
+    }
+
+    static func etagged(_ body: String, link: String) -> String {
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nETag: \"1\"\r\nCache-Control: no-store\r\nLink: \(link)\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
+    }
+
+    /// A session with no URLCache of its own, so only the SDK's ETag cache is
+    /// in play.
+    static func uncachedTransport() -> URLSessionTransport {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.urlCache = nil
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        return URLSessionTransport(session: URLSession(configuration: configuration))
+    }
+
+    static let listBoards = OperationInfo(service: "Boards", operation: "ListBoards", resourceType: "board", isMutation: false)
+
+    static func listRequest(_ origin: String, headers: [String: String] = [:], options: RequestOptions = .init()) -> ExecutorRequest {
+        ExecutorRequest(
+            operation: listBoards, method: "GET", url: URL(string: "\(origin)/999/boards.json")!,
+            headers: ["User-Agent": "redirect-tests/1.0", "Accept": "application/json"].merging(headers) { $1 },
+            idempotent: true, requestOptions: options,
+            retryPolicy: RetryConfig(maxAttempts: 1, baseDelayMs: 1, backoff: .constant, retryOn: []))
+    }
+
+    @Test("A redirected read sends no SDK validator for the first URL, and gets the target's body and Link")
+    func aRedirectedReadIsNotAnsweredFromTheFirstURLsEntry() async throws {
+        let api = try Self.cachedThenRedirected()
+        defer { api.stop() }
+        let executor = DefaultExecutor(
+            accessToken: "secret", userAgent: "redirect-tests/1.0",
+            config: FizzyConfig(baseURL: api.origin, enableCache: true), transport: Self.uncachedTransport())
+
+        let first = try await executor.execute(Self.listRequest(api.origin))
+        #expect(first.body == Data(#"[{"id":"A"}]"#.utf8))
+
+        let second = try await executor.execute(Self.listRequest(api.origin))
+        let requests = api.requests
+        #expect(requests.count == 3)
+        #expect(Self.header("If-None-Match", in: requests[1]) == "\"1\"", "the first URL is revalidated")
+        let hop = requests.last ?? ""
+        #expect(hop.hasPrefix("GET /999/moved.json "))
+        #expect(Self.header("If-None-Match", in: hop) == nil, "the hop carries no validator for the first URL's entry")
+        #expect(second.status == 200)
+        #expect(second.body == Data(#"[{"id":"B"}]"#.utf8), "the target's body, not the first URL's")
+        #expect(second.headers["Link"]?.contains("/999/moved.json?page=2") == true, "the target's Link")
+    }
+
+    @Test("A caller's validator still reaches a redirect's target", arguments: [false, true])
+    func aCallersValidatorStillReachesTheTarget(viaOptions: Bool) async throws {
+        let api = try Self.cachedThenRedirected()
+        defer { api.stop() }
+        let executor = DefaultExecutor(
+            accessToken: "secret", userAgent: "redirect-tests/1.0",
+            config: FizzyConfig(baseURL: api.origin, enableCache: true), transport: Self.uncachedTransport())
+        _ = try await executor.execute(Self.listRequest(api.origin))
+
+        let validator = ["If-None-Match": "\"1\""]
+        let second = try await executor.execute(Self.listRequest(
+            api.origin, headers: validator, options: viaOptions ? RequestOptions(headers: validator) : .init()))
+        let hop = api.requests.last ?? ""
+        #expect(hop.hasPrefix("GET /999/moved.json "))
+        #expect(Self.header("If-None-Match", in: hop) == "\"1\"", "the caller's validator goes to the target")
+        #expect(second.status == 304, "the target's 304 is the caller's answer")
+        #expect(second.body.isEmpty)
+    }
 }

@@ -165,8 +165,14 @@ private final class SameOriginRedirectDelegate: NSObject, URLSessionTaskDelegate
         let hop: URLRequest?
         do {
             hop = try lock.withLock {
-                let (next, nextBase) = try requestOptions.redirectHop(request, from: base)
+                var (next, nextBase) = try requestOptions.redirectHop(request, from: base)
                 base = nextBase
+                // The SDK's validator names the first URL's cache entry, not
+                // this hop's: a 304 here would be answered with a body this
+                // URL never served.
+                if requestOptions.dropsSDKValidatorOnRedirect {
+                    next.setValue(nil, forHTTPHeaderField: "If-None-Match")
+                }
                 return next
             }
         } catch {
