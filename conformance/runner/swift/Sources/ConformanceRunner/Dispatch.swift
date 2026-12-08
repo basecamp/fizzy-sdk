@@ -656,7 +656,7 @@ func dispatchOperation(_ tc: TestCase, _ client: FizzyClient) async throws -> Di
     case "GetAccountExport":
         return try resultJSON(try await client.miscellaneous.accountExport(accountId: account(), exportId: pp.stringParam("exportId")))
     case "GetJoinCode":
-        _ = try await client.miscellaneous.joinCode(accountId: account())
+        return try resultJSON(try await client.miscellaneous.joinCode(accountId: account()))
     case "UpdateJoinCode":
         try await client.miscellaneous.updateJoinCode(
             accountId: account(), req: UpdateJoinCodeRequest(usageLimit: rb.int32Param("usage_limit")))

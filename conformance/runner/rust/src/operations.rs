@@ -101,9 +101,10 @@ fn page_read_route(case: &TestCase) -> Option<&'static Route> {
 /// method in [`typed_read`]. A `responseBody` case naming any other is refused at
 /// validation, by name: the raw verbs answer the wire body, which would pass a case the
 /// SDK's decoder fails.
-const TYPED_READS: [&str; 4] = [
+const TYPED_READS: [&str; 5] = [
     "GetAccountExport",
     "GetCard",
+    "GetJoinCode",
     "GetNotificationSettings",
     "GetUser",
 ];
@@ -511,6 +512,7 @@ async fn typed_read(client: &Client, case: &TestCase) -> Result<Outcome, Error> 
         "GetNotificationSettings" => {
             serde_json::to_value(account.notifications().get_settings().await?)
         }
+        "GetJoinCode" => serde_json::to_value(account.account().get_join_code().await?),
         other => return Err(Error::usage(format!("no typed dispatch for {other}"))),
     };
     decoded.map(Outcome::Decoded).map_err(|error| {
