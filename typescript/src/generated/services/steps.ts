@@ -104,7 +104,7 @@ export class StepsService extends BaseService {
   }
 
   /**
-   * Updates a step. Send at least one of content or completed: the controller expects a `step` object, so an empty body is a 400.
+   * Updates a step. Send at least one of content or completed: an empty body is a 400.
    */
   async update(cardNumber: number, stepId: string, body?: UpdateStepRequest, requestOptions?: RequestOptions): Promise<Step> {
     return this.request(

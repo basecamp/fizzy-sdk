@@ -307,19 +307,23 @@ async fn list_stream_page() {
 #[tokio::test]
 async fn publish() {
     let server = MockServer::start().await;
+    let expected: Board = Default::default();
     Mock::given(method("POST"))
         .and(path("/999/boards/x-board_id/publication.json"))
-        .respond_with(ResponseTemplate::new(204))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(serde_json::to_value(&expected).unwrap()),
+        )
         .expect(1)
         .mount(&server)
         .await;
-    client(&server)
+    let answer = client(&server)
         .for_account("999")
         .unwrap()
         .boards()
         .publish("x-board_id")
         .await
         .unwrap();
+    assert_eq!(answer, expected);
     server.verify().await;
 }
 

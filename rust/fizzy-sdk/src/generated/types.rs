@@ -1760,6 +1760,9 @@ pub struct PendingAuthentication {
     pub pending_authentication_token: SensitiveString,
 }
 
+/// `PublishBoardResponseContent`, as the model names it.
+pub type PublishBoardResponseContent = Board;
+
 /// `RateLimitErrorResponseContent`, as Fizzy sends it. Read-only, so a field added later is not a breaking change.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]

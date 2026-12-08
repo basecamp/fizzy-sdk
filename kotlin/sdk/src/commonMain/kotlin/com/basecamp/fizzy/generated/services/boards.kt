@@ -87,7 +87,7 @@ interface BoardsApi {
      * @param boardId The board ID
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun publishBoard(boardId: String, requestOptions: RequestOptions = RequestOptions.Default): Unit =
+    suspend fun publishBoard(boardId: String, requestOptions: RequestOptions = RequestOptions.Default): Board =
         throw NotImplementedError("BoardsApi.publishBoard is not faked: override it in your fake")
 
     /**
@@ -197,7 +197,7 @@ class BoardsService(client: AccountClient) : BaseService(client), BoardsApi {
             resourceId = null,
         )
         return request(info, requestOptions, {
-            httpGet("/boards/${pathParam(boardId)}", operationName = info.operation)
+            httpGet("/boards/${boardId}", operationName = info.operation)
         }) { body ->
             json.decodeFromString<Board>(body)
         }
@@ -219,7 +219,7 @@ class BoardsService(client: AccountClient) : BaseService(client), BoardsApi {
             resourceId = null,
         )
         return request(info, requestOptions, {
-            httpPatch("/boards/${pathParam(boardId)}", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
+            httpPatch("/boards/${boardId}", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
                 body.name?.let { put("name", kotlinx.serialization.json.JsonPrimitive(it)) }
                 body.allAccess?.let { put("all_access", kotlinx.serialization.json.JsonPrimitive(it)) }
                 body.autoPostponePeriodInDays?.let { put("auto_postpone_period_in_days", kotlinx.serialization.json.JsonPrimitive(it)) }
@@ -246,7 +246,7 @@ class BoardsService(client: AccountClient) : BaseService(client), BoardsApi {
             resourceId = null,
         )
         request(info, requestOptions, {
-            httpDelete("/boards/${pathParam(boardId)}", operationName = info.operation)
+            httpDelete("/boards/${boardId}", operationName = info.operation)
         }) { Unit }
     }
 
@@ -269,7 +269,7 @@ class BoardsService(client: AccountClient) : BaseService(client), BoardsApi {
             "page" to options?.page,
         )
         return request(info, requestOptions, {
-            httpGet("/boards/${pathParam(boardId)}/accesses.json" + qs, operationName = info.operation)
+            httpGet("/boards/${boardId}/accesses.json" + qs, operationName = info.operation)
         }) { body ->
             json.decodeFromString<BoardAccesses>(body)
         }
@@ -280,7 +280,7 @@ class BoardsService(client: AccountClient) : BaseService(client), BoardsApi {
      * @param boardId The board ID
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    override suspend fun publishBoard(boardId: String, requestOptions: RequestOptions): Unit {
+    override suspend fun publishBoard(boardId: String, requestOptions: RequestOptions): Board {
         val info = OperationInfo(
             service = "Boards",
             operation = "PublishBoard",
@@ -289,9 +289,11 @@ class BoardsService(client: AccountClient) : BaseService(client), BoardsApi {
             boardId = boardId,
             resourceId = null,
         )
-        request(info, requestOptions, {
-            httpPost("/boards/${pathParam(boardId)}/publication.json", operationName = info.operation)
-        }) { Unit }
+        return request(info, requestOptions, {
+            httpPost("/boards/${boardId}/publication.json", operationName = info.operation)
+        }) { body ->
+            json.decodeFromString<Board>(body)
+        }
     }
 
     /**
@@ -309,7 +311,7 @@ class BoardsService(client: AccountClient) : BaseService(client), BoardsApi {
             resourceId = null,
         )
         request(info, requestOptions, {
-            httpDelete("/boards/${pathParam(boardId)}/publication.json", operationName = info.operation)
+            httpDelete("/boards/${boardId}/publication.json", operationName = info.operation)
         }) { Unit }
     }
 }

@@ -208,10 +208,10 @@ impl<'a> BoardsService<'a> {
     /// `PublishBoard` — `POST /{accountId}/boards/{boardId}/publication.json`.
     ///
     /// Sent up to 3 times, backing off from 1000 ms, when the answer is 429, 500 or 503. Idempotent, so a resend is safe.
-    pub async fn publish(&self, board_id: &str) -> Result<(), Error> {
+    pub async fn publish(&self, board_id: &str) -> Result<Board, Error> {
         let mut operation = self.scope.operation(&routes::PUBLISH_BOARD, &[&board_id])?;
         operation.resource_id(board_id);
-        self.scope.client().send_unit(operation).await
+        self.scope.client().send(operation).await
     }
 
     /// `UnpublishBoard` — `DELETE /{accountId}/boards/{boardId}/publication.json`.

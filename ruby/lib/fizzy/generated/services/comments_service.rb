@@ -9,8 +9,7 @@ module Fizzy
 
       # list operation
       # @param account_id [String] account id ID
-      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy
-stores it as a 64-bit integer.
+      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy stores it as a 64-bit integer.
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Enumerator<Hash>] paginated results
       def list(account_id:, card_number:, request_options: nil)
@@ -28,8 +27,7 @@ stores it as a 64-bit integer.
       # it continues; a continuation whose path is not the one these path parameters
       # build is refused with Fizzy::UsageError before any request.
       # @param account_id [String] account id ID
-      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy
-stores it as a 64-bit integer.
+      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy stores it as a 64-bit integer.
       # @param continuation [String, nil] a previous page's #next from this method; nil or empty
       #   reads the first page. It must be an absolute URL on the configured base URL's origin,
       #   on the path these path parameters build, or Fizzy::UsageError is raised before any request.
@@ -43,8 +41,7 @@ stores it as a 64-bit integer.
 
       # create operation
       # @param account_id [String] account id ID
-      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy
-stores it as a 64-bit integer.
+      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy stores it as a 64-bit integer.
       # @param body [String] body
       # @param created_at [String, nil] created at (RFC3339 (e.g., 2024-12-15T09:00:00Z))
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
@@ -57,8 +54,7 @@ stores it as a 64-bit integer.
 
       # get operation
       # @param account_id [String] account id ID
-      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy
-stores it as a 64-bit integer.
+      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy stores it as a 64-bit integer.
       # @param comment_id [String] comment id ID
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Hash] response data
@@ -70,8 +66,7 @@ stores it as a 64-bit integer.
 
       # update operation
       # @param account_id [String] account id ID
-      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy
-stores it as a 64-bit integer.
+      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy stores it as a 64-bit integer.
       # @param comment_id [String] comment id ID
       # @param body [String] body
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
@@ -84,8 +79,7 @@ stores it as a 64-bit integer.
 
       # delete operation
       # @param account_id [String] account id ID
-      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy
-stores it as a 64-bit integer.
+      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy stores it as a 64-bit integer.
       # @param comment_id [String] comment id ID
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]

@@ -1783,6 +1783,8 @@ pub static LIST_WEBHOOK_DELIVERIES: Route = Route {
 /// `ListWebhooks` — `GET /{accountId}/boards/{boardId}/webhooks.json`.
 ///
 /// Sent up to 3 times, backing off from 1000 ms, when the answer is 429, 500 or 503.
+///
+/// Paginated: the answer is a page with `page` as its cursor, and the next one is read with `next_page`; `list_page` reads one page at a time.
 pub static LIST_WEBHOOKS: Route = Route {
     id: "ListWebhooks",
     service: "Webhooks",
@@ -1798,7 +1800,7 @@ pub static LIST_WEBHOOKS: Route = Route {
     }],
     idempotent: true,
     readonly: true,
-    pagination: Pagination::None,
+    pagination: Pagination::Link { page_param: "page" },
     retry: Some(Retry {
         max: 3,
         base_delay_ms: 1000,

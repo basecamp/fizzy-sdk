@@ -17,7 +17,7 @@ export interface CreateBoardRequest {
   /** Display name */
   name: string;
   allAccess?: boolean;
-  /** Days of inactivity before a card is auto-postponed. One of 3, 7, 11, 30, 90 or 365 (Entropy::AUTO_POSTPONE_PERIODS_IN_DAYS); any other value is rejected with 422. */
+  /** Days of inactivity before a card is auto-postponed. One of 3, 7, 11, 30, 90 or 365; any other value is rejected with 422. */
   autoPostponePeriodInDays?: number;
   publicDescription?: string;
 }
@@ -26,10 +26,10 @@ export interface UpdateBoardRequest {
   /** Display name */
   name?: string;
   allAccess?: boolean;
-  /** Days of inactivity before a card is auto-postponed. One of 3, 7, 11, 30, 90 or 365 (Entropy::AUTO_POSTPONE_PERIODS_IN_DAYS); any other value is rejected with 422. */
+  /** Days of inactivity before a card is auto-postponed. One of 3, 7, 11, 30, 90 or 365; any other value is rejected with 422. */
   autoPostponePeriodInDays?: number;
   publicDescription?: string;
-  /** Replaces the board's membership: users listed are granted access and every current member not listed loses it. Omit it to leave access unchanged. It can't be sent alone (see the operation). */
+  /** Replaces the membership of a board whose all_access is false (after this update's all_access, if sent, applies): the users listed are granted access and every current member not listed loses it, the caller included, in which case the reply is a 204 with no board. On a board whose access is open to everyone (all_access true), it revokes nobody: every active user keeps access and the list changes nothing. Ids that aren't active users of the account are ignored. Omit it to leave access unchanged. It can't be sent alone (see the operation). */
   userIds?: string[];
 }
 
@@ -145,7 +145,7 @@ export class BoardsService extends BaseService {
   }
 
   /**
-   * Updates a board. Send at least one of name, all_access, auto_postpone_period_in_days or public_description: the controller expects a `board` object, so a body without any of them (including one carrying only user_ids) is a 400.
+   * Updates a board. Send at least one of name, all_access, auto_postpone_period_in_days or public_description: a body without any of them (including one carrying only user_ids) is a 400.
    */
   async update(boardId: string, body?: UpdateBoardRequest, requestOptions?: RequestOptions): Promise<Board> {
     return this.request(
@@ -205,7 +205,7 @@ export class BoardsService extends BaseService {
   /**
    * PublishBoard
    */
-  async publishBoard(boardId: string, requestOptions?: RequestOptions): Promise<void> {
+  async publishBoard(boardId: string, requestOptions?: RequestOptions): Promise<Board> {
     return this.request(
       {
         service: "Publishboard",

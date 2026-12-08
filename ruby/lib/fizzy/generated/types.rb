@@ -1749,6 +1749,9 @@ module Fizzy
     end
 
     # @generated
+    PublishBoardResponseContent = Data.define
+
+    # @generated
     RateLimitErrorResponseContent = Data.define(:message) do
       # @param data [Hash] raw JSON response
       def self.from_json(data)

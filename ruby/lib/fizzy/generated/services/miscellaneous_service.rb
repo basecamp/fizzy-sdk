@@ -152,8 +152,7 @@ module Fizzy
 
       # Marks the caller's notification for the card read. When the caller has no notification for the card, the call succeeds without changing anything.
       # @param account_id [String] account id ID
-      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy
-stores it as a 64-bit integer.
+      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy stores it as a 64-bit integer.
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
       def mark_card_read(account_id:, card_number:, request_options: nil)
@@ -165,8 +164,7 @@ stores it as a 64-bit integer.
 
       # Marks the caller's notification for the card unread. When the caller has no notification for the card, the call succeeds without changing anything.
       # @param account_id [String] account id ID
-      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy
-stores it as a 64-bit integer.
+      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy stores it as a 64-bit integer.
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
       def mark_card_unread(account_id:, card_number:, request_options: nil)

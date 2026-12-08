@@ -37,7 +37,7 @@ export class IdentityService extends BaseService {
   }
 
   /**
-   * Sets the caller's time zone. The name isn't validated: one that ActiveSupport::TimeZone doesn't recognize is stored, succeeds with 204, and reads back as UTC.
+   * Sets the caller's time zone. The name isn't validated: an unrecognized one is stored, succeeds with 204, and reads back as UTC.
    */
   async updateTimezone(body: UpdateMyTimezoneRequest, requestOptions?: RequestOptions): Promise<void> {
     return this.request(

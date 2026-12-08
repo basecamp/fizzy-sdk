@@ -1724,6 +1724,7 @@ export interface components {
         PendingAuthentication: {
             pending_authentication_token: string;
         };
+        PublishBoardResponseContent: components["schemas"]["Board"];
         RateLimitErrorResponseContent: {
             message: string;
         };
@@ -4964,7 +4965,9 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["PublishBoardResponseContent"];
+                };
             };
             /** @description BadRequestError 400 response */
             400: {

@@ -249,8 +249,7 @@ module Fizzy
 
       # get operation
       # @param account_id [String] account id ID
-      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy
-stores it as a 64-bit integer.
+      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy stores it as a 64-bit integer.
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Hash] response data
       def get(account_id:, card_number:, request_options: nil)
@@ -261,8 +260,7 @@ stores it as a 64-bit integer.
 
       # Updates a card. Send at least one of title, description, image or created_at: an empty body is a 400. Moving a card between columns is TriageCard, and between boards MoveCard.
       # @param account_id [String] account id ID
-      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy
-stores it as a 64-bit integer.
+      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy stores it as a 64-bit integer.
       # @param title [String, nil] title
       # @param description [String, nil] description
       # @param image [String, nil] The signed blob id of an image uploaded with CreateDirectUpload. A caller that can't make the upload has no value to send here.
@@ -277,8 +275,7 @@ stores it as a 64-bit integer.
 
       # delete operation
       # @param account_id [String] account id ID
-      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy
-stores it as a 64-bit integer.
+      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy stores it as a 64-bit integer.
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
       def delete(account_id:, card_number:, request_options: nil)
@@ -290,8 +287,7 @@ stores it as a 64-bit integer.
 
       # Assigns the user to the card, or unassigns them if they are already assigned. This is a toggle: calling it again undoes it, and both outcomes return 204, so a retry or a repeat reverses the first call. Check the card first when the outcome matters.
       # @param account_id [String] account id ID
-      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy
-stores it as a 64-bit integer.
+      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy stores it as a 64-bit integer.
       # @param assignee_id [String] assignee id
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
@@ -304,8 +300,7 @@ stores it as a 64-bit integer.
 
       # move operation
       # @param account_id [String] account id ID
-      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy
-stores it as a 64-bit integer.
+      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy stores it as a 64-bit integer.
       # @param board_id [String] The destination board. No column can be named: the card arrives there in no column, awaiting triage.
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Hash] response data
@@ -317,8 +312,7 @@ stores it as a 64-bit integer.
 
       # close operation
       # @param account_id [String] account id ID
-      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy
-stores it as a 64-bit integer.
+      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy stores it as a 64-bit integer.
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
       def close(account_id:, card_number:, request_options: nil)
@@ -330,8 +324,7 @@ stores it as a 64-bit integer.
 
       # reopen operation
       # @param account_id [String] account id ID
-      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy
-stores it as a 64-bit integer.
+      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy stores it as a 64-bit integer.
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
       def reopen(account_id:, card_number:, request_options: nil)
@@ -343,8 +336,7 @@ stores it as a 64-bit integer.
 
       # gold operation
       # @param account_id [String] account id ID
-      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy
-stores it as a 64-bit integer.
+      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy stores it as a 64-bit integer.
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
       def gold(account_id:, card_number:, request_options: nil)
@@ -356,8 +348,7 @@ stores it as a 64-bit integer.
 
       # ungold operation
       # @param account_id [String] account id ID
-      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy
-stores it as a 64-bit integer.
+      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy stores it as a 64-bit integer.
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
       def ungold(account_id:, card_number:, request_options: nil)
@@ -369,8 +360,7 @@ stores it as a 64-bit integer.
 
       # delete_image operation
       # @param account_id [String] account id ID
-      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy
-stores it as a 64-bit integer.
+      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy stores it as a 64-bit integer.
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
       def delete_image(account_id:, card_number:, request_options: nil)
@@ -382,8 +372,7 @@ stores it as a 64-bit integer.
 
       # Moves the card to Not Now. Each call records an event, which notifies webhooks and adds a system comment to the card, even when the card's state doesn't change, so it is not safe to retry.
       # @param account_id [String] account id ID
-      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy
-stores it as a 64-bit integer.
+      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy stores it as a 64-bit integer.
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
       def postpone(account_id:, card_number:, request_options: nil)
@@ -395,8 +384,7 @@ stores it as a 64-bit integer.
 
       # pin operation
       # @param account_id [String] account id ID
-      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy
-stores it as a 64-bit integer.
+      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy stores it as a 64-bit integer.
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
       def pin(account_id:, card_number:, request_options: nil)
@@ -408,8 +396,7 @@ stores it as a 64-bit integer.
 
       # Unpins the card for the caller. Unpinning a card the caller hasn't pinned currently fails with a 500, so a retry after a success fails: not idempotent.
       # @param account_id [String] account id ID
-      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy
-stores it as a 64-bit integer.
+      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy stores it as a 64-bit integer.
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
       def unpin(account_id:, card_number:, request_options: nil)
@@ -421,8 +408,7 @@ stores it as a 64-bit integer.
 
       # publish_card operation
       # @param account_id [String] account id ID
-      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy
-stores it as a 64-bit integer.
+      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy stores it as a 64-bit integer.
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
       def publish_card(account_id:, card_number:, request_options: nil)
@@ -434,8 +420,7 @@ stores it as a 64-bit integer.
 
       # Assigns the caller to the card, or unassigns them if they are already assigned. This is a toggle: calling it again undoes it, and both outcomes return 204, so a retry or a repeat reverses the first call. Check the card first when the outcome matters.
       # @param account_id [String] account id ID
-      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy
-stores it as a 64-bit integer.
+      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy stores it as a 64-bit integer.
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
       def self_assign(account_id:, card_number:, request_options: nil)
@@ -447,8 +432,7 @@ stores it as a 64-bit integer.
 
       # Tags the card, or untags it if it already has the tag. The tag is created when the account has none with that title. This is a toggle: calling it again undoes it, and both outcomes return 204, so a retry or a repeat reverses the first call. Check the card first when the outcome matters.
       # @param account_id [String] account id ID
-      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy
-stores it as a 64-bit integer.
+      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy stores it as a 64-bit integer.
       # @param tag_title [String] The tag's title; surrounding whitespace and a leading "#" are stripped.
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
@@ -461,8 +445,7 @@ stores it as a 64-bit integer.
 
       # Triages the card into a column of its board. Each call records an event, which notifies webhooks and adds a system comment to the card, even when the card's state doesn't change, so it is not safe to retry.
       # @param account_id [String] account id ID
-      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy
-stores it as a 64-bit integer.
+      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy stores it as a 64-bit integer.
       # @param column_id [String] A column on the card's board. Required: the controller finds it unconditionally.
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
@@ -475,8 +458,7 @@ stores it as a 64-bit integer.
 
       # Sends the card back to triage (Maybe?). Each call records an event, which notifies webhooks and adds a system comment to the card, even when the card's state doesn't change, so it is not safe to retry.
       # @param account_id [String] account id ID
-      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy
-stores it as a 64-bit integer.
+      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy stores it as a 64-bit integer.
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
       def untriage(account_id:, card_number:, request_options: nil)
@@ -488,8 +470,7 @@ stores it as a 64-bit integer.
 
       # watch operation
       # @param account_id [String] account id ID
-      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy
-stores it as a 64-bit integer.
+      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy stores it as a 64-bit integer.
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
       def watch(account_id:, card_number:, request_options: nil)
@@ -501,8 +482,7 @@ stores it as a 64-bit integer.
 
       # unwatch operation
       # @param account_id [String] account id ID
-      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy
-stores it as a 64-bit integer.
+      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy stores it as a 64-bit integer.
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
       def unwatch(account_id:, card_number:, request_options: nil)

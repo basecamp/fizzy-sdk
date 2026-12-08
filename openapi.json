@@ -4047,7 +4047,14 @@
                 ],
                 "responses": {
                     "200": {
-                        "description": "PublishBoard 200 response"
+                        "description": "PublishBoard 200 response",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/PublishBoardResponseContent"
+                                }
+                            }
+                        }
                     },
                     "400": {
                         "description": "BadRequestError 400 response",
@@ -4238,6 +4245,10 @@
                             }
                         }
                     }
+                },
+                "x-fizzy-pagination": {
+                    "style": "link",
+                    "pageParam": "page"
                 },
                 "x-fizzy-retry": {
                     "maxAttempts": 3,
@@ -14444,6 +14455,9 @@
                 "required": [
                     "pending_authentication_token"
                 ]
+            },
+            "PublishBoardResponseContent": {
+                "$ref": "#/components/schemas/Board"
             },
             "RateLimitErrorResponseContent": {
                 "type": "object",

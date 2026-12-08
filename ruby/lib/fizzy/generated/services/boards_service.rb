@@ -13,7 +13,7 @@ module Fizzy
       # @return [Enumerator<Hash>] paginated results
       def list(account_id:, request_options: nil)
         wrap_paginated(service: "boards", operation: "ListBoards", is_mutation: false, resource_id: account_id) do |operation|
-          paginate("/#{path_param(account_id)}/boards.json", operation: operation, request_options: request_options)
+          paginate("/#{account_id}/boards.json", operation: operation, request_options: request_options)
         end
       end
 
@@ -33,7 +33,7 @@ module Fizzy
       # @return [Fizzy::Page] this page's items and the continuation for the next one
       def list_page(account_id:, continuation: nil, request_options: nil)
         with_operation(service: "boards", operation: "ListBoards", is_mutation: false, resource_id: account_id) do |operation|
-          read_page("/#{path_param(account_id)}/boards.json", continuation: continuation, operation: operation, request_options: request_options)
+          read_page("/#{account_id}/boards.json", continuation: continuation, operation: operation, request_options: request_options)
         end
       end
 
@@ -47,7 +47,7 @@ module Fizzy
       # @return [Hash] response data
       def create(account_id:, name:, all_access: nil, auto_postpone_period_in_days: nil, public_description: nil, request_options: nil)
         with_operation(service: "boards", operation: "CreateBoard", is_mutation: true, resource_id: account_id) do |operation|
-          http_post("/#{path_param(account_id)}/boards.json", body: compact_params(name: name, all_access: all_access, auto_postpone_period_in_days: auto_postpone_period_in_days, public_description: public_description), operation: operation, request_options: request_options).json
+          http_post("/#{account_id}/boards.json", body: compact_params(name: name, all_access: all_access, auto_postpone_period_in_days: auto_postpone_period_in_days, public_description: public_description), operation: operation, request_options: request_options).json
         end
       end
 
@@ -58,7 +58,7 @@ module Fizzy
       # @return [Hash] response data
       def get(account_id:, board_id:, request_options: nil)
         with_operation(service: "boards", operation: "GetBoard", is_mutation: false, resource_id: board_id) do |operation|
-          http_get("/#{path_param(account_id)}/boards/#{path_param(board_id)}", operation: operation, request_options: request_options).json
+          http_get("/#{account_id}/boards/#{board_id}", operation: operation, request_options: request_options).json
         end
       end
 
@@ -74,7 +74,7 @@ module Fizzy
       # @return [Hash] response data
       def update(account_id:, board_id:, name: nil, all_access: nil, auto_postpone_period_in_days: nil, public_description: nil, user_ids: nil, request_options: nil)
         with_operation(service: "boards", operation: "UpdateBoard", is_mutation: true, resource_id: board_id) do |operation|
-          http_patch("/#{path_param(account_id)}/boards/#{path_param(board_id)}", body: compact_params(name: name, all_access: all_access, auto_postpone_period_in_days: auto_postpone_period_in_days, public_description: public_description, user_ids: user_ids), operation: operation, request_options: request_options).json
+          http_patch("/#{account_id}/boards/#{board_id}", body: compact_params(name: name, all_access: all_access, auto_postpone_period_in_days: auto_postpone_period_in_days, public_description: public_description, user_ids: user_ids), operation: operation, request_options: request_options).json
         end
       end
 
@@ -85,7 +85,7 @@ module Fizzy
       # @return [void]
       def delete(account_id:, board_id:, request_options: nil)
         with_operation(service: "boards", operation: "DeleteBoard", is_mutation: true, resource_id: board_id) do |operation|
-          http_delete("/#{path_param(account_id)}/boards/#{path_param(board_id)}", operation: operation, request_options: request_options)
+          http_delete("/#{account_id}/boards/#{board_id}", operation: operation, request_options: request_options)
           nil
         end
       end
@@ -98,7 +98,7 @@ module Fizzy
       # @return [Hash] response data
       def list_board_accesses(account_id:, board_id:, page: nil, request_options: nil)
         with_operation(service: "boards", operation: "ListBoardAccesses", is_mutation: false, resource_id: board_id) do |operation|
-          http_get("/#{path_param(account_id)}/boards/#{path_param(board_id)}/accesses.json", params: compact_params(page: page), operation: operation, request_options: request_options).json
+          http_get("/#{account_id}/boards/#{board_id}/accesses.json", params: compact_params(page: page), operation: operation, request_options: request_options).json
         end
       end
 
@@ -106,11 +106,10 @@ module Fizzy
       # @param account_id [String] account id ID
       # @param board_id [String] board id ID
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
-      # @return [void]
+      # @return [Hash] response data
       def publish_board(account_id:, board_id:, request_options: nil)
         with_operation(service: "boards", operation: "PublishBoard", is_mutation: true, resource_id: board_id) do |operation|
-          http_post("/#{path_param(account_id)}/boards/#{path_param(board_id)}/publication.json", retryable: true, operation: operation, request_options: request_options)
-          nil
+          http_post("/#{account_id}/boards/#{board_id}/publication.json", retryable: true, operation: operation, request_options: request_options).json
         end
       end
 
@@ -121,7 +120,7 @@ module Fizzy
       # @return [void]
       def unpublish_board(account_id:, board_id:, request_options: nil)
         with_operation(service: "boards", operation: "UnpublishBoard", is_mutation: true, resource_id: board_id) do |operation|
-          http_delete("/#{path_param(account_id)}/boards/#{path_param(board_id)}/publication.json", operation: operation, request_options: request_options)
+          http_delete("/#{account_id}/boards/#{board_id}/publication.json", operation: operation, request_options: request_options)
           nil
         end
       end

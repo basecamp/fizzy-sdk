@@ -14,7 +14,7 @@ import type { components } from "../schema.js";
 export type Notification = components["schemas"]["Notification"];
 
 export interface BulkReadNotificationsRequest {
-  /** Ignored: Notifications::BulkReadingsController reads no ids and marks every unread notification read whatever this holds. */
+  /** Ignored: Fizzy reads no ids and marks every unread notification read whatever this holds. */
   notificationIds?: string[];
 }
 

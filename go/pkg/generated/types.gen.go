@@ -440,7 +440,7 @@ type CreateAccountExportResponseContent = AccountExport
 
 // CreateBoardRequestContent defines model for CreateBoardRequestContent.
 type CreateBoardRequestContent struct {
-	AllAccess bool `json:"all_access,omitempty"`
+	AllAccess *bool `json:"all_access,omitempty"`
 
 	// AutoPostponePeriodInDays Days of inactivity before a card is auto-postponed. One of 3, 7, 11, 30, 90 or 365; any other value is rejected with 422.
 	AutoPostponePeriodInDays int32  `json:"auto_postpone_period_in_days,omitempty"`
@@ -528,7 +528,7 @@ type CreateSessionResponseContent = PendingAuthentication
 
 // CreateStepRequestContent defines model for CreateStepRequestContent.
 type CreateStepRequestContent struct {
-	Completed bool   `json:"completed,omitempty"`
+	Completed *bool  `json:"completed,omitempty"`
 	Content   string `json:"content"`
 }
 
@@ -797,6 +797,9 @@ type PendingAuthentication struct {
 	PendingAuthenticationToken string `json:"pending_authentication_token"`
 }
 
+// PublishBoardResponseContent defines model for PublishBoardResponseContent.
+type PublishBoardResponseContent = Board
+
 // RateLimitErrorResponseContent defines model for RateLimitErrorResponseContent.
 type RateLimitErrorResponseContent struct {
 	Message string `json:"message"`
@@ -913,7 +916,7 @@ type UpdateBoardInvolvementRequestContent struct {
 
 // UpdateBoardRequestContent defines model for UpdateBoardRequestContent.
 type UpdateBoardRequestContent struct {
-	AllAccess bool `json:"all_access,omitempty"`
+	AllAccess *bool `json:"all_access,omitempty"`
 
 	// AutoPostponePeriodInDays Days of inactivity before a card is auto-postponed. One of 3, 7, 11, 30, 90 or 365; any other value is rejected with 422.
 	AutoPostponePeriodInDays int32  `json:"auto_postpone_period_in_days,omitempty"`
@@ -978,7 +981,7 @@ type UpdateNotificationSettingsRequestContent struct {
 
 // UpdateStepRequestContent defines model for UpdateStepRequestContent.
 type UpdateStepRequestContent struct {
-	Completed bool   `json:"completed,omitempty"`
+	Completed *bool  `json:"completed,omitempty"`
 	Content   string `json:"content,omitempty"`
 }
 

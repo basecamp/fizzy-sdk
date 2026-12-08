@@ -14,7 +14,7 @@ import type { components } from "../schema.js";
 export type User = components["schemas"]["User"];
 
 export interface UpdateUserRequest {
-  /** Required: the controller expects a `user` object, so an empty body is a 400. */
+  /** The user's display name. Required: it is the one field this operation sends, and a body without it is a 400; a blank name is rejected with 422. */
   name: string;
 }
 
