@@ -620,6 +620,21 @@ async function storageError(response: Response, origin: string): Promise<FizzyEr
 /** Records why a stream body failed, so the hop surfaces that and never retries it. */
 interface StreamState {
   failure?: unknown;
+  /**
+   * Set once the body has yielded exactly its size and its MD5 matched, just
+   * before its last bytes are handed to the platform: only then can a 2xx
+   * mean the storage service has the file that was hashed.
+   */
+  verified?: boolean;
+  /** Settles when the body is verified, fails, or is cancelled. */
+  settled: Promise<void>;
+  settle: () => void;
+}
+
+function streamState(): StreamState {
+  let settle!: () => void;
+  const settled = new Promise<void>((resolve) => (settle = resolve));
+  return { settled, settle };
 }
 
 /**
@@ -647,6 +662,7 @@ function checkedStream(
     // Fixed text only, never the caller's or the platform's error: one raised
     // while a PUT runs could quote its request.
     state.failure = error instanceof FizzyError ? error : usage(STREAM_FAILED);
+    state.settle();
     controller.error(error);
     void reader?.cancel(error).catch(() => {});
   };
@@ -674,6 +690,9 @@ function checkedStream(
           if (base64(hasher.digest()) !== md5) {
             return fail(controller, usage("uploads.upload's stream yielded other bytes than it did when hashed; each opening must yield the same file"));
           }
+          // Marked before the last bytes go: a 2xx can't be for a body that fails after this.
+          state.verified = true;
+          state.settle();
           if (held) {
             controller.enqueue(held);
             sent += held.byteLength;
@@ -706,8 +725,23 @@ function checkedStream(
       }
     },
     cancel(reason) {
+      state.settle();
       return reader?.cancel(reason);
     },
+  });
+}
+
+/** The promise, or the signal's reason once it aborts. */
+function settledUnlessAborted(promise: Promise<void>, signal: AbortSignal | undefined): Promise<void> {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(signal.reason);
+  return new Promise<void>((resolve, reject) => {
+    const aborted = () => reject(signal.reason);
+    signal.addEventListener("abort", aborted, { once: true });
+    void promise.then(() => {
+      signal.removeEventListener("abort", aborted);
+      resolve();
+    });
   });
 }
 
@@ -869,7 +903,7 @@ export class UploadsService extends GeneratedUploadsService {
     for (let attempt = 0; ; attempt++) {
       if (attempt > 0 && lastSent !== 0) report(0);
       lastSent = 0;
-      const state: StreamState = {};
+      const state = streamState();
       const body = resolved.open
         ? checkedStream(resolved.open, total, md5, await createMd5(), state, (sent) => {
             lastSent = sent;
@@ -908,6 +942,20 @@ export class UploadsService extends GeneratedUploadsService {
 
       const status = response.status;
       void response.body?.cancel().catch(() => {});
+      if (resolved.open && !state.verified) {
+        // An answer that came before the body was through. A 2xx is only
+        // success for the bytes that were hashed, so wait for the body's own
+        // outcome; whatever the answer, a refused body is never resent.
+        if (response.ok) await settledUnlessAborted(state.settled, signal);
+        if ("failure" in state) throw state.failure;
+        if (response.ok && !state.verified) {
+          throw new FizzyError(
+            "api_error",
+            `The storage service at ${origin} answered the upload with ${status} before it had the whole file`,
+            { httpStatus: status, hint: "Start a new upload." },
+          );
+        }
+      }
       if (response.type === "opaqueredirect" || (status >= 300 && status < 400)) {
         // Location is never dialled: the storage host doesn't choose a further destination for the bytes.
         throw new FizzyError("api_error", `The storage service at ${origin} answered the upload with a redirect, which is not followed`, {

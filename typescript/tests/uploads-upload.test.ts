@@ -1015,6 +1015,107 @@ describe("uploads.upload", () => {
   });
 });
 
+describe("a storage service that answers before the body is through", () => {
+  /** Answers each PUT as soon as its head arrives: a 503 first, then 200s. */
+  async function earlyStorage(statuses: number[]) {
+    const heads: string[] = [];
+    const server = createServer((req, res) => {
+      heads.push(req.method!);
+      req.on("data", () => {});
+      req.on("error", () => {});
+      const status = statuses.shift() ?? 200;
+      res.writeHead(status, status === 503 ? { "Retry-After": "0" } : {});
+      res.end();
+    });
+    servers.push(server);
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    return { origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, heads };
+  }
+
+  it("refuses a resend whose bytes changed, though storage answered 2xx at its head, and sends it no more", async () => {
+    const storage = await earlyStorage([503, 200]);
+    const api = await listen(() => json(directUpload(`${storage.origin}/bucket/key?sig=x`)));
+    let opened = 0;
+    // Openings 1 (hash) and 2 (probe, first PUT) yield the file; the 3rd,
+    // the resend, other bytes of the same length, its last chunk late.
+    const stream = () => {
+      const n = ++opened;
+      const all = new TextEncoder().encode(n < 3 ? TEXT : "HELLO UPLOAD");
+      let at = 0;
+      return new ReadableStream<Uint8Array>({
+        async pull(controller) {
+          if (at >= all.length) return controller.close();
+          if (n >= 3 && at >= 8) await new Promise((r) => setTimeout(r, 50));
+          controller.enqueue(all.slice(at, at + 4));
+          at += 4;
+        },
+      });
+    };
+    const err = await caught(client(api).uploads.upload({ stream, size: 12 }, { filename: "logo.png" }));
+    expect(err.code).toBe("usage");
+    expect(opened).toBe(3);
+    expect(storage.heads).toHaveLength(2);
+  });
+
+  it("settles an early 2xx whose connection closed before the body was through, without hanging", async () => {
+    const heads: string[] = [];
+    const server = createServer((req, res) => {
+      heads.push(req.method!);
+      req.on("error", () => {});
+      res.writeHead(200);
+      res.end(() => req.socket.destroy());
+    });
+    servers.push(server);
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const api = await listen(() => json(directUpload(`${origin}/bucket/key?sig=x`)));
+    let opened = 0;
+    const stream = () => {
+      const n = ++opened;
+      const all = new TextEncoder().encode(TEXT);
+      let at = 0;
+      return new ReadableStream<Uint8Array>({
+        async pull(controller) {
+          if (at >= all.length) return controller.close();
+          if (n === 2 && at >= 8) await new Promise((r) => setTimeout(r, 100));
+          controller.enqueue(all.slice(at, at + 4));
+          at += 4;
+        },
+      });
+    };
+    // The platform keeps reading the body or cancels it; either settles the
+    // wait. Verified bytes make the 2xx a success; a cancelled body, api_error.
+    const outcome = await client(api)
+      .uploads.upload({ stream, size: 12 }, { filename: "logo.png" })
+      .then(() => "ok", (e: FizzyError) => e.code);
+    expect(["ok", "api_error"]).toContain(outcome);
+    expect(heads).toHaveLength(1);
+  }, 5000);
+
+  it("takes an early 2xx as success only once the body it answered has been verified", async () => {
+    const storage = await earlyStorage([]);
+    const api = await listen(() => json(directUpload(`${storage.origin}/bucket/key?sig=x`)));
+    let opened = 0;
+    const stream = () => {
+      const n = ++opened;
+      const all = new TextEncoder().encode(TEXT);
+      let at = 0;
+      return new ReadableStream<Uint8Array>({
+        async pull(controller) {
+          if (at >= all.length) return controller.close();
+          // The PUT's opening yields its last chunk late, after the early answer.
+          if (n === 2 && at >= 8) await new Promise((r) => setTimeout(r, 50));
+          controller.enqueue(all.slice(at, at + 4));
+          at += 4;
+        },
+      });
+    };
+    const file = await client(api).uploads.upload({ stream, size: 12 }, { filename: "logo.png" });
+    expect(file.byteSize).toBe(12);
+    expect(storage.heads).toHaveLength(1);
+  });
+});
+
 describe("UploadedFile.richTextTag", () => {
   const file = new UploadedFile("s", `a"b<c>&d'e`, "f", "t", 1);
   it("escapes the sgid, and a caption when given", () => {
