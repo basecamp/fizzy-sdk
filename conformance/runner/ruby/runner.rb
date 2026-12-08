@@ -102,10 +102,7 @@ class ConformanceRunner
   # origin and records its requests apart, for foreignRequestCount. A host the
   # API stub's pattern can't match, so a request here is never counted as one
   # to the API.
-  # https, so a case may also have a direct_upload.url there succeed: the
-  # upload refuses plain http off localhost (WebMock answers it; no TLS is
-  # made).
-  FOREIGN_ORIGIN = "https://foreign.test"
+  FOREIGN_ORIGIN = "http://foreign.test"
   FOREIGN_ORIGIN_TOKEN = "{{foreignOrigin}}"
 
   AUTH_STRATEGIES = %w[bearer cookie].freeze
