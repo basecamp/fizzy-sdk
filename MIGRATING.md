@@ -31,8 +31,6 @@ change to compile.
   `Record<string, string>`, Ruby `Hash`, Swift `[String: String]`, Kotlin `JsonObject`,
   Rust `BTreeMap<String, String>`). Send every entry on the PUT to `direct_upload.url`.
 
-||||||| parent of 8890de1 (Bring every SDK's 422 message and body to Go's)
-
 ## A 422's message names the fields Fizzy rejected, in every SDK
 
 A 422 (`validation`) now has the same message in all six SDKs: the server's own non-empty
