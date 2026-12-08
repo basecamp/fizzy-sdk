@@ -393,6 +393,33 @@ configured through `ResilienceConfig` and installed as hooks. All three are off 
 for. Response bodies are capped at 10 MB and error bodies at 10 KB, so a misbehaving server
 cannot exhaust memory.
 
+## Resolving Fizzy URLs
+
+`account.resolve_url(url, origins)` tells you, offline, which modeled read a Fizzy URL
+addresses, so a pasted link needs no hand-written matcher. Every URL is a value
+(`Resource`, `OtherAccount`, `Unrecognized`, `Foreign`, `Invalid`); only a malformed
+entry in `origins` (extra development or staging origins) is an error.
+
+```rust,no_run
+use fizzy_sdk::{ResolvedUrl, ResourceKind};
+
+# async fn run(account: fizzy_sdk::AccountClient, url: &str) -> Result<(), fizzy_sdk::Error> {
+if let ResolvedUrl::Resource(found) = account.resolve_url(url, &[])? {
+    if found.kind == ResourceKind::Card {
+        let number = found.param("cardNumber").and_then(|v| v.as_i32()).unwrap_or_default();
+        let card = account.cards().get(number).await?;
+        // A "#comment_<id>" link names the comment the page was scrolled to.
+        if let Some(comment_id) = &found.anchor {
+            let comment = account.comments().get(number, comment_id).await?;
+            # let _ = comment;
+        }
+        # let _ = card;
+    }
+}
+# Ok(())
+# }
+```
+
 ## Webhooks
 
 Fizzy signs each delivery with HMAC-SHA256 over the raw body, hex-encoded, in the header
