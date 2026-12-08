@@ -505,7 +505,42 @@ means (RFC 9111 §5.2.1).
 | Rust | the `fizzy_sdk::CachePolicy` type: `RequestOptions::new().value(CachePolicy::CacheOnly)` | `Default`, `CacheOnly`, `NetworkOnly` |
 
 The conformance cases are in `conformance/tests/cache_policy.json`. The contract is
-basecamp-sdk's SPEC.md §13 "Cache Policy and Reactive Reads", up to reactive reads.
+basecamp-sdk's SPEC.md §13 "Cache Policy and Reactive Reads".
+
+**Reactive reads (Swift, Kotlin, TypeScript).** `observe` reads cached-then-fresh over any
+read that passes on the request options it is handed; `observePages` does the same over a
+walk of a page sibling.
+
+| SDK | observe | observePages | Stream |
+|-----|---------|--------------|--------|
+| Swift | `client.observe { options in try await client.boards.get(..., requestOptions: options) }` | `client.observePages { continuation, options in try await client.boards.listPage(..., continuation: continuation, requestOptions: options) }` | `AsyncThrowingStream` |
+| Kotlin | `client.observe { options -> ... }` | `client.observePages { continuation, options -> ... }` | cold `Flow` |
+| TypeScript | `client.observe((o) => client.boards.get(id, o))` | `client.observePages((continuation, o) => client.boards.listPage({ continuation }, o))` | `AsyncIterable` |
+
+- **Cache pass,** only when the client has the ETag store or an app executor: one
+  cacheOnly read. It emits on success and emits nothing on any error, a cache miss
+  included. With neither, there is one emission, from the network.
+- **Network pass,** always: a networkOnly read, whatever policy the caller set. It
+  emits, or ends the stream with its error after any cache emission, which stands.
+- **`notModified`** on the network emission is true when every GET of that pass was a
+  304 the SDK's store answered, or, under an app executor, came back 2xx with the
+  executor's `notModified` flag set (below). The bodies are then what was stored when
+  each GET was sent: usually the cache emission's value, but another read can refresh the
+  store between the passes. Skip a redraw only if this stream's cache emission was
+  rendered and nothing else wrote the store meanwhile; when unsure, render. A 304 can
+  still carry a new `Link` or `X-Total-Count`, so take continuations from the network
+  pages. A redirected
+  304 is never the store's to answer, so it is no revalidation. A pass that sent nothing
+  is not `notModified`.
+- **`observePages`** emits the stored prefix of the walk (up to the first miss), then the
+  whole network walk. Both passes stop at the client's page cap; `complete` is whether
+  the last page read had no next link, so reconcile against a walk only when it is
+  complete.
+- **Cancellation:** cancelling the consuming task (Swift), the collecting coroutine
+  (Kotlin), or leaving a `for await` early (TypeScript; or an `AbortSignal` in the
+  options) cancels the request in flight.
+
+Go, Ruby and Rust have no `observe`, as in basecamp-sdk.
 
 ## Request executor
 
@@ -526,6 +561,7 @@ RECORD ExecutorRequest
 END
 RECORD ExecutorResponse
   status, headers, body, url   -- url: where the response came from, after any redirect
+  notModified                  -- default false: the executor's cache revalidated a stored 200 with a 304
 END
 ```
 
@@ -542,6 +578,19 @@ END
 - **Cache miss.** A read sent with `Cache-Control: only-if-cached` that finds nothing
   is `cache_miss` (exit code 11). That is either the executor's own cache-miss error,
   or a 504 answering a request that carried `only-if-cached`. It is never retried.
+- **Revalidated responses.** An executor whose cache revalidated a stored response, and
+  was answered 304 by the origin for *this* request, returns the stored 200 with
+  `notModified` set: Swift `ExecutorResponse(..., notModified: true)`, Kotlin
+  `ExecutorResponse(..., notModified = true)`, TypeScript `markNotModified(response)`
+  (`isNotModified` reads it), Ruby `Fizzy::ExecutorResponse.new(..., not_modified: true)`,
+  Rust `ExecutorResponse::new(...).with_not_modified()`. The SDK reads it only on a GET
+  answered 2xx; a 304 returned as the status is still an API error. The request hooks
+  report a flagged response as `fromCache`, and `observe` counts it as the store's 304.
+  Set wrongly it hides a change, so never set it for an answer the cache served without
+  asking the origin. Swift's and Rust's default executors set it when their own ETag
+  store answered the 304; Kotlin's, Ruby's and TypeScript's hold no store on their
+  execute path and never set it. Go's executor returns an `*http.Response`, which has no
+  place for the flag, and Go has no `observe`; as in basecamp-sdk, Go has no flag yet.
 - **Construction refusals.** A client given an executor refuses a second transport, and
   a default executor refuses to wrap another executor. Both are usage errors at
   construction.
@@ -566,11 +615,20 @@ END
 **The conformance suite** is shipped in each SDK so an app can check its own executor
 against the contract. Its cases: a request is sent as given; statuses pass through;
 a non-idempotent request is sent once; cache miss; revalidation; a streaming body;
-cancellation; and the app's own errors pass through. `conformance/tests/executor.json`
+cancellation; the app's own errors pass through; and `not-modified`. That one checks
+only the flags an executor sets: a flag passes only when the suite's server really
+answered that request 304 and the stored 200 came back. It also reads a primed resource
+under cacheOnly and networkOnly, and a cacheOnly hit must never be flagged. Then it
+changes that resource on the server and reads it networkOnly again: the answer is a
+fresh 200, so a flag on it fails, even when the request carried the old validator. An executor
+that never sets the flag passes. TypeScript runs the policy probes as cases of their own
+(`not-modified-cache-only`, `not-modified-network-only`), Kotlin as
+`not-modified-cache-only`, Ruby and Rust inside `not-modified`, and Swift inside
+`revalidation`. `conformance/tests/executor.json`
 holds the shared cache-miss case every runner plays.
 
-The same design is in basecamp-sdk's SPEC.md §13 "Request Executor". Its cache-policy
-key, `observe` and the `notModified` flag aren't ported yet.
+The same design is in basecamp-sdk's SPEC.md §13 "Request Executor", including
+"Revalidated responses".
 
 ## License
 

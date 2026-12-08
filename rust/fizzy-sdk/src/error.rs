@@ -379,7 +379,7 @@ impl Error {
             403 if method != Method::GET => Error::forbidden_scope(),
             403 => Error::forbidden("Access denied"),
             404 => Error::new(ErrorCode::NotFound, "Resource not found").with_status(404),
-            422 => Error::new(ErrorCode::Validation, "Validation failed").with_status(422),
+            422 => Error::new(ErrorCode::Validation, validation_message(body)).with_status(422),
             429 => Error::new(ErrorCode::RateLimit, "Rate limited - try again later")
                 .with_hint(retry_hint(retry_after_seconds(headers)))
                 .with_status(429)
@@ -403,7 +403,9 @@ impl Error {
             Some(request_id) => error.with_request_id(request_id),
             None => error,
         };
-        let mut error = match (error.hint.is_none(), server_message(body)) {
+        // A 422's message is already the server's account (validation_message), so it
+        // takes no hint that would repeat it.
+        let mut error = match (error.hint.is_none() && status != 422, server_message(body)) {
             (true, Some(message)) => error.with_hint(message),
             _ => error,
         };
@@ -700,6 +702,64 @@ fn server_message(body: &[u8]) -> Option<String> {
         .or_else(|| value.get("error"))?
         .as_str()?;
     Some(truncate(message, MAX_ERROR_MESSAGE_BYTES))
+}
+
+/// The message for a 422. Fizzy answers one with `{"error": "..."}`, or with Rails'
+/// per-field errors, `{"avatar": ["must be a JPEG, PNG, GIF, or WebP image"]}` (Fizzy's
+/// docs/api/README.md, "Error Responses"). The message is the server's own non-empty
+/// `error` string, then its `message` string; failing those, the field errors, each
+/// `field: message, message`, joined with `; ` in sorted key order (byte order, as every
+/// SDK sorts); failing that, "Validation failed". A field's value counts when it is a
+/// non-empty string or a list of strings (empty strings and nulls dropped); any other value
+/// is skipped. A list-valued `message` or `error` is a field like any other. The whole
+/// is cut to [`MAX_ERROR_MESSAGE_BYTES`].
+fn validation_message(body: &[u8]) -> String {
+    let message = match serde_json::from_slice::<serde_json::Value>(body) {
+        Ok(serde_json::Value::Object(fields)) => {
+            let server = ["error", "message"]
+                .iter()
+                .find_map(|key| fields.get(*key)?.as_str().filter(|s| !s.is_empty()));
+            server.map_or_else(|| field_errors(&fields), str::to_string)
+        }
+        _ => String::new(),
+    };
+    if message.is_empty() {
+        "Validation failed".to_string()
+    } else {
+        truncate(&message, MAX_ERROR_MESSAGE_BYTES)
+    }
+}
+
+/// Rails' field errors, each `field: message, message`, joined with `; ` in sorted key
+/// order; empty when no field has a usable message.
+fn field_errors(fields: &serde_json::Map<String, serde_json::Value>) -> String {
+    let mut names: Vec<&String> = fields.keys().collect();
+    names.sort();
+    let parts: Vec<String> = names
+        .into_iter()
+        .filter_map(|name| {
+            let messages = field_messages(&fields[name.as_str()]);
+            (!messages.is_empty()).then(|| format!("{name}: {}", messages.join(", ")))
+        })
+        .collect();
+    parts.join("; ")
+}
+
+/// A field's messages: one non-empty string, or a list of strings and nulls.
+fn field_messages(value: &serde_json::Value) -> Vec<&str> {
+    match value {
+        serde_json::Value::String(message) if !message.is_empty() => vec![message.as_str()],
+        serde_json::Value::Array(items)
+            if items.iter().all(|item| item.is_string() || item.is_null()) =>
+        {
+            items
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .filter(|message| !message.is_empty())
+                .collect()
+        }
+        _ => Vec::new(),
+    }
 }
 
 /// Cuts a message to `limit` characters, saying so with a trailing `...`, the way Go's

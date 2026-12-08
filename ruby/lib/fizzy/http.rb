@@ -690,7 +690,8 @@ module Fizzy
       pair.on_request_end(info, RequestResult.new(
         status_code: response&.status || (error.http_status if reply && error.is_a?(Fizzy::Error)),
         duration: duration, error: error,
-        retry_after: error.is_a?(Fizzy::Error) ? error.retry_after : nil
+        retry_after: error.is_a?(Fizzy::Error) ? error.retry_after : nil,
+        from_cache: revalidated?(request, response, reply)
       ))
       # Raised as it is: an SDK error keeps the cause it was built with, and
       # the executor's own error the cause it was raised with.
@@ -727,6 +728,15 @@ module Fizzy
       [ nil, Fizzy::NetworkError.new("Request timed out", cause: e) ]
     rescue StandardError => e
       [ nil, e ]
+    end
+
+    # Whether an executor's reply is a revalidation the hooks report as
+    # from_cache (basecamp-sdk SPEC §13 "Revalidated responses"): its
+    # not_modified, read only on a GET answered 2xx. A 304 it hands back is
+    # api_error, flag or not, and has no response here.
+    def revalidated?(request, response, reply)
+      request.method == "GET" && !response.nil? && response.status.between?(200, 299) && \
+        ExecutorResponse.not_modified?(reply)
     end
 
     # An executor's reply as [Response, nil] or [nil, mapped error]. Statuses
@@ -1267,7 +1277,7 @@ module Fizzy
       # Faraday error's request carries the credential.
       if status
         err.instance_variable_set(:@executor_response, \
-          ExecutorResponse.new(status: status, headers: headers, body: body.to_s))
+          ExecutorResponse.new(status: status, headers: headers, body: Fizzy.body_text(body)))
       end
       err
     end
@@ -1294,9 +1304,11 @@ module Fizzy
         Fizzy::NotFoundError.new("Resource", "unknown")
       when 429
         Fizzy::RateLimitError.new(retry_after: retry_after)
-      when 400, 422
+      when 400
         message = Security.truncate(Fizzy.parse_error_message(body) || "Validation failed")
         Fizzy::ValidationError.new(message, http_status: status)
+      when 422
+        Fizzy.validation_error(body)
       when 500
         Fizzy::APIError.new("Server error (500)", http_status: 500, retryable: true)
       when ->(code) { code == 504 && cache_only }

@@ -482,21 +482,33 @@ class FizzyCachePolicyTest < Minitest::Test
   def test_a_write_that_fails_partway_leaves_the_old_entry_whole
     cache = store
     cache.store(BOARD_URL, etag: '"v1"', body: "old", identity: { "authorization" => "Bearer t" })
-    partial = lambda do |path, data|
-      File.open(path, "w") { |f| f.write(data[0, data.size / 2]) }
-      raise IOError, "disk full"
+    # The temporary file takes half the entry, then the disk fills.
+    original = File.method(:open)
+    filled = false
+    File.define_singleton_method(:open) do |path, *args, &block|
+      if path.to_s.end_with?(".tmp")
+        original.call(path, *args) do |file|
+          block.call(Object.new.tap do |partial|
+            partial.define_singleton_method(:write) do |data|
+              file.write(data[0, data.size / 2])
+              filled = true
+              raise IOError, "disk full"
+            end
+          end)
+        end
+      else
+        original.call(path, *args, &block)
+      end
     end
-
-    original = File.method(:write)
-    File.define_singleton_method(:write) { |path, data, *| partial.call(path, data) }
     begin
       assert_raises(IOError) do
         cache.store(BOARD_URL, etag: '"v2"', body: "new", identity: { "authorization" => "Bearer t" })
       end
     ensure
-      File.define_singleton_method(:write, original)
+      File.define_singleton_method(:open, original)
     end
 
+    assert filled, "the store wrote through File.open"
     assert_equal "old", cache.get(BOARD_URL, identity: { "authorization" => "Bearer t" })
     assert_empty Dir.glob(File.join(@dir, "*.tmp"))
   end
@@ -563,6 +575,35 @@ class FizzyCachePolicyTest < Minitest::Test
   ensure
     FollowRedirect.to = nil
   end
+  # A 304 answered from another URL below the SDK is not a revalidation of
+  # the requested entry (#settle_stored refuses to answer it from the store),
+  # so the hooks must not report it from_cache (basecamp-sdk SPEC §13
+  # "Revalidated responses"); the same 304 at the requested URL is.
+  def test_a_redirected_304_is_not_reported_from_cache
+    hooks = RecordingHooks.new
+    FollowRedirect.to = nil
+    c = client(cache: store, hooks: hooks, faraday: ->(conn) { conn.use FollowRedirect })
+    stub_board
+    c.boards.get(account_id: "1", board_id: 7)
+    stub_request(:get, BOARD_URL).to_return(status: 304)
+    c.boards.get(account_id: "1", board_id: 7)
+
+    other = "#{BASE}/1/boards/8"
+    FollowRedirect.to = other
+    stub_request(:get, other).to_return(status: 304)
+    begin
+      c.get("/1/boards/7")
+    rescue Fizzy::Error
+      nil
+    end
+
+    ends = hooks.events.select { |event| event.first == :end }
+    assert_equal [ false, true, false ], ends.map(&:last)
+    assert_equal 304, ends.last[2]
+  ensure
+    FollowRedirect.to = nil
+  end
+
   # Review round 6 (finding 4): at capacity, a 304 that rewrites an entry's
   # metadata replaces it and evicts nothing.
   def test_revalidating_an_entry_at_capacity_evicts_no_other

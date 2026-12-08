@@ -368,6 +368,12 @@ pub struct ExecutorResponse {
     pub body: Bytes,
     /// Where it came from, when the executor followed a redirect.
     pub url: Option<Url>,
+    /// A revalidation (basecamp-sdk SPEC §13 "Revalidated responses"): the executor's cache
+    /// sent validators, the origin answered 304, and this is the stored 200. False unless the
+    /// executor says so. The SDK reads it only on a GET answered 2xx, and reports it to the
+    /// hooks as [`RequestResult::from_cache`](crate::observability::RequestResult::from_cache).
+    /// Set it only when the origin answered this request 304: set wrongly, it hides a change.
+    pub not_modified: bool,
 }
 
 impl ExecutorResponse {
@@ -378,6 +384,7 @@ impl ExecutorResponse {
             headers,
             body: body.into(),
             url: None,
+            not_modified: false,
         }
     }
 
@@ -385,6 +392,14 @@ impl ExecutorResponse {
     #[must_use]
     pub fn with_url(mut self, url: Url) -> ExecutorResponse {
         self.url = Some(url);
+        self
+    }
+
+    /// The same response, marked as a revalidation: the stored 200 the executor's cache
+    /// returns for a request the origin answered 304 ([`ExecutorResponse::not_modified`]).
+    #[must_use]
+    pub fn with_not_modified(mut self) -> ExecutorResponse {
+        self.not_modified = true;
         self
     }
 }
@@ -396,6 +411,7 @@ impl fmt::Debug for ExecutorResponse {
             .field("headers", &crate::security::redact_headers(&self.headers))
             .field("body", &self.body.len())
             .field("url", &self.url.as_ref().map(redact_url))
+            .field("not_modified", &self.not_modified)
             .finish()
     }
 }
@@ -544,10 +560,14 @@ impl<E: RequestExecutor + ?Sized> RequestExecutor for Arc<E> {
 /// `execute`, the resilience hooks (breaker, bulkhead, rate limiter) included, so those go on
 /// that client. It sends the headers it is given as they are, and runs the request options'
 /// `configure` hook and hands their values to the transport. A cached read it revalidates
-/// comes back as the stored 200. An `If-None-Match` or `If-Modified-Since` among the
-/// headers it is given is the caller's own revalidation: the cache steps aside for it, and
-/// it goes along every same-origin redirect hop, where only the cache's validator is left
-/// behind.
+/// comes back as the stored 200, marked [`ExecutorResponse::not_modified`] when the origin
+/// answered its validator 304, so a wrapper that returns it unchanged reports the
+/// revalidation (basecamp-sdk SPEC §13 "Revalidated responses"). It is never marked for a
+/// cache-only read its cache answered without sending anything, nor for a 304 that came
+/// through a redirect, which its cache never answers. An `If-None-Match` or
+/// `If-Modified-Since` among the headers it is given is the caller's own revalidation: the
+/// cache steps aside for it, and it goes along every same-origin redirect hop, where only the
+/// cache's validator is left behind.
 #[derive(Clone)]
 pub struct DefaultExecutor {
     pub(crate) client: Client,

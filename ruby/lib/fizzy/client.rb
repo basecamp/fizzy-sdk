@@ -46,7 +46,10 @@ module Fizzy
     #   call (once per page of a walk): the SDK neither authenticates (no token
     #   or session is needed), retries nor follows redirects, and a call whose
     #   request options carry +configure+ is refused. Hooks still fire, once
-    #   per execute. Cannot be combined with +faraday:+, which belongs to the
+    #   per execute. An executor whose cache revalidated a GET with the origin
+    #   and was answered 304 returns the stored 200 with +not_modified: true+,
+    #   which the hooks see as +from_cache+ (basecamp-sdk SPEC §13 "Revalidated
+    #   responses"). Cannot be combined with +faraday:+, which belongs to the
     #   default stack ({DefaultExecutor}).
     # @param cache [Cache, nil] the SDK's ETag store (basecamp-sdk SPEC §17
     #   "ETag Caching"), off by default. With one, every GET this client sends
@@ -76,7 +79,7 @@ module Fizzy
     #   with +executor:+, whose cache is its own.
     # @example A client with the ETag store
     #   client = Fizzy::Client.new(config: config, token_provider: provider,
-    #     cache: Fizzy::Cache.new(dir: File.join(Dir.home, ".cache", "fizzy")))
+    #     cache: Fizzy::Cache.new(dir: File.join(Dir.home, ".cache", "fizzy", "ruby")))
     # @raise [UsageError] when executor does not respond to #call, or is given with faraday: or cache:
     def initialize(config:, token_provider: nil, auth_strategy: nil, hooks: nil, faraday: nil, executor: nil,
       cache: nil)

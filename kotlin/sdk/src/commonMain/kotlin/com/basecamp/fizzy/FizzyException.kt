@@ -1,5 +1,13 @@
 package com.basecamp.fizzy
 
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlin.jvm.JvmOverloads
+
 /**
  * Sealed class hierarchy for Fizzy API errors.
  *
@@ -106,11 +114,17 @@ sealed class FizzyException(
     ) : FizzyException(message, CODE_API, hint, httpStatus, retryable, requestId, cause)
 
     /** Validation error (400, 422). */
-    class Validation(
+    class Validation @JvmOverloads constructor(
         message: String,
         hint: String? = null,
         httpStatus: Int = 422,
         requestId: String? = null,
+        /**
+         * The response body of a 422: Fizzy describes the fields it objected to
+         * there, as Rails' `{"field": ["message", ...]}`. Null for a 400 and for a
+         * 422 with an empty body.
+         */
+        val body: String? = null,
     ) : FizzyException(message, CODE_VALIDATION, hint, httpStatus, false, requestId)
 
     /** Ambiguous match error (multiple resources match a name/identifier). */
@@ -192,6 +206,68 @@ sealed class FizzyException(
             if (s.length <= MAX_ERROR_MESSAGE_LENGTH) s
             else s.take(MAX_ERROR_MESSAGE_LENGTH - 3) + "..."
 
+        /**
+         * The message for a 422. Fizzy answers one with `{"error": "..."}`, or with
+         * Rails' per-field errors, `{"avatar": ["must be a JPEG, PNG, GIF, or WebP
+         * image"]}` (Fizzy's docs/api/README.md, "Error Responses"). The message is
+         * the server's own non-empty `error` string, then its `message` string;
+         * failing those, the field errors, each `field: message, message`, joined
+         * with `; ` in sorted key order (code point order, as every SDK sorts);
+         * failing that, "Validation failed". A field's value counts when it is a
+         * non-empty string or a list of strings (empty strings and nulls dropped);
+         * any other value is skipped. A list-valued `message` or `error` is a
+         * field like any other.
+         */
+        internal fun validationMessage(body: String): String {
+            val parsed = try {
+                Json.parseToJsonElement(body)
+            } catch (_: Exception) {
+                null
+            }
+            if (parsed !is JsonObject) return VALIDATION_FAILED
+            serverString(parsed["error"])?.let { return it }
+            serverString(parsed["message"])?.let { return it }
+            val parts = parsed.keys.sortedWith(CODE_POINT_ORDER).mapNotNull { field ->
+                val messages = fieldMessages(parsed.getValue(field))
+                if (messages.isEmpty()) null else "$field: ${messages.joinToString(", ")}"
+            }
+            return if (parts.isEmpty()) VALIDATION_FAILED else parts.joinToString("; ")
+        }
+
+        private const val VALIDATION_FAILED = "Validation failed"
+
+        /** A non-empty JSON string's value, or null for anything else. */
+        private fun serverString(value: JsonElement?): String? =
+            (value as? JsonPrimitive)?.takeIf { it.isString }?.content?.ifEmpty { null }
+
+        /** A field's messages: one non-empty string, or a list of strings and nulls. */
+        private fun fieldMessages(value: JsonElement): List<String> = when (value) {
+            is JsonPrimitive -> listOfNotNull(serverString(value))
+            is JsonArray ->
+                if (value.all { it is JsonNull || (it is JsonPrimitive && it.isString) }) {
+                    value.mapNotNull { serverString(it) }
+                } else {
+                    emptyList()
+                }
+            else -> emptyList()
+        }
+
+        /**
+         * Code point order, the order Go, Ruby and Rust give a byte-wise UTF-8 sort,
+         * where String.compareTo compares UTF-16 code units.
+         */
+        private val CODE_POINT_ORDER = Comparator<String> { a, b ->
+            val x = a.encodeToByteArray()
+            val y = b.encodeToByteArray()
+            var i = 0
+            var result = 0
+            while (result == 0 && i < minOf(x.size, y.size)) {
+                result = (x[i].toInt() and 0xFF) - (y[i].toInt() and 0xFF)
+                i++
+            }
+            if (result != 0) result else x.size - y.size
+        }
+
         /** Creates a [FizzyException] from an HTTP status code and response body. */
         fun fromHttpStatus(
             httpStatus: Int,
@@ -200,7 +276,7 @@ sealed class FizzyException(
             requestId: String? = null,
             retryAfterSeconds: Int? = null,
         ): FizzyException {
-            val msg = truncateMessage(message ?: "Request failed (HTTP $httpStatus)")
+            val msg = truncateMessage(message ?: if (httpStatus == 422) VALIDATION_FAILED else "Request failed (HTTP $httpStatus)")
             return when (httpStatus) {
                 401 -> Auth(msg, hint, requestId)
                 403 -> Forbidden(msg, hint, requestId)

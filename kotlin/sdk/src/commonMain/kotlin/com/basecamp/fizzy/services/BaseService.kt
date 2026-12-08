@@ -614,8 +614,12 @@ abstract class BaseService(
         var message: String = response.status.description.ifEmpty { "Request failed" }
         var hint: String? = null
 
+        val bodyText = try {
+            response.bodyAsText()
+        } catch (_: Exception) {
+            ""
+        }
         try {
-            val bodyText = response.bodyAsText()
             if (bodyText.isNotBlank()) {
                 val jsonBody = json.parseToJsonElement(bodyText)
                 if (jsonBody is JsonObject) {
@@ -632,6 +636,16 @@ abstract class BaseService(
             }
         } catch (_: Exception) {
             // Body is not JSON or empty -- use status text
+        }
+
+        if (status == 422) {
+            return FizzyException.Validation(
+                FizzyException.truncateMessage(FizzyException.validationMessage(bodyText)),
+                hint,
+                422,
+                requestId,
+                bodyText.ifEmpty { null },
+            )
         }
 
         // A 504 answering a request that carried only-if-cached is RFC 9111's

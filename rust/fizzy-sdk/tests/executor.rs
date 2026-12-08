@@ -119,7 +119,7 @@ async fn the_default_executor_passes_the_conformance_suite() {
     let client = quick_stack();
     let report = executor_conformance::run(client.default_executor().unwrap()).await;
     assert!(report.passed(), "{report}");
-    assert_eq!(report.cases.len(), 8, "{report}");
+    assert_eq!(report.cases.len(), 9, "{report}");
 }
 
 /// Sends a POST twice: the mistake non-idempotent-once is there to catch.
@@ -1853,4 +1853,617 @@ async fn the_default_executor_skips_auth_on_every_attempt_and_hop_when_asked() {
             request.url
         );
     }
+}
+
+// basecamp-sdk SPEC §13 "Revalidated responses": an executor's not_modified flag.
+
+fn marked(status: u16, body: &'static str) -> Outcome {
+    Outcome::Answer(
+        ExecutorResponse::new(
+            StatusCode::from_u16(status).unwrap(),
+            HeaderMap::new(),
+            Bytes::from_static(body.as_bytes()),
+        )
+        .with_not_modified(),
+    )
+}
+
+#[test]
+fn a_response_is_not_a_revalidation_until_the_executor_says_so() {
+    let response = ExecutorResponse::new(StatusCode::OK, HeaderMap::new(), "{}");
+    assert!(!response.not_modified);
+    assert!(response.with_not_modified().not_modified);
+}
+
+/// Records each request end's `from_cache`.
+#[derive(Default)]
+struct FromCacheLog(Mutex<Vec<bool>>);
+
+impl Hooks for FromCacheLog {
+    fn on_request_end(&self, _info: &RequestInfo, result: &RequestResult<'_>) {
+        self.0.lock().unwrap().push(result.from_cache);
+    }
+}
+
+impl FromCacheLog {
+    fn seen(&self) -> Vec<bool> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+#[tokio::test]
+async fn a_get_answered_2xx_and_marked_not_modified_reports_from_cache_and_nothing_else_does() {
+    let executor = AppExecutor::answering(vec![
+        marked(200, BOARD),
+        answer(200, BOARD),
+        marked(201, BOARD),
+        marked(404, ""),
+        marked(304, ""),
+    ]);
+    let log = Arc::new(FromCacheLog::default());
+    let account = Client::builder(config())
+        .executor(executor)
+        .hooks(log.clone())
+        .build()
+        .unwrap()
+        .for_account("999")
+        .unwrap();
+    account.boards().get("b1").await.unwrap();
+    account.boards().get("b1").await.unwrap();
+    // Read only on a GET: a write's answer is never a revalidation.
+    let request = CreateBoardRequestContent {
+        name: "New".into(),
+        ..Default::default()
+    };
+    account.boards().create(&request).await.unwrap();
+    // Read only on a 2xx, and a 304 handed back is api_error whatever the flag says.
+    let missing = account.boards().get("b1").await.unwrap_err();
+    assert_eq!(missing.http_status(), Some(404));
+    let raw = account.boards().get("b1").await.unwrap_err();
+    assert_eq!(raw.code(), ErrorCode::ApiError);
+    assert_eq!(raw.http_status(), Some(304));
+    assert_eq!(log.seen(), [true, false, false, false, false]);
+}
+
+/// A board at `/999/boards/b1` with an ETag, answered 304 to its own validator.
+async fn revalidating_board() -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/999/boards/b1"))
+        .and(header("if-none-match", "\"v1\""))
+        .respond_with(ResponseTemplate::new(304).insert_header("etag", "\"v1\""))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/999/boards/b1"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("etag", "\"v1\"")
+                .set_body_string(BOARD),
+        )
+        .mount(&server)
+        .await;
+    server
+}
+
+fn cached_stack(server: &MockServer) -> Client {
+    quick_builder(&server.uri())
+        .cache(InMemoryCache::new())
+        .build()
+        .unwrap()
+}
+
+fn board_request(server: &MockServer, path: &str) -> ExecutorRequest {
+    let url: url::Url = format!("{}{path}", server.uri()).parse().unwrap();
+    ExecutorRequest::new(info("GetBoard"), Method::GET, url)
+}
+
+#[tokio::test]
+async fn the_default_executor_marks_the_304_its_cache_answered_and_not_a_cache_only_read() {
+    let server = revalidating_board().await;
+    let executor = cached_stack(&server).default_executor().unwrap();
+    let first = executor
+        .execute(board_request(&server, "/999/boards/b1"))
+        .await
+        .unwrap();
+    assert_eq!(first.status, StatusCode::OK);
+    assert!(!first.not_modified, "a fresh 200 is no revalidation");
+    let second = executor
+        .execute(board_request(&server, "/999/boards/b1"))
+        .await
+        .unwrap();
+    assert_eq!(second.status, StatusCode::OK);
+    assert_eq!(second.body.as_ref(), BOARD.as_bytes());
+    assert!(second.not_modified, "the origin answered its validator 304");
+    // A cache-only read is answered from the same entry without asking the origin: not a
+    // revalidation, whatever the store answered it with.
+    let mut offline = board_request(&server, "/999/boards/b1");
+    offline.request_options = RequestOptions::new().value(fizzy_sdk::CachePolicy::CacheOnly);
+    let third = executor.execute(offline).await.unwrap();
+    assert_eq!(third.status, StatusCode::OK);
+    assert_eq!(third.body.as_ref(), BOARD.as_bytes());
+    assert!(
+        !third.not_modified,
+        "a cache-only answer never reached the origin"
+    );
+    assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    // Without a cache there is nothing to revalidate, so nothing is ever marked.
+    let bare = quick_builder(&server.uri())
+        .build()
+        .unwrap()
+        .default_executor()
+        .unwrap();
+    for _ in 0..2 {
+        let answer = bare
+            .execute(board_request(&server, "/999/boards/b1"))
+            .await
+            .unwrap();
+        assert!(!answer.not_modified);
+    }
+}
+
+#[tokio::test]
+async fn a_wrapper_returning_the_default_executors_answer_reports_from_cache_to_the_hooks() {
+    let server = revalidating_board().await;
+    let log = Arc::new(FromCacheLog::default());
+    let account = Client::builder(Config::default().with_base_url(server.uri()))
+        .executor(Delegating(
+            cached_stack(&server).default_executor().unwrap(),
+        ))
+        .hooks(log.clone())
+        .build()
+        .unwrap()
+        .for_account("999")
+        .unwrap();
+    for _ in 0..2 {
+        let board = account.boards().get("b1").await.unwrap();
+        assert_eq!(board.name, "Board");
+    }
+    assert_eq!(log.seen(), [false, true]);
+}
+
+/// A board cached at `/999/boards/b1` whose next read is redirected, and answered 304
+/// on the hop whatever it carries. With `back`, the redirect comes back to `b1` by way of `bx`,
+/// so the 304 arrives at the URL the request asked for.
+async fn redirected_to_a_304(back: bool) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/999/boards/b1"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("etag", "\"v1\"")
+                .set_body_string(BOARD),
+        )
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    let away = if back {
+        "/999/boards/bx"
+    } else {
+        "/999/boards/b2"
+    };
+    Mock::given(method("GET"))
+        .and(path("/999/boards/b1"))
+        .respond_with(ResponseTemplate::new(302).insert_header("location", away))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    if back {
+        Mock::given(method("GET"))
+            .and(path("/999/boards/bx"))
+            .respond_with(ResponseTemplate::new(302).insert_header("location", "/999/boards/b1"))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/999/boards/b1"))
+            .respond_with(ResponseTemplate::new(304).insert_header("etag", "\"v1\""))
+            .mount(&server)
+            .await;
+    } else {
+        Mock::given(method("GET"))
+            .and(path("/999/boards/b2"))
+            .respond_with(ResponseTemplate::new(304).insert_header("etag", "\"v1\""))
+            .mount(&server)
+            .await;
+    }
+    server
+}
+
+#[tokio::test]
+async fn a_304_that_came_through_a_redirect_is_not_marked_not_modified() {
+    for back in [false, true] {
+        let server = redirected_to_a_304(back).await;
+        let executor = cached_stack(&server).default_executor().unwrap();
+        let first = executor
+            .execute(board_request(&server, "/999/boards/b1"))
+            .await
+            .unwrap();
+        assert_eq!(first.status, StatusCode::OK, "back {back}");
+        // The redirected answer is never answered from the entry (basecamp-sdk SPEC §17), so
+        // its 304 goes back raw, and unmarked: the store took no part in it.
+        let second = executor
+            .execute(board_request(&server, "/999/boards/b1"))
+            .await
+            .unwrap();
+        assert_eq!(second.status, StatusCode::NOT_MODIFIED, "back {back}");
+        assert!(!second.not_modified, "back {back}");
+        assert_eq!(second.url.is_some(), !back, "back {back}");
+        assert_eq!(
+            server.received_requests().await.unwrap().len(),
+            if back { 4 } else { 3 }
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_redirected_304_through_a_wrapped_default_executor_is_api_error_and_not_from_cache() {
+    let server = redirected_to_a_304(false).await;
+    let log = Arc::new(FromCacheLog::default());
+    let account = Client::builder(Config::default().with_base_url(server.uri()))
+        .executor(Delegating(
+            cached_stack(&server).default_executor().unwrap(),
+        ))
+        .hooks(log.clone())
+        .build()
+        .unwrap()
+        .for_account("999")
+        .unwrap();
+    account.boards().get("b1").await.unwrap();
+    let error = account.boards().get("b1").await.unwrap_err();
+    assert_eq!(error.code(), ErrorCode::ApiError);
+    assert_eq!(error.http_status(), Some(304));
+    assert_eq!(log.seen(), [false, false]);
+}
+
+/// Sends If-None-Match for what it stored, as a caching stack would; with `resolve`, answers
+/// the 304 with the stored 200, and with `mark` marks what it answers the 304 with as a
+/// revalidation.
+struct Revalidates {
+    inner: fizzy_sdk::DefaultExecutor,
+    resolve: bool,
+    mark: bool,
+    stored: Mutex<std::collections::HashMap<String, (String, ExecutorResponse)>>,
+    flagged: AtomicUsize,
+}
+
+impl Revalidates {
+    fn new(resolve: bool, mark: bool) -> Revalidates {
+        Revalidates {
+            inner: quick_stack().default_executor().unwrap(),
+            resolve,
+            mark,
+            stored: Mutex::default(),
+            flagged: AtomicUsize::new(0),
+        }
+    }
+
+    fn flagged(&self) -> usize {
+        self.flagged.load(Ordering::SeqCst)
+    }
+}
+
+#[async_trait]
+impl RequestExecutor for Revalidates {
+    async fn execute(
+        &self,
+        mut request: ExecutorRequest,
+    ) -> Result<ExecutorResponse, ExecutorError> {
+        let key = request.url.to_string();
+        let get = request.method == Method::GET;
+        let stored = if get {
+            self.stored.lock().unwrap().get(&key).cloned()
+        } else {
+            None
+        };
+        if let Some((etag, _)) = &stored {
+            request
+                .headers
+                .insert("if-none-match", HeaderValue::from_str(etag).unwrap());
+        }
+        let answer = self.inner.execute(request).await?;
+        if answer.status == StatusCode::NOT_MODIFIED {
+            // A 304 to a request it sent no validator for is the origin's own answer.
+            let revalidated = stored.is_some();
+            let answer = match (self.resolve, stored) {
+                (true, Some((_, response))) => response,
+                _ => answer,
+            };
+            return Ok(if self.mark && revalidated {
+                self.flagged.fetch_add(1, Ordering::SeqCst);
+                answer.with_not_modified()
+            } else {
+                answer
+            });
+        }
+        if get
+            && answer.status.is_success()
+            && let Some(etag) = answer.headers.get("etag")
+        {
+            let etag = etag.to_str().unwrap().to_string();
+            self.stored
+                .lock()
+                .unwrap()
+                .insert(key, (etag, answer.clone()));
+        }
+        Ok(answer)
+    }
+}
+
+#[tokio::test]
+async fn the_suite_passes_an_executor_that_resolves_its_304s_marked_or_not() {
+    // The flag is never required: one that resolves its 304s and never marks them passes.
+    let unmarked = Arc::new(Revalidates::new(true, false));
+    let report = executor_conformance::run(unmarked.clone()).await;
+    assert!(report.passed(), "{report}");
+    assert_eq!(unmarked.flagged(), 0);
+    let marked = Arc::new(Revalidates::new(true, true));
+    let report = executor_conformance::run(marked.clone()).await;
+    assert!(report.passed(), "{report}");
+    // The second client read, the second probe and the network-only probe were each a 304 it
+    // answered, flagged.
+    assert_eq!(marked.flagged(), 3);
+}
+
+#[tokio::test]
+async fn the_suite_catches_an_executor_that_marks_the_304_it_hands_back() {
+    let report = executor_conformance::run(Revalidates::new(false, true)).await;
+    let case = report.case("not-modified").unwrap();
+    assert!(!case.passed(), "{report}");
+    assert!(
+        case.failures
+            .iter()
+            .any(|failure| failure
+                .contains("came back as 304 Not Modified rather than the stored 200")),
+        "{report}"
+    );
+}
+
+/// Marks every 2xx GET as a revalidation, whatever the origin answered.
+struct MarksFresh200s(fizzy_sdk::DefaultExecutor);
+
+#[async_trait]
+impl RequestExecutor for MarksFresh200s {
+    async fn execute(&self, request: ExecutorRequest) -> Result<ExecutorResponse, ExecutorError> {
+        let get = request.method == Method::GET;
+        let answer = self.0.execute(request).await?;
+        Ok(if get && answer.status.is_success() {
+            answer.with_not_modified()
+        } else {
+            answer
+        })
+    }
+}
+
+#[tokio::test]
+async fn the_suite_catches_an_executor_that_marks_a_fresh_200_not_modified() {
+    let report =
+        executor_conformance::run(MarksFresh200s(quick_stack().default_executor().unwrap())).await;
+    let case = report.case("not-modified").unwrap();
+    assert!(!case.passed(), "{report}");
+    assert!(
+        case.failures
+            .iter()
+            .any(|failure| failure.contains("answered its last request 200, not 304")),
+        "{report}"
+    );
+}
+
+/// Answers a stored GET from its cache without asking the origin, and marks it.
+struct MarksCacheHits {
+    inner: fizzy_sdk::DefaultExecutor,
+    stored: Mutex<std::collections::HashMap<String, ExecutorResponse>>,
+}
+
+#[async_trait]
+impl RequestExecutor for MarksCacheHits {
+    async fn execute(&self, request: ExecutorRequest) -> Result<ExecutorResponse, ExecutorError> {
+        let key = request.url.to_string();
+        let stored = self.stored.lock().unwrap().get(&key).cloned();
+        if let Some(response) = stored {
+            return Ok(response.with_not_modified());
+        }
+        let answer = self.inner.execute(request).await?;
+        if answer.status.is_success() {
+            self.stored.lock().unwrap().insert(key, answer.clone());
+        }
+        Ok(answer)
+    }
+}
+
+#[tokio::test]
+async fn the_suite_catches_an_executor_that_marks_a_response_it_never_revalidated() {
+    let executor = MarksCacheHits {
+        inner: quick_stack().default_executor().unwrap(),
+        stored: Mutex::default(),
+    };
+    let report = executor_conformance::run(executor).await;
+    let case = report.case("not-modified").unwrap();
+    assert!(!case.passed(), "{report}");
+    assert!(
+        case.failures
+            .iter()
+            .any(|failure| failure.contains("no request reached the server")),
+        "{report}"
+    );
+}
+
+/// Honest on ordinary reads (it marks only the 304s it resolves), but answers an only-if-cached
+/// read from what it stored and marks that too. With `forward`, it first sends the read on with
+/// the stored `ETag`, and ignores what the server answered.
+struct MarksCacheOnlyHits {
+    inner: Revalidates,
+    forward: bool,
+}
+
+#[async_trait]
+impl RequestExecutor for MarksCacheOnlyHits {
+    async fn execute(
+        &self,
+        mut request: ExecutorRequest,
+    ) -> Result<ExecutorResponse, ExecutorError> {
+        let cache_only = request
+            .headers
+            .get("cache-control")
+            .is_some_and(|value| value.to_str().unwrap().contains("only-if-cached"));
+        let stored = self
+            .inner
+            .stored
+            .lock()
+            .unwrap()
+            .get(request.url.as_str())
+            .cloned();
+        match stored {
+            Some((etag, response)) if cache_only => {
+                if self.forward {
+                    request
+                        .headers
+                        .insert("if-none-match", HeaderValue::from_str(&etag).unwrap());
+                    let _ = self.inner.inner.execute(request).await;
+                }
+                Ok(response.with_not_modified())
+            }
+            _ => self.inner.execute(request).await,
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_suite_catches_an_executor_that_marks_a_warm_cache_only_hit() {
+    let executor = MarksCacheOnlyHits {
+        inner: Revalidates::new(true, true),
+        forward: false,
+    };
+    let report = executor_conformance::run(executor).await;
+    let case = report.case("not-modified").unwrap();
+    assert!(!case.passed(), "{report}");
+    assert!(
+        case.failures.iter().any(|failure| failure.contains(
+            "the cache-only probe was marked not_modified, but no request reached the server"
+        )),
+        "{report}"
+    );
+}
+
+#[tokio::test]
+async fn the_suite_catches_an_executor_that_marks_a_cache_only_read_the_server_answered_504() {
+    let executor = MarksCacheOnlyHits {
+        inner: Revalidates::new(true, true),
+        forward: true,
+    };
+    let report = executor_conformance::run(executor).await;
+    let case = report.case("not-modified").unwrap();
+    assert!(!case.passed(), "{report}");
+    assert!(
+        case.failures.iter().any(|failure| failure.contains(
+            "the cache-only probe was marked not_modified, but the server answered its last request 504, not 304"
+        )),
+        "{report}"
+    );
+}
+
+/// Honest on ordinary and cache-only reads (it marks only the 304s it resolves), but under
+/// `no-cache` either answers from what it stored without sending anything, or (with `fresh`)
+/// sends the read on with no validator and marks the origin's fresh 200.
+struct MarksNetworkOnlyReads {
+    inner: Revalidates,
+    fresh: bool,
+}
+
+#[async_trait]
+impl RequestExecutor for MarksNetworkOnlyReads {
+    async fn execute(&self, request: ExecutorRequest) -> Result<ExecutorResponse, ExecutorError> {
+        let network_only = request
+            .headers
+            .get("cache-control")
+            .is_some_and(|value| value.to_str().unwrap().contains("no-cache"));
+        let stored = self
+            .inner
+            .stored
+            .lock()
+            .unwrap()
+            .get(request.url.as_str())
+            .cloned();
+        match stored {
+            Some((_, response)) if network_only => Ok(if self.fresh {
+                self.inner.inner.execute(request).await?
+            } else {
+                response
+            }
+            .with_not_modified()),
+            _ => self.inner.execute(request).await,
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_suite_catches_an_executor_that_marks_a_network_only_local_hit() {
+    let executor = MarksNetworkOnlyReads {
+        inner: Revalidates::new(true, true),
+        fresh: false,
+    };
+    let report = executor_conformance::run(executor).await;
+    let case = report.case("not-modified").unwrap();
+    assert!(!case.passed(), "{report}");
+    assert!(
+        case.failures.iter().any(|failure| failure.contains(
+            "the network-only probe was marked not_modified, but no request reached the server"
+        )),
+        "{report}"
+    );
+}
+
+#[tokio::test]
+async fn the_suite_catches_an_executor_that_marks_a_network_only_fresh_200() {
+    let executor = MarksNetworkOnlyReads {
+        inner: Revalidates::new(true, true),
+        fresh: true,
+    };
+    let report = executor_conformance::run(executor).await;
+    let case = report.case("not-modified").unwrap();
+    assert!(!case.passed(), "{report}");
+    assert!(
+        case.failures.iter().any(|failure| failure.contains(
+            "the network-only probe was marked not_modified, but the server answered its last request 200, not 304"
+        )),
+        "{report}"
+    );
+}
+
+/// Honest about what it stores and sends (it sends its stored validator under `no-cache`
+/// too), but marks every network-only success, the origin's fresh 200 for a changed resource
+/// included.
+struct MarksEveryNetworkOnlySuccess {
+    inner: Revalidates,
+}
+
+#[async_trait]
+impl RequestExecutor for MarksEveryNetworkOnlySuccess {
+    async fn execute(&self, request: ExecutorRequest) -> Result<ExecutorResponse, ExecutorError> {
+        let network_only = request
+            .headers
+            .get("cache-control")
+            .is_some_and(|value| value.to_str().unwrap().contains("no-cache"));
+        let answer = self.inner.execute(request).await?;
+        Ok(if network_only && answer.status.is_success() {
+            answer.with_not_modified()
+        } else {
+            answer
+        })
+    }
+}
+
+#[tokio::test]
+async fn the_suite_catches_an_executor_that_marks_a_changed_network_only_read() {
+    let executor = MarksEveryNetworkOnlySuccess {
+        inner: Revalidates::new(true, true),
+    };
+    let report = executor_conformance::run(executor).await;
+    let case = report.case("not-modified").unwrap();
+    assert!(!case.passed(), "{report}");
+    assert!(
+        case.failures.iter().any(|failure| failure.contains(
+            "the changed network-only probe was marked not_modified, but the server answered its last request 200, not 304"
+        )),
+        "{report}"
+    );
 }

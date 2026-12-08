@@ -1,5 +1,6 @@
 package com.basecamp.fizzy.testing
 
+import com.basecamp.fizzy.CachePolicy
 import com.basecamp.fizzy.DefaultExecutor
 import com.basecamp.fizzy.ExecutorRequest
 import com.basecamp.fizzy.ExecutorResponse
@@ -354,8 +355,11 @@ class ExecutorConformanceTest {
         request.body, request.idempotent, request.requestOptions, request.retryPolicy, request.skipAuth,
     )
 
-    /** Revalidates with its stored ETag; [resolve304] decides whether a 304 becomes the stored 200. */
-    private fun revalidating(inner: RequestExecutor, resolve304: Boolean): RequestExecutor {
+    /**
+     * Revalidates with its stored ETag; [resolve304] decides whether a 304
+     * becomes the stored 200, and [flag] whether that 200 says notModified.
+     */
+    private fun revalidating(inner: RequestExecutor, resolve304: Boolean, flag: Boolean = false): RequestExecutor {
         val store = java.util.concurrent.ConcurrentHashMap<String, ExecutorResponse>()
         return RequestExecutor { request ->
             val stored = if (request.method.value == "GET") store[request.url] else null
@@ -363,7 +367,7 @@ class ExecutorConformanceTest {
             val response = inner.execute(if (etag != null) withHeader(request, "If-None-Match", etag) else request)
             when {
                 response.status == 304 && stored != null && resolve304 ->
-                    ExecutorResponse(stored.status, stored.headers, stored.body, stored.url)
+                    ExecutorResponse(stored.status, stored.headers, stored.body, stored.url, notModified = flag)
                 response.status == 200 && response.headers["ETag"] != null -> response.also { store[request.url] = it }
                 else -> response
             }
@@ -384,6 +388,181 @@ class ExecutorConformanceTest {
         val report = run { baseUrl -> revalidating(default(baseUrl), resolve304 = true) }
         assertTrue(report.passed, report.toString())
         assertTrue(report.results.single { it.name == "revalidation" }.detail.contains("revalidated"), report.toString())
+    }
+
+    @Test
+    fun aCachingExecutorThatFlagsItsRevalidationsPasses() {
+        val report = run { baseUrl -> revalidating(default(baseUrl), resolve304 = true, flag = true) }
+        assertTrue(report.passed, report.toString())
+        assertTrue(report.results.single { it.name == "not-modified" }.detail.contains("flagged notModified"), report.toString())
+        assertTrue(
+            report.results.single { it.name == "not-modified-cache-only" }.detail.contains("network-only flagged"),
+            report.toString(),
+        )
+    }
+
+    @Test
+    fun anExecutorThatFlagsACacheOnlyHitIsCaught() {
+        // Honest on every ordinary and network-only GET; a warm cache-only
+        // hit, which asked nothing of the origin, comes back flagged.
+        val report = run { baseUrl ->
+            val honest = revalidating(default(baseUrl), resolve304 = true, flag = true)
+            val store = java.util.concurrent.ConcurrentHashMap<String, ExecutorResponse>()
+            RequestExecutor { request ->
+                val stored = if (request.requestOptions[CachePolicy.Key] == CachePolicy.CacheOnly) store[request.url] else null
+                stored?.let { ExecutorResponse(it.status, it.headers, it.body, it.url, notModified = true) }
+                    ?: honest.execute(request).also {
+                        if (request.method == HttpMethod.Get && it.status == 200) store[request.url] = it
+                    }
+            }
+        }
+        assertEquals(setOf("not-modified-cache-only"), failed(report), report.toString())
+        assertTrue(
+            report.results.single { it.name == "not-modified-cache-only" }.detail.contains("cache-only answer"),
+            report.toString(),
+        )
+    }
+
+    @Test
+    fun anExecutorThatFlagsAStoredAnswerToA504IsCaught() {
+        // Revalidates offline: sends its validator with only-if-cached, and
+        // takes the 504 that answers it for a confirmation. The request
+        // carried the ETag, but the origin never answered 304.
+        val report = run { baseUrl ->
+            val inner = default(baseUrl)
+            val store = java.util.concurrent.ConcurrentHashMap<String, ExecutorResponse>()
+            RequestExecutor { request ->
+                val stored = if (request.method == HttpMethod.Get) store[request.url] else null
+                val sent = stored?.headers?.get("ETag")?.let { etag ->
+                    withHeader(withHeader(request, "If-None-Match", etag), "Cache-Control", "only-if-cached")
+                } ?: request
+                val response = inner.execute(sent)
+                when {
+                    stored != null && response.status in setOf(304, 504) ->
+                        ExecutorResponse(stored.status, stored.headers, stored.body, stored.url, notModified = true)
+                    response.status == 200 && response.headers["ETag"] != null -> response.also { store[request.url] = it }
+                    else -> response
+                }
+            }
+        }
+        assertTrue("not-modified" in failed(report), report.toString())
+        assertTrue(report.results.single { it.name == "not-modified" }.detail.contains("not 304"), report.toString())
+    }
+
+    @Test
+    fun anExecutorThatFlagsEveryNetworkOnlySuccessIsCaughtOnAChangedResource() {
+        // Sends its stored validator, so the unchanged resource's network-only
+        // probe gets a real 304; it flags the fresh 200 of a changed one too.
+        val report = run { baseUrl ->
+            val inner = revalidating(default(baseUrl), resolve304 = true, flag = true)
+            RequestExecutor { request ->
+                val response = inner.execute(request)
+                if (request.requestOptions[CachePolicy.Key] == CachePolicy.NetworkOnly && response.status == 200) {
+                    ExecutorResponse(response.status, response.headers, response.body, response.url, notModified = true)
+                } else {
+                    response
+                }
+            }
+        }
+        assertEquals(setOf("not-modified-cache-only"), failed(report), report.toString())
+        assertTrue(detail(report, "not-modified-cache-only").contains("changed resource"), report.toString())
+    }
+
+    /**
+     * Revalidates as [revalidating] does, flagging; on a network-only GET
+     * answered with a fresh 200, revalidates the new representation at once,
+     * within the same execute. [stale] returns the representation stored
+     * before that execute, flagged, instead of the one just confirmed.
+     */
+    private fun fetchThenRevalidate(inner: RequestExecutor, stale: Boolean): RequestExecutor {
+        val honest = revalidating(inner, resolve304 = true, flag = true)
+        val previous = java.util.concurrent.ConcurrentHashMap<String, ExecutorResponse>()
+        return RequestExecutor { request ->
+            val before = previous[request.url]
+            val first = honest.execute(request)
+            val response = if (
+                request.requestOptions[CachePolicy.Key] == CachePolicy.NetworkOnly &&
+                first.status == 200 && !first.notModified
+            ) {
+                val again = honest.execute(request)
+                if (stale && again.notModified && before != null) {
+                    ExecutorResponse(before.status, before.headers, before.body, before.url, notModified = true)
+                } else {
+                    again
+                }
+            } else {
+                first
+            }
+            if (request.method == HttpMethod.Get && response.status == 200) previous[request.url] = response
+            response
+        }
+    }
+
+    @Test
+    fun anExecutorThatFetchesAChangedResourceAndRevalidatesItPasses() {
+        val report = run { baseUrl -> fetchThenRevalidate(default(baseUrl), stale = false) }
+        assertTrue(report.passed, report.toString())
+        assertTrue(detail(report, "not-modified-cache-only").contains("304-confirmed 200 of its new body"), report.toString())
+    }
+
+    @Test
+    fun anExecutorThatRevalidatesAChangedResourceButReturnsTheOldBodyIsCaught() {
+        val report = run { baseUrl -> fetchThenRevalidate(default(baseUrl), stale = true) }
+        assertEquals(setOf("not-modified-cache-only"), failed(report), report.toString())
+        assertTrue(detail(report, "not-modified-cache-only").contains("changed resource"), report.toString())
+        assertTrue(detail(report, "not-modified-cache-only").contains("not the stored 200"), report.toString())
+    }
+
+    @Test
+    fun theDefaultExecutorNeverFlagsTheProbe() {
+        // DefaultExecutor's execute sends on the stack without the ETag store,
+        // with enableCache or without: nothing it returns was revalidated.
+        for (cache in listOf(false, true)) {
+            val report = run { baseUrl ->
+                DefaultExecutor {
+                    accessToken("conformance-token")
+                    this.baseUrl = baseUrl
+                    enableCache = cache
+                }.also { defaults.add(it) }
+            }
+            assertTrue(report.passed, report.toString())
+            assertTrue(
+                report.results.single { it.name == "not-modified" }.detail.startsWith("no response flagged"),
+                "enableCache=$cache: $report",
+            )
+        }
+    }
+
+    @Test
+    fun anExecutorThatFlagsAFresh200IsCaught() {
+        val report = run { baseUrl ->
+            val inner = default(baseUrl)
+            RequestExecutor { request ->
+                val response = inner.execute(request)
+                if (request.method == HttpMethod.Get && response.status == 200) {
+                    ExecutorResponse(response.status, response.headers, response.body, response.url, notModified = true)
+                } else {
+                    response
+                }
+            }
+        }
+        assertEquals(setOf("not-modified", "not-modified-cache-only"), failed(report), report.toString())
+        assertTrue(report.results.single { it.name == "not-modified" }.detail.contains("If-None-Match"), report.toString())
+    }
+
+    @Test
+    fun anExecutorThatFlagsAStoredAnswerWithoutAskingTheOriginIsCaught() {
+        val report = run { baseUrl ->
+            val inner = default(baseUrl)
+            val store = java.util.concurrent.ConcurrentHashMap<String, ExecutorResponse>()
+            RequestExecutor { request ->
+                val stored = if (request.method == HttpMethod.Get) store[request.url] else null
+                stored?.let { ExecutorResponse(it.status, it.headers, it.body, it.url, notModified = true) }
+                    ?: inner.execute(request).also { if (it.status == 200 && it.headers["ETag"] != null) store[request.url] = it }
+            }
+        }
+        assertEquals(setOf("not-modified", "not-modified-cache-only"), failed(report), report.toString())
+        assertTrue(report.results.single { it.name == "not-modified" }.detail.contains("saw no request"), report.toString())
     }
 
     @Test

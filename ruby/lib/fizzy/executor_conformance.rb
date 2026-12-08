@@ -20,7 +20,9 @@ module Fizzy
   # must arrive unchanged; User-Agent may be replaced by the app's own,
   # ideally with the SDK's token appended, but must arrive once. Upload
   # progress is checked only for an executor that declares it
-  # ({Executor.supports_upload_progress?}).
+  # ({Executor.supports_upload_progress?}). A response the executor marks
+  # +not_modified+ must be one the origin answered 304, carrying the stored
+  # 200; the mark is never required.
   #
   # @example In an app's test
   #   report = Fizzy::ExecutorConformance.run(MyExecutor.new)
@@ -29,7 +31,7 @@ module Fizzy
     # The case names, in the order they run.
     CASES = %w[
       sends-as-given statuses-pass-through non-idempotent-once cache-miss revalidation streaming-body cancellation
-      errors-pass-through
+      errors-pass-through not-modified
     ].freeze
 
     # One case's outcome.
@@ -78,6 +80,21 @@ module Fizzy
 
     STREAM_LENGTH = 1024 * 1024
     REVALIDATED_ID = 4242
+    # The not-modified case's resource, which it executes directly.
+    PROBED_ID = 4243
+    PROBED_BODY = %({"id":"#{PROBED_ID}","name":"Probed"})
+    # The not-modified case's cache-only probe's resource, primed, read
+    # cache-only, then read network-only.
+    CACHE_ONLY_PROBED_ID = 4244
+    CACHE_ONLY_PROBED_BODY = %({"id":"#{CACHE_ONLY_PROBED_ID}","name":"Probed cache-only"})
+    # The not-modified case's changed probe's resource: primed with ETag
+    # "v4", then changed at the server to another body with ETag "v5" and
+    # read network-only.
+    CHANGED_PROBED_ID = 4245
+    CHANGED_PROBED_BODIES = {
+      %("v4") => %({"id":"#{CHANGED_PROBED_ID}","name":"Before the change"}),
+      %("v5") => %({"id":"#{CHANGED_PROBED_ID}","name":"After the change"})
+    }.freeze
     # How long the cancellation case waits for the held request to arrive,
     # and for the cancelled call to return.
     ARRIVAL_LIMIT = 5
@@ -337,11 +354,82 @@ module Fizzy
           "instance, unwrapped")
       end
 
+      # basecamp-sdk SPEC §13 "Revalidated responses": a resource whose
+      # server answers 200 with ETag "v2", and a bare 304 to If-None-Match:
+      # "v2", is executed twice directly. A response marked not_modified must
+      # be one the origin answered 304 during that execute, carrying the
+      # stored 200. The flag is never required: an unmarked response passes.
+      #
+      # Then a second resource is primed with one ordinary read and read again
+      # cache-only, as the SDK sends a CachePolicy::CACHE_ONLY call. Whatever
+      # answers it (the executor's own store, or a miss) never asked the
+      # origin, and the server answers only-if-cached 504, so no answer to it
+      # may be marked not_modified.
+      #
+      # Last, that resource is read network-only, as the SDK sends a
+      # CachePolicy::NETWORK_ONLY call (the policy observe's network pass
+      # uses): that read must ask the origin, so an answer marked not_modified
+      # must be the stored 200 for a 304 the server sent during it, never a
+      # local hit or a fresh 200.
+      #
+      # Then a third resource is primed with ETag "v4", changed at the server
+      # to another body with ETag "v5", and read network-only. The server
+      # answers that read 200 with the new body, If-None-Match: "v4" or not,
+      # so an executor that sends its stored validator and marks every
+      # network-only success (passing the read above on a genuine 304) fails
+      # here.
+      def not_modified
+        2.times { |index| probe_revalidation("probe #{index + 1}", "/1/boards/#{PROBED_ID}.json", PROBED_BODY) }
+        cache_only_path = "/1/boards/#{CACHE_ONLY_PROBED_ID}.json"
+        probe_revalidation("the cache-only probe's priming read", cache_only_path, CACHE_ONLY_PROBED_BODY)
+        probe_revalidation("the cache-only probe", cache_only_path, CACHE_ONLY_PROBED_BODY,
+          headers: { "Cache-Control" => "only-if-cached" },
+          options: RequestOptions.new(values: { CachePolicy::KEY => CachePolicy::CACHE_ONLY }))
+        probe_revalidation("the network-only probe", cache_only_path, CACHE_ONLY_PROBED_BODY,
+          headers: { "Cache-Control" => "no-cache" },
+          options: RequestOptions.new(values: { CachePolicy::KEY => CachePolicy::NETWORK_ONLY }))
+        probe_changed_representation
+      end
+
       private
 
-      def request(method, path, headers: {}, body: nil, idempotent: true)
+      def probe_changed_representation
+        path = "/1/boards/#{CHANGED_PROBED_ID}.json"
+        before, after = CHANGED_PROBED_BODIES.values
+        probe_revalidation("the changed probe's priming read", path, before)
+        @server.change_representation
+        probe_revalidation("the changed network-only probe", path, after,
+          headers: { "Cache-Control" => "no-cache" },
+          options: RequestOptions.new(values: { CachePolicy::KEY => CachePolicy::NETWORK_ONLY }))
+      end
+
+      # One direct execute of a probed resource. Unmarked, anything goes (a
+      # cache miss included); marked not_modified, the server must have had a
+      # request during it, and answered the last of them 304 (the status it
+      # wrote, not one inferred from the request), and the response must be
+      # the stored 200.
+      def probe_revalidation(label, path, body, headers: {}, options: RequestOptions::EMPTY)
+        before = @server.requests_for(path).size
+        response = capture do
+          @executor.call(request("GET", path, options: options,
+            headers: { "User-Agent" => Http::USER_AGENT, "Accept" => "application/json" }.merge(headers)))
+        end
+        if !response.is_a?(Exception) && ExecutorResponse.not_modified?(response)
+          seen = @server.requests_for(path).drop(before)
+          check(seen.any?, "#{label} came back not_modified, but no request reached the server during it " \
+            "(mark only a response the origin answered 304, never one the cache served by itself)")
+          answered = seen.last[:status]
+          check(answered == 304, "#{label} came back not_modified, but the server answered its last request " \
+            "#{answered.inspect}, not 304 (mark only a response the origin answered 304)")
+          check(status_of(response) == 200 && response.body.to_s == body,
+            "#{label} came back not_modified as #{describe(response)} with body " \
+            "#{response.body.to_s[0, 80].inspect}, expected the stored 200 with #{body.inspect}")
+        end
+      end
+
+      def request(method, path, headers: {}, body: nil, idempotent: true, options: RequestOptions::EMPTY)
         ExecutorRequest.new(method: method, url: "#{@server.base_url}#{path}", headers: headers.freeze, body: body,
-          idempotent: idempotent, request_options: RequestOptions::EMPTY)
+          idempotent: idempotent, request_options: options)
       end
 
       def json_headers
@@ -438,7 +526,10 @@ module Fizzy
     #   nothing for it (RFC 9111 §5.2.1.7);
     # - /echo/... answers 201 with X-Conformance-Reply and "echo-body";
     # - .../boards/4242(.json) answers 200 with ETag "v1", or a bare 304 when
-    #   the request carries If-None-Match: "v1";
+    #   the request carries If-None-Match: "v1"; .../boards/4243(.json)
+    #   likewise with ETag "v2", .../boards/4244(.json) with ETag "v3", and
+    #   .../boards/4245(.json) with ETag "v4", or "v5" and another body once
+    #   the representation has changed;
     # - .../status/NNN answers NNN (429 with Retry-After: 1);
     # - .../count/... answers 503;
     # - /upload/... answers 200 once the whole body has arrived;
@@ -454,6 +545,7 @@ module Fizzy
         @requests = []
         @mutex = Mutex.new
         @released = false
+        @changed = false
         @closed = []
         @threads = []
         @acceptor = Thread.new { accept_loop }
@@ -475,6 +567,11 @@ module Fizzy
           @requests.count { |r| held?(r) && r[:target].split("?", 2).first.end_with?(suffix) } -
             @closed.count { |path| path.end_with?(suffix) }
         end
+      end
+
+      # Changes .../boards/4245's representation: its body and its ETag.
+      def change_representation
+        @mutex.synchronize { @changed = true }
       end
 
       # Releases every held reply, now and from here on.
@@ -506,7 +603,10 @@ module Fizzy
         if request
           @mutex.synchronize { @requests << request }
           hold(socket, request[:target].split("?", 2).first) if held?(request)
-          write_response(socket, *answer(request))
+          status, headers, body = answer(request)
+          # What the server answered, recorded before the client can see it.
+          @mutex.synchronize { request[:status] = status }
+          write_response(socket, status, headers, body)
         end
       rescue IOError, SystemCallError
         nil
@@ -571,6 +671,13 @@ module Fizzy
           [ 201, { "X-Conformance-Reply" => "reply-value", "Content-Type" => "text/plain" }, "echo-body" ]
         elsif path.match?(%r{/boards/#{REVALIDATED_ID}(\.json)?\z})
           revalidated(request[:headers]["if-none-match"], %("v1"), %({"id":"#{REVALIDATED_ID}","name":"Revalidated"}))
+        elsif path.match?(%r{/boards/#{PROBED_ID}(\.json)?\z})
+          revalidated(request[:headers]["if-none-match"], %("v2"), PROBED_BODY)
+        elsif path.match?(%r{/boards/#{CACHE_ONLY_PROBED_ID}(\.json)?\z})
+          revalidated(request[:headers]["if-none-match"], %("v3"), CACHE_ONLY_PROBED_BODY)
+        elsif path.match?(%r{/boards/#{CHANGED_PROBED_ID}(\.json)?\z})
+          etag = @mutex.synchronize { @changed } ? %("v5") : %("v4")
+          revalidated(request[:headers]["if-none-match"], etag, CHANGED_PROBED_BODIES.fetch(etag))
         elsif (status = path[%r{/status/(\d{3})\z}, 1])
           status_response(status.to_i)
         elsif path.include?("/count/")

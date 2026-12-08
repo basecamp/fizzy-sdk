@@ -41,6 +41,16 @@ module Fizzy
   #   end
   #   client = Fizzy::Client.new(config: config, executor: executor)
   #
+  # Say when a response was revalidated (basecamp-sdk SPEC §13 "Revalidated
+  # responses"). If the executor's cache sent its validators and the origin
+  # answered *this* request 304, return the stored 200 with
+  # +not_modified: true+. The SDK can't see that for itself: on a GET answered
+  # 2xx the request hooks report it as +from_cache+ on +on_request_end+, and
+  # anything else ignores it (a 304 handed back is still +api_error+). Left
+  # false, the hooks report +from_cache+ false; set wrongly, it hides a
+  # change, so never set it for a response the cache served without asking
+  # the origin. {DefaultExecutor} keeps no store, so it never sets it.
+  #
   # Upload progress is a declared capability. An executor that calls a
   # {RequestBody#on_progress} as bytes go out says so by answering
   # +supports_upload_progress?+ with true; one that does not define it is

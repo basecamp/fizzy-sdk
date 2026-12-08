@@ -242,6 +242,60 @@ class FizzyErrorFromResponseTest < Minitest::Test
     assert_kind_of Fizzy::ValidationError, e
   end
 
+  # The body-to-message table every SDK's unit tests share.
+  VALIDATION_MESSAGES = [
+    [ %q({"title":["can't be blank","is too short"],"avatar":["must be a JPEG, PNG, GIF, or WebP image"]}), "avatar: must be a JPEG, PNG, GIF, or WebP image; title: can't be blank, is too short" ],
+    [ %q({"error":"Name can't be blank"}), "Name can't be blank" ],
+    [ %q({"message":"Name can't be blank","name":["blank"]}), "Name can't be blank" ],
+    [ '{"error":"first","message":"second"}', "first" ],
+    [ %q({"message":["can't be blank"]}), "message: can't be blank" ],
+    [ '{"error":"","name":"is taken"}', "name: is taken" ],
+    [ '{"error":3,"title":["a",3],"name":["b",null,""]}', "name: b" ],
+    [ "", "Validation failed" ],
+    [ "not json", "Validation failed" ],
+    [ "{}", "Validation failed" ],
+    [ '{"base":[]}', "Validation failed" ],
+    [ '{"count":3}', "Validation failed" ],
+    [ "[]", "Validation failed" ],
+    [ "null", "Validation failed" ]
+  ].freeze
+
+  def test_422_validation_messages
+    VALIDATION_MESSAGES.each do |body, want|
+      e = Fizzy.error_from_response(422, body)
+      assert_kind_of Fizzy::ValidationError, e
+      assert_equal want, e.message, "body #{body.inspect}"
+    end
+  end
+
+  def test_422_validation_keeps_its_body
+    body = '{"title":["is too short"]}'
+    assert_equal body, Fizzy.error_from_response(422, body).body
+    assert_nil Fizzy.error_from_response(422, "").body
+    assert_nil Fizzy.error_from_response(400, body).body
+  end
+
+  def test_422_validation_reads_a_body_faraday_middleware_parsed
+    e = Fizzy.error_from_response(422, { "title" => [ "is too short" ] })
+    assert_equal "title: is too short", e.message
+    assert_equal '{"title":["is too short"]}', e.body
+  end
+
+  def test_422_validation_message_is_truncated
+    e = Fizzy.error_from_response(422, { title: [ "x" * 1000 ] }.to_json)
+    assert_equal "title: #{"x" * (Fizzy::Security::MAX_ERROR_MESSAGE_BYTES - 10)}...", e.message
+  end
+
+  def test_400_reads_a_body_faraday_middleware_parsed
+    e = Fizzy.error_from_response(400, { "error" => "details" })
+    assert_equal "details", e.message
+  end
+
+  def test_400_with_list_valued_error_keeps_the_default_message
+    e = Fizzy.error_from_response(400, '{"error":["bad"]}')
+    assert_equal "Request failed", e.message
+  end
+
   def test_429_rate_limit
     e = Fizzy.error_from_response(429, nil, retry_after: 60)
     assert_kind_of Fizzy::RateLimitError, e

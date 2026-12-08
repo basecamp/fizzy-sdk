@@ -106,11 +106,59 @@ package final class HTTPClient: Sendable {
         return request
     }
 
+    /// Whether the client holds an ETag store: the cache is on and no app
+    /// executor owns caching. `observe` runs its cache pass only then, or
+    /// under an app executor.
+    var hasStore: Bool { cache != nil }
+
     /// Sends a request through the client's executor: the app's, when the
     /// client was built on one, and otherwise the default stack.
+    ///
+    /// Every GET counts toward an observe pass (basecamp-sdk SPEC §13
+    /// "Reactive reads"), recorded here and only here, once per call, from
+    /// how it ended: a revalidation only when the call returned an answer the
+    /// ETag store gave a 304, or an app executor's 2xx flagged
+    /// `ExecutorResponse/notModified`; anything else — a fresh answer, a
+    /// cache-only answer, a throw at any point — is not one. The pass's log is
+    /// not handed down: whatever the call awaits beneath (an auth strategy, a
+    /// transport, hooks, an app executor, and any client inside them) records
+    /// into no pass, so another client's 304 never stands in for this call's.
     package func send(_ request: ExecutorRequest) async throws -> (Data, HTTPURLResponse) {
-        guard let appExecutor else { return try await perform(request) }
-        return try await executeOnApp(appExecutor, request)
+        let isGET = request.method.uppercased() == "GET"
+        let answer: Answer
+        do {
+            answer = try await Revalidation.$current.withValue(nil) {
+                if let appExecutor { return try await executeOnApp(appExecutor, request) }
+                return try await perform(request)
+            }
+        } catch {
+            if isGET { Revalidation.record(notModified: false) }
+            throw error
+        }
+        if isGET { Revalidation.record(notModified: answer.notModified) }
+        return (answer.data, answer.response)
+    }
+
+    /// One call's answer from the default stack or an app executor, and
+    /// whether it was a revalidation: a 304 the ETag store answered with its
+    /// stored 200, or an app executor's 2xx to a GET flagged
+    /// `ExecutorResponse/notModified` (basecamp-sdk SPEC §13 "Revalidated
+    /// responses"). Carried as a value, so nothing but the call's own outcome
+    /// decides it.
+    package struct Answer {
+        package let data: Data
+        package let response: HTTPURLResponse
+        package let notModified: Bool
+
+        init(_ data: Data, _ response: HTTPURLResponse, notModified: Bool = false) {
+            self.data = data
+            self.response = response
+            self.notModified = notModified
+        }
+
+        init(_ answer: (Data, HTTPURLResponse), notModified: Bool = false) {
+            self.init(answer.0, answer.1, notModified: notModified)
+        }
     }
 
     /// The default stack for one `ExecutorRequest`: the entry point its kind
@@ -124,12 +172,12 @@ package final class HTTPClient: Sendable {
     ///   `DefaultExecutor`, whose caller maps that 504 as any executor's.
     package func perform(
         _ request: ExecutorRequest, cacheMissResponse: Bool = false
-    ) async throws -> (Data, HTTPURLResponse) {
+    ) async throws -> Answer {
         try refuseOffOrigin(request.url)
         let url = request.url.absoluteString
         switch request.kind {
         case .page:
-            return try await fetchPage(
+            return try await fetchPageAnswer(
                 url: url, requestOptions: request.requestOptions, headers: request.headers,
                 cacheMissResponse: cacheMissResponse, skipAuth: request.skipAuth)
         case .operation:
@@ -144,7 +192,7 @@ package final class HTTPClient: Sendable {
             let policy = request.idempotent ? request.retryPolicy : RetryConfig(
                 maxAttempts: 1, baseDelayMs: request.retryPolicy.baseDelayMs,
                 backoff: request.retryPolicy.backoff, retryOn: request.retryPolicy.retryOn)
-            return try await performRequest(
+            return try await performRequestAnswer(
                 method: request.method, url: url, body: bodyData, contentType: request.body?.contentType,
                 retryConfig: policy, requestOptions: request.requestOptions,
                 headers: request.headers, streamBody: streamBody, cacheMissResponse: cacheMissResponse,
@@ -157,7 +205,7 @@ package final class HTTPClient: Sendable {
     /// `onRetry` never does.
     private func executeOnApp(
         _ executor: any RequestExecutor, _ request: ExecutorRequest
-    ) async throws -> (Data, HTTPURLResponse) {
+    ) async throws -> Answer {
         if request.requestOptions.configure != nil {
             throw FizzyError.usage(
                 message: "RequestOptions.configure is not supported with a RequestExecutor",
@@ -169,6 +217,9 @@ package final class HTTPClient: Sendable {
 
         let response: ExecutorResponse
         do {
+            // What observe counts is the response the executor returns, flag
+            // and all (below), never what a nested client or a wrapped
+            // DefaultExecutor's store saw beneath it: `send` hands no log down.
             response = try await executor.execute(request)
         } catch {
             let durationMs = Int((CFAbsoluteTimeGetCurrent() - startTime) * 1000)
@@ -181,8 +232,14 @@ package final class HTTPClient: Sendable {
                     || (request.method.uppercased() == "GET" && request.requestOptions[CachePolicy.Key.self] == .cacheOnly))
         }
         let durationMs = Int((CFAbsoluteTimeGetCurrent() - startTime) * 1000)
+        // basecamp-sdk SPEC §13 "Revalidated responses": the flag counts only
+        // on a GET answered 2xx. A returned 304 is still api_error whatever it
+        // says.
+        let isGET = request.method.uppercased() == "GET"
+        let revalidated = isGET && (200...299).contains(response.status) && response.notModified
         safeInvokeHooks {
-            $0.onRequestEnd(info, result: RequestResult(statusCode: response.status, durationMs: durationMs))
+            $0.onRequestEnd(info, result: RequestResult(
+                statusCode: response.status, durationMs: durationMs, fromCache: revalidated))
         }
         // A 1xx is an interim response the executor's HTTP stack should have
         // consumed, and a number outside 100 to 599 is no status at all.
@@ -198,7 +255,7 @@ package final class HTTPClient: Sendable {
         else {
             throw FizzyError.network(message: "Invalid response type", cause: nil)
         }
-        return (response.body, httpResponse)
+        return Answer(response.body, httpResponse, notModified: revalidated)
     }
 
     /// The executor outcomes the SDK acts on: cancellation propagates as
@@ -309,6 +366,16 @@ package final class HTTPClient: Sendable {
         return (entry.data, response)
     }
 
+    /// A request the store takes part in skips any URLCache under the
+    /// transport (basecamp-sdk SPEC §13 "Revalidated responses"). A URLCache
+    /// holding the same response answers the origin's 304 to the store's
+    /// `If-None-Match` with its own stored 200, so the store would never see
+    /// the 304 and `observe` could never say `notModified`. The store is the
+    /// cache here.
+    static func bypassURLCache(_ request: inout URLRequest) {
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+    }
+
     /// Stores a GET's 200 that carries an ETag, with its body headers and the
     /// URL it came from; removes the entry on a refusal. Only an answer from
     /// the URL requested is stored: a redirect's target is another resource.
@@ -383,6 +450,26 @@ package final class HTTPClient: Sendable {
         cacheMissResponse: Bool = false,
         skipAuth: Bool = false
     ) async throws -> (Data, HTTPURLResponse) {
+        let answer = try await performRequestAnswer(
+            method: method, url: url, body: body, contentType: contentType, retryConfig: retryConfig,
+            requestOptions: requestOptions, headers: headers, streamBody: streamBody,
+            cacheMissResponse: cacheMissResponse, skipAuth: skipAuth)
+        return (answer.data, answer.response)
+    }
+
+    /// `performRequest`, saying whether the ETag store answered it with a 304.
+    private func performRequestAnswer(
+        method: String,
+        url: String,
+        body: Data?,
+        contentType: String?,
+        retryConfig: RetryConfig?,
+        requestOptions: RequestOptions,
+        headers: [String: String]?,
+        streamBody: RequestBody?,
+        cacheMissResponse: Bool,
+        skipAuth: Bool
+    ) async throws -> Answer {
         // Refused caller headers are a usage error before anything is sent.
         // Validated once here; the pages of a walk reuse the verdict.
         try requestOptions.validate()
@@ -433,6 +520,8 @@ package final class HTTPClient: Sendable {
         let isGET = method.uppercased() == "GET"
         let cache = isGET && !skipAuth && requestOptions.allowsETagCache && !Self.carriesIdentityOrValidator(headers)
             ? self.cache : nil
+        // On `request` itself, the redirect base, so a followed hop skips it too.
+        if cache != nil { Self.bypassURLCache(&request) }
 
         // The cache policy's directive goes on before the caller's headers
         // (and an ExecutorRequest's set, which may carry it already), so a
@@ -465,7 +554,7 @@ package final class HTTPClient: Sendable {
             Self.setHeaders(callerHeaders, on: &keyed)
             let storeKey = cache != nil
                 ? Self.cacheKey(url: url, credentialsOf: keyed, authHeaderNames: authHeaderNames) : nil
-            return try cacheOnlyAnswer(storeKey: storeKey, request: keyed, requestOptions: requestOptions)
+            return Answer(try cacheOnlyAnswer(storeKey: storeKey, request: keyed, requestOptions: requestOptions))
         }
 
         // Retry loop
@@ -551,8 +640,12 @@ package final class HTTPClient: Sendable {
                         $0.onRequestEnd(info, result: RequestResult(
                             statusCode: 200, durationMs: durationMs, fromCache: true))
                     }
-                    return notModifiedAnswer(
-                        httpResponse, entry: revalidating, key: cacheKey, cache: cache, requestURL: requestURL)
+                    // A revalidation, for observe's notModified (basecamp-sdk
+                    // SPEC §13 "Reactive reads"). A redirected 304 never gets
+                    // here: it is not answered from the store, so not one.
+                    return Answer(notModifiedAnswer(
+                        httpResponse, entry: revalidating, key: cacheKey, cache: cache, requestURL: requestURL),
+                        notModified: true)
                 }
 
                 // Store a GET's 200 with an ETag; a refusal removes the entry.
@@ -576,7 +669,7 @@ package final class HTTPClient: Sendable {
                 // back as it came, for its caller to map.
                 if statusCode == 504,
                    FizzyError.directivesIncludeOnlyIfCached(outgoing.value(forHTTPHeaderField: "Cache-Control")) {
-                    if cacheMissResponse { return (data, httpResponse) }
+                    if cacheMissResponse { return Answer(data, httpResponse) }
                     throw FizzyError.cacheMiss(message: FizzyError.cacheMissMessage(httpStatus: 504), httpStatus: 504)
                 }
                 if effectiveConfig.retryOn.contains(statusCode), attempt < maxAttempts {
@@ -595,7 +688,7 @@ package final class HTTPClient: Sendable {
                     safeInvokeHooks { $0.onRetry(info, attempt: attempt, error: error, delaySeconds: delaySeconds) }
                     statusRetryDelay = delaySeconds
                 } else {
-                    return (data, httpResponse)
+                    return Answer(data, httpResponse)
                 }
 
             } catch let error as FizzyError {
@@ -677,6 +770,17 @@ package final class HTTPClient: Sendable {
         url: String, requestOptions: RequestOptions = .init(), headers: [String: String]? = nil,
         cacheMissResponse: Bool = false, skipAuth: Bool = false
     ) async throws -> (Data, HTTPURLResponse) {
+        let answer = try await fetchPageAnswer(
+            url: url, requestOptions: requestOptions, headers: headers,
+            cacheMissResponse: cacheMissResponse, skipAuth: skipAuth)
+        return (answer.data, answer.response)
+    }
+
+    /// `fetchPage`, saying whether the ETag store answered it with a 304.
+    private func fetchPageAnswer(
+        url: String, requestOptions: RequestOptions, headers: [String: String]?,
+        cacheMissResponse: Bool, skipAuth: Bool
+    ) async throws -> Answer {
         guard let requestURL = URL(string: url) else {
             throw FizzyError.usage(message: "Invalid pagination URL: \(url)", hint: nil)
         }
@@ -712,12 +816,16 @@ package final class HTTPClient: Sendable {
         let storeKey = usesStore
             ? Self.cacheKey(url: url, credentialsOf: request, authHeaderNames: authHeaderNames) : nil
         if cache != nil, requestOptions[CachePolicy.Key.self] == .cacheOnly {
-            return try cacheOnlyAnswer(storeKey: storeKey, request: request, requestOptions: requestOptions)
+            return Answer(try cacheOnlyAnswer(storeKey: storeKey, request: request, requestOptions: requestOptions))
         }
         let revalidating = storeKey.flatMap { cache?.entry(for: $0) }
         var transportOptions = requestOptions
         let witness = RequestOptions.RedirectWitness()
         transportOptions.redirectWitness = witness
+        if storeKey != nil {
+            Self.bypassURLCache(&sdkRequest)
+            Self.bypassURLCache(&request)
+        }
         if let revalidating, !revalidating.etag.isEmpty {
             sdkRequest.setValue(revalidating.etag, forHTTPHeaderField: "If-None-Match")
             request.setValue(revalidating.etag, forHTTPHeaderField: "If-None-Match")
@@ -759,13 +867,14 @@ package final class HTTPClient: Sendable {
         if let storeKey, let cache {
             let unredirected = Self.isUnredirected(httpResponse, requestURL: requestURL, witness: witness)
             if httpResponse.statusCode == 304, let revalidating, !revalidating.etag.isEmpty, unredirected {
-                return notModifiedAnswer(
-                    httpResponse, entry: revalidating, key: storeKey, cache: cache, requestURL: requestURL)
+                return Answer(notModifiedAnswer(
+                    httpResponse, entry: revalidating, key: storeKey, cache: cache, requestURL: requestURL),
+                    notModified: true)
             }
             storeOrEvict(httpResponse, data, key: storeKey, unredirected: unredirected)
         }
 
-        return (data, httpResponse)
+        return Answer(data, httpResponse)
     }
 
     /// The auth strategy over `request`, or, for a request sent without the

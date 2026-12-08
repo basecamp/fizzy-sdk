@@ -1272,6 +1272,12 @@ func checkAssertion(tc TestCase, a Assertion, result *ExecResult, records []Requ
 				fmt.Printf("    ASSERT FAIL [errorField.retryable]: expected %v, got %v\n", a.Expected, apiErr.Retryable)
 				return assertFail
 			}
+		case "message":
+			// The error's own message, exactly: errorMessage only checks containment.
+			if apiErr.Message != expected {
+				fmt.Printf("    ASSERT FAIL [errorField.message]: expected %q, got %q\n", expected, apiErr.Message)
+				return assertFail
+			}
 		default:
 			fmt.Printf("    ASSERT FAIL [errorField]: unknown field path %q\n", a.Path)
 			return assertFail

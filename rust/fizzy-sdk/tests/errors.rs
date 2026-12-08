@@ -61,15 +61,75 @@ async fn statuses_map_to_the_shared_codes_with_the_request_id_and_body_kept() {
 }
 
 #[tokio::test]
-async fn a_422_carries_the_servers_own_message_as_the_hint() {
+async fn a_422_carries_the_servers_own_message_as_its_message() {
     let server = MockServer::start().await;
     answer(&server, 422, json!({"error": "Name can't be blank"})).await;
 
     let error = account(&server).boards().get("b1").await.unwrap_err();
 
-    assert_eq!(error.message(), "Validation failed");
-    assert_eq!(error.hint(), Some("Name can't be blank"));
-    assert_eq!(error.to_string(), "Validation failed: Name can't be blank");
+    assert_eq!(error.message(), "Name can't be blank");
+    assert_eq!(error.hint(), None);
+    assert_eq!(error.to_string(), "Name can't be blank");
+}
+
+/// The body-to-message table every SDK's unit tests share.
+#[tokio::test]
+async fn a_422_renders_its_body_as_the_other_sdks_do() {
+    let cases = [
+        (
+            r#"{"title":["can't be blank","is too short"],"avatar":["must be a JPEG, PNG, GIF, or WebP image"]}"#,
+            "avatar: must be a JPEG, PNG, GIF, or WebP image; title: can't be blank, is too short",
+        ),
+        (r#"{"error":"Name can't be blank"}"#, "Name can't be blank"),
+        (
+            r#"{"message":"Name can't be blank","name":["blank"]}"#,
+            "Name can't be blank",
+        ),
+        (r#"{"error":"first","message":"second"}"#, "first"),
+        (
+            r#"{"message":["can't be blank"]}"#,
+            "message: can't be blank",
+        ),
+        (r#"{"error":"","name":"is taken"}"#, "name: is taken"),
+        (
+            r#"{"error":3,"title":["a",3],"name":["b",null,""]}"#,
+            "name: b",
+        ),
+        ("", "Validation failed"),
+        ("not json", "Validation failed"),
+        ("{}", "Validation failed"),
+        (r#"{"base":[]}"#, "Validation failed"),
+        (r#"{"count":3}"#, "Validation failed"),
+        ("[]", "Validation failed"),
+        ("null", "Validation failed"),
+    ];
+    for (body, want) in cases {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/999/boards/b1"))
+            .respond_with(ResponseTemplate::new(422).set_body_string(body))
+            .mount(&server)
+            .await;
+
+        let error = account(&server).boards().get("b1").await.unwrap_err();
+
+        assert_eq!(error.code(), ErrorCode::Validation, "{body}");
+        assert_eq!(error.message(), want, "{body}");
+    }
+}
+
+#[tokio::test]
+async fn a_422_message_is_cut_to_the_limit() {
+    let server = MockServer::start().await;
+    answer(&server, 422, json!({"title": ["x".repeat(1000)]})).await;
+
+    let error = account(&server).boards().get("b1").await.unwrap_err();
+
+    assert_eq!(
+        error.message().chars().count(),
+        fizzy_sdk::error::MAX_ERROR_MESSAGE_BYTES
+    );
+    assert!(error.message().ends_with("..."));
 }
 
 #[tokio::test]
