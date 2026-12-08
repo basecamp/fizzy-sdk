@@ -15,10 +15,13 @@
  * per-call request options, forwarded to the one generated call it makes (a caller
  * `Cookie` is refused like any owned header: the flow sends the cookies itself).
  *
- * With an `executor`, every call the flow makes goes through it, as a client's do. The SDK
- * authenticates nothing under an app executor, so the flow hands the executor its own
- * cookie in the {@link ExecutorRequest}'s headers: the pending token on redeem, the session
- * on completeSignup. It is the flow's state, which the app's executor cannot know.
+ * With an `executor`, every call the flow makes goes through it, as a client's do. Sign-in is
+ * pre-authentication bootstrap and carries none of the app's ambient auth: the flow marks
+ * every {@link ExecutorRequest} `skipAuth`, so `defaultExecutor` (or an app executor
+ * honouring the flag) runs no auth strategy on it, and hands the executor its own cookie in
+ * the request's headers: none on createSession, the pending token on redeem, the session on
+ * completeSignup. It is the flow's state, which the app's executor cannot know. Without an
+ * executor, each step's client is built with only the flow's own cookie auth.
  */
 
 import type { AuthStrategy } from "../auth-strategy.js";
@@ -172,26 +175,28 @@ export class MagicLinkFlow {
 
   /**
    * A client for one step: on the SDK's own stack, `auth` sends the step's cookie; under an
-   * app executor, the executor is handed `cookie` in each request's headers instead.
+   * app executor, each request is marked `skipAuth` and handed `cookie` in its headers instead.
    */
   private client(auth: AuthStrategy, cookie?: string): FizzyClient {
     const { executor, ...rest } = this.options;
     if (executor === undefined) return createFizzyClient({ ...rest, auth });
-    return createFizzyClient({ ...rest, executor: cookie === undefined ? executor : flowCookieExecutor(executor, cookie) });
+    return createFizzyClient({ ...rest, executor: flowExecutor(executor, cookie) });
   }
 }
 
 /**
- * Hands the app's executor each request with the flow's `cookie` as its `Cookie` header. A
- * caller Cookie is refused before any request, so none is replaced. A non-function executor
- * is passed through unwrapped, for the client to refuse.
+ * Hands the app's executor each request marked `skipAuth`, with the flow's `cookie` as its
+ * `Cookie` header, or none when the step has none (createSession). A caller Cookie is refused
+ * before any request, so none is replaced. A non-function executor is passed through
+ * unwrapped, for the client to refuse.
  */
-function flowCookieExecutor(app: RequestExecutor, cookie: string): RequestExecutor {
+function flowExecutor(app: RequestExecutor, cookie: string | undefined): RequestExecutor {
   if (typeof app !== "function") return app;
   const execute = (request: ExecutorRequest) => {
     const headers = new Headers(request.headers);
-    headers.set("Cookie", cookie);
-    return app({ ...request, headers });
+    if (cookie === undefined) headers.delete("Cookie");
+    else headers.set("Cookie", cookie);
+    return app({ ...request, headers, skipAuth: true });
   };
   return Object.assign(execute, { supportsUploadProgress: app.supportsUploadProgress === true });
 }
