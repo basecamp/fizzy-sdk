@@ -17,7 +17,7 @@ struct Runner {
                 tokenProvider: StaticTokenProvider(testToken),
                 userAgent: runnerUserAgent,
                 config: FizzyConfig(baseURL: CommandLine.arguments[2]),
-                transport: try! ScriptedTransport(responses: [])
+                transport: try! ScriptedTransport(responses: [], origin: originOf(CommandLine.arguments[2]))
             )
             exit(0)
         }
@@ -119,16 +119,17 @@ struct Runner {
             return .fail("configOverrides.auth \"\(other)\" is not an auth strategy (bearer or cookie)")
         }
 
-        let transport: ScriptedTransport
-        do {
-            transport = try ScriptedTransport(responses: tc.responses)
-        } catch {
-            return .fail("\(error)")
-        }
         // The SDK's own default when the fixture sets none: the fixtures write
         // their Link headers against it, so same-origin links stay same-origin
         // without any rewriting, and the transport never dials anyway.
         let baseURL = tc.configOverrides?.baseUrl ?? FizzyConfig.defaultBaseURL
+
+        let transport: ScriptedTransport
+        do {
+            transport = try ScriptedTransport(responses: tc.responses, origin: originOf(baseURL))
+        } catch {
+            return .fail("\(error)")
+        }
 
         var caughtError: FizzyError?
         var httpStatus: Int?
@@ -255,4 +256,10 @@ private func describeDecodingError(_ error: DecodingError) -> String {
     @unknown default:
         return "\(error)"
     }
+}
+
+/// scheme://host[:port] of a base URL: what `{{origin}}` in a mock body names.
+func originOf(_ baseURL: String) -> String {
+    guard let url = URL(string: baseURL), let scheme = url.scheme, let host = url.host else { return baseURL }
+    return url.port.map { "\(scheme)://\(host):\($0)" } ?? "\(scheme)://\(host)"
 }

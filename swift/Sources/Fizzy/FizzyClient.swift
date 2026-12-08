@@ -136,13 +136,19 @@ public final class FizzyClient: Sendable {
     ///   - config: Configuration options. `enableCache` must be off: the ETag
     ///     cache belongs to the default executor.
     ///   - hooks: Optional observability hooks.
+    ///   - storageTransport: The transport an upload's storage hop rides (the
+    ///     PUT of a file's bytes to its `direct_upload.url`), as given; never
+    ///     the executor, since that PUT is not an API request and carries no
+    ///     credential. Nil: the SDK's own bare session
+    ///     (`Transport/storageTransport`).
     /// - Throws: `FizzyError.usage` when `config.enableCache` is on, or the
     ///   base URL is not HTTPS (localhost aside, or `allowInsecure`).
     public init(
         executor: any RequestExecutor,
         userAgent: String,
         config: FizzyConfig = FizzyConfig(),
-        hooks: (any FizzyHooks)? = nil
+        hooks: (any FizzyHooks)? = nil,
+        storageTransport: (any Transport)? = nil
     ) throws {
         if config.enableCache {
             throw FizzyError.usage(
@@ -162,7 +168,8 @@ public final class FizzyClient: Sendable {
             config: effectiveConfig,
             hooks: effectiveHooks,
             cache: nil,
-            appExecutor: executor
+            appExecutor: executor,
+            storageTransport: storageTransport
         )
     }
 
