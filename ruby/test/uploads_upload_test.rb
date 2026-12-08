@@ -706,17 +706,63 @@ class UploadsUploadTest < Minitest::Test
     assert_empty server.requests
   end
 
-  # A reader whose read fails (or answers +read+) and whose close fails.
-  class Unreadable
-    def initialize(read: nil)
-      @read = read
+  def test_an_empty_source_whose_second_opening_fails_to_close_still_uploads
+    opens = 0
+    closed_with = nil
+    server = same_origin
+    stream = Fizzy::RequestBody.stream(length: 0) do
+      opens += 1
+      opens == 1 ? StringIO.new(+"") : Unreadable.new(eof: true, on_close: -> { closed_with = server.requests.size })
     end
 
-    def read(*)
-      @read || raise(IOError, "not opened for reading")
+    uploaded = client(server).uploads.upload(stream, account_id: "999", filename: "a")
+    assert_equal "signed-123", uploaded.signed_id
+    assert_equal "", server.one("PUT").body
+    assert_equal 0, closed_with, "closed once its end was confirmed, before the create"
+  end
+
+  def test_a_source_whose_sent_opening_fails_to_close_still_uploads
+    opens = 0
+    stream = Fizzy::RequestBody.stream(length: 12) do
+      opens += 1
+      opens == 1 ? StringIO.new(DATA.dup) : Unreadable.new(read: DATA.dup)
+    end
+    server = same_origin
+
+    uploaded = client(server).uploads.upload(stream, account_id: "999", filename: "a")
+    assert_equal "signed-123", uploaded.signed_id
+    assert_equal DATA, server.one("PUT").body
+  end
+
+  def test_a_probe_opening_that_fails_to_close_keeps_the_create_error
+    opens = 0
+    stream = Fizzy::RequestBody.stream(length: 12) do
+      opens += 1
+      opens == 1 ? StringIO.new(DATA.dup) : Unreadable.new(read: DATA.dup)
+    end
+    server = listen { |_| status(422) }
+
+    assert_raises(Fizzy::ValidationError) { client(server).uploads.upload(stream, account_id: "999", filename: "a") }
+  end
+
+  # A reader whose read fails (or answers +read+, or is at its end) and whose close fails.
+  class Unreadable
+    def initialize(read: nil, eof: false, on_close: nil)
+      @read = read && StringIO.new(read)
+      @eof = eof
+      @on_close = on_close
+    end
+
+    def read(*args)
+      if @eof
+        nil
+      else
+        @read ? @read.read(*args) : raise(IOError, "not opened for reading")
+      end
     end
 
     def close
+      @on_close&.call
       raise IOError, "close failed"
     end
   end
