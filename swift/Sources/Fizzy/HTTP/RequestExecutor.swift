@@ -45,9 +45,9 @@ public struct ExecutorRequest: Sendable {
     public let url: URL
     /// The complete header set: `User-Agent`, `Accept`, `Content-Type`
     /// when there is a body, and the caller's validated headers; for a
-    /// `MagicLinkFlow` step, the flow's own `Cookie`. Never `Authorization`:
-    /// the executor authenticates. Set each one; never append to what your own
-    /// stack adds.
+    /// `MagicLinkFlow` step, the flow's own `Cookie` (see `skipAuth`).
+    /// Never `Authorization`: the executor authenticates. Set each one; never
+    /// append to what your own stack adds.
     public let headers: [String: String]
     /// The body, if any. JSON bodies are `.data`.
     public let body: RequestBody?
@@ -56,6 +56,24 @@ public struct ExecutorRequest: Sendable {
     public let idempotent: Bool
     /// The call's options, values untouched.
     public let requestOptions: RequestOptions
+    /// Send this request without the client's authentication: no session
+    /// credential, no token, no cookie but the one in `headers`.
+    ///
+    /// Set on every request a `MagicLinkFlow` sends, which is
+    /// pre-authentication bootstrap: the only credential it carries is the
+    /// flow's own `Cookie` (none when it starts; exactly the
+    /// `pending_authentication_token` cookie when it redeems; the new
+    /// session's cookie when it completes signup). False for every generated
+    /// operation called normally.
+    ///
+    /// `DefaultExecutor` honours it: it runs no auth strategy on any attempt
+    /// or redirect hop, keeps its cookie store and ETag cache out of the
+    /// request, and sends the request's own `Cookie` as given, with every
+    /// other protection unchanged (origin and credential refusals, retry
+    /// policy, redirect guards, hooks). An app executor that does its own
+    /// authentication should honour it the same way: send no session
+    /// credentials of its own, only the headers given.
+    public let skipAuth: Bool
     /// The operation's retry policy, read-only: what the default executor would
     /// do with this request (`maxAttempts` is 1 when a resend is not safe, for
     /// a walk's follow-up page, which the default stack sends once, and when
@@ -88,12 +106,14 @@ public struct ExecutorRequest: Sendable {
         body: RequestBody? = nil,
         idempotent: Bool,
         requestOptions: RequestOptions = .init(),
-        retryPolicy: RetryConfig? = nil
+        retryPolicy: RetryConfig? = nil,
+        skipAuth: Bool = false
     ) {
         self.init(
             operation: operation, method: method, url: url, headers: headers, body: body,
             idempotent: idempotent, requestOptions: requestOptions,
-            kind: .operation(retryConfig: retryPolicy ?? Metadata.retryConfig(for: operation.operation)))
+            kind: .operation(retryConfig: retryPolicy ?? Metadata.retryConfig(for: operation.operation)),
+            skipAuth: skipAuth)
     }
 
     package init(
@@ -104,7 +124,8 @@ public struct ExecutorRequest: Sendable {
         body: RequestBody?,
         idempotent: Bool,
         requestOptions: RequestOptions,
-        kind: Kind
+        kind: Kind,
+        skipAuth: Bool = false
     ) {
         self.operation = operation
         self.method = method
@@ -114,6 +135,7 @@ public struct ExecutorRequest: Sendable {
         self.idempotent = idempotent
         self.requestOptions = requestOptions
         self.kind = kind
+        self.skipAuth = skipAuth
         self.retryPolicy = Self.retryPolicy(kind: kind, idempotent: idempotent)
     }
 
@@ -121,9 +143,18 @@ public struct ExecutorRequest: Sendable {
     package func settingHeader(_ name: String, _ value: String) -> ExecutorRequest {
         var headers = self.headers.filter { $0.key.caseInsensitiveCompare(name) != .orderedSame }
         headers[name] = value
+        return copy(headers: headers, skipAuth: skipAuth)
+    }
+
+    /// A copy marked `skipAuth`, everything else as it was.
+    package func skippingAuth() -> ExecutorRequest {
+        copy(headers: headers, skipAuth: true)
+    }
+
+    private func copy(headers: [String: String], skipAuth: Bool) -> ExecutorRequest {
         var copy = ExecutorRequest(
             operation: operation, method: method, url: url, headers: headers, body: body,
-            idempotent: idempotent, requestOptions: requestOptions, kind: kind)
+            idempotent: idempotent, requestOptions: requestOptions, kind: kind, skipAuth: skipAuth)
         copy.retryPolicy = retryPolicy
         return copy
     }
@@ -291,6 +322,11 @@ public struct RequestBody: Sendable {
 /// credential is fetched. Its ETag cache steps aside for a request whose
 /// headers carry `Authorization`, `Cookie`, `If-None-Match` or
 /// `If-Modified-Since`.
+///
+/// A request marked `ExecutorRequest/skipAuth` (every `MagicLinkFlow` step)
+/// goes without the auth strategy on every attempt and redirect hop, and
+/// without the cookie store and the ETag cache: its own `Cookie`, if any,
+/// is the only credential sent.
 ///
 /// A cache-only read (`Cache-Control: only-if-cached`) the origin answers
 /// with a 504 comes back as that response, status, headers, body and final

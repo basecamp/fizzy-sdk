@@ -138,7 +138,15 @@ let client = try FizzyClient(executor: AppExecutor(), userAgent: "my-app/1.0")
   `FizzyError.cacheMiss`.
 
 - `MagicLinkFlow(userAgent:executor:)` sends the sign-in through an
-  executor too; the flow's cookie rides on each request's `Cookie` header.
+  executor too. Signing in comes before authentication, so each of its
+  requests is marked `ExecutorRequest.skipAuth`, and the flow's own cookie
+  in its `Cookie` header is its only credential: none on `start`, exactly
+  `pending_authentication_token` on `redeem` (a resumed flow's too), the
+  session's on `completeSignup`. A wrapped `DefaultExecutor` runs no auth
+  strategy for such a request, on any attempt or redirect hop, and keeps its
+  cookie store and ETag cache out of it; an app executor that authenticates
+  should honour the flag the same way and send no credential of its own.
+  Every generated operation called normally has `skipAuth` false.
 
 ### Checking an executor
 
