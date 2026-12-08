@@ -21,7 +21,8 @@ module Fizzy
   # network walk would. The files hold response bodies, so their modes keep
   # them private to the user the process runs as, as the Go and Rust stores
   # keep theirs: the directory is created 0700 (and an existing one the
-  # process owns is tightened to 0700), and every entry is created 0600
+  # process owns loses its group and other bits, if it can, keeping the
+  # owner's), and every entry is created 0600
   # before a byte of it is written. Modes are all it sets: an ACL the
   # directory inherits still applies, and on Windows, where modes do not
   # restrict other users, the directory's ACL is what keeps it private.
