@@ -200,6 +200,7 @@ func NewClient(cfg *Config, tokenProvider TokenProvider, opts ...ClientOption) *
 			if len(via) >= 10 {
 				return fmt.Errorf("stopped after 10 redirects")
 			}
+			dropStoreValidator(req, via)
 			return nil
 		},
 	}
@@ -581,7 +582,7 @@ func (c *Client) singleRequest(ctx context.Context, method, url string, body any
 		cacheKey = c.cache.Key(url, "", requestCredential(req))
 		cached = c.cache.Get(cacheKey)
 		if cached != nil && cached.ETag != "" {
-			req.Header.Set("If-None-Match", cached.ETag)
+			req = withStoreValidator(req, cached.ETag)
 			c.logger.Debug("cache conditional request", "etag", cached.ETag)
 		}
 	}
@@ -626,7 +627,9 @@ func (c *Client) mapResponse(method, url string, req *http.Request, resp *http.R
 
 	switch resp.StatusCode {
 	case http.StatusNotModified: // 304
-		if cached != nil {
+		// Only a 304 for the URL the entry was stored under answers from it:
+		// after a redirect it is another resource's, whatever its ETag.
+		if cached != nil && answeredAtRequestURL(req, resp) {
 			c.logger.Debug("cache hit", "status", 304)
 			// A 304 need not repeat Link or X-Total-Count; restore them from the
 			// entry the request revalidated (the 304's own win), and store the
@@ -656,7 +659,7 @@ func (c *Client) mapResponse(method, url string, req *http.Request, resp *http.R
 		}
 
 		// Cache GET responses with ETag
-		if method == "GET" && cacheKey != "" {
+		if method == "GET" && cacheKey != "" && answeredAtRequestURL(req, resp) {
 			if etag := resp.Header.Get("ETag"); etag != "" {
 				_ = c.cache.Put(cacheKey, newCacheEntry(etag, respBody, resp.Header))
 				c.logger.Debug("cache stored", "etag", etag)
