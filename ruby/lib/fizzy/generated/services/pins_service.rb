@@ -12,8 +12,8 @@ module Fizzy
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Hash] response data
       def list(account_id:, request_options: nil)
-        with_operation(service: "pins", operation: "ListPins", is_mutation: false, resource_id: account_id) do
-          http_get("/#{account_id}/my/pins.json", request_options: request_options).json
+        with_operation(service: "pins", operation: "ListPins", is_mutation: false, resource_id: account_id) do |operation|
+          http_get("/#{account_id}/my/pins.json", operation: operation, request_options: request_options).json
         end
       end
     end

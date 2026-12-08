@@ -30,6 +30,10 @@ pub mod cache;
 pub mod client;
 pub mod config;
 pub mod error;
+pub mod executor;
+#[cfg(feature = "executor-conformance")]
+#[cfg_attr(docsrs, doc(cfg(feature = "executor-conformance")))]
+pub mod executor_conformance;
 mod generated;
 pub mod http;
 pub mod magic_link;
@@ -51,6 +55,9 @@ pub use auth::{AuthStrategy, BearerAuth, CookieAuth, NoAuth, StaticTokenProvider
 pub use client::{AccountClient, Client, ClientBuilder, Response, RetryOptions, Scope};
 pub use config::Config;
 pub use error::{Error, ErrorCode};
+pub use executor::{
+    DefaultExecutor, ExecutorError, ExecutorRequest, ExecutorResponse, RequestBody, RequestExecutor,
+};
 pub use http::HttpClient;
 pub use magic_link::MagicLinkFlow;
 pub use operation::Operation;

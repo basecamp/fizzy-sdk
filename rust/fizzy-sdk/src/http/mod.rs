@@ -64,6 +64,34 @@ pub trait HttpClient: Send + Sync {
         let _ = options;
         self.send(request).await
     }
+
+    /// Sends a request whose body is a stream: a file or stream upload handed to the
+    /// default request executor ([`crate::executor::RequestBody`]), with the call's options,
+    /// empty when it carried none. `Content-Length` is already set when the length is
+    /// known. The stream is opened afresh for each request, and reading it is what reports
+    /// upload progress.
+    ///
+    /// The default reads the stream whole and hands the bytes to
+    /// [`HttpClient::send_with_options`] (or [`HttpClient::send`] when the options are
+    /// empty), so an existing implementation keeps working, holding the upload in memory.
+    /// Override it to send the stream as it is read, as [`ReqwestClient`] does. A wrapper
+    /// that delegates to another `HttpClient` should forward this method too.
+    async fn send_stream(
+        &self,
+        request: Request<Body>,
+        options: &RequestOptions,
+    ) -> Result<Response<Body>, Error> {
+        let (parts, body) = request.into_parts();
+        let bytes = body
+            .collect(usize::MAX, || Error::usage("upload body too large to hold"))
+            .await?;
+        let request = Request::from_parts(parts, bytes);
+        if options.is_empty() {
+            self.send(request).await
+        } else {
+            self.send_with_options(request, options).await
+        }
+    }
 }
 
 /// A response body as it arrives, read once.

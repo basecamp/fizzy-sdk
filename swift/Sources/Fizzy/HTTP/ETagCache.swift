@@ -2,6 +2,10 @@ import Foundation
 
 /// In-memory cache for ETag-based HTTP caching.
 ///
+/// Entries are stored under a key the caller builds: `HTTPClient` keys each
+/// by the URL and a hash of the request's credential (`HTTPClient.cacheKey`),
+/// so two identities never share one.
+///
 /// Thread-safe via `NSLock`. Bounded to `maxEntries` to prevent unbounded growth.
 /// When the cache is full, the oldest entry (by insertion order) is evicted (FIFO).
 package final class ETagCache: Sendable {
@@ -25,25 +29,25 @@ package final class ETagCache: Sendable {
         self.maxEntries = maxEntries
     }
 
-    /// Returns the cached ETag for a URL, or nil if not cached.
-    package func etag(for url: String) -> String? {
+    /// Returns the cached ETag for a key, or nil if not cached.
+    package func etag(for key: String) -> String? {
         lock.withLock {
-            entries[url]?.etag
+            entries[key]?.etag
         }
     }
 
-    /// Returns the cached response data for a URL, or nil if not cached.
-    package func data(for url: String) -> Data? {
+    /// Returns the cached response data for a key, or nil if not cached.
+    package func data(for key: String) -> Data? {
         lock.withLock {
-            entries[url]?.data
+            entries[key]?.data
         }
     }
 
-    /// Returns the whole cached entry for a URL (ETag, body and headers as
+    /// Returns the whole cached entry for a key (ETag, body and headers as
     /// one snapshot), or nil if not cached.
-    package func entry(for url: String) -> Entry? {
+    package func entry(for key: String) -> Entry? {
         lock.withLock {
-            entries[url]
+            entries[key]
         }
     }
 
@@ -59,7 +63,7 @@ package final class ETagCache: Sendable {
     /// - Parameter notModifiedValue: the 304's own value for a header name
     ///   (looked up case-insensitively by the caller), or nil.
     package func revalidate(
-        url: String, snapshot: Entry, etag: String?, headerNames: [String],
+        key: String, snapshot: Entry, etag: String?, headerNames: [String],
         notModifiedValue: (String) -> String?
     ) -> Entry {
         var headers: [String: String] = [:]
@@ -72,24 +76,24 @@ package final class ETagCache: Sendable {
         let merged = Entry(etag: freshETag ?? snapshot.etag, data: snapshot.data, headers: headers)
         if merged != snapshot {
             lock.withLock {
-                if entries[url] == snapshot {
-                    entries[url] = merged
+                if entries[key] == snapshot {
+                    entries[key] = merged
                 }
             }
         }
         return merged
     }
 
-    /// Stores a response with its ETag for a URL, plus any headers that
+    /// Stores a response with its ETag under a key, plus any headers that
     /// describe the body (`Link`, `X-Total-Count`) so a 304 that omits them
     /// can still be read as the page it stands for.
-    package func store(url: String, data: Data, etag: String, headers: [String: String] = [:]) {
+    package func store(key: String, data: Data, etag: String, headers: [String: String] = [:]) {
         lock.withLock {
-            let isUpdate = entries[url] != nil
+            let isUpdate = entries[key] != nil
 
             // Remove existing entry from insertion order if updating
             if isUpdate {
-                insertionOrder.removeAll { $0 == url }
+                insertionOrder.removeAll { $0 == key }
             }
 
             // Evict oldest if at capacity (only needed for new entries)
@@ -98,8 +102,8 @@ package final class ETagCache: Sendable {
                 insertionOrder.removeFirst()
             }
 
-            entries[url] = Entry(etag: etag, data: data, headers: headers)
-            insertionOrder.append(url)
+            entries[key] = Entry(etag: etag, data: data, headers: headers)
+            insertionOrder.append(key)
         }
     }
 

@@ -10,7 +10,7 @@ import (
 
 // CreateExport creates an export.
 func (s *AccountService) CreateExport(ctx context.Context) (*generated.AccountExport, *Response, error) {
-	resp, err := s.client.Post(ctx, "/account/exports.json", nil)
+	resp, err := s.client.Post(withOperation(ctx, "CreateAccountExport"), "/account/exports.json", nil)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -23,7 +23,7 @@ func (s *AccountService) CreateExport(ctx context.Context) (*generated.AccountEx
 
 // GetExport returns an export.
 func (s *AccountService) GetExport(ctx context.Context, exportID string) (*generated.AccountExport, *Response, error) {
-	resp, err := s.client.Get(ctx, fmt.Sprintf("/account/exports/%s", exportID))
+	resp, err := s.client.Get(withOperation(ctx, "GetAccountExport"), fmt.Sprintf("/account/exports/%s", exportID))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -36,7 +36,7 @@ func (s *AccountService) GetExport(ctx context.Context, exportID string) (*gener
 
 // GetSettings returns settings.
 func (s *AccountService) GetSettings(ctx context.Context) (*generated.AccountSettings, *Response, error) {
-	resp, err := s.client.Get(ctx, "/account/settings.json")
+	resp, err := s.client.Get(withOperation(ctx, "GetAccountSettings"), "/account/settings.json")
 	if err != nil {
 		return nil, nil, err
 	}
@@ -49,7 +49,7 @@ func (s *AccountService) GetSettings(ctx context.Context) (*generated.AccountSet
 
 // GetJoinCode returns a join code.
 func (s *AccountService) GetJoinCode(ctx context.Context) (*generated.JoinCode, *Response, error) {
-	resp, err := s.client.Get(ctx, "/account/join_code.json")
+	resp, err := s.client.Get(withOperation(ctx, "GetJoinCode"), "/account/join_code.json")
 	if err != nil {
 		return nil, nil, err
 	}
@@ -62,12 +62,12 @@ func (s *AccountService) GetJoinCode(ctx context.Context) (*generated.JoinCode, 
 
 // ResetJoinCode performs the ResetJoinCode operation on an account.
 func (s *AccountService) ResetJoinCode(ctx context.Context) (*Response, error) {
-	return s.client.Delete(WithNoRetry(ctx), "/account/join_code.json")
+	return s.client.Delete(WithNoRetry(withOperation(ctx, "ResetJoinCode")), "/account/join_code.json")
 }
 
 // UpdateEntropy updates an entropy.
 func (s *AccountService) UpdateEntropy(ctx context.Context, req *generated.UpdateAccountEntropyRequest) (*generated.AccountSettings, *Response, error) {
-	resp, err := s.client.Put(ctx, "/account/entropy.json", req)
+	resp, err := s.client.Put(withOperation(ctx, "UpdateAccountEntropy"), "/account/entropy.json", req)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -80,12 +80,12 @@ func (s *AccountService) UpdateEntropy(ctx context.Context, req *generated.Updat
 
 // UpdateSettings updates settings.
 func (s *AccountService) UpdateSettings(ctx context.Context, req *generated.UpdateAccountSettingsRequest) (*Response, error) {
-	resp, err := s.client.Patch(ctx, "/account/settings.json", req)
+	resp, err := s.client.Patch(withOperation(ctx, "UpdateAccountSettings"), "/account/settings.json", req)
 	return resp, err
 }
 
 // UpdateJoinCode updates a join code.
 func (s *AccountService) UpdateJoinCode(ctx context.Context, req *generated.UpdateJoinCodeRequest) (*Response, error) {
-	resp, err := s.client.Patch(ctx, "/account/join_code.json", req)
+	resp, err := s.client.Patch(withOperation(ctx, "UpdateJoinCode"), "/account/join_code.json", req)
 	return resp, err
 }

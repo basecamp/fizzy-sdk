@@ -41,6 +41,7 @@ public final class MagicLinkFlow: @unchecked Sendable {
     private let baseURL: String
     private let userAgent: String
     private let transport: any Transport
+    private let executor: (any RequestExecutor)?
     private let lock = NSLock()
     private var pending: String?
 
@@ -59,6 +60,34 @@ public final class MagicLinkFlow: @unchecked Sendable {
         self.baseURL = baseURL.hasSuffix("/") ? String(baseURL.dropLast()) : baseURL
         self.userAgent = userAgent
         self.transport = transport ?? URLSessionTransport()
+        self.executor = nil
+    }
+
+    /// Creates a MagicLinkFlow whose requests go through `executor`, as a
+    /// `FizzyClient(executor:…)`'s do.
+    ///
+    /// Signing in comes before authentication, so the flow carries none of the
+    /// app's: each `ExecutorRequest` it sends is marked
+    /// `ExecutorRequest/skipAuth`, and its only credential is the flow's own
+    /// cookie in its `Cookie` header (none for `start(emailAddress:)`, the
+    /// pending token for `redeem(code:)`, the session token for
+    /// `completeSignup(fullName:sessionToken:)`), sent as given. A wrapped
+    /// `DefaultExecutor` runs no auth strategy for them; an app executor
+    /// that authenticates should do likewise.
+    ///
+    /// - Parameters:
+    ///   - baseURL: The Fizzy base URL (default: `https://fizzy.do`).
+    ///   - userAgent: Required User-Agent identifying your app.
+    ///   - executor: Sends each of the flow's requests.
+    public init(
+        baseURL: String = FizzyConfig.defaultBaseURL,
+        userAgent: String,
+        executor: any RequestExecutor
+    ) {
+        self.baseURL = baseURL.hasSuffix("/") ? String(baseURL.dropLast()) : baseURL
+        self.userAgent = userAgent
+        self.transport = ExecutorOwnsTransport()
+        self.executor = executor
     }
 
     /// A flow that picks up where another left off, with the pending token that one handed out
@@ -70,6 +99,19 @@ public final class MagicLinkFlow: @unchecked Sendable {
         transport: (any Transport)? = nil
     ) -> MagicLinkFlow {
         let flow = MagicLinkFlow(baseURL: baseURL, userAgent: userAgent, transport: transport)
+        flow.setPending(pendingToken)
+        return flow
+    }
+
+    /// A flow on `executor` that picks up where another left off, with the
+    /// pending token that one handed out through ``pendingToken``.
+    public static func resume(
+        pendingToken: String,
+        baseURL: String = FizzyConfig.defaultBaseURL,
+        userAgent: String,
+        executor: any RequestExecutor
+    ) -> MagicLinkFlow {
+        let flow = MagicLinkFlow(baseURL: baseURL, userAgent: userAgent, executor: executor)
         flow.setPending(pendingToken)
         return flow
     }
@@ -144,9 +186,34 @@ public final class MagicLinkFlow: @unchecked Sendable {
     /// directly rather than through the client's service cache: a cached account holds the
     /// client that holds it, so a client per request would never be freed, and with it the
     /// cookie it signs with.
-    private func sessions(auth: CookieHeaderAuth) -> SessionsService {
-        let client = FizzyClient(auth: auth, userAgent: userAgent, config: FizzyConfig(baseURL: baseURL), transport: transport)
+    private func sessions(auth: CookieHeaderAuth) throws -> SessionsService {
+        let config = FizzyConfig(baseURL: baseURL)
+        let client: FizzyClient
+        if let executor {
+            client = try FizzyClient(
+                executor: FlowExecutor(inner: executor, cookie: auth.cookie), userAgent: userAgent, config: config)
+        } else {
+            client = FizzyClient(auth: auth, userAgent: userAgent, config: config, transport: transport)
+        }
         return SessionsService(accountClient: AccountClient(client: client))
+    }
+}
+
+/// Each request the flow sends through an app executor: marked
+/// `ExecutorRequest/skipAuth`, since the flow is pre-authentication, with the
+/// flow's cookie, when it has one, as the `Cookie` header, encoded as
+/// `CookieHeaderAuth` sends it.
+private struct FlowExecutor: RequestExecutor {
+    let inner: any RequestExecutor
+    let cookie: (name: String, value: String)?
+
+    var supportsUploadProgress: Bool { inner.supportsUploadProgress }
+
+    func execute(_ request: ExecutorRequest) async throws -> ExecutorResponse {
+        let unauthenticated = request.skippingAuth()
+        guard let cookie else { return try await inner.execute(unauthenticated) }
+        return try await inner.execute(
+            unauthenticated.settingHeader("Cookie", "\(cookie.name)=\(CookieHeaderAuth.encode(cookie.value))"))
     }
 }
 

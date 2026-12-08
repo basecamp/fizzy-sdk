@@ -21,6 +21,16 @@ module Fizzy
   #   session = flow.redeem(code: "ABC123")
   #   client = Fizzy.client(auth: Fizzy::CookieAuth.new(session["session_token"]))
   #
+  # @example Through an app executor
+  #   # A sign-in is pre-authentication bootstrap: it must not carry the app's
+  #   # own credential. Every ExecutorRequest the flow builds is marked
+  #   # skip_auth, and carries the flow's own cookie as its only credential:
+  #   # RedeemMagicLink's carries Cookie: pending_authentication_token=<the
+  #   # pending token> (the flow's state, which the executor cannot know);
+  #   # CreateSession's carries none. A DefaultExecutor the app wraps runs no
+  #   # auth strategy for these; an executor doing its own auth should add none.
+  #   flow = Fizzy::MagicLinkFlow.new(executor: my_executor)
+  #
   # @example Finishing in another process
   #   pending = Fizzy::MagicLinkFlow.new.tap { _1.create_session(email_address: email) }.pending_token
   #   # ... later ...
@@ -38,12 +48,16 @@ module Fizzy
     # @param hooks [Hooks, nil] observability hooks
     # @param pending_token [String, nil] the pending token of a sign-in another flow started
     # @param faraday [#call, nil] the app's transport seam, as {Client#initialize} takes it
-    def initialize(base_url: Config::DEFAULT_BASE_URL, hooks: nil, pending_token: nil, faraday: nil)
+    # @param executor [#call, nil] the app's request executor, as {Client#initialize} takes
+    #   it; the flow marks each request it hands it skip_auth and sets the pending cookie in
+    #   it (see the example above)
+    def initialize(base_url: Config::DEFAULT_BASE_URL, hooks: nil, pending_token: nil, faraday: nil, executor: nil)
       @pending_token = pending_token
       @lock = Mutex.new
       @config = Config.new(base_url: base_url)
       @hooks = hooks
       @faraday = faraday
+      @executor = executor
       @client = client_with(PendingCookieAuth.new(nil))
     end
 
@@ -103,8 +117,33 @@ module Fizzy
 
     private
 
+    # On the SDK's own stack, auth_strategy sends the step's cookie and nothing else; under an
+    # app executor, the executor is handed each request marked skip_auth, with that cookie (or
+    # none) in its headers instead.
     def client_with(auth_strategy)
-      Client.new(config: @config, auth_strategy: auth_strategy, hooks: @hooks, faraday: @faraday)
+      executor = @executor && FlowCookieExecutor.new(@executor, auth_strategy.cookie)
+      Client.new(config: @config, auth_strategy: auth_strategy, hooks: @hooks, faraday: @faraday, executor: executor)
+    end
+
+    # Hands the app's executor each request marked +skip_auth+ (send without the client's
+    # auth strategy), with the flow's cookie, when the step has one, as its only +Cookie+
+    # header. A caller Cookie is refused before any request, so none is replaced.
+    # @api private
+    class FlowCookieExecutor
+      def initialize(app, cookie)
+        @app = app
+        @cookie = cookie
+      end
+
+      def call(request)
+        headers = request.headers.reject { |name, _| name.to_s.casecmp?("cookie") }
+        headers = headers.merge("Cookie" => @cookie) if @cookie
+        @app.call(request.with(headers: headers.freeze, skip_auth: true))
+      end
+
+      def supports_upload_progress?
+        Executor.supports_upload_progress?(@app)
+      end
     end
 
     # Sends one pending token, when given one, as the cookie Fizzy reads the pending sign-in
@@ -118,7 +157,12 @@ module Fizzy
       end
 
       def authenticate(headers)
-        headers["Cookie"] = MagicLinkFlow.cookie(PENDING_COOKIE, @token) unless @token.nil? || @token.empty?
+        headers["Cookie"] = cookie if cookie
+      end
+
+      # The +Cookie+ header value carrying the pending token, or nil when there is none.
+      def cookie
+        MagicLinkFlow.cookie(PENDING_COOKIE, @token) unless @token.nil? || @token.empty?
       end
     end
   end

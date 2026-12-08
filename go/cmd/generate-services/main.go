@@ -863,8 +863,10 @@ func generatePageSibling(serviceName string, op ParsedOp) string {
 	if op.NoRetry {
 		buf.WriteString("\tctx = WithNoRetry(ctx)\n")
 	}
-	fmt.Fprintf(&buf, "\treturn readPage(ctx, %s, continuation, func(ctx context.Context) ([]%s, *Response, error) {\n",
-		clientExpr, itemType)
+	// The whole page read is the list operation's, so a continuation request
+	// names it to hooks and an executor as the first page's request does.
+	fmt.Fprintf(&buf, "\treturn readPage(withOperation(ctx, %q), %s, continuation, func(ctx context.Context) ([]%s, *Response, error) {\n",
+		op.OperationID, clientExpr, itemType)
 	fmt.Fprintf(&buf, "\t\treturn s.%s(%s)\n", methodName, strings.Join(callArgs, ", "))
 	buf.WriteString("\t})\n")
 	buf.WriteString("}\n")
@@ -954,7 +956,8 @@ func generatePaginatedListBody(op ParsedOp, fmtStr string, goParams []string) st
 	} else {
 		fmt.Fprintf(&buf, "\tif path == \"\" {\n\t\tpath = %q\n\t}\n", fmtStr)
 	}
-	buf.WriteString("\tresp, err := s.client.Get(ctx, path)\n")
+	// The operation id rides ctx, for an executor (ExecutorRequest.OperationID).
+	fmt.Fprintf(&buf, "\tresp, err := s.client.Get(withOperation(ctx, %q), path)\n", op.OperationID)
 	buf.WriteString("\tif err != nil {\n\t\treturn nil, nil, err\n\t}\n")
 	buf.WriteString(generateUnmarshalReturn(op))
 
@@ -1059,9 +1062,11 @@ func generateMethodBody(op ParsedOp, fmtStr string, hasFormatParams bool, pathPa
 		pathExpr = fmt.Sprintf("%q", fmtStr)
 	}
 
-	ctxArg := "ctx"
+	// The operation id rides ctx, for an executor (ExecutorRequest.OperationID).
+	opCtx := fmt.Sprintf("withOperation(ctx, %q)", op.OperationID)
+	ctxArg := opCtx
 	if op.NoRetry {
-		ctxArg = "WithNoRetry(ctx)"
+		ctxArg = "WithNoRetry(" + opCtx + ")"
 	}
 
 	switch op.HTTPMethod {
@@ -1075,9 +1080,9 @@ func generateMethodBody(op ParsedOp, fmtStr string, hasFormatParams bool, pathPa
 		if op.HasRequestBody {
 			bodyArg = "req"
 		}
-		postCtx := "ctx"
+		postCtx := ctxArg
 		if op.IdempotentPost {
-			postCtx = "WithIdempotent(ctx)"
+			postCtx = "WithIdempotent(" + ctxArg + ")"
 		}
 
 		if returnsData {

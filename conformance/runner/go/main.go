@@ -1226,6 +1226,17 @@ func checkAssertion(tc TestCase, a Assertion, result *ExecResult, records []Requ
 				fmt.Printf("    ASSERT FAIL [errorField.requestId]: expected %q, got %q\n", expected, apiErr.RequestID)
 				return assertFail
 			}
+		case "httpStatus":
+			if want := toInt(a.Expected); apiErr.HTTPStatus != want {
+				fmt.Printf("    ASSERT FAIL [errorField.httpStatus]: expected %d, got %d\n", want, apiErr.HTTPStatus)
+				return assertFail
+			}
+		case "retryable":
+			want, isBool := a.Expected.(bool)
+			if !isBool || apiErr.Retryable != want {
+				fmt.Printf("    ASSERT FAIL [errorField.retryable]: expected %v, got %v\n", a.Expected, apiErr.Retryable)
+				return assertFail
+			}
 		default:
 			fmt.Printf("    ASSERT FAIL [errorField]: unknown field path %q\n", a.Path)
 			return assertFail

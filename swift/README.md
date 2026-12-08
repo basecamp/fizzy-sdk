@@ -69,3 +69,97 @@ an existing `Transport` keeps compiling and ignores the values.
   nothing more sent. A custom `Transport` that
   follows redirects itself gets none of this: it is handed the first request
   only.
+
+## Request executor
+
+To own how requests are sent (your own auth, retry, cache, a shared
+`URLSession`), give the client a `RequestExecutor`:
+
+```swift
+struct AppExecutor: RequestExecutor {
+    func execute(_ request: ExecutorRequest) async throws -> ExecutorResponse {
+        // request.method, .url, .headers (the complete set), .body,
+        // .idempotent, .retryPolicy, .operation, .requestOptions
+        ...
+    }
+}
+
+let client = try FizzyClient(executor: AppExecutor(), userAgent: "my-app/1.0")
+```
+
+- Each request, each page of a walk included, is exactly one `execute`. The
+  SDK does no auth, retry, ETag caching or redirect handling around it, and
+  request hooks fire once per `execute`. `retryPolicy` is advice: an
+  executor that retries should retry only `idempotent` requests, and a
+  follow-up page carries one attempt.
+- `ExecutorRequest.headers` is the whole set to send: set each one, don't
+  append to headers your HTTP stack adds itself. They carry no
+  `Authorization`; the executor adds its own.
+- Return every final response, whatever its status (200 to 599; anything
+  else is `FizzyError.usage`). The SDK maps a non-2xx status to its error as
+  it does for its own stack, and a 504 to a request carrying
+  `Cache-Control: only-if-cached` to `FizzyError.cacheMiss`.
+- Errors you throw reach the caller unchanged, the same instance. Three are
+  read: `ExecutorError.cacheMiss` becomes `FizzyError.cacheMiss` (never
+  retried, exit code 11), `ExecutorError.timedOut` becomes a retryable
+  `FizzyError.network`, and cancellation (`CancellationError`,
+  `URLError.cancelled`) becomes `CancellationError`.
+- A walk's next link or a page read's continuation that names a user or
+  password is refused as `FizzyError.usage` (naming its origin only) before
+  your executor or any hook sees it, as on a client with no executor.
+- `RequestOptions.configure` is refused (there is no `URLRequest`); its
+  `headers` and values reach the executor on the request. A client on an
+  executor refuses `enableCache` at construction: the ETag cache belongs to
+  the default stack.
+- `DefaultExecutor` is the SDK's own stack (auth, retry, ETag cache) as an
+  executor, to wrap rather than replace:
+
+  ```swift
+  let inner = DefaultExecutor(accessToken: token, userAgent: "my-app/1.0")
+  let client = try FizzyClient(executor: Logging(inner), userAgent: "my-app/1.0")
+  ```
+
+  It authenticates only requests on its `FizzyConfig.baseURL` origin: a
+  request a wrapper points anywhere else is `FizzyError.usage` before a
+  credential is fetched or anything is sent. Loopback (localhost, 127.0.0.1,
+  ::1) is the exception, on any port, so the conformance suite below can run
+  against an executor configured for the real API. A same-origin redirect
+  its `URLSessionTransport` follows is rebuilt per hop as on a client with no
+  executor, with the request's whole header set and then `configure`. Its ETag cache, like
+  a client's, keys each entry by the URL and the credential its auth strategy
+  put on the request (`Authorization`, else `Cookie`), so one executor reused
+  across tokens never sends one identity's validator for another or answers
+  it with another's body. The cache steps aside for a request whose headers
+  carry `Authorization`, `Cookie`, `If-None-Match` or `If-Modified-Since`:
+  another identity or the caller's own revalidation, which an entry keyed by
+  the auth strategy's credential must not answer. A cache-only read the
+  origin answers with a 504 comes back from it as that response (status,
+  headers, body, final URL), never retried; a client maps it to
+  `FizzyError.cacheMiss`.
+
+- `MagicLinkFlow(userAgent:executor:)` sends the sign-in through an
+  executor too. Signing in comes before authentication, so each of its
+  requests is marked `ExecutorRequest.skipAuth`, and the flow's own cookie
+  in its `Cookie` header is its only credential: none on `start`, exactly
+  `pending_authentication_token` on `redeem` (a resumed flow's too), the
+  session's on `completeSignup`. A wrapped `DefaultExecutor` runs no auth
+  strategy for such a request, on any attempt or redirect hop, and keeps its
+  cookie store and ETag cache out of it; an app executor that authenticates
+  should honour the flag the same way and send no credential of its own.
+  Every generated operation called normally has `skipAuth` false.
+
+### Checking an executor
+
+The `FizzyExecutorConformance` library runs the contract against your
+executor over a loopback server on 127.0.0.1, with no test framework:
+
+```swift
+import FizzyExecutorConformance
+
+let report = await ExecutorConformance.run(AppExecutor())
+#expect(report.passed, "\(report)")
+```
+
+Its cases: sends-as-given, statuses-pass-through, non-idempotent-once,
+cache-miss, revalidation, streaming-body, cancellation and
+errors-pass-through.

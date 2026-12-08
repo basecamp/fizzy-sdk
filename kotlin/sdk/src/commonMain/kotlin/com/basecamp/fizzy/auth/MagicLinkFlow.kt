@@ -1,14 +1,18 @@
 package com.basecamp.fizzy.auth
 
 import com.basecamp.fizzy.AuthStrategy
+import com.basecamp.fizzy.ExecutorRequest
+import com.basecamp.fizzy.ExecutorResponse
 import com.basecamp.fizzy.FizzyClient
 import com.basecamp.fizzy.FizzyConfig
 import com.basecamp.fizzy.FizzyException
+import com.basecamp.fizzy.RequestExecutor
 import com.basecamp.fizzy.RequestOptions
 import com.basecamp.fizzy.generated.services.CompleteSignupBody
 import com.basecamp.fizzy.generated.services.CreateSessionBody
 import com.basecamp.fizzy.generated.services.RedeemMagicLinkBody
 import com.basecamp.fizzy.generated.sessions
+import com.basecamp.fizzy.refusingUnsendableValue
 import io.ktor.client.engine.*
 import io.ktor.client.request.*
 import io.ktor.http.*
@@ -35,12 +39,24 @@ import kotlin.concurrent.atomics.ExperimentalAtomicApi
  * if (session.requiresSignupCompletion) flow.completeSignup(session.sessionToken, "Ada Lovelace")
  * val client = FizzyClient { auth(CookieAuth(session.sessionToken)) }
  * ```
+ *
+ * The flow is pre-authentication bootstrap and carries no ambient auth. Without
+ * an executor it builds its own clients, whose only credential is the flow's
+ * cookie. With an [executor], every call the flow makes goes through it, as any
+ * operation does, marked [ExecutorRequest.skipAuth]: a [com.basecamp.fizzy.DefaultExecutor]
+ * the app delegates to runs no auth strategy for it, and an app executor that
+ * authenticates should send no session credentials of its own. The flow's own
+ * cookie (none on requestMagicLink, the pending token on redeem, the session on
+ * completeSignup) rides in the [ExecutorRequest]'s headers: it is the flow's
+ * state, which the app's executor cannot know.
  */
 @OptIn(ExperimentalAtomicApi::class)
 class MagicLinkFlow(
     private val baseUrl: String = FizzyConfig.DEFAULT_BASE_URL,
     private val engine: HttpClientEngine? = null,
     pendingToken: String? = null,
+    /** The app's request executor for the flow's calls, or null for the SDK's own stack (with [engine]). */
+    private val executor: RequestExecutor? = null,
 ) {
     private val pending = AtomicReference(pendingToken?.takeIf { it.isNotBlank() })
 
@@ -50,10 +66,55 @@ class MagicLinkFlow(
     /** Starts a sign-in with no cookie: there is no sign-in yet for one to carry. */
     private val client: FizzyClient = client { }
 
-    private fun client(auth: AuthStrategy): FizzyClient = FizzyClient {
+    private fun client(cookie: String? = null, auth: AuthStrategy): FizzyClient = FizzyClient {
         baseUrl = this@MagicLinkFlow.baseUrl
-        engine = this@MagicLinkFlow.engine
-        auth(auth)
+        val appExecutor = this@MagicLinkFlow.executor
+        if (appExecutor != null) {
+            // An engine given beside an executor is passed on, for the builder to refuse.
+            this@MagicLinkFlow.engine?.let { engine = it }
+            executor = FlowExecutor(appExecutor, cookie)
+        } else {
+            engine = this@MagicLinkFlow.engine
+            auth(auth)
+        }
+    }
+
+    /**
+     * Hands the app's executor each request marked [ExecutorRequest.skipAuth],
+     * with the flow's [cookie], when it has one, in its headers. A sign-in is
+     * pre-authentication: the client's own auth must not ride on it, so a
+     * [com.basecamp.fizzy.DefaultExecutor] the app delegates to runs no auth
+     * strategy and sends this cookie alone. A caller Cookie is refused before
+     * any request, so none is replaced.
+     */
+    private class FlowExecutor(private val app: RequestExecutor, private val cookie: String?) : RequestExecutor {
+        override suspend fun execute(request: ExecutorRequest): ExecutorResponse = app.execute(
+            ExecutorRequest(
+                operation = request.operation,
+                method = request.method,
+                url = request.url,
+                headers = if (cookie == null) {
+                    request.headers
+                } else {
+                    // A cookie Ktor cannot send is refused without its value, as a strategy's is.
+                    var headers: Headers = Headers.Empty
+                    refusingUnsendableValue {
+                        headers = Headers.build {
+                            appendAll(request.headers)
+                            set(HttpHeaders.Cookie, cookie)
+                        }
+                    }
+                    headers
+                },
+                body = request.body,
+                idempotent = request.idempotent,
+                requestOptions = request.requestOptions,
+                retryPolicy = request.retryPolicy,
+                skipAuth = true,
+            ),
+        )
+
+        override val supportsUploadProgress: Boolean get() = app.supportsUploadProgress
     }
 
     /**
@@ -111,7 +172,8 @@ class MagicLinkFlow(
             )
         // The cookie is bound to the token read here, so a sign-in that starts or resumes while
         // this one is under way cannot pair this code with another's pending token.
-        val redeemer = client { request -> request.header(HttpHeaders.Cookie, cookie(PENDING_COOKIE, redeeming)) }
+        val pendingCookie = cookie(PENDING_COOKIE, redeeming)
+        val redeemer = client(pendingCookie) { request -> request.header(HttpHeaders.Cookie, pendingCookie) }
         val session = try {
             redeemer.forAccount(ROOT).sessions.redeemMagicLink(RedeemMagicLinkBody(code = code), requestOptions)
         } finally {
@@ -132,7 +194,7 @@ class MagicLinkFlow(
      * @param requestOptions Per-call options for the CompleteSignup call this makes.
      */
     suspend fun completeSignup(sessionToken: String, fullName: String, requestOptions: RequestOptions = RequestOptions.Default) {
-        val signedIn = client(CookieAuth(sessionToken))
+        val signedIn = client("session_token=$sessionToken", CookieAuth(sessionToken))
         try {
             signedIn.forAccount(ROOT).sessions.completeSignup(CompleteSignupBody(fullName = fullName), requestOptions)
         } finally {

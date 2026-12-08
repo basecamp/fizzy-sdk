@@ -1,6 +1,7 @@
 package com.basecamp.fizzy
 
 import com.basecamp.fizzy.http.FizzyHttpClient
+import com.basecamp.fizzy.http.materializerClient
 import io.ktor.client.*
 import io.ktor.client.engine.*
 import io.ktor.client.plugins.HttpRedirect
@@ -58,6 +59,16 @@ class FizzyClientBuilder {
     /** Pre-configured Ktor [HttpClient] to use instead of creating one internally. */
     var httpClient: HttpClient? = null
 
+    /**
+     * The app's request executor (basecamp-sdk SPEC.md §13 "Request
+     * Executor"): every API request goes to it, once per call (per page of a
+     * walk), and the SDK's auth, retry and redirect policy step aside. No token
+     * is needed, and an auth strategy set beside it is never called. Cannot be
+     * combined with [httpClient], [engine] or [enableCache], which belong to
+     * the SDK's own stack ([DefaultExecutor]).
+     */
+    var executor: RequestExecutor? = null
+
     /** Set a static access token. */
     fun accessToken(token: String) {
         tokenProvider = StaticTokenProvider(token)
@@ -81,9 +92,25 @@ class FizzyClientBuilder {
             "Cannot set both httpClient and engine. Use one or the other."
         }
 
+        if (executor != null) {
+            // These configure the SDK's own stack, which an app executor
+            // replaces: refused rather than silently ignored.
+            val conflicts = listOfNotNull(
+                "httpClient".takeIf { httpClient != null },
+                "engine".takeIf { engine != null },
+                "enableCache".takeIf { enableCache },
+            )
+            if (conflicts.isNotEmpty()) {
+                throw FizzyException.Usage(
+                    "An app request executor cannot be combined with ${conflicts.joinToString(", ")}: " +
+                        "those configure the SDK's own stack. Configure them on DefaultExecutor, or in your executor."
+                )
+            }
+        }
+
         val resolvedAuth = authStrategy
             ?: tokenProvider?.let { BearerAuth(it) }
-            ?: throw IllegalArgumentException(
+            ?: if (executor != null) ExecutorOwnsAuth else throw IllegalArgumentException(
                 "Authentication must be configured. Use accessToken(\"token\") or auth(strategy)."
             )
 
@@ -103,7 +130,17 @@ class FizzyClientBuilder {
             }
         }
 
-        return FizzyClient(resolvedAuth, config, hooks, engine, httpClient)
+        return FizzyClient(resolvedAuth, config, hooks, engine, httpClient, executor)
+    }
+}
+
+/**
+ * The auth strategy of a client whose app executor authenticates. The SDK
+ * never calls it there: reaching it is an SDK bug, said loudly.
+ */
+private object ExecutorOwnsAuth : AuthStrategy {
+    override suspend fun authenticate(request: io.ktor.client.request.HttpRequestBuilder) {
+        error("The app request executor authenticates; the SDK does not")
     }
 }
 
@@ -149,6 +186,8 @@ class FizzyClient internal constructor(
     internal val hooks: FizzyHooks,
     engine: HttpClientEngine?,
     externalHttpClient: HttpClient?,
+    /** The app's executor, or null for the SDK's own stack. */
+    executor: RequestExecutor? = null,
 ) {
     /** Whether the SDK created (and therefore owns) the underlying HttpClient. */
     private val ownsHttpClient = externalHttpClient == null
@@ -163,7 +202,9 @@ class FizzyClient internal constructor(
         // A caller's own client is re-wrapped with redirect following off, as the
         // SDK's own is: FizzyHttpClient follows redirects itself, on the API origin
         // only. The wrapper shares the caller's engine, which stays theirs to close.
-        httpClient = externalHttpClient?.let(::wrapCallersClient) ?: if (engine != null) {
+        // Under an app executor nothing is sent here: the client only
+        // materializes the executor's responses.
+        httpClient = if (executor != null) materializerClient() else externalHttpClient?.let(::wrapCallersClient) ?: if (engine != null) {
             HttpClient(engine) { configureClient() }
         } else {
             HttpClient { configureClient() }
@@ -172,7 +213,8 @@ class FizzyClient internal constructor(
         config = config,
         hooks = hooks,
         json = json,
-        requestTimeoutMillis = if (externalHttpClient == null) config.timeout.inWholeMilliseconds else null,
+        requestTimeoutMillis = if (externalHttpClient == null && executor == null) config.timeout.inWholeMilliseconds else null,
+        executor = executor,
     )
 
     /**

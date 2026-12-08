@@ -51,6 +51,9 @@ impl RetryPolicy {
 /// A request the client has not sent yet. Generated service methods build one from a
 /// [`Route`]; [`crate::Client::request`] builds one for anything the model does not cover.
 #[derive(Clone)]
+// Independent per-request switches (idempotent, no_cache, as_given, skip_auth), not states
+// of one machine: an enum would only rename them.
+#[allow(clippy::struct_excessive_bools)]
 pub struct Operation {
     pub(crate) id: Cow<'static, str>,
     pub(crate) info: OperationInfo,
@@ -71,6 +74,15 @@ pub struct Operation {
     /// The call's request options, from the client scope it was started on: sent with every
     /// request it makes, never read for its values.
     pub(crate) options: Carried,
+    /// A request executor's body, kept whole so a file or stream is opened per attempt and
+    /// progress reported; a bytes body is in `body` too. Only the default executor sets it.
+    pub(crate) upload: Option<crate::executor::RequestBody>,
+    /// The headers are sent as given: the default executor's request already carries the
+    /// `User-Agent`, `Accept` and `Content-Type` its client chose.
+    pub(crate) as_given: bool,
+    /// Sent without the client's auth strategy: the request carries only the credentials
+    /// in its own headers. Set by the magic-link flow, which signs in before there are any.
+    pub(crate) skip_auth: bool,
 }
 
 #[derive(Clone)]
@@ -138,6 +150,9 @@ impl Operation {
             no_cache: false,
             missing_query: Vec::new(),
             options: Carried::default(),
+            upload: None,
+            as_given: false,
+            skip_auth: false,
         })
     }
 
@@ -170,6 +185,9 @@ impl Operation {
             no_cache: false,
             missing_query: Vec::new(),
             options: Carried::default(),
+            upload: None,
+            as_given: false,
+            skip_auth: false,
         }
     }
 
@@ -272,6 +290,13 @@ impl Operation {
     /// [`crate::observability::Hooks`].
     pub fn info(&mut self, info: OperationInfo) -> &mut Operation {
         self.info = info;
+        self
+    }
+
+    /// Sends without the client's auth strategy, on every attempt and redirect hop, and
+    /// under an executor through [`crate::ExecutorRequest::skip_auth`].
+    pub(crate) fn skip_auth(&mut self) -> &mut Operation {
+        self.skip_auth = true;
         self
     }
 

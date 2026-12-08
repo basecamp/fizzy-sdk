@@ -525,10 +525,11 @@ end
 # sentinel and a client that records what reached get/post/.../paginate/read_page.
 class FizzyGeneratedRequestOptionsTest < Minitest::Test
   class RecordingClient
-    attr_reader :seen
+    attr_reader :seen, :operations
 
     def initialize
       @seen = []
+      @operations = []
     end
 
     def hooks = Fizzy::NoopHooks.new
@@ -536,19 +537,22 @@ class FizzyGeneratedRequestOptionsTest < Minitest::Test
     Reply = Struct.new(:json)
 
     %i[get post put patch delete post_raw].each do |verb|
-      define_method(verb) do |*_args, request_options: nil, **|
+      define_method(verb) do |*_args, operation: nil, request_options: nil, **|
         @seen << request_options
+        @operations << operation
         Reply.new({})
       end
     end
 
-    def paginate(*, request_options: nil, **)
+    def paginate(*, operation: nil, request_options: nil, **)
       @seen << request_options
+      @operations << operation
       []
     end
 
-    def read_page(*, request_options: nil, **)
+    def read_page(*, operation: nil, request_options: nil, **)
       @seen << request_options
+      @operations << operation
       nil
     end
   end
@@ -571,6 +575,9 @@ class FizzyGeneratedRequestOptionsTest < Minitest::Test
       result.to_a if result.is_a?(Enumerator)
 
       assert_equal [ sentinel ], client.seen.map { |o| o }, "#{klass}##{name} forwards request_options once"
+      operation = client.operations.first
+      assert_kind_of Fizzy::OperationInfo, operation, "#{klass}##{name} names its operation for an app executor"
+      assert_match(/\A[A-Z][A-Za-z]+\z/, operation.operation, "#{klass}##{name} names a canonical operation id")
     end
 
     # The count the handoff reports: every generated method, siblings included.

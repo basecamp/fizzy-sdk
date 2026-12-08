@@ -1,6 +1,7 @@
 package fizzy
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -278,4 +279,34 @@ func revalidated(cached *CacheEntry, notModified http.Header) (http.Header, Cach
 		etag = e
 	}
 	return headers, newCacheEntry(etag, cached.Body, headers)
+}
+
+// sdkValidatorKey marks, in a request's context, the If-None-Match the SDK's
+// ETag store set on it (the caller's own validator is never marked).
+type sdkValidatorKey struct{}
+
+// withStoreValidator makes req conditional on the store's entry for its URL.
+// net/http copies the first request's headers onto every redirect hop, so the
+// mark is what lets CheckRedirect take the store's validator off a hop to
+// another URL: there it names a different resource's entry.
+func withStoreValidator(req *http.Request, etag string) *http.Request {
+	req.Header.Set("If-None-Match", etag)
+	return req.WithContext(context.WithValue(req.Context(), sdkValidatorKey{}, etag))
+}
+
+// dropStoreValidator removes the store's validator from a redirect hop to a URL
+// other than the first request's. A validator the caller set stays: it is the
+// caller's conditional GET, and its 304 is the caller's.
+func dropStoreValidator(req *http.Request, via []*http.Request) {
+	etag, ok := req.Context().Value(sdkValidatorKey{}).(string)
+	if ok && len(via) > 0 && req.URL.String() != via[0].URL.String() && req.Header.Get("If-None-Match") == etag {
+		req.Header.Del("If-None-Match")
+	}
+}
+
+// answeredAtRequestURL reports whether resp answers req's own URL, not one a
+// redirect moved it to. An ETag entry belongs to the URL it was stored under:
+// a 304 answers from it, and a 200 is stored as it, only there.
+func answeredAtRequestURL(req *http.Request, resp *http.Response) bool {
+	return resp.Request == nil || resp.Request.URL == nil || resp.Request.URL.String() == req.URL.String()
 }

@@ -8,6 +8,7 @@ use reqwest::redirect::Policy;
 use crate::client::DEFAULT_TIMEOUT;
 use crate::error::Error;
 use crate::http::{Body, HttpClient, Request, Response};
+use crate::request_options::RequestOptions;
 
 /// The [`HttpClient`] the SDK ships, over [`reqwest`] with rustls and HTTP/2. This is what a
 /// client gets when nothing else is supplied.
@@ -48,6 +49,29 @@ impl Default for ReqwestClient {
 impl HttpClient for ReqwestClient {
     async fn send(&self, request: Request<Bytes>) -> Result<Response<Body>, Error> {
         let request = reqwest::Request::try_from(request).map_err(network)?;
+        self.answer(request).await
+    }
+
+    /// Sends the stream as it is read; the body never sits whole in memory.
+    async fn send_stream(
+        &self,
+        request: Request<Body>,
+        options: &RequestOptions,
+    ) -> Result<Response<Body>, Error> {
+        let _ = options;
+        let (parts, body) = request.into_parts();
+        let url = reqwest::Url::parse(&parts.uri.to_string())
+            .map_err(|error| Error::usage(format!("request URL: {error}")))?;
+        let mut request = reqwest::Request::new(parts.method, url);
+        *request.headers_mut() = parts.headers;
+        *request.version_mut() = parts.version;
+        *request.body_mut() = Some(reqwest::Body::wrap_stream(body.stream));
+        self.answer(request).await
+    }
+}
+
+impl ReqwestClient {
+    async fn answer(&self, request: reqwest::Request) -> Result<Response<Body>, Error> {
         let answered = self.http.execute(request).await.map_err(network)?;
 
         let status = answered.status();
@@ -79,5 +103,9 @@ fn chunks(response: reqwest::Response) -> impl stream::Stream<Item = Result<Byte
 /// own message: the failure ends up in hints and logs, and a signed URL carries its
 /// credential in the query.
 fn network(error: reqwest::Error) -> Error {
-    Error::network(error.without_url())
+    if error.is_timeout() {
+        Error::network_timeout(error.without_url())
+    } else {
+        Error::network(error.without_url())
+    }
 }

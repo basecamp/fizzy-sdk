@@ -64,8 +64,10 @@ impl MagicLinkFlow {
         MagicLinkFlow::from_builder(Client::builder(config))
     }
 
-    /// A flow over a builder of the caller's own — a custom HTTP client, hooks — whose
-    /// credentials are replaced with none.
+    /// A flow over a builder of the caller's own — a custom HTTP client, hooks, a request
+    /// executor — whose credentials are replaced with none. Every request the flow makes sets
+    /// [`crate::ExecutorRequest::skip_auth`], so an executor wrapping a signed-in client's
+    /// [`crate::DefaultExecutor`] adds none of that client's credentials either.
     pub fn from_builder(builder: ClientBuilder) -> Result<MagicLinkFlow, Error> {
         Ok(MagicLinkFlow {
             client: builder.auth_strategy(NoAuth).build()?,
@@ -79,7 +81,19 @@ impl MagicLinkFlow {
         config: Config,
         pending_token: impl Into<SensitiveString>,
     ) -> Result<MagicLinkFlow, Error> {
-        let flow = MagicLinkFlow::new(config)?;
+        MagicLinkFlow::resume_from_builder(Client::builder(config), pending_token)
+    }
+
+    /// [`MagicLinkFlow::resume`] over a builder of the caller's own, as
+    /// [`MagicLinkFlow::from_builder`] is to [`MagicLinkFlow::new`]: a sign-in that finishes
+    /// after a restart keeps its custom HTTP client, hooks or request executor. Under an
+    /// executor, the redeem's `ExecutorRequest` carries the pending cookie from the token
+    /// given here.
+    pub fn resume_from_builder(
+        builder: ClientBuilder,
+        pending_token: impl Into<SensitiveString>,
+    ) -> Result<MagicLinkFlow, Error> {
+        let flow = MagicLinkFlow::from_builder(builder)?;
         *flow
             .pending
             .lock()
@@ -113,6 +127,7 @@ impl MagicLinkFlow {
     ) -> Result<PendingAuthentication, Error> {
         let mut operation = self.client.operation(&routes::CREATE_SESSION, &[])?;
         operation.operation_name("MagicLinkCreateSession");
+        operation.skip_auth();
         operation.json(&CreateSessionRequestContent {
             email_address: SensitiveString::new(email_address),
         })?;
@@ -147,6 +162,7 @@ impl MagicLinkFlow {
         let cookie = crate::auth::cookie_header(PENDING_COOKIE, pending.expose())?;
         let mut operation = self.client.operation(&routes::REDEEM_MAGIC_LINK, &[])?;
         operation.operation_name("MagicLinkRedeem");
+        operation.skip_auth();
         operation.header(COOKIE, cookie);
         operation.json(&RedeemMagicLinkRequestContent {
             code: SensitiveString::from(code),

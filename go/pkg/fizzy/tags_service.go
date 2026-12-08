@@ -12,7 +12,7 @@ func (s *TagsService) List(ctx context.Context, path string) ([]generated.Tag, *
 	if path == "" {
 		path = "/tags.json"
 	}
-	resp, err := s.client.Get(ctx, path)
+	resp, err := s.client.Get(withOperation(ctx, "ListTags"), path)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -39,7 +39,7 @@ func (s *TagsService) ListPage(ctx context.Context, path string, continuation st
 	if err := checkPagePath(path); err != nil {
 		return nil, err
 	}
-	return readPage(ctx, s.client.parent, continuation, func(ctx context.Context) ([]generated.Tag, *Response, error) {
+	return readPage(withOperation(ctx, "ListTags"), s.client.parent, continuation, func(ctx context.Context) ([]generated.Tag, *Response, error) {
 		return s.List(ctx, path)
 	})
 }

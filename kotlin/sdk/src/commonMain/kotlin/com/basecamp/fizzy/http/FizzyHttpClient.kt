@@ -7,7 +7,15 @@ import io.ktor.client.request.*
 import io.ktor.client.statement.*
 import io.ktor.http.*
 import io.ktor.client.plugins.ResponseException
+import io.ktor.client.plugins.onUpload
+import io.ktor.http.content.ByteArrayContent
+import io.ktor.http.content.OutgoingContent
+import io.ktor.utils.io.ByteWriteChannel
+import io.ktor.utils.io.copyTo
 import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.serialization.json.Json
 
 /**
@@ -29,6 +37,12 @@ internal class FizzyHttpClient(
      * [HttpClient], whose budget the SDK does not know.
      */
     private val requestTimeoutMillis: Long? = null,
+    /**
+     * The app's executor (basecamp-sdk SPEC §13 "Request Executor"), or null
+     * for the SDK's own stack. With one, [httpClient] is the materializer and
+     * every request goes to [executor] exactly once, through [executeOnce].
+     */
+    internal val executor: RequestExecutor? = null,
 ) {
     /**
      * Runs the auth strategy on [request]. Ktor refuses a header value carrying a control
@@ -151,6 +165,31 @@ internal class FizzyHttpClient(
         attempt: Int = 1,
         operationName: String? = null,
         requestOptions: RequestOptions = RequestOptions.Default,
+        operation: OperationInfo? = null,
+    ): HttpResponse = if (executor != null) {
+        executeOnce(buildExecutorRequest(
+            operation, operationName, method, url,
+            body?.let { RequestBody.bytes(it.encodeToByteArray(), "application/json") },
+            requestOptions,
+        ))
+    } else {
+        requestRetrying(method, url, attempt, operationName) { request(method, url, body, requestOptions) }
+    }
+
+    /**
+     * One attempt of [send] and the retry decision on its response, shared by
+     * the SDK's own path and [DefaultExecutor]'s. [idempotentOverride] and
+     * [policy] are an [ExecutorRequest]'s word, over the method-and-metadata
+     * rule and the operation's declared policy.
+     */
+    private suspend fun requestRetrying(
+        method: HttpMethod,
+        url: String,
+        attempt: Int,
+        operationName: String?,
+        idempotentOverride: Boolean? = null,
+        policy: RetryPolicy? = null,
+        send: suspend () -> HttpResponse,
     ): HttpResponse {
         val info = RequestInfo(method = method.value, url = url, attempt = attempt)
         hooks.safeOnRequestStart(info)
@@ -158,8 +197,14 @@ internal class FizzyHttpClient(
         val startTime = currentTimeMillis()
         val response: HttpResponse
         try {
-            response = request(method, url, body, requestOptions)
+            response = send()
         } catch (e: CancellationException) {
+            // Cancellation ends the attempt too: one onRequestEnd per start.
+            hooks.safeOnRequestEnd(info, RequestResult(
+                statusCode = 0,
+                duration = (currentTimeMillis() - startTime).millisToDuration(),
+                error = e,
+            ))
             throw e
         } catch (e: CallerCodeFailure) {
             throw callerFailureEnded(info, startTime, e)
@@ -185,6 +230,16 @@ internal class FizzyHttpClient(
                 message = "Network error: ${projected.message}",
                 cause = projected,
             )
+        } catch (e: Throwable) {
+            // An Error from auth, configure or the transport (a selectively
+            // implemented strategy's NotImplementedError) is no transport
+            // failure to project: it ends the attempt and passes as itself.
+            hooks.safeOnRequestEnd(info, RequestResult(
+                statusCode = 0,
+                duration = (currentTimeMillis() - startTime).millisToDuration(),
+                error = e,
+            ))
+            throw e
         }
 
         val duration = currentTimeMillis() - startTime
@@ -199,21 +254,23 @@ internal class FizzyHttpClient(
         // are always retryable, and the per-operation `idempotent` flag can upgrade others.
         val opConfig = operationName?.let { Metadata.operations[it] }
         val opRetry = opConfig?.retry
-        val isRetryable = method in IDEMPOTENT_METHODS || opConfig?.idempotent == true
-        val shouldRetry = config.enableRetry && isRetryable && if (opRetry != null) {
-            status in opRetry.retryOn
-        } else {
-            status in RETRYABLE_STATUS_CODES
-        }
-        val maxAttempts = computeMaxAttempts(config.maxRetries, opRetry?.maxRetries)
-        val baseDelayMs = opRetry?.baseDelayMs ?: config.baseRetryDelay.inWholeMilliseconds
+        val isRetryable = idempotentOverride ?: (method in IDEMPOTENT_METHODS || opConfig?.idempotent == true)
+        val retryOn = policy?.retryOn ?: opRetry?.retryOn ?: RETRYABLE_STATUS_CODES
+        // A 504 answering only-if-cached is RFC 9111's "nothing stored": the
+        // request asked not to reach the origin, so a resend cannot change the
+        // answer. Never retried, whatever the declared set.
+        val cacheMiss = status == 504 && carriesOnlyIfCached(response.request.headers)
+        val shouldRetry = config.enableRetry && isRetryable && !cacheMiss && status in retryOn
+        val maxAttempts = policy?.maxAttempts ?: computeMaxAttempts(config.maxRetries, opRetry?.maxRetries)
+        val baseDelayMs = policy?.baseDelayMs ?: opRetry?.baseDelayMs ?: config.baseRetryDelay.inWholeMilliseconds
+        val backoff = policy?.backoff ?: RetryPolicy.Backoff.from(opRetry?.backoff)
 
         if (shouldRetry && attempt < maxAttempts) {
             val retryAfter = parseRetryAfter(response.headers["Retry-After"])
             val delayMs = if (status == 429 && retryAfter != null) {
                 retryAfter.toLong() * 1000
             } else {
-                calculateBackoffDelay(baseDelayMs, attempt)
+                calculateBackoffDelay(baseDelayMs, attempt, backoff)
             }
 
             hooks.safeOnRetry(info, attempt + 1, FizzyException.Api(
@@ -221,7 +278,7 @@ internal class FizzyHttpClient(
             ), delayMs)
 
             kotlinx.coroutines.delay(delayMs)
-            return requestWithRetry(method, url, body, attempt + 1, operationName, requestOptions)
+            return requestRetrying(method, url, attempt + 1, operationName, idempotentOverride, policy, send)
         }
 
         return response
@@ -264,7 +321,13 @@ internal class FizzyHttpClient(
         contentType: String,
         attempt: Int = 1,
         requestOptions: RequestOptions = RequestOptions.Default,
+        operation: OperationInfo? = null,
     ): HttpResponse {
+        if (executor != null) {
+            return executeOnce(buildExecutorRequest(
+                operation, operation?.operation, method, url, RequestBody.bytes(data, contentType), requestOptions,
+            ))
+        }
         val info = RequestInfo(method = method.value, url = url, attempt = attempt)
         hooks.safeOnRequestStart(info)
 
@@ -273,6 +336,12 @@ internal class FizzyHttpClient(
         try {
             response = requestBinary(method, url, data, contentType, requestOptions)
         } catch (e: CancellationException) {
+            // Cancellation ends the attempt too: one onRequestEnd per start.
+            hooks.safeOnRequestEnd(info, RequestResult(
+                statusCode = 0,
+                duration = (currentTimeMillis() - startTime).millisToDuration(),
+                error = e,
+            ))
             throw e
         } catch (e: CallerCodeFailure) {
             throw callerFailureEnded(info, startTime, e)
@@ -298,6 +367,16 @@ internal class FizzyHttpClient(
                 message = "Network error: ${projected.message}",
                 cause = projected,
             )
+        } catch (e: Throwable) {
+            // An Error from auth, configure or the transport (a selectively
+            // implemented strategy's NotImplementedError) is no transport
+            // failure to project: it ends the attempt and passes as itself.
+            hooks.safeOnRequestEnd(info, RequestResult(
+                statusCode = 0,
+                duration = (currentTimeMillis() - startTime).millisToDuration(),
+                error = e,
+            ))
+            throw e
         }
 
         val duration = currentTimeMillis() - startTime
@@ -323,9 +402,9 @@ internal class FizzyHttpClient(
      * The SDK's own refusals (a configure that moved the origin or method) are
      * [FizzyException.Usage] and pass as they are.
      */
-    private fun applyRequestOptions(builder: HttpRequestBuilder, requestOptions: RequestOptions) {
+    private fun applyRequestOptions(builder: HttpRequestBuilder, requestOptions: RequestOptions, applyHeaders: Boolean = true) {
         try {
-            requestOptions.applyTo(builder)
+            requestOptions.applyTo(builder, applyHeaders)
         } catch (e: CancellationException) {
             throw e
         } catch (e: FizzyException) {
@@ -345,6 +424,296 @@ internal class FizzyHttpClient(
         return failure.cause
     }
 
+    // ------------------------------------------------------------------
+    // Request executor (basecamp-sdk SPEC §13 "Request Executor")
+    // ------------------------------------------------------------------
+
+    /**
+     * Describes one request as the SDK built it: the three descriptive
+     * headers, then the caller's validated headers (which replace a
+     * same-named one). No Authorization, no session Cookie.
+     */
+    internal fun buildExecutorRequest(
+        operation: OperationInfo?,
+        operationName: String?,
+        method: HttpMethod,
+        url: String,
+        body: RequestBody?,
+        requestOptions: RequestOptions,
+    ): ExecutorRequest {
+        val info = operation ?: OperationInfo(
+            service = "",
+            operation = operationName ?: "",
+            resourceType = "",
+            isMutation = method != HttpMethod.Get && method != HttpMethod.Head,
+        )
+        val opConfig = Metadata.operations[info.operation]
+        val headers = HeadersBuilder().apply {
+            set(HttpHeaders.UserAgent, config.userAgent)
+            set(HttpHeaders.Accept, "application/json")
+            if (body != null) set(HttpHeaders.ContentType, body.contentType)
+            for ((name, value) in requestOptions.headers) {
+                names().filter { it.equals(name, ignoreCase = true) }.forEach { remove(it) }
+                set(name, value)
+            }
+        }.build()
+        val idempotent = method in IDEMPOTENT_METHODS || opConfig?.idempotent == true
+        return ExecutorRequest(
+            operation = info,
+            method = method,
+            url = url,
+            headers = headers,
+            body = body,
+            idempotent = idempotent,
+            requestOptions = requestOptions,
+            retryPolicy = retryPolicyFor(opConfig?.retry, idempotent),
+        )
+    }
+
+    /**
+     * The operation's own policy, as the default stack would apply it for this
+     * client: the same per-operation values, the same cap from
+     * [FizzyConfig.maxRetries], and one attempt when the request is not
+     * retry-eligible or retry is off.
+     */
+    private fun retryPolicyFor(opRetry: Metadata.RetryConfig?, idempotent: Boolean): RetryPolicy = RetryPolicy(
+        maxAttempts = if (idempotent && config.enableRetry) {
+            computeMaxAttempts(config.maxRetries, opRetry?.maxRetries)
+        } else {
+            1
+        },
+        retryOn = opRetry?.retryOn ?: RETRYABLE_STATUS_CODES,
+        baseDelayMs = opRetry?.baseDelayMs ?: config.baseRetryDelay.inWholeMilliseconds,
+        backoff = RetryPolicy.Backoff.from(opRetry?.backoff),
+    )
+
+    /**
+     * Hands [request] to the app's [executor] exactly once, whatever comes
+     * back, and maps the outcome: a response of any status is returned for
+     * the caller's status mapping; [ExecutorException.CacheMiss] is
+     * `cache_miss`; [ExecutorException.Timeout] is a retryable `network`
+     * (never resent here); cancellation propagates as is; a [FizzyException]
+     * passes as itself; any other throwable, an [Error] such as
+     * [NotImplementedError] included, is the app's own and reaches the caller,
+     * and onRequestEnd, as the same instance, unwrapped (basecamp-sdk #1172).
+     * Request hooks fire once, with attempt 1, start and end paired whatever is
+     * thrown; onRetry never.
+     */
+    internal suspend fun executeOnce(request: ExecutorRequest): HttpResponse {
+        val executor = checkNotNull(executor) { "executeOnce needs an app executor" }
+        // configure mutates the default stack's native request, which an app
+        // executor never builds: refused before execute.
+        if (request.requestOptions.configure != null) {
+            throw FizzyException.Usage(
+                "Request options configure is not supported with an app request executor; " +
+                    "the executor receives the whole request and the call's options instead"
+            )
+        }
+        requireSameOrigin(request.url)
+
+        val info = RequestInfo(method = request.method.value, url = request.url, attempt = 1)
+        hooks.safeOnRequestStart(info)
+        val startTime = currentTimeMillis()
+        // Cancellation ends the request too: start and end pair once.
+        fun cancelled(e: CancellationException): Nothing {
+            hooks.safeOnRequestEnd(
+                info,
+                RequestResult(statusCode = 0, duration = (currentTimeMillis() - startTime).millisToDuration(), error = e),
+            )
+            throw e
+        }
+
+        val outcome: Any = try {
+            executor.execute(request).let { response ->
+                // A 1xx is an interim answer the executor's stack should have
+                // consumed, and a number outside 100 to 599 is no HTTP status:
+                // either is the executor's defect, refused before any mapping.
+                val finalUrl = response.url
+                when {
+                    response.status !in 200..599 -> FizzyException.Usage(
+                        "The request executor returned status ${response.status}; " +
+                            "an executor returns the final response's status, 200 to 599",
+                    )
+                    // A final URL is where the response came from, an absolute
+                    // URL; empty means none.
+                    !finalUrl.isNullOrEmpty() && parseAbsoluteUrl(finalUrl) == null -> FizzyException.Usage(
+                        "The request executor returned a final URL that is not an absolute URL",
+                    )
+                    else -> response
+                }
+            }
+        } catch (e: TimeoutCancellationException) {
+            // A withTimeout inside the executor that escaped it: the executor
+            // gave up waiting, the caller did not cancel. The caller's own
+            // withTimeout leaves this coroutine inactive, and propagates.
+            if (currentCoroutineContext().isActive) {
+                FizzyException.Network(EXECUTOR_TIMED_OUT, cause = e)
+            } else {
+                cancelled(e)
+            }
+        } catch (e: CancellationException) {
+            cancelled(e)
+        } catch (e: ExecutorException.CacheMiss) {
+            FizzyException.CacheMiss(
+                FizzyException.truncateMessage(e.message ?: "Nothing is cached for this request"),
+                cause = e,
+            )
+        } catch (e: ExecutorException.Timeout) {
+            FizzyException.Network(EXECUTOR_TIMED_OUT, cause = e)
+        } catch (e: Throwable) {
+            // A FizzyException passes as itself (an app executor wrapping
+            // DefaultExecutor); anything else is the app's own failure, passed
+            // as the instance it threw: no network wrapping, no projection.
+            // Throwable, not Exception: an Error (a selectively implemented
+            // executor's NotImplementedError) still ends the request hook it
+            // started. Cancellation is caught above and keeps its own path.
+            e
+        }
+        val duration = (currentTimeMillis() - startTime).millisToDuration()
+        if (outcome is Throwable) {
+            hooks.safeOnRequestEnd(info, RequestResult(statusCode = 0, duration = duration, error = outcome))
+            throw outcome
+        }
+        val response = outcome as ExecutorResponse
+        hooks.safeOnRequestEnd(info, RequestResult(statusCode = response.status, duration = duration))
+        return materialize(request, response)
+    }
+
+    /**
+     * Wraps an [ExecutorResponse] as the [HttpResponse] the service layer
+     * reads, through [httpClient] — here a materializer whose engine sends
+     * nothing and returns the stashed response. Its request carries the URL the
+     * response came from ([ExecutorResponse.url] when the executor followed a
+     * redirect: a walk resolves and validates next links against it) and the
+     * headers the SDK built, so the status mapper can read Cache-Control.
+     */
+    private suspend fun materialize(request: ExecutorRequest, response: ExecutorResponse): HttpResponse =
+        httpClient.request(response.url?.takeIf { it.isNotEmpty() } ?: request.url) {
+            method = request.method
+            request.headers.forEach { name, values ->
+                // The framing headers describe a body this request does not carry.
+                if (MATERIALIZER_DROPPED_HEADERS.none { it.equals(name, ignoreCase = true) }) {
+                    headers.appendAll(name, values)
+                }
+            }
+            attributes.put(MaterializedResponseKey, response)
+        }
+
+    /**
+     * [DefaultExecutor]: today's stack for one [ExecutorRequest] — auth, retry
+     * (honouring [ExecutorRequest.idempotent] and its policy), redirects on the
+     * API origin only, caller values and configure, the Ktor client beneath —
+     * returning the final response read whole.
+     */
+    internal suspend fun executeOnStack(request: ExecutorRequest): ExecutorResponse {
+        requireSameOrigin(request.url)
+        // A hand-built request with no policy gets the operation's declared one.
+        val policy = if (request.retryPolicy === RetryPolicy.OPERATION_DEFAULT) {
+            retryPolicyFor(Metadata.operations[request.operation.operation]?.retry, request.idempotent)
+        } else {
+            request.retryPolicy
+        }
+        val response = requestRetrying(
+            request.method, request.url, 1, request.operation.operation, request.idempotent, policy,
+        ) { sendOnStack(request) }
+        return ExecutorResponse(
+            status = response.status.value,
+            headers = response.headers,
+            body = response.readRawBytes(),
+            url = response.request.url.toString().takeIf { it != request.url },
+        )
+    }
+
+    /**
+     * One attempt of [request] on the Ktor client, in the stack's order:
+     * authentication, the request's headers, the body, then the caller's
+     * values and configure. Each same-origin redirect hop is built afresh.
+     */
+    private suspend fun sendOnStack(request: ExecutorRequest): HttpResponse =
+        followOnOrigin(request.method, request.url) { target ->
+            try {
+                httpClient.request(target) {
+                    this.method = request.method
+                    // A request that skips auth (a MagicLinkFlow's) gets no
+                    // strategy credential on any attempt or hop, so its own
+                    // Cookie, if any, is the only one sent.
+                    if (!request.skipAuth) authenticate(this)
+                    // A credential the auth strategy set (Authorization, Cookie)
+                    // wins over a same-named one the request carries (a hand-built
+                    // or wrapper's credential), as on the SDK's own path, where a
+                    // caller can't send one. Any other header the request carries,
+                    // Accept and User-Agent included, replaces the strategy's on
+                    // every attempt and hop: the request describes itself, and the
+                    // SDK's own path applies the caller's headers after auth (SPEC
+                    // §13 "Order on each request").
+                    // Transport headers (framing, routing) are the transport's,
+                    // whatever the request carries.
+                    val strategyCredentials = headers.names().filter { set ->
+                        RequestOptions.CREDENTIAL_HEADERS.any { it.equals(set, ignoreCase = true) }
+                    }
+                    request.headers.forEach { name, values ->
+                        // The body's own content type is set with it below, and
+                        // Ktor sends it over any the strategy set; the request's
+                        // Content-Type header is never replayed.
+                        if (!name.equals(HttpHeaders.ContentType, ignoreCase = true) &&
+                            strategyCredentials.none { it.equals(name, ignoreCase = true) } &&
+                            RequestOptions.TRANSPORT_HEADERS.none { it.equals(name, ignoreCase = true) }
+                        ) {
+                            headers.remove(name)
+                            headers.appendAll(name, values)
+                        }
+                    }
+                    request.body?.let { setRequestBody(this, it) }
+                    // The caller's headers already sit in request.headers, as the
+                    // executor (or a wrapper of it) left them: applying them again
+                    // would undo a wrapper's replacement. Values and configure only.
+                    applyRequestOptions(this, request.requestOptions, applyHeaders = false)
+                }
+            } catch (e: ResponseException) {
+                e.response
+            }
+        }
+
+    /**
+     * Sets [body] on [builder]: bytes as they are, a file or stream as a
+     * streaming body opened when the engine writes it (so once per attempt),
+     * with Ktor's upload progress forwarded to [RequestBody.onProgress].
+     */
+    private fun setRequestBody(builder: HttpRequestBuilder, body: RequestBody) {
+        // A content type that does not parse is the caller's, refused as usage:
+        // raised inside the attempt it would read as a network error.
+        val contentType = try {
+            ContentType.parse(body.contentType)
+        } catch (e: Exception) {
+            throw FizzyException.Usage(
+                "Request body content type does not parse: " + FizzyException.truncateMessage(body.contentType),
+            )
+        }
+        when (val source = body.source) {
+            is RequestBody.Source.Bytes -> builder.setBody(ByteArrayContent(source.bytes, contentType))
+            else -> builder.setBody(object : OutgoingContent.WriteChannelContent() {
+                override val contentType: ContentType = contentType
+                override val contentLength: Long? = body.length
+                override suspend fun writeTo(channel: ByteWriteChannel) {
+                    body.open().copyTo(channel)
+                }
+            })
+        }
+        body.onProgress?.let { report -> builder.onUpload { sent, total -> report(sent, total) } }
+    }
+
+    /**
+     * Refuses a request off the API origin before it reaches an executor or the
+     * stack: an executor authenticates what it is handed, and the stack would
+     * attach the credential.
+     */
+    private fun requireSameOrigin(url: String) {
+        if (!isSameOrigin(url, config.baseUrl)) {
+            val shown = parseAbsoluteUrl(url)?.let { displayOrigin(url) } ?: "an unparsable URL"
+            throw FizzyException.Usage("Refusing to send a request off the Fizzy origin, to $shown")
+        }
+    }
+
     /**
      * What a caller's `configure` threw while an attempt was being built. Never
      * escapes the retry entry points, which unwrap it to [cause].
@@ -352,6 +721,13 @@ internal class FizzyHttpClient(
     private class CallerCodeFailure(override val cause: Exception) : Exception(cause)
 
     companion object {
+        private const val EXECUTOR_TIMED_OUT = "Network error: the request executor timed out"
+
+        /** Headers the materialized request leaves off: they describe a body it does not carry. */
+        private val MATERIALIZER_DROPPED_HEADERS = listOf(
+            HttpHeaders.ContentType, HttpHeaders.ContentLength, HttpHeaders.TransferEncoding, HttpHeaders.Upgrade,
+        )
+
         /** Statuses a Location rides on. */
         val REDIRECT_STATUS_CODES = setOf(301, 302, 303, 307, 308)
 
@@ -403,8 +779,18 @@ internal class FizzyHttpClient(
         private const val MAX_JITTER_MS = 100L
 
         /** Exponential backoff: base * 2^(attempt-1) + jitter. */
-        internal fun calculateBackoffDelay(baseDelayMs: Long, attempt: Int): Long {
-            val delay = baseDelayMs * (1L shl (attempt - 1))
+        internal fun calculateBackoffDelay(
+            baseDelayMs: Long,
+            attempt: Int,
+            backoff: RetryPolicy.Backoff = RetryPolicy.Backoff.Exponential,
+        ): Long {
+            // The policy's curve: exponential doubles the base (as before
+            // RetryPolicy existed), linear grows by it each retry, constant keeps it.
+            val delay = when (backoff) {
+                RetryPolicy.Backoff.Exponential -> baseDelayMs * (1L shl (attempt - 1))
+                RetryPolicy.Backoff.Linear -> baseDelayMs * attempt
+                RetryPolicy.Backoff.Constant -> baseDelayMs
+            }
             val jitter = (kotlin.random.Random.nextLong(MAX_JITTER_MS))
             return delay + jitter
         }

@@ -52,6 +52,13 @@ public enum FizzyError: Error, Sendable, LocalizedError {
     /// Client usage error (invalid arguments, bad configuration).
     case usage(message: String, hint: String?)
 
+    /// A cache-only read found nothing stored (conformance code `cache_miss`):
+    /// a request executor's `ExecutorError.cacheMiss` (`httpStatus` nil), or
+    /// a 504 answering a request that carried `Cache-Control: only-if-cached`
+    /// (`httpStatus` 504). Not retryable: the same read misses again until
+    /// something stores the response, and the SDK never resends it.
+    case cacheMiss(message: String, httpStatus: Int?)
+
     // MARK: - Computed Properties
 
     /// Whether this error can be retried.
@@ -77,6 +84,7 @@ public enum FizzyError: Error, Sendable, LocalizedError {
         case .ambiguous: nil
         case .network: nil
         case .usage: nil
+        case .cacheMiss(_, let status): status
         }
     }
 
@@ -92,6 +100,7 @@ public enum FizzyError: Error, Sendable, LocalizedError {
         case .api: 7
         case .ambiguous: 8
         case .validation: 9
+        case .cacheMiss: 11
         }
     }
 
@@ -107,6 +116,7 @@ public enum FizzyError: Error, Sendable, LocalizedError {
         case .ambiguous(_, _, let hint): hint
         case .validation(_, _, let hint, _): hint
         case .usage(_, let hint): hint
+        case .cacheMiss: "Nothing is stored for this read; send it without only-if-cached to fetch it"
         }
     }
 
@@ -122,6 +132,7 @@ public enum FizzyError: Error, Sendable, LocalizedError {
         case .ambiguous(let resource, _, _): "Ambiguous \(resource)"
         case .validation(let msg, _, _, _): msg
         case .usage(let msg, _): msg
+        case .cacheMiss(let msg, _): msg
         }
     }
 
@@ -137,6 +148,7 @@ public enum FizzyError: Error, Sendable, LocalizedError {
         case .validation(_, _, _, let id): id
         case .network: nil
         case .usage: nil
+        case .cacheMiss: nil
         }
     }
 
@@ -156,8 +168,15 @@ public enum FizzyError: Error, Sendable, LocalizedError {
         status: Int,
         data: Data?,
         headers: [String: String],
-        requestId: String?
+        requestId: String?,
+        onlyIfCached: Bool = false
     ) -> FizzyError {
+        // RFC 9111 §5.2.1.7: a 504 is the answer to only-if-cached when nothing
+        // is stored. The request asked not to reach the origin, so a resend
+        // cannot change the answer.
+        if status == 504, onlyIfCached {
+            return .cacheMiss(message: cacheMissMessage(httpStatus: 504), httpStatus: 504)
+        }
         let body = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
         let message = truncate(
             (body?["error"] as? String) ?? HTTPURLResponse.localizedString(forStatusCode: status)
@@ -188,6 +207,28 @@ public enum FizzyError: Error, Sendable, LocalizedError {
                 message: message, httpStatus: status,
                 hint: hint, requestId: requestId
             )
+        }
+    }
+
+    /// The message a cache miss carries.
+    static func cacheMissMessage(httpStatus: Int?) -> String {
+        httpStatus.map { "Cache-only read found nothing stored (HTTP \($0) to only-if-cached)" }
+            ?? "Cache-only read found nothing stored"
+    }
+
+    /// Whether a request's headers carry `Cache-Control: only-if-cached`:
+    /// the name compared case-insensitively, directives comma-separated.
+    static func carriesOnlyIfCached(_ headers: [String: String]) -> Bool {
+        headers.contains { name, value in
+            name.caseInsensitiveCompare("Cache-Control") == .orderedSame && directivesIncludeOnlyIfCached(value)
+        }
+    }
+
+    /// Whether a `Cache-Control` value includes the `only-if-cached` directive.
+    static func directivesIncludeOnlyIfCached(_ value: String?) -> Bool {
+        guard let value else { return false }
+        return value.split(separator: ",").contains {
+            $0.trimmingCharacters(in: .whitespaces).lowercased() == "only-if-cached"
         }
     }
 

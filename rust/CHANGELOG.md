@@ -19,6 +19,39 @@ what a Rust consumer needs to know before upgrading.
   are refused as `usage` before anything is sent, as is a `configure` that moves the origin or
   method. `HttpClient` gains `send_with_options`, which defaults to `send`. A call with a caller
   header or `configure` bypasses the `ETag` cache.
+- A request executor: `ClientBuilder::executor` sends every API request through an app's own
+  `RequestExecutor` once, with no credentials, retries, redirects or cache of the SDK's, and maps
+  the answer as the SDK maps its own. `Client::default_executor()` hands out the SDK's stack as a
+  `DefaultExecutor` to wrap. New types: `ExecutorRequest`, `ExecutorResponse`, `ExecutorError`,
+  `RequestBody` (bytes, file or stream, with progress). `Client::supports_upload_progress` says
+  whether progress is reported. `http_client` or `cache` beside an executor is refused at `build`,
+  and a request options `configure` hook is refused under one. The `executor-conformance` feature
+  adds `executor_conformance::run`, the suite an executor is checked against. A call dropped while
+  its executor is running (a `tokio::time::timeout` or `select!`) still fires `on_request_end`,
+  with a cancelled error, so every request start has its end.
+- **Breaking:** an app executor's own error (`ExecutorError::Other`) comes back as a
+  non-retryable `network` error; `Error::executor_error()` returns it as the app raised it.
+- `build` refuses `Config::cache_enabled` beside an executor.
+- `ExecutorRequest::skip_auth`: send without the client's auth strategy. `MagicLinkFlow` sets
+  it on `CreateSession` and the redeem, so under an executor that wraps a signed-in
+  `DefaultExecutor` the flow no longer carries that client's session cookie or bearer token:
+  creating a session sends no credential, and the redeem sends exactly the pending cookie,
+  resumed or not. The default executor honours it on every attempt and redirect hop; an app
+  executor that authenticates should honour it too. `false` for every generated operation.
+- `MagicLinkFlow::resume_from_builder`: resumes a sign-in from a persisted pending token over a
+  builder of the caller's own, so a redeem after a restart goes through its request executor with
+  the pending cookie, as `from_builder` does for a flow started in-process.
+- The default executor applies the request's own headers after auth, on every attempt and
+  same-origin redirect hop.
+- A 504 is `cache_miss` when the final hop's request carried `only-if-cached`.
+- `ErrorCode::CacheMiss` (`cache_miss`, exit 11, `EXIT_CACHE_MISS`): a cache-only read
+  (`Cache-Control: only-if-cached`) that nothing stored could answer. The SDK's own stack sends
+  such a request once, and its 504 is `cache_miss` with the status kept and not retryable.
+  `ErrorCode` is `#[non_exhaustive]`, so a match with a `_` arm keeps compiling.
+- `Error::is_timeout()` tells a transport timeout from other network errors, and
+  `Error::executor_error()` returns an app executor's own error. `HttpClient` gains
+  `send_stream`, defaulting to reading the body whole and calling `send`. The shipped
+  `ReqwestClient` streams it, and reqwest's `stream` feature is now on.
 - A field is an instant (`DateTime`) when `openapi.json` says `format: date-time`,
   not because its name ends in `_at`. Every field that was `DateTime` still is, the
   request bodies' `created_at`/`last_active_at` included: the spec now marks those

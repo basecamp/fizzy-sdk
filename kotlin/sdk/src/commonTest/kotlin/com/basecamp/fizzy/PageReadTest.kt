@@ -187,12 +187,17 @@ class PageReadTest {
     fun aCrossOriginNextLinkIsRefusedAsTheWalkRefusesIt() = runTest {
         val recorded = Recorded()
         val client = mockClient(recorded) {
-            json("[${boardJson(1)}]", "Link" to """<https://evil.example.com/999/boards.json?page=2>; rel="next"""")
+            json("[${boardJson(1)}]", "Link" to """<https://user:pw-s3cret@evil.example.com/999/boards.json?page=2&signature=sig-s3cret>; rel="next"""")
         }
 
         val error = assertFailsWith<FizzyException.Validation> { client.forAccount("999").boards.listPage() }
 
-        assertTrue(error.message!!.startsWith("Cross-origin pagination link rejected: https://evil.example.com/"), error.message)
+        val message = error.message!!
+        assertTrue(message.startsWith("Cross-origin pagination link rejected: https://evil.example.com"), message)
+        // Only the origin: no signed query, path or userinfo reaches the message.
+        assertFalse(message.contains("s3cret"), message)
+        assertFalse(message.contains("/999/boards.json"), message)
+        assertFalse(message.contains("user"), message)
         assertEquals(1, recorded.urls.size)
         client.close()
     }

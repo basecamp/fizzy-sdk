@@ -13,8 +13,8 @@ module Fizzy
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Hash] response data
       def list(account_id:, board_id:, request_options: nil)
-        with_operation(service: "webhooks", operation: "ListWebhooks", is_mutation: false, resource_id: board_id) do
-          http_get("/#{account_id}/boards/#{board_id}/webhooks.json", request_options: request_options).json
+        with_operation(service: "webhooks", operation: "ListWebhooks", is_mutation: false, resource_id: board_id) do |operation|
+          http_get("/#{account_id}/boards/#{board_id}/webhooks.json", operation: operation, request_options: request_options).json
         end
       end
 
@@ -27,8 +27,8 @@ module Fizzy
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Hash] response data
       def create(account_id:, board_id:, name:, url:, subscribed_actions: nil, request_options: nil)
-        with_operation(service: "webhooks", operation: "CreateWebhook", is_mutation: true, resource_id: board_id) do
-          http_post("/#{account_id}/boards/#{board_id}/webhooks.json", body: compact_params(name: name, url: url, subscribed_actions: subscribed_actions), request_options: request_options).json
+        with_operation(service: "webhooks", operation: "CreateWebhook", is_mutation: true, resource_id: board_id) do |operation|
+          http_post("/#{account_id}/boards/#{board_id}/webhooks.json", body: compact_params(name: name, url: url, subscribed_actions: subscribed_actions), operation: operation, request_options: request_options).json
         end
       end
 
@@ -39,8 +39,8 @@ module Fizzy
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Hash] response data
       def get(account_id:, board_id:, webhook_id:, request_options: nil)
-        with_operation(service: "webhooks", operation: "GetWebhook", is_mutation: false, resource_id: webhook_id) do
-          http_get("/#{account_id}/boards/#{board_id}/webhooks/#{webhook_id}", request_options: request_options).json
+        with_operation(service: "webhooks", operation: "GetWebhook", is_mutation: false, resource_id: webhook_id) do |operation|
+          http_get("/#{account_id}/boards/#{board_id}/webhooks/#{webhook_id}", operation: operation, request_options: request_options).json
         end
       end
 
@@ -53,8 +53,8 @@ module Fizzy
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Hash] response data
       def update(account_id:, board_id:, webhook_id:, name: nil, subscribed_actions: nil, request_options: nil)
-        with_operation(service: "webhooks", operation: "UpdateWebhook", is_mutation: true, resource_id: webhook_id) do
-          http_patch("/#{account_id}/boards/#{board_id}/webhooks/#{webhook_id}", body: compact_params(name: name, subscribed_actions: subscribed_actions), request_options: request_options).json
+        with_operation(service: "webhooks", operation: "UpdateWebhook", is_mutation: true, resource_id: webhook_id) do |operation|
+          http_patch("/#{account_id}/boards/#{board_id}/webhooks/#{webhook_id}", body: compact_params(name: name, subscribed_actions: subscribed_actions), operation: operation, request_options: request_options).json
         end
       end
 
@@ -65,8 +65,8 @@ module Fizzy
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
       def delete(account_id:, board_id:, webhook_id:, request_options: nil)
-        with_operation(service: "webhooks", operation: "DeleteWebhook", is_mutation: true, resource_id: webhook_id) do
-          http_delete("/#{account_id}/boards/#{board_id}/webhooks/#{webhook_id}", request_options: request_options)
+        with_operation(service: "webhooks", operation: "DeleteWebhook", is_mutation: true, resource_id: webhook_id) do |operation|
+          http_delete("/#{account_id}/boards/#{board_id}/webhooks/#{webhook_id}", operation: operation, request_options: request_options)
           nil
         end
       end
@@ -78,8 +78,8 @@ module Fizzy
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
       def activate(account_id:, board_id:, webhook_id:, request_options: nil)
-        with_operation(service: "webhooks", operation: "ActivateWebhook", is_mutation: true, resource_id: webhook_id) do
-          http_post("/#{account_id}/boards/#{board_id}/webhooks/#{webhook_id}/activation.json", retryable: true, request_options: request_options)
+        with_operation(service: "webhooks", operation: "ActivateWebhook", is_mutation: true, resource_id: webhook_id) do |operation|
+          http_post("/#{account_id}/boards/#{board_id}/webhooks/#{webhook_id}/activation.json", retryable: true, operation: operation, request_options: request_options)
           nil
         end
       end
@@ -91,8 +91,8 @@ module Fizzy
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Enumerator<Hash>] paginated results
       def list_webhook_deliveries(account_id:, board_id:, webhook_id:, request_options: nil)
-        wrap_paginated(service: "webhooks", operation: "ListWebhookDeliveries", is_mutation: false, resource_id: webhook_id) do
-          paginate("/#{account_id}/boards/#{board_id}/webhooks/#{webhook_id}/deliveries.json", request_options: request_options)
+        wrap_paginated(service: "webhooks", operation: "ListWebhookDeliveries", is_mutation: false, resource_id: webhook_id) do |operation|
+          paginate("/#{account_id}/boards/#{board_id}/webhooks/#{webhook_id}/deliveries.json", operation: operation, request_options: request_options)
         end
       end
 
@@ -113,8 +113,8 @@ module Fizzy
       # @param request_options [Fizzy::RequestOptions, nil] per-call options for the one request
       # @return [Fizzy::Page] this page's items and the continuation for the next one
       def list_webhook_deliveries_page(account_id:, board_id:, webhook_id:, continuation: nil, request_options: nil)
-        with_operation(service: "webhooks", operation: "ListWebhookDeliveries", is_mutation: false, resource_id: webhook_id) do
-          read_page("/#{account_id}/boards/#{board_id}/webhooks/#{webhook_id}/deliveries.json", continuation: continuation, request_options: request_options)
+        with_operation(service: "webhooks", operation: "ListWebhookDeliveries", is_mutation: false, resource_id: webhook_id) do |operation|
+          read_page("/#{account_id}/boards/#{board_id}/webhooks/#{webhook_id}/deliveries.json", continuation: continuation, operation: operation, request_options: request_options)
         end
       end
     end

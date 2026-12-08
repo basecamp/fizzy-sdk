@@ -8,6 +8,46 @@ you upgrade, not after.
 
 # Unreleased
 
+## Request executor
+
+A client can now send every request through an app's **request executor**
+(README, "Request executor"). Clients built without one behave as before, except for
+the cache-miss mapping below.
+
+- **Every SDK: new error code `cache_miss`, exit code 11.** A 504 answering a request
+  that carried `Cache-Control: only-if-cached` is `cache_miss` and is never retried. It
+  used to be a retryable `api_error`. An exhaustive match over the error type needs the
+  new case: Swift `FizzyError.cacheMiss`, Kotlin `FizzyException.CacheMiss`, Rust
+  `ErrorCode::CacheMiss`.
+- **Every SDK: `ExecutorRequest` gains `skipAuth`** (`SkipAuth` in Go, `skip_auth` in Ruby
+  and Rust). `MagicLinkFlow` sets it on every request, and the default executor then sends
+  without its auth strategy. An app executor that adds its own credentials should send
+  none on such a request. Code that builds an `ExecutorRequest` positionally, or matches
+  every field, needs the new field.
+- **Go.** `fizzy.NewClient` panics if `WithExecutor` is given alongside a custom
+  transport or the cache, as it does for other construction errors.
+  `NewMagicLinkFlow` and `ResumeMagicLinkFlow` take an optional `WithMagicLinkExecutor`.
+- **TypeScript.** `createFizzyClient({ executor })` refuses `fetch` and `enableCache` beside
+  it, and a call's `configure` is refused under an executor (the executor owns the native
+  request). `MagicLinkFlowOptions` gains `executor`. A PATCH whose operation is
+  idempotent is now retried by the default executor too, and an executor sees
+  `idempotent: true` for it. A failure to send is a `network` error whose message names
+  only the error's kind and code; its `cause` is no longer the transport's error.
+- **Ruby.** `Fizzy::Client.new(executor:)` refuses `faraday:` beside it. An
+  executor-backed `MagicLinkFlow` now puts `Cookie: pending_authentication_token=…` on
+  RedeemMagicLink itself. An executor that added that cookie should stop. The default
+  executor resends only an idempotent request.
+- **Swift.** `MagicLinkFlow` takes an executor. The default stack sends credentials only
+  to the API origin (loopback excepted), and its ETag cache steps aside for a request that
+  carries its own `Authorization`, `Cookie` or validator, which then gets the raw 304.
+- **Kotlin (binary).** `MagicLinkFlow` gains a trailing `executor` parameter and
+  `requestOptions` on each call. `FizzyClient { executor = … }` refuses `httpClient`,
+  `engine` and `enableCache`. The cross-origin pagination error now names only the
+  link's origin.
+- **Rust (breaking).** `ClientBuilder::executor` refuses a cache. A reqwest timeout is now a
+  retryable `network` error. An app executor's own error comes back as a non-retryable
+  `network` error; read it with `executor_error()`. `on_request_end` fires when an executor call is dropped.
+
 ## Per-call request options
 
 Every generated operation, page sibling and walk takes per-call request options (README,

@@ -18,6 +18,7 @@ package com.basecamp.fizzy
  *         is FizzyException.Api -> println("Server error: ${e.httpStatus}")
  *         is FizzyException.Ambiguous -> println("Ambiguous match")
  *         is FizzyException.Usage -> println("Bad arguments: ${e.message}")
+ *         is FizzyException.CacheMiss -> println("Nothing cached")
  *     }
  * }
  * ```
@@ -122,6 +123,21 @@ sealed class FizzyException(
             "Did you mean: ${matches.joinToString(", ")}" else "Be more specific",
     ) : FizzyException("Ambiguous $resource", CODE_AMBIGUOUS, hint)
 
+    /**
+     * A cache-only read nothing answered: an app executor's
+     * [ExecutorException.CacheMiss] (no status), or a 504 answering a request
+     * that carried `Cache-Control: only-if-cached` (RFC 9111's "nothing
+     * stored"; [httpStatus] 504). Never retryable: retrying a cache-only read
+     * reads the same store.
+     */
+    class CacheMiss(
+        message: String = "Nothing is cached for this request",
+        hint: String? = "Read it without only-if-cached to fetch it",
+        httpStatus: Int? = null,
+        requestId: String? = null,
+        cause: Throwable? = null,
+    ) : FizzyException(message, CODE_CACHE_MISS, hint, httpStatus, false, requestId, cause)
+
     /** Usage error (bad arguments, configuration errors). */
     class Usage(
         message: String,
@@ -138,6 +154,7 @@ sealed class FizzyException(
         const val CODE_VALIDATION = "validation"
         const val CODE_AMBIGUOUS = "ambiguous"
         const val CODE_USAGE = "usage"
+        const val CODE_CACHE_MISS = "cache_miss"
 
         private const val EXIT_OK = 0
         private const val EXIT_USAGE = 1
@@ -149,6 +166,8 @@ sealed class FizzyException(
         private const val EXIT_API = 7
         private const val EXIT_AMBIGUOUS = 8
         private const val EXIT_VALIDATION = 9
+        /** basecamp-sdk's exit code for cache_miss, kept the same here. */
+        private const val EXIT_CACHE_MISS = 11
 
         /** Maps an error code to a CLI exit code. */
         fun exitCodeFor(code: String): Int = when (code) {
@@ -161,6 +180,7 @@ sealed class FizzyException(
             CODE_API -> EXIT_API
             CODE_AMBIGUOUS -> EXIT_AMBIGUOUS
             CODE_VALIDATION -> EXIT_VALIDATION
+            CODE_CACHE_MISS -> EXIT_CACHE_MISS
             else -> EXIT_API
         }
 

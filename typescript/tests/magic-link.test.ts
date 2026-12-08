@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, afterEach } from "vitest";
 import { setupServer } from "msw/node";
 import { http, HttpResponse } from "msw";
 import { MagicLinkFlow, isFizzyError } from "../src/index.js";
+import type { ExecutorRequest, RequestExecutor } from "../src/executor.js";
 
 // Fizzy's contract (SessionsController, Sessions::MagicLinksController, Signups::CompletionsController):
 // POST /session.json {email_address} → 201 {pending_authentication_token};
@@ -133,5 +134,59 @@ describe("MagicLinkFlow", () => {
   it("refuses a plain-HTTP origin other than localhost", async () => {
     const flow = new MagicLinkFlow({ baseUrl: "http://fizzy.example.com" });
     await expect(flow.createSession("ada@example.com")).rejects.toMatchObject({ code: "usage" });
+  });
+});
+
+describe("MagicLinkFlow under an app executor", () => {
+  function recordingExecutor(seen: ExecutorRequest[]): RequestExecutor {
+    return async (request) => {
+      seen.push(request);
+      const path = new URL(request.url).pathname;
+      if (path === "/session.json") {
+        return Response.json({ pending_authentication_token: "pend+1/=" }, { status: 201 });
+      }
+      if (path === "/session/magic_link.json") {
+        return Response.json({ session_token: "st/1=", requires_signup_completion: true });
+      }
+      return new Response(null, { status: 201 });
+    };
+  }
+
+  it("hands the executor the pending cookie on redeem, the session on completeSignup, and nothing on createSession", async () => {
+    const seen: ExecutorRequest[] = [];
+    const flow = new MagicLinkFlow({ baseUrl: BASE_URL, executor: recordingExecutor(seen) });
+
+    await flow.createSession("ada@example.com");
+    const redeemed = await flow.redeem("123456");
+    await flow.completeSignup("Ada Lovelace", redeemed.sessionToken);
+
+    expect(seen.map((r) => r.operation.operation)).toEqual(["CreateSession", "RedeemMagicLink", "CompleteSignup"]);
+    expect(seen[0]!.headers.get("Cookie")).toBeNull();
+    expect(seen[0]!.headers.get("Authorization")).toBeNull();
+    expect(seen[1]!.headers.get("Cookie")).toBe("pending_authentication_token=pend%2B1%2F%3D");
+    expect(seen[1]!.headers.get("Authorization")).toBeNull();
+    expect(seen[2]!.headers.get("Cookie")).toBe("session_token=st%2F1%3D");
+    expect(flow.pendingToken).toBeUndefined();
+  });
+
+  it("sends a resumed flow's pending cookie", async () => {
+    const seen: ExecutorRequest[] = [];
+    const flow = MagicLinkFlow.resume("resumed", { baseUrl: BASE_URL, executor: recordingExecutor(seen) });
+
+    await flow.redeem("123456");
+
+    expect(seen).toHaveLength(1);
+    expect(seen[0]!.headers.get("Cookie")).toBe("pending_authentication_token=resumed");
+  });
+
+  it("refuses a caller Cookie before the executor is called", async () => {
+    const seen: ExecutorRequest[] = [];
+    const flow = MagicLinkFlow.resume("resumed", { baseUrl: BASE_URL, executor: recordingExecutor(seen) });
+
+    const error = await flow.redeem("123456", { headers: { Cookie: "session_token=theirs" } }).catch((e: unknown) => e);
+
+    expect(isFizzyError(error) && error.code).toBe("usage");
+    expect(seen).toHaveLength(0);
+    expect(flow.pendingToken).toBe("resumed");
   });
 });

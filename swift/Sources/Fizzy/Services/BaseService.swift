@@ -58,20 +58,11 @@ open class BaseService: @unchecked Sendable {
             }
             let url = accountClient.baseURL + path
 
-            let (data, response) = try await accountClient.httpClient.performRequest(
-                method: method, url: url, body: bodyData, contentType: contentType, retryConfig: retryConfig,
-                requestOptions: requestOptions
-            )
+            let (data, _) = try await send(
+                info, method: method, url: url, body: bodyData, contentType: contentType,
+                retryConfig: retryConfig, requestOptions: requestOptions)
 
             let durationMs = millisSince(startTime)
-
-            guard response.statusCode >= 200 && response.statusCode < 300 else {
-                throw FizzyError.fromHTTPResponse(
-                    status: response.statusCode, data: data,
-                    headers: response.allHeaderFields as? [String: String] ?? [:],
-                    requestId: response.value(forHTTPHeaderField: "X-Request-Id")
-                )
-            }
 
             let decoded = try Self.decoder.decode(T.self, from: data)
             safeInvokeHooks { $0.onOperationEnd(info, result: OperationResult(durationMs: durationMs)) }
@@ -115,20 +106,11 @@ open class BaseService: @unchecked Sendable {
             }
             let url = accountClient.baseURL + path
 
-            let (data, response) = try await accountClient.httpClient.performRequest(
-                method: method, url: url, body: bodyData, contentType: contentType, retryConfig: retryConfig,
-                requestOptions: requestOptions
-            )
+            let (data, _) = try await send(
+                info, method: method, url: url, body: bodyData, contentType: contentType,
+                retryConfig: retryConfig, requestOptions: requestOptions)
 
             let durationMs = millisSince(startTime)
-
-            guard response.statusCode >= 200 && response.statusCode < 300 else {
-                throw FizzyError.fromHTTPResponse(
-                    status: response.statusCode, data: data,
-                    headers: response.allHeaderFields as? [String: String] ?? [:],
-                    requestId: response.value(forHTTPHeaderField: "X-Request-Id")
-                )
-            }
 
             safeInvokeHooks { $0.onOperationEnd(info, result: OperationResult(durationMs: durationMs)) }
         } catch {
@@ -165,7 +147,7 @@ open class BaseService: @unchecked Sendable {
 
         do {
             let urlString = firstPageURL(path, queryItems: queryItems)
-            let (data, response) = try await getPage(url: urlString, retryConfig: retryConfig, requestOptions: requestOptions)
+            let (data, response) = try await getPage(info, url: urlString, retryConfig: retryConfig, requestOptions: requestOptions)
 
             let firstPageItems = try Self.decoder.decode([T].self, from: data)
             let maxItems = paginationOpts?.maxItems
@@ -184,6 +166,7 @@ open class BaseService: @unchecked Sendable {
 
             // Follow pagination
             let (allItems, truncated) = try await followPagination(
+                info,
                 initialURL: urlString,
                 initialResponse: response,
                 firstPageItems: firstPageItems,
@@ -259,7 +242,7 @@ open class BaseService: @unchecked Sendable {
                 }
                 url = firstPageURL(path, queryItems: queryItems)
             }
-            let (data, response) = try await getPage(url: url, retryConfig: retryConfig, requestOptions: requestOptions)
+            let (data, response) = try await getPage(info, url: url, retryConfig: retryConfig, requestOptions: requestOptions)
             let items = try Self.decoder.decode([T].self, from: data)
             let page = Page(
                 items,
@@ -300,6 +283,7 @@ open class BaseService: @unchecked Sendable {
                 message: "Page continuation must be an absolute URL",
                 hint: "Pass the `next` string of a page this operation returned.")
         }
+        try Self.refuseUserinfo(continuation, "Page continuation")
         guard isSameOrigin(continuation, accountClient.baseURL) else {
             let origin = "\(scheme)://\(host)" + (url.port.map { ":\($0)" } ?? "")
             throw FizzyError.usage(
@@ -344,18 +328,28 @@ open class BaseService: @unchecked Sendable {
     /// request hooks, the operation's retry policy) with the non-2xx mapping
     /// applied. Shared by the walk's first page and every page read.
     private func getPage(
-        url: String, retryConfig: RetryConfig?, requestOptions: RequestOptions
+        _ info: OperationInfo, url: String, retryConfig: RetryConfig?, requestOptions: RequestOptions
     ) async throws -> (Data, HTTPURLResponse) {
-        let (data, response) = try await accountClient.httpClient.performRequest(
-            method: "GET", url: url, retryConfig: retryConfig, requestOptions: requestOptions
-        )
+        try await send(
+            info, method: "GET", url: url, body: nil, contentType: nil,
+            retryConfig: retryConfig, requestOptions: requestOptions)
+    }
 
+    /// One operation request through the client's executor (the app's, or
+    /// the default stack), with the non-2xx mapping applied.
+    private func send(
+        _ info: OperationInfo, method: String, url: String, body: Data?, contentType: String?,
+        retryConfig: RetryConfig?, requestOptions: RequestOptions
+    ) async throws -> (Data, HTTPURLResponse) {
+        let httpClient = accountClient.httpClient
+        let request = try httpClient.makeRequest(
+            info, method: method, url: url,
+            body: body.map { RequestBody.data($0, contentType: contentType ?? "application/json") },
+            idempotent: Metadata.isIdempotent(for: info.operation),
+            requestOptions: requestOptions, kind: .operation(retryConfig: retryConfig))
+        let (data, response) = try await httpClient.send(request)
         guard response.statusCode >= 200 && response.statusCode < 300 else {
-            throw FizzyError.fromHTTPResponse(
-                status: response.statusCode, data: data,
-                headers: response.allHeaderFields as? [String: String] ?? [:],
-                requestId: response.value(forHTTPHeaderField: "X-Request-Id")
-            )
+            throw Self.httpError(data, response, request)
         }
         return (data, response)
     }
@@ -375,6 +369,10 @@ open class BaseService: @unchecked Sendable {
 
         let nextURL = resolveURL(base: response.url?.absoluteString ?? requestURL, target: rawNextURL)
 
+        // Checked on the resolved URL (a relative link inherits the base's
+        // userinfo) and before the origin check, whose message quotes it.
+        try Self.refuseUserinfo(nextURL, "Pagination Link header")
+
         // Validate same-origin to prevent SSRF / token leakage
         guard isSameOrigin(nextURL, requestURL) else {
             throw FizzyError.api(
@@ -385,7 +383,22 @@ open class BaseService: @unchecked Sendable {
         return nextURL
     }
 
+    /// Refuses a next link or continuation naming a user or password, as
+    /// `usage`, before an executor, the transport or a request hook sees it.
+    /// It can pass the origin and path checks, and an app executor's HTTP
+    /// stack may turn its userinfo into credentials of its own. The refusal
+    /// names the origin only: never the userinfo, path or query.
+    private static func refuseUserinfo(_ url: String, _ what: String) throws {
+        if carriesUserinfo(url) {
+            let origin = URL(string: url).map(HTTPClient.origin(of:)) ?? "(unparseable)"
+            throw FizzyError.usage(
+                message: "\(what) carries credentials (userinfo), refused: \(origin)",
+                hint: "A page URL never carries a user or password; the client authenticates each request.")
+        }
+    }
+
     private func followPagination<T: Decodable>(
+        _ info: OperationInfo,
         initialURL: String,
         initialResponse: HTTPURLResponse,
         firstPageItems: [T],
@@ -401,14 +414,15 @@ open class BaseService: @unchecked Sendable {
                 break
             }
 
-            let (data, nextResponse) = try await accountClient.httpClient.fetchPage(url: nextURL, requestOptions: requestOptions)
+            // A follow-up page is the SDK's request, sent once, through the
+            // same executor as the first.
+            let pageRequest = try accountClient.httpClient.makeRequest(
+                info, method: "GET", url: nextURL, idempotent: true,
+                requestOptions: requestOptions, kind: .page)
+            let (data, nextResponse) = try await accountClient.httpClient.send(pageRequest)
 
             guard nextResponse.statusCode >= 200 && nextResponse.statusCode < 300 else {
-                throw FizzyError.fromHTTPResponse(
-                    status: nextResponse.statusCode, data: data,
-                    headers: nextResponse.allHeaderFields as? [String: String] ?? [:],
-                    requestId: nextResponse.value(forHTTPHeaderField: "X-Request-Id")
-                )
+                throw Self.httpError(data, nextResponse, pageRequest)
             }
 
             let pageItems = try Self.decoder.decode([T].self, from: data)
@@ -425,6 +439,20 @@ open class BaseService: @unchecked Sendable {
         // If we hit the page cap and there's still a next link, results are truncated
         let hasMore = parseNextLink(response.value(forHTTPHeaderField: "Link")) != nil
         return (allItems, hasMore)
+    }
+
+    /// The error for a non-2xx response to a request this call made: one
+    /// mapping for operations, page reads and every page of a walk, whichever
+    /// executor sent it. A 504 is a cache miss when the request carried
+    /// `Cache-Control: only-if-cached`, read from its headers only without
+    /// `configure` (with it, the default stack has already mapped the 504
+    /// from the request as sent).
+    static func httpError(_ data: Data, _ response: HTTPURLResponse, _ request: ExecutorRequest) -> FizzyError {
+        FizzyError.fromHTTPResponse(
+            status: response.statusCode, data: data,
+            headers: response.allHeaderFields as? [String: String] ?? [:],
+            requestId: response.value(forHTTPHeaderField: "X-Request-Id"),
+            onlyIfCached: request.requestOptions.configure == nil && FizzyError.carriesOnlyIfCached(request.headers))
     }
 
     // MARK: - Shared Coders

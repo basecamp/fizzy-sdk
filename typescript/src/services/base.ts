@@ -14,6 +14,7 @@ import { ListResult, makePage, parseOptionalTotalCount, type Page, type Paginati
 import { parseNextLink, resolveNextLink, isSameOrigin } from "../pagination-utils.js";
 import type { WirePaths } from "../wire-paths.js";
 import type createClient from "openapi-fetch";
+import { usesExecutor } from "../executor.js";
 import {
   isSdkClient,
   needsSdkClient,
@@ -182,7 +183,7 @@ export abstract class BaseService {
    * openapi-fetch client the global fetch with the call's signal (the only
    * option such a client accepts).
    */
-  protected readonly fetchPage: (url: string, requestOptions?: RequestOptions) => Promise<Response>;
+  protected readonly fetchPage: (url: string, requestOptions?: RequestOptions, operation?: OperationInfo) => Promise<Response>;
 
   /**
    * The client's configured base URL. A page sibling checks a caller-held
@@ -194,13 +195,21 @@ export abstract class BaseService {
   constructor(
     client: RawClient,
     hooks?: FizzyHooks,
-    fetchPage?: (url: string, requestOptions?: RequestOptions) => Promise<Response>,
+    fetchPage?: (url: string, requestOptions?: RequestOptions, operation?: OperationInfo) => Promise<Response>,
     baseUrl?: string,
   ) {
     this.client = client;
     this.hooks = hooks;
     this.fetchPage = fetchPage ?? clientFetchPage(client) ?? bareFetchPage;
     this.baseUrl = baseUrl;
+  }
+
+  /**
+   * The operation to bind to each request a call makes: only on a client
+   * built on an executor, which hands it over as `ExecutorRequest.operation`.
+   */
+  private boundOperation(info: OperationInfo): OperationInfo | undefined {
+    return usesExecutor(this.client) ? info : undefined;
   }
 
   /**
@@ -243,7 +252,7 @@ export abstract class BaseService {
     try { this.hooks?.onOperationStart?.(info); } catch { /* hooks must not interrupt */ }
 
     try {
-      const { data, error, response } = await fn(requestCallInit(requestOptions));
+      const { data, error, response } = await fn(requestCallInit(requestOptions, this.boundOperation(info)));
       result.durationMs = Math.round(performance.now() - start);
 
       if (!response.ok || error) {
@@ -290,7 +299,7 @@ export abstract class BaseService {
     try { this.hooks?.onOperationStart?.(info); } catch { /* hooks must not interrupt */ }
 
     try {
-      const { data, error, response } = await fn({ ...requestCallInit(requestOptions), Request: firstRequest.Request });
+      const { data, error, response } = await fn({ ...requestCallInit(requestOptions, this.boundOperation(info)), Request: firstRequest.Request });
       result.durationMs = Math.round(performance.now() - start);
 
       if (!response.ok || error) {
@@ -315,6 +324,7 @@ export abstract class BaseService {
         firstPageItems,
         maxItems,
         requestOptions,
+        this.boundOperation(info),
       );
 
       result.durationMs = Math.round(performance.now() - start);
@@ -385,7 +395,7 @@ export abstract class BaseService {
     // no url (see requestUrlRecorder).
     const requested = requestUrlRecorder();
     const init: PageRequestInit & RequestCallInit = {
-      ...requestCallInit(requestOptions),
+      ...requestCallInit(requestOptions, this.boundOperation(info)),
       Request: requested.Request,
     };
     const send = target
@@ -462,6 +472,7 @@ export abstract class BaseService {
     firstPageItems: T[],
     maxItems: number | undefined,
     requestOptions: RequestOptions | undefined,
+    operation: OperationInfo | undefined,
   ): Promise<{ items: T[]; truncated: boolean }> {
     const allItems = [...firstPageItems];
     let response = initialResponse;
@@ -483,9 +494,12 @@ export abstract class BaseService {
       if (!link || !link.sameOrigin) break;
       requestedUrl = link.url;
 
-      // Each page carries the call's options (an option-less call passes none,
+      // Each page carries the call's options, and on an executor client its
+      // operation (an option-less call on the default stack passes neither,
       // so a fetchPage of one argument is still called as it always was).
-      response = requestOptions ? await this.fetchPage(link.url, requestOptions) : await this.fetchPage(link.url);
+      response = requestOptions || operation
+        ? await this.fetchPage(link.url, requestOptions, operation)
+        : await this.fetchPage(link.url);
 
       if (!response.ok) {
         throw await errorFromResponse(response, response.headers.get("X-Request-Id") ?? undefined);
@@ -512,7 +526,7 @@ export abstract class BaseService {
   }
 }
 
-type FetchPage = (url: string, requestOptions?: RequestOptions) => Promise<Response>;
+type FetchPage = (url: string, requestOptions?: RequestOptions, operation?: OperationInfo) => Promise<Response>;
 
 /**
  * The follow-up page fetch of the client `client` belongs to, for a service

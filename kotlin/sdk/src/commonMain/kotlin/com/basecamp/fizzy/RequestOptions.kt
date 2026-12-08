@@ -190,6 +190,13 @@ class RequestOptions private constructor(
         internal val OWNED_HEADERS = listOf("Authorization", "Cookie", "User-Agent", "Accept", "Content-Type")
 
         /**
+         * The owned headers that carry credentials: the auth strategy's to set.
+         * The other owned headers describe the request, so on the default
+         * executor's stack an executor request's own go back on over a strategy's.
+         */
+        internal val CREDENTIAL_HEADERS = listOf("Authorization", "Cookie")
+
+        /**
          * SPEC §13 "Transport headers": framing and routing are the
          * transport's. One list in every SDK, whatever a given engine would
          * let through: one that refuses a name mid-send fails as a network

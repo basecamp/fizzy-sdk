@@ -123,6 +123,7 @@ develop loop.
 | Structured errors | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | Circuit breaker | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | Per-call request options | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Request executor | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 
 ## Single-page reads
 
@@ -195,8 +196,8 @@ END
   URL's path as its parser reports it, percent-encoding kept. The path is all an SDK
   can see: two people on one account share every path, so a caller that persists
   continuations keys them by identity, operation and path parameters, as it keys the
-  pages themselves. Known limitation: a page that answered from another path after a
-  redirect hands out a continuation on that path, which the original parameters then
+  pages themselves. Known limitation: a page that answered from another path, after a
+  redirect or a request options `configure` that moved the path, hands out a continuation on that path, which the original parameters then
   refuse, so such an endpoint can be read past its first page only by its walk.
   Fizzy does not redirect API reads. Walks are unaffected: they follow their own next
   links through step 5, never step 2.
@@ -286,6 +287,71 @@ That header is what proves the value reached the transport on each request.
 
 The same contract, with the same names, is in basecamp-sdk's SPEC.md §13 "Per-Call
 Request Options". Fizzy's one difference is that `Cookie` is owned.
+
+## Request executor
+
+Request options pass values to the transport. An app that wants to own the HTTP
+exchange itself can go further: an offline cache, its own HTTP stack, a request queue,
+or recorded responses in tests. The **request executor** is that seam. The SDK still
+builds every request: method, URL, owned headers, body, and the operation's name. The
+executor sends it and hands back the response. The SDK then maps the response as
+always: statuses to errors, pagination, decoding.
+
+```
+RECORD ExecutorRequest
+  method, url, headers, body   -- what to send, exactly; the headers are the complete set
+  operation                    -- the generated operation's name, e.g. "ListBoards"
+  idempotent                   -- whether a retry may resend it
+  requestOptions               -- the call's options, unread by the SDK
+  skipAuth                     -- send without the client's auth strategy (the magic-link flow)
+END
+RECORD ExecutorResponse
+  status, headers, body, url   -- url: where the response came from, after any redirect
+END
+```
+
+- **The default executor is the SDK's own stack** (auth, retry, the redirect and origin
+  guards) wrapped as an executor. An app executor can delegate to it for what it doesn't
+  handle itself. A client built with an executor refuses `enableCache` and a custom
+  transport: caching and the wire are the executor's job (or the default executor's,
+  where an SDK's default executor takes a cache).
+- **What the SDK maps.** A timeout, a cache miss, cancellation, and every HTTP status
+  the executor returns become the SDK's usual errors. Anything else the executor throws
+  is the app's own error and **passes through unchanged**, not wrapped. Rust, whose
+  calls return one error type, hands it back inside a non-retryable `network` error;
+  `executor_error()` returns it as the app raised it.
+- **Cache miss.** A read sent with `Cache-Control: only-if-cached` that finds nothing
+  is `cache_miss` (exit code 11). That is either the executor's own cache-miss error,
+  or a 504 answering a request that carried `only-if-cached`. It is never retried.
+- **Construction refusals.** A client given an executor refuses a second transport, and
+  a default executor refuses to wrap another executor. Both are usage errors at
+  construction.
+- **Magic links.** `MagicLinkFlow` takes an executor too. Signing in comes before
+  authentication, so the flow's requests carry `skipAuth` (`SkipAuth` in Go, `skip_auth`
+  in Ruby and Rust). The default executor sends them without its auth strategy, so the
+  flow's own cookies (`pending_authentication_token`, then `session_token`) are the only
+  credential on the wire, and every other request keeps the strategy's Authorization and
+  Cookie. An app executor that does its own auth must honor `skipAuth`, or run the flow
+  through an executor without session auth: otherwise a signed-in session rides along,
+  and Fizzy turns a signed-in caller away from sign-in.
+
+| SDK | Use an executor | Executor type | Default executor | Conformance suite |
+|-----|-----------------|---------------|------------------|-------------------|
+| Go | `fizzy.NewClient(cfg, tp, fizzy.WithExecutor(e))` | `fizzy.Executor` (`fizzy.ExecutorFunc`) | `fizzy.NewDefaultExecutor(cfg, tp)` | `executortest.Run(t, e)` (`go/pkg/fizzy/executortest`) |
+| TypeScript | `createFizzyClient({ executor })` | `RequestExecutor` | `defaultExecutor({ accessToken })` | `runExecutorConformance` from `@37signals/fizzy/executor-conformance` |
+| Ruby | `Fizzy::Client.new(config:, executor:)` | any object with `call(request)` | `Fizzy::DefaultExecutor` | `Fizzy::ExecutorConformance.run(executor)` |
+| Swift | `FizzyClient(..., executor:)` | `RequestExecutor` | `DefaultExecutor` | `ExecutorConformance.run(executor)` (product `FizzyExecutorConformance`) |
+| Kotlin | `FizzyClient { executor = ... }` | `fun interface RequestExecutor` | `DefaultExecutor { }` | `com.basecamp.fizzy.testing.ExecutorConformance.check { baseUrl -> executor }` |
+| Rust | `Client::builder(config).executor(e).build()` | `RequestExecutor` | `DefaultExecutor` | `fizzy_sdk::executor_conformance::run(executor)` |
+
+**The conformance suite** is shipped in each SDK so an app can check its own executor
+against the contract. Its cases: a request is sent as given; statuses pass through;
+a non-idempotent request is sent once; cache miss; revalidation; a streaming body;
+cancellation; and the app's own errors pass through. `conformance/tests/executor.json`
+holds the shared cache-miss case every runner plays.
+
+The same design is in basecamp-sdk's SPEC.md §13 "Request Executor". Its cache-policy
+key, `observe` and the `notModified` flag aren't ported yet.
 
 ## License
 

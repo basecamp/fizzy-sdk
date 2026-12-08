@@ -276,6 +276,19 @@ const TRANSPORT: [&str; 9] = [
     "trailer",
 ];
 
+/// The owned headers that carry credentials: the auth strategy's to set.
+const CREDENTIALS: [&str; 2] = ["authorization", "cookie"];
+
+/// Whether a header carries credentials or is the transport's, and so stays as the default
+/// executor's stack built it when it layers a request's given headers back over its
+/// credentials. The other owned headers (`Accept`, `User-Agent`, `Content-Type`) describe
+/// the request, and the given set is the whole of it, so those go back on over whatever
+/// the auth strategy wrote.
+pub(crate) fn credential_or_transport(name: &HeaderName) -> bool {
+    let name = name.as_str();
+    CREDENTIALS.contains(&name) || TRANSPORT.contains(&name)
+}
+
 /// RFC 9110 §5.6.2 `token`: one or more `tchar`.
 fn is_token(name: &str) -> bool {
     !name.is_empty()

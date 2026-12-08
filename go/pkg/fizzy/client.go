@@ -1,6 +1,7 @@
 package fizzy
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -35,6 +36,15 @@ type Client struct {
 	logger        *slog.Logger
 	httpOpts      HTTPOptions
 	hooks         Hooks
+
+	// executor, when set, sends every API request (WithExecutor; README,
+	// "Request executor") in place of the auth, retry, cache and transport
+	// stack below it.
+	executor      Executor
+	httpClientSet bool
+	// skipAuth marks every request this client hands its executor SkipAuth:
+	// a MagicLinkFlow's client, which signs in before there is a session.
+	skipAuth bool
 
 	// Account-independent services
 	accessTokensMu sync.Mutex
@@ -102,6 +112,7 @@ type ClientOption func(*Client)
 func WithHTTPClient(c *http.Client) ClientOption {
 	return func(client *Client) {
 		client.httpClient = c
+		client.httpClientSet = true
 	}
 }
 
@@ -158,6 +169,10 @@ func NewClient(cfg *Config, tokenProvider TokenProvider, opts ...ClientOption) *
 		opt(c)
 	}
 
+	// An executor replaces the transport and cache options; refuse them
+	// rather than ignore them.
+	c.validateExecutorOptions()
+
 	// Default to BearerAuth if no custom auth strategy was provided
 	if c.authStrategy == nil {
 		c.authStrategy = &BearerAuth{TokenProvider: c.tokenProvider}
@@ -189,6 +204,7 @@ func NewClient(cfg *Config, tokenProvider TokenProvider, opts ...ClientOption) *
 			if len(via) >= 10 {
 				return fmt.Errorf("stopped after 10 redirects")
 			}
+			dropStoreValidator(req, via)
 			return nil
 		},
 	}
@@ -425,8 +441,10 @@ func (c *Client) doRequestURL(ctx context.Context, method, url string, body any)
 		if err == nil {
 			return resp, nil
 		}
-		// Only retry if this was a 401 that triggered successful token refresh
-		if apiErr, ok := err.(*Error); ok && apiErr.Retryable && apiErr.Code == CodeAuth {
+		// Only retry if this was a 401 that triggered successful token refresh.
+		// Never under an app executor: one execute per call, whatever it
+		// returned.
+		if apiErr, ok := err.(*Error); ok && c.executor == nil && apiErr.Retryable && apiErr.Code == CodeAuth {
 			c.logger.Debug("token refreshed, retrying mutation", "method", method)
 			info := RequestInfo{Method: method, URL: displayURL, Attempt: 1}
 			c.hooks.OnRetry(ctx, info, 2, err)
@@ -443,6 +461,10 @@ func (c *Client) doRequestURL(ctx context.Context, method, url string, body any)
 	// retries", not "no request". The floor lives here because this loop is pre-check
 	// and a directly-struct-built Client never passes through NewClient's validation.
 	maxAttempts := max(c.httpOpts.MaxRetries, 1)
+	if c.executor != nil {
+		// Under an app executor each call is one execute.
+		maxAttempts = 1
+	}
 
 	for attempt = 1; attempt <= maxAttempts; attempt++ {
 		resp, err := c.singleRequest(ctx, method, url, body, attempt)
@@ -456,7 +478,11 @@ func (c *Client) doRequestURL(ctx context.Context, method, url string, body any)
 			lastErr = e.err
 			retryAfter = e.retryAfter
 		case *Error:
-			if !e.Retryable {
+			// Under an app executor a bare *Error is the executor's own (a
+			// wrapped default executor's verdict): it reaches the caller as
+			// the executor returned it, the same instance. A status the SDK
+			// mapped arrives as a *retryableError instead.
+			if !e.Retryable || c.executor != nil {
 				return nil, err
 			}
 			lastErr = err
@@ -506,13 +532,15 @@ func (c *Client) singleRequest(ctx context.Context, method, url string, body any
 		return nil, err
 	}
 
+	var bodyBytes []byte
 	var bodyReader io.Reader
 	if body != nil {
-		bodyBytes, err := json.Marshal(body)
+		b, err := json.Marshal(body)
 		if err != nil {
 			return nil, fmt.Errorf("failed to marshal body: %w", err)
 		}
-		bodyReader = strings.NewReader(string(bodyBytes))
+		bodyBytes = b
+		bodyReader = bytes.NewReader(b)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, method, url, bodyReader)
@@ -521,16 +549,24 @@ func (c *Client) singleRequest(ctx context.Context, method, url string, body any
 	}
 
 	// Backstop for buildURL's refusal: credentials go to the API origin only,
-	// whatever path reached here.
+	// whatever path reached here, and an app's executor gets no request off it.
 	if err := c.requireAPIOrigin(url); err != nil {
 		return nil, err
 	}
+
+	if c.executor != nil {
+		resp, err := c.executeRequest(ctx, req, bodyBytes, callerHdr)
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = resp.Body.Close() }()
+		return c.mapResponse(method, url, req, resp, "", nil)
+	}
+
 	if err := c.authStrategy.Authenticate(ctx, req); err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", c.userAgent)
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
+	c.setDescriptiveHeaders(req)
 
 	// The caller's headers go after the SDK's own (the request is on the API
 	// origin: requireAPIOrigin above).
@@ -550,7 +586,7 @@ func (c *Client) singleRequest(ctx context.Context, method, url string, body any
 		cacheKey = c.cache.Key(url, "", requestCredential(req))
 		cached = c.cache.Get(cacheKey)
 		if cached != nil && cached.ETag != "" {
-			req.Header.Set("If-None-Match", cached.ETag)
+			req = withStoreValidator(req, cached.ETag)
 			c.logger.Debug("cache conditional request", "etag", cached.ETag)
 		}
 	}
@@ -568,7 +604,22 @@ func (c *Client) singleRequest(ctx context.Context, method, url string, body any
 		return nil, networkError(err, c.trustedOrigin(ctx))
 	}
 	defer func() { _ = resp.Body.Close() }()
+	return c.mapResponse(method, url, req, resp, cacheKey, cached)
+}
 
+// setDescriptiveHeaders sets the three SDK headers that describe a request.
+// Content-Type is set on every request, body or not, as the SDK always has.
+func (c *Client) setDescriptiveHeaders(req *http.Request) {
+	req.Header.Set("User-Agent", c.userAgent)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+}
+
+// mapResponse maps the final response to a request (SPEC §6), under the
+// default stack or an executor: req is the request the SDK built, whose
+// headers decide a cache-miss 504. cacheKey and cached are the ETag store's
+// part in the exchange, empty under an executor.
+func (c *Client) mapResponse(method, url string, req *http.Request, resp *http.Response, cacheKey string, cached *CacheEntry) (*Response, error) {
 	answeredURL := url
 	if resp.Request != nil && resp.Request.URL != nil {
 		answeredURL = resp.Request.URL.String()
@@ -580,7 +631,9 @@ func (c *Client) singleRequest(ctx context.Context, method, url string, body any
 
 	switch resp.StatusCode {
 	case http.StatusNotModified: // 304
-		if cached != nil {
+		// Only a 304 for the URL the entry was stored under answers from it:
+		// after a redirect it is another resource's, whatever its ETag.
+		if cached != nil && answeredAtRequestURL(req, resp) {
 			c.logger.Debug("cache hit", "status", 304)
 			// A 304 need not repeat Link or X-Total-Count; restore them from the
 			// entry the request revalidated (the 304's own win), and store the
@@ -610,7 +663,7 @@ func (c *Client) singleRequest(ctx context.Context, method, url string, body any
 		}
 
 		// Cache GET responses with ETag
-		if method == "GET" && cacheKey != "" {
+		if method == "GET" && cacheKey != "" && answeredAtRequestURL(req, resp) {
 			if etag := resp.Header.Get("ETag"); etag != "" {
 				_ = c.cache.Put(cacheKey, newCacheEntry(etag, respBody, resp.Header))
 				c.logger.Debug("cache stored", "etag", etag)
@@ -670,6 +723,12 @@ func (c *Client) singleRequest(ctx context.Context, method, url string, body any
 		return nil, &Error{Code: CodeAPI, Message: "Server error (500)", HTTPStatus: 500, Retryable: true, RequestID: requestID}
 
 	case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout: // 502, 503, 504
+		// A 504 answering only-if-cached is RFC 9111 §5.2.1.7's "nothing
+		// stored": the request asked not to reach the origin, so a resend
+		// cannot change the answer.
+		if isCacheMissResponse(req, resp) {
+			return nil, errCacheMissStatus(requestID)
+		}
 		return nil, &Error{
 			Code:       CodeAPI,
 			Message:    fmt.Sprintf("Gateway error (%d)", resp.StatusCode),

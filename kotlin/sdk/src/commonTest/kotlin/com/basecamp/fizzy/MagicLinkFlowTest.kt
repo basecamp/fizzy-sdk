@@ -58,6 +58,7 @@ class MagicLinkFlowTest {
         assertNull(flow.pendingToken, "the redeemed sign-in is spent")
         assertFailsWith<FizzyException.Usage> { flow.redeemMagicLink("ABC123") }
         assertEquals(2, seen.size)
+        assertTrue(seen.all { it.headers[HttpHeaders.Authorization] == null }, "the flow carries no ambient auth")
         flow.close()
     }
 

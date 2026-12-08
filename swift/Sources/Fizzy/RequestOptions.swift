@@ -54,7 +54,14 @@ public struct RequestOptions: Sendable {
 
     /// The SDK's request this attempt or page started from, for rebuilding a
     /// redirect hop. Set by the SDK; not a value the caller reads.
-    var redirectBase: URLRequest?
+    var redirectBase: RedirectBase?
+
+    /// Set by the SDK when its ETag cache put an `If-None-Match` on the
+    /// request: that validator names the requested URL's entry, so
+    /// `URLSessionTransport` drops it from every redirect hop. Never set when
+    /// the caller's headers or `configure` are in play (the cache steps aside
+    /// for those), so a caller's own validator still goes.
+    var dropsSDKValidatorOnRedirect = false
 
     /// Extra headers sent on every request the call makes. A same-named header
     /// the SDK set but does not own (such as an ETag-cache `If-None-Match`) is
@@ -73,6 +80,7 @@ public struct RequestOptions: Sendable {
     ) {
         self.values = [:]
         self.redirectBase = nil
+        self.dropsSDKValidatorOnRedirect = false
         self.headers = headers
         self.configure = configure
     }
@@ -175,15 +183,27 @@ public struct RequestOptions: Sendable {
         }
     }
 
+    /// The SDK's request for one attempt or page, before the caller's headers
+    /// and `configure`, and the caller-header set the attempt applied: the
+    /// options' headers, or an `ExecutorRequest`'s whole set as a wrapping
+    /// executor left it.
+    struct RedirectBase: Sendable {
+        let sdkRequest: URLRequest
+        let callerHeaders: [String: String]
+    }
+
     /// These options carrying the SDK's request for one attempt or page, before
     /// the caller's headers and `configure`, so `URLSessionTransport` can
     /// rebuild a redirect hop from it. Carried for empty options too: a hop is
     /// rebuilt from the SDK's request whatever the call carries, so the
     /// credential the SDK set (an `Authorization` URLSession drops on a
     /// redirect) rides a followed same-origin hop as it rode the first request.
-    func redirecting(from sdkRequest: URLRequest) -> RequestOptions {
+    /// `callerHeaders` is the set the attempt applied over the SDK's request
+    /// (an `ExecutorRequest`'s headers on the default executor), so a hop gets
+    /// what the attempt got, not only the names these options carry.
+    func redirecting(from sdkRequest: URLRequest, callerHeaders: [String: String]? = nil) -> RequestOptions {
         var copy = self
-        copy.redirectBase = sdkRequest
+        copy.redirectBase = RedirectBase(sdkRequest: sdkRequest, callerHeaders: callerHeaders ?? headers)
         return copy
     }
 
@@ -202,20 +222,37 @@ public struct RequestOptions: Sendable {
     /// Returns the hop and the base the next hop is rebuilt from. Without a
     /// base (a caller of `URLSessionTransport` outside the SDK) the hop is
     /// sent as URLSession built it. Throws `usage` as `configured(_:)` does.
-    func redirectHop(_ next: URLRequest, from base: URLRequest?) throws -> (request: URLRequest, base: URLRequest?) {
+    func redirectHop(_ next: URLRequest, from base: RedirectBase?) throws -> (request: URLRequest, base: RedirectBase?) {
         guard let base else { return (next, nil) }
-        var hop = base
+        var hop = base.sdkRequest
         hop.url = next.url
         let method = next.httpMethod ?? "GET"
-        if method.uppercased() != (base.httpMethod ?? "GET").uppercased() {
+        let methodChanged = method.uppercased() != (base.sdkRequest.httpMethod ?? "GET").uppercased()
+        if methodChanged {
             hop.httpMethod = method
             hop.httpBody = nil
             hop.httpBodyStream = nil
-            hop.setValue(nil, forHTTPHeaderField: "Content-Type")
         }
+        // The body's framing goes with the body: dropped after the caller set,
+        // which on the default executor is the executor request's whole set,
+        // Content-Type included.
+        func dropBodyFraming(_ request: inout URLRequest) {
+            guard methodChanged else { return }
+            request.setValue(nil, forHTTPHeaderField: "Content-Type")
+            request.setValue(nil, forHTTPHeaderField: "Content-Length")
+        }
+        dropBodyFraming(&hop)
         let rebuilt = hop
-        applyHeaders(to: &hop)
-        return (try configured(hop), rebuilt)
+        // Filtered from the set carried on too, so a later hop of the chain,
+        // whose method no longer changes, does not put the framing back.
+        let callerHeaders = methodChanged
+            ? base.callerHeaders.filter { !["content-type", "content-length"].contains($0.key.lowercased()) }
+            : base.callerHeaders
+        for (name, value) in callerHeaders {
+            hop.setValue(value, forHTTPHeaderField: name)
+        }
+        dropBodyFraming(&hop)
+        return (try configured(hop), RedirectBase(sdkRequest: rebuilt, callerHeaders: callerHeaders))
     }
 
     /// `configure`, with its origin and method checks, over a request that

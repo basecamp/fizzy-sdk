@@ -65,7 +65,7 @@ func TestRedirectOffTheOriginIsRefusedWithNothingSentThere(t *testing.T) {
 			if strategy != nil {
 				opts = append(opts, strategy)
 			}
-			client := NewClient(&Config{BaseURL: api.URL}, &StaticTokenProvider{Token: "bearer-secret"}, opts...)
+			client := testNewClient(&Config{BaseURL: api.URL}, &StaticTokenProvider{Token: "bearer-secret"}, opts...)
 
 			_, err := client.Get(context.Background(), "/999/boards.json")
 			if n := foreign.count(); n != 0 {
@@ -106,7 +106,7 @@ func TestRedirectOnTheSameOriginIsFollowedWithCredentials(t *testing.T) {
 	}))
 	defer api.Close()
 
-	client := NewClient(&Config{BaseURL: api.URL}, nil,
+	client := testNewClient(&Config{BaseURL: api.URL}, nil,
 		WithAuthStrategy(&CookieAuth{TokenProvider: &StaticTokenProvider{Token: "session-secret"}}))
 	resp, err := client.Get(context.Background(), "/old.json")
 	if err != nil {
@@ -145,7 +145,7 @@ func TestRedirectToTheOriginWithUserinfoIsRefused(t *testing.T) {
 	}))
 	defer api.Close()
 
-	client := NewClient(&Config{BaseURL: api.URL}, nil, WithAuthStrategy(headerAuth{}))
+	client := testNewClient(&Config{BaseURL: api.URL}, nil, WithAuthStrategy(headerAuth{}))
 	_, err := client.Get(context.Background(), "/999/boards.json")
 	if apiRequests != 1 {
 		t.Fatalf("a redirect carrying userinfo must not be followed; API saw %d requests", apiRequests)
@@ -172,7 +172,7 @@ func TestRedirectOffTheOriginAtTheHopLimitIsAUsageError(t *testing.T) {
 	}))
 	defer api.Close()
 
-	client := NewClient(&Config{BaseURL: api.URL}, nil, WithAuthStrategy(headerAuth{}))
+	client := testNewClient(&Config{BaseURL: api.URL}, nil, WithAuthStrategy(headerAuth{}))
 	_, err := client.Get(context.Background(), "/999/boards.json")
 	if foreign.count() != 0 {
 		t.Fatalf("foreign origin received %d request(s)", foreign.count())
@@ -204,7 +204,7 @@ func TestRedirectDownToHTTPIsRefused(t *testing.T) {
 			// Every hop handed to the transport is recorded, so a plaintext hop
 			// that a TLS listener would refuse in the handshake is still seen.
 			wire := &schemeRecorder{inner: api.Client().Transport}
-			client := NewClient(&Config{BaseURL: api.URL}, &StaticTokenProvider{Token: "bearer-secret"},
+			client := testNewClient(&Config{BaseURL: api.URL}, &StaticTokenProvider{Token: "bearer-secret"},
 				WithTransport(wire), WithMaxRetries(3), WithBaseDelay(1), WithMaxJitter(1))
 
 			_, err := client.Post(context.Background(), "/999/boards.json", map[string]string{"name": "x"})
@@ -241,7 +241,7 @@ func TestRedirectToAnUnparsableLocationIsRefusedWithoutIt(t *testing.T) {
 			defer api.Close()
 
 			hooks := &recordingEndHooks{}
-			client := NewClient(&Config{BaseURL: api.URL}, &StaticTokenProvider{Token: "bearer-secret"},
+			client := testNewClient(&Config{BaseURL: api.URL}, &StaticTokenProvider{Token: "bearer-secret"},
 				WithMaxRetries(3), WithBaseDelay(1), WithMaxJitter(1), WithHooks(hooks))
 
 			_, err := client.Get(context.Background(), "/999/boards.json")
@@ -259,7 +259,9 @@ func TestRedirectToAnUnparsableLocationIsRefusedWithoutIt(t *testing.T) {
 			if len(ends) != 1 {
 				t.Fatalf("got %d request-end hooks, want 1", len(ends))
 			}
-			if ends[0].StatusCode != status || ends[0].Error == nil {
+			// Under an executor the client's hook sees the executor's outcome,
+			// the refusal; the 301 is the executor's own stack's to observe.
+			if ends[0].Error == nil || testNewClientIsDefaultStack() && ends[0].StatusCode != status {
 				t.Fatalf("the request-end hook should carry the %d and the refusal, got %+v", status, ends[0])
 			}
 			if strings.Contains(ends[0].Error.Error(), "SECRETVALUE") {

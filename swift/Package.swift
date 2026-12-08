@@ -9,6 +9,9 @@ let package = Package(
     ],
     products: [
         .library(name: "Fizzy", targets: ["Fizzy"]),
+        // The request executor conformance suite, for an app's RequestExecutor:
+        // ExecutorConformance.run(_:), framework-free.
+        .library(name: "FizzyExecutorConformance", targets: ["FizzyExecutorConformance"]),
     ],
     dependencies: [
         .package(url: "https://github.com/apple/swift-crypto.git", from: "4.3.1"),
@@ -24,6 +27,14 @@ let package = Package(
                 .swiftLanguageMode(.v6),
             ]
         ),
+        .target(
+            name: "FizzyExecutorConformance",
+            dependencies: ["Fizzy"],
+            path: "Sources/FizzyExecutorConformance",
+            swiftSettings: [
+                .swiftLanguageMode(.v6),
+            ]
+        ),
         .executableTarget(
             name: "FizzyGenerator",
             path: "Sources/FizzyGenerator",
@@ -33,7 +44,7 @@ let package = Package(
         ),
         .testTarget(
             name: "FizzyTests",
-            dependencies: ["Fizzy", "FizzyGenerator"],
+            dependencies: ["Fizzy", "FizzyExecutorConformance", "FizzyGenerator"],
             path: "Tests/FizzyTests",
             swiftSettings: [
                 .swiftLanguageMode(.v6),

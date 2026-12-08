@@ -10,7 +10,7 @@ import (
 
 // Create creates an access token.
 func (s *AccessTokensService) Create(ctx context.Context, req *generated.CreateAccessTokenRequest) (*generated.AccessToken, *Response, error) {
-	resp, err := s.client.Post(ctx, "/my/access_tokens.json", req)
+	resp, err := s.client.Post(withOperation(ctx, "CreateAccessToken"), "/my/access_tokens.json", req)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -23,12 +23,12 @@ func (s *AccessTokensService) Create(ctx context.Context, req *generated.CreateA
 
 // Delete deletes an access token.
 func (s *AccessTokensService) Delete(ctx context.Context, accessTokenID string) (*Response, error) {
-	return s.client.Delete(ctx, fmt.Sprintf("/my/access_tokens/%s", accessTokenID))
+	return s.client.Delete(withOperation(ctx, "DeleteAccessToken"), fmt.Sprintf("/my/access_tokens/%s", accessTokenID))
 }
 
 // List returns access tokens.
 func (s *AccessTokensService) List(ctx context.Context) ([]generated.AccessToken, *Response, error) {
-	resp, err := s.client.Get(ctx, "/my/access_tokens.json")
+	resp, err := s.client.Get(withOperation(ctx, "ListAccessTokens"), "/my/access_tokens.json")
 	if err != nil {
 		return nil, nil, err
 	}
