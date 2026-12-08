@@ -609,12 +609,19 @@ async fn opened(source: &Source, held: Option<ByteStream>) -> Result<ByteStream,
 /// when it was hashed for the create.
 const SOURCE_CHANGED: &str = "the upload's source yielded other bytes when it was sent than when it was hashed for the create (a file that changed, or a stream whose openings differ); start a new upload";
 
+/// The `api_error` of a storage service that answered 2xx before the PUT's body was read to
+/// its end and checked: such an answer can't vouch for the bytes, so it is no upload.
+const EARLY_ANSWER: &str = "the storage service answered before the upload's bytes were all sent and checked; start a new upload";
+
 /// What one attempt's body is held to, and where it reports.
 struct Checked {
     byte_size: u64,
     checksum: String,
     sent: Arc<AtomicU64>,
     changed: Arc<AtomicBool>,
+    /// Set once the source has ended at the declared size with the declared digest, before
+    /// the last piece is handed to the transport: only then can a 2xx be about these bytes.
+    verified: Arc<AtomicBool>,
     progress: Option<Progress>,
 }
 
@@ -696,6 +703,9 @@ fn checked(
                     if state.read < state.check.byte_size {
                         return Some(failed(state));
                     }
+                    // Marked before the last bytes go out, so a 2xx the storage service
+                    // sends once it has them all can never be read as unverified.
+                    state.check.verified.store(true, Ordering::SeqCst);
                     return state.held.take().map(|chunk| handed(state, chunk));
                 }
             }
@@ -722,8 +732,11 @@ async fn put(
     let mut attempt = 1;
     let sent = Arc::new(AtomicU64::new(0));
     let changed = Arc::new(AtomicBool::new(false));
+    let verified = Arc::new(AtomicBool::new(false));
     loop {
         sent.store(0, Ordering::Relaxed);
+        // An empty body has nothing to verify, and a transport may never read it.
+        verified.store(byte_size == 0, Ordering::SeqCst);
         report(on_progress, 0, byte_size);
         let body = checked(
             opened(source, held.take()).await?,
@@ -732,6 +745,7 @@ async fn put(
                 checksum: checksum.to_string(),
                 sent: sent.clone(),
                 changed: changed.clone(),
+                verified: verified.clone(),
                 progress: on_progress.cloned(),
             },
         );
@@ -759,6 +773,12 @@ async fn put(
             Ok(response) => {
                 let status = response.status();
                 if status.is_success() {
+                    // A 2xx before the body passed its check answers bytes the storage
+                    // service can't have had: whatever it took is unproven, and a resend
+                    // would race the same way.
+                    if !verified.load(Ordering::SeqCst) {
+                        return Err(Error::api(status.as_u16(), EARLY_ANSWER));
+                    }
                     if byte_size == 0 || sent.load(Ordering::Relaxed) != byte_size {
                         report(on_progress, byte_size, byte_size);
                     }
