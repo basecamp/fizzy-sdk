@@ -16,8 +16,10 @@ private func boardName(_ boards: any BoardsServiceProtocol, boardId: String) asy
 /// A recording fake: an actor, since the protocols refine Sendable.
 private actor RecordingBoards: BoardsServiceProtocol, FizzyFake {
     private(set) var listed: [Int?] = []
-    func list(accountId: String, options: ListBoardOptions?, requestOptions _: RequestOptions) async throws -> ListResult<Board> {
+    private(set) var tags: [String?] = []
+    func list(accountId: String, options: ListBoardOptions?, requestOptions: RequestOptions) async throws -> ListResult<Board> {
         listed.append(options?.maxItems)
+        tags.append(requestOptions.headers["X-Tag"])
         return ListResult([], meta: ListMeta())
     }
     private(set) var paged: [String?] = []
@@ -85,8 +87,12 @@ struct ServiceFakeTests {
         let boards: any BoardsServiceProtocol = fake
         _ = try await boards.list(accountId: "999")
         _ = try await boards.list(accountId: "999", options: ListBoardOptions(maxItems: 2))
-        _ = try await boards.list(accountId: "999", requestOptions: .init())
-        #expect(await fake.listed == [nil, 2, nil])
+        let tagged = RequestOptions(headers: ["X-Tag": "t"])
+        _ = try await boards.list(accountId: "999", requestOptions: tagged)
+        _ = try await boards.list(accountId: "999", options: ListBoardOptions(maxItems: 3), requestOptions: tagged)
+        #expect(await fake.listed == [nil, 2, nil, 3])
+        // A convenience passes on the options it was given, and fills in empty ones only for what it omits.
+        #expect(await fake.tags == [nil, nil, "t", "t"])
     }
 
     /// A page sibling is a requirement too: a fake answers a page read, and a
@@ -169,9 +175,11 @@ struct ServiceFakeTests {
             let requirements = Set(protoParts[1].components(separatedBy: "\n}\n")[0]
                 .split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) })
             for line in classParts[1].components(separatedBy: "\n}\n")[0].split(separator: "\n")
-            where line.range(of: #"^    (@\w+ )*public (\w+ )*func "#, options: .regularExpression) != nil {
-                // Only the generator's own shape is compared; an attribute or a
-                // modifier between `public` and `func` fails rather than skips.
+            where !line.trimmingCharacters(in: .whitespaces).hasPrefix("//")
+                && line.range(of: #"\bfunc\b"#, options: .regularExpression) != nil {
+                // Every line declaring a function is held to the generator's one
+                // shape, whatever attributes or modifiers it carries or in what
+                // order: anything else fails here rather than being skipped.
                 guard line.hasPrefix("    public func "), line.hasSuffix(" {") else {
                     Issue.record("\(file): a method declaration outside the generated one-line shape: \(line)")
                     continue

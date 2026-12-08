@@ -30,10 +30,12 @@ class ServiceApiCoverageTest {
     }
 
     private val member = Regex("""^    suspend fun (\w+)\((.*)\): (.+) =$""")
-    // Annotations ahead of the modifiers still make a declaration, so an
-    // annotated member falls outside the member shape and fails, not skips.
-    private val declaration = Regex("""^\s*(?:@[\w.]+(?:\([^)]*\))?\s+)*(?:[a-z]+\s+)*(?:fun|val|var)\s""")
-    private val classFunction = Regex("""^    (?:@[\w.]+(?:\([^)]*\))?\s+)*((?:[a-z]+ )*)fun (\w+)\(.*""")
+    // Any non-comment line naming `fun`, `val` or `var` is a declaration,
+    // whatever annotations, modifiers or type parameters it carries: one
+    // outside the generator's shape fails rather than being skipped.
+    private val declaration = Regex("""\b(?:fun|val|var)\b""")
+    private fun isComment(line: String) = line.trimStart().let { it.startsWith("*") || it.startsWith("/*") || it.startsWith("//") }
+    private val classFunction = Regex("""^    override suspend fun (\w+)\(.*""")
 
     @Test
     fun everyInterfaceMemberIsOverriddenOnItsService() {
@@ -56,7 +58,7 @@ class ServiceApiCoverageTest {
             assertEquals(api, header.groupValues[1], "${file.name}: service implements the wrong Api")
 
             for (line in lines.subList(start + 1, end)) {
-                if (!declaration.containsMatchIn(line)) continue
+                if (isComment(line) || !declaration.containsMatchIn(line)) continue
                 val m = member.matchEntire(line)
                     ?: fail("${file.name}: interface declaration outside the generated shape: $line")
                 val (name, params, returnType) = m.destructured
@@ -73,14 +75,12 @@ class ServiceApiCoverageTest {
             // not on the interface. `override` itself makes the compiler hold
             // the signature to a member, so the modifier is the whole check.
             val classBody = classText.substring(header.range.last + 1).substringBefore("\n}\n")
+            // The generated class declares nothing but these overrides, so
+            // every function declaration in its body must be one.
             for (line in classBody.lines()) {
-                val fn = classFunction.matchEntire(line) ?: continue
-                val (modifiers, name) = fn.destructured
-                if (Regex("""\b(private|internal|protected)\b""").containsMatchIn(modifiers)) continue
-                assertEquals(
-                    "override ", modifiers.substringBefore("suspend ").substringBefore("fun "),
-                    "${file.name}: public method $name is not an override of $api",
-                )
+                if (isComment(line) || !Regex("""\bfun\b""").containsMatchIn(line)) continue
+                classFunction.matchEntire(line)
+                    ?: fail("${file.name}: a function declaration that is not an override of $api: ${line.trim()}")
                 classMethods++
             }
         }
