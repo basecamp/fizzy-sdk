@@ -132,7 +132,10 @@ let client = try FizzyClient(executor: AppExecutor(), userAgent: "my-app/1.0")
   it with another's body. The cache steps aside for a request whose headers
   carry `Authorization`, `Cookie`, `If-None-Match` or `If-Modified-Since`:
   another identity or the caller's own revalidation, which an entry keyed by
-  the auth strategy's credential must not answer.
+  the auth strategy's credential must not answer. A cache-only read the
+  origin answers with a 504 comes back from it as that response (status,
+  headers, body, final URL), never retried; a client maps it to
+  `FizzyError.cacheMiss`.
 
 - `MagicLinkFlow(userAgent:executor:)` sends the sign-in through an
   executor too; the flow's cookie rides on each request's `Cookie` header.

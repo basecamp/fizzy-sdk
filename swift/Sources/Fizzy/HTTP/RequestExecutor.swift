@@ -292,6 +292,10 @@ public struct RequestBody: Sendable {
 /// headers carry `Authorization`, `Cookie`, `If-None-Match` or
 /// `If-Modified-Since`.
 ///
+/// A cache-only read (`Cache-Control: only-if-cached`) the origin answers
+/// with a 504 comes back as that response, status, headers, body and final
+/// URL, never retried; a client maps it to `FizzyError/cacheMiss(message:httpStatus:)`.
+///
 /// A client on a wrapped default executor treats it as an app executor: it
 /// fires request hooks once per `execute` and refuses `configure`. Pass
 /// `hooks` here to also observe the default stack's own attempts and retries.
@@ -344,16 +348,14 @@ public final class DefaultExecutor: RequestExecutor {
     public func execute(_ request: ExecutorRequest) async throws -> ExecutorResponse {
         let (data, response): (Data, HTTPURLResponse)
         do {
-            (data, response) = try await httpClient.perform(request)
+            // The origin's own answer to only-if-cached (a 504) comes back as
+            // the response it was, status, headers, body and final URL, for
+            // the caller to map to cacheMiss as it would any executor's 504.
+            (data, response) = try await httpClient.perform(request, cacheMissResponse: true)
         } catch let failure as AppAuthStrategy.Failure {
             // The app's auth strategy is the app's code: what it threw leaves
             // as it was thrown, as it does from a client with no executor.
             throw failure.error
-        } catch FizzyError.cacheMiss(_, let status?) {
-            // The origin's own answer to only-if-cached (a 504): returned as
-            // the response it was, so the status survives to the caller's
-            // cacheMiss, as any executor's 504 would.
-            return ExecutorResponse(status: status, url: request.url)
         } catch {
             throw Self.typedOutcome(error)
         }

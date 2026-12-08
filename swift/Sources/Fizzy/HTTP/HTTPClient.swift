@@ -103,12 +103,21 @@ package final class HTTPClient: Sendable {
     /// names, with its headers and body as given. This is what
     /// `DefaultExecutor/execute(_:)` runs, and what a client with no executor
     /// runs.
-    package func perform(_ request: ExecutorRequest) async throws -> (Data, HTTPURLResponse) {
+    ///
+    /// - Parameter cacheMissResponse: return the origin's 504 to a cache-only
+    ///   read as the response it was (status, headers, body, final URL)
+    ///   rather than throw `cacheMiss`. Still never retried. Set by
+    ///   `DefaultExecutor`, whose caller maps that 504 as any executor's.
+    package func perform(
+        _ request: ExecutorRequest, cacheMissResponse: Bool = false
+    ) async throws -> (Data, HTTPURLResponse) {
         try refuseOffOrigin(request.url)
         let url = request.url.absoluteString
         switch request.kind {
         case .page:
-            return try await fetchPage(url: url, requestOptions: request.requestOptions, headers: request.headers)
+            return try await fetchPage(
+                url: url, requestOptions: request.requestOptions, headers: request.headers,
+                cacheMissResponse: cacheMissResponse)
         case .operation:
             var bodyData: Data?
             var streamBody: RequestBody?
@@ -124,7 +133,7 @@ package final class HTTPClient: Sendable {
             return try await performRequest(
                 method: request.method, url: url, body: bodyData, contentType: request.body?.contentType,
                 retryConfig: policy, requestOptions: request.requestOptions,
-                headers: request.headers, streamBody: streamBody)
+                headers: request.headers, streamBody: streamBody, cacheMissResponse: cacheMissResponse)
         }
     }
 
@@ -255,7 +264,8 @@ package final class HTTPClient: Sendable {
         retryConfig: RetryConfig? = nil,
         requestOptions: RequestOptions = .init(),
         headers: [String: String]? = nil,
-        streamBody: RequestBody? = nil
+        streamBody: RequestBody? = nil,
+        cacheMissResponse: Bool = false
     ) async throws -> (Data, HTTPURLResponse) {
         // Refused caller headers are a usage error before anything is sent.
         // Validated once here; the pages of a walk reuse the verdict.
@@ -439,9 +449,11 @@ package final class HTTPClient: Sendable {
                 let statusCode = httpResponse.statusCode
                 // A 504 answering only-if-cached is a cache miss, never
                 // retried, whatever the retry set says. Read from the request
-                // as sent, after configure.
+                // as sent, after configure. The default executor hands it
+                // back as it came, for its caller to map.
                 if statusCode == 504,
                    FizzyError.directivesIncludeOnlyIfCached(outgoing.value(forHTTPHeaderField: "Cache-Control")) {
+                    if cacheMissResponse { return (data, httpResponse) }
                     throw FizzyError.cacheMiss(message: FizzyError.cacheMissMessage(httpStatus: 504), httpStatus: 504)
                 }
                 if effectiveConfig.retryOn.contains(statusCode), attempt < maxAttempts {
@@ -539,7 +551,8 @@ package final class HTTPClient: Sendable {
     /// same call: same caller headers, same `configure`, same options at the
     /// transport. Validated by `performRequest` before the first page.
     package func fetchPage(
-        url: String, requestOptions: RequestOptions = .init(), headers: [String: String]? = nil
+        url: String, requestOptions: RequestOptions = .init(), headers: [String: String]? = nil,
+        cacheMissResponse: Bool = false
     ) async throws -> (Data, HTTPURLResponse) {
         guard let requestURL = URL(string: url) else {
             throw FizzyError.usage(message: "Invalid pagination URL: \(url)", hint: nil)
@@ -588,7 +601,7 @@ package final class HTTPClient: Sendable {
 
         try refuseOffOriginRedirect(httpResponse, requestURL: requestURL)
 
-        if httpResponse.statusCode == 504, onlyIfCached {
+        if httpResponse.statusCode == 504, onlyIfCached, !cacheMissResponse {
             throw FizzyError.cacheMiss(message: FizzyError.cacheMissMessage(httpStatus: 504), httpStatus: 504)
         }
 
