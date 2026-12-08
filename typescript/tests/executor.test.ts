@@ -23,6 +23,7 @@ import { BoardsService } from "../src/generated/services/boards.js";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import { getEventListeners } from "node:events";
+import { eitherAborts } from "../src/request-options.js";
 
 // A full collection on demand: cancellation tests collect garbage mid-send.
 setFlagsFromString("--expose-gc");
@@ -949,6 +950,17 @@ describe("the default executor joining a call's signal with its timeout", () => 
   beforeAll(() => server.listen({ onUnhandledRequest: "error" }));
   afterEach(() => server.resetHandlers());
   afterAll(() => server.close());
+
+  it("on the fallback (no AbortSignal.any), a send's timeout firing detaches the listener on the caller's reused signal", () => {
+    const caller = new AbortController();
+    const baseline = getEventListeners(caller.signal, "abort").length;
+    const timeouts = Array.from({ length: 12 }, () => new AbortController());
+    const joined = timeouts.map((timeout) => eitherAborts(caller.signal, timeout.signal));
+    const reason = new DOMException("deadline", "TimeoutError");
+    for (const timeout of timeouts) timeout.abort(reason);
+    expect(joined.every((signal) => signal.aborted && signal.reason === reason)).toBe(true);
+    expect(getEventListeners(caller.signal, "abort").length).toBe(baseline);
+  });
 
   it("leaves no listener on a generated call's reused signal after each send, where the runtime has AbortSignal.any", async () => {
     server.use(http.get(`${BASE_URL}/boards/1`, () => HttpResponse.json({ id: "1" })));

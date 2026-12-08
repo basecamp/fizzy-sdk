@@ -486,8 +486,14 @@ export function eitherAborts(a: AbortSignal, b: AbortSignal): AbortSignal {
       return controller.signal;
     }
   }
-  for (const signal of [a, b]) {
-    signal.addEventListener("abort", () => controller.abort(signal.reason), { once: true });
-  }
+  // Whichever aborts first detaches both: a reused signal (a caller's, across
+  // sends) keeps no listener once the other (a send's timeout) has fired.
+  const onAbort = (event: Event): void => {
+    a.removeEventListener("abort", onAbort);
+    b.removeEventListener("abort", onAbort);
+    controller.abort((event.target as AbortSignal).reason);
+  };
+  a.addEventListener("abort", onAbort);
+  b.addEventListener("abort", onAbort);
   return controller.signal;
 }
