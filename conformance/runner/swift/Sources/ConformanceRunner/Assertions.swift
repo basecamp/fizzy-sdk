@@ -45,6 +45,15 @@ func evaluateAssertions(
 ) -> TestResult {
     let captured = transport.capturedRequests
     let requestCount = captured.count
+    // An upload's storage hop (UploadsUpload's PUT to the direct_upload.url
+    // its create answered) is not the fixture's API operation: the implicit
+    // METHOD and PATH invariants skip it, and an assertion that reads "the
+    // request" without an index reads the last API request, never the PUT.
+    // requestCount and every indexed assertion still see all of them.
+    let storageHops: Set<Int> = tc.operation == "UploadsUpload"
+        ? Set(captured.indices.filter { transport.isStorageHop(captured[$0]) })
+        : []
+    let lastAPIRequest = captured.indices.last { !storageHops.contains($0) }.map { captured[$0] }
 
     // A fixture that queues responses is testing a wire operation, so one must
     // have happened. Every invariant below is guarded on having captured a
@@ -78,7 +87,7 @@ func evaluateAssertions(
     // followers are GETs of a GET.
     let fixtureMethod = tc.fixtureMethod.uppercased()
     if !fixtureMethod.isEmpty {
-        for (i, request) in captured.enumerated() where request.method != fixtureMethod {
+        for (i, request) in captured.enumerated() where request.method != fixtureMethod && !storageHops.contains(i) {
             return .fail("Expected request \(i) to use method \(fixtureMethod), got \(request.method)")
         }
     }
@@ -95,7 +104,7 @@ func evaluateAssertions(
         case .unsubstituted(let name):
             return .fail("fixture path \"\(tc.fixturePath)\" has no usable pathParams entry for \"\(name)\"")
         case .rendered(let expected):
-            for (i, request) in captured.enumerated() where !linkFollowers.contains(i) {
+            for (i, request) in captured.enumerated() where !linkFollowers.contains(i) && !storageHops.contains(i) {
                 if !requestPathMatches(request.path, fixturePath: expected) {
                     return .fail("Expected request \(i) at path \(expected), got \(request.path)")
                 }
@@ -228,9 +237,39 @@ func evaluateAssertions(
                 return .fail("Expected error message containing \"\(expected)\", got \"\(caughtError.message)\"")
             }
 
+        case "requestMethod":
+            // The method the request at `index` (default 0) was sent with.
+            guard let expected = assertion.expected?.stringValue else {
+                return .fail("requestMethod assertion missing expected value")
+            }
+            let index = assertion.index ?? 0
+            guard index >= 0, index < captured.count else {
+                return .fail("requestMethod: no request at index \(index) (\(captured.count) recorded)")
+            }
+            if captured[index].method != expected.uppercased() {
+                return .fail("Expected request \(index) method \(expected), got \(captured[index].method)")
+            }
+
+        case "errorMessageAbsent":
+            // The call raised an error, and nothing it renders (message, hint,
+            // description, debug description) contains expected.
+            guard let expected = assertion.expected?.stringValue, !expected.isEmpty else {
+                return .fail("errorMessageAbsent assertion missing expected value")
+            }
+            guard let caughtError else {
+                return .fail("Expected an error not rendering \"\(expected)\", but got no error")
+            }
+            let rendered = [
+                caughtError.message, caughtError.hint ?? "", String(describing: caughtError),
+                String(reflecting: caughtError), caughtError.localizedDescription,
+            ]
+            if let leak = rendered.first(where: { $0.contains(expected) }) {
+                return .fail("Expected no error rendering to contain \"\(expected)\", got \"\(leak)\"")
+            }
+
         case "headerPresent":
             let headerName = assertion.fieldPath
-            guard let last = captured.last else {
+            guard let last = lastAPIRequest else {
                 return .fail("headerPresent \(headerName): no requests recorded")
             }
             let actual = last.header(headerName)
@@ -252,7 +291,7 @@ func evaluateAssertions(
                 }
                 recorded = captured[index]
             } else {
-                guard let last = captured.last else {
+                guard let last = lastAPIRequest else {
                     return .fail("\(assertion.type) \(headerName): no requests recorded")
                 }
                 recorded = last
@@ -321,7 +360,7 @@ func evaluateAssertions(
             guard let field = assertion.expected?.stringValue else {
                 return .fail("requestBodyField assertion missing expected value")
             }
-            guard let last = captured.last else {
+            guard let last = lastAPIRequest else {
                 return .fail("requestBodyField \(field): no requests recorded")
             }
             guard let body = last.bodyJSON?.objectValue else {

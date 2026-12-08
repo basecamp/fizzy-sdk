@@ -22,6 +22,10 @@ package final class HTTPClient: Sendable {
     /// The app's executor, when the client was built on one: every API
     /// request goes there, and this stack steps aside.
     package let appExecutor: (any RequestExecutor)?
+    /// The transport an upload's storage hop rides: the one named at
+    /// construction, else the API transport's `Transport/storageTransport`.
+    /// Never the API transport itself, the auth strategy or an app executor.
+    package let storageTransport: any Transport
 
     private static let maxJitterMs: UInt64 = 100
     private static let defaultBaseDelayMs: UInt64 = 1_000
@@ -35,8 +39,10 @@ package final class HTTPClient: Sendable {
         config: FizzyConfig,
         hooks: any FizzyHooks,
         cache: ETagCache?,
-        appExecutor: (any RequestExecutor)? = nil
+        appExecutor: (any RequestExecutor)? = nil,
+        storageTransport: (any Transport)? = nil
     ) {
+        self.storageTransport = storageTransport ?? transport.storageTransport
         self.transport = transport
         self.authStrategy = authStrategy
         self.config = config

@@ -281,6 +281,7 @@ var untaggedTypes = map[string]string{
 	"Response":             "transport envelope; Data holds the API JSON verbatim",
 	"SlogHooks":            "hook plumbing",
 	"StaticTokenProvider":  "auth token holder",
+	"UploadOptions":        "Upload's per-call settings, with a callback; never serialized",
 }
 
 // TestExportedTypesUseSnakeCaseJSONKeys checks every exported field of every

@@ -18,6 +18,8 @@ loader.ignore("#{__dir__}/fizzy/errors.rb")
 loader.ignore("#{__dir__}/fizzy/auth_strategy.rb")
 # Ignore operation_info.rb - defines both OperationInfo and OperationResult
 loader.ignore("#{__dir__}/fizzy/operation_info.rb")
+# content_md5.rb defines ContentMD5, as RFC 1864 spells it
+loader.inflector.inflect("content_md5" => "ContentMD5")
 loader.setup
 
 # Load infrastructure that generated services depend on
@@ -25,6 +27,12 @@ require_relative "fizzy/errors"
 require_relative "fizzy/auth_strategy"
 require_relative "fizzy/operation_info"
 require_relative "fizzy/services/base_service"
+require_relative "fizzy/services/uploads_extensions"
+
+# The one-call upload composite rides on the generated UploadsService.
+loader.on_load("Fizzy::Services::UploadsService") do |klass, _abspath|
+  klass.prepend(Fizzy::Services::UploadsExtensions)
+end
 
 # Load generated types if available
 begin

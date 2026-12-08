@@ -23,7 +23,7 @@ import {
 interface MockResponse {
   status: number;
   headers?: Record<string, string>;
-  body: unknown;
+  body?: unknown;
 }
 
 interface Assertion {
@@ -32,7 +32,7 @@ interface Assertion {
   path?: string;
   min?: number;
   max?: unknown;
-  /** requestPath and requestQueryParam: which recorded request to check (default 0, the first). */
+  /** requestPath, requestQueryParam, requestMethod, headerValue, headerPresent, headerInjected and headerAbsent: which recorded request to check (default 0, the first). */
   index?: number;
 }
 
@@ -126,6 +126,8 @@ interface RequestLog {
   lastRequest: Request | null;
   bodies: (Record<string, unknown> | null)[];
   paths: string[];
+  /** Every request's method, in order, for requestMethod. */
+  methods: string[];
   /** Every request's full URL, in order. */
   urls: string[];
   /** Every request's headers (names lower-cased), in order, for headerInjected. */
@@ -133,7 +135,7 @@ interface RequestLog {
 }
 
 function freshLog(): RequestLog {
-  return { count: 0, times: [], lastRequest: null, bodies: [], paths: [], urls: [], headers: [] };
+  return { count: 0, times: [], lastRequest: null, bodies: [], paths: [], methods: [], urls: [], headers: [] };
 }
 
 /** The mock server's origin: the configured base URL's, which `{origin}` in a case stands for. */
@@ -171,6 +173,44 @@ function resolveHeaders(headers: Record<string, string> | undefined): Record<str
   return resolved;
 }
 
+/**
+ * Replaces {{origin}} (the mock server's origin, the client's configured base
+ * URL's) and {{foreignOrigin}} in every string of a mock response body, at any
+ * depth. Any other "{{" left behind is a fixture error, as in headers.
+ */
+function resolveBody(body: unknown, origin: string): unknown {
+  if (typeof body === "string") {
+    const replaced = body.split("{{origin}}").join(origin).split(FOREIGN_ORIGIN_TOKEN).join(FOREIGN_ORIGIN);
+    if (replaced.includes("{{")) {
+      throw new Error(`Fixture error: unrecognised body token in ${JSON.stringify(body)} (only {{origin}} and {{foreignOrigin}} are defined)`);
+    }
+    return replaced;
+  }
+  if (Array.isArray(body)) return body.map((item) => resolveBody(item, origin));
+  if (typeof body === "object" && body !== null) {
+    return Object.fromEntries(Object.entries(body).map(([key, value]) => [key, resolveBody(value, origin)]));
+  }
+  return body;
+}
+
+/** Everything an error renders to a caller, a log or a hook: message, hint, String(), JSON, stack, cause chain. */
+function errorRenderings(error: unknown): string {
+  const parts: string[] = [];
+  let at: unknown = error;
+  for (let depth = 0; at !== undefined && at !== null && depth < 8; depth++) {
+    parts.push(String(at));
+    if (at instanceof Error) parts.push(at.message, at.stack ?? "");
+    if (at instanceof FizzyError) parts.push(at.hint ?? "", at.body ?? "");
+    try {
+      parts.push(JSON.stringify(at));
+    } catch {
+      // A circular value renders no JSON.
+    }
+    at = (at as { cause?: unknown }).cause;
+  }
+  return parts.join("\n");
+}
+
 // ---------------------------------------------------------------------------
 // Retry-enabled test suites
 // ---------------------------------------------------------------------------
@@ -178,7 +218,9 @@ function resolveHeaders(headers: Record<string, string> | undefined): Record<str
 // request_options.json pins that options reach every retry attempt, so the
 // SDK must retry there; cache_policy.json pins that the policy's directive
 // does, and that a cache-only 504 is not retried.
-const RETRY_ENABLED_FILES = new Set(["retry.json", "idempotency.json", "error-mapping.json", "status-codes.json", "request_options.json", "executor.json", "cache_policy.json"]);
+// uploads.json pins that the storage PUT is resent on 503 under the client's
+// retry settings, so the client must have them on.
+const RETRY_ENABLED_FILES = new Set(["retry.json", "idempotency.json", "error-mapping.json", "status-codes.json", "request_options.json", "executor.json", "cache_policy.json", "uploads.json"]);
 
 /**
  * A case carrying configOverrides.maxRetries decides for itself and wins over
@@ -697,6 +739,24 @@ async function dispatch(
         data = await (client as any).miscellaneous.updateUserRole(p.userId as string, { role: body.role });
         break;
 
+      // Uploads — the one-call composite (README "Uploads"): requestBody is its
+      // input, and its result is the UploadedFile in the wire's snake_case.
+      case "UploadsUpload": {
+        const file = await client.uploads.upload(
+          new TextEncoder().encode(String(body.data)),
+          { filename: body.filename as string, contentType: body.contentType as string | undefined },
+          requestOptionsOf(tc),
+        );
+        data = {
+          signed_id: file.signedId,
+          attachable_sgid: file.attachableSgid,
+          filename: file.filename,
+          content_type: file.contentType,
+          byte_size: file.byteSize,
+        };
+        break;
+      }
+
       default:
         throw new Error(`Unknown operation: ${tc.operation}`);
     }
@@ -750,7 +810,11 @@ for (const file of testFiles) {
 
         // Fixture errors fail the case before anything runs, the client-construction
         // cases below included.
-        const mockResponses = tc.mockResponses.map((m) => ({ ...m, headers: resolveHeaders(m.headers) }));
+        const mockResponses = tc.mockResponses.map((m) => ({
+          ...m,
+          headers: resolveHeaders(m.headers),
+          body: resolveBody(m.body, mockOrigin(tc)),
+        }));
         const authMode = configOverrides.auth ?? "bearer";
         if (authMode !== "bearer" && authMode !== "cookie") {
           throw new Error(`Fixture error: unknown configOverrides.auth ${JSON.stringify(authMode)}`);
@@ -791,6 +855,7 @@ for (const file of testFiles) {
           into.times.push(Date.now());
           into.lastRequest = request.clone();
           into.paths.push(new URL(request.url).pathname);
+          into.methods.push(request.method);
           into.urls.push(request.url);
           into.headers.push(Object.fromEntries(request.headers));
 
@@ -958,20 +1023,40 @@ function checkAssertion(
       expect(error!.message).toContain(assertion.expected as string);
       break;
 
+    case "errorMessageAbsent": {
+      // Passes only when the call raised an error none of whose renderings
+      // contains expected; no error fails.
+      expect(error, `errorMessageAbsent: expected an error`).toBeDefined();
+      expect(errorRenderings(error), `errorMessageAbsent: the error renders ${JSON.stringify(assertion.expected)}`).not.toContain(
+        assertion.expected as string,
+      );
+      break;
+    }
+
+    case "requestMethod": {
+      const index = assertion.index ?? 0;
+      expect(log.methods.length, `requestMethod: no request at index ${index}`).toBeGreaterThan(index);
+      expect(log.methods[index], `requestMethod[${index}]`).toBe(assertion.expected);
+      break;
+    }
+
     case "headerPresent": {
-      expect(log.lastRequest, `headerPresent: no request captured`).not.toBeNull();
+      // The request at index, the first when absent, as every indexed assertion reads.
+      const index = assertion.index ?? 0;
+      expect(log.headers.length, `headerPresent: no request at index ${index}`).toBeGreaterThan(index);
       const headerName = assertion.path!;
       expect(
-        log.lastRequest!.headers.has(headerName),
-        `headerPresent: expected header '${headerName}'`,
+        log.headers[index]![headerName.toLowerCase()] !== undefined,
+        `headerPresent: expected header '${headerName}' on request ${index}`,
       ).toBe(true);
       break;
     }
 
     case "headerValue": {
-      expect(log.lastRequest, `headerValue: no request captured`).not.toBeNull();
+      const index = assertion.index ?? 0;
+      expect(log.headers.length, `headerValue: no request at index ${index}`).toBeGreaterThan(index);
       const headerName = assertion.path!;
-      expect(log.lastRequest!.headers.get(headerName), `headerValue: ${headerName}`).toBe(
+      expect(log.headers[index]![headerName.toLowerCase()], `headerValue: ${headerName} on request ${index}`).toBe(
         assertion.expected as string,
       );
       break;

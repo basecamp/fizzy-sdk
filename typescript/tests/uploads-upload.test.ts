@@ -1,0 +1,645 @@
+/**
+ * uploads.upload (README "Uploads"): hash, CreateDirectUpload, then a PUT of
+ * the bytes to the direct_upload.url the create answered, the "storage hop".
+ *
+ * Against real HTTP servers on 127.0.0.1, not an interceptor, so what is
+ * asserted is what crossed the wire: framing (Content-Length, never chunked),
+ * and which credentials and headers the PUT carried.
+ */
+import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createFizzyClient, type FizzyClientOptions } from "../src/client.js";
+import { CookieAuth } from "../src/auth/cookie-auth.js";
+import { FizzyError } from "../src/errors.js";
+import type { FizzyHooks } from "../src/hooks.js";
+import type { RequestExecutor } from "../src/executor.js";
+import { contentMD5 } from "../src/md5.js";
+import {
+  UPLOAD_HINTS,
+  UploadedFile,
+  UploadsService,
+  contentTypeForFilename,
+  type UploadSource,
+} from "../src/services/uploads-extensions.js";
+
+const TEXT = "hello upload";
+const MD5 = "u5DT3gEmPtJ7lZyy7/An+Q==";
+const EMPTY_MD5 = "1B2M2Y8AsgTpgAmY7PhCfg==";
+const SECRET = "SECRETSIG";
+const SIGNED_PATH = `/bucket/key?X-Amz-Algorithm=AWS4&X-Amz-Signature=${SECRET}`;
+
+interface Seen {
+  method: string;
+  path: string;
+  headers: IncomingHttpHeaders;
+  body: Buffer;
+}
+
+interface Answer {
+  status: number;
+  headers?: Record<string, string>;
+  body?: string;
+  /** Drop the connection instead of answering. */
+  destroy?: boolean;
+}
+
+interface Host {
+  origin: string;
+  seen: Seen[];
+  /** Answers to PUTs (and any non-create request), in order; 204 once empty. */
+  puts: Answer[];
+  /** The create's answer; a function of this host's origin. */
+  create: (origin: string) => Answer;
+}
+
+const servers: Server[] = [];
+afterEach(async () => {
+  await Promise.all(servers.splice(0).map((s) => new Promise((r) => { s.closeAllConnections(); s.close(r); })));
+});
+
+function directUpload(url: string, extra: Record<string, unknown> = {}, size = 12, md5 = MD5) {
+  return {
+    id: "blob-1",
+    key: "k1",
+    filename: "logo.png",
+    content_type: "image/png",
+    byte_size: size,
+    checksum: md5,
+    direct_upload: {
+      url,
+      headers: {
+        "Content-Type": "image/png",
+        "Content-MD5": md5,
+        "Content-Disposition": 'inline; filename="logo.png"',
+        "x-amz-meta-custom_key": "v1",
+      },
+    },
+    signed_id: "signed-123",
+    attachable_sgid: "sgid-456",
+    ...extra,
+  };
+}
+
+const json = (value: unknown, status = 200): Answer => ({
+  status,
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(value),
+});
+
+async function listen(create: Host["create"] = (o) => json(directUpload(`${o}/rails/active_storage/disk/TOKEN123/logo.png`))): Promise<Host> {
+  const host: Host = { origin: "", seen: [], puts: [], create };
+  const server = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (c: Buffer) => chunks.push(c));
+    req.on("end", () => {
+      host.seen.push({ method: req.method!, path: req.url!, headers: req.headers, body: Buffer.concat(chunks) });
+      const answer = req.method === "POST" && req.url!.endsWith("/rails/active_storage/direct_uploads")
+        ? host.create(host.origin)
+        : host.puts.shift() ?? { status: 204 };
+      if (answer.destroy) {
+        req.socket.destroy();
+        return;
+      }
+      res.writeHead(answer.status, answer.headers ?? {});
+      res.end(answer.body ?? "");
+    });
+  });
+  servers.push(server);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  host.origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  return host;
+}
+
+const bytes = () => new TextEncoder().encode(TEXT);
+
+function chunkedStream(text: string, chunk = 5): () => ReadableStream<Uint8Array> {
+  return () => {
+    const all = new TextEncoder().encode(text);
+    let at = 0;
+    return new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (at >= all.length) return controller.close();
+        controller.enqueue(all.slice(at, at + chunk));
+        at += chunk;
+      },
+    });
+  };
+}
+
+function client(api: Host, options: Partial<FizzyClientOptions> = {}) {
+  return createFizzyClient({
+    accessToken: "test-token",
+    baseUrl: `${api.origin}/999`,
+    ...options,
+  } as FizzyClientOptions);
+}
+
+/** Everything a caller, a log or a hook could render of an error. */
+function renderings(err: unknown): string {
+  const parts: string[] = [];
+  let at: unknown = err;
+  for (let depth = 0; at !== undefined && at !== null && depth < 8; depth++) {
+    parts.push(String(at));
+    if (at instanceof Error) parts.push(at.message, at.stack ?? "");
+    try { parts.push(JSON.stringify(at)); } catch { /* circular */ }
+    if (at instanceof FizzyError) parts.push(at.hint ?? "", at.body ?? "");
+    at = (at as { cause?: unknown }).cause;
+  }
+  return parts.join("\n");
+}
+
+async function caught(promise: Promise<unknown>): Promise<FizzyError> {
+  const err = await promise.then(() => undefined, (e: unknown) => e);
+  expect(err).toBeInstanceOf(FizzyError);
+  return err as FizzyError;
+}
+
+const puts = (host: Host) => host.seen.filter((s) => s.method === "PUT");
+
+describe("uploads.upload", () => {
+  let api: Host;
+  beforeEach(async () => {
+    api = await listen();
+  });
+
+  it("hashes, creates with the checksum, then PUTs exactly the answered headers, Content-Length and User-Agent", async () => {
+    const file = await client(api).uploads.upload(bytes(), { filename: "logo.png" });
+
+    expect(api.seen.map((s) => `${s.method} ${s.path}`)).toEqual([
+      "POST /999/rails/active_storage/direct_uploads",
+      "PUT /rails/active_storage/disk/TOKEN123/logo.png",
+    ]);
+    expect(JSON.parse(api.seen[0]!.body.toString())).toEqual({
+      blob: { filename: "logo.png", content_type: "image/png", byte_size: 12, checksum: MD5 },
+    });
+    const put = api.seen[1]!;
+    expect(put.body.toString()).toBe(TEXT);
+    const { "user-agent": userAgent, ...rest } = put.headers;
+    expect(userAgent).toMatch(/^fizzy-sdk-ts\//);
+    // Node's fetch adds only its own transport headers beside ours.
+    const own = Object.fromEntries(Object.entries(rest).filter(([name]) => !["host", "connection", "accept", "accept-language", "sec-fetch-mode", "accept-encoding"].includes(name)));
+    expect(own).toEqual({
+      "content-type": "image/png",
+      "content-md5": MD5,
+      "content-disposition": 'inline; filename="logo.png"',
+      "x-amz-meta-custom_key": "v1",
+      "content-length": "12",
+    });
+    expect(put.headers["transfer-encoding"]).toBeUndefined();
+
+    expect(file).toBeInstanceOf(UploadedFile);
+    expect({ ...file }).toEqual({
+      signedId: "signed-123",
+      attachableSgid: "sgid-456",
+      filename: "logo.png",
+      contentType: "image/png",
+      byteSize: 12,
+    });
+    expect(file.richTextTag()).toBe('<action-text-attachment sgid="sgid-456"></action-text-attachment>');
+  });
+
+  it("builds the PUT with credentials omitted and redirects manual, for a browser's sake too", async () => {
+    const platform = globalThis.fetch;
+    const built: Request[] = [];
+    globalThis.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
+      if (input instanceof Request) built.push(input);
+      return platform(input, init);
+    };
+    try {
+      await client(api).uploads.upload(bytes(), { filename: "logo.png" });
+    } finally {
+      globalThis.fetch = platform;
+    }
+    const put = built.find((r) => r.method === "PUT")!;
+    expect(put.credentials).toBe("omit");
+    expect(put.redirect).toBe("manual");
+    expect(puts(api)).toHaveLength(1);
+  });
+
+  it.each<[string, () => UploadSource]>([
+    ["a Uint8Array", () => bytes()],
+    ["an ArrayBuffer", () => bytes().buffer],
+    ["a Blob", () => new Blob([bytes()])],
+    ["a File", () => new File([bytes()], "logo.png")],
+    ["a stream factory", () => ({ stream: chunkedStream(TEXT), size: 12 })],
+  ])("sends %s with its exact Content-Length, never chunked", async (_label, source) => {
+    await client(api).uploads.upload(source(), { filename: "logo.png" });
+    const put = puts(api)[0]!;
+    expect(put.headers["content-length"]).toBe("12");
+    expect(put.headers["transfer-encoding"]).toBeUndefined();
+    expect(put.body.toString()).toBe(TEXT);
+    expect(put.headers["content-md5"]).toBe(MD5);
+    expect(JSON.parse(api.seen[0]!.body.toString()).blob.checksum).toBe(MD5);
+  });
+
+  it.each<[string, () => UploadSource]>([
+    ["bytes", () => new Uint8Array(0)],
+    ["a stream", () => ({ stream: chunkedStream(""), size: 0 })],
+  ])("uploads an empty file from %s, with Content-Length: 0", async (_label, source) => {
+    api.create = (o) => json(directUpload(`${o}/rails/active_storage/disk/T/empty.txt`, {}, 0, EMPTY_MD5));
+    const progress: [number, number][] = [];
+    const file = await client(api).uploads.upload(source(), { filename: "empty.txt", onProgress: (s, t) => progress.push([s, t]) });
+    expect(JSON.parse(api.seen[0]!.body.toString()).blob).toMatchObject({ byte_size: 0, checksum: EMPTY_MD5, content_type: "text/plain" });
+    const put = puts(api)[0]!;
+    expect(put.headers["content-length"]).toBe("0");
+    expect(put.headers["transfer-encoding"]).toBeUndefined();
+    expect(put.body.length).toBe(0);
+    expect(file.byteSize).toBe(0);
+    expect(progress).toEqual([[0, 0]]);
+  });
+
+  describe("sends no credential to direct_upload.url, on the API's own origin too", () => {
+    it("under bearer auth", async () => {
+      await client(api).uploads.upload(bytes(), { filename: "logo.png" });
+      expect(api.seen[0]!.headers.authorization).toBe("Bearer test-token");
+      expect(puts(api)[0]!.headers.authorization).toBeUndefined();
+      expect(puts(api)[0]!.headers.cookie).toBeUndefined();
+    });
+
+    it("under cookie auth", async () => {
+      await client(api, { accessToken: undefined, auth: new CookieAuth("session_token=SESSION") }).uploads.upload(bytes(), { filename: "logo.png" });
+      expect(api.seen[0]!.headers.cookie).toBe("session_token=SESSION");
+      expect(puts(api)[0]!.headers.cookie).toBeUndefined();
+      expect(puts(api)[0]!.headers.authorization).toBeUndefined();
+    });
+
+    it("under an app executor, which is handed the create alone", async () => {
+      const handed: string[] = [];
+      const executor: RequestExecutor = async (request) => {
+        handed.push(`${request.method} ${new URL(request.url).pathname}`);
+        // An app executor authenticates whatever it sends.
+        const headers = new Headers(request.headers);
+        headers.set("Authorization", "Bearer APP-TOKEN");
+        const body = request.body ? await new Response(request.body.stream as never).text().catch(() => undefined) : undefined;
+        return fetch(request.url, { method: request.method, headers, body: body ?? null });
+      };
+      await client(api, { accessToken: undefined, executor }).uploads.upload(bytes(), { filename: "logo.png" });
+      expect(handed).toEqual(["POST /999/rails/active_storage/direct_uploads"]);
+      expect(api.seen[0]!.headers.authorization).toBe("Bearer APP-TOKEN");
+      expect(puts(api)).toHaveLength(1);
+      expect(puts(api)[0]!.headers.authorization).toBeUndefined();
+    });
+
+    it("never on the client's own fetch, where an app adds credentials", async () => {
+      const through: string[] = [];
+      const appFetch = (request: Request) => {
+        through.push(request.method);
+        request.headers.set("X-App-Credential", "APP");
+        return globalThis.fetch(request);
+      };
+      await client(api, { fetch: appFetch }).uploads.upload(bytes(), { filename: "logo.png" });
+      expect(through).toEqual(["POST"]);
+      expect(puts(api)[0]!.headers["x-app-credential"]).toBeUndefined();
+    });
+
+    it("never with the caller's request-option headers or configure, which reach the create", async () => {
+      let configured = 0;
+      await client(api).uploads.upload(bytes(), { filename: "logo.png" }, {
+        headers: { "X-Caller-Secret": "CALLER" },
+        configure: (request) => {
+          configured++;
+          request.headers.set("X-Configured", "yes");
+          return request;
+        },
+      });
+      expect(api.seen[0]!.headers["x-caller-secret"]).toBe("CALLER");
+      expect(api.seen[0]!.headers["x-configured"]).toBe("yes");
+      expect(configured).toBe(1);
+      expect(puts(api)[0]!.headers["x-caller-secret"]).toBeUndefined();
+      expect(puts(api)[0]!.headers["x-configured"]).toBeUndefined();
+    });
+  });
+
+  it("sends a foreign https-less localhost URL's PUT to that host alone", async () => {
+    const storage = await listen();
+    api.create = () => json(directUpload(`${storage.origin}${SIGNED_PATH}`));
+    await client(api).uploads.upload(bytes(), { filename: "logo.png" });
+    expect(puts(api)).toHaveLength(0);
+    expect(storage.seen.map((s) => s.method)).toEqual(["PUT"]);
+    expect(storage.seen[0]!.path).toBe(SIGNED_PATH);
+    expect(storage.seen[0]!.headers.authorization).toBeUndefined();
+  });
+
+  it("skips Host, Content-Length, Transfer-Encoding and Connection from the answered headers", async () => {
+    api.create = (o) => json(directUpload(`${o}/x`, {
+      direct_upload: {
+        url: `${o}/x`,
+        headers: { "Content-MD5": MD5, Host: "evil.example", "Content-Length": "999", "Transfer-Encoding": "chunked", Connection: "close" },
+      },
+    }));
+    await client(api).uploads.upload(bytes(), { filename: "logo.png" });
+    const put = puts(api)[0]!;
+    expect(put.headers.host).toBe(new URL(api.origin).host);
+    expect(put.headers["content-length"]).toBe("12");
+    expect(put.headers["transfer-encoding"]).toBeUndefined();
+  });
+
+  describe("does not follow a redirect from direct_upload.url", () => {
+    it.each([301, 302, 303, 307, 308])("refuses a %d as api_error, never dialling Location", async (status) => {
+      const foreign = await listen();
+      api.puts = [{ status, headers: { Location: `${foreign.origin}/elsewhere` } }];
+      const err = await caught(client(api).uploads.upload(bytes(), { filename: "logo.png" }));
+      expect(err.code).toBe("api_error");
+      expect(err.httpStatus).toBe(status);
+      expect(puts(api)).toHaveLength(1);
+      expect(foreign.seen).toHaveLength(0);
+    });
+  });
+
+  describe("refuses a direct_upload.url before sending anything to it", () => {
+    it.each([
+      ["plain http off localhost", "http://storage.example.test/bucket/key?X-Amz-Signature=SECRETSIG", "usage"],
+      ["a userinfo", "https://user:SECRETSIG@storage.example.test/bucket/key", "usage"],
+      ["a userinfo on localhost", "http://user:SECRETSIG@127.0.0.1:1/bucket/key", "usage"],
+      ["a relative URL", "/rails/active_storage/disk/SECRETSIG/logo.png", "usage"],
+      ["another scheme", "ftp://storage.example.test/SECRETSIG", "usage"],
+    ])("%s, as usage naming direct_upload.url and at most its origin", async (_label, url) => {
+      api.create = () => json(directUpload(url));
+      const err = await caught(client(api).uploads.upload(bytes(), { filename: "logo.png" }));
+      expect(err.code).toBe("usage");
+      expect(err.message).toContain("direct_upload.url");
+      expect(renderings(err)).not.toContain(SECRET);
+      expect(api.seen.map((s) => s.method)).toEqual(["POST"]);
+    });
+
+    it("allows plain http to a host the client's base-URL policy allows", async () => {
+      api.create = (o) => json(directUpload(`${o.replace("127.0.0.1", "localhost")}/x`));
+      await client(api).uploads.upload(bytes(), { filename: "logo.png" });
+      expect(puts(api)).toHaveLength(1);
+    });
+  });
+
+  describe("refuses a create answer it can't PUT from, as api_error before any PUT", () => {
+    const base = directUpload("https://storage.example.test/x");
+    it.each<[string, unknown]>([
+      ["no direct_upload.url", { ...base, direct_upload: { url: "", headers: {} } }],
+      ["a non-string direct_upload.url", { ...base, direct_upload: { url: 7, headers: {} } }],
+      ["no direct_upload", { ...base, direct_upload: undefined }],
+      ["no signed_id", { ...base, signed_id: "" }],
+      ["no attachable_sgid", { ...base, attachable_sgid: null }],
+      ["non-object headers", { ...base, direct_upload: { url: "https://storage.example.test/x", headers: "x" } }],
+      ["a non-string header", { ...base, direct_upload: { url: "https://storage.example.test/x", headers: { "Content-MD5": 1 } } }],
+      ["an unsendable header", { ...base, direct_upload: { url: "https://storage.example.test/x", headers: { "Content-MD5": "a\nb" } } }],
+      ["an array", [base]],
+      ["null", null],
+    ])("%s", async (_label, answer) => {
+      api.create = () => json(answer);
+      const err = await caught(client(api).uploads.upload(bytes(), { filename: "logo.png" }));
+      expect(err.code).toBe("api_error");
+      expect(api.seen.map((s) => s.method)).toEqual(["POST"]);
+    });
+  });
+
+  describe("never renders the signed URL", () => {
+    it("in a refused PUT's error, its hooks or its logs, and maps the status with a hint", async () => {
+      api.create = (o) => json(directUpload(`${o}${SIGNED_PATH}`));
+      // An S3 error document can echo the signed request.
+      api.puts = [{ status: 403, headers: { "Content-Type": "application/xml" }, body: `<Error><Code>SignatureDoesNotMatch</Code><Message>${SECRET}</Message></Error>` }];
+      const events: string[] = [];
+      const record = (name: string) => (...args: unknown[]) => { events.push(name + " " + JSON.stringify(args, (_k, v) => (v instanceof Error ? renderings(v) : v))); };
+      const hooks: FizzyHooks = {
+        onOperationStart: record("onOperationStart"),
+        onOperationEnd: record("onOperationEnd"),
+        onRequestStart: record("onRequestStart"),
+        onRequestEnd: record("onRequestEnd"),
+        onRetry: record("onRetry"),
+      };
+      const err = await caught(client(api, { hooks }).uploads.upload(bytes(), { filename: "logo.png" }));
+      expect(err.code).toBe("forbidden");
+      expect(err.httpStatus).toBe(403);
+      expect(err.hint).toBe(UPLOAD_HINTS[403]);
+      expect(err.message).toContain(api.origin);
+      expect(renderings(err)).not.toContain(SECRET);
+      expect(renderings(err)).not.toContain("X-Amz");
+      // Request hooks saw the create alone; nothing saw the URL.
+      expect(events.filter((e) => e.startsWith("onRequestStart"))).toHaveLength(1);
+      expect(events.join("\n")).not.toContain(SECRET);
+      expect(events.join("\n")).not.toContain("/bucket/key");
+    });
+
+    it("in a network failure's error, after its resends", async () => {
+      // A port that refuses connections: the PUT fails before any answer.
+      const dead = await listen();
+      const deadOrigin = dead.origin;
+      await new Promise((r) => { servers.splice(servers.indexOf(servers.at(-1)!), 1)[0]!.close(r); });
+      api.create = () => json(directUpload(`${deadOrigin}${SIGNED_PATH}`));
+      const service = new UploadsService(client(api).raw, undefined, undefined, `${api.origin}/999`, { retryBaseDelayMs: 1 });
+      const err = await caught(service.upload(bytes(), { filename: "logo.png" }));
+      expect(err.code).toBe("network");
+      expect(err.message).toContain(deadOrigin);
+      expect(renderings(err)).not.toContain(SECRET);
+    });
+
+    it.each<[number, string, string]>([
+      [403, "forbidden", UPLOAD_HINTS[403]],
+      [404, "not_found", UPLOAD_HINTS[404]],
+      [422, "validation", UPLOAD_HINTS[422]],
+    ])("maps %d to %s with its hint, and keeps no body", async (status, code, hint) => {
+      api.puts = [{ status, headers: { "Content-Type": "application/json" }, body: JSON.stringify({ error: SECRET }) }];
+      const err = await caught(client(api).uploads.upload(bytes(), { filename: "logo.png" }));
+      expect(err.code).toBe(code);
+      expect(err.hint).toBe(hint);
+      expect(err.body).toBeUndefined();
+      expect(renderings(err)).not.toContain(SECRET);
+    });
+  });
+
+  describe("resends", () => {
+    it.each<[string, () => UploadSource]>([
+      ["bytes", () => bytes()],
+      ["a Blob", () => new Blob([bytes()])],
+      ["a stream factory", () => ({ stream: chunkedStream(TEXT), size: 12 })],
+    ])("%s after a 503, from byte zero with identical bytes and headers", async (_label, source) => {
+      api.puts = [{ status: 503, headers: { "Retry-After": "0" } }];
+      await client(api).uploads.upload(source(), { filename: "logo.png" });
+      const [first, second] = puts(api);
+      expect(puts(api)).toHaveLength(2);
+      expect(second!.body.equals(first!.body)).toBe(true);
+      expect(second!.body.toString()).toBe(TEXT);
+      expect(second!.headers).toEqual(first!.headers);
+    });
+
+    it.each([429, 502, 503, 504])("on %d, up to the client's attempt cap of three", async (status) => {
+      api.puts = [{ status, headers: { "Retry-After": "0" } }, { status, headers: { "Retry-After": "0" } }, { status, headers: { "Retry-After": "0" } }];
+      const err = await caught(client(api).uploads.upload(bytes(), { filename: "logo.png" }));
+      expect(err.httpStatus).toBe(status);
+      expect(puts(api)).toHaveLength(3);
+    });
+
+    it("never on 500", async () => {
+      api.puts = [{ status: 500 }];
+      const err = await caught(client(api).uploads.upload(bytes(), { filename: "logo.png" }));
+      expect(err.code).toBe("api_error");
+      expect(puts(api)).toHaveLength(1);
+    });
+
+    it("once only, with retry disabled", async () => {
+      api.puts = [{ status: 503, headers: { "Retry-After": "0" } }];
+      const err = await caught(client(api, { enableRetry: false }).uploads.upload(bytes(), { filename: "logo.png" }));
+      expect(err.httpStatus).toBe(503);
+      expect(puts(api)).toHaveLength(1);
+    });
+
+    it("after a dropped connection", async () => {
+      api.puts = [{ status: 0, destroy: true }];
+      const service = new UploadsService(client(api).raw, undefined, undefined, `${api.origin}/999`, { retryBaseDelayMs: 1 });
+      await service.upload(bytes(), { filename: "logo.png" });
+      // The dropped attempt is recorded (its body arrived) before the drop.
+      expect(puts(api).map((p) => p.body.toString())).toEqual([TEXT, TEXT]);
+    });
+
+    it("honours Retry-After at a 503", async () => {
+      api.puts = [{ status: 503, headers: { "Retry-After": "1" } }];
+      const start = Date.now();
+      await client(api).uploads.upload(bytes(), { filename: "logo.png" });
+      expect(Date.now() - start).toBeGreaterThanOrEqual(950);
+      expect(puts(api)).toHaveLength(2);
+    });
+
+    it("never resends the create", async () => {
+      api.create = () => ({ status: 503, headers: { "Retry-After": "0" } });
+      const err = await caught(client(api).uploads.upload(bytes(), { filename: "logo.png" }));
+      expect(err.httpStatus).toBe(503);
+      expect(api.seen.map((s) => s.method)).toEqual(["POST"]);
+    });
+
+    it("sends the bytes as they were at the call, whatever the caller does to its array", async () => {
+      const source = bytes();
+      api.puts = [{ status: 503, headers: { "Retry-After": "0" } }];
+      const pending = client(api).uploads.upload(source, { filename: "logo.png" });
+      source.fill(0x41);
+      await pending;
+      expect(JSON.parse(api.seen[0]!.body.toString()).blob.checksum).toBe(MD5);
+      expect(puts(api).map((p) => p.body.toString())).toEqual([TEXT, TEXT]);
+    });
+  });
+
+  describe("refuses a stream that changed since it was hashed, before the storage service has it whole", () => {
+    it("other bytes of the same length", async () => {
+      let opened = 0;
+      const stream = () => chunkedStream(opened++ === 0 ? TEXT : "HELLO UPLOAD")();
+      const err = await caught(client(api).uploads.upload({ stream, size: 12 }, { filename: "logo.png" }));
+      expect(err.code).toBe("usage");
+      expect(err.message).toContain("other bytes");
+      expect(puts(api)).toHaveLength(0);
+    });
+
+    it.each([["more", TEXT + "!"], ["fewer", "hello"]])("%s bytes than its size, before the create", async (_label, text) => {
+      const err = await caught(client(api).uploads.upload({ stream: chunkedStream(text), size: 12 }, { filename: "logo.png" }));
+      expect(err.code).toBe("usage");
+      expect(err.message).toContain("its size says");
+      expect(api.seen).toHaveLength(0);
+    });
+
+    it.each([["more", TEXT + "!"], ["fewer", "hello upload".slice(0, 11)]])("%s bytes than its size on the PUT's opening", async (_label, text) => {
+      let opened = 0;
+      const stream = () => chunkedStream(opened++ === 0 ? TEXT : text)();
+      const err = await caught(client(api).uploads.upload({ stream, size: 12 }, { filename: "logo.png" }));
+      expect(err.code).toBe("usage");
+      expect(err.message).toContain("its size says");
+      expect(api.seen.filter((s) => s.method === "PUT" && s.body.length === 12)).toHaveLength(0);
+    });
+
+    it("a resend of other bytes", async () => {
+      let opened = 0;
+      const stream = () => chunkedStream(opened++ < 2 ? TEXT : "HELLO UPLOAD")();
+      api.puts = [{ status: 503, headers: { "Retry-After": "0" } }];
+      const err = await caught(client(api).uploads.upload({ stream, size: 12 }, { filename: "logo.png" }));
+      expect(err.code).toBe("usage");
+      expect(puts(api).map((p) => p.body.toString())).toEqual([TEXT]);
+    });
+  });
+
+  describe("refuses before any request", () => {
+    it.each<[string, () => unknown]>([
+      ["a one-shot ReadableStream", () => chunkedStream(TEXT)()],
+      ["a one-shot { stream: ReadableStream, size }", () => ({ stream: chunkedStream(TEXT)(), size: 12 })],
+      ["a stream without a size", () => ({ stream: chunkedStream(TEXT) })],
+      ["a negative size", () => ({ stream: chunkedStream(TEXT), size: -1 })],
+      ["a fractional size", () => ({ stream: chunkedStream(TEXT), size: 1.5 })],
+      ["a string", () => TEXT],
+    ])("%s", async (_label, source) => {
+      const err = await caught(client(api).uploads.upload(source() as UploadSource, { filename: "logo.png" }));
+      expect(err.code).toBe("usage");
+      expect(api.seen).toHaveLength(0);
+    });
+
+    it.each<[string, () => UploadSource, string | undefined]>([
+      ["bytes", () => bytes(), undefined],
+      ["bytes", () => bytes(), ""],
+      ["a Blob", () => new Blob([bytes()]), undefined],
+      ["a stream", () => ({ stream: chunkedStream(TEXT), size: 12 }), undefined],
+    ])("%s without a filename (%s)", async (_label, source, filename) => {
+      const err = await caught(client(api).uploads.upload(source(), filename === undefined ? {} : { filename }));
+      expect(err.code).toBe("usage");
+      expect(api.seen).toHaveLength(0);
+    });
+  });
+
+  it("takes a File's name and type, and treats an empty contentType as unset", async () => {
+    api.create = (o) => json({ ...directUpload(`${o}/x`), filename: "", content_type: undefined, byte_size: undefined });
+    const file = await client(api).uploads.upload(new File([bytes()], "photo.jpg", { type: "image/heic" }), { contentType: "" });
+    expect(JSON.parse(api.seen[0]!.body.toString()).blob).toMatchObject({ filename: "photo.jpg", content_type: "image/heic" });
+    expect({ ...file }).toMatchObject({ filename: "photo.jpg", contentType: "image/heic", byteSize: 12 });
+  });
+
+  it("defaults the type by extension, then to application/octet-stream", async () => {
+    await client(api).uploads.upload(bytes(), { filename: "notes.constructor" });
+    await client(api).uploads.upload(bytes(), { filename: "Report.PDF" });
+    const types = api.seen.filter((s) => s.method === "POST").map((s) => JSON.parse(s.body.toString()).blob.content_type);
+    expect(types).toEqual(["application/octet-stream", "application/pdf"]);
+  });
+
+  describe("progress", () => {
+    it("reports bytes and a Blob once, on completion", async () => {
+      const seen: [number, number][] = [];
+      await client(api).uploads.upload(bytes(), { filename: "logo.png", onProgress: (s, t) => seen.push([s, t]) });
+      expect(seen).toEqual([[12, 12]]);
+    });
+
+    it("reports a stream as it goes, and starts again from 0 on a resend", async () => {
+      api.puts = [{ status: 503, headers: { "Retry-After": "0" } }];
+      const seen: number[] = [];
+      await client(api).uploads.upload({ stream: chunkedStream(TEXT, 5), size: 12 }, { filename: "logo.png", onProgress: (s) => seen.push(s) });
+      expect(seen).toEqual([5, 10, 12, 0, 5, 10, 12]);
+    });
+
+    it("never fails the upload for a throwing callback", async () => {
+      await client(api).uploads.upload(bytes(), { filename: "logo.png", onProgress: () => { throw new Error("boom"); } });
+      expect(puts(api)).toHaveLength(1);
+    });
+  });
+
+  it("is cancelled by the caller's signal during the PUT", async () => {
+    const controller = new AbortController();
+    api.puts = [{ status: 503, headers: { "Retry-After": "30" } }];
+    const pending = client(api).uploads.upload(bytes(), { filename: "logo.png" }, { signal: controller.signal });
+    setTimeout(() => controller.abort(new Error("stop")), 200);
+    await expect(pending).rejects.toThrow("stop");
+    expect(puts(api)).toHaveLength(1);
+  });
+});
+
+describe("UploadedFile.richTextTag", () => {
+  const file = new UploadedFile("s", `a"b<c>&d'e`, "f", "t", 1);
+  it("escapes the sgid, and a caption when given", () => {
+    expect(file.richTextTag()).toBe('<action-text-attachment sgid="a&quot;b&lt;c&gt;&amp;d&#39;e"></action-text-attachment>');
+    expect(file.richTextTag(`"x" & <y>`)).toBe(
+      '<action-text-attachment sgid="a&quot;b&lt;c&gt;&amp;d&#39;e" caption="&quot;x&quot; &amp; &lt;y&gt;"></action-text-attachment>',
+    );
+  });
+});
+
+describe("contentTypeForFilename", () => {
+  it("names a type only for the table's own extensions", () => {
+    expect(contentTypeForFilename("a.PNG")).toBe("image/png");
+    expect(contentTypeForFilename("a.constructor")).toBeUndefined();
+    expect(contentTypeForFilename("a.__proto__")).toBeUndefined();
+    expect(contentTypeForFilename("noext")).toBeUndefined();
+  });
+
+  it("agrees with the MD5 the create sends", async () => {
+    expect(await contentMD5(bytes())).toBe(MD5);
+  });
+});

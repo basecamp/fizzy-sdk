@@ -462,6 +462,65 @@ func resolveMockHeaders(mocks []MockResponse, foreignOrigin string) ([]MockRespo
 	return resolved, nil
 }
 
+// originToken, in a string anywhere in a mock response body, is replaced by
+// the mock server's origin, and foreignOriginToken by the foreign recorder's
+// (conformance/schema.json).
+const originToken = "{{origin}}"
+
+// resolveMockBodies returns mocks with {{origin}} and {{foreignOrigin}}
+// replaced in every string of every body. As in headers, any other "{{" left
+// in a body string is a fixture error.
+func resolveMockBodies(mocks []MockResponse, origin, foreignOrigin string) ([]MockResponse, error) {
+	resolved := make([]MockResponse, len(mocks))
+	for i, mock := range mocks {
+		resolved[i] = mock
+		if len(mock.Body) == 0 || !strings.Contains(string(mock.Body), "{{") {
+			continue
+		}
+		dec := json.NewDecoder(strings.NewReader(string(mock.Body)))
+		dec.UseNumber()
+		var body any
+		if err := dec.Decode(&body); err != nil {
+			return nil, fmt.Errorf("mockResponses[%d].body: %w", i, err)
+		}
+		var bad error
+		var walk func(v any) any
+		walk = func(v any) any {
+			switch x := v.(type) {
+			case string:
+				s := strings.ReplaceAll(x, originToken, origin)
+				s = strings.ReplaceAll(s, foreignOriginToken, foreignOrigin)
+				if strings.Contains(s, "{{") && bad == nil {
+					bad = fmt.Errorf("mockResponses[%d].body: unrecognised token in %q; only {{origin}} and {{foreignOrigin}} are defined (conformance/schema.json)", i, x)
+				}
+				return s
+			case map[string]any:
+				for k, e := range x {
+					x[k] = walk(e)
+				}
+				return x
+			case []any:
+				for j, e := range x {
+					x[j] = walk(e)
+				}
+				return x
+			default:
+				return v
+			}
+		}
+		body = walk(body)
+		if bad != nil {
+			return nil, bad
+		}
+		encoded, err := json.Marshal(body)
+		if err != nil {
+			return nil, err
+		}
+		resolved[i].Body = encoded
+	}
+	return resolved, nil
+}
+
 // runTest executes a single test case and returns the result and request records.
 // The records are the API origin's alone; the second (foreign) origin's count
 // rides on the result.
@@ -508,6 +567,7 @@ func runTest(tc TestCase) (*ExecResult, []RequestRecord) {
 		})
 		idx := mockIdx
 		mockIdx++
+		mockResponses := mockResponses
 		mu.Unlock()
 
 		if idx < len(mockResponses) {
@@ -553,16 +613,23 @@ func runTest(tc TestCase) (*ExecResult, []RequestRecord) {
 	}))
 	defer foreign.Close()
 
-	resolved, err := resolveMockHeaders(tc.MockResponses, foreign.URL)
-	if err != nil {
-		return &ExecResult{fixtureErr: err}, nil
-	}
-	mockResponses = resolved
-
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		serve(&records, w, r)
 	}))
 	defer server.Close()
+
+	// Resolved before the case runs, so before either listener is asked anything.
+	resolved, err := resolveMockHeaders(tc.MockResponses, foreign.URL)
+	if err != nil {
+		return &ExecResult{fixtureErr: err}, nil
+	}
+	resolved, err = resolveMockBodies(resolved, server.URL, foreign.URL)
+	if err != nil {
+		return &ExecResult{fixtureErr: err}, nil
+	}
+	mu.Lock()
+	mockResponses = resolved
+	mu.Unlock()
 
 	result := safeExecute(tc, server.URL)
 	mu.Lock()
@@ -656,6 +723,12 @@ func executeOperation(tc TestCase, serverURL string) *ExecResult {
 	accountID := ""
 	if v, ok := tc.PathParams["accountId"]; ok {
 		accountID = paramStr(v)
+	}
+
+	// The one-call upload composite (README "Uploads"): requestBody is its
+	// input, and its result is the UploadedFile, re-serialized snake_case.
+	if tc.Operation == "UploadsUpload" {
+		return executeUpload(ctx, client, tc, accountID)
 	}
 
 	if hasResponseBodyAssertions(tc) {
@@ -952,6 +1025,33 @@ var typedReads = map[string]func(ctx context.Context, account *fizzy.AccountClie
 	"GetJoinCode": func(ctx context.Context, account *fizzy.AccountClient, _ map[string]any, body map[string]any) (any, *fizzy.Response, error) {
 		return account.Account().GetJoinCode(ctx)
 	},
+}
+
+// executeUpload runs a case through UploadsService.Upload with requestBody's
+// filename, contentType and data (the file's bytes as a UTF-8 string). Any
+// other key is a fixture error.
+func executeUpload(ctx context.Context, client *fizzy.Client, tc TestCase, accountID string) *ExecResult {
+	if accountID == "" {
+		return &ExecResult{fixtureErr: fmt.Errorf("UploadsUpload needs an accountId path parameter")}
+	}
+	var input struct {
+		Filename    string  `json:"filename"`
+		ContentType string  `json:"contentType"`
+		Data        *string `json:"data"`
+	}
+	if _, err := typedBody(tc.RequestBody, &input); err != nil {
+		return &ExecResult{fixtureErr: err}
+	}
+	if input.Data == nil {
+		return &ExecResult{fixtureErr: fmt.Errorf("UploadsUpload's requestBody needs data")}
+	}
+	uploaded, err := client.ForAccount(accountID).Uploads().Upload(ctx,
+		fizzy.BytesBody("", []byte(*input.Data)),
+		&fizzy.UploadOptions{Filename: input.Filename, ContentType: input.ContentType})
+	if err != nil {
+		return &ExecResult{err: err}
+	}
+	return &ExecResult{decoded: uploaded}
 }
 
 // executeTyped runs a case through typedReads and keeps the decoded model.
@@ -1290,7 +1390,10 @@ func checkAssertion(tc TestCase, a Assertion, result *ExecResult, records []Requ
 			fmt.Printf("    ASSERT FAIL [headerPresent]: no requests recorded\n")
 			return assertFail
 		}
-		last := records[len(records)-1]
+		last, ok := indexedRecord("headerPresent", a, records)
+		if !ok {
+			return assertFail
+		}
 		if last.Header.Get(headerName) == "" {
 			fmt.Printf("    ASSERT FAIL [headerPresent]: header %q not present\n", headerName)
 			return assertFail
@@ -1304,7 +1407,10 @@ func checkAssertion(tc TestCase, a Assertion, result *ExecResult, records []Requ
 			fmt.Printf("    ASSERT FAIL [headerValue]: no requests recorded\n")
 			return assertFail
 		}
-		last := records[len(records)-1]
+		last, ok := indexedRecord("headerValue", a, records)
+		if !ok {
+			return assertFail
+		}
 		actual := last.Header.Get(headerName)
 		if actual != expected {
 			fmt.Printf("    ASSERT FAIL [headerValue]: header %q expected %q, got mismatch (len=%d)\n", headerName, expected, len(actual))
@@ -1447,6 +1553,39 @@ func checkAssertion(tc TestCase, a Assertion, result *ExecResult, records []Requ
 		}
 		return assertPass
 
+	case "requestMethod":
+		expected := fmt.Sprint(a.Expected)
+		got, ok := indexedRecord("requestMethod", a, records)
+		if !ok {
+			return assertFail
+		}
+		if got.Method != expected {
+			fmt.Printf("    ASSERT FAIL [requestMethod]: request %d expected %q, got %q\n", a.Index, expected, got.Method)
+			return assertFail
+		}
+		return assertPass
+
+	case "errorMessageAbsent":
+		expected := fmt.Sprint(a.Expected)
+		if expected == "" {
+			fmt.Printf("    ASSERT FAIL [errorMessageAbsent]: expected must name the text\n")
+			return assertFail
+		}
+		if result.err == nil {
+			fmt.Printf("    ASSERT FAIL [errorMessageAbsent]: expected an error, got none\n")
+			return assertFail
+		}
+		// Every rendering: the error's text, %+v, and each link of its chain.
+		for e := result.err; e != nil; e = errors.Unwrap(e) {
+			for _, text := range []string{e.Error(), fmt.Sprintf("%+v", e)} {
+				if strings.Contains(text, expected) {
+					fmt.Printf("    ASSERT FAIL [errorMessageAbsent]: the error renders %q\n", expected)
+					return assertFail
+				}
+			}
+		}
+		return assertPass
+
 	case "requestScheme":
 		if len(records) == 0 {
 			fmt.Printf("    ASSERT FAIL [requestScheme]: no requests recorded\n")
@@ -1485,7 +1624,10 @@ func checkAssertion(tc TestCase, a Assertion, result *ExecResult, records []Requ
 			fmt.Printf("    ASSERT FAIL [requestBodyField]: no requests recorded\n")
 			return assertFail
 		}
-		last := records[len(records)-1]
+		last, ok := indexedRecord("requestBodyField", a, records)
+		if !ok {
+			return assertFail
+		}
 		var bodyMap map[string]any
 		if err := json.Unmarshal(last.Body, &bodyMap); err != nil {
 			fmt.Printf("    ASSERT FAIL [requestBodyField]: could not parse request body: %v\n", err)
@@ -1501,6 +1643,16 @@ func checkAssertion(tc TestCase, a Assertion, result *ExecResult, records []Requ
 		fmt.Printf("    ASSERT SKIP [%s]: unsupported assertion type\n", a.Type)
 		return assertSkip
 	}
+}
+
+// indexedRecord is the recorded request an assertion's index selects (absent:
+// the first), reporting a failure when there is none.
+func indexedRecord(kind string, a Assertion, records []RequestRecord) (RequestRecord, bool) {
+	if a.Index < 0 || a.Index >= len(records) {
+		fmt.Printf("    ASSERT FAIL [%s]: no request at index %d (%d recorded)\n", kind, a.Index, len(records))
+		return RequestRecord{}, false
+	}
+	return records[a.Index], true
 }
 
 // metaEqual compares an expected responseMeta value from a fixture with the
