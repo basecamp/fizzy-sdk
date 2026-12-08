@@ -261,9 +261,10 @@ export const Errors = {
  * Creates a FizzyError from an HTTP response.
  *
  * `readBody` is the body when something already read it off `response`, as
- * openapi-fetch does for an error (the text, parsed as JSON where it parses);
- * a parsed body is re-serialized, so a 422's {@link FizzyError.body} is then
- * its compact JSON rather than the bytes as sent.
+ * openapi-fetch does for an error: the value the text parsed as JSON, or the
+ * text itself where it did not parse. It is read as that value, never parsed
+ * again; a 422's {@link FizzyError.body} is then the value re-serialized as
+ * compact JSON (or the text, for a string), not the bytes as sent.
  */
 export async function errorFromResponse(
   response: Response,
@@ -277,28 +278,26 @@ export async function errorFromResponse(
   let hint: string | undefined;
 
   let text = "";
+  let body: unknown;
   if (readBody !== undefined) {
+    body = readBody;
     text = typeof readBody === "string" ? readBody : JSON.stringify(readBody);
   } else {
     try {
       text = await response.text();
+      body = JSON.parse(text);
     } catch {
-      // Body could not be read
+      // Body could not be read, or is not JSON
     }
   }
 
-  try {
-    const body: unknown = JSON.parse(text);
-    if (typeof body === "object" && body !== null) {
-      if ("error" in body && typeof body.error === "string") {
-        message = truncateErrorMessage(body.error);
-      }
-      if ("error_description" in body && typeof body.error_description === "string") {
-        hint = truncateErrorMessage(body.error_description);
-      }
+  if (typeof body === "object" && body !== null) {
+    if ("error" in body && typeof body.error === "string") {
+      message = truncateErrorMessage(body.error);
     }
-  } catch {
-    // Body is not JSON or empty
+    if ("error_description" in body && typeof body.error_description === "string") {
+      hint = truncateErrorMessage(body.error_description);
+    }
   }
 
   switch (httpStatus) {
@@ -319,7 +318,7 @@ export async function errorFromResponse(
     case 400:
       return new FizzyError("validation", message, { httpStatus, hint, requestId });
     case 422:
-      return new FizzyError("validation", truncateErrorMessage(validationMessage(text)), {
+      return new FizzyError("validation", truncateErrorMessage(validationMessage(body)), {
         httpStatus,
         hint,
         requestId,
@@ -396,13 +395,7 @@ export function isErrorCode(error: unknown, code: ErrorCode): error is FizzyErro
  * including a `message` or `error` that is not a string, is skipped as a
  * message, though a list-valued one is rendered as a field like any other.
  */
-function validationMessage(text: string): string {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
-    return "Validation failed";
-  }
+function validationMessage(parsed: unknown): string {
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
     return "Validation failed";
   }

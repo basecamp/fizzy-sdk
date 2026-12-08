@@ -6,6 +6,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlin.jvm.JvmOverloads
 
 /**
  * Sealed class hierarchy for Fizzy API errors.
@@ -113,7 +114,7 @@ sealed class FizzyException(
     ) : FizzyException(message, CODE_API, hint, httpStatus, retryable, requestId, cause)
 
     /** Validation error (400, 422). */
-    class Validation(
+    class Validation @JvmOverloads constructor(
         message: String,
         hint: String? = null,
         httpStatus: Int = 422,
@@ -275,7 +276,7 @@ sealed class FizzyException(
             requestId: String? = null,
             retryAfterSeconds: Int? = null,
         ): FizzyException {
-            val msg = truncateMessage(message ?: "Request failed (HTTP $httpStatus)")
+            val msg = truncateMessage(message ?: if (httpStatus == 422) VALIDATION_FAILED else "Request failed (HTTP $httpStatus)")
             return when (httpStatus) {
                 401 -> Auth(msg, hint, requestId)
                 403 -> Forbidden(msg, hint, requestId)

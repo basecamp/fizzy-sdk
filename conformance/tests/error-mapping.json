@@ -100,6 +100,28 @@
     "tags": ["errors", "validation"]
   },
   {
+    "name": "422 field errors sort by code point",
+    "description": "Field names sort in code point (UTF-8 byte) order, the order Go's sort gives: U+E000 before U+10000, which a UTF-16 code unit sort reverses.",
+    "operation": "CreateBoard",
+    "method": "POST",
+    "path": "/{accountId}/boards.json",
+    "pathParams": { "accountId": "999" },
+    "requestBody": { "name": "" },
+    "mockResponses": [
+      {
+        "status": 422,
+        "headers": { "Content-Type": "application/json", "X-Request-Id": "req-422" },
+        "body": { "\ud800\udc00": ["is astral"], "\ue000": ["is private use"], "a": ["is ascii"] }
+      }
+    ],
+    "assertions": [
+      { "type": "errorCode", "expected": "validation" },
+      { "type": "errorField", "path": "message", "expected": "a: is ascii; \ue000: is private use; \ud800\udc00: is astral" },
+      { "type": "requestCount", "expected": 1 }
+    ],
+    "tags": ["errors", "validation"]
+  },
+  {
     "name": "422 error string wins over message and fields",
     "description": "A non-empty error string is the message, ahead of a message string and any field errors.",
     "operation": "CreateBoard",

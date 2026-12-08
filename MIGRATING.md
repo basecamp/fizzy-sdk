@@ -40,19 +40,23 @@ A 422 (`validation`) now has the same message in all six SDKs: the server's own 
 (`{"avatar": ["must be a JPEG, PNG, GIF, or WebP image"]}`), each written
 `field: message, message` and joined with `; ` in sorted key order; failing that,
 `Validation failed`. A list-valued `message` is read as a field. Each SDK still cuts the
-message to its usual 500. A 400 is unchanged.
+message to 500 as it did before (bytes in Go and Ruby, characters elsewhere). A 400's
+message is unchanged, but for Ruby (below).
 
 The 422's response body is kept on the error for a caller that wants the fields as data:
 
 - **Go.** `Error.Body` (`string`), empty for every other error and for a 422 over
   `MaxErrorBodyBytes`.
 - **TypeScript.** `FizzyError.body` (`string | undefined`). Through a service call it is
-  the body openapi-fetch parsed, re-serialized as compact JSON. Code that matched a 422's
+  the value openapi-fetch parsed, re-serialized as compact JSON (a number beyond
+  JavaScript's safe range comes back rounded). Code that matched a 422's
   message against the status text (`"Unprocessable Entity"`) now sees the rendered message.
-- **Ruby.** `ValidationError#body`. A 422 whose `error` or `message` was a list used to
-  raise `NoMethodError`; it is now a `ValidationError`.
+- **Ruby.** `ValidationError#body`. A 400 or 422 whose `error` or `message` was a list
+  used to raise `NoMethodError`; it is now a `ValidationError`, and a 400 takes the other
+  key's string, or its default message.
 - **Kotlin.** `FizzyException.Validation.body`, a new last constructor parameter with a
-  default, so existing calls compile. A 422 whose body had both strings used to take
+  default; `@JvmOverloads` keeps the old JVM constructors. `FizzyException.fromHttpStatus(422)`
+  with no message now says `Validation failed`, not `Request failed (HTTP 422)`. A 422 whose body had both strings used to take
   `message` over `error`; `error` now wins.
 - **Swift.** `FizzyError.body`, backed by a new last associated value on
   `.validation(message:httpStatus:hint:requestId:body:)`, which defaults to `nil` when you

@@ -157,7 +157,9 @@ class FizzyTest {
 
     @Test
     fun testFromHttpStatus422() {
-        assertIs<FizzyException.Validation>(FizzyException.fromHttpStatus(422))
+        val e = FizzyException.fromHttpStatus(422)
+        assertIs<FizzyException.Validation>(e)
+        assertEquals("Validation failed", e.message)
     }
 
     /** The body-to-message table every SDK's unit tests share. */

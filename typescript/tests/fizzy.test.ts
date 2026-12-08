@@ -321,6 +321,13 @@ describe("errorFromResponse", () => {
     expect(err.body).toBe('{"title":["is too short"],"avatar":["is invalid"]}');
   });
 
+  it("does not parse again a 422 body openapi-fetch read as a JSON string", async () => {
+    const response = new Response("{}", { status: 422 });
+    await response.text();
+    const err = await errorFromResponse(response, undefined, '{"error":"embedded"}');
+    expect(err.message).toBe("Validation failed");
+  });
+
   it("truncates a 422's field errors", async () => {
     const long = "x".repeat(1000);
     const err = await errorFromResponse(
