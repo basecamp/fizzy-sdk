@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"math/rand"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -786,6 +787,11 @@ func (c *Client) buildURL(path string) (string, error) {
 // no localhost carve-out, as fizzy's redirect check has none. The message names
 // origins only: the URL can be a signed one.
 func (c *Client) requireAPIOrigin(rawURL string) error {
+	// A URL carrying a username or password is refused on any origin: net/http
+	// turns it into a Basic Authorization header the SDK never chose to send.
+	if u, err := url.Parse(rawURL); err == nil && u.User != nil {
+		return ErrUsage("URL must not carry a username or password; got one on " + describeOrigin(rawURL))
+	}
 	if isSameOrigin(rawURL, c.cfg.BaseURL) {
 		return nil
 	}

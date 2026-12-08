@@ -67,7 +67,9 @@ and a `configure` hook. Calls made without them behave as before.
   `BaseService.fetchPage` gains an optional `requestOptions` parameter; subclasses
   that override it must accept it. A service you construct yourself over `client.raw`
   now fetches later walk pages through that client (its auth, transport and options);
-  it used to fetch them with the global `fetch` and no credential.
+  it used to fetch them with the global `fetch` and no credential. A service over an
+  openapi-fetch client that `createFizzyClient` didn't build takes only `signal`: a call
+  carrying `values`, headers or `configure` is refused with `usage` before anything is sent.
 - **Swift.** Every generated method takes `requestOptions: RequestOptions = .init()`.
   `Transport` gains `data(for:requestOptions:)` with a default, so existing transports
   still compile.
