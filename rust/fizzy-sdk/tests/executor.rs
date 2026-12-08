@@ -789,6 +789,15 @@ async fn a_magic_link_redeem_hands_its_pending_cookie_to_the_executor() {
     flow.create_session("someone@example.com").await.unwrap();
     let session = flow.redeem("123456").await.unwrap();
     assert_eq!(session.session_token.expose(), "sess-1");
+    assert!(
+        executor
+            .seen
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|sent| sent.skip_auth),
+        "both steps go out without the client's auth strategy"
+    );
     let sent = executor.last();
     assert_eq!(sent.operation.operation, "MagicLinkRedeem");
     assert_eq!(
@@ -811,6 +820,7 @@ async fn a_magic_link_resumed_from_a_persisted_token_redeems_through_the_executo
     assert_eq!(executor.calls(), 1);
     let sent = executor.last();
     assert_eq!(sent.operation.operation, "MagicLinkRedeem");
+    assert!(sent.skip_auth);
     let cookies: Vec<_> = sent.headers.get_all("cookie").iter().collect();
     assert_eq!(cookies, ["pending_authentication_token=pend-persisted"]);
     assert_eq!(flow.pending_token(), None);
@@ -1465,4 +1475,219 @@ async fn an_sdk_error_an_executor_returns_keeps_its_own_classification() {
     assert_eq!(error.message(), "busy");
     assert!(error.is_retryable());
     assert!(error.executor_error().is_none());
+}
+
+/// An app's executor that hands every request to the default executor it wraps.
+struct Delegating(fizzy_sdk::DefaultExecutor);
+
+#[async_trait]
+impl RequestExecutor for Delegating {
+    async fn execute(&self, request: ExecutorRequest) -> Result<ExecutorResponse, ExecutorError> {
+        self.0.execute(request).await
+    }
+}
+
+/// A [`Delegating`] executor that records each request's `skip_auth`.
+struct Recording(Delegating, Arc<Mutex<Vec<bool>>>);
+#[async_trait]
+impl RequestExecutor for Recording {
+    async fn execute(&self, request: ExecutorRequest) -> Result<ExecutorResponse, ExecutorError> {
+        self.1.lock().unwrap().push(request.skip_auth);
+        self.0.execute(request).await
+    }
+}
+
+/// A default executor over a client signed in with `credential`, wrapped as an app's.
+fn delegating(server: &MockServer, credential: &str) -> Delegating {
+    let builder = Client::builder(Config::default().with_base_url(server.uri()));
+    let own = match credential {
+        "cookie" => builder.session_token("sess-ambient"),
+        _ => builder.access_token("tok-ambient"),
+    }
+    .build()
+    .unwrap();
+    Delegating(own.default_executor().unwrap())
+}
+
+async fn mount_magic_link(server: &MockServer) {
+    Mock::given(method("POST"))
+        .and(path("/session.json"))
+        .respond_with(
+            ResponseTemplate::new(201)
+                .set_body_json(serde_json::json!({"pending_authentication_token": "pend-1"})),
+        )
+        .mount(server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/session/magic_link.json"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            serde_json::json!({"session_token": "sess-new", "requires_signup_completion": false}),
+        ))
+        .mount(server)
+        .await;
+}
+
+/// The credentials a request went out with: its `Cookie` values and its `Authorization`.
+fn credentials_on(request: &wiremock::Request) -> (Vec<String>, Option<String>) {
+    let cookies = request
+        .headers
+        .get_all("cookie")
+        .iter()
+        .map(|value| value.to_str().unwrap().to_string())
+        .collect();
+    let authorization = request
+        .headers
+        .get("authorization")
+        .map(|value| value.to_str().unwrap().to_string());
+    (cookies, authorization)
+}
+
+/// A magic-link flow run through an app executor that delegates to a default executor
+/// carrying the ambient credential sends only its own: nothing on create, exactly the
+/// pending cookie on redeem, fresh or resumed. The ambient credential never goes out.
+async fn a_magic_link_flow_carries_no_ambient_credential(credential: &str) {
+    let server = MockServer::start().await;
+    mount_magic_link(&server).await;
+
+    let flow = fizzy_sdk::MagicLinkFlow::from_builder(
+        Client::builder(Config::default().with_base_url(server.uri()))
+            .executor(delegating(&server, credential)),
+    )
+    .unwrap();
+    flow.create_session("jane@example.com").await.unwrap();
+    flow.redeem("ABC123").await.unwrap();
+    let resumed = fizzy_sdk::MagicLinkFlow::resume_from_builder(
+        Client::builder(Config::default().with_base_url(server.uri()))
+            .executor(delegating(&server, credential)),
+        "pend-resumed",
+    )
+    .unwrap();
+    resumed.redeem("ABC123").await.unwrap();
+
+    let received = server.received_requests().await.unwrap();
+    let sent: Vec<_> = received
+        .iter()
+        .map(|request| (request.url.path().to_string(), credentials_on(request)))
+        .collect();
+    let none: Vec<String> = Vec::new();
+    assert_eq!(
+        sent,
+        [
+            ("/session.json".to_string(), (none, None)),
+            (
+                "/session/magic_link.json".to_string(),
+                (
+                    vec!["pending_authentication_token=pend-1".to_string()],
+                    None
+                )
+            ),
+            (
+                "/session/magic_link.json".to_string(),
+                (
+                    vec!["pending_authentication_token=pend-resumed".to_string()],
+                    None
+                )
+            ),
+        ],
+        "{credential} strategy"
+    );
+    for request in &received {
+        let raw = format!("{:?}", request.headers);
+        assert!(!raw.contains("ambient"), "{credential}: {raw}");
+    }
+}
+
+#[tokio::test]
+async fn a_magic_link_flow_through_a_cookie_session_default_executor_sends_only_its_own_cookie() {
+    a_magic_link_flow_carries_no_ambient_credential("cookie").await;
+}
+
+#[tokio::test]
+async fn a_magic_link_flow_through_a_bearer_default_executor_sends_no_authorization() {
+    a_magic_link_flow_carries_no_ambient_credential("bearer").await;
+}
+
+/// The skip is the flow's alone: an ordinary generated call through the same wrapped default
+/// executor still carries the strategy's credential, and its request says so.
+#[tokio::test]
+async fn a_generated_call_through_the_same_executor_still_carries_the_strategys_credential() {
+    for credential in ["cookie", "bearer"] {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/my/identity.json"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"accounts": []})),
+            )
+            .mount(&server)
+            .await;
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let client = Client::builder(Config::default().with_base_url(server.uri()))
+            .executor(Recording(delegating(&server, credential), seen.clone()))
+            .build()
+            .unwrap();
+        client.identity().get_my_identity().await.unwrap();
+
+        assert_eq!(*seen.lock().unwrap(), [false], "{credential}");
+        let received = server.received_requests().await.unwrap();
+        assert_eq!(received.len(), 1);
+        let (cookies, authorization) = credentials_on(&received[0]);
+        if credential == "cookie" {
+            assert_eq!(cookies, ["session_token=sess-ambient"]);
+            assert_eq!(authorization, None);
+        } else {
+            assert!(cookies.is_empty());
+            assert_eq!(authorization.as_deref(), Some("Bearer tok-ambient"));
+        }
+    }
+}
+
+/// `skip_auth` holds on every attempt and every redirect hop the default executor makes,
+/// and the request's own `Cookie` goes along as given.
+#[tokio::test]
+async fn the_default_executor_skips_auth_on_every_attempt_and_hop_when_asked() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/999/boards/b1"))
+        .respond_with(ResponseTemplate::new(503))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/999/boards/b1"))
+        .respond_with(ResponseTemplate::new(307).insert_header("Location", "/999/boards/b2"))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/999/boards/b2"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(BOARD))
+        .mount(&server)
+        .await;
+    let own = quick_builder(&server.uri())
+        .session_token("sess-ambient")
+        .build()
+        .unwrap();
+    let url = url::Url::parse(&format!("{}/999/boards/b1", server.uri())).unwrap();
+    let mut request = ExecutorRequest::new(info("GetBoard"), Method::GET, url);
+    request.skip_auth = true;
+    request
+        .headers
+        .insert("cookie", HeaderValue::from_static("own=1"));
+    let response = own
+        .default_executor()
+        .unwrap()
+        .execute(request)
+        .await
+        .unwrap();
+    assert_eq!(response.status, StatusCode::OK);
+
+    let received = server.received_requests().await.unwrap();
+    assert_eq!(received.len(), 3, "a retry and a hop");
+    for request in &received {
+        assert_eq!(
+            credentials_on(request),
+            (vec!["own=1".to_string()], None),
+            "{}",
+            request.url
+        );
+    }
 }

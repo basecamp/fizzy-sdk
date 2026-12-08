@@ -938,6 +938,7 @@ impl Client {
             body,
             idempotent: operation.idempotent,
             request_options: operation.options.get().cloned().unwrap_or_default(),
+            skip_auth: operation.skip_auth,
             retry_policy: self.policy_for(operation),
         };
         let hooks = &self.shared.hooks;
@@ -1015,6 +1016,7 @@ impl Client {
             body,
             idempotent,
             request_options,
+            skip_auth,
             retry_policy,
         } = request;
         require_secure_endpoint(&url)?;
@@ -1053,6 +1055,7 @@ impl Client {
         operation.idempotent = idempotent;
         operation.retry = Some(retry_policy);
         operation.as_given = true;
+        operation.skip_auth = skip_auth;
         operation.options =
             Carried((!request_options.is_empty()).then(|| Arc::new(request_options)));
 
@@ -1354,7 +1357,11 @@ impl Client {
                 headers.insert(CONTENT_LENGTH, HeaderValue::from(length));
             }
         }
-        self.shared.auth.authenticate(&mut request).await?;
+        // A request sent without the client's auth strategy carries only the credentials in
+        // its own headers: the magic-link flow, signing in before there are any.
+        if !operation.skip_auth {
+            self.shared.auth.authenticate(&mut request).await?;
+        }
 
         let key = match self.cacheable(operation) {
             None => None,
