@@ -74,6 +74,41 @@ struct FizzyErrorTests {
         #expect(error.exitCode == 9)
     }
 
+    /// The body-to-message table every SDK's unit tests share.
+    @Test("422 messages", arguments: [
+        ("{\"title\":[\"can't be blank\",\"is too short\"],\"avatar\":[\"must be a JPEG, PNG, GIF, or WebP image\"]}", "avatar: must be a JPEG, PNG, GIF, or WebP image; title: can't be blank, is too short"),
+        ("{\"error\":\"Name can't be blank\"}", "Name can't be blank"),
+        ("{\"message\":\"Name can't be blank\",\"name\":[\"blank\"]}", "Name can't be blank"),
+        ("{\"error\":\"first\",\"message\":\"second\"}", "first"),
+        ("{\"message\":[\"can't be blank\"]}", "message: can't be blank"),
+        ("{\"error\":\"\",\"name\":\"is taken\"}", "name: is taken"),
+        ("{\"error\":3,\"title\":[\"a\",3],\"name\":[\"b\",null,\"\"]}", "name: b"),
+        ("", "Validation failed"),
+        ("not json", "Validation failed"),
+        ("{}", "Validation failed"),
+        ("{\"base\":[]}", "Validation failed"),
+        ("{\"count\":3}", "Validation failed"),
+        ("[]", "Validation failed"),
+        ("null", "Validation failed"),
+    ])
+    func validationMessages(body: String, want: String) {
+        let error = FizzyError.fromHTTPResponse(
+            status: 422, data: Data(body.utf8), headers: [:], requestId: nil
+        )
+        #expect(error.message == want)
+    }
+
+    @Test("A 422 keeps its body, and a 400 does not")
+    func validationBody() {
+        let body = #"{"title":["is too short"]}"#
+        let error = FizzyError.fromHTTPResponse(
+            status: 422, data: Data(body.utf8), headers: [:], requestId: nil
+        )
+        #expect(error.body == body)
+        #expect(FizzyError.fromHTTPResponse(status: 422, data: Data(), headers: [:], requestId: nil).body == nil)
+        #expect(FizzyError.fromHTTPResponse(status: 400, data: Data(body.utf8), headers: [:], requestId: nil).body == nil)
+    }
+
     @Test("Error from HTTP 500")
     func serverError() {
         let error = FizzyError.fromHTTPResponse(

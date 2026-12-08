@@ -31,6 +31,49 @@ change to compile.
   `Record<string, string>`, Ruby `Hash`, Swift `[String: String]`, Kotlin `JsonObject`,
   Rust `BTreeMap<String, String>`). Send every entry on the PUT to `direct_upload.url`.
 
+## A 422's message names the fields Fizzy rejected, in every SDK
+
+A 422 (`validation`) now has the same message in all six SDKs, for any body Fizzy sends: the server's own non-empty
+`error` string, then its `message` string; failing those, Rails' per-field errors
+(`{"avatar": ["must be a JPEG, PNG, GIF, or WebP image"]}`), each written
+`field: message, message` and joined with `; ` in sorted key order; failing that,
+`Validation failed`. A list-valued `message` is read as a field. Each SDK still cuts the
+message to 500 as it did before (bytes in Go and Ruby, characters elsewhere). A 400's
+message is unchanged, but for Ruby (below).
+
+The 422's response body is kept on the error for a caller that wants the fields as data:
+
+- **Go.** `Error.Body` (`string`), empty for every other error and for a 422 over
+  `MaxErrorBodyBytes`. A positional `fizzy.Error{...}` literal no longer compiles; name
+  its fields.
+- **TypeScript.** `FizzyError.body` (`string | undefined`). Through a service call it is
+  the value openapi-fetch parsed, re-serialized as compact JSON (a number beyond
+  JavaScript's safe range comes back rounded, a JSON string body comes back unquoted, and an
+  empty one as `undefined`). Code that matched a 422's
+  message against the status text (`"Unprocessable Entity"`) now sees the rendered message.
+- **Ruby.** `ValidationError#body`. A 400 or 422 whose `error` (or, with no `error`,
+  `message`) was a list used to raise `NoMethodError`; it is now a `ValidationError`, and
+  a 400 takes the other key's string, or its default message. A body that isn't a JSON object
+  no longer yields a message on a 400. A body your Faraday middleware already parsed
+  (`conn.response :json`) is read as parsed, and kept as its JSON.
+- **Kotlin.** `FizzyException.Validation.body`, a new last constructor parameter with a
+  default, so Kotlin and Java source still compiles (`@JvmOverloads` keeps the explicit
+  JVM constructors); code compiled against an older SDK that leaned on a default argument
+  must be recompiled. `FizzyException.fromHttpStatus(422)`
+  with no message now says `Validation failed`, not `Request failed (HTTP 422)`. A 422 whose body had both strings used to take
+  `message` over `error`; `error` now wins.
+- **Swift.** `FizzyError.body`, backed by a new last associated value on
+  `.validation(message:httpStatus:hint:requestId:body:)`, which defaults to `nil` when you
+  build one. A pattern that binds `.validation`'s values positionally needs a fifth:
+  `case .validation(let message, _, _, _)` becomes `case .validation(let message, _, _, _, _)`.
+  `case .validation:` is unchanged. `FizzyError.validation` used as a function value now
+  takes five arguments.
+- **Rust.** `Error::body()` already held it. A 422's `message()` used to be the fixed
+  `"Validation failed"` with the server's text as the `hint()`, so `to_string()` read
+  `Validation failed: Name can't be blank`. The rendered text is now the `message()`, a 422
+  carries no hint, and `to_string()` reads `Name can't be blank`. A 422 body with both
+  strings used to take `message` over `error`; `error` now wins.
+
 ## Cancellation, construction and cookies (executor follow-ups)
 
 - **TypeScript.** A `client.raw` call's `signal` reaches an app executor as

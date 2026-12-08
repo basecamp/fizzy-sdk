@@ -266,13 +266,20 @@ module Fizzy
 
   # Raised for validation errors (400, 422).
   class ValidationError < Error
-    def initialize(message, hint: nil, http_status: 400)
+    # @return [String, nil] the response body of a 422: Fizzy describes the
+    #   fields it objected to there, as Rails' {"field": ["message", ...]}.
+    #   nil for a 400, for a 422 with an empty body, and for one over
+    #   Security::MAX_ERROR_BODY_BYTES.
+    attr_reader :body
+
+    def initialize(message, hint: nil, http_status: 400, body: nil)
       super(
         code: ErrorCode::VALIDATION,
         message: message,
         hint: hint,
         http_status: http_status
       )
+      @body = body
     end
   end
 
@@ -310,8 +317,10 @@ module Fizzy
     message = parse_error_message(body) || "Request failed"
 
     case status
-    when 400, 422
+    when 400
       ValidationError.new(message, http_status: status)
+    when 422
+      validation_error(body)
     when 401
       AuthError.new(message)
     when 403
@@ -330,19 +339,97 @@ module Fizzy
   end
 
   # Parses error message from response body.
-  # @param body [String, nil]
+  # A body a caller's Faraday middleware already parsed is read as its JSON,
+  # as {validation_error} and a delegated DefaultExecutor read it.
+  # @param body [String, Hash, Array, nil]
   # @return [String, nil]
   def self.parse_error_message(body)
-    return nil if body.nil? || body.empty?
+    body = body_text(body)
+    return nil if body.empty?
 
     # Guard against oversized error bodies before parsing
     Fizzy::Security.check_body_size!(body, Fizzy::Security::MAX_ERROR_BODY_BYTES, "Error")
 
     data = JSON.parse(body)
-    msg = data["error"] || data["message"]
+    msg = [ data["error"], data["message"] ].find { |m| m.is_a?(String) } if data.is_a?(Hash)
     msg ? Fizzy::Security.truncate(msg) : nil
   rescue JSON::ParserError, Fizzy::APIError
     # Return nil on parse errors or oversized bodies to preserve normal error type mapping
     nil
   end
+
+  # A response body as text: a Hash or Array that a caller's Faraday
+  # middleware already parsed (conn.response :json) as its JSON, anything
+  # else as its string.
+  # @param body [String, Hash, Array, nil]
+  # @return [String]
+  def self.body_text(body)
+    body.is_a?(Hash) || body.is_a?(Array) ? JSON.generate(body) : body.to_s
+  end
+
+  # Maps a 422. Fizzy answers one with {"error": "..."}, or with Rails'
+  # per-field errors, {"avatar": ["must be a JPEG, PNG, GIF, or WebP image"]}
+  # (Fizzy's docs/api/README.md, "Error Responses"). The error keeps the body
+  # for a caller that wants the fields themselves; see {.validation_message}
+  # for its message.
+  # A body a caller's Faraday middleware already parsed (conn.response :json)
+  # arrives as a Hash or Array, and is kept as its JSON.
+  # @param body [String, Hash, Array, nil]
+  # @return [ValidationError]
+  def self.validation_error(body)
+    text = body_text(body)
+    kept = text if !text.empty? && text.bytesize <= Fizzy::Security::MAX_ERROR_BODY_BYTES
+    ValidationError.new(Fizzy::Security.truncate(validation_message(kept)), http_status: 422, body: kept)
+  end
+
+  # The message for a 422: the server's own non-empty "error" string, then
+  # its "message" string; failing those, the field errors, each
+  # "field: message, message", joined with "; " in sorted key order (byte
+  # order, as every SDK sorts); failing that, "Validation failed". A field's
+  # value counts when it is a non-empty string or a list of strings (empty
+  # strings and nulls dropped); any other value is skipped. A list-valued
+  # "message" or "error" is a field like any other.
+  # @param body [String, nil]
+  # @return [String]
+  def self.validation_message(body)
+    data = begin
+      JSON.parse(body.to_s)
+    rescue JSON::ParserError
+      nil
+    end
+
+    if data.is_a?(Hash)
+      server = [ data["error"], data["message"] ].find { |m| m.is_a?(String) && !m.empty? }
+      server || field_errors_message(data) || "Validation failed"
+    else
+      "Validation failed"
+    end
+  end
+
+  # Rails' field errors rendered "field: message, message", joined with "; "
+  # in sorted key order, or nil when no field has a usable message.
+  # @param data [Hash]
+  # @return [String, nil]
+  def self.field_errors_message(data)
+    parts = data.keys.sort.filter_map do |field|
+      messages = field_messages(data[field])
+      "#{field}: #{messages.join(", ")}" unless messages.empty?
+    end
+    parts.join("; ") unless parts.empty?
+  end
+  private_class_method :field_errors_message
+
+  # A field's messages: one non-empty string, or a list of strings and nils.
+  # @return [Array<String>]
+  def self.field_messages(value)
+    case value
+    when String
+      value.empty? ? [] : [ value ]
+    when Array
+      value.all? { |m| m.nil? || m.is_a?(String) } ? value.compact.reject(&:empty?) : []
+    else
+      []
+    end
+  end
+  private_class_method :field_messages
 end

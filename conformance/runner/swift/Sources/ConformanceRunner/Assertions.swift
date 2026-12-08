@@ -205,6 +205,14 @@ func evaluateAssertions(
                 if caughtError.requestId != expected {
                     return .fail("Expected error.requestId = \"\(expected)\", got \(caughtError.requestId.map { "\"\($0)\"" } ?? "nil")")
                 }
+            case "message":
+                // The error's own message, exactly: errorMessage only checks containment.
+                guard let expected = expectedJSON.stringValue else {
+                    return .fail("errorField message expects a string")
+                }
+                if caughtError.message != expected {
+                    return .fail("Expected error.message = \"\(expected)\", got \"\(caughtError.message)\"")
+                }
             default:
                 return .fail("Unknown error field: \(fieldPath)")
             }

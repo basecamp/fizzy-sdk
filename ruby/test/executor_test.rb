@@ -652,6 +652,37 @@ class FizzyExecutorTest < Minitest::Test
     end
   end
 
+  def test_a_delegated_default_executor_keeps_a_422_that_faraday_middleware_parsed
+    with_webmock do
+      stub_request(:post, "#{BASE}/1/boards.json") \
+        .to_return(status: 422, body: '{"title":["is too short"]}', headers: JSON_HEADERS)
+      default = default_executor(faraday: ->(conn) { conn.response :json })
+
+      error = assert_raises(Fizzy::ValidationError) { client(default).boards.create(account_id: "1", name: "x") }
+
+      assert_equal "title: is too short", error.message
+      assert_equal '{"title":["is too short"]}', error.body
+    end
+  end
+
+  def test_a_delegated_default_executor_maps_a_parsed_400_and_409_as_the_direct_path_does
+    with_webmock do
+      [ 400, 409 ].each do |status|
+        stub_request(:post, "#{BASE}/1/boards.json") \
+          .to_return(status: status, body: '{"error":"details"}', headers: JSON_HEADERS)
+        direct = assert_raises(Fizzy::Error) do
+          Fizzy::Client.new(config: @config, token_provider: provider, faraday: ->(conn) { conn.response :json }) \
+            .boards.create(account_id: "1", name: "x")
+        end
+        delegated = assert_raises(Fizzy::Error) do
+          client(default_executor(faraday: ->(conn) { conn.response :json })).boards.create(account_id: "1", name: "x")
+        end
+
+        assert_equal [ direct.class, direct.message ], [ delegated.class, delegated.message ], "HTTP #{status}"
+      end
+    end
+  end
+
   def test_a_raw_upload_hands_over_a_request_body
     executor = ScriptedExecutor.new(json(201, {}))
     body = Fizzy::RequestBody.stream(length: 3) { StringIO.new("abc") }

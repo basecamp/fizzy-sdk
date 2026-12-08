@@ -282,6 +282,61 @@ describe("errorFromResponse", () => {
     expect(err.message).toBe("Name can't be blank");
   });
 
+  // The body-to-message table every SDK's unit tests share.
+  it.each([
+    ["{\"title\":[\"can't be blank\",\"is too short\"],\"avatar\":[\"must be a JPEG, PNG, GIF, or WebP image\"]}", "avatar: must be a JPEG, PNG, GIF, or WebP image; title: can't be blank, is too short"],
+    ["{\"error\":\"Name can't be blank\"}", "Name can't be blank"],
+    ["{\"message\":\"Name can't be blank\",\"name\":[\"blank\"]}", "Name can't be blank"],
+    ["{\"error\":\"first\",\"message\":\"second\"}", "first"],
+    ["{\"message\":[\"can't be blank\"]}", "message: can't be blank"],
+    ["{\"error\":\"\",\"name\":\"is taken\"}", "name: is taken"],
+    ["{\"error\":3,\"title\":[\"a\",3],\"name\":[\"b\",null,\"\"]}", "name: b"],
+    ["", "Validation failed"],
+    ["not json", "Validation failed"],
+    ["{}", "Validation failed"],
+    ["{\"base\":[]}", "Validation failed"],
+    ["{\"count\":3}", "Validation failed"],
+    ["[]", "Validation failed"],
+    ["null", "Validation failed"],
+  ])("renders the 422 body %s as %j", async (body, want) => {
+    const err = await errorFromResponse(new Response(body, { status: 422 }));
+    expect(err.code).toBe("validation");
+    expect(err.message).toBe(want);
+  });
+
+  it("keeps a 422's body, and no other error's", async () => {
+    const body = '{"title":["can\'t be blank"]}';
+    const err = await errorFromResponse(new Response(body, { status: 422 }));
+    expect(err.body).toBe(body);
+    expect((await errorFromResponse(new Response(null, { status: 422 }))).body).toBeUndefined();
+    expect((await errorFromResponse(new Response(body, { status: 400 }))).body).toBeUndefined();
+    expect((await errorFromResponse(new Response(body, { status: 500 }))).body).toBeUndefined();
+  });
+
+  it("renders a 422 that openapi-fetch already read", async () => {
+    const response = new Response("{}", { status: 422 });
+    await response.text();
+    const err = await errorFromResponse(response, undefined, { title: ["is too short"], avatar: ["is invalid"] });
+    expect(err.message).toBe("avatar: is invalid; title: is too short");
+    expect(err.body).toBe('{"title":["is too short"],"avatar":["is invalid"]}');
+  });
+
+  it("does not parse again a 422 body openapi-fetch read as a JSON string", async () => {
+    const response = new Response("{}", { status: 422 });
+    await response.text();
+    const err = await errorFromResponse(response, undefined, '{"error":"embedded"}');
+    expect(err.message).toBe("Validation failed");
+  });
+
+  it("truncates a 422's field errors", async () => {
+    const long = "x".repeat(1000);
+    const err = await errorFromResponse(
+      new Response(JSON.stringify({ title: [long] }), { status: 422 }),
+    );
+    expect(err.message.length).toBe(500);
+    expect(err.message.endsWith("...")).toBe(true);
+  });
+
   it("maps 500 to api_error as retryable", async () => {
     const response = new Response(
       JSON.stringify({ error: "Internal error" }),

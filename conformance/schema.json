@@ -103,7 +103,7 @@
               ]
             },
             "expected": {},
-            "path": { "type": "string", "description": "responseBody: the field of the SDK's decoded result, re-serialized to JSON, to compare with expected; dot-separated keys (creator.role), a number for an array index. Runners whose SDK has a native instant type compare an RFC 3339 expected string with the field as instants. headerAbsent: the header name, matched case-insensitively; it passes when that request carried no such header." },
+            "path": { "type": "string", "description": "errorField: the error's requestId, httpStatus, retryable, or message (the SDK error's own message, compared exactly, where errorMessage only checks that the rendered error contains its text). responseBody: the field of the SDK's decoded result, re-serialized to JSON, to compare with expected; dot-separated keys (creator.role), a number for an array index. Runners whose SDK has a native instant type compare an RFC 3339 expected string with the field as instants. headerAbsent: the header name, matched case-insensitively; it passes when that request carried no such header." },
             "min": { "type": "integer" },
             "max": { "type": "integer", "description": "foreignRequestCount's upper bound, read when expected is absent." },
             "index": {

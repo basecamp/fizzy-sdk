@@ -43,8 +43,9 @@ public enum FizzyError: Error, Sendable, LocalizedError {
     /// Server or API error (typically 5xx).
     case api(message: String, httpStatus: Int?, hint: String?, requestId: String?)
 
-    /// Validation error (HTTP 400, 422).
-    case validation(message: String, httpStatus: Int, hint: String?, requestId: String?)
+    /// Validation error (HTTP 400, 422). `body` is the response body of a 422
+    /// (see `FizzyError.body`); nil for a 400.
+    case validation(message: String, httpStatus: Int, hint: String?, requestId: String?, body: String? = nil)
 
     /// Multiple matches found for a name or identifier.
     case ambiguous(resource: String, matches: [String], hint: String?)
@@ -79,7 +80,7 @@ public enum FizzyError: Error, Sendable, LocalizedError {
         case .forbidden: 403
         case .notFound: 404
         case .rateLimit: 429
-        case .validation(_, let status, _, _): status
+        case .validation(_, let status, _, _, _): status
         case .api(_, let status, _, _): status
         case .ambiguous: nil
         case .network: nil
@@ -114,7 +115,7 @@ public enum FizzyError: Error, Sendable, LocalizedError {
         case .network: "Check your network connection"
         case .api(_, _, let hint, _): hint
         case .ambiguous(_, _, let hint): hint
-        case .validation(_, _, let hint, _): hint
+        case .validation(_, _, let hint, _, _): hint
         case .usage(_, let hint): hint
         case .cacheMiss: "Nothing is stored for this read; send it without only-if-cached to fetch it"
         }
@@ -130,7 +131,7 @@ public enum FizzyError: Error, Sendable, LocalizedError {
         case .network(let msg, _): msg
         case .api(let msg, _, _, _): msg
         case .ambiguous(let resource, _, _): "Ambiguous \(resource)"
-        case .validation(let msg, _, _, _): msg
+        case .validation(let msg, _, _, _, _): msg
         case .usage(let msg, _): msg
         case .cacheMiss(let msg, _): msg
         }
@@ -145,10 +146,20 @@ public enum FizzyError: Error, Sendable, LocalizedError {
         case .rateLimit(_, _, _, let id): id
         case .api(_, _, _, let id): id
         case .ambiguous: nil
-        case .validation(_, _, _, let id): id
+        case .validation(_, _, _, let id, _): id
         case .network: nil
         case .usage: nil
         case .cacheMiss: nil
+        }
+    }
+
+    /// The response body of a 422: Fizzy describes the fields it objected to
+    /// there, as Rails' `{"field": ["message", ...]}`. Nil for every other
+    /// error, and for a 422 with an empty or non-UTF-8 body.
+    public var body: String? {
+        switch self {
+        case .validation(_, _, _, _, let body): body
+        default: nil
         }
     }
 
@@ -197,10 +208,16 @@ public enum FizzyError: Error, Sendable, LocalizedError {
                 message: message, retryAfterSeconds: retryAfter,
                 hint: retryHint, requestId: requestId
             )
-        case 400, 422:
+        case 400:
             return .validation(
                 message: message, httpStatus: status,
                 hint: hint, requestId: requestId
+            )
+        case 422:
+            return .validation(
+                message: truncate(validationMessage(body)), httpStatus: status,
+                hint: hint, requestId: requestId,
+                body: data.flatMap { $0.isEmpty ? nil : String(data: $0, encoding: .utf8) }
             )
         default:
             return .api(
@@ -230,6 +247,41 @@ public enum FizzyError: Error, Sendable, LocalizedError {
         return value.split(separator: ",").contains {
             $0.trimmingCharacters(in: .whitespaces).lowercased() == "only-if-cached"
         }
+    }
+
+    /// The message for a 422. Fizzy answers one with `{"error": "..."}`, or
+    /// with Rails' per-field errors, `{"avatar": ["must be a JPEG, PNG, GIF,
+    /// or WebP image"]}` (Fizzy's docs/api/README.md, "Error Responses"). The
+    /// message is the server's own non-empty `error` string, then its
+    /// `message` string; failing those, the field errors, each
+    /// `field: message, message`, joined with `; ` in sorted key order
+    /// (UTF-8 byte order, as every SDK sorts, so the message does not depend
+    /// on the order `JSONSerialization` hands keys back in); failing that,
+    /// "Validation failed". A field's value counts when it is a non-empty
+    /// string or a list of strings (empty strings and nulls dropped); any
+    /// other value is skipped. A list-valued `message` or `error` is a field
+    /// like any other.
+    static func validationMessage(_ body: [String: Any]?) -> String {
+        guard let body else { return "Validation failed" }
+        if let error = body["error"] as? String, !error.isEmpty { return error }
+        if let message = body["message"] as? String, !message.isEmpty { return message }
+        let parts = body.keys
+            .sorted { $0.utf8.lexicographicallyPrecedes($1.utf8) }
+            .compactMap { field -> String? in
+                let messages = fieldMessages(body[field])
+                return messages.isEmpty ? nil : "\(field): \(messages.joined(separator: ", "))"
+            }
+        return parts.isEmpty ? "Validation failed" : parts.joined(separator: "; ")
+    }
+
+    /// A field's messages: one non-empty string, or a list of strings and nulls.
+    private static func fieldMessages(_ value: Any?) -> [String] {
+        if let string = value as? String {
+            return string.isEmpty ? [] : [string]
+        }
+        guard let list = value as? [Any],
+              list.allSatisfy({ $0 is String || $0 is NSNull }) else { return [] }
+        return list.compactMap { ($0 as? String).flatMap { $0.isEmpty ? nil : $0 } }
     }
 
     // MARK: - Private Helpers

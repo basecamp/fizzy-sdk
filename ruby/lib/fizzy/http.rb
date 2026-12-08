@@ -1267,7 +1267,7 @@ module Fizzy
       # Faraday error's request carries the credential.
       if status
         err.instance_variable_set(:@executor_response, \
-          ExecutorResponse.new(status: status, headers: headers, body: body.to_s))
+          ExecutorResponse.new(status: status, headers: headers, body: Fizzy.body_text(body)))
       end
       err
     end
@@ -1294,9 +1294,11 @@ module Fizzy
         Fizzy::NotFoundError.new("Resource", "unknown")
       when 429
         Fizzy::RateLimitError.new(retry_after: retry_after)
-      when 400, 422
+      when 400
         message = Security.truncate(Fizzy.parse_error_message(body) || "Validation failed")
         Fizzy::ValidationError.new(message, http_status: status)
+      when 422
+        Fizzy.validation_error(body)
       when 500
         Fizzy::APIError.new("Server error (500)", http_status: 500, retryable: true)
       when ->(code) { code == 504 && cache_only }
