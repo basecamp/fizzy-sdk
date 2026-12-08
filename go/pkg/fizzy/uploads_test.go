@@ -829,11 +829,117 @@ func TestUploadSourceChangedLengthAfterTheHash(t *testing.T) {
 				return io.NopCloser(strings.NewReader(later)), nil
 			})
 			_, err := upAccount(s, WithMaxRetries(4)).Uploads().Upload(context.Background(), source, pngOpts())
-			if e := asError(t, err); e.Code != CodeUsage || e.Retryable || !strings.Contains(e.Error(), "changed length") {
+			if e := asError(t, err); e.Code != CodeUsage || e.Retryable || !strings.Contains(e.Error(), "changed after it was hashed") {
 				t.Errorf("error = %+v", e)
 			}
 			if n := opens.Load(); n != 2 {
 				t.Errorf("Open called %d times, want 2 (the hash and one PUT)", n)
+			}
+		})
+	}
+}
+
+// A same-length edit is caught too: each attempt is hashed as it is sent and
+// its last byte withheld on a mismatch, so storage never receives it whole,
+// whether the edit lands before the first PUT or between attempts.
+func TestUploadSourceEditedAfterTheHashNeverReachesStorage(t *testing.T) {
+	for name, editAt := range map[string]int32{"before the first PUT": 2, "between attempts": 3} {
+		t.Run(name, func(t *testing.T) {
+			s := newUpServer(t)
+			s.puts = []func(http.ResponseWriter, *http.Request){status(503), status(204), status(204)}
+			var opens atomic.Int32
+			source := StreamBody("", 12, func() (io.ReadCloser, error) {
+				if opens.Add(1) >= editAt {
+					return io.NopCloser(strings.NewReader("HELLO UPLOAD")), nil
+				}
+				return io.NopCloser(strings.NewReader("hello upload")), nil
+			})
+			_, err := upAccount(s, WithMaxRetries(4)).Uploads().Upload(context.Background(), source, pngOpts())
+			if e := asError(t, err); e.Code != CodeUsage || e.Retryable || !strings.Contains(e.Error(), "changed after it was hashed") {
+				t.Errorf("error = %+v", e)
+			}
+			if n := opens.Load(); n != editAt {
+				t.Errorf("Open called %d times, want %d (no resend after the edit)", n, editAt)
+			}
+			for i, r := range s.requests()[1:] {
+				if len(r.Body) == 12 && string(r.Body) != "hello upload" {
+					t.Errorf("PUT %d delivered the edited file whole: %q", i+1, r.Body)
+				}
+			}
+		})
+	}
+}
+
+func TestUploadFileEditedBetweenTheHashAndThePutNeverReachesStorage(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "logo.png")
+	if err := os.WriteFile(path, []byte("hello upload"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := newUpServer(t)
+	s.puts = []func(http.ResponseWriter, *http.Request){status(503), status(204)}
+	// The create rewrites the file at the same length: the first PUT's
+	// opening was taken before it, so the resend is the one that sees it.
+	s.create = func(o string) string {
+		_ = os.WriteFile(path, []byte("HELLO UPLOAD"), 0o600)
+		return createAnswer(s.putURL(o), s.putHeaders)
+	}
+	_, err := upAccount(s).Uploads().Upload(context.Background(), must(FileBody("", path)), nil)
+	if e := asError(t, err); e.Code != CodeUsage {
+		t.Errorf("error = %+v", e)
+	}
+	for _, r := range s.requests()[1:] {
+		if string(r.Body) == "HELLO UPLOAD" {
+			t.Errorf("the edited file reached storage whole")
+		}
+	}
+}
+
+// A source that can't be read twice is refused before the create stages a blob.
+func TestUploadRefusesAOneShotSourceBeforeTheCreate(t *testing.T) {
+	spent := io.NopCloser(strings.NewReader("hello upload"))
+	cases := map[string]func() (io.ReadCloser, error){
+		"returns its spent stream": func() (io.ReadCloser, error) { return spent, nil },
+		"fails when reopened": func() func() (io.ReadCloser, error) {
+			var n atomic.Int32
+			return func() (io.ReadCloser, error) {
+				if n.Add(1) > 1 {
+					return nil, errors.New("already consumed")
+				}
+				return io.NopCloser(strings.NewReader("hello upload")), nil
+			}
+		}(),
+	}
+	for name, open := range cases {
+		t.Run(name, func(t *testing.T) {
+			s := newUpServer(t)
+			_, err := upAccount(s).Uploads().Upload(context.Background(), StreamBody("", 12, open), pngOpts())
+			if e := asError(t, err); e.Code != CodeUsage || !strings.Contains(e.Error(), "second time") {
+				t.Errorf("error = %+v", e)
+			}
+			if n := len(s.requests()); n != 0 {
+				t.Errorf("%d requests sent", n)
+			}
+		})
+	}
+}
+
+// A create answer that doesn't decode is reported without any of its body,
+// which holds the signed URL.
+func TestUploadMalformedCreateAnswerRendersNoneOfIt(t *testing.T) {
+	for name, body := range map[string]string{
+		"wrong type": `{"signed_id":7,"attachable_sgid":"a","direct_upload":{"url":"https://s.example/k?X-Amz-Signature=` + uploadSecret + `"}}`,
+		"truncated":  `{"direct_upload":{"url":"https://s.example/k?X-Amz-Signature=` + uploadSecret + `"},"signed_id":`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newUpServer(t)
+			s.create = func(string) string { return body }
+			hooks := &recordingHooks{}
+			_, err := upAccount(s, WithHooks(hooks)).Uploads().Upload(context.Background(), hello(), pngOpts())
+			if e := asError(t, err); e.Code != CodeAPI {
+				t.Errorf("error = %+v", e)
+			}
+			if r := rendered(err) + strings.Join(hooks.errs, "\n"); strings.Contains(r, uploadSecret) || strings.Contains(r, "s.example") {
+				t.Errorf("rendered: %s", r)
 			}
 		})
 	}
