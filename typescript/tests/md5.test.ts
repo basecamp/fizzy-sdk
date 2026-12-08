@@ -7,7 +7,7 @@
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { base64, blobContentMD5, contentMD5, createMd5, Md5, md5LengthBytes, streamContentMD5, type Md5Hasher } from "../src/md5.js";
+import { base64, blobContentMD5, readUnlessAborted, contentMD5, createMd5, Md5, md5LengthBytes, streamContentMD5, type Md5Hasher } from "../src/md5.js";
 
 interface Vector {
   name: string;
@@ -131,5 +131,21 @@ describe("blobContentMD5 with an aborted signal", () => {
     Object.defineProperty(blob, "slice", { value: () => (sliced++, new Blob([])) });
     await expect(blobContentMD5(blob, controller.signal)).rejects.toBe(controller.signal.reason);
     expect(sliced).toBe(0);
+  });
+});
+
+describe("readUnlessAborted", () => {
+  it("asks an aborted signal's stream for nothing, cancelling it", async () => {
+    const controller = new AbortController();
+    controller.abort(new Error("stop"));
+    let reads = 0;
+    let cancelled = false;
+    const reader = {
+      read: () => (reads++, Promise.resolve({ done: true, value: undefined })),
+      cancel: () => ((cancelled = true), Promise.resolve()),
+    } as unknown as ReadableStreamDefaultReader<Uint8Array>;
+    await expect(readUnlessAborted(reader, controller.signal)).rejects.toBe(controller.signal.reason);
+    expect(reads).toBe(0);
+    expect(cancelled).toBe(true);
   });
 });

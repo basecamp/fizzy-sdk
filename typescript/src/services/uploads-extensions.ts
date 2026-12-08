@@ -291,7 +291,13 @@ function resolveSource(source: UploadSource, serverRuntime: boolean): ResolvedSo
       });
     }
     const open = () => {
-      const opened: unknown = (stream as () => unknown)();
+      let opened: unknown;
+      try {
+        opened = (stream as () => unknown)();
+      } catch {
+        // Whatever the function threw, a FizzyError too: fixed text.
+        throw usage("uploads.upload's { stream } function failed when called");
+      }
       if (!isReadableStream(opened)) {
         throw usage("uploads.upload's { stream } function returned something other than a ReadableStream");
       }
@@ -307,8 +313,11 @@ function resolveSource(source: UploadSource, serverRuntime: boolean): ResolvedSo
       const md5 = await sizedStreamContentMD5(first, size, signal);
       let second: ReadableStream<Uint8Array>;
       try {
+        // An abort during the hash's last read opens nothing more.
+        if (signal?.aborted) throw signal.reason;
         second = open();
-      } catch {
+      } catch (error) {
+        if (signal?.aborted) throw signal.reason;
         throw new FizzyError("usage", "uploads.upload's { stream } function failed when opened a second time", { hint: ONE_SHOT_HINT });
       }
       if (second === first || second.locked) {
@@ -344,12 +353,29 @@ function resolveSource(source: UploadSource, serverRuntime: boolean): ResolvedSo
  * failed read, is refused (usage) before a blob is staged; the first PUT then
  * sends an empty stream in its place.
  */
+/**
+ * One read of the caller's stream before the create: the caller's abort
+ * raises its reason, and any other failure (whatever the stream threw, a
+ * FizzyError too) is fixed text.
+ */
+async function readSource(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  signal: AbortSignal | undefined,
+): Promise<Awaited<ReturnType<ReadableStreamDefaultReader<Uint8Array>["read"]>>> {
+  try {
+    return await readUnlessAborted(reader, signal);
+  } catch {
+    if (signal?.aborted) throw signal.reason;
+    throw usage(STREAM_FAILED);
+  }
+}
+
 async function atItsEnd(stream: ReadableStream<Uint8Array>, signal?: AbortSignal): Promise<ReadableStream<Uint8Array>> {
   const reader = stream.getReader();
   let refusal: FizzyError | undefined;
   try {
     for (;;) {
-      const { done, value } = await readUnlessAborted(reader, signal);
+      const { done, value } = await readSource(reader, signal);
       if (done) break;
       if (!(value instanceof Uint8Array)) {
         refusal = usage("uploads.upload's stream yielded a chunk that is not a Uint8Array");
@@ -361,18 +387,23 @@ async function atItsEnd(stream: ReadableStream<Uint8Array>, signal?: AbortSignal
       }
     }
   } catch (error) {
-    if (signal?.aborted) throw signal.reason;
+    // readSource raised the signal's reason or fixed text.
+    if (signal?.aborted) {
+      reader.releaseLock();
+      throw signal.reason;
+    }
     refusal = error instanceof FizzyError ? error : usage(STREAM_FAILED);
   }
-  if (refusal) {
+  try {
     // The refusal stands whatever the cancel does.
-    try {
-      void reader.cancel().catch(() => {});
-    } catch {
-      // ignored
-    }
-    throw refusal;
+    if (refusal) void reader.cancel().catch(() => {});
+  } catch {
+    // ignored
+  } finally {
+    // Never left locked to a reader nobody holds.
+    reader.releaseLock();
   }
+  if (refusal) throw refusal;
   return new ReadableStream<Uint8Array>({ start: (controller) => controller.close() });
 }
 
@@ -381,7 +412,7 @@ async function primed(stream: ReadableStream<Uint8Array>, signal?: AbortSignal):
   let first: Uint8Array;
   try {
     for (;;) {
-      const { done, value } = await readUnlessAborted(reader, signal);
+      const { done, value } = await readSource(reader, signal);
       if (done) {
         throw new FizzyError("usage", "uploads.upload's { stream } function handed back a stream with nothing left to read", { hint: ONE_SHOT_HINT });
       }
@@ -392,8 +423,15 @@ async function primed(stream: ReadableStream<Uint8Array>, signal?: AbortSignal):
       }
     }
   } catch (error) {
-    void reader.cancel().catch(() => {});
+    try {
+      void reader.cancel().catch(() => {});
+    } catch {
+      // ignored
+    } finally {
+      reader.releaseLock();
+    }
     if (signal?.aborted) throw signal.reason;
+    // readSource's fixed text, or this probe's own refusal.
     throw error instanceof FizzyError ? error : usage(STREAM_FAILED);
   }
   let pending: Uint8Array | undefined = first;
@@ -426,7 +464,7 @@ async function sizedStreamContentMD5(stream: ReadableStream<Uint8Array>, size: n
   let read = 0;
   try {
     for (;;) {
-      const { done, value } = await readUnlessAborted(reader, signal);
+      const { done, value } = await readSource(reader, signal);
       if (done) break;
       if (!(value instanceof Uint8Array)) {
         throw usage("uploads.upload's stream yielded a chunk that is not a Uint8Array");
@@ -625,8 +663,9 @@ function checkedStream(
         let chunk: Awaited<ReturnType<ReadableStreamDefaultReader<Uint8Array>["read"]>>;
         try {
           chunk = await reader.read();
-        } catch (error) {
-          return fail(controller, error);
+        } catch {
+          // Whatever the stream threw, a FizzyError too: fixed text.
+          return fail(controller, usage(STREAM_FAILED));
         }
         if (chunk.done) {
           if (read !== size) {
@@ -726,6 +765,9 @@ export class UploadsService extends GeneratedUploadsService {
     // The call's options as they stand now: a caller editing them while the
     // file is hashed changes nothing either request sends.
     const call = snapshotRequestOptions(requestOptions);
+    const signal = call?.signal ?? undefined;
+    // An abort already given stops the upload before the source is touched (an ArrayBuffer is not even copied).
+    if (signal?.aborted) throw signal.reason;
     const resolved = resolveSource(source, this.serverRuntime());
     const filename = options.filename ?? resolved.name;
     if (typeof filename !== "string" || filename === "") {
@@ -740,9 +782,6 @@ export class UploadsService extends GeneratedUploadsService {
     let answer: CheckedAnswer;
     try {
       let checksum: string;
-      const signal = call?.signal ?? undefined;
-      // An abort already given stops the upload before the source is opened.
-      if (signal?.aborted) throw signal.reason;
       try {
         checksum = await resolved.digest(signal);
       } catch (error) {

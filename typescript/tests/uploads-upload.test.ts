@@ -775,6 +775,106 @@ describe("uploads.upload", () => {
     });
   });
 
+  describe("round 6: no source work after an abort, probes release and fix their errors", () => {
+    it("copies no ArrayBuffer under an already-aborted signal", async () => {
+      const controller = new AbortController();
+      controller.abort(new Error("stop"));
+      let sliced = 0;
+      const buffer = new TextEncoder().encode(TEXT).buffer;
+      Object.defineProperty(buffer, "slice", { value: () => (sliced++, new ArrayBuffer(0)) });
+      const err = await client(api).uploads.upload(buffer, { filename: "logo.png" }, { signal: controller.signal }).catch((e: unknown) => e);
+      expect(err).toBe(controller.signal.reason);
+      expect(sliced).toBe(0);
+      expect(api.seen).toHaveLength(0);
+    });
+
+    it("opens no second stream after an abort at the first one's end", async () => {
+      const controller = new AbortController();
+      // Aborted the moment the end-of-stream read lets go of its abort
+      // listener: after that read, before anything else.
+      let ended = false;
+      const remove = controller.signal.removeEventListener.bind(controller.signal);
+      Object.defineProperty(controller.signal, "removeEventListener", {
+        value: (...args: Parameters<AbortSignal["removeEventListener"]>) => {
+          remove(...args);
+          if (ended && !controller.signal.aborted) controller.abort(new Error("stop"));
+        },
+      });
+      let opened = 0;
+      const stream = () => {
+        opened++;
+        let sent = false;
+        return new ReadableStream<Uint8Array>(
+          {
+            pull(c) {
+              if (sent) {
+                c.close();
+                ended = true;
+                return;
+              }
+              sent = true;
+              c.enqueue(new TextEncoder().encode(TEXT));
+            },
+          },
+          { highWaterMark: 0 },
+        );
+      };
+      const err = await client(api).uploads.upload({ stream, size: 12 }, { filename: "logo.png" }, { signal: controller.signal }).catch((e: unknown) => e);
+      expect(err).toBe(controller.signal.reason);
+      expect(opened).toBe(1);
+      expect(api.seen).toHaveLength(0);
+    });
+
+    it("leaves an empty source's second opening unlocked, whether it is accepted or refused", async () => {
+      const openings: ReadableStream<Uint8Array>[] = [];
+      const empty = () => {
+        const s = new ReadableStream<Uint8Array>({ start: (c) => c.close() });
+        openings.push(s);
+        return s;
+      };
+      await client(api).uploads.upload({ stream: empty, size: 0 }, { filename: "empty.txt" });
+      expect(openings[1]!.locked).toBe(false);
+
+      const refused: ReadableStream<Uint8Array>[] = [];
+      const bytesLater = () => {
+        const s = refused.length === 0 ? new ReadableStream<Uint8Array>({ start: (c) => c.close() }) : chunkedStream("x")();
+        refused.push(s);
+        return s;
+      };
+      const err = await caught(client(api).uploads.upload({ stream: bytesLater, size: 0 }, { filename: "empty.txt" }));
+      expect(err.code).toBe("usage");
+      expect(refused[1]!.locked).toBe(false);
+    });
+
+    for (const size of [0, 12]) {
+      it(`maps a probe read throwing a FizzyError to fixed usage text (size ${size})`, async () => {
+        let opened = 0;
+        const stream = () =>
+          opened++ === 0
+            ? size === 0
+              ? new ReadableStream<Uint8Array>({ start: (c) => c.close() })
+              : chunkedStream(TEXT)()
+            : new ReadableStream<Uint8Array>({
+                pull() {
+                  throw new FizzyError("network", "CALLERTEXT");
+                },
+              });
+        const err = await caught(client(api).uploads.upload({ stream, size }, { filename: "logo.png" }));
+        expect(err.code).toBe("usage");
+        expect(renderings(err)).not.toContain("CALLERTEXT");
+        expect(api.seen).toHaveLength(0);
+      });
+    }
+
+    it("maps a factory throwing a FizzyError to fixed usage text", async () => {
+      const err = await caught(
+        client(api).uploads.upload({ stream: () => { throw new FizzyError("network", "CALLERTEXT"); }, size: 12 }, { filename: "logo.png" }),
+      );
+      expect(err.code).toBe("usage");
+      expect(renderings(err)).not.toContain("CALLERTEXT");
+    });
+  });
+
   describe("in a browser", () => {
     const browser = (host: Host) => new UploadsService(client(host).raw, undefined, undefined, `${host.origin}/999`, { serverRuntime: false });
 

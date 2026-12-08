@@ -222,7 +222,13 @@ export function readUnlessAborted(
   reader: ReadableStreamDefaultReader<Uint8Array>,
   signal: AbortSignal | undefined,
 ): Promise<Awaited<ReturnType<ReadableStreamDefaultReader<Uint8Array>["read"]>>> {
-  return untilAborted(reader.read(), signal, () => void reader.cancel(signal?.reason).catch(() => {}));
+  const cancel = () => void reader.cancel(signal?.reason).catch(() => {});
+  // Checked before the read: an aborted signal asks the stream for nothing more.
+  if (signal?.aborted) {
+    cancel();
+    return Promise.reject(signal.reason);
+  }
+  return untilAborted(reader.read(), signal, cancel);
 }
 
 /**
