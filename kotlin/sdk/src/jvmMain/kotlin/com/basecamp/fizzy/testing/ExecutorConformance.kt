@@ -1,5 +1,6 @@
 package com.basecamp.fizzy.testing
 
+import com.basecamp.fizzy.CachePolicy
 import com.basecamp.fizzy.ExecutorException
 import com.basecamp.fizzy.ExecutorRequest
 import com.basecamp.fizzy.ExecutorResponse
@@ -98,8 +99,12 @@ import java.util.concurrent.atomic.AtomicReference
  * - **not-modified**: a second such resource is executed twice directly: a
  *   response carrying [ExecutorResponse.notModified] fails unless the server
  *   saw a request during that execute, the last one carried the ETag as
- *   If-None-Match, and the response is the 200 with the stored body. The flag
- *   is never required.
+ *   If-None-Match, the server answered it 304, and the response is the 200
+ *   with the stored body. The flag is never required.
+ * - **not-modified-cache-only**: a third such resource, read once to warm a
+ *   cache, is executed under [CachePolicy.CacheOnly] (`only-if-cached`) and
+ *   [CachePolicy.NetworkOnly] (`no-cache`): a cache-only answer, hit or miss,
+ *   never carries the flag, and a network-only one carries it only as above.
  */
 object ExecutorConformance {
 
@@ -126,6 +131,7 @@ object ExecutorConformance {
         "errors-pass-through",
         "revalidation",
         "not-modified",
+        "not-modified-cache-only",
     )
 
     private const val CASE_TIMEOUT_MILLIS = 15_000L
@@ -137,10 +143,15 @@ object ExecutorConformance {
     private const val REVALIDATED_BOARD = """{"id":"7","name":"Revalidated","all_access":true,""" +
         """"created_at":"2026-01-01T00:00:00Z","url":"https://fizzy.do/1/boards/7"}"""
     private const val CACHE_ONLY = "only-if-cached"
+    private const val SEEN_ATTRIBUTE = "com.basecamp.fizzy.conformance.Seen"
     private const val PROBED_PATH = "/1/boards/8.json"
     private const val PROBED_ETAG = "\"v8\""
     private const val PROBED_BOARD = """{"id":"8","name":"Probed","all_access":true,""" +
         """"created_at":"2026-01-01T00:00:00Z","url":"https://fizzy.do/1/boards/8"}"""
+    private const val POLICY_PATH = "/1/boards/9.json"
+    private const val POLICY_ETAG = "\"v9\""
+    private const val POLICY_BOARD = """{"id":"9","name":"Policies","all_access":true,""" +
+        """"created_at":"2026-01-01T00:00:00Z","url":"https://fizzy.do/1/boards/9"}"""
 
     /** How long the case waits, once cancelled, for the server to see the held connection close. */
     private const val PROBE_MILLIS = 3_000L
@@ -210,6 +221,7 @@ object ExecutorConformance {
                 "errors-pass-through" to { errorsPassThrough(server) },
                 "revalidation" to { revalidation(executor, server) },
                 "not-modified" to { notModified(executor, server) },
+                "not-modified-cache-only" to { notModifiedUnderPolicies(executor, server) },
             )
             return Report(steps.map { (name, case) -> runCase(name, case) })
         } finally {
@@ -481,18 +493,7 @@ object ExecutorConformance {
                 request(server, HttpMethod.Get, PROBED_PATH, Headers.build { append("Accept", "application/json") }),
             )
             if (!response.notModified) continue
-            val sent = server.count(PROBED_PATH) - before
-            expect(sent >= 1) {
-                "probe $execute: notModified was set, but the server saw no request during that execute"
-            }
-            val validator = server.last(PROBED_PATH)?.header("If-None-Match")
-            expect(validator != null && PROBED_ETAG in validator) {
-                "probe $execute: notModified was set, but the last request carried If-None-Match $validator, " +
-                    "not the resource's ETag $PROBED_ETAG"
-            }
-            expect(response.status == 200 && response.body.decodeToString() == PROBED_BOARD) {
-                "probe $execute: notModified was set on a ${response.status} that is not the stored 200 with its body"
-            }
+            expectRevalidated("probe $execute", response, server, before, PROBED_PATH, PROBED_ETAG, PROBED_BOARD)
             flagged++
         }
         return if (flagged > 0) {
@@ -500,6 +501,75 @@ object ExecutorConformance {
         } else {
             "no response flagged notModified (the flag is never required)"
         }
+    }
+
+    /**
+     * What a response carrying [ExecutorResponse.notModified] must be: the
+     * stored 200, after a request to [path] during that execute whose last one
+     * carried [etag] as If-None-Match and was answered 304 (the loopback
+     * answers an `only-if-cached` one 504, whatever its validator).
+     */
+    private fun expectRevalidated(
+        probe: String,
+        response: ExecutorResponse,
+        server: Loopback,
+        before: Int,
+        path: String,
+        etag: String,
+        body: String,
+    ) {
+        val sent = server.count(path) - before
+        expect(sent >= 1) { "$probe: notModified was set, but the server saw no request during that execute" }
+        val last = server.last(path)
+        val validator = last?.header("If-None-Match")
+        expect(validator != null && etag in validator) {
+            "$probe: notModified was set, but the last request carried If-None-Match $validator, " +
+                "not the resource's ETag $etag"
+        }
+        expect(last?.answered == 304) {
+            "$probe: notModified was set, but the server answered the last request ${last?.answered}, not 304"
+        }
+        expect(response.status == 200 && response.body.decodeToString() == body) {
+            "$probe: notModified was set on a ${response.status} that is not the stored 200 with its body"
+        }
+    }
+
+    /**
+     * A resource answered 200 with an ETag and 304 to that validator, read
+     * once to warm any cache, then executed under each explicit policy as the
+     * SDK sends it (basecamp-sdk SPEC §13 "Revalidated responses", "Cache
+     * Policy"): a cache-only answer asked nothing of the origin, so it never
+     * carries [ExecutorResponse.notModified], hit or miss; a network-only one
+     * carries it only as [notModified] requires.
+     */
+    private suspend fun notModifiedUnderPolicies(executor: RequestExecutor, server: Loopback): String {
+        fun probe(policy: CachePolicy, directive: String) = request(
+            server, HttpMethod.Get, POLICY_PATH,
+            Headers.build {
+                append("Accept", "application/json")
+                append("Cache-Control", directive)
+            },
+            options = RequestOptions.Default.with(CachePolicy.Key, policy),
+        )
+        executor.execute(request(server, HttpMethod.Get, POLICY_PATH, Headers.build { append("Accept", "application/json") }))
+
+        val cacheOnly = try {
+            val response = executor.execute(probe(CachePolicy.CacheOnly, CACHE_ONLY))
+            expect(!response.notModified) {
+                "a cache-only answer (${response.status}) carried notModified: it asked nothing of the origin"
+            }
+            "answered ${response.status}"
+        } catch (e: ExecutorException.CacheMiss) {
+            "missed"
+        }
+
+        val before = server.count(POLICY_PATH)
+        val network = executor.execute(probe(CachePolicy.NetworkOnly, "no-cache"))
+        if (network.notModified) {
+            expectRevalidated("network-only", network, server, before, POLICY_PATH, POLICY_ETAG, POLICY_BOARD)
+        }
+        return "cache-only $cacheOnly, unflagged; network-only " +
+            if (network.notModified) "flagged, a 304-confirmed 200" else "unflagged"
     }
 
     private suspend fun streamingBody(executor: RequestExecutor, server: Loopback): String {
@@ -632,6 +702,9 @@ object ExecutorConformance {
         val headers: Map<String, List<String>>,
         val body: ByteArray,
     ) {
+        /** The status the loopback answered this request with; 0 until it answers. */
+        @Volatile var answered: Int = 0
+
         fun count(name: String): Int =
             headers.entries.filter { it.key.equals(name, ignoreCase = true) }.sumOf { it.value.size }
 
@@ -708,6 +781,7 @@ object ExecutorConformance {
                 val request = Seen(exchange.requestMethod, exchange.requestURI.rawQuery, headers, body)
                 seen.computeIfAbsent(path) { Collections.synchronizedList(mutableListOf()) }.add(request)
                 arrived.add(path to request)
+                exchange.setAttribute(SEEN_ATTRIBUTE, request)
                 val onlyIfCached = request.cacheOnly()
                 val answer = exchange.requestHeaders.getFirst(ANSWER_HEADER)?.toIntOrNull()
                 when {
@@ -724,6 +798,7 @@ object ExecutorConformance {
                     }
                     REVALIDATED_PATH.matches(path) -> revalidate(exchange, REVALIDATED_ETAG, REVALIDATED_BOARD)
                     path == PROBED_PATH -> revalidate(exchange, PROBED_ETAG, PROBED_BOARD)
+                    path == POLICY_PATH -> revalidate(exchange, POLICY_ETAG, POLICY_BOARD)
                     path == "/sends" -> {
                         exchange.responseHeaders.add("X-Conformance-Reply", "as-given")
                         reply(exchange, 200, SENDS_REPLY)
@@ -803,6 +878,8 @@ object ExecutorConformance {
 
         private fun reply(exchange: HttpExchange, status: Int, body: String) {
             val bytes = body.encodeToByteArray()
+            // Before the reply leaves: the executor may read it back as soon as it arrives.
+            (exchange.getAttribute(SEEN_ATTRIBUTE) as? Seen)?.answered = status
             exchange.responseHeaders.add("Content-Type", "application/json")
             // -1: no body, as a 304 must have.
             exchange.sendResponseHeaders(status, if (bytes.isEmpty()) -1 else bytes.size.toLong())

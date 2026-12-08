@@ -820,3 +820,247 @@ describe("observePages' page cap (fizzy has no maxPages option; the client passe
     expect(emitted).toEqual([{ source: "network", complete: true, ids: [["1"], ["2"]] }]);
   });
 });
+
+// ---------------------------------------------------------------------------
+// Every GET of a pass is counted once, by the answer it finally got
+// ---------------------------------------------------------------------------
+
+/** A promise and the function that settles it. */
+function gate<T = void>() {
+  let open!: (value: T) => void;
+  const opened = new Promise<T>((resolve) => { open = resolve; });
+  return { opened, open };
+}
+
+const tick = () => new Promise((resolve) => setImmediate(resolve));
+
+describe("observe counts every GET of a network pass", () => {
+  const run = async <T>(stream: AsyncIterable<Observed<T>>) => {
+    const out: Array<[string, boolean]> = [];
+    for await (const e of stream) out.push([e.source, e.notModified]);
+    return out;
+  };
+
+  it("a GET through a client with neither store nor executor counts, as no revalidation", async () => {
+    const t = scripted([
+      json(board(1), { headers: { ETag: '"a"' } }),
+      new Response(null, { status: 304, headers: { ETag: '"a"' } }),
+    ]);
+    const c = onFetch(t.fetch, { enableCache: true });
+    await c.boards.get(1);
+    // Another client, storeless, answering a changed board 2.
+    const bare = onFetch(async () => json(board(2, "changed")));
+    const read = async (o: RequestOptions) => [await c.boards.get(1, o), await bare.boards.get(2, o)];
+    const network = (await run(c.observe(read))).filter(([source]) => source === "network");
+    expect(network).toEqual([["network", false]]);
+  });
+
+  it("a cache-only store hit inside the network pass counts, as no revalidation", async () => {
+    const t = scripted([
+      json(board(1), { headers: { ETag: '"a"' } }),
+      json(board(2), { headers: { ETag: '"b"' } }),
+      new Response(null, { status: 304, headers: { ETag: '"a"' } }),
+    ]);
+    const c = onFetch(t.fetch, { enableCache: true });
+    await c.boards.get(1);
+    await c.boards.get(2);
+    // Board 2 is read from the store whatever the pass's policy: nothing
+    // asked the origin about it, so the pass can't say it is unchanged.
+    const read = async (o: RequestOptions) => [
+      await c.boards.get(1, o),
+      await c.boards.get(2, { ...o, values: { ...o.values, [CACHE_POLICY]: "cache-only" } }),
+    ];
+    const network = (await run(c.observe(read))).filter(([source]) => source === "network");
+    expect(network).toEqual([["network", false]]);
+  });
+
+  it("a retry takes back its own pass's attempt only, never another pass's, even through a shared response", async () => {
+    // One bodyless 503, handed to both passes by the transport.
+    const busy = new Response(null, { status: 503, headers: { "Retry-After": "1" } });
+    const aAnswered = gate();
+    const aRetried = gate();
+    const notModified = (etag: string) => new Response(null, { status: 304, headers: { ETag: etag } });
+
+    // Pass A retries its busy GET of board 1 into a store 304: true.
+    let aSends = 0;
+    const a = onFetch(async (r) => {
+      aSends++;
+      if (aSends === 1) return json(board(1), { headers: { ETag: '"a"' } });
+      if (aSends === 2) { aAnswered.open(); return busy; }
+      aRetried.open();
+      return notModified('"a"');
+    }, { enableCache: true, enableRetry: true });
+    await a.boards.get(1);
+
+    // Pass B reads board 2 into a terminal 503 (no retry), recovers, then
+    // revalidates board 1: one GET failed, so false.
+    let bSends = 0;
+    const b = onFetch(async () => {
+      bSends++;
+      if (bSends === 1) return json(board(1), { headers: { ETag: '"b"' } });
+      if (bSends === 2) { await aAnswered.opened; await tick(); return busy; }
+      await aRetried.opened;
+      return notModified('"b"');
+    }, { enableCache: true });
+    await b.boards.get(1);
+    const bRead = async (o: RequestOptions) => {
+      const fallback = await b.boards.get(2, o).catch(() => board(2, "fallback"));
+      return [fallback, await b.boards.get(1, o)];
+    };
+
+    const [ra, rb] = await Promise.all([run(a.observe(getBoard(a))), run(b.observe(bRead))]);
+    expect(ra.at(-1)).toEqual(["network", true]);
+    expect(rb.at(-1)).toEqual(["network", false]);
+  });
+});
+
+describe("observe and observePages stop at the caller's cancellation", () => {
+  /** A client whose cache pass runs (it has an executor); the reads below never reach it. */
+  const c = onExecutor(async () => { throw new Error("not used"); });
+
+  it("a cache read that succeeds after the caller aborted emits nothing, and no network pass starts", async () => {
+    const controller = new AbortController();
+    const held = gate();
+    const policies: unknown[] = [];
+    const stream = c.observe(async (o) => {
+      policies.push(o.values?.[CACHE_POLICY]);
+      await held.opened;
+      return "value";
+    }, { signal: controller.signal });
+    const result = collect(stream);
+    await tick();
+    controller.abort();
+    held.open();
+    const { emissions, error } = await result;
+    expect(emissions).toEqual([]);
+    expect(error).toBe(controller.signal.reason);
+    expect(policies).toEqual(["cache-only"]);
+  });
+
+  it("a network read that succeeds after the caller aborted is not emitted", async () => {
+    const controller = new AbortController();
+    const held = gate();
+    const stream = c.observe(async (o) => {
+      if (o.values?.[CACHE_POLICY] === "cache-only") return "cached";
+      await held.opened;
+      return "fresh";
+    }, { signal: controller.signal });
+    const iterator = stream[Symbol.asyncIterator]();
+    expect((await iterator.next()).value?.source).toBe("cache");
+    const pending = iterator.next();
+    await tick();
+    controller.abort();
+    held.open();
+    await expect(pending).rejects.toBe(controller.signal.reason);
+  });
+
+  it("observePages: a page that arrives after the caller aborted ends the walk, emitting nothing, reading no further page", async () => {
+    for (const pass of ["cache-only", "network-only"]) {
+      const controller = new AbortController();
+      const held = gate();
+      const reads: Array<[unknown, string | undefined]> = [];
+      const stream = c.observePages<{ id: string }>(async (continuation, o) => {
+        const policy = o.values?.[CACHE_POLICY];
+        reads.push([policy, continuation]);
+        if (policy !== pass) throw new CacheMissError();
+        if (continuation === undefined) await held.opened;
+        return { items: [{ id: continuation ?? "1" }], next: continuation === undefined ? "2" : null } as never;
+      }, { signal: controller.signal });
+      const result = collectPages(stream);
+      while (!reads.some(([p]) => p === pass)) await tick();
+      controller.abort();
+      held.open();
+      const { emitted, error } = await result;
+      expect(emitted).toEqual([]);
+      expect(error).toBe(controller.signal.reason);
+      expect(reads.filter(([p]) => p === pass)).toEqual([[pass, undefined]]);
+    }
+  });
+});
+
+describe("overlapping next() calls run in order", () => {
+  const c = onExecutor(async () => { throw new Error("not used"); });
+
+  it("observe: a second pull waits for the cache pass, and the pulls yield cache then network", async () => {
+    const held = gate();
+    const calls: unknown[] = [];
+    const iterator = c.observe(async (o) => {
+      const policy = o.values?.[CACHE_POLICY];
+      calls.push(policy);
+      if (policy === "cache-only") { await held.opened; return "cached"; }
+      return "fresh";
+    })[Symbol.asyncIterator]();
+    const first = iterator.next();
+    const second = iterator.next();
+    await tick();
+    await tick();
+    expect(calls).toEqual(["cache-only"]);
+    held.open();
+    expect((await first).value?.source).toBe("cache");
+    expect((await second).value?.source).toBe("network");
+    expect(calls).toEqual(["cache-only", "network-only"]);
+  });
+
+  it("observePages: the same", async () => {
+    const held = gate();
+    const calls: unknown[] = [];
+    const iterator = c.observePages<{ id: string }>(async (_continuation, o) => {
+      const policy = o.values?.[CACHE_POLICY];
+      calls.push(policy);
+      if (policy === "cache-only") await held.opened;
+      return { items: [{ id: String(policy) }], next: null } as never;
+    })[Symbol.asyncIterator]();
+    const first = iterator.next();
+    const second = iterator.next();
+    await tick();
+    await tick();
+    expect(calls).toEqual(["cache-only"]);
+    held.open();
+    expect((await first).value?.source).toBe("cache");
+    expect((await second).value?.source).toBe("network");
+  });
+});
+
+describe("a finished network pass leaves no listener on its own signal", () => {
+  it("after a 20-page executor walk, whose pass signal the read held on to", async () => {
+    const handed = new Set<AbortSignal | undefined>();
+    const client = onExecutor(async (r) => {
+      if (r.requestOptions.values?.[CACHE_POLICY] === "cache-only") throw new CacheMissError();
+      handed.add(r.signal);
+      const page = Number(new URL(r.url).searchParams.get("page") ?? "1");
+      return json([board(page)], { headers: page < 20 ? next(page + 1) : {} });
+    });
+    const signals = new Set<AbortSignal>();
+    const stream = client.observePages((continuation, o) => {
+      if (o.values?.[CACHE_POLICY] === "network-only") signals.add(o.signal!);
+      return client.boards.listPage({ continuation }, o);
+    });
+    const { emitted } = await collectPages(stream);
+    expect(emitted.at(-1)?.ids).toHaveLength(20);
+    expect(signals.size).toBe(1);
+    // Every execute of the pass was handed the pass's one untallied signal.
+    expect(handed.size).toBe(1);
+    const [passSignal] = [...signals];
+    // One per execute was left before. What may remain is Node's own
+    // follower for each Request built on the signal (how many varies by Node
+    // version; they go when the Request is collected), told apart here by
+    // their source, read off a Request built on a probe signal.
+    const probe = new AbortController().signal;
+    const built = new Request(BASE, { signal: probe });
+    const nodeOwn = new Set(getEventListeners(probe, "abort").map(String));
+    expect(built.signal).toBeDefined();
+    expect(getEventListeners(passSignal!, "abort").filter((listener) => !nodeOwn.has(String(listener)))).toEqual([]);
+  });
+});
+
+describe("the hooks read an executor's flag per call, not per response", () => {
+  it("a marked 204 handed back for a GET and then for a DELETE: fromCache true, then false", async () => {
+    const seen: Array<[string, boolean]> = [];
+    const hooks: FizzyHooks = { onRequestEnd: (info, result) => { seen.push([info.method, result.fromCache]); } };
+    const reused = markNotModified(new Response(null, { status: 204 }));
+    const c = onExecutor(async () => reused, { hooks });
+    await c.raw.GET("/boards/{boardId}.json" as never, { params: { path: { boardId: "1" } } } as never);
+    await c.boards.delete("1");
+    expect(seen).toEqual([["GET", true], ["DELETE", false]]);
+  });
+});

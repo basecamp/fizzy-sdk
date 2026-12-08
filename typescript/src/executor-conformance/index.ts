@@ -17,13 +17,15 @@
  * case, `errors-pass-through`, checks the SDK's side of the seam instead: it
  * runs on an executor of its own and never calls the one given. The ninth,
  * `not-modified`, holds an executor that marks a response revalidated to
- * what the mark means; one that never marks passes it.
+ * what the mark means; one that never marks passes it. The tenth,
+ * `not-modified-cache-only`, holds it to never marking a cache-only answer.
  */
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { CacheMissError, isNotModified, retryPolicyFor, type ExecutorRequest, type ExecutorRequestBody, type RequestExecutor } from "../executor.js";
 import { createFizzyClient } from "../client.js";
 import { FizzyError } from "../errors.js";
+import { CACHE_POLICY } from "../cache/cache-policy.js";
 import type { RequestOptions } from "../request-options.js";
 
 /** The case names, in the order they run. */
@@ -37,6 +39,7 @@ export const EXECUTOR_CONFORMANCE_CASES = [
   "cancellation",
   "errors-pass-through",
   "not-modified",
+  "not-modified-cache-only",
 ] as const;
 
 export type ExecutorConformanceCaseName = (typeof EXECUTOR_CONFORMANCE_CASES)[number];
@@ -594,6 +597,58 @@ const CASES: Record<ExecutorConformanceCaseName, CaseFn> = {
         `the ${probe} probe was flagged notModified, but came back with ${JSON.stringify(text.slice(0, 200))}, not the stored body`,
       );
     }
+  },
+
+  /**
+   * The notModified flag on a cache-only read (basecamp-sdk SPEC §13
+   * "Revalidated responses"): a resource (ETag "v9") is read once as usual,
+   * then once with the cache-only policy. That read must not reach the
+   * origin, so the origin cannot have answered it 304, and its answer, a hit
+   * from the executor's cache, a 504 or a CacheMissError, must never carry
+   * `markNotModified`: a flagged hit tells observe that a value nobody
+   * revalidated is unchanged. An executor that never marks passes, as does
+   * one that keeps no cache.
+   */
+  async "not-modified-cache-only"(executor, loopback) {
+    const primed = { id: "9", name: "Primed", all_access: true, created_at: "2025-01-01T00:00:00Z", url: loopback.url("/999/boards/9") };
+    const PRIMED_PATH = "/999/boards/9.json";
+    loopback.reset((received, res) => {
+      if (carriesOnlyIfCached(received)) {
+        res.writeHead(504);
+        res.end();
+      } else if (received.headers["if-none-match"] === '"v9"') {
+        res.writeHead(304, { ETag: '"v9"' });
+        res.end();
+      } else {
+        res.writeHead(200, { "Content-Type": "application/json", ETag: '"v9"' });
+        res.end(JSON.stringify(primed));
+      }
+    });
+    const first = await executor(request(loopback, { method: "GET", path: PRIMED_PATH }));
+    await first.arrayBuffer();
+    let response: Response;
+    try {
+      response = await executor(
+        request(loopback, {
+          method: "GET",
+          path: PRIMED_PATH,
+          headers: { "Cache-Control": "only-if-cached" },
+          values: { [CACHE_POLICY]: "cache-only" },
+        }),
+      );
+    } catch (error) {
+      // A miss: nothing was answered, so nothing was flagged.
+      check(
+        error instanceof CacheMissError || (error instanceof Error && error.name === "CacheMissError"),
+        `a cache-only read of a primed resource threw ${describe(error)}, expected an answer, a 504 or CacheMissError`,
+      );
+      return;
+    }
+    await response.arrayBuffer().catch(() => undefined);
+    check(
+      !isNotModified(response),
+      `a cache-only read of a primed resource came back ${response.status} flagged notModified; it never asks the origin, so it is never a revalidation`,
+    );
   },
 };
 

@@ -51,7 +51,8 @@ public enum ExecutorConformance {
         cases.append(.init(name: "statuses-pass-through", failures: await suite.statusesPassThrough()))
         cases.append(.init(name: "non-idempotent-once", failures: await suite.nonIdempotentOnce()))
         cases.append(.init(name: "cache-miss", failures: await suite.cacheMiss()))
-        cases.append(.init(name: "revalidation", failures: await suite.revalidation() + suite.revalidationFlag()))
+        cases.append(.init(name: "revalidation", failures: await suite.revalidation() + suite.revalidationFlag()
+            + suite.revalidationFlagUnderPolicy()))
         cases.append(.init(name: "streaming-body", failures: await suite.streamingBody()))
         cases.append(.init(name: "cancellation", failures: await suite.cancellation()))
         cases.append(.init(name: "errors-pass-through", failures: await suite.errorsPassThrough()))
@@ -118,6 +119,7 @@ public enum ExecutorConformance {
                 body: Data(revalidationBody.utf8))
         }
         if let reply = probeReply(request, segments: segments) { return reply }
+        if let reply = policyProbeReply(request, segments: segments) { return reply }
         // A client call: /{account}/boards.json, the account naming the status.
         if segments.count == 2, segments[1] == "boards.json", let account = Int(segments[0]) {
             if passThroughStatuses.contains(account) { return statusReply(account) }
@@ -743,6 +745,89 @@ extension Suite {
             }
             if response.status != 200 || response.body != Data(ExecutorConformance.probeBody.utf8) {
                 failures.append("probe \(probe): notModified set on HTTP \(response.status) without the stored body; a revalidation returns the stored 200")
+            }
+        }
+        return failures
+    }
+}
+
+// MARK: - revalidation: the notModified probe under a cache policy
+
+extension ExecutorConformance {
+    /// The third resource, read under each cache policy by the revalidation
+    /// case to check `ExecutorResponse/notModified` where an executor's
+    /// own cache answers (basecamp-sdk SPEC §13 "Revalidated responses").
+    static let policyProbeBoardId = 9
+    static let policyProbeETag = #""v9""#
+    static let policyProbeBody = """
+        {"id": "9", "name": "Policy probed", "all_access": true, \
+        "created_at": "2025-01-01T00:00:00Z", "url": "https://fizzy.do/1/boards/9"}
+        """
+
+    /// The policy probe board: 200 with its ETag, or 304 to a request
+    /// carrying it as If-None-Match. Like every route, an only-if-cached
+    /// request is answered 504 before it gets here, validator or not.
+    static func policyProbeReply(_ request: LoopbackServer.Request, segments: [String]) -> LoopbackServer.Reply? {
+        guard segments.count == 3, segments[1] == "boards",
+              ["\(policyProbeBoardId)", "\(policyProbeBoardId).json"].contains(segments[2]) else { return nil }
+        if request.header("If-None-Match") == policyProbeETag {
+            return .respond(status: 304, headers: [("ETag", policyProbeETag)], body: Data())
+        }
+        return .respond(
+            status: 200, headers: [("Content-Type", "application/json"), ("ETag", policyProbeETag)],
+            body: Data(policyProbeBody.utf8))
+    }
+}
+
+extension Suite {
+    /// Part of the revalidation case: the policy probe board read once
+    /// plainly, then under `CachePolicy.cacheOnly` (as a client sends it:
+    /// the key and `Cache-Control: only-if-cached`), then under
+    /// `.networkOnly` (`no-cache`). A cache-only read is answered from the
+    /// executor's cache or misses, so it is never a revalidation, flag or
+    /// not. On any read, a flag fails unless the server's actual reply to the
+    /// last request it received during that execute was a 304 (judged from the
+    /// reply the route gave, so a validator sent with only-if-cached, which
+    /// the server answers 504, does not pass), and the response is the stored
+    /// 200. A throw, a 504 or an unflagged answer passes: the flag is never
+    /// required.
+    func revalidationFlagUnderPolicy() async -> [String] {
+        var failures: [String] = []
+        let path = "/1/boards/\(ExecutorConformance.policyProbeBoardId)"
+        let base = ["User-Agent": Self.userAgent, "Accept": "application/json"]
+        let reads: [(label: String, headers: [String: String], options: RequestOptions)] = [
+            ("the plain read", base, .init()),
+            ("the cache-only read",
+             base.merging(["Cache-Control": "only-if-cached"]) { $1 },
+             RequestOptions().with(CachePolicy.Key.self, .cacheOnly)),
+            ("the network-only read",
+             base.merging(["Cache-Control": "no-cache"]) { $1 },
+             RequestOptions().with(CachePolicy.Key.self, .networkOnly)),
+        ]
+        for read in reads {
+            let request = ExecutorRequest(
+                operation: operation("GetBoard"), method: "GET", url: server.url(path),
+                headers: read.headers, idempotent: true, requestOptions: read.options)
+            let before = server.count(path: path)
+            let response: ExecutorResponse
+            do {
+                response = try await executor.execute(request)
+            } catch {
+                // Only the flag is judged here; what an executor throws is
+                // the other cases' to check.
+                continue
+            }
+            guard response.notModified else { continue }
+            let sent = server.requests.filter { $0.path == path }.dropFirst(before)
+            guard let last = sent.last else {
+                failures.append("policy probe, \(read.label): notModified set, but the server received no request during that execute; an answer from the executor's own cache is not a revalidation")
+                continue
+            }
+            if case .respond(let status, _, _) = ExecutorConformance.route(last), status != 304 {
+                failures.append("policy probe, \(read.label): notModified set, but the server answered the last request \(status), not 304 (it carried If-None-Match \(last.header("If-None-Match") ?? "none") and Cache-Control \(last.combined("Cache-Control") ?? "none"))")
+            }
+            if response.status != 200 || response.body != Data(ExecutorConformance.policyProbeBody.utf8) {
+                failures.append("policy probe, \(read.label): notModified set on HTTP \(response.status) without the stored body; a revalidation returns the stored 200")
             }
         }
         return failures

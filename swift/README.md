@@ -92,11 +92,14 @@ an existing `Transport` keeps compiling and ignores the values.
 server says. Hand it any read that passes on the options it is given:
 
 ```swift
+var renderedCache = false
 for try await update in client.observe({ options in
     try await client.boards.get(accountId: "12345", boardId: "1", requestOptions: options)
 }) {
-    if update.source == .network, update.notModified { continue }  // same as the cached value
+    // Skip only a redraw of what is already on screen: the cached value.
+    if update.source == .network, update.notModified, renderedCache { continue }
     render(update.value)                                            // .cache, then .network
+    renderedCache = update.source == .cache
 }
 ```
 
@@ -108,13 +111,17 @@ cache (`enableCache`), or an app executor (below), which answers it from its
 own cache. With neither, `observe` yields once, from the network. Cancelling
 the iterating task, or dropping the stream, cancels the request in flight.
 
-A network emission's `notModified` says its value is the cached one, so a
-redraw can be skipped: every GET of the pass was a 304 the ETag cache
+A network emission's `notModified` says the bodies its value was built from
+are the stored ones: every GET of the pass was a 304 the ETag cache
 answered, or, under an app executor, a 2xx it returned with
-`ExecutorResponse.notModified` set. One fresh answer, a GET that failed, or a
-read that sent nothing makes it false, and a cache emission is never
-`notModified`. Requests a client makes inside your executor's `execute`
-don't count: only the responses your executor returns do.
+`ExecutorResponse.notModified` set. One fresh answer, a GET that failed, one
+answered from the cache without a request, or a read that sent nothing makes
+it false, and a cache emission is never `notModified`. Requests made beneath
+a call don't count, only the call's own outcome: not those a client makes
+inside your executor's `execute` or your auth strategy. Skip a redraw on it
+only when this stream's cache emission was rendered, as above: the cache pass
+can miss or fail while the network pass still comes back all 304s, and then
+nothing is on screen yet.
 
 `observePages` does the same for a list, a page at a time, over a page
 sibling:
@@ -131,7 +138,11 @@ The cache pass yields the stored prefix of the walk (it stops at the first
 miss, so a stored page 1 and a missing page 2 yield page 1); the network pass
 yields the whole walk. Both stop after `maxPages`, and `complete` says
 whether the last page read had no `next`, so a walk cut short is not
-complete. The network emission's `notModified` counts every page's request.
+complete. The network emission's `notModified` counts every page's request,
+and speaks for the bodies only: a 304 can carry a new `Link` or
+`X-Total-Count`, so a flagged walk may have followed a different
+continuation than the stored one. Take `next` and `totalCount` from the
+network emission's pages even when it is `notModified`.
 
 The ETag cache is the only cache on the default transport: `URLSessionTransport()`
 sends over a session with no `URLCache`, where `URLSession.shared`'s would keep
@@ -297,4 +308,9 @@ errors-pass-through. Revalidation reads one board twice through a client
 stored 200, since a raw 304 reaches the caller as an `api` error), then
 executes a second board twice directly: a response carrying `notModified`
 fails unless that execute sent the board's ETag and got the 304, and
-returned the stored 200. The flag is never required.
+returned the stored 200. Then it reads a third board plainly, under
+`.cacheOnly` and under `.networkOnly`: a flag fails unless the server's
+actual reply to that execute's last request was a 304 and the stored 200 came
+back, so an answer from the executor's own cache, or one to an
+`only-if-cached` the server answered 504, is never a revalidation. The flag
+is never required.

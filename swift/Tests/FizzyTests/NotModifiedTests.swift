@@ -210,7 +210,7 @@ struct NotModifiedTests {
         let executor = ETagExecutor(mode: .resolves304AndSaysSo)
         let report = await ExecutorConformance.run(executor)
         #expect(report["revalidation"]?.passed == true, "\(report)")
-        #expect(executor.notModifiedSeen == 2, "the second read and the second probe were real 304s")
+        #expect(executor.notModifiedSeen == 3, "the second read, the second probe and the policy probe's network-only read were real 304s")
     }
 }
 

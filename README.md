@@ -550,9 +550,12 @@ END
 **The conformance suite** is shipped in each SDK so an app can check its own executor
 against the contract. Its cases: a request is sent as given; statuses pass through;
 a non-idempotent request is sent once; cache miss; revalidation; a streaming body;
-cancellation; the app's own errors pass through; and `not-modified`, which fails an
-executor that sets the flag on anything but a 304 the origin gave for that request
-(Swift checks this within its `revalidation` case). `conformance/tests/executor.json`
+cancellation; the app's own errors pass through; and `not-modified`. That one checks
+only the flags an executor sets: a flag passes only when the suite's server really
+answered that request 304 and the stored 200 came back. It also reads a primed resource
+under cacheOnly and networkOnly, and a cacheOnly hit must never be flagged. An executor
+that never sets the flag passes. Kotlin and TypeScript run the policy probe as a case of
+its own, `not-modified-cache-only`; Swift runs both checks inside `revalidation`. `conformance/tests/executor.json`
 holds the shared cache-miss case every runner plays.
 
 The same design is in basecamp-sdk's SPEC.md §13 "Request Executor", including

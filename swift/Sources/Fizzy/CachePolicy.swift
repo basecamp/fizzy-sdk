@@ -70,11 +70,14 @@ public struct Observed<Value: Sendable>: Sendable {
     public let value: Value
     /// Where it came from.
     public let source: Source
-    /// For a network emission: every request of the read was a 304 answered
-    /// from the store, or, under an app executor, came back 2xx with
-    /// `ExecutorResponse/notModified` set, so `value` equals the cached
-    /// emission's and a redraw can be skipped. False for a read that sent
-    /// nothing, and always false for a cache emission.
+    /// For a network emission: every GET of the read was a 304 answered from
+    /// the store, or, under an app executor, came back 2xx with
+    /// `ExecutorResponse/notModified` set, so the bodies it was built from are
+    /// the stored ones. A redraw can be skipped only if this stream's cache
+    /// emission was rendered: with no cache emission there is nothing on
+    /// screen to keep. False for a read that sent nothing, one with a GET
+    /// that failed or was answered from the cache without a request, and
+    /// always false for a cache emission.
     public let notModified: Bool
 
     public init(value: Value, source: Source, notModified: Bool) {
@@ -99,8 +102,10 @@ public struct ObservedPages<Item: Sendable>: Sendable {
     /// False for a walk cut short by the client's `maxPages`.
     public let complete: Bool
     /// For a network emission: every page's request was a revalidation, by
-    /// `Observed/notModified`'s rule, so the pages equal the stored ones.
-    /// Always false for a cache emission.
+    /// `Observed/notModified`'s rule, so the pages' items are the stored
+    /// ones. It speaks for the bodies only: a 304 may carry a new `Link` or
+    /// `X-Total-Count`, so take `next` and `totalCount` from these pages
+    /// even when it is set. Always false for a cache emission.
     public let notModified: Bool
 
     public init(pages: [Page<Item>], source: Source, complete: Bool, notModified: Bool = false) {
@@ -111,12 +116,12 @@ public struct ObservedPages<Item: Sendable>: Sendable {
     }
 }
 
-/// What one observe network pass saw: every GET's response, and how many of
+/// What one observe network pass saw: every GET's outcome, and how many of
 /// them were a revalidation — a 304 the ETag store answered, or an app
 /// executor's 2xx with `ExecutorResponse/notModified` set. `allNotModified`
 /// is true only when there was at least one and every one was (a walk whose
-/// every page came back 304). `DefaultExecutor` keeps one per `execute` to
-/// set that flag.
+/// every page came back 304). `HTTPClient/send(_:)` is the only writer: one
+/// entry per call, from how the call ended.
 final class Revalidation: @unchecked Sendable {
     @TaskLocal static var current: Revalidation?
 

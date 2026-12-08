@@ -428,8 +428,10 @@ let client = Client::builder(Config::default())
 Check an executor with `fizzy_sdk::executor_conformance::run(executor).await`, which reports
 each case: sends-as-given, statuses-pass-through, non-idempotent-once, cache-miss, revalidation,
 streaming-body, cancellation, errors-pass-through, not-modified. The last executes one resource
-twice directly: a response marked `not_modified` fails unless that execute sent the resource's
-`ETag`, was answered 304, and returned the stored 200.
+twice directly, then primes a second and reads it again cache-only (`only-if-cached`, which the
+loopback server answers 504): a response marked `not_modified` fails unless the server answered
+the last request that execute sent 304, and the response is the stored 200. So a cache-only
+answer is never marked.
 
 ## Resilience
 

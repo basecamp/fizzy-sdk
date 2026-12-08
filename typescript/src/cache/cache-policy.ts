@@ -15,7 +15,7 @@
  * "Revalidated responses").
  */
 
-import { eitherAborts, snapshotRequestOptions, withCachePolicyValue, withSignal, type RequestOptions } from "../request-options.js";
+import { snapshotRequestOptions, withCachePolicyValue, withSignal, type RequestOptions } from "../request-options.js";
 import type { Page } from "../pagination.js";
 
 /**
@@ -53,66 +53,74 @@ export interface Observed<T> {
   notModified: boolean;
 }
 
-/** How many GETs a network pass settled, and how many of them were revalidations. */
-interface Tally {
-  settled: number;
-  revalidated: number;
+/**
+ * One network pass of `observe` or `observePages`: each GET call it made,
+ * keyed by the call's first attempt, with whether the answer it finally got
+ * was a revalidation; and the signal an app executor is handed in its place.
+ */
+interface Pass {
+  answers: Map<Request, boolean>;
+  untallied: AbortSignal;
 }
 
 /**
- * Per network pass of `observe` and `observePages`: how many GETs the SDK's
- * store settled (or an app executor answered), and how many were a 304 the
- * store answered (or a response the executor marked revalidated). Keyed on
- * the pass's own AbortSignal, which every copy of the options a read makes
- * (composites spread them) carries unchanged, so nothing is added to the
- * options a caller or executor sees.
+ * The passes, keyed on each pass's own AbortSignal, which every copy of the
+ * options a read makes (composites spread them) carries unchanged, so nothing
+ * is added to the options a caller or executor sees.
  */
-const revalidations = new WeakMap<AbortSignal, Tally>();
+const passes = new WeakMap<AbortSignal, Pass>();
 
-/** The tally each counted response went into, so a retry can take its attempt back out. */
-const counted = new WeakMap<Response, { tally: Tally; notModified: boolean }>();
+/** A retry attempt's first attempt: one call, however many attempts it took. */
+const firstAttempts = new WeakMap<Request, Request>();
 
 /**
- * Records that the SDK's store settled one GET of a read, and whether it
- * answered a 304; or that an app executor answered one, and whether it marked
- * the answer revalidated. Outside a network pass, nothing. `response`, when
- * given, is the answer counted, which {@link retractRevalidation} can withdraw.
+ * Records that `retry` is another attempt of the call `attempt` belongs to,
+ * so a pass counts the answer that call finally got, as basecamp-sdk's store
+ * does (it settles a call once, after its retries).
  */
-export function noteRevalidation(options: RequestOptions | undefined, notModified: boolean, response?: Response): void {
-  const tally = options?.signal ? revalidations.get(options.signal) : undefined;
-  if (!tally) return;
-  tally.settled++;
-  if (notModified) tally.revalidated++;
-  if (response) counted.set(response, { tally, notModified });
+export function continuesCall(retry: Request, attempt: Request): void {
+  firstAttempts.set(retry, firstAttempts.get(attempt) ?? attempt);
 }
 
 /**
- * Withdraws the count of an attempt the retry middleware is about to replace
- * with another, so a pass counts the answer each GET finally got, as
- * basecamp-sdk's store does (it settles a call once, after its retries).
+ * Records one GET attempt's answer (or its failure, as `false`) toward the
+ * network pass its options belong to, replacing any earlier attempt's answer
+ * for the same call; outside a pass, nothing. `notModified` is true only for
+ * a 304 the SDK's store answered, or an app executor's 2xx marked with
+ * `markNotModified`. Every GET the SDK sends or answers locally is recorded,
+ * with a store or without one, so a pass can't miss one.
  */
-export function retractRevalidation(response: Response): void {
-  const entry = counted.get(response);
-  if (!entry) return;
-  counted.delete(response);
-  entry.tally.settled--;
-  if (entry.notModified) entry.tally.revalidated--;
+export function noteRevalidation(options: RequestOptions | undefined, request: Request, notModified: boolean): void {
+  const pass = options?.signal ? passes.get(options.signal) : undefined;
+  pass?.answers.set(firstAttempts.get(request) ?? request, notModified);
 }
 
 /**
- * The signal an app executor's `execute` is handed during a network pass: one
- * that aborts with the pass's own, but keys no tally. An executor that hands
- * it, or the options carrying it, to another SDK client would otherwise have
- * that client's GETs counted toward this pass; what the pass counts is the
- * response the executor returns. Outside a pass, the signal itself.
+ * The signal an app executor's `execute` is handed during a network pass:
+ * the pass's one untallied signal, which aborts with the pass's own but keys
+ * no tally. An executor that hands it, or the options carrying it, to another
+ * SDK client would otherwise have that client's GETs counted toward this
+ * pass; what the pass counts is the response the executor returns. Outside a
+ * pass, the signal itself.
  */
 export function untalliedSignal(signal: AbortSignal | undefined): AbortSignal | undefined {
-  return signal && revalidations.has(signal) ? follow(signal) : signal;
+  return (signal && passes.get(signal)?.untallied) ?? signal;
 }
 
-/** A new signal that aborts when `signal` does, with its reason (AbortSignal.any needs Node 20.3). */
-function follow(signal: AbortSignal): AbortSignal {
-  return eitherAborts(signal, new AbortController().signal);
+/**
+ * A new signal that aborts when `signal` does, with its reason, and the
+ * function that detaches it (AbortSignal.any needs Node 20.3, and holds no
+ * handle to detach).
+ */
+function follow(signal: AbortSignal): { signal: AbortSignal; detach: () => void } {
+  const controller = new AbortController();
+  if (signal.aborted) {
+    controller.abort(signal.reason);
+    return { signal: controller.signal, detach: () => {} };
+  }
+  const onAbort = (): void => controller.abort(signal.reason);
+  signal.addEventListener("abort", onAbort, { once: true });
+  return { signal: controller.signal, detach: () => signal.removeEventListener("abort", onAbort) };
 }
 
 /** The policy a call's options carry; anything unrecognised is the default. */
@@ -162,12 +170,120 @@ function passOptions(options: RequestOptions | undefined, policy: CachePolicy, s
   return withSignal(withCachePolicyValue(options ?? {}, CACHE_POLICY, policy), signal);
 }
 
-/** A network pass's signal and tally: its own signal, so the tally counts its requests alone. */
-function networkPass(signal: AbortSignal): { signal: AbortSignal; notModified: () => boolean } {
-  const passSignal = follow(signal);
-  const tally: Tally = { settled: 0, revalidated: 0 };
-  revalidations.set(passSignal, tally);
-  return { signal: passSignal, notModified: () => tally.settled > 0 && tally.revalidated === tally.settled };
+/**
+ * Runs `body` as one network pass under `signal`: on a signal of its own, so
+ * its tally counts its requests alone, and hands it whether every GET it
+ * made was a revalidation. Once `body` settles, the pass's signals are
+ * detached from the stream's, so a caller holding the pass's options keeps
+ * no listener alive for each request it made.
+ */
+async function networkPass<T>(signal: AbortSignal, body: (passSignal: AbortSignal, notModified: () => boolean) => Promise<T>): Promise<T> {
+  const pass = follow(signal);
+  const untallied = follow(pass.signal);
+  const answers = new Map<Request, boolean>();
+  passes.set(pass.signal, { answers, untallied: untallied.signal });
+  const notModified = (): boolean => answers.size > 0 && [...answers.values()].every(Boolean);
+  try {
+    return await body(pass.signal, notModified);
+  } finally {
+    // Nothing is recorded once the pass has its answer, and a caller holding
+    // the pass's options must not keep every request it made alive.
+    passes.delete(pass.signal);
+    untallied.detach();
+    pass.detach();
+  }
+}
+
+/** The two passes of a reactive read, each given the caller's snapshot and the stream's signal. */
+interface Passes<E> {
+  /** An emission, or undefined for none; throws only when the stream's signal aborted. */
+  cache(options: RequestOptions | undefined, signal: AbortSignal): Promise<E | undefined>;
+  network(options: RequestOptions | undefined, signal: AbortSignal): Promise<E>;
+}
+
+/**
+ * The stream both reactive reads share (basecamp-sdk SPEC §13 "Reactive
+ * reads"). Pulls run one at a time, in order: a `next()` made while another
+ * is pending waits for it, so the cache emission always comes first.
+ * `return()` doesn't wait: it aborts what is in flight at once. A caller's
+ * abort ends the stream with the cancellation even when a read settles
+ * successfully as it lands: nothing is emitted after it, and nothing more is
+ * read.
+ */
+function reactiveStream<E>(rawOptions: RequestOptions | undefined, hasCache: boolean, run: Passes<E>): AsyncIterable<E> {
+  // One frozen snapshot of the caller's options, taken now: both passes read
+  // it, never the caller's object. Options it refuses fail the stream's
+  // first step, before anything is read.
+  let options: RequestOptions | undefined;
+  let refused: unknown;
+  try {
+    options = snapshotRequestOptions(rawOptions);
+  } catch (error) {
+    refused = error;
+  }
+  return {
+    [Symbol.asyncIterator](): AsyncIterator<E> {
+      const { signal, controller, release } = streamSignal(options?.signal);
+      let phase: "cache" | "network" | "done" = hasCache ? "cache" : "network";
+      const done = (): IteratorResult<E> => ({ done: true, value: undefined });
+      let returned = false;
+
+      const step = async (): Promise<IteratorResult<E>> => {
+        if (refused !== undefined && phase !== "done") {
+          phase = "done";
+          release();
+          throw refused;
+        }
+        if (phase === "cache") {
+          phase = "network";
+          try {
+            signal.throwIfAborted();
+            const emission = await run.cache(options, signal);
+            signal.throwIfAborted();
+            if (emission !== undefined) return { done: false, value: emission };
+          } catch (error) {
+            if (returned) return done();
+            // The caller cancelled: the stream ends with the cancellation,
+            // and no network pass starts.
+            phase = "done";
+            release();
+            throw error;
+          }
+        }
+        if (phase === "network") {
+          phase = "done";
+          try {
+            signal.throwIfAborted();
+            const emission = await run.network(options, signal);
+            // An answer that lands after return() or the caller's abort is
+            // not emitted.
+            if (returned) return done();
+            signal.throwIfAborted();
+            return { done: false, value: emission };
+          } finally {
+            release();
+          }
+        }
+        return done();
+      };
+
+      let queue: Promise<unknown> = Promise.resolve();
+      return {
+        next(): Promise<IteratorResult<E>> {
+          const result = queue.then(step);
+          queue = result.catch(() => undefined);
+          return result;
+        },
+        async return(): Promise<IteratorResult<E>> {
+          returned = true;
+          phase = "done";
+          controller.abort();
+          release();
+          return done();
+        },
+      };
+    },
+  };
 }
 
 /**
@@ -188,71 +304,22 @@ export function observe<T>(
   options: RequestOptions | undefined,
   hasCache: boolean,
 ): AsyncIterable<Observed<T>> {
-  // One frozen snapshot of the caller's options, taken now: both passes read
-  // it, never the caller's object. Options it refuses fail the stream's
-  // first step, before anything is read.
-  let refused: unknown;
-  try {
-    options = snapshotRequestOptions(options);
-  } catch (error) {
-    refused = error;
-  }
-  return {
-    [Symbol.asyncIterator](): AsyncIterator<Observed<T>> {
-      const { signal, controller, release } = streamSignal(options?.signal);
-      let phase: "cache" | "network" | "done" = hasCache ? "cache" : "network";
-      const done = (): IteratorResult<Observed<T>> => ({ done: true, value: undefined });
-      let returned = false;
-
-      return {
-        async next(): Promise<IteratorResult<Observed<T>>> {
-          if (refused !== undefined && phase !== "done") {
-            phase = "done";
-            release();
-            throw refused;
-          }
-          if (phase === "cache") {
-            phase = "network";
-            try {
-              const value = await read(passOptions(options, "cache-only", signal));
-              if (returned) return done();
-              return { done: false, value: { value, source: "cache", notModified: false } };
-            } catch (error) {
-              if (returned) return done();
-              // The caller cancelled: the stream ends with the cancellation,
-              // and no network pass starts.
-              if (options?.signal?.aborted) {
-                phase = "done";
-                release();
-                throw error;
-              }
-              // Nothing stored, or nothing usable: no cache emission.
-            }
-          }
-          if (phase === "network") {
-            phase = "done";
-            const pass = networkPass(signal);
-            try {
-              const value = await read(passOptions(options, "network-only", pass.signal));
-              // An answer that lands after return() is not emitted.
-              if (returned) return done();
-              return { done: false, value: { value, source: "network", notModified: pass.notModified() } };
-            } finally {
-              release();
-            }
-          }
-          return done();
-        },
-        async return(): Promise<IteratorResult<Observed<T>>> {
-          returned = true;
-          phase = "done";
-          controller.abort();
-          release();
-          return done();
-        },
-      };
+  return reactiveStream<Observed<T>>(options, hasCache, {
+    async cache(snapshot, signal) {
+      try {
+        return { value: await read(passOptions(snapshot, "cache-only", signal)), source: "cache", notModified: false };
+      } catch (error) {
+        // Nothing stored, or nothing usable: no cache emission.
+        if (signal.aborted) throw error;
+        return undefined;
+      }
     },
-  };
+    network: (snapshot, signal) =>
+      networkPass(signal, async (passSignal, notModified) => {
+        const value = await read(passOptions(snapshot, "network-only", passSignal));
+        return { value, source: "network", notModified: notModified() };
+      }),
+  });
 }
 
 /** One emission of `client.observePages`. */
@@ -288,7 +355,7 @@ export interface ObservedPages<T> {
  * error ends the stream after any cache emission. Each pass reads at most
  * `maxPages` pages, so a stored or served cycle of links cannot run forever.
  * Leaving a `for await` early (or calling `return()`) aborts the read in
- * flight.
+ * flight; after the caller's abort no further page is read.
  */
 export function observePages<T>(
   readPage: (continuation: string | undefined, options: RequestOptions) => Promise<Page<T>>,
@@ -296,84 +363,40 @@ export function observePages<T>(
   hasCache: boolean,
   maxPages: number,
 ): AsyncIterable<ObservedPages<T>> {
-  let refused: unknown;
-  try {
-    options = snapshotRequestOptions(options);
-  } catch (error) {
-    refused = error;
-  }
-  return {
-    [Symbol.asyncIterator](): AsyncIterator<ObservedPages<T>> {
-      const { signal, controller, release } = streamSignal(options?.signal);
-      let phase: "cache" | "network" | "done" = hasCache ? "cache" : "network";
-      const done = (): IteratorResult<ObservedPages<T>> => ({ done: true, value: undefined });
-      let returned = false;
-
-      return {
-        async next(): Promise<IteratorResult<ObservedPages<T>>> {
-          if (refused !== undefined && phase !== "done") {
-            phase = "done";
-            release();
-            throw refused;
-          }
-          if (phase === "cache") {
-            phase = "network";
-            const hits: Page<T>[] = [];
-            const cacheOnly = passOptions(options, "cache-only", signal);
-            try {
-              let continuation: string | undefined;
-              do {
-                const page = await readPage(continuation, cacheOnly);
-                hits.push(page);
-                continuation = page.next ?? undefined;
-              } while (continuation && hits.length < maxPages && !returned);
-            } catch (error) {
-              // The caller cancelled: the stream ends with the cancellation,
-              // and no network pass starts.
-              if (!returned && options?.signal?.aborted) {
-                phase = "done";
-                release();
-                throw error;
-              }
-              // A miss or an unusable entry: the cached prefix stands.
-            }
-            if (returned) return done();
-            if (hits.length > 0) {
-              const last = hits[hits.length - 1]!;
-              return { done: false, value: { pages: hits, source: "cache", complete: last.next === null, notModified: false } };
-            }
-          }
-          if (phase === "network") {
-            phase = "done";
-            const pages: Page<T>[] = [];
-            const pass = networkPass(signal);
-            const networkOnly = passOptions(options, "network-only", pass.signal);
-            try {
-              let continuation: string | undefined;
-              do {
-                const page = await readPage(continuation, networkOnly);
-                if (returned) return done();
-                pages.push(page);
-                continuation = page.next ?? undefined;
-              } while (continuation && pages.length < maxPages);
-              return {
-                done: false,
-                value: { pages, source: "network", complete: continuation === undefined, notModified: pass.notModified() },
-              };
-            } finally {
-              release();
-            }
-          }
-          return done();
-        },
-        async return(): Promise<IteratorResult<ObservedPages<T>>> {
-          returned = true;
-          phase = "done";
-          controller.abort();
-          release();
-          return done();
-        },
-      };
+  return reactiveStream<ObservedPages<T>>(options, hasCache, {
+    async cache(snapshot, signal) {
+      const hits: Page<T>[] = [];
+      const cacheOnly = passOptions(snapshot, "cache-only", signal);
+      try {
+        let continuation: string | undefined;
+        do {
+          const page = await readPage(continuation, cacheOnly);
+          // Cancelled meanwhile: no further page; the stream decides the rest.
+          if (signal.aborted) break;
+          hits.push(page);
+          continuation = page.next ?? undefined;
+        } while (continuation && hits.length < maxPages);
+      } catch (error) {
+        if (signal.aborted) throw error;
+        // A miss or an unusable entry: the cached prefix stands.
+      }
+      if (hits.length === 0) return undefined;
+      const last = hits[hits.length - 1]!;
+      return { pages: hits, source: "cache", complete: last.next === null, notModified: false };
     },
-  };
+    network: (snapshot, signal) =>
+      networkPass(signal, async (passSignal, notModified) => {
+        const pages: Page<T>[] = [];
+        const networkOnly = passOptions(snapshot, "network-only", passSignal);
+        let continuation: string | undefined;
+        do {
+          const page = await readPage(continuation, networkOnly);
+          // Cancelled meanwhile: no further page; the stream decides the rest.
+          if (signal.aborted) break;
+          pages.push(page);
+          continuation = page.next ?? undefined;
+        } while (continuation && pages.length < maxPages);
+        return { pages, source: "network", complete: continuation === undefined, notModified: notModified() };
+      }),
+  });
 }

@@ -3,7 +3,8 @@
  * executor that breaks one promise fails that case by name. Ported from
  * basecamp-sdk's tests of the same suite. basecamp-sdk checks the notModified
  * flag inside its revalidation case; here it is a case of its own,
- * `not-modified`, appended after the others.
+ * `not-modified`, appended after the others, and `not-modified-cache-only`
+ * after it.
  */
 import { describe, it, expect } from "vitest";
 import { CacheMissError, FizzyError, defaultExecutor, isNotModified, markNotModified, type RequestExecutor } from "../src/index.js";
@@ -18,15 +19,15 @@ const base = defaultExecutor({ accessToken: "tok" });
 const board = JSON.stringify({ id: "1", name: "B", all_access: true, created_at: "2025-01-01T00:00:00Z", url: "x" });
 
 describe("runExecutorConformance", () => {
-  it("the default executor passes all nine cases", async () => {
+  it("the default executor passes all ten cases", async () => {
     const report = await runExecutorConformance(base);
     expect(report.cases.map((c) => c.name)).toEqual([...EXECUTOR_CONFORMANCE_CASES]);
     expect(report.cases.filter((c) => !c.passed)).toEqual([]);
-    expect(report.passed).toHaveLength(9);
+    expect(report.passed).toHaveLength(10);
   }, 60_000);
 
   it("errors-pass-through comes after cancellation and checks the SDK, never calling the given executor", async () => {
-    expect(EXECUTOR_CONFORMANCE_CASES.slice(-3, -1)).toEqual(["cancellation", "errors-pass-through"]);
+    expect(EXECUTOR_CONFORMANCE_CASES.slice(-4, -2)).toEqual(["cancellation", "errors-pass-through"]);
     let calls = 0;
     const counted: RequestExecutor = (r) => { calls++; return base(r); };
     const report = await runExecutorConformance(counted, { only: ["errors-pass-through"] });
@@ -109,8 +110,8 @@ describe("runExecutorConformance", () => {
       return { flags, executor };
     };
 
-    it("is last, after errors-pass-through", () => {
-      expect(EXECUTOR_CONFORMANCE_CASES.at(-1)).toBe("not-modified");
+    it("comes after errors-pass-through", () => {
+      expect(EXECUTOR_CONFORMANCE_CASES.at(-2)).toBe("not-modified");
     });
 
     it("the default executor passes and flags nothing: it holds no cache", async () => {
@@ -366,4 +367,70 @@ describe("runExecutorConformance", () => {
       expect(report.cases[0]?.detail).toBeTruthy();
     }, 60_000);
   }
+  describe("not-modified-cache-only (a cache-only answer is never a revalidation)", () => {
+    /**
+     * Caches what a GET brings back, revalidates with its ETag, and answers
+     * only-if-cached from its store unsent (a 504 when nothing is stored).
+     * Marks a revalidated 200 always, and a cache-only hit too when `flagHits`.
+     */
+    const caching = (flagHits: boolean) => {
+      const store = new Map<string, { etag: string; body: string }>();
+      const cacheOnly: boolean[] = [];
+      const executor: RequestExecutor = async (r) => {
+        const entry = r.method === "GET" ? store.get(r.url) : undefined;
+        if (r.headers.get("Cache-Control") === "only-if-cached") {
+          cacheOnly.push(entry !== undefined);
+          if (!entry) return new Response(null, { status: 504 });
+          const hit = new Response(entry.body, { status: 200, headers: { "Content-Type": "application/json", ETag: entry.etag } });
+          return flagHits ? markNotModified(hit) : hit;
+        }
+        const headers = new Headers(r.headers);
+        if (entry) headers.set("If-None-Match", entry.etag);
+        const response = await base({ ...r, headers });
+        if (response.status === 304 && entry) {
+          return markNotModified(new Response(entry.body, { status: 200, headers: { "Content-Type": "application/json", ETag: entry.etag } }));
+        }
+        const etag = response.headers.get("ETag");
+        if (r.method === "GET" && response.ok && etag) {
+          const body = await response.text();
+          store.set(r.url, { etag, body });
+          return new Response(body, { status: response.status, headers: response.headers });
+        }
+        return response;
+      };
+      return { executor, cacheOnly };
+    };
+
+    it("is last, after not-modified", () => {
+      expect(EXECUTOR_CONFORMANCE_CASES.at(-1)).toBe("not-modified-cache-only");
+    });
+
+    it("the default executor passes: it holds no cache, and flags nothing", async () => {
+      expect((await runExecutorConformance(base, { only: ["not-modified-cache-only"] })).failed).toEqual([]);
+    });
+
+    it("an honest caching executor passes: its warm cache-only hit is unflagged", async () => {
+      const t = caching(false);
+      expect((await runExecutorConformance(t.executor, { only: ["not-modified-cache-only"] })).failed).toEqual([]);
+      expect(t.cacheOnly).toEqual([true]);
+    });
+
+    it("an executor that flags its warm cache-only hit fails, though it passes not-modified", async () => {
+      const t = caching(true);
+      // The gap this case closes: not-modified never asks for a cache-only read.
+      expect((await runExecutorConformance(t.executor, { only: ["not-modified"] })).failed).toEqual([]);
+      const report = await runExecutorConformance(t.executor, { only: ["not-modified-cache-only"] });
+      expect(report.failed).toEqual(["not-modified-cache-only"]);
+      expect(report.cases[0]?.detail).toMatch(/cache-only read of a primed resource came back 200 flagged notModified/);
+      expect(t.cacheOnly).toEqual([true]);
+    });
+
+    it("an executor that throws CacheMissError for its cache-only read passes", async () => {
+      const missing: RequestExecutor = async (r) => {
+        if (r.headers.get("Cache-Control") === "only-if-cached") throw new CacheMissError();
+        return base(r);
+      };
+      expect((await runExecutorConformance(missing, { only: ["not-modified-cache-only"] })).failed).toEqual([]);
+    });
+  });
 });

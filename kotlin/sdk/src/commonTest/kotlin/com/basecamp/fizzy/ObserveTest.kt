@@ -21,6 +21,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.test.Test
@@ -200,6 +201,50 @@ class ObserveTest {
         assertFailsWith<CancellationException> {
             c.observe { o -> c.forAccount("12345").boards.list(requestOptions = o) }.toList()
         }
+    }
+
+    @Test
+    fun aTimeoutInsideTheCacheReadIsACacheErrorNotTheCollectorsCancellation() = runTest {
+        // The read's own withTimeout ends the cache pass with a
+        // CancellationException while the collector stays active: no cache
+        // emission, and the network pass still runs.
+        val ex = Recording { r, _ -> if (r.cacheOnly) awaitCancellation() else status(200, "[$board]") }
+        val c = client(ex)
+        val seen = c.observe { o ->
+            // Bounded on the cache pass only: runTest's virtual clock would
+            // also expire a bound on the network pass, whose answer comes
+            // back on another dispatcher.
+            if (o[CachePolicy.Key] == CachePolicy.CacheOnly) {
+                withTimeout(1_000) { c.forAccount("12345").boards.list(requestOptions = o) }
+            } else {
+                c.forAccount("12345").boards.list(requestOptions = o)
+            }
+        }.toList()
+        assertEquals(listOf(ObservedSource.Network), seen.map { it.source })
+        assertEquals(listOf(CachePolicy.CacheOnly, CachePolicy.NetworkOnly), ex.requests.map { it.requestOptions[CachePolicy.Key] })
+    }
+
+    @Test
+    fun cancellingObserveDuringTheCachePassCancelsItAndSendsNothingMore() = runTest {
+        val started = CompletableDeferred<Unit>()
+        var cancelled = false
+        val ex = Recording { r, _ ->
+            check(r.cacheOnly) { "the network pass ran after the collector was cancelled" }
+            started.complete(Unit)
+            try {
+                awaitCancellation()
+            } catch (e: CancellationException) {
+                cancelled = true
+                throw e
+            }
+        }
+        val c = client(ex)
+        val job = launch { c.observe { o -> c.forAccount("12345").boards.list(requestOptions = o) }.collect { } }
+        started.await()
+        job.cancelAndJoin()
+        assertTrue(cancelled, "the cache read was cancelled")
+        assertTrue(job.isCancelled)
+        assertEquals(1, ex.requests.size)
     }
 
     @Test
@@ -454,6 +499,48 @@ class ObserveTest {
     }
 
     @Test
+    fun overTheStoreACaughtTransportFailureAmongRevalidatedGetsLeavesNotModifiedFalse() = runTest {
+        // A GET that throws before any response (the connection failed) is a
+        // failed GET: the read falls back, so its value is not the cached one.
+        val c = storeClient { request ->
+            if (request.url.encodedPath.startsWith("/777/")) throw IllegalStateException("connection reset")
+            validating(request)
+        }
+        c.forAccount("12345").boards.list()
+        val emitted = c.observe { o ->
+            c.forAccount("12345").boards.list(requestOptions = o)
+            runCatching { c.forAccount("777").boards.list(requestOptions = o) }.isSuccess
+        }.toList()
+        assertEquals(false, emitted.last().value)
+        assertFalse(emitted.last().notModified)
+    }
+
+    @Test
+    fun overTheStoreACacheOnlyContinuationPageInTheNetworkWalkIsNotARevalidation() = runTest {
+        val c = storeClient { request ->
+            when {
+                request.headers[HttpHeaders.IfNoneMatch] == "\"v1\"" -> respondStatus(304, HttpHeaders.ETag to "\"v1\"")
+                request.url.parameters["page"] == "2" -> ok(boardsNamed("P2"), HttpHeaders.ETag to "\"v1\"")
+                else -> ok(boardsNamed("P1"), HttpHeaders.ETag to "\"v1\"", "Link" to "<$page2>; rel=\"next\"")
+            }
+        }
+        val cacheOnly = RequestOptions.with(CachePolicy.Key, CachePolicy.CacheOnly)
+        fun walk(pageTwo: (RequestOptions) -> RequestOptions) = c.observePages { continuation, o ->
+            c.forAccount("12345").boards.listPage(
+                continuation = continuation,
+                requestOptions = if (continuation == null) o else pageTwo(o),
+            )
+        }
+        walk { it }.toList()
+
+        // Both pages revalidated: not modified. Page 2 answered cache-only: fresh.
+        assertEquals(listOf(false, true), walk { it }.toList().map { it.notModified })
+        val mixed = walk { cacheOnly }.toList()
+        assertEquals(listOf(2, 2), mixed.map { it.pages.size })
+        assertEquals(listOf(false, false), mixed.map { it.notModified })
+    }
+
+    @Test
     fun aRedirected304IsNotARevalidation() = runTest {
         // A redirected answer is never answered from fizzy's store (#280), so
         // its 304 is no revalidation. Two ways to be redirected: a same-origin
@@ -674,6 +761,33 @@ class ObserveTest {
             val seen = client(ex).observeBoardPages().toList()
             assertEquals(listOf(false, false), seen.map { it.notModified }, "fresh: $freshUrl")
         }
+    }
+
+    @Test
+    fun observePagesKeepsTheCachedPrefixWhenAPageTimesOutInsideTheRead() = runTest {
+        // Page 2's cache read hits the read's own withTimeout: the cache pass
+        // stops there and emits page 1, then the network pass runs.
+        val ex = Recording { r, _ ->
+            when {
+                r.url == page2 && r.cacheOnly -> awaitCancellation()
+                r.url == page2 -> status(200, "[$board,$board]")
+                else -> firstPage(page2)
+            }
+        }
+        val c = client(ex)
+        val seen = c.observePages { continuation, o ->
+            // Bounded on page 2's cache read only, as above: page 1's answer
+            // also comes back on another dispatcher.
+            if (o[CachePolicy.Key] == CachePolicy.CacheOnly && continuation != null) {
+                withTimeout(1_000) { c.forAccount("12345").boards.listPage(continuation = continuation, requestOptions = o) }
+            } else {
+                c.forAccount("12345").boards.listPage(continuation = continuation, requestOptions = o)
+            }
+        }.toList()
+        assertEquals(listOf(ObservedSource.Cache, ObservedSource.Network), seen.map { it.source })
+        assertEquals(1, seen[0].pages.size)
+        assertFalse(seen[0].complete)
+        assertEquals(listOf(1, 2), seen[1].pages.map { it.items.size })
     }
 
     @Test

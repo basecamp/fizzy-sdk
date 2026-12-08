@@ -594,54 +594,98 @@ const PROBED: &str = r#"{"id": "6001", "name": "Probed"}"#;
 /// The probed resource's entity tag.
 const PROBED_ETAG: &str = "\"v2\"";
 
+/// What the not-modified case's cache-only probe reads: primed, then read cache-only.
+const CACHE_ONLY_PROBED: &str = r#"{"id": "6002", "name": "Probed cache-only"}"#;
+
 /// basecamp-sdk SPEC §13 "Revalidated responses": one resource, executed twice directly. The
 /// flag is never required; a response that carries it must be the stored 200 for a request
 /// the origin answered 304 during that execute, since a flag set on anything else hides a
 /// change.
+///
+/// Then a second resource is primed with one ordinary read and read again cache-only, as the
+/// SDK sends a [`CachePolicy::CacheOnly`](crate::CachePolicy::CacheOnly) call. Whatever
+/// answers that (the executor's own store, or a miss) never asked the origin, and the server
+/// answers only-if-cached 504, so no answer to it may be marked.
 async fn not_modified(server: &Server, executor: &Arc<dyn RequestExecutor>) -> CaseReport {
     let mut failures = Vec::new();
     let path = "/999/boards/6001";
     server.script(path, Reply::new(200).etag(PROBED_ETAG).body(PROBED));
-    for probe in ["first", "second"] {
-        let Some(sent) = request(server, "NotModified", Method::GET, path, true) else {
-            failures.push("the probe URL could not be built".into());
-            break;
-        };
-        let before = server.received(path).len();
-        match executor.execute(sent).await {
-            Err(error) => failures.push(format!("the {probe} probe failed: {error}")),
-            Ok(answer) if answer.not_modified => {
-                let during = server.received(path);
-                match during.get(before..).and_then(<[Received]>::last) {
-                    None => failures.push(format!(
-                        "the {probe} probe was marked not_modified, but no request reached the server during it"
-                    )),
-                    Some(last)
-                        if !last.header("if-none-match").is_some_and(|sent| {
-                            sent.split(',').any(|tag| tag.trim() == PROBED_ETAG)
-                        }) =>
-                    {
-                        failures.push(format!(
-                            "the {probe} probe was marked not_modified, but its last request went without If-None-Match: {PROBED_ETAG}, so the server did not answer 304"
-                        ));
-                    }
-                    Some(_) => {}
-                }
-                if answer.status != StatusCode::OK {
-                    failures.push(format!(
-                        "the {probe} probe was marked not_modified, but came back as {} rather than the stored 200",
-                        answer.status
-                    ));
-                } else if answer.body.as_ref() != PROBED.as_bytes() {
-                    failures.push(format!(
-                        "the {probe} probe was marked not_modified, but its body is not the stored 200's"
-                    ));
-                }
-            }
-            Ok(_) => {}
-        }
+    for probe in ["first probe", "second probe"] {
+        probe_revalidation(server, executor, probe, path, PROBED, false, &mut failures).await;
+    }
+    let path = "/999/boards/6002";
+    server.script(path, Reply::new(200).etag("\"v3\"").body(CACHE_ONLY_PROBED));
+    for (probe, cache_only) in [
+        ("cache-only probe's priming read", false),
+        ("cache-only probe", true),
+    ] {
+        probe_revalidation(
+            server,
+            executor,
+            probe,
+            path,
+            CACHE_ONLY_PROBED,
+            cache_only,
+            &mut failures,
+        )
+        .await;
     }
     report("not-modified", failures)
+}
+
+/// One direct execute of a probed resource. Unmarked, anything goes, a cache miss included;
+/// marked, the server must have had a request during it and answered the last of them 304 (the
+/// status it wrote, not one inferred from the request), and the answer must be the stored 200.
+async fn probe_revalidation(
+    server: &Server,
+    executor: &Arc<dyn RequestExecutor>,
+    probe: &str,
+    path: &str,
+    body: &str,
+    cache_only: bool,
+    failures: &mut Vec<String>,
+) {
+    let Some(mut sent) = request(server, "NotModified", Method::GET, path, true) else {
+        failures.push("the probe URL could not be built".into());
+        return;
+    };
+    if cache_only {
+        sent.headers.insert(
+            crate::http::header::CACHE_CONTROL,
+            HeaderValue::from_static("only-if-cached"),
+        );
+        sent.request_options = RequestOptions::new().value(crate::CachePolicy::CacheOnly);
+    }
+    let before = server.received(path).len();
+    match executor.execute(sent).await {
+        Ok(answer) if answer.not_modified => {
+            let during = server.received(path);
+            match during.get(before..).and_then(<[Received]>::last) {
+                None => failures.push(format!(
+                    "the {probe} was marked not_modified, but no request reached the server during it"
+                )),
+                Some(last) if last.status != 304 => failures.push(format!(
+                    "the {probe} was marked not_modified, but the server answered its last request {}, not 304",
+                    last.status
+                )),
+                Some(_) => {}
+            }
+            if answer.status != StatusCode::OK {
+                failures.push(format!(
+                    "the {probe} was marked not_modified, but came back as {} rather than the stored 200",
+                    answer.status
+                ));
+            } else if answer.body.as_ref() != body.as_bytes() {
+                failures.push(format!(
+                    "the {probe} was marked not_modified, but its body is not the stored 200's"
+                ));
+            }
+        }
+        // A cache-only read may miss; an ordinary one may not fail.
+        Err(ExecutorError::CacheMiss) if cache_only => {}
+        Err(error) => failures.push(format!("the {probe} failed: {error}")),
+        Ok(_) => {}
+    }
 }
 
 /// One MiB, in a pattern a reordering or a dropped piece shows up in.
@@ -942,6 +986,8 @@ struct Received {
     target: String,
     headers: Vec<(String, String)>,
     body: Bytes,
+    /// The status the server answered it with.
+    status: u16,
 }
 
 impl Received {
@@ -1072,26 +1118,24 @@ async fn serve(mut socket: TcpStream, state: Arc<Mutex<State>>) -> std::io::Resu
     let path = target.split('?').next().unwrap_or_default().to_string();
     let if_none_match = header("if-none-match");
     let reply = {
-        let mut state = state
+        let mut guard = state
             .lock()
             .map_err(|_| std::io::Error::other("poisoned"))?;
-        state.received.push(Received {
+        let scripted = guard
+            .replies
+            .get(&path)
+            .cloned()
+            .unwrap_or_else(|| Reply::new(404));
+        let reply = answer(scripted, &headers, if_none_match);
+        // Recorded with what it is answered, before the client can see the answer.
+        guard.received.push(Received {
             method,
             target,
             headers,
             body,
+            status: reply.status,
         });
-        state
-            .replies
-            .get(&path)
-            .cloned()
-            .unwrap_or_else(|| Reply::new(404))
-    };
-    let reply = match (reply.etag, if_none_match) {
-        (Some(etag), Some(sent)) if sent.split(',').any(|tag| tag.trim() == etag) => {
-            Reply::new(304).header("ETag", etag)
-        }
-        _ => reply,
+        reply
     };
     if let Some(held) = reply.held {
         let mut probe = [0_u8; 1];
@@ -1124,6 +1168,25 @@ async fn serve(mut socket: TcpStream, state: Arc<Mutex<State>>) -> std::io::Resu
     socket.write_all(out.as_bytes()).await?;
     socket.write_all(&reply.body).await?;
     socket.shutdown().await
+}
+
+/// What the server answers a request its script answers with `scripted`. Whatever reaches the
+/// origin with only-if-cached, on any Cache-Control line (repeated lines combine, RFC 9110
+/// §5.3), is told what RFC 9111 tells it: a shared cache in front of the origin holding nothing
+/// for it. A request whose `If-None-Match` names the scripted tag is answered 304, no body.
+fn answer(scripted: Reply, headers: &[(String, String)], if_none_match: Option<String>) -> Reply {
+    let only_if_cached = headers
+        .iter()
+        .filter(|(name, _)| name.eq_ignore_ascii_case("cache-control"))
+        .flat_map(|(_, value)| value.split(','))
+        .any(|directive| directive.trim().eq_ignore_ascii_case("only-if-cached"));
+    match (scripted.etag, if_none_match) {
+        _ if only_if_cached => Reply::new(504),
+        (Some(etag), Some(sent)) if sent.split(',').any(|tag| tag.trim() == etag) => {
+            Reply::new(304).header("ETag", etag)
+        }
+        _ => scripted,
+    }
 }
 
 async fn read_chunked(socket: &mut TcpStream, buffer: &mut BytesMut) -> std::io::Result<Bytes> {

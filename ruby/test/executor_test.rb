@@ -1021,7 +1021,7 @@ class FizzyExecutorTest < Minitest::Test
     report = Fizzy::ExecutorConformance.run(lying, cases: %w[not-modified])
 
     refute report.passed?
-    assert_match(/probe 1 .*If-None-Match/, report["not-modified"].message)
+    assert_match(/probe 1 .*answered its last request 200, not 304/, report["not-modified"].message)
   end
 
   def test_an_executor_that_flags_an_answer_it_never_asked_the_origin_for_fails_not_modified
@@ -1038,6 +1038,47 @@ class FizzyExecutorTest < Minitest::Test
 
     refute report.passed?
     assert_match(/probe 2 .*no request/, report["not-modified"].message)
+  end
+
+  # Honest on ordinary reads (it flags only the 304s it resolves), but under
+  # only-if-cached answers from what it stored and flags that too: forward:
+  # sends the request on first, with the stored ETag, and ignores what the
+  # server answered.
+  class FlagsCacheOnlyHits
+    def initialize(wire, forward:)
+      @wire = wire
+      @inner = RevalidatingExecutor.new(wire, flag: true)
+      @forward = forward
+      @stored = {}
+    end
+
+    def call(request)
+      stored = @stored[request.url]
+      if Fizzy::Http.only_if_cached?(request.header("Cache-Control")) && stored
+        @wire.call(request.with(headers: request.headers.merge("If-None-Match" => stored.headers["ETag"]))) if @forward
+        stored.with(not_modified: true)
+      else
+        @inner.call(request).tap { |r| @stored[request.url] = r if r.status == 200 && request.method == "GET" }
+      end
+    end
+  end
+
+  def test_an_executor_that_flags_a_warm_cache_only_hit_fails_not_modified
+    report = Fizzy::ExecutorConformance.run(FlagsCacheOnlyHits.new(default_executor, forward: false),
+      cases: %w[not-modified])
+
+    refute report.passed?
+    assert_match(/the cache-only probe came back not_modified, but no request reached the server/,
+      report["not-modified"].message)
+  end
+
+  def test_an_executor_that_flags_a_cache_only_read_the_server_answered_504_fails_not_modified
+    report = Fizzy::ExecutorConformance.run(FlagsCacheOnlyHits.new(default_executor, forward: true),
+      cases: %w[not-modified])
+
+    refute report.passed?
+    assert_match(/the cache-only probe came back not_modified, but the server answered its last request 504/,
+      report["not-modified"].message)
   end
 
   def test_an_executor_that_flags_a_304_with_another_body_fails_not_modified

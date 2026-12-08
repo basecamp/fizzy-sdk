@@ -12,11 +12,12 @@ import io.ktor.client.plugins.pluginOrNull
 import io.ktor.http.*
 import kotlinx.coroutines.CompletableJob
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
-import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * Builder DSL for configuring a [FizzyClient].
@@ -302,9 +303,10 @@ class FizzyClient internal constructor(
      * [Observed.notModified] true when every GET of that pass was a
      * revalidation: a 304 the store answered, or an app executor's 2xx with
      * [ExecutorResponse.notModified] set (SPEC §13 "Revalidated responses"). A
-     * cache pass that fails (a cache miss, anything else) emits nothing; a
-     * network pass that fails ends the flow with its error, after any cache
-     * emission.
+     * cache pass that fails (a cache miss, a timeout the read set itself,
+     * anything else) emits nothing; a network pass that fails ends the flow
+     * with its error, after any cache emission. Only the collector's own
+     * cancellation ends the flow from the cache pass.
      *
      * With neither an executor nor the store there is no cache pass: nothing
      * local can answer, and an `only-if-cached` sent to the origin could come
@@ -329,10 +331,8 @@ class FizzyClient internal constructor(
         if (hasCache) {
             val cached: Observed<T>? = try {
                 Observed(read(options.with(CachePolicy.Key, CachePolicy.CacheOnly)), ObservedSource.Cache)
-            } catch (e: CancellationException) {
-                throw e
             } catch (_: Exception) {
-                null
+                cacheFailed()
             }
             if (cached != null) emit(cached)
         }
@@ -387,10 +387,8 @@ class FizzyClient internal constructor(
             while (hits.size < maxPages && (hits.isEmpty() || continuation != null)) {
                 val page = try {
                     readPage(continuation, cacheOnly)
-                } catch (e: CancellationException) {
-                    throw e
                 } catch (_: Exception) {
-                    null
+                    cacheFailed()
                 } ?: break
                 hits.add(page)
                 continuation = page.next
@@ -418,6 +416,17 @@ class FizzyClient internal constructor(
                 complete = pages.last().next == null, notModified = recorder.notModified,
             ),
         )
+    }
+
+    /**
+     * A cache pass's failure: nothing to emit, unless the collector itself was
+     * cancelled, which ends the flow. A [kotlinx.coroutines.CancellationException]
+     * from inside the read (a `withTimeout` around it, an executor's own) with
+     * the collector still active is a cache error like any other.
+     */
+    private suspend fun cacheFailed(): Nothing? {
+        currentCoroutineContext().ensureActive()
+        return null
     }
 
     /**

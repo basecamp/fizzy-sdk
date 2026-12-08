@@ -2242,7 +2242,7 @@ async fn the_suite_catches_an_executor_that_marks_a_fresh_200_not_modified() {
     assert!(
         case.failures
             .iter()
-            .any(|failure| failure.contains("without If-None-Match")),
+            .any(|failure| failure.contains("answered its last request 200, not 304")),
         "{report}"
     );
 }
@@ -2282,6 +2282,80 @@ async fn the_suite_catches_an_executor_that_marks_a_response_it_never_revalidate
         case.failures
             .iter()
             .any(|failure| failure.contains("no request reached the server")),
+        "{report}"
+    );
+}
+
+/// Honest on ordinary reads (it marks only the 304s it resolves), but answers an only-if-cached
+/// read from what it stored and marks that too. With `forward`, it first sends the read on with
+/// the stored `ETag`, and ignores what the server answered.
+struct MarksCacheOnlyHits {
+    inner: Revalidates,
+    forward: bool,
+}
+
+#[async_trait]
+impl RequestExecutor for MarksCacheOnlyHits {
+    async fn execute(
+        &self,
+        mut request: ExecutorRequest,
+    ) -> Result<ExecutorResponse, ExecutorError> {
+        let cache_only = request
+            .headers
+            .get("cache-control")
+            .is_some_and(|value| value.to_str().unwrap().contains("only-if-cached"));
+        let stored = self
+            .inner
+            .stored
+            .lock()
+            .unwrap()
+            .get(request.url.as_str())
+            .cloned();
+        match stored {
+            Some((etag, response)) if cache_only => {
+                if self.forward {
+                    request
+                        .headers
+                        .insert("if-none-match", HeaderValue::from_str(&etag).unwrap());
+                    let _ = self.inner.inner.execute(request).await;
+                }
+                Ok(response.with_not_modified())
+            }
+            _ => self.inner.execute(request).await,
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_suite_catches_an_executor_that_marks_a_warm_cache_only_hit() {
+    let executor = MarksCacheOnlyHits {
+        inner: Revalidates::new(true, true),
+        forward: false,
+    };
+    let report = executor_conformance::run(executor).await;
+    let case = report.case("not-modified").unwrap();
+    assert!(!case.passed(), "{report}");
+    assert!(
+        case.failures.iter().any(|failure| failure.contains(
+            "the cache-only probe was marked not_modified, but no request reached the server"
+        )),
+        "{report}"
+    );
+}
+
+#[tokio::test]
+async fn the_suite_catches_an_executor_that_marks_a_cache_only_read_the_server_answered_504() {
+    let executor = MarksCacheOnlyHits {
+        inner: Revalidates::new(true, true),
+        forward: true,
+    };
+    let report = executor_conformance::run(executor).await;
+    let case = report.case("not-modified").unwrap();
+    assert!(!case.passed(), "{report}");
+    assert!(
+        case.failures.iter().any(|failure| failure.contains(
+            "the cache-only probe was marked not_modified, but the server answered its last request 504, not 304"
+        )),
         "{report}"
     );
 }

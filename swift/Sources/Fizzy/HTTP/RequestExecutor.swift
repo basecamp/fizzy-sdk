@@ -405,18 +405,16 @@ public final class DefaultExecutor: RequestExecutor {
     }
 
     public func execute(_ request: ExecutorRequest) async throws -> ExecutorResponse {
-        let (data, response): (Data, HTTPURLResponse)
-        // A log of this execute's own: whether the store answered it with a
-        // 304 rides out on the response, whatever log the caller runs under.
-        let log = Revalidation()
+        let answer: HTTPClient.Answer
         do {
             // The origin's own answer to only-if-cached (a 504) comes back as
             // the response it was, status, headers, body and final URL. The
             // client that built the request classifies it from that request;
             // a wrapper that rewrote Cache-Control owns the classification.
-            (data, response) = try await Revalidation.$current.withValue(log) {
-                try await httpClient.perform(request, cacheMissResponse: true)
-            }
+            // Whether the store answered it with a 304 is this execute's own
+            // outcome, carried as a value: nothing the auth strategy or a
+            // client inside it awaits can set or clear it.
+            answer = try await httpClient.perform(request, cacheMissResponse: true)
         } catch let failure as AppAuthStrategy.Failure {
             // The app's auth strategy is the app's code: what it threw leaves
             // as it was thrown, as it does from a client with no executor.
@@ -425,12 +423,13 @@ public final class DefaultExecutor: RequestExecutor {
             throw Self.typedOutcome(error)
         }
         var headers: [String: String] = [:]
+        let response = answer.response
         for (key, value) in response.allHeaderFields {
             if let key = key as? String, let value = value as? String { headers[key] = value }
         }
         return ExecutorResponse(
-            status: response.statusCode, headers: headers, body: data, url: response.url,
-            notModified: log.allNotModified)
+            status: response.statusCode, headers: headers, body: answer.data, url: response.url,
+            notModified: answer.notModified)
     }
 
     /// The typed executor outcomes: the default stack's cache miss and timeout

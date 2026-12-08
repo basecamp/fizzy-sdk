@@ -1,5 +1,6 @@
 package com.basecamp.fizzy.testing
 
+import com.basecamp.fizzy.CachePolicy
 import com.basecamp.fizzy.DefaultExecutor
 import com.basecamp.fizzy.ExecutorRequest
 import com.basecamp.fizzy.ExecutorResponse
@@ -394,6 +395,58 @@ class ExecutorConformanceTest {
         val report = run { baseUrl -> revalidating(default(baseUrl), resolve304 = true, flag = true) }
         assertTrue(report.passed, report.toString())
         assertTrue(report.results.single { it.name == "not-modified" }.detail.contains("flagged notModified"), report.toString())
+        assertTrue(
+            report.results.single { it.name == "not-modified-cache-only" }.detail.contains("network-only flagged"),
+            report.toString(),
+        )
+    }
+
+    @Test
+    fun anExecutorThatFlagsACacheOnlyHitIsCaught() {
+        // Honest on every ordinary and network-only GET; a warm cache-only
+        // hit, which asked nothing of the origin, comes back flagged.
+        val report = run { baseUrl ->
+            val honest = revalidating(default(baseUrl), resolve304 = true, flag = true)
+            val store = java.util.concurrent.ConcurrentHashMap<String, ExecutorResponse>()
+            RequestExecutor { request ->
+                val stored = if (request.requestOptions[CachePolicy.Key] == CachePolicy.CacheOnly) store[request.url] else null
+                stored?.let { ExecutorResponse(it.status, it.headers, it.body, it.url, notModified = true) }
+                    ?: honest.execute(request).also {
+                        if (request.method == HttpMethod.Get && it.status == 200) store[request.url] = it
+                    }
+            }
+        }
+        assertEquals(setOf("not-modified-cache-only"), failed(report), report.toString())
+        assertTrue(
+            report.results.single { it.name == "not-modified-cache-only" }.detail.contains("cache-only answer"),
+            report.toString(),
+        )
+    }
+
+    @Test
+    fun anExecutorThatFlagsAStoredAnswerToA504IsCaught() {
+        // Revalidates offline: sends its validator with only-if-cached, and
+        // takes the 504 that answers it for a confirmation. The request
+        // carried the ETag, but the origin never answered 304.
+        val report = run { baseUrl ->
+            val inner = default(baseUrl)
+            val store = java.util.concurrent.ConcurrentHashMap<String, ExecutorResponse>()
+            RequestExecutor { request ->
+                val stored = if (request.method == HttpMethod.Get) store[request.url] else null
+                val sent = stored?.headers?.get("ETag")?.let { etag ->
+                    withHeader(withHeader(request, "If-None-Match", etag), "Cache-Control", "only-if-cached")
+                } ?: request
+                val response = inner.execute(sent)
+                when {
+                    stored != null && response.status in setOf(304, 504) ->
+                        ExecutorResponse(stored.status, stored.headers, stored.body, stored.url, notModified = true)
+                    response.status == 200 && response.headers["ETag"] != null -> response.also { store[request.url] = it }
+                    else -> response
+                }
+            }
+        }
+        assertTrue("not-modified" in failed(report), report.toString())
+        assertTrue(report.results.single { it.name == "not-modified" }.detail.contains("not 304"), report.toString())
     }
 
     @Test
@@ -429,7 +482,7 @@ class ExecutorConformanceTest {
                 }
             }
         }
-        assertEquals(setOf("not-modified"), failed(report), report.toString())
+        assertEquals(setOf("not-modified", "not-modified-cache-only"), failed(report), report.toString())
         assertTrue(report.results.single { it.name == "not-modified" }.detail.contains("If-None-Match"), report.toString())
     }
 
@@ -444,7 +497,7 @@ class ExecutorConformanceTest {
                     ?: inner.execute(request).also { if (it.status == 200 && it.headers["ETag"] != null) store[request.url] = it }
             }
         }
-        assertEquals(setOf("not-modified"), failed(report), report.toString())
+        assertEquals(setOf("not-modified", "not-modified-cache-only"), failed(report), report.toString())
         assertTrue(report.results.single { it.name == "not-modified" }.detail.contains("saw no request"), report.toString())
     }
 
