@@ -229,6 +229,16 @@ function originOf(url: string): string {
   }
 }
 
+/** Whether a URL names a username or password (an unparsable one names neither). */
+function carriesUserinfo(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return parsed.username !== "" || parsed.password !== "";
+  } catch {
+    return false;
+  }
+}
+
 /** A URL on localhost, allowed whatever the base URL, for development (as basecamp-sdk). */
 function isLocalhostUrl(url: string): boolean {
   try {
@@ -367,6 +377,16 @@ export function defaultExecutor(options: DefaultExecutorOptions = {}): RequestEx
   const transport = options.fetch ?? ((request: Request) => globalThis.fetch(request));
 
   const execute = async (request: ExecutorRequest): Promise<Response> => {
+    // A URL carrying userinfo is refused before the auth strategy runs or a
+    // Request is built: the platform's own refusal quotes the whole URL, its
+    // password and query with it. The message names the origin only.
+    if (carriesUserinfo(request.url)) {
+      throw new FizzyError(
+        "usage",
+        `Refusing a request URL that carries credentials (userinfo) for ${originOf(request.url)}`,
+        { hint: "A request executor may not add a username or password to the URL; credentials come from the auth strategy." },
+      );
+    }
     if (originOf(request.url) !== apiOrigin && !isLocalhostUrl(request.url)) {
       throw new FizzyError(
         "usage",
