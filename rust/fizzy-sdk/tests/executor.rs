@@ -169,6 +169,88 @@ async fn an_executor_that_breaks_a_rule_fails_the_case_that_names_it() {
     assert!(!report.case("revalidation").unwrap().passed(), "{report}");
 }
 
+/// Hedges the cancellation case's held GET: starts two sends of it together and, when the
+/// call is dropped, abandons only the first, leaving the second running detached. The
+/// abandoned send ends [`CANCEL_LAG`] after the drop, so both sends have reached the server
+/// before either closes, whichever the scheduler started first: arrivals then outnumber
+/// closes on every run, not only when the detached copy happens to arrive first. Only the
+/// held boards paths are hedged, so every other case sees one send.
+struct HedgesHeldGet {
+    inner: Arc<fizzy_sdk::DefaultExecutor>,
+    detached: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+}
+
+/// How long the abandoned send outlives the dropped call: well inside the cancellation
+/// case's wait for every held exchange to close.
+const CANCEL_LAG: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Held in the hedged call's future: dropping the call, which is how Rust cancels it, ends
+/// the abandoned send [`CANCEL_LAG`] later. Disarmed once the send finishes on its own.
+struct AbortAfterLag(Option<tokio::task::AbortHandle>);
+
+impl Drop for AbortAfterLag {
+    fn drop(&mut self) {
+        if let Some(send) = self.0.take() {
+            tokio::spawn(async move {
+                tokio::time::sleep(CANCEL_LAG).await;
+                send.abort();
+            });
+        }
+    }
+}
+
+#[async_trait]
+impl RequestExecutor for HedgesHeldGet {
+    async fn execute(&self, request: ExecutorRequest) -> Result<ExecutorResponse, ExecutorError> {
+        if !(request.method == Method::GET && request.url.path().starts_with("/999/boards/400")) {
+            return self.inner.execute(request).await;
+        }
+        let (inner, hedge) = (self.inner.clone(), request.clone());
+        self.detached.lock().unwrap().push(tokio::spawn(async move {
+            let _ = inner.execute(hedge).await;
+        }));
+        let inner = self.inner.clone();
+        let send = tokio::spawn(async move { inner.execute(request).await });
+        let mut guard = AbortAfterLag(Some(send.abort_handle()));
+        let outcome = send.await.unwrap();
+        guard.0 = None;
+        outcome
+    }
+}
+
+/// Every held exchange must close, not just one: an executor that abandons one send of two
+/// and leaves the other open at the server fails cancellation, and only cancellation.
+#[tokio::test]
+async fn cancellation_fails_an_executor_that_leaves_a_hedged_send_open() {
+    let client = quick_stack();
+    let executor = Arc::new(HedgesHeldGet {
+        inner: Arc::new(client.default_executor().unwrap()),
+        detached: Mutex::new(Vec::new()),
+    });
+    let report = executor_conformance::run(executor.clone()).await;
+    let failing: Vec<&str> = report
+        .cases
+        .iter()
+        .filter(|case| !case.passed())
+        .map(|case| case.name)
+        .collect();
+    assert_eq!(failing, ["cancellation"], "{report}");
+    let failures = &report.case("cancellation").unwrap().failures;
+    assert!(
+        failures
+            .iter()
+            .any(|failure| failure == "executor: dropping the call left the request open"),
+        "{report}"
+    );
+    // The held reply outlives the run: reap the detached sends rather than leave them to
+    // the runtime.
+    let detached: Vec<_> = executor.detached.lock().unwrap().drain(..).collect();
+    for send in detached {
+        send.abort();
+        let _ = send.await;
+    }
+}
+
 /// A successful POST sent twice is still sent twice: sends-as-given counts the sends, not
 /// only what the first one carried, so an executor that duplicates a send only after a
 /// success, which non-idempotent-once's 503 never shows, still fails a case.
@@ -181,6 +263,87 @@ async fn sends_as_given_fails_an_executor_that_sends_a_successful_post_twice() {
         case.failures
             .iter()
             .any(|failure| failure.contains("reached the server 2 times")),
+        "{report}"
+    );
+}
+
+/// Sends a streamed body twice, reopening it, and answers with the first send's response:
+/// the mistake streaming-body's send count is there to catch.
+struct StreamsTwice<E>(E);
+
+#[async_trait]
+impl<E: RequestExecutor> RequestExecutor for StreamsTwice<E> {
+    async fn execute(&self, request: ExecutorRequest) -> Result<ExecutorResponse, ExecutorError> {
+        let streamed = request
+            .body
+            .as_ref()
+            .is_some_and(|body| body.as_bytes().is_none() && body.path().is_none());
+        let first = self.0.execute(request.clone()).await;
+        if streamed {
+            let _ = self.0.execute(request).await;
+        }
+        first
+    }
+}
+
+#[tokio::test]
+async fn streaming_body_fails_an_executor_that_uploads_the_stream_twice() {
+    let client = quick_stack();
+    let report = executor_conformance::run(StreamsTwice(client.default_executor().unwrap())).await;
+    let case = report.case("streaming-body").unwrap();
+    assert!(
+        case.failures
+            .iter()
+            .any(|failure| failure.contains("the upload reached the server 2 times, not once")),
+        "{report}"
+    );
+    // Broken in that one way only.
+    assert!(
+        report
+            .cases
+            .iter()
+            .all(|other| other.name == "streaming-body" || other.passed()),
+        "{report}"
+    );
+}
+
+/// Drops `Retry-After` from every 429 it hands back: the mistake statuses-pass-through's
+/// header checks are there to catch.
+struct DropsRetryAfter<E>(E);
+
+#[async_trait]
+impl<E: RequestExecutor> RequestExecutor for DropsRetryAfter<E> {
+    async fn execute(&self, request: ExecutorRequest) -> Result<ExecutorResponse, ExecutorError> {
+        let mut answer = self.0.execute(request).await?;
+        if answer.status == StatusCode::TOO_MANY_REQUESTS {
+            answer.headers.remove("retry-after");
+        }
+        Ok(answer)
+    }
+}
+
+#[tokio::test]
+async fn statuses_pass_through_fails_an_executor_that_drops_retry_after() {
+    let client = quick_stack();
+    let report =
+        executor_conformance::run(DropsRetryAfter(client.default_executor().unwrap())).await;
+    let case = report.case("statuses-pass-through").unwrap();
+    for expected in [
+        "429: the answer carried Retry-After None",
+        "429: the client's error hints Some(\"Try again later\"), not Some(\"Try again in 1 seconds\"): Retry-After was lost",
+    ] {
+        assert!(
+            case.failures
+                .iter()
+                .any(|failure| failure.contains(expected)),
+            "{expected}\n{report}"
+        );
+    }
+    assert!(
+        report
+            .cases
+            .iter()
+            .all(|other| other.name == "statuses-pass-through" || other.passed()),
         "{report}"
     );
 }

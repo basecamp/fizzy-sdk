@@ -1,10 +1,11 @@
 // Package executortest is the executor conformance suite (README, "Request
 // executor"; basecamp-sdk SPEC §13 "Request Executor"): an app runs it against its own fizzy.Executor to
 // show the executor sends what the SDK built, answers every status as a
-// response, sends a non-idempotent request once, reports a cache-only miss,
-// resolves its own revalidation, streams a body whole and honours
-// cancellation, and that the SDK it runs against hands an executor's own error
-// to the caller unwrapped.
+// response, sends a non-idempotent request once, reports a cache-only miss
+// without sending the request to the origin as an ordinary read, resolves its
+// own revalidation, streams a body whole and once, and honours cancellation by
+// abandoning the request at the server, and that the SDK it runs against hands
+// an executor's own error to the caller unwrapped.
 //
 // Check needs no test framework and returns a Report; Run adapts it to
 // testing.TB. Both start a loopback HTTP server, so the executor must be able
@@ -266,13 +267,14 @@ func (c *countingExecutor) Execute(ctx context.Context, req *fizzy.ExecutorReque
 
 // account returns an account client on the executor under test, wrapped to
 // count executes.
-func (s *suite) account() (*fizzy.AccountClient, *countingExecutor) {
+func (s *suite) account(opts ...fizzy.ClientOption) (*fizzy.AccountClient, *countingExecutor) {
 	counter := &countingExecutor{inner: s.e}
 	// The client fills each request's retry policy from its own settings, and
 	// an executor honouring it waits that long: a millisecond keeps the
 	// suite's retry checks quick.
-	client := fizzy.NewClient(&fizzy.Config{BaseURL: s.srv.URL}, nil, fizzy.WithExecutor(counter),
-		fizzy.WithBaseDelay(time.Millisecond), fizzy.WithMaxJitter(time.Millisecond))
+	opts = append([]fizzy.ClientOption{fizzy.WithExecutor(counter),
+		fizzy.WithBaseDelay(time.Millisecond), fizzy.WithMaxJitter(time.Millisecond)}, opts...)
+	client := fizzy.NewClient(&fizzy.Config{BaseURL: s.srv.URL}, nil, opts...)
 	return client.ForAccount(accountID), counter
 }
 
@@ -411,8 +413,11 @@ func (s *suite) statusesPassThrough() {
 			s.failf("429: Retry-After %q, want %q", resp.Header.Get("Retry-After"), "7")
 		}
 
-		// Through a client on the executor.
-		account, _ := s.account()
+		// Through a client on the executor. *fizzy.Error carries no
+		// Retry-After, so the 429's reaches the caller through the request
+		// hooks: an executor that drops it there hides the server's delay.
+		hooks := &retryAfterHooks{}
+		account, _ := s.account(fizzy.WithHooks(hooks))
 		ctx, cancel := context.WithTimeout(context.Background(), caseTimeout)
 		_, _, err = account.Boards().Create(ctx, &generated.CreateBoardRequest{Name: "conformance"})
 		cancel()
@@ -424,8 +429,21 @@ func (s *suite) statusesPassThrough() {
 			s.failf("%d: client error code %q, want %q", sc.status, sdkErr.Code, sc.code)
 		case sdkErr.HTTPStatus != sc.status:
 			s.failf("%d: client error HTTPStatus %d", sc.status, sdkErr.HTTPStatus)
+		case sc.status == http.StatusTooManyRequests && hooks.retryAfter.Load() != 7:
+			s.failf("429: the client's request hooks saw RetryAfter %d, want 7", hooks.retryAfter.Load())
 		}
 	}
+}
+
+// retryAfterHooks records the RetryAfter of the last request the client
+// ended.
+type retryAfterHooks struct {
+	fizzy.NoopHooks
+	retryAfter atomic.Int64
+}
+
+func (h *retryAfterHooks) OnRequestEnd(_ context.Context, _ fizzy.RequestInfo, result fizzy.RequestResult) {
+	h.retryAfter.Store(int64(result.RetryAfter))
 }
 
 func (s *suite) nonIdempotentOnce() {
@@ -489,11 +507,54 @@ func (s *suite) revalidation() {
 	}
 }
 
+// onlyIfCached reports whether h's Cache-Control carries the only-if-cached
+// directive, on any of its lines.
+func onlyIfCached(h http.Header) bool {
+	for _, line := range h.Values("Cache-Control") {
+		for _, directive := range strings.Split(line, ",") {
+			if strings.EqualFold(strings.TrimSpace(directive), "only-if-cached") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// cacheMiss checks a cache-only request comes back as a miss, sent at most
+// once. An executor may answer it from its own store without sending, but
+// every request that does reach the server must carry only-if-cached:
+// otherwise the origin answers an ordinary read, and a miss reported over it
+// hides a full fetch the caller asked not to make.
 func (s *suite) cacheMiss() {
+	type arrival struct {
+		uri     string
+		carried bool
+	}
+	var (
+		arrivedMu sync.Mutex
+		arrived   []arrival
+	)
+	// checkArrivals fails each request this half sent without the directive,
+	// then forgets them for the next half.
+	checkArrivals := func(half string) {
+		arrivedMu.Lock()
+		seen := arrived
+		arrived = nil
+		arrivedMu.Unlock()
+		for _, a := range seen {
+			if !a.carried {
+				s.failf("%s: %s reached the server without only-if-cached", half, a.uri)
+			}
+		}
+	}
 	s.serve(func(w http.ResponseWriter, r *http.Request) {
+		carried := onlyIfCached(r.Header)
+		arrivedMu.Lock()
+		arrived = append(arrived, arrival{r.URL.RequestURI(), carried})
+		arrivedMu.Unlock()
 		// An origin, or a cache in front of it, answers only-if-cached for
 		// something it never stored with 504 (RFC 9111 §5.2.1.7).
-		if strings.Contains(strings.ToLower(r.Header.Get("Cache-Control")), "only-if-cached") {
+		if carried {
 			w.WriteHeader(http.StatusGatewayTimeout)
 			return
 		}
@@ -514,6 +575,7 @@ func (s *suite) cacheMiss() {
 	if n := s.hits.Load(); n > 1 {
 		s.failf("a cache-only request reached the server %d times, want at most 1", n)
 	}
+	checkArrivals("Execute")
 	s.hits.Store(0)
 
 	account, counter := s.account()
@@ -536,6 +598,7 @@ func (s *suite) cacheMiss() {
 	if n := s.hits.Load(); n > 1 {
 		s.failf("a client cache-only call reached the server %d times, want at most 1", n)
 	}
+	checkArrivals("client")
 }
 
 // streamSize is the streaming case's body length: 1 MiB.
@@ -567,6 +630,8 @@ func (c *chunkedReader) Read(p []byte) (int, error) {
 
 func (c *chunkedReader) Close() error { return nil }
 
+// streamingBody checks a streamed POST reaches the server whole, in order and
+// exactly once: it is not idempotent, so a second send is a second upload.
 func (s *suite) streamingBody() {
 	data := streamPattern()
 	want := sha256.Sum256(data)
@@ -598,6 +663,9 @@ func (s *suite) streamingBody() {
 		s.failf("Execute returned an error: %v", err)
 		return
 	}
+	if n := s.hits.Load(); n != 1 {
+		s.failf("the upload reached the server %d times, not once", n)
+	}
 	if resp.StatusCode != http.StatusCreated {
 		s.failf("response status %d, want 201", resp.StatusCode)
 	}
@@ -621,16 +689,39 @@ func (s *suite) streamingBody() {
 	}
 }
 
+// cancellation checks a call cancelled while the server holds its answer
+// returns context.Canceled promptly, and that the request itself ends: the
+// server sees every exchange the call opened closed while it still holds the
+// reply. An executor that answers the caller but leaves a send running holds
+// a connection, and whatever the request does, past the cancel.
 func (s *suite) cancellation() {
-	received := make(chan struct{}, 4)
 	release := make(chan struct{})
+	// heldRun is one run's tally: each exchange takes the current run as it
+	// arrives, so an earlier run's late arrival or close cannot answer for a
+	// later one, and every exchange that arrived must close, not just one.
+	type heldRun struct {
+		received, ended chan struct{}
+		arrived, closed atomic.Int32
+	}
+	var current atomic.Pointer[heldRun]
 	s.serve(func(w http.ResponseWriter, r *http.Request) {
-		select {
-		case received <- struct{}{}:
-		default:
+		run := current.Load()
+		if run != nil {
+			run.arrived.Add(1)
+			select {
+			case run.received <- struct{}{}:
+			default:
+			}
 		}
 		select {
 		case <-r.Context().Done():
+			if run != nil {
+				run.closed.Add(1)
+				select {
+				case run.ended <- struct{}{}:
+				default:
+				}
+			}
 			// Abort rather than answer: a 200 written now can race the
 			// caller's cancel and reach it as a success, failing a correct
 			// executor.
@@ -640,9 +731,14 @@ func (s *suite) cancellation() {
 		}
 		w.WriteHeader(http.StatusOK)
 	})
+	// Released only once both runs have their verdicts, so a request an
+	// executor left open is still held when the case looks for its end; the
+	// release then lets that send finish rather than leak past the case.
 	defer close(release)
 
 	run := func(label string, call func(ctx context.Context) error) {
+		held := &heldRun{received: make(chan struct{}, 1), ended: make(chan struct{}, 1)}
+		current.Store(held)
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan error, 1)
 		go func() {
@@ -656,7 +752,7 @@ func (s *suite) cancellation() {
 			done <- call(ctx)
 		}()
 		select {
-		case <-received:
+		case <-held.received:
 		case err := <-done:
 			cancel()
 			s.failf("%s: returned before the server answered: %v", label, err)
@@ -678,6 +774,17 @@ func (s *suite) cancellation() {
 			}
 		case <-time.After(cancelGrace):
 			s.failf("%s: did not return within %s of its context being cancelled", label, cancelGrace)
+		}
+		// Returning is not enough: every exchange the call opened must end at
+		// the server too, counted against the arrivals at the verdict.
+		deadline := time.After(cancelGrace)
+		for open := true; open && held.closed.Load() < held.arrived.Load(); {
+			select {
+			case <-held.ended:
+			case <-deadline:
+				s.failf("%s: cancelling the call left the request open at the server", label)
+				open = false
+			}
 		}
 	}
 
