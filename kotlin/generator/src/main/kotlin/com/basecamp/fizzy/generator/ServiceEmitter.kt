@@ -98,8 +98,7 @@ class ServiceEmitter(private val api: OpenApiParser) {
         val isPaginated = op.hasPagination && op.returnsArray
 
         if (isPaginated) {
-            val entitySchema = op.responseSchemaRef?.let { api.findUnderlyingEntitySchema(it) }
-            val entityType = entitySchema?.let { TYPE_ALIASES[it] } ?: "JsonElement"
+            val entityType = responseModelType(op) ?: "JsonElement"
 
             // Convert custom options to PaginationOptions
             val hasOptionalQuery = op.queryParams.any { !it.required }
@@ -116,13 +115,11 @@ class ServiceEmitter(private val api: OpenApiParser) {
             sb.append(generateHttpCall(op, pathWithQuery))
             sb.appendLine("        }) { Unit }")
         } else {
-            val entitySchema = op.responseSchemaRef?.let { api.findUnderlyingEntitySchema(it) }
-            val entityType = entitySchema?.let { TYPE_ALIASES[it] }
-            val decodeType = when {
-                entityType != null && op.returnsArray -> "List<$entityType>"
-                entityType != null -> entityType
-                else -> "JsonElement"
-            }
+            // Main refuses an untyped response (checkTypedResponse) before any
+            // output is touched; the JsonElement fallback serves only the
+            // emitter's own unit tests, which build operations with no schema.
+            val entityType = responseModelType(op) ?: "JsonElement"
+            val decodeType = if (op.returnsArray) "List<$entityType>" else entityType
 
             sb.appendLine("        return request(info, requestOptions, {")
             sb.append(generateHttpCall(op, pathWithQuery))
@@ -168,8 +165,7 @@ class ServiceEmitter(private val api: OpenApiParser) {
         val sb = StringBuilder()
         val name = PageSiblings.methodName(op)
         val description = enrichDescription(op.description.lines().first())
-        val entitySchema = op.responseSchemaRef?.let { api.findUnderlyingEntitySchema(it) }
-        val entityType = entitySchema?.let { TYPE_ALIASES[it] } ?: "JsonElement"
+        val entityType = responseModelType(op) ?: "JsonElement"
         val optionsClass = PageSiblings.optionsClassName(op)
 
         val parts = mutableListOf<String>()
@@ -340,8 +336,7 @@ class ServiceEmitter(private val api: OpenApiParser) {
     private fun buildReturnType(op: ParsedOperation): String {
         if (op.returnsVoid) return "Unit"
 
-        val entitySchema = op.responseSchemaRef?.let { api.findUnderlyingEntitySchema(it) }
-        val entityType = entitySchema?.let { TYPE_ALIASES[it] }
+        val entityType = responseModelType(op)
 
         return when {
             entityType != null && op.returnsArray && op.hasPagination -> "ListResult<$entityType>"
@@ -349,6 +344,31 @@ class ServiceEmitter(private val api: OpenApiParser) {
             op.returnsArray && op.hasPagination -> "ListResult<JsonElement>"
             entityType != null -> entityType
             else -> "JsonElement"
+        }
+    }
+
+    /**
+     * The Kotlin type a response decodes into ([OpenApiParser.responseModelSchema]
+     * under its model name), the item type for an array or a paged walk, or null
+     * when the response has no model.
+     */
+    private fun responseModelType(op: ParsedOperation): String? =
+        op.responseSchemaRef?.let { api.responseModelSchema(it) }?.let { api.modelTypeName(it) }
+
+    /**
+     * Refuses an operation with a body that would return untyped `JsonElement`:
+     * a response the generator can find no model for. Swift types every such
+     * response, and an untyped one enforces no contract at all, so a spec that
+     * lies about its shape could not fail in Kotlin. Main runs this over every
+     * operation before it cleans the output directories, so a refused run
+     * leaves the previous output in place.
+     */
+    fun checkTypedResponse(op: ParsedOperation) {
+        if (op.returnsVoid) return
+        val returnType = buildReturnType(op)
+        require(responseModelType(op) != null && "JsonElement" !in returnType) {
+            "${op.operationId}: the response ${op.responseSchemaRef} resolves to no model (return type $returnType); " +
+                "give it an object model or an array of one in the spec"
         }
     }
 

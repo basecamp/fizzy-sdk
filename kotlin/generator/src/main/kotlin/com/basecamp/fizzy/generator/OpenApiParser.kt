@@ -43,27 +43,54 @@ class OpenApiParser(private val root: JsonObject) {
 
     fun getSchema(name: String): JsonObject? = schemas[name]?.jsonObject
 
+    /** Whether a component is an object model: `type: object` with properties. */
+    fun isObjectModel(schema: JsonObject?): Boolean =
+        schema != null &&
+            (schema["type"] as? JsonPrimitive)?.contentOrNull == "object" &&
+            (schema["properties"] as? JsonObject)?.isNotEmpty() == true
+
     /**
-     * Find the underlying entity schema for a ResponseContent type.
+     * The Kotlin model name of a component, or null when it has none: its
+     * [TYPE_ALIASES] name, else its own name for any object model, the name
+     * Swift gives it too. An error body is never a model.
+     */
+    fun modelTypeName(schemaName: String): String? =
+        TYPE_ALIASES[schemaName]
+            ?: schemaName.takeIf { !it.endsWith("ErrorResponseContent") && isObjectModel(getSchema(it)) }
+
+    /**
+     * The component a response decodes into: the entity
+     * [findUnderlyingEntitySchema] finds, else, for an inline object envelope,
+     * the response schema itself (`<Op>ResponseContent`), the model Swift
+     * returns for it. Null only for a response with no model.
+     */
+    fun responseModelSchema(schemaRef: String): String? =
+        findUnderlyingEntitySchema(schemaRef)
+            ?: schemaRef.takeIf { modelTypeName(it) != null }
+
+    /**
+     * Find the underlying entity schema for a ResponseContent type: the target
+     * of a `$ref`, or an array's items, when that target is a model
+     * ([modelTypeName]).
      * E.g., "GetCardResponseContent" -> "Card" (via $ref)
      * E.g., "ListCardsResponseContent" -> "Card" (via array items $ref)
      */
     fun findUnderlyingEntitySchema(schemaRef: String): String? {
         val schema = getSchema(schemaRef) ?: return null
 
-        // Direct $ref to a known entity
+        // Direct $ref to a model
         val directRef = schema["\$ref"]?.jsonPrimitive?.content
         if (directRef != null) {
             val refName = resolveRef(directRef)
-            if (refName in TYPE_ALIASES) return refName
+            if (modelTypeName(refName) != null) return refName
         }
 
-        // Array of entities
+        // Array of models
         if (schema["type"]?.jsonPrimitive?.content == "array") {
             val itemsRef = schema["items"]?.jsonObject?.get("\$ref")?.jsonPrimitive?.content
             if (itemsRef != null) {
                 val refName = resolveRef(itemsRef)
-                if (refName in TYPE_ALIASES) return refName
+                if (modelTypeName(refName) != null) return refName
             }
         }
 

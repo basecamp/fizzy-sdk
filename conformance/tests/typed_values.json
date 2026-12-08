@@ -282,5 +282,63 @@
     "tags": [
       "typed-values"
     ]
+  },
+  {
+    "name": "typed values: the join code read decodes every member",
+    "description": "GetJoinCode returns the JoinCode model in every SDK (Kotlin returned untyped JSON before it). Every member the schema lists is in the body, so responseBody, which reads the SDK's decoded result re-serialized to JSON, fails for an SDK whose model drops or renames one.",
+    "operation": "GetJoinCode",
+    "method": "GET",
+    "path": "/{accountId}/account/join_code.json",
+    "pathParams": {
+      "accountId": "999"
+    },
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "code": "abc123",
+          "url": "https://fizzy.do/join/abc123",
+          "usage_count": 3,
+          "usage_limit": 10,
+          "active": true
+        }
+      }
+    ],
+    "assertions": [
+      {
+        "type": "noError"
+      },
+      {
+        "type": "responseBody",
+        "path": "code",
+        "expected": "abc123"
+      },
+      {
+        "type": "responseBody",
+        "path": "url",
+        "expected": "https://fizzy.do/join/abc123"
+      },
+      {
+        "type": "responseBody",
+        "path": "usage_count",
+        "expected": 3
+      },
+      {
+        "type": "responseBody",
+        "path": "usage_limit",
+        "expected": 10
+      },
+      {
+        "type": "responseBody",
+        "path": "active",
+        "expected": true
+      }
+    ],
+    "tags": [
+      "typed-values"
+    ]
   }
 ]

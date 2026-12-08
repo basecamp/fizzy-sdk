@@ -36,6 +36,29 @@ own versions at or above those win; an app upgrading Ktor past the floor declare
 `platform("io.ktor:ktor-bom:<version>")` at its own version so the modules move together.
 Its classes are Java 17 bytecode whatever JDK builds them.
 
+||||||| parent of 663c1e1 (Type every Kotlin response the way Swift does)
+
+## Kotlin: every response is typed
+
+**Kotlin (breaking).** `miscellaneous.joinCode()` (GetJoinCode) returns the generated
+`JoinCode` model instead of `JsonElement`, as Swift's `joinCode(accountId:)` already
+does. It was the one Kotlin operation with a response body that wasn't typed. Every other
+operation's return type is unchanged.
+
+| Method | Before | After |
+|---|---|---|
+| `MiscellaneousService.joinCode()` | `JsonElement` | `JoinCode` |
+
+- Read the members instead of navigating JSON: `joinCode.code`, `.url`, `.usageCount`,
+  `.usageLimit`, `.active`. Kotlin can't overload on return type, so there is no shim;
+  code that reads the result as `JsonElement` stops compiling.
+- A body missing `code` or `url` now fails as `FizzyException.Api` ("Malformed response
+  body"), where the `JsonElement` accepted anything.
+- An absent `usage_count`, `usage_limit` or `active` reads as `0`, `0` or `false`,
+  the Kotlin models' default for an optional scalar. Swift's model reads them as `nil`.
+- The generator now refuses to emit an operation whose response resolves to no model, so
+  no later spec change can bring back an untyped return.
+
 ## Request executor
 
 A client can now send every request through an app's **request executor**
