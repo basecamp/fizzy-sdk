@@ -16,7 +16,7 @@ client.cards.create(account_id: "12345", board_id: board_id, title: "Diagram",
 
 - **Sources.** A `Pathname` or `File` is streamed from disk, and its name is the default filename. A
   `String` holds the bytes and needs `filename:`. An IO that can seek, or a `Fizzy::RequestBody.stream`
-  factory, is read from where it stands. An IO that cannot seek (a pipe, `$stdin`) is refused before any
+  factory, is read from where it stands. A stream of unknown length needs `byte_size:`. An IO that cannot seek (a pipe, `$stdin`) is refused before any
   request, because the create needs the file's checksum first and the SDK never buffers a stream to take it.
   `content_type:` defaults to the extension's type, or `application/octet-stream` when the extension is
   unknown.

@@ -286,6 +286,9 @@ class UploadsUploadTest < Minitest::Test
     assert_raises(Fizzy::UsageError) { uploads.upload(DATA, account_id: "999", filename: "a", byte_size: 11) }
     stream = Fizzy::RequestBody.stream(length: 13) { StringIO.new(DATA) }
     assert_raises(Fizzy::UsageError) { uploads.upload(stream, account_id: "999", filename: "a") }
+    unsized = Fizzy::RequestBody.stream { StringIO.new(DATA) }
+    error = assert_raises(Fizzy::UsageError) { uploads.upload(unsized, account_id: "999", filename: "a") }
+    assert_includes error.message, "byte_size"
     assert_raises(Fizzy::UsageError) { uploads.upload(Object.new, account_id: "999", filename: "a") }
     assert_raises(Fizzy::UsageError) { uploads.upload(DATA, account_id: "999", filename: "a", on_progress: 1) }
     assert_empty server.requests
@@ -448,6 +451,47 @@ class UploadsUploadTest < Minitest::Test
         assert_equal [ 12, 12 ], progress.last, name
       end
     end
+  end
+
+  def test_an_unsized_stream_given_its_byte_size_uploads
+    server = same_origin
+    unsized = Fizzy::RequestBody.stream { StringIO.new(DATA) }
+    client(server).uploads.upload(unsized, account_id: "999", filename: "a", byte_size: 12)
+
+    assert_equal [ "12", DATA ], [ server.one("PUT").header("Content-Length"), server.one("PUT").body ]
+  end
+
+  def test_framing_headers_in_the_answer_are_not_sent
+    server = nil
+    server = listen do |request|
+      if request.method == "POST"
+        json(200, answer("#{server.origin}/up", headers: { "Content-Type" => "image/png", "Content-MD5" => MD5,
+          "content-length" => "999", "Transfer-Encoding" => "chunked", "Host" => "evil.example",
+          "Connection" => "upgrade" }))
+      else
+        status(204)
+      end
+    end
+    client(server).uploads.upload(DATA, account_id: "999", filename: "a")
+
+    put = server.one("PUT")
+    assert_equal [ "12" ], put.headers.select { |k, _| k.casecmp?("content-length") }.map(&:last)
+    refute put.chunked
+    assert_nil put.header("Transfer-Encoding")
+    assert_equal server.origin.delete_prefix("http://"), put.header("Host")
+    refute_equal "upgrade", put.header("Connection")
+    assert_equal DATA, put.body
+  end
+
+  def test_a_positive_retry_after_is_the_delay
+    server = same_origin(puts: [ status(503, "Retry-After" => "2"), status(429, "Retry-After" => "3"), status(204) ])
+    client = client(server)
+    delays = []
+    client.http.define_singleton_method(:sleep) { |seconds| delays << seconds }
+    client.uploads.upload(DATA, account_id: "999", filename: "a")
+
+    assert_equal [ 2, 3 ], delays
+    assert_equal 3, server.of("PUT").size
   end
 
   def test_429_and_network_failures_are_resent_but_500_is_not

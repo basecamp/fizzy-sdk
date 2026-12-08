@@ -173,12 +173,16 @@ module Fizzy
           hint: "Omit byte_size: for a String, a file or a sized RequestBody.") \
           if byte_size && body.length && byte_size != body.length
 
+        raise UsageError.new("upload needs byte_size for a stream of unknown length",
+          hint: "Pass byte_size: with the stream's exact length in bytes.") if byte_size.nil? && body.length.nil?
+
         [ body, default_filename ]
       end
 
       # The body's length and Content-MD5, from one pass over its bytes before
       # the create. The pass reports no progress, and its count must match
-      # the length the caller or the source declared.
+      # the length the caller or the source declared (upload_body refused a
+      # source with neither).
       def measure(body, byte_size)
         declared = byte_size || body.length
         if body.bytes?
@@ -191,10 +195,8 @@ module Fizzy
             io.close if body.close_after_send? && io.respond_to?(:close)
           end
           raise UsageError.new("upload source yielded #{counted} bytes, not the #{declared} it declared",
-            hint: "Pass byte_size: with the stream's exact length in bytes.") if declared && declared != counted
+            hint: "Pass byte_size: with the stream's exact length in bytes.") if declared != counted
 
-          # A stream nobody sized is sized by its hash pass: it can be read
-          # again, and the create declares what was hashed.
           [ counted, checksum ]
         end
       end
