@@ -33,7 +33,7 @@ func storageConfiguration(from base: URLSessionConfiguration) -> URLSessionConfi
 /// The storage hop's transport: one `URLSession` sending each request as given
 /// and following no redirect (a 3xx comes back as the answer). Its own storage
 /// hop is itself.
-final class StorageTransport: Transport, @unchecked Sendable {
+package final class StorageTransport: Transport, @unchecked Sendable {
     /// The SDK's own, for every transport that names none. Never invalidated,
     /// like `URLSessionTransport.defaultSession`.
     static let shared = StorageTransport(
@@ -54,16 +54,16 @@ final class StorageTransport: Transport, @unchecked Sendable {
         if owned { session.finishTasksAndInvalidate() }
     }
 
-    var storageTransport: any Transport { self }
+    package var storageTransport: any Transport { self }
 
-    func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+    package func data(for request: URLRequest) async throws -> (Data, URLResponse) {
         try await send(request, onSent: nil, reopen: nil)
     }
 
     /// Sends `request` following no redirect. `onSent` hears the bytes sent so
     /// far, as URLSession reports them; `reopen` answers URLSession's request
     /// for a fresh body stream (a resend inside one attempt), from byte zero.
-    func send(
+    package func send(
         _ request: URLRequest,
         onSent: (@Sendable (Int64) -> Void)?,
         reopen: (@Sendable () -> InputStream?)?

@@ -13,9 +13,10 @@ let fizzyTargets: [(name: String, sources: [String], dependencies: [String])] = 
             "FizzyClient.swift", "FizzyConfig.swift", "FizzyError.swift", "FizzyFake.swift",
             "FizzyHooks.swift", "Generated/Metadata.swift", "Generated/QueryString.swift",
             "HTTP/ETagCache.swift", "HTTP/HTTPClient.swift", "HTTP/RequestExecutor.swift",
-            "HTTP/Transport.swift", "JSONValue.swift", "Pagination.swift", "PathParams.swift",
-            "RequestOptions.swift", "Resilience/Bulkhead.swift", "Resilience/CircuitBreaker.swift",
-            "Resilience/RateLimiter.swift", "Resilience/ResilienceConfig.swift",
+            "HTTP/StorageTransport.swift", "HTTP/Transport.swift", "JSONValue.swift", "Pagination.swift",
+            "PathParams.swift", "RequestOptions.swift", "Resilience/Bulkhead.swift",
+            "Resilience/CircuitBreaker.swift", "Resilience/RateLimiter.swift",
+            "Resilience/ResilienceConfig.swift", "ResolveURL.swift", "ResourceRoutes.generated.swift",
             "Services/BaseService.swift", "TokenProvider.swift", "Webhooks/Verify.swift",
             "WireInstant.swift", "WireKey.swift",
         ],
@@ -266,6 +267,7 @@ let fizzyTargets: [(name: String, sources: [String], dependencies: [String])] = 
             "Generated/Accessors/UploadsAccessors.swift", "Generated/Models/CreateDirectUploadRequest.swift",
             "Generated/Models/DirectUpload.swift", "Generated/Models/DirectUploadBlob.swift",
             "Generated/Models/DirectUploadMetadata.swift", "Generated/Services/UploadsService.swift",
+            "UploadsServiceExtensions.swift",
         ],
         [
             "FizzySDKCore", "FizzySharedStringMap",
@@ -334,8 +336,9 @@ let fizzyAllSources = Set(fizzyTargets.flatMap(\.sources))
 
 let fizzyLibraryTargets: [Target] = fizzyTargets.map { target in
     // Core's HTTP client signs (and the webhook verifier checks) with
-    // swift-crypto; no other target imports it.
-    let external: [Target.Dependency] = target.name == "FizzySDKCore"
+    // swift-crypto, and the one-call upload hashes its bytes (Content-MD5) with
+    // it; no other target imports it.
+    let external: [Target.Dependency] = ["FizzySDKCore", "FizzyUploads"].contains(target.name)
         ? [.product(name: "Crypto", package: "swift-crypto")] : []
     return .target(
         name: target.name,

@@ -174,7 +174,7 @@ func isSameOrigin(_ a: String, _ b: String) -> Bool {
 }
 
 /// Whether a URL names a user or password, which a redirect must never carry.
-func carriesUserinfo(_ url: String) -> Bool {
+package func carriesUserinfo(_ url: String) -> Bool {
     let components = URLComponents(string: url)
     return components?.user != nil || components?.password != nil
 }

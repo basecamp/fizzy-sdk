@@ -969,7 +969,7 @@ package final class HTTPClient: Sendable {
     }
 
     /// A URL's scheme, host and any non-default port.
-    static func origin(of url: URL) -> String {
+    package static func origin(of url: URL) -> String {
         let scheme = url.scheme?.lowercased() ?? ""
         let name = url.host?.lowercased() ?? ""
         // An IPv6 literal is bracketed, or its colons read as the port's.
@@ -985,7 +985,7 @@ package final class HTTPClient: Sendable {
     /// `CancellationError`, or `URLError(.cancelled)` (how URLSession reports
     /// a cancelled task), raw or as a `.network` cause. The walk is bounded,
     /// since the cause chain is caller-supplied.
-    static func isCancellation(_ error: any Error) -> Bool {
+    package static func isCancellation(_ error: any Error) -> Bool {
         var current: (any Error)? = error
         for _ in 0..<maxCauseChainDepth {
             guard let candidate = current else { return false }
@@ -1104,7 +1104,7 @@ package final class HTTPClient: Sendable {
     /// - Parameters:
     ///   - url: The URL to validate.
     ///   - allowInsecure: When `true`, skip enforcement (for self-hosted instances).
-    static func requireSecureTransport(_ url: URL, allowInsecure: Bool = false) throws {
+    package static func requireSecureTransport(_ url: URL, allowInsecure: Bool = false) throws {
         if allowInsecure { return }
         let scheme = url.scheme?.lowercased()
         if scheme == "https" { return }

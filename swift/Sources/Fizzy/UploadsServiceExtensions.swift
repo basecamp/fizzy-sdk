@@ -704,7 +704,7 @@ extension UploadsService {
 
         for attempt in 1...maxAttempts {
             try Task.checkCancellation()
-            if attempt > 1 { reporter?.restart() }
+            if attempt > 1 { reporter?.restart(attempt: attempt) }
             var request = URLRequest(url: hop.url)
             request.httpMethod = "PUT"
             request.timeoutInterval = config.timeoutInterval
@@ -747,7 +747,9 @@ extension UploadsService {
                 if let own = transport as? StorageTransport {
                     var onSent: (@Sendable (Int64) -> Void)?
                     if let reporter {
-                        onSent = { bytes in reporter.sent(bytes) }
+                        // URLSession can deliver a send's last progress after
+                        // its answer: one from an earlier attempt is dropped.
+                        onSent = { bytes in reporter.sent(bytes, attempt: attempt) }
                     }
                     (data, response) = try await own.send(request, onSent: onSent, reopen: reopen)
                 } else {
@@ -916,29 +918,45 @@ extension UploadsService {
 
 /// Progress for one upload's PUT: what the transport reports, back to 0 on a
 /// resend, and the whole length once the PUT succeeds if the last report fell
-/// short (a transport of the app's own reports nothing).
-private final class StorageProgress: @unchecked Sendable {
+/// short (a transport of the app's own reports nothing). A report from an
+/// attempt other than the current one is dropped, and reports go out one at a
+/// time, so the callback never sees an earlier send's bytes after a restart.
+final class StorageProgress: @unchecked Sendable {
     private let callback: @Sendable (_ sent: Int64, _ total: Int64) -> Void
     private let total: Int64
     private let lock = NSLock()
+    // Guarded by `lock`.
     private var last: Int64 = -1
+    private var attempt = 1
 
     init(_ callback: @escaping @Sendable (_ sent: Int64, _ total: Int64) -> Void, total: Int64) {
         self.callback = callback
         self.total = total
     }
 
-    func sent(_ bytes: Int64) {
-        let value = min(bytes, total)
-        lock.withLock { last = value }
-        callback(value, total)
+    func sent(_ bytes: Int64, attempt: Int) {
+        lock.withLock {
+            guard attempt == self.attempt else { return }
+            report(min(bytes, total))
+        }
     }
 
-    func restart() { sent(0) }
+    /// The resend that is attempt `attempt` starts: back to 0.
+    func restart(attempt: Int) {
+        lock.withLock {
+            self.attempt = attempt
+            report(0)
+        }
+    }
 
     func finish() {
-        let done = lock.withLock { last == total }
-        if !done { sent(total) }
+        lock.withLock { if last != total { report(total) } }
+    }
+
+    // Called with `lock` held.
+    private func report(_ value: Int64) {
+        last = value
+        callback(value, total)
     }
 }
 

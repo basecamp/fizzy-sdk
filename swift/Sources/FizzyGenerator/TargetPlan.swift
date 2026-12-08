@@ -73,6 +73,10 @@ let serviceHandWrittenSources: [String: [String]] = [
     // Passwordless sign-in over SessionsService: an app that never signs in
     // this way links none of it.
     "Sessions": ["Auth/MagicLinkFlow.swift"],
+    // The one-call upload over UploadsService.createDirect. Its storage hop
+    // (Transport.storageTransport, HTTP/StorageTransport.swift) is transport
+    // infrastructure and stays in core.
+    "Uploads": ["UploadsServiceExtensions.swift"],
 ]
 
 /// Service targets that build on another service's target, so a model both

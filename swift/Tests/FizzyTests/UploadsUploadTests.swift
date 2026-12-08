@@ -3,7 +3,9 @@ import Foundation
 import FoundationNetworking
 #endif
 import Testing
-@testable import Fizzy
+import Fizzy
+@testable import FizzySDKCore
+@testable import FizzyUploads
 @testable import FizzyExecutorConformance
 
 // The one-call upload (README "Uploads"): hash, create, validate the answer,
@@ -962,10 +964,25 @@ struct UploadsWireTests {
         let restart = try #require(values.firstIndex(of: 0), "a resend restarts at 0: \(values)")
         let first = values[..<restart]
         let second = values[restart...]
-        #expect(!first.isEmpty, "the transport reported the first send: \(values)")
-        #expect(second.count > 1, "the transport reported the resend: \(values)")
+        // URLSession may deliver a send's progress after its answer, and a
+        // late report of the first send is dropped once the resend starts,
+        // so under load the first send can show none.
+        #expect(second.count > 1, "the resend reported progress: \(values)")
         #expect(zip(first, first.dropFirst()).allSatisfy { $0 <= $1 })
         #expect(zip(second, second.dropFirst()).allSatisfy { $0 <= $1 })
+    }
+
+    @Test("a send's progress arriving after the resend started is dropped")
+    func lateProgressIsDropped() {
+        let log = ProgressLog()
+        let progress = StorageProgress({ log.add($0, $1) }, total: 10)
+        progress.sent(4, attempt: 1)
+        progress.restart(attempt: 2)
+        progress.sent(9, attempt: 1)
+        progress.sent(3, attempt: 2)
+        progress.sent(20, attempt: 2)
+        progress.finish()
+        #expect(log.values == [4, 0, 3, 10])
     }
 
     @Test("a session's default headers and cookies don't reach the PUT through URLSessionTransport(session:)")
