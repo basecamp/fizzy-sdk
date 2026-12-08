@@ -122,10 +122,14 @@ let client = try FizzyClient(executor: AppExecutor(), userAgent: "my-app/1.0")
   ::1) is the exception, on any port, so the conformance suite below can run
   against an executor configured for the real API. A same-origin redirect
   its `URLSessionTransport` follows is rebuilt per hop as on a client with no
-  executor, with the request's whole header set and then `configure`. Its ETag cache steps
-  aside for a request whose headers carry `Authorization`, `Cookie`,
-  `If-None-Match` or `If-Modified-Since`: another identity or the caller's
-  own revalidation, which a cached body keyed by URL must not answer.
+  executor, with the request's whole header set and then `configure`. Its ETag cache, like
+  a client's, keys each entry by the URL and the credential its auth strategy
+  put on the request (`Authorization`, else `Cookie`), so one executor reused
+  across tokens never sends one identity's validator for another or answers
+  it with another's body. The cache steps aside for a request whose headers
+  carry `Authorization`, `Cookie`, `If-None-Match` or `If-Modified-Since`:
+  another identity or the caller's own revalidation, which an entry keyed by
+  the auth strategy's credential must not answer.
 
 - `MagicLinkFlow(userAgent:executor:)` sends the sign-in through an
   executor too; the flow's cookie rides on each request's `Cookie` header.

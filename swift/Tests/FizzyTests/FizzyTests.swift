@@ -246,7 +246,7 @@ struct ETagCacheTests {
     @Test("Store and retrieve")
     func storeAndRetrieve() {
         let cache = ETagCache(maxEntries: 10)
-        cache.store(url: "https://fizzy.do/boards.json", data: Data("test".utf8), etag: "abc")
+        cache.store(key: "https://fizzy.do/boards.json", data: Data("test".utf8), etag: "abc")
         #expect(cache.etag(for: "https://fizzy.do/boards.json") == "abc")
         #expect(cache.data(for: "https://fizzy.do/boards.json") == Data("test".utf8))
     }
@@ -254,9 +254,9 @@ struct ETagCacheTests {
     @Test("FIFO eviction")
     func fifoEviction() {
         let cache = ETagCache(maxEntries: 2)
-        cache.store(url: "a", data: Data("1".utf8), etag: "e1")
-        cache.store(url: "b", data: Data("2".utf8), etag: "e2")
-        cache.store(url: "c", data: Data("3".utf8), etag: "e3")
+        cache.store(key: "a", data: Data("1".utf8), etag: "e1")
+        cache.store(key: "b", data: Data("2".utf8), etag: "e2")
+        cache.store(key: "c", data: Data("3".utf8), etag: "e3")
         #expect(cache.etag(for: "a") == nil)
         #expect(cache.etag(for: "b") == "e2")
         #expect(cache.etag(for: "c") == "e3")

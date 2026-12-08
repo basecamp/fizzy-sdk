@@ -3,6 +3,7 @@ import Foundation
 import FoundationNetworking
 #endif
 import CoreFoundation
+import Crypto
 
 /// Internal HTTP client that wraps a `Transport` with authentication,
 /// retry with exponential backoff, ETag caching, and hooks lifecycle.
@@ -215,6 +216,20 @@ package final class HTTPClient: Sendable {
             && a.percentEncodedQuery == b.percentEncodedQuery
     }
 
+    /// The ETag cache's key for a read: the URL and a hash of the credential
+    /// the auth strategy put on the request, `Authorization`, else `Cookie`
+    /// (CookieAuth's session), as Go's `Cache.Key` hashes the request's
+    /// credential. Two identities reading one URL never share an entry, so one
+    /// never sends the other's validator or is answered with its body. The
+    /// URL already names the account. No credential leaves the key as the URL.
+    static func cacheKey(url: String, credentialOf request: URLRequest) -> String {
+        let credential = [request.value(forHTTPHeaderField: "Authorization"), request.value(forHTTPHeaderField: "Cookie")]
+            .compactMap { $0 }.first { !$0.isEmpty }
+        guard let credential else { return url }
+        let digest = SHA256.hash(data: Data(credential.utf8))
+        return url + " " + digest.prefix(8).map { String(format: "%02x", $0) }.joined()
+    }
+
     /// Sets each header on the request, replacing any same-named value.
     private static func setHeaders(_ headers: [String: String], on request: inout URLRequest) {
         for (name, value) in headers {
@@ -280,15 +295,13 @@ package final class HTTPClient: Sendable {
         // credential or validator the SDK never sets on a read: a wrapper's
         // Authorization or Cookie is another identity, and its If-None-Match
         // or If-Modified-Since another revalidation, and an entry keyed by
-        // URL alone would answer their 304 with a body it never named, or
-        // store their answer for this client's next read.
+        // the auth strategy's credential would answer their 304 with a body
+        // it never named, or store their answer for this client's next read.
+        // Each entry belongs to one identity: it is keyed by the URL and the
+        // credential the auth strategy put on the request (see `cacheKey`),
+        // read afresh on every attempt, since a retry re-authenticates and
+        // its token may be another identity's.
         let cache = requestOptions.allowsETagCache && !Self.carriesIdentityOrValidator(headers) ? self.cache : nil
-        let revalidating = method == "GET" ? cache?.entry(for: url) : nil
-        var transportOptions = requestOptions
-        if let revalidating, !revalidating.etag.isEmpty {
-            request.setValue(revalidating.etag, forHTTPHeaderField: "If-None-Match")
-            transportOptions.dropsSDKValidatorOnRedirect = true
-        }
 
         // An ExecutorRequest's headers are the complete set, the SDK's and
         // the caller's, as built or as a wrapping executor left them: set
@@ -311,6 +324,22 @@ package final class HTTPClient: Sendable {
 
         for attempt in 1...maxAttempts {
             let info = RequestInfo(method: method, url: url, attempt: attempt)
+
+            // The store's entry for this attempt's identity, read once as the
+            // snapshot a 304 is answered from. Its validator goes on `request`
+            // itself, the redirect base too, and is taken off again when this
+            // identity has no entry, so an earlier attempt's never rides along.
+            let cacheKey = method == "GET" && cache != nil ? Self.cacheKey(url: url, credentialOf: request) : nil
+            let revalidating = cacheKey.flatMap { cache?.entry(for: $0) }
+            var transportOptions = requestOptions
+            if cacheKey != nil {
+                if let revalidating, !revalidating.etag.isEmpty {
+                    request.setValue(revalidating.etag, forHTTPHeaderField: "If-None-Match")
+                    transportOptions.dropsSDKValidatorOnRedirect = true
+                } else {
+                    request.setValue(nil, forHTTPHeaderField: "If-None-Match")
+                }
+            }
 
             // Each attempt starts from the SDK's copy, re-authenticated on a
             // retry: then the caller's headers over it, so a header the auth
@@ -361,10 +390,10 @@ package final class HTTPClient: Sendable {
                 // Only a 304 from the URL the entry is for answers from it: a
                 // redirect's target is another resource, whatever its ETag.
                 let unredirected = Self.isUnredirected(httpResponse, requestURL: requestURL)
-                if httpResponse.statusCode == 304, let cache, let revalidating,
+                if httpResponse.statusCode == 304, let cache, let cacheKey, let revalidating,
                    !revalidating.etag.isEmpty, unredirected {
                     let cached = cache.revalidate(
-                        url: url, snapshot: revalidating,
+                        key: cacheKey, snapshot: revalidating,
                         etag: httpResponse.value(forHTTPHeaderField: "ETag"),
                         headerNames: Self.cachedBodyHeaders,
                         notModifiedValue: { httpResponse.value(forHTTPHeaderField: $0) })
@@ -388,14 +417,14 @@ package final class HTTPClient: Sendable {
 
                 // Cache successful GET responses with ETag
                 if method == "GET", httpResponse.statusCode == 200, unredirected,
-                   let cache, let etag = httpResponse.value(forHTTPHeaderField: "ETag") {
+                   let cache, let cacheKey, let etag = httpResponse.value(forHTTPHeaderField: "ETag") {
                     var bodyHeaders: [String: String] = [:]
                     for name in Self.cachedBodyHeaders {
                         if let value = httpResponse.value(forHTTPHeaderField: name) {
                             bodyHeaders[name] = value
                         }
                     }
-                    cache.store(url: url, data: data, etag: etag, headers: bodyHeaders)
+                    cache.store(key: cacheKey, data: data, etag: etag, headers: bodyHeaders)
                 }
 
                 ended = true
