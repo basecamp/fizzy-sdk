@@ -729,13 +729,18 @@ describe("a service constructed over a bare openapi-fetch client", () => {
     return { sent, started, boards: new BoardsService(raw, hooks, undefined, BASE_URL) };
   }
 
-  it("refuses a call carrying headers or configure as usage, before any hook or request", async () => {
+  it("refuses a call carrying headers, configure or values as usage, before any hook or request", async () => {
     const { sent, started, boards } = bare();
+    const values = { [KEY]: "v" };
     const calls: Array<() => Promise<unknown>> = [
       () => boards.create({ name: "Seven" }, { headers: { "Idempotency-Key": "k-1" } }),
       () => boards.get("1", { configure: (request) => { request.headers.set("X-Configured", "yes"); } }),
       () => boards.list(undefined, { headers: { "X-Tag": "a" } }),
       () => boards.listPage(undefined, { headers: { "X-Tag": "a" } }),
+      () => boards.get("1", { values }),
+      () => boards.list(undefined, { values, signal: new AbortController().signal }),
+      () => boards.listPage(undefined, { values }),
+      () => boards.get("1", { values: { plain: "v" } }),
     ];
     for (const call of calls) {
       const err = await refusal(call());
@@ -746,13 +751,45 @@ describe("a service constructed over a bare openapi-fetch client", () => {
     expect(started).toEqual([]);
   });
 
-  it("still sends a call carrying only values and a signal", async () => {
+  it("refuses a two-page walk carrying values before its first send, so no page goes without them", async () => {
+    const sent: Request[] = [];
+    const raw = createClient<WirePaths>({
+      baseUrl: BASE_URL,
+      fetch: async (request: Request) => {
+        sent.push(request);
+        return Response.json([board(1)], { headers: { Link: `<${BASE_URL}/boards.json?page=2>; rel="next"` } });
+      },
+    });
+    const h = harness([json([board(2)])]);
+    const err = await refusal(new BoardsService(raw, undefined, undefined, BASE_URL).list(undefined, { values: { [KEY]: "v" } }));
+    expect(err.code).toBe("usage");
+    expect(sent).toHaveLength(0);
+    expect(h.wire).toHaveLength(0);
+  });
+
+  it("still walks two pages with only a signal (and empty headers and values)", async () => {
+    const sent: Request[] = [];
+    const raw = createClient<WirePaths>({
+      baseUrl: BASE_URL,
+      fetch: async (request: Request) => {
+        sent.push(request);
+        return Response.json([board(1)], { headers: { Link: `<${BASE_URL}/boards.json?page=2>; rel="next"` } });
+      },
+    });
+    const h = harness([json([board(2)])]);
+    const options: RequestOptions = { signal: new AbortController().signal, headers: {}, values: {} };
+    const boards = await new BoardsService(raw, undefined, undefined, BASE_URL).list(undefined, options);
+    expect(boards.map((b) => b.id)).toEqual(["1", "2"]);
+    expect(sent).toHaveLength(1);
+    expect(h.wire.map((w) => new URL(w.url).search)).toEqual(["?page=2"]);
+  });
+
+  it("still sends a single call carrying only a signal", async () => {
     const { sent, boards } = bare();
-    const options: RequestOptions = { values: { [KEY]: "v" }, signal: new AbortController().signal, headers: {} };
+    const options: RequestOptions = { signal: new AbortController().signal };
     expect((await boards.get("1", options)).id).toBe("1");
-    expect((await boards.list(undefined, options)).map((b) => b.id)).toEqual(["1"]);
     expect((await boards.listPage(undefined, options)).items.map((b) => b.id)).toEqual(["1"]);
-    expect(sent).toHaveLength(3);
+    expect(sent).toHaveLength(2);
   });
 });
 

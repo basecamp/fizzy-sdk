@@ -15,8 +15,8 @@ import { parseNextLink, resolveNextLink, isSameOrigin } from "../pagination-util
 import type { WirePaths } from "../wire-paths.js";
 import type createClient from "openapi-fetch";
 import {
-  cacheStepsAside,
   isSdkClient,
+  needsSdkClient,
   requestCallInit,
   snapshotRequestOptions,
   type RequestCallInit,
@@ -179,7 +179,8 @@ export abstract class BaseService {
    * Authenticated fetch for pagination follow-up requests, carrying the
    * call's options. Provided by createFizzyClient; a service constructed
    * directly over `client.raw` uses that client's, and one over a bare
-   * openapi-fetch client the global fetch with the call's signal.
+   * openapi-fetch client the global fetch with the call's signal (the only
+   * option such a client accepts).
    */
   protected readonly fetchPage: (url: string, requestOptions?: RequestOptions) => Promise<Response>;
 
@@ -204,18 +205,20 @@ export abstract class BaseService {
 
   /**
    * Refuses, as `usage` before any hook fires or anything is sent, a call
-   * whose options change the request (caller headers or configure) on a
-   * client createFizzyClient did not build: only its client applies them, so
-   * a bare openapi-fetch client would send the call without them (an
-   * Idempotency-Key silently dropped). Values and a signal need nothing
-   * applied, and pass.
+   * carrying caller headers, configure or values on a client createFizzyClient
+   * did not build: only its client applies headers and configure, so a bare
+   * openapi-fetch client would send the call without them (an
+   * Idempotency-Key silently dropped), and only its transport path carries
+   * values to every request, where a bare client's walk sends its later
+   * pages over the global fetch without them (a transport policy changing
+   * mid-walk). A signal needs neither, and passes.
    */
   private refuseUnappliedOptions(requestOptions: RequestOptions | undefined): void {
-    if (cacheStepsAside(requestOptions) && !isSdkClient(this.client)) {
+    if (needsSdkClient(requestOptions) && !isSdkClient(this.client)) {
       throw new FizzyError(
         "usage",
-        "Request options with headers or configure need a client createFizzyClient built; this service's client would send the call without them",
-        { hint: "Construct the service over createFizzyClient(...).raw, or call it without headers and configure." },
+        "Request options with headers, configure or values need a client createFizzyClient built; this service's client would send the call, or its later pages, without them",
+        { hint: "Construct the service over createFizzyClient(...).raw, or pass only a signal." },
       );
     }
   }
@@ -527,8 +530,9 @@ function clientFetchPage(client: RawClient): FetchPage | undefined {
  * The follow-up page fetch of a service over a bare openapi-fetch client (not
  * one createFizzyClient built), which has no credential, transport or
  * request-options path to lend: the global fetch, with the call's signal.
- * A call carrying caller headers or configure is refused before it starts on
- * such a client (BaseService.refuseUnappliedOptions), so none reaches here.
+ * A call carrying caller headers, configure or values is refused before it
+ * starts on such a client (BaseService.refuseUnappliedOptions), so only a
+ * signal reaches here.
  */
 function bareFetchPage(url: string, requestOptions?: RequestOptions): Promise<Response> {
   return fetch(url, { headers: { Accept: "application/json" }, signal: requestOptions?.signal });

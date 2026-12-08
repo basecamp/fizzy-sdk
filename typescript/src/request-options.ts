@@ -23,10 +23,13 @@ import { FizzyError } from "./errors.js";
  * changing the object afterwards affects only calls started afterwards.
  * Options never persist past the call.
  *
- * Caller headers and `configure` are applied by the client createFizzyClient
- * builds. A service constructed over any other openapi-fetch client refuses a
- * call carrying either, as `usage` before anything is sent; `values` and
- * `signal` work on any client.
+ * Caller headers, `configure` and `values` are carried by the client
+ * createFizzyClient builds, on every request the call makes. A service
+ * constructed over any other openapi-fetch client could not carry them past
+ * the first request (a walk's later pages go out over the global fetch), so
+ * it refuses a call carrying any of them, as `usage` before anything is sent
+ * or any hook runs; only `signal` works on any client. Empty `headers` or
+ * `values` objects carry nothing and pass.
  */
 export interface RequestOptions {
   /**
@@ -261,6 +264,17 @@ export function callerHeaderNames(options: RequestOptions | undefined): string[]
  */
 export function cacheStepsAside(options: RequestOptions | undefined): boolean {
   return changesRequest(options);
+}
+
+/**
+ * Whether a call's options need the client createFizzyClient builds: caller
+ * headers or configure (which change the request), or any value (which only
+ * its transport path carries to every request, a walk's later pages
+ * included). Symbol keys count, as values are keyed by symbol. Only a signal
+ * does not.
+ */
+export function needsSdkClient(options: RequestOptions | undefined): boolean {
+  return changesRequest(options) || (options?.values !== undefined && Reflect.ownKeys(options.values).length > 0);
 }
 
 /** Whether a call's options change the request sent: caller headers or configure. */
