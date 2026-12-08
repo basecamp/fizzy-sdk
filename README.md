@@ -570,6 +570,53 @@ holds the shared cache-miss case every runner plays.
 The same design is in basecamp-sdk's SPEC.md §13 "Request Executor", including
 "Revalidated responses".
 
+## Uploads
+
+Every SDK uploads a file in one call: `uploads.upload` hashes the bytes, creates the
+direct upload (`CreateDirectUpload`, the generated operation), then PUTs the bytes to the
+storage URL Fizzy answered. It returns an `UploadedFile`: `signedId` sets a card's
+image, and `richTextTag(caption?)` renders the `<action-text-attachment sgid="…">` that
+embeds the file in a description or comment.
+
+```
+uploads.upload(source, filename?, contentType?, onProgress?, requestOptions?) -> UploadedFile
+RECORD UploadedFile
+  signedId, attachableSgid, filename, contentType, byteSize
+  richTextTag(caption?)
+END
+```
+
+- **Sources.** Bytes, a file, or a stream that can be opened again (Go: a `RequestBody`;
+  TypeScript: bytes, a `Blob` or a stream factory with its size). A one-shot stream is a
+  usage error before any request: a resend must send the same bytes.
+- **The storage hop is not an API request.** Fizzy answers a presigned S3 URL (SaaS), or
+  a signed Disk-service path on its own origin (self-hosted). The URL authenticates the
+  PUT itself, so the PUT carries exactly the headers Fizzy answered with and an exact
+  `Content-Length`: no `Authorization`, no cookies, none of the call's request-option
+  headers. It doesn't go through a request executor, fires no hooks, uses no ETag cache
+  and follows no redirect. Plain `http` is refused unless the base URL policy would
+  allow it.
+- **Resends are safe.** The create fixes the storage key and the bytes' Content-MD5, so the
+  PUT is resent on network errors and 429, 502, 503 and 504 under the client's retry
+  settings; the create is not. A source that changes after it was hashed is a usage
+  error, and storage refuses different bytes under the same checksum.
+- **The URL is a capability.** It lasts five minutes from the create. No error, log line
+  or description renders it past its origin, and the storage service's error body
+  (which can echo the signed request) is never read.
+- **Errors.** 403: the URL expired, or the size, type or checksum didn't match what it
+  was made for; start a new upload. 404: the URL expired or was never valid. 422: the
+  file didn't match the size, type or checksum it was created with.
+- **Prepared uploads (Swift, Kotlin).** `prepareUpload` hashes a file and creates the
+  upload, returning a `PreparedUpload` an app can hand to a background session;
+  `sendPreparedUpload`, or the app's own session or worker, sends it, and
+  `decode` turns the answer into the `UploadedFile`. It holds the signed URL: treat it as
+  a five-minute secret.
+
+Each SDK's README shows its spelling: [Go](go/README.md#uploads),
+[TypeScript](typescript/README.md#uploads), [Ruby](ruby/README.md#uploads),
+[Swift](swift/README.md#uploads), [Kotlin](kotlin/README.md#uploads),
+[Rust](rust/fizzy-sdk/README.md#uploads).
+
 ## License
 
 MIT
