@@ -230,7 +230,30 @@ async fn sends_as_given(server: &Server, executor: &Arc<dyn RequestExecutor>) ->
             }
         }
     }
-    match server.received("/999/given.json").first() {
+    failures.extend(sends_as_given_wire_failures(
+        &server.received("/999/given.json"),
+        &expected,
+        &body,
+    ));
+    report("sends-as-given", failures)
+}
+
+/// What is wrong with the sends-as-given request as the server received it, if anything.
+fn sends_as_given_wire_failures(
+    received: &[Received],
+    expected: &[(String, String)],
+    body: &Bytes,
+) -> Vec<String> {
+    let mut failures = Vec::new();
+    // The request is sent once (SPEC §13): an executor that resends it after a success,
+    // which non-idempotent-once's 503 never draws out, sent it twice all the same.
+    if received.len() > 1 {
+        failures.push(format!(
+            "the request reached the server {} times, not once",
+            received.len()
+        ));
+    }
+    match received.first() {
         None => failures.push("the request never reached the server".into()),
         Some(seen) => {
             if seen.method != "POST" {
@@ -264,12 +287,12 @@ async fn sends_as_given(server: &Server, executor: &Arc<dyn RequestExecutor>) ->
             if let Some(failure) = user_agent_failure(seen.header("user-agent")) {
                 failures.push(failure);
             }
-            if seen.body != body {
+            if seen.body != *body {
                 failures.push("the body did not arrive unchanged".into());
             }
         }
     }
-    report("sends-as-given", failures)
+    failures
 }
 
 /// What is wrong with the User-Agent that arrived, if anything: empty, or two folded onto
