@@ -20,6 +20,7 @@ import kotlinx.coroutines.delay
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonPrimitive
+import kotlin.concurrent.Volatile
 import kotlin.coroutines.cancellation.CancellationException
 
 /** Upload progress: bytes sent so far, of the upload's total. Starts again from 0 when the PUT is resent. */
@@ -513,7 +514,7 @@ internal suspend fun FizzyClient.putToStorage(
     withStorageClient { http ->
         var attempt = 1
         while (true) {
-            var aborted: Throwable? = null
+            val state = AttemptState()
             var failure: Exception? = null
             val answer: StorageAnswer? = try {
                 http.prepareRequest(url) {
@@ -524,18 +525,32 @@ internal suspend fun FizzyClient.putToStorage(
                     if (headers.none { it.first.equals(HttpHeaders.UserAgent, ignoreCase = true) }) {
                         this.headers[HttpHeaders.UserAgent] = config.userAgent
                     }
-                    setBody(StorageBody(body, size, md5, onProgress) { aborted = it })
+                    setBody(StorageBody(body, size, md5, onProgress, state))
                 }.execute { response -> StorageAnswer(response.status.value, response.headers[HttpHeaders.RetryAfter]) }
             } catch (e: Throwable) {
                 // The body's own refusal (the file changed, a progress callback
                 // threw) ends the upload as itself, whatever the engine wrapped it in.
-                aborted?.let { throw it }
+                state.aborted?.let { throw it }
                 if (e is CancellationException || e !is Exception) throw e
                 failure = e
                 null
             }
+            // Read after the answer too: an engine can hand back the server's
+            // answer while the body's writer is refusing, and the refusal
+            // decides the upload, never retried.
+            state.aborted?.let { throw it }
             val status = answer?.status
-            if (status != null && status in 200..299) return@withStorageClient
+            if (status != null && status in 200..299) {
+                if (state.verified) return@withStorageClient
+                // A success before the body passed its check is not this
+                // file's bytes stored: never reported as success.
+                throw FizzyException.Api(
+                    "The storage service at $origin answered the upload (HTTP $status) before its body was sent",
+                    status,
+                    hint = "Start a new upload",
+                    retryable = false,
+                )
+            }
             val retryable = status == null || status in STORAGE_RETRY_STATUSES
             if (retryable && attempt < maxAttempts) {
                 val wait = answer?.retryAfter?.let(::retryAfterMillis)
@@ -610,15 +625,27 @@ internal fun storageError(status: Int, retryAfter: String?, origin: String): Fiz
  * the source ends, so a source that gives more or fewer bytes than [size], or
  * bytes whose MD5 is not [md5] (a file changed since it was hashed, a stream
  * whose factory gives other bytes), fails the upload as usage, through
- * [abort], before the request's last bytes go: the storage service never
+ * [AttemptState.aborted], before the request's last bytes go: the storage service never
  * receives a whole body, and the upload is not resent.
  */
+/**
+ * One PUT attempt's body outcome, written by the engine's body writer and read
+ * by the attempt loop, on whichever threads the engine runs them.
+ */
+private class AttemptState {
+    /** The body's refusal: decides the upload as itself, whatever the engine answered. */
+    @Volatile var aborted: Throwable? = null
+
+    /** Set once every byte read matched the hashed length and MD5, before the last bytes are written. */
+    @Volatile var verified: Boolean = false
+}
+
 private class StorageBody(
     private val body: RequestBody,
     private val size: Long,
     private val md5: String,
     private val onProgress: UploadProgress?,
-    private val abort: (Throwable) -> Unit,
+    private val state: AttemptState,
 ) : OutgoingContent.WriteChannelContent() {
     override val contentLength: Long get() = size
 
@@ -663,6 +690,8 @@ private class StorageBody(
             }
             if (seen != size) fail(changed("only $seen bytes"))
             if (base64Md5(digest.digest()) != md5) fail(changed("other bytes"))
+            // Before the last bytes go, so no answer to them can precede it.
+            state.verified = true
             if (heldCount > 0) {
                 channel.writeFully(held, 0, heldCount)
                 sent += heldCount
@@ -687,7 +716,7 @@ private class StorageBody(
     }
 
     private fun fail(e: Throwable): Nothing {
-        abort(e)
+        state.aborted = e
         throw e
     }
 }

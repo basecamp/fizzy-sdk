@@ -37,7 +37,7 @@ class UploadsWireTest {
     }
 
     /** A one-connection-at-a-time HTTP/1.1 server answering each request from [answers] in turn. */
-    private inner class Server(val answers: List<(Int) -> String>) {
+    private inner class Server(val answers: List<(Int) -> String>, val answerBeforeBody: Set<Int> = emptySet()) {
         val socket = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
         val origin = "http://127.0.0.1:${socket.localPort}"
         val received: MutableList<Received> = Collections.synchronizedList(mutableListOf())
@@ -53,8 +53,14 @@ class UploadsWireTest {
                                 val length = head.drop(1)
                                     .firstOrNull { it.lowercase().startsWith("content-length:") }
                                     ?.substringAfter(':')?.trim()?.toInt() ?: 0
+                                val n = synchronized(received) { received.size }
+                                if (n in answerBeforeBody) {
+                                    // Answer as soon as the head is in, then read what body comes.
+                                    answers.getOrNull(n)?.invoke(n)?.let { c.getOutputStream().apply { write(it.encodeToByteArray()); flush() } }
+                                }
                                 val body = input.readNBytes(length)
                                 val i = synchronized(received) { received += Received(head, body); received.size - 1 }
+                                if (i in answerBeforeBody) continue
                                 val answer = answers.getOrNull(i)?.invoke(i) ?: status(500)
                                 if (answer == HANG_UP) break
                                 c.getOutputStream().apply { write(answer.encodeToByteArray()); flush() }
@@ -254,17 +260,63 @@ class UploadsWireTest {
     fun aResendCannotSendOtherBytesThanWereHashed() = runBlocking {
         lateinit var api: Server
         api = server({ json(created("${api.origin}/storage/TOKEN?sig=SECRET")) }, { status(204) }, { status(204) })
+        val outcome = uploadSwappingBytesOnSend(api)
+        assertTrue(outcome.error is FizzyException.Usage, "expected a usage error, got ${outcome.error}")
+        assertEquals(3, outcome.opens, "opens: hashed, probed, then one send, not resent")
+        assertNoWholeBodyStored(api)
+    }
+
+    /**
+     * The same, against a storage service that answers 204 as soon as the
+     * request's head is in: the engine can then hand back that answer while
+     * the body's writer is refusing. The refusal decides the upload (a CI run
+     * once reported this as success), so it is never a success, never resent.
+     * Run repeatedly, since which side wins is the race.
+     */
+    @Test
+    fun anEarlyAnswerNeverOverridesTheBodysRefusal() = runBlocking {
+        repeat(25) { round ->
+            lateinit var api: Server
+            api = Server(
+                listOf({ json(created("${api.origin}/storage/TOKEN?sig=SECRET")) }, { status(204) }, { status(204) }),
+                answerBeforeBody = setOf(1, 2),
+            ).also { servers += it }
+            val outcome = uploadSwappingBytesOnSend(api)
+            val e = outcome.error
+            assertTrue(
+                e is FizzyException.Usage || (e is FizzyException.Api && e.httpStatus == 204 && !e.retryable),
+                "round $round: expected the refusal (or a non-retryable early-answer error), got $e",
+            )
+            assertEquals(3, outcome.opens, "round $round opens: hashed, probed, then one send, not resent")
+        }
+    }
+
+    private class SwapOutcome(val error: Throwable?, val opens: Int)
+
+    private suspend fun uploadSwappingBytesOnSend(api: Server): SwapOutcome {
         var opens = 0
         val body = RequestBody.stream(type, 12) {
             opens++
             io.ktor.utils.io.ByteReadChannel(if (opens <= 2) data else "HELLO UPLOAD".encodeToByteArray())
         }
         val client = FizzyClient { accessToken("api-token"); baseUrl = api.origin; engine = CIO.create() }
-        val e = runCatching { client.forAccount("9").uploads.upload(body, "hello.txt") }.exceptionOrNull()
-        client.close()
-        assertTrue(e is FizzyException.Usage, "got $e")
-        assertEquals(3, opens, "hashed, probed, then one send, not resent")
-        assertTrue(api.received.drop(1).none { it.body.size == 12 }, "a whole body reached storage")
+        val e = try {
+            client.forAccount("9").uploads.upload(body, "hello.txt")
+            null
+        } catch (e: Exception) {
+            e
+        } finally {
+            client.close()
+        }
+        return SwapOutcome(e, opens)
+    }
+
+    /** Waits for the server to record the PUT, which it does once the client stops sending, then checks no whole body arrived. */
+    private fun assertNoWholeBodyStored(api: Server) {
+        val deadline = System.currentTimeMillis() + 2000
+        while (api.received.size < 2 && System.currentTimeMillis() < deadline) Thread.sleep(10)
+        val bodies = synchronized(api.received) { api.received.drop(1).map { it.body.size } }
+        assertTrue(bodies.none { it == 12 }, "storage received a whole body: PUT body sizes $bodies")
     }
 
     @Test
