@@ -279,11 +279,10 @@ const DEFAULT_USER_AGENT = `fizzy-sdk-ts/${VERSION} (api:${API_VERSION})`;
 /**
  * The server root a client's accounts hang off: the configured base URL less
  * its trailing slashes and its account segment, or the default base URL when
- * none was configured. The account segment is `accountId` when the client was
- * given one; a client scoped by its base URL alone (`https://app.fizzy.do/123`)
- * names its account in the last path segment, which is a Fizzy account id
- * (all digits) exactly when the base URL is an account's, so that segment is
- * removed too. A base URL with no account (the server root, for identity
+ * none was configured. The account segment is the last path segment when it
+ * is all digits (a Fizzy account id, as in `https://app.fizzy.do/123`), which
+ * is the account every request goes to whatever `accountId` says, or else
+ * `accountId` when the client was given one and the segment spells it. A base URL with no account (the server root, for identity
  * reads) keeps its path.
  */
 function accountRoot(baseUrl: string | undefined, accountId: string | undefined): string {
@@ -298,8 +297,11 @@ function accountRoot(baseUrl: string | undefined, accountId: string | undefined)
   // appends), so it is compared decoded and removed as written.
   let segment = last;
   try { segment = decodeURIComponent(last); } catch { /* not an escaped id */ }
-  const scopedTo = accountId ?? (/^[0-9]+$/.test(last) ? last : undefined);
-  if (scopedTo !== undefined && segment === scopedTo) path = path.slice(0, -(last.length + 1));
+  // The base URL's own account segment wins over accountId, as it does for
+  // every request this client sends (and for resolveUrl).
+  if (/^[0-9]+$/.test(last) || (accountId !== undefined && segment === accountId)) {
+    path = path.slice(0, -(last.length + 1));
+  }
   return `${url.origin}${path}`;
 }
 

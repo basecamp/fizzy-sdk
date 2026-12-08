@@ -1005,6 +1005,20 @@ describe("client integration", () => {
     expect(seen).toEqual(["https://app.fizzy.do/999/boards.json", "https://app.fizzy.do/456/boards.json"]);
   });
 
+  it("forAccount replaces the base URL's account even when accountId names another", async () => {
+    const seen: string[] = [];
+    const fetch = async (request: Request) => {
+      seen.push(request.url);
+      return new Response("[]", { status: 200, headers: { "Content-Type": "application/json" } });
+    };
+    const client = createFizzyClient({ accessToken: "token", accountId: "1", baseUrl: "https://app.fizzy.do/1234567", fetch });
+    expect(client.resolveUrl("https://app.fizzy.do/1234567/cards/7")).toMatchObject({ outcome: "resource" });
+    const scoped = client.forAccount("456");
+    await scoped.boards.list();
+    expect(seen).toEqual(["https://app.fizzy.do/456/boards.json"]);
+    expect(scoped.resolveUrl("https://app.fizzy.do/456/cards/7")).toMatchObject({ outcome: "resource", accountId: "456" });
+  });
+
   it("forAccount keeps the configured server, never the default host", async () => {
     const seen: string[] = [];
     const fetch = async (request: Request) => {
