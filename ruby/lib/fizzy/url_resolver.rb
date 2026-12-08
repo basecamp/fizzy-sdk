@@ -15,7 +15,7 @@ module Fizzy
   # check runs on its bytes, so a non-ASCII or invalid UTF-8 string is
   # +:invalid+ rather than an exception.
   #
-  # @api private — {AccountClient#resolve_url} is the public surface.
+  # @api private — {Client#resolve_url} is the public surface.
   module UrlResolver
     # The length of every id Fizzy writes: a UUID in base 36, padded to 25
     # (lib/rails_ext/active_record_uuid_type.rb BASE36_LENGTH).

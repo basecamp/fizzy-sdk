@@ -4,9 +4,9 @@ module Fizzy
   # Main client for the Fizzy API.
   #
   # Client holds shared resources and provides service accessors for all
-  # 15 Fizzy services. The services are available directly on the Client and
-  # take +account_id:+ on each call; {#for_account} returns an {AccountClient}
-  # for account-scoped acts such as URL resolution.
+  # 15 Fizzy services. Unlike Basecamp's Client -> AccountClient pattern,
+  # Fizzy does not require an account ID -- all services are available
+  # directly on the Client, and take +account_id:+ on each call.
   #
   # @example Basic usage
   #   config = Fizzy::Config.from_env
@@ -167,13 +167,33 @@ module Fizzy
         request_options: request_options)
     end
 
-    # Returns a client bound to one account, for account-scoped acts such as
-    # {AccountClient#resolve_url}. The services stay here and take
-    # +account_id:+ on each call.
-    # @param account_id [String, Integer] the account id
-    # @return [AccountClient]
-    def for_account(account_id)
-      AccountClient.new(client: self, account_id: account_id)
+    # Resolves a Fizzy URL from outside the program (a pasted card link, a
+    # notification's target, a +url+ in a response) to the modeled read it
+    # addresses in +account_id+ (spec/url-resolution.md). Offline and pure: it
+    # sends nothing and calls no hook, and it never guesses from a path's shape.
+    #
+    # URLs on the base URL's origin resolve, and on every origin of its family:
+    # a client on hosted Fizzy (https://fizzy.do or https://app.fizzy.do)
+    # accepts both. A self-hosted, staging or local Fizzy's other origins are
+    # passed in +origins:+.
+    #
+    # @example
+    #   resolved = client.resolve_url("https://app.fizzy.do/1234567/cards/42", account_id: "1234567")
+    #   if resolved.resource? && resolved.resource.kind == :card
+    #     client.cards.get(account_id: resolved.account_id, **resolved.resource.params)
+    #   end
+    #
+    # @param url [String] the URL, as received
+    # @param account_id [String, Integer] the account whose URLs resolve; a URL
+    #   in another account is +:other_account+
+    # @param origins [Enumerable<String>, String, nil] further origins whose URLs
+    #   count as this client's Fizzy: each a scheme and an authority with no
+    #   path, using https unless its host is localhost (+localhost+, a
+    #   +.localhost+ name, +127.0.0.1+)
+    # @return [ResolvedUrl] every outcome is a value
+    # @raise [UsageError] for a malformed origin, before +url+ is read
+    def resolve_url(url, account_id:, origins: nil)
+      UrlResolver.resolve(url, base_url: config.base_url, account_id: account_id.to_s, origins: origins)
     end
 
     # @!group Services

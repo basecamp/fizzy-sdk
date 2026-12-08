@@ -5,7 +5,7 @@
 module Fizzy
   # The URL resolver's route table (spec/url-resolution.md):
   # spec/resource-routes.json as Ruby. {UrlResolver} is the only reader;
-  # {AccountClient#resolve_url} is the public surface.
+  # {Client#resolve_url} is the public surface.
   module ResourceRoutes
     # Every {ResourceRef#kind} the resolver can return, one per read operation.
     KINDS = [

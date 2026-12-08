@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 module Fizzy
-  # What {AccountClient#resolve_url} found a URL to be (spec/url-resolution.md
+  # What {Client#resolve_url} found a URL to be (spec/url-resolution.md
   # "Result"). Every outcome is a value; only a malformed +origins:+ argument
   # raises.
   #

@@ -57,7 +57,7 @@ module ResourceRoutes::Emitters::Ruby
     lines << "module Fizzy"
     lines << "  # The URL resolver's route table (spec/url-resolution.md):"
     lines << "  # spec/resource-routes.json as Ruby. {UrlResolver} is the only reader;"
-    lines << "  # {AccountClient#resolve_url} is the public surface."
+    lines << "  # {Client#resolve_url} is the public surface."
     lines << "  module ResourceRoutes"
     lines << "    # Every {ResourceRef#kind} the resolver can return, one per read operation."
     lines << "    KINDS = ["

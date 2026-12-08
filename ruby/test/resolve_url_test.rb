@@ -12,8 +12,15 @@ class ResolveUrlTest < Minitest::Test
   VECTORS = JSON.parse(File.read(VECTORS_PATH, encoding: "UTF-8"))
   DEFAULTS = VECTORS.fetch("defaults")
 
+  # A client and the account its URLs resolve in.
+  Resolver = Struct.new(:client, :account_id) do
+    def resolve_url(url, origins: nil)
+      client.resolve_url(url, account_id: account_id, origins: origins)
+    end
+  end
+
   def account(base_url: DEFAULTS["base_url"], account_id: DEFAULTS["account_id"])
-    Fizzy.client(access_token: "test", base_url: base_url).for_account(account_id)
+    Resolver.new(Fizzy.client(access_token: "test", base_url: base_url), account_id)
   end
 
   # camelCase vector names to the Ruby spelling, derived here rather than read
