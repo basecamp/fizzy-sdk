@@ -171,27 +171,42 @@ module Fizzy
       # and the filename it implies.
       # Opens the source again and reads its first chunk, which the returned
       # reader yields first. A nonempty upload whose second opening reads
-      # nothing would send no bytes; it fails here, before the create.
+      # nothing, or an empty one whose second opening has a byte, would send
+      # other bytes than it declared; either fails here, before the create.
       def probe(body, size)
         io = body.open
-        size.zero? ? io : RequestBody::Prefixed.new(first_chunk(body, io, size), io)
+        head = first_chunk(body, io, size)
+        size.zero? ? io : RequestBody::Prefixed.new(head, io)
       end
 
       def first_chunk(body, io, size)
-        head = io.read([ size, RequestBody::Prefixed::CHUNK ].min).to_s.b
+        head = io.read(size.zero? ? 1 : [ size, RequestBody::Prefixed::CHUNK ].min).to_s.b
         raise UsageError.new("The upload's source is empty when opened again, though it had #{size} bytes " \
-          "when hashed; nothing was sent", hint: "Start a new upload once the file stops changing.") if head.empty?
+          "when hashed; nothing was sent", hint: CHANGED_HINT) if head.empty? && size.positive?
+        raise UsageError.new("The upload's source has bytes when opened again, though it was empty when " \
+          "hashed; nothing was sent", hint: CHANGED_HINT) if !head.empty? && size.zero?
 
         head
       rescue IOError, SystemCallError
         # Most often an opener that hands back the reader the hash pass
         # already read and closed.
-        io.close if body.close_after_send? && io.respond_to?(:close)
+        close_quietly(body, io)
         raise UsageError.new("The upload's source can't be read when opened again; nothing was sent",
           hint: "Open the source anew on every call, rather than returning the same reader.")
       rescue StandardError
-        io.close if body.close_after_send? && io.respond_to?(:close)
+        close_quietly(body, io)
         raise
+      end
+
+      CHANGED_HINT = "Start a new upload once the file stops changing."
+      private_constant :CHANGED_HINT
+
+      # Closes a probe opening on the way out of a failure, which a close
+      # that fails too must not replace.
+      def close_quietly(body, io)
+        io.close if body.close_after_send? && io.respond_to?(:close)
+      rescue StandardError
+        nil
       end
 
       def upload_body(source, byte_size)
