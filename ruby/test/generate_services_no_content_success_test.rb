@@ -17,7 +17,7 @@ class GenerateServicesNoContentSuccessTest < Minitest::Test
   def test_an_operation_with_the_extension_returns_nil_on_a_204
     code = generate(widget_path(update_op("x-fizzy-no-content-success" => { "when" => WHEN })))
 
-    assert_includes code, 'response = http_patch("/#{account_id}/widgets/#{widget_id}", body: compact_params(name: name), ' \
+    assert_includes code, 'response = http_patch("/#{path_param(account_id)}/widgets/#{path_param(widget_id)}", body: compact_params(name: name), ' \
                           "operation: operation, request_options: request_options)\n" \
                           "          response.status == 204 ? nil : response.json\n"
     assert_includes code, "# Returns no widget (nil) when #{WHEN}: Fizzy answers that with a 204 and no body."
@@ -29,7 +29,7 @@ class GenerateServicesNoContentSuccessTest < Minitest::Test
   def test_an_operation_without_the_extension_is_unchanged
     code = generate(widget_path(update_op))
 
-    assert_includes code, 'http_patch("/#{account_id}/widgets/#{widget_id}", body: compact_params(name: name), ' \
+    assert_includes code, 'http_patch("/#{path_param(account_id)}/widgets/#{path_param(widget_id)}", body: compact_params(name: name), ' \
                           "operation: operation, request_options: request_options).json\n"
     assert_includes code, "# @return [Hash] response data"
     refute_includes code, "response.status"
