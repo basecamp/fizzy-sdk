@@ -74,3 +74,14 @@ Fizzy uses **two auth strategies, and no OAuth**:
 
 `spec/fizzy.smithy` is the inventory. Read it, or `grep -c '^operation ' spec/fizzy.smithy`
 for the count -- do not keep a second copy of the operation list here.
+
+## URL Resolution
+
+Every SDK resolves a Fizzy URL to the read it addresses (`spec/url-resolution.md`).
+The paths come from `@fizzyResourceRoute` traits on the read operations:
+`make resource-routes` emits `spec/resource-routes.json` and each SDK's table
+(one emitter per language in `scripts/resource_routes/`), and `make resource-routes-check`,
+part of `make check`, fails on a stale table, a broken invariant or a path without
+evidence. Every SDK's tests run `conformance/vectors/url-resolution.json`. A new
+route needs its routes.rb draw and controller in `spec/resource-route-evidence.yml`;
+re-read the evidence at a sync with `make url-resolution-upstream-check FIZZY_REPO_PATH=...`.

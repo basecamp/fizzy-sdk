@@ -1,0 +1,36 @@
+# Evidence for every path in spec/resource-routes.json (spec/url-resolution.md).
+#
+# Each path is a GET page Fizzy serves at the revision below: the routes.rb draw
+# that routes it and the controller action that answers it. The revision must
+# equal spec/api-provenance.json's pin (scripts/check-resource-routes.rb), and
+# `make url-resolution-upstream-check FIZZY_REPO_PATH=...` re-reads each draw and
+# action there, since CI has no Fizzy checkout.
+revision: 08395fab0e85da88f40702f8fafe556a55af73b3
+paths:
+  account/exports/{exportId}:
+    draw: "resources :exports, only: [ :create, :show ]"
+    controller: app/controllers/account/exports_controller.rb
+  boards/{boardId}:
+    draw: "resources :boards do"
+    controller: app/controllers/boards_controller.rb
+  boards/{boardId}/columns/{columnId}:
+    draw: "resources :columns do"
+    controller: app/controllers/boards/columns_controller.rb
+  boards/{boardId}/webhooks/{webhookId}:
+    draw: "resources :webhooks do"
+    controller: app/controllers/webhooks_controller.rb
+  cards/{cardNumber}:
+    draw: "resources :cards do"
+    controller: app/controllers/cards_controller.rb
+  cards/{cardNumber}/comments/{commentId}:
+    draw: "resources :comments do"
+    controller: app/controllers/cards/comments_controller.rb
+  cards/{cardNumber}/steps/{stepId}:
+    draw: "resources :steps"
+    controller: app/controllers/cards/steps_controller.rb
+  users/{userId}:
+    draw: "resources :users do"
+    controller: app/controllers/users_controller.rb
+  users/{userId}/data_exports/{exportId}:
+    draw: "resources :data_exports, only: [ :create, :show ]"
+    controller: app/controllers/users/data_exports_controller.rb

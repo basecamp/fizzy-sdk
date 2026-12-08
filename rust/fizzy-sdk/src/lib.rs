@@ -43,6 +43,8 @@ pub mod pagination;
 mod raw;
 pub mod request_options;
 pub mod resilience;
+pub mod resolve;
+mod resource_routes;
 pub mod route;
 pub mod security;
 mod trace;
@@ -63,6 +65,7 @@ pub use magic_link::MagicLinkFlow;
 pub use operation::Operation;
 pub use pagination::Page;
 pub use request_options::{CachePolicy, RequestOptions};
+pub use resolve::{ParamValue, ResolvedUrl, ResourceKind, ResourceParam, ResourceRef};
 pub use types::{DateTime, SensitiveString};
 pub use version::{API_VERSION, VERSION};
 

@@ -10,6 +10,7 @@ import io.ktor.client.plugins.HttpRedirect
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.pluginOrNull
 import io.ktor.http.*
+import kotlin.jvm.JvmOverloads
 import kotlinx.coroutines.CompletableJob
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
@@ -151,16 +152,17 @@ private object ExecutorOwnsAuth : AuthStrategy {
     }
 }
 
-/** Returns true if the URL points to localhost (for dev/test). */
-private fun isLocalhost(url: String): Boolean {
-    val hostStart = url.indexOf("://")
-    if (hostStart < 0) return false
-    val afterScheme = hostStart + 3
-    val hostEnd = url.indexOfAny(charArrayOf('/', ':', '?'), afterScheme).let {
-        if (it < 0) url.length else it
-    }
-    val host = url.substring(afterScheme, hostEnd)
-    return host == "localhost" || host == "127.0.0.1" || host == "::1"
+/**
+ * Returns true if the URL points to localhost (for dev/test): `localhost`, a
+ * `.localhost` name (RFC 6761), `127.0.0.1` or `::1`. The base URL's HTTPS
+ * check and the URL resolver's `origins` check both read it.
+ */
+internal fun isLocalhost(url: String): Boolean {
+    // The host Ktor will send to, so userinfo, a fragment or a query can't pose as it.
+    val parsed = runCatching { Url(url) }.getOrNull() ?: return false
+    if (parsed.user != null || parsed.password != null) return false
+    val host = parsed.host.lowercase()
+    return host == "localhost" || host.endsWith(".localhost") || host == "127.0.0.1" || host == "::1" || host == "[::1]"
 }
 
 /**
@@ -500,4 +502,23 @@ class AccountClient internal constructor(
         @Suppress("UNCHECKED_CAST")
         (serviceCache.getOrPut(key) { factory() } as T)
 
+    /**
+     * Resolves a Fizzy URL from outside the program (a pasted card link, a
+     * notification's target, a `url` in a response) to the modeled read it
+     * addresses, offline, by spec/url-resolution.md: a [ResolvedUrl.Resource]
+     * naming the [ResourceKind] and the read's ids, or why it addresses none.
+     * It sends nothing and never guesses from a path's shape.
+     *
+     * URLs on the base URL's origin resolve, and on every origin of its family
+     * (`https://app.fizzy.do` and `https://fizzy.do`, for a client on either).
+     * [origins] adds others, a staging or development Fizzy: each a scheme and
+     * authority with no path, https unless its host is localhost (`localhost`,
+     * a `.localhost` name, `127.0.0.1`).
+     *
+     * @throws FizzyException.Usage for a malformed [origins] entry, before [url]
+     *   is read. Every outcome for [url] itself is a value.
+     */
+    @JvmOverloads
+    fun resolveUrl(url: String, origins: List<String> = emptyList()): ResolvedUrl =
+        resolveFizzyUrl(url, origins, parent.config.baseUrl, accountId)
 }

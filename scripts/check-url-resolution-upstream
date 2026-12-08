@@ -1,0 +1,61 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+# Re-reads the URL resolver's evidence in a Fizzy checkout, at the revision
+# spec/resource-route-evidence.yml names (spec/url-resolution.md). CI has no
+# Fizzy checkout, so this runs by hand at a sync:
+#
+#   make url-resolution-upstream-check FIZZY_REPO_PATH=~/Work/basecamp/fizzy
+#
+# - every path's draw is a line of config/routes.rb, and its controller
+#   defines show;
+# - no literal in config/routes.rb spells a Fizzy id, so no page path can be
+#   read as a record;
+# - the docs cases in conformance/vectors/url-resolution.json are exactly the
+#   url-family values docs/api writes.
+
+require "json"
+require "open3"
+require "yaml"
+
+root = File.expand_path("..", __dir__)
+repo = ENV.fetch("FIZZY_REPO_PATH", "")
+abort "set FIZZY_REPO_PATH to a Fizzy checkout" if repo.empty? || !File.directory?(repo)
+
+evidence = YAML.safe_load(File.read(File.join(root, "spec", "resource-route-evidence.yml")))
+rev = evidence.fetch("revision")
+
+show = lambda do |path|
+  out, status = Open3.capture2("git", "-C", repo, "show", "#{rev}:#{path}")
+  status.success? ? out : nil
+end
+
+errs = []
+routes = show.call("config/routes.rb") or abort "#{rev}:config/routes.rb is not in #{repo}; fetch it"
+lines = routes.lines.map(&:strip)
+
+evidence.fetch("paths").each do |path, e|
+  errs << "#{path}: routes.rb at #{rev} has no line #{e['draw'].inspect}" unless lines.include?(e["draw"])
+  source = show.call(e["controller"])
+  if source.nil?
+    errs << "#{path}: #{e['controller']} is not at #{rev}"
+  elsif !source.match?(/^\s*def show\b/)
+    errs << "#{path}: #{e['controller']} defines no show at #{rev}"
+  end
+end
+
+routes.scan(/[:"'\/]([0-9a-z]{25})\b/).flatten.uniq.each do |word|
+  errs << "routes.rb at #{rev} has the literal #{word}, which a Fizzy id can spell"
+end
+
+docs, status = Open3.capture2("git", "-C", repo, "grep", "-h", "-o", "-E", '"[a-z_]*url"[[:space:]]*:[[:space:]]*"https?://[^"]*"', rev, "--", "docs/api")
+abort "git grep failed in #{repo}" unless status.success?
+doc_urls = docs.lines.map { |l| l[/:\s*"(.*)"$/, 1] }.compact.uniq.sort
+vectors = JSON.parse(File.read(File.join(root, "conformance", "vectors", "url-resolution.json")))
+vector_urls = vectors.fetch("cases").select { |c| c["source"] == "docs" }.map { |c| c["url"] }.uniq.sort
+(doc_urls - vector_urls).each { |u| errs << "docs/api writes #{u}, which no docs case resolves" }
+(vector_urls - doc_urls).each { |u| errs << "the docs case #{u} is not in docs/api at #{rev}" }
+
+errs.each { |e| warn "ERROR: #{e}" }
+exit 1 unless errs.empty?
+puts "url resolution evidence holds at #{rev} (#{evidence['paths'].size} paths, #{doc_urls.size} docs urls)"

@@ -70,6 +70,25 @@ url-routes-check:
 	@./scripts/generate-url-routes --check
 
 #---
+# URL resolution route table (spec/url-resolution.md)
+#---
+
+.PHONY: resource-routes resource-routes-check url-resolution-upstream-check
+
+resource-routes:
+	@echo "==> Generating the URL resolver's route table..."
+	./scripts/generate-resource-routes
+
+resource-routes-check:
+	@echo "==> Checking the URL resolver's route table..."
+	@ruby scripts/check-resource-routes.rb
+	@ruby scripts/test-check-resource-routes.rb
+
+# Needs a Fizzy checkout, so it is not part of check: run it at a sync.
+url-resolution-upstream-check:
+	@./scripts/check-url-resolution-upstream
+
+#---
 # API Version Sync
 #---
 
@@ -468,13 +487,13 @@ audit-check:
 
 .PHONY: check-mvp check-full
 
-check-mvp: smithy-check behavior-model-check url-routes-check sync-api-version-check go-check
+check-mvp: smithy-check behavior-model-check url-routes-check resource-routes-check sync-api-version-check go-check
 	@echo "==> MVP checks passed"
 
 check-full: check-mvp provenance-check audit-check ts-check rb-check swift-check kt-check rs-check conformance
 	@echo "==> Full checks passed"
 
-check: smithy-check behavior-model-check url-routes-check sync-api-version-check provenance-check audit-check go-check go-check-drift ts-check ts-check-drift rb-check rb-check-drift swift-check swift-check-drift kt-check kt-check-drift rs-check rs-check-drift conformance
+check: smithy-check behavior-model-check url-routes-check resource-routes-check sync-api-version-check provenance-check audit-check go-check go-check-drift ts-check ts-check-drift rb-check rb-check-drift swift-check swift-check-drift kt-check kt-check-drift rs-check rs-check-drift conformance
 	@echo "==> All checks passed"
 
 clean: smithy-clean go-clean ts-clean rb-clean swift-clean kt-clean rs-clean
@@ -497,6 +516,9 @@ help:
 	@echo "URL Routes:"
 	@echo "  url-routes           Generate url-routes.json from OpenAPI spec"
 	@echo "  url-routes-check     Verify url-routes.json is up to date"
+	@echo "  resource-routes      Generate the URL resolver's route table and its per-SDK sources"
+	@echo "  resource-routes-check Verify the resolver's route table is fresh and holds its invariants"
+	@echo "  url-resolution-upstream-check Re-read the resolver's evidence in FIZZY_REPO_PATH"
 	@echo ""
 	@echo "Go SDK:"
 	@echo "  go-generate-services Generate service files from openapi.json"

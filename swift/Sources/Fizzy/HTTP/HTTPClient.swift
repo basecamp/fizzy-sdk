@@ -929,6 +929,14 @@ package final class HTTPClient: Sendable {
     static func isLoopback(_ url: URL) -> Bool {
         guard var host = url.host?.lowercased() else { return false }
         if host.hasPrefix("["), host.hasSuffix("]") { host = String(host.dropFirst().dropLast()) }
+        return isLoopbackHost(host)
+    }
+
+    /// localhost, a `.localhost` name (RFC 6761), 127.0.0.1 or ::1, in any
+    /// letter case: the host rule `isLoopback` applies, for a host already
+    /// split from its URL (the URL resolver's origins).
+    static func isLoopbackHost(_ host: String) -> Bool {
+        let host = host.lowercased()
         return host == "localhost" || host.hasSuffix(".localhost") || host == "127.0.0.1" || host == "::1"
     }
 
