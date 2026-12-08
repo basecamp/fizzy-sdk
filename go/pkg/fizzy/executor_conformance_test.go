@@ -439,6 +439,7 @@ func TestExecutorConformance_CatchesExecutorsThatLookRight(t *testing.T) {
 		{"strips only-if-cached and reports a miss", cacheStrippingExecutor{defaultExecutor()}, executortest.CaseCacheMiss, "reached the server without only-if-cached"},
 		{"returns on cancel but leaves the send running", detachedExecutor{defaultExecutor(), &detachedSends}, executortest.CaseCancellation, "cancelling the call left the request open at the server"},
 		{"sends a streamed body twice", doubleSendingExecutor{defaultExecutor()}, executortest.CaseStreamingBody, "the upload reached the server 2 times, not once"},
+		{"drops a client's 429 Retry-After", retryAfterDroppingExecutor{defaultExecutor()}, executortest.CaseStatusesPassThrough, "429: the client's request hooks saw RetryAfter 0, want 7"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -486,4 +487,17 @@ func TestExecutorConformance_PanickingExecutorFailsItsCases(t *testing.T) {
 	if !ok || c.Passed {
 		t.Fatalf("cancellation passed for a panicking executor:\n%s", report.String())
 	}
+}
+
+// retryAfterDroppingExecutor removes Retry-After from the 429s it answers a
+// client's generated calls with, and leaves the suite's direct requests
+// alone, so only the client half can see it.
+type retryAfterDroppingExecutor struct{ inner fizzy.Executor }
+
+func (e retryAfterDroppingExecutor) Execute(ctx context.Context, req *fizzy.ExecutorRequest) (*http.Response, error) {
+	resp, err := e.inner.Execute(ctx, req)
+	if err == nil && resp.StatusCode == http.StatusTooManyRequests && req.OperationID != "" {
+		resp.Header.Del("Retry-After")
+	}
+	return resp, err
 }

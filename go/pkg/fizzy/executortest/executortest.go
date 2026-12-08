@@ -267,13 +267,14 @@ func (c *countingExecutor) Execute(ctx context.Context, req *fizzy.ExecutorReque
 
 // account returns an account client on the executor under test, wrapped to
 // count executes.
-func (s *suite) account() (*fizzy.AccountClient, *countingExecutor) {
+func (s *suite) account(opts ...fizzy.ClientOption) (*fizzy.AccountClient, *countingExecutor) {
 	counter := &countingExecutor{inner: s.e}
 	// The client fills each request's retry policy from its own settings, and
 	// an executor honouring it waits that long: a millisecond keeps the
 	// suite's retry checks quick.
-	client := fizzy.NewClient(&fizzy.Config{BaseURL: s.srv.URL}, nil, fizzy.WithExecutor(counter),
-		fizzy.WithBaseDelay(time.Millisecond), fizzy.WithMaxJitter(time.Millisecond))
+	opts = append([]fizzy.ClientOption{fizzy.WithExecutor(counter),
+		fizzy.WithBaseDelay(time.Millisecond), fizzy.WithMaxJitter(time.Millisecond)}, opts...)
+	client := fizzy.NewClient(&fizzy.Config{BaseURL: s.srv.URL}, nil, opts...)
 	return client.ForAccount(accountID), counter
 }
 
@@ -412,8 +413,11 @@ func (s *suite) statusesPassThrough() {
 			s.failf("429: Retry-After %q, want %q", resp.Header.Get("Retry-After"), "7")
 		}
 
-		// Through a client on the executor.
-		account, _ := s.account()
+		// Through a client on the executor. *fizzy.Error carries no
+		// Retry-After, so the 429's reaches the caller through the request
+		// hooks: an executor that drops it there hides the server's delay.
+		hooks := &retryAfterHooks{}
+		account, _ := s.account(fizzy.WithHooks(hooks))
 		ctx, cancel := context.WithTimeout(context.Background(), caseTimeout)
 		_, _, err = account.Boards().Create(ctx, &generated.CreateBoardRequest{Name: "conformance"})
 		cancel()
@@ -425,8 +429,21 @@ func (s *suite) statusesPassThrough() {
 			s.failf("%d: client error code %q, want %q", sc.status, sdkErr.Code, sc.code)
 		case sdkErr.HTTPStatus != sc.status:
 			s.failf("%d: client error HTTPStatus %d", sc.status, sdkErr.HTTPStatus)
+		case sc.status == http.StatusTooManyRequests && hooks.retryAfter.Load() != 7:
+			s.failf("429: the client's request hooks saw RetryAfter %d, want 7", hooks.retryAfter.Load())
 		}
 	}
+}
+
+// retryAfterHooks records the RetryAfter of the last request the client
+// ended.
+type retryAfterHooks struct {
+	fizzy.NoopHooks
+	retryAfter atomic.Int64
+}
+
+func (h *retryAfterHooks) OnRequestEnd(_ context.Context, _ fizzy.RequestInfo, result fizzy.RequestResult) {
+	h.retryAfter.Store(int64(result.RetryAfter))
 }
 
 func (s *suite) nonIdempotentOnce() {
