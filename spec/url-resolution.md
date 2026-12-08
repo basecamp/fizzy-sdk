@@ -231,7 +231,7 @@ origin is the SDK's usage error; every URL, however malformed, is a value.
 | Ruby | `client.resolve_url(url, account_id:, origins: nil)` | frozen `Fizzy::ResolvedUrl`: `outcome` symbol, `account_id`, `resource` (`Fizzy::ResourceRef`: `kind`, `operation`, `params`, `anchor`) | snake_case symbols (`:card`); `params` a hash keyed by the generated method's keywords, so it splats into it |
 | Kotlin | `account.resolveUrl(url, origins = emptyList())` | `sealed interface ResolvedUrl`: `Resource`, `OtherAccount`, `Unrecognized`, `Foreign`, `Invalid` | `enum class ResourceKind`; `ResourceParam.Integer` (`Long`) or `ResourceParam.Id` |
 | Swift | `client.forAccount(id).resolveURL(_:origins:) throws` | `enum ResolvedURL`: `.resource(ResourceRef)`, `.otherAccount`, `.unrecognized`, `.foreign`, `.invalid` | `enum ResourceKind: String`; `ResourceParam.Value` `.int` or `.id` |
-| Rust | `account.resolve_url(url, &[origins]) -> Result<ResolvedUrl, fizzy_sdk::Error>` | `enum ResolvedUrl`: `Resource(ResourceRef)`, `OtherAccount`, `Unrecognized`, `Foreign`, `Invalid` | `#[non_exhaustive] enum ResourceKind`; `ParamValue::Int32`, `Int64` or `Id`, typed as the generated method takes it |
+| Rust | `account.resolve_url(url, &[origins]) -> Result<ResolvedUrl, fizzy_sdk::Error>` | `enum ResolvedUrl`: `Resource(ResourceRef)`, `OtherAccount`, `Unrecognized`, `Foreign`, `Invalid` | `#[non_exhaustive] enum ResourceKind`; `ParamValue::Int32`, `Int64` or `Id`, typed as the generated method takes it (a card number is `Int64`) |
 
 The root README shows each call reading what it found.
 

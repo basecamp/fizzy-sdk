@@ -61,7 +61,7 @@ module ResourceRoutes::Emitters::Rust
     elsif l["max"] == ResourceRoutes::MAX_INT32
       "Label::Int32(#{l['name'].to_json})"
     else
-      "Label::Int64(#{l['name'].to_json}, #{l['max']})"
+      "Label::Int64(#{l['name'].to_json}, #{l['max'].to_s.reverse.scan(/\d{1,3}/).join('_').reverse})"
     end
   end
 

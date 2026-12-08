@@ -495,7 +495,7 @@ use fizzy_sdk::{ResolvedUrl, ResourceKind};
 # async fn run(account: fizzy_sdk::AccountClient, url: &str) -> Result<(), fizzy_sdk::Error> {
 if let ResolvedUrl::Resource(found) = account.resolve_url(url, &[])? {
     if found.kind == ResourceKind::Card {
-        let number = found.param("cardNumber").and_then(|v| v.as_i32()).unwrap_or_default();
+        let number = found.param("cardNumber").and_then(|v| v.as_i64()).unwrap_or_default();
         let card = account.cards().get(number).await?;
         // A "#comment_<id>" link names the comment the page was scrolled to.
         if let Some(comment_id) = &found.anchor {
