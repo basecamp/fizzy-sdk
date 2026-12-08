@@ -383,30 +383,35 @@ class CachePolicyTest {
 
     @Test
     fun anEntryIsRemovedOn401403404And410WhoseBodyFailsToArrive() = runTest {
-        for (code in listOf(401, 403, 404, 410)) {
+        // The SDK's own Ktor client, and an app's that expects success (whose
+        // validation would read the body before the SDK saw the status).
+        for (appsClient in listOf(false, true)) for (code in listOf(401, 403, 404, 410)) {
             val seen = Seen()
             var gone = false
-            val account = FizzyClient(
-                BearerAuth(StaticTokenProvider("token-a")),
-                FizzyConfig(baseUrl = base, enableCache = true, enableRetry = false),
-                NoopHooks,
-                MockEngine { request ->
-                    seen.requests += request
-                    if (gone) {
-                        // The status and headers arrive; the body stream then fails.
-                        val cut = ByteChannel(autoFlush = true).apply { cancel(IOException("connection reset")) }
-                        respond(cut, HttpStatusCode.fromValue(code), headersOf(HttpHeaders.ContentType, "application/json"))
-                    } else {
-                        respond(board(1), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType to listOf("application/json"), HttpHeaders.ETag to listOf("\"v1\"")))
-                    }
-                },
-                null,
+            val engine = MockEngine { request ->
+                seen.requests += request
+                if (gone) {
+                    // The status and headers arrive; the body stream then fails.
+                    val cut = ByteChannel(autoFlush = true).apply { cancel(IOException("connection reset")) }
+                    respond(cut, HttpStatusCode.fromValue(code), headersOf(HttpHeaders.ContentType, "application/json"))
+                } else {
+                    respond(board(1), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType to listOf("application/json"), HttpHeaders.ETag to listOf("\"v1\"")))
+                }
+            }
+            val config = FizzyConfig(baseUrl = base, enableCache = true, enableRetry = false)
+            val auth = BearerAuth(StaticTokenProvider("token-a"))
+            val account = (
+                if (appsClient) FizzyClient(auth, config, NoopHooks, null, HttpClient(engine) { expectSuccess = true })
+                else FizzyClient(auth, config, NoopHooks, engine, null)
             ).forAccount("999")
             account.boards.get("1")
+            assertEquals("1", account.boards.get("1", requestOptions = cacheOnly).id)
             gone = true
             assertFails { account.boards.get("1") }
             val sent = seen.requests.size
-            assertFailsWith<FizzyException.CacheMiss>("after $code") { account.boards.get("1", requestOptions = cacheOnly) }
+            assertFailsWith<FizzyException.CacheMiss>("after $code, app's client $appsClient") {
+                account.boards.get("1", requestOptions = cacheOnly)
+            }
             assertEquals(sent, seen.requests.size)
         }
     }
