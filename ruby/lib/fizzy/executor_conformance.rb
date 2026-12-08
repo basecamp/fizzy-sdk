@@ -215,6 +215,10 @@ module Fizzy
           "a client GET answered 503 gave #{describe(error)}, expected api_error 503")
       end
 
+      # An executor may answer a cache-only request from its own store without
+      # sending it. One it does send must still say only-if-cached: sent
+      # without it, the origin answers the full read, and a miss reported
+      # over that answer hides a request the caller said never to make.
       def cache_miss
         outcome = capture do
           @executor.call(request("GET", "/fresh/direct", headers: { "Cache-Control" => "only-if-cached" },
@@ -226,6 +230,7 @@ module Fizzy
         direct = @server.requests_for("/fresh/direct").size
         check(direct <= 1, "an only-if-cached GET to /fresh/direct reached the server #{direct} times; " \
           "a cache miss is never retried")
+        check_only_if_cached("/fresh/direct")
 
         client, calls = counted_client
         options = RequestOptions.new(headers: { "Cache-Control" => "only-if-cached" })
@@ -235,6 +240,7 @@ module Fizzy
           "a cache-only client call gave #{describe(error)}, expected cache_miss, not retryable")
         hits = @server.requests_for("/fresh/client").size
         check(hits <= 1, "a cache-only client call reached the server #{hits} times; a cache miss is never retried")
+        check_only_if_cached("/fresh/client")
       end
 
       # The server answers the read with 200 and ETag "v1", and the same read
@@ -283,7 +289,11 @@ module Fizzy
       # its request is on the wire proves nothing about the executor's
       # transport. The cancellation is Ruby's own, Thread#raise with an
       # exception outside StandardError (as Timeout.timeout's is), and must
-      # come back unwrapped.
+      # come back unwrapped. The cancelled request must also end at the server
+      # while it still holds the reply: an executor that hands the caller its
+      # cancellation but leaves the send running behind it keeps the
+      # connection, and whatever the request does, going. The reply is
+      # released only after that verdict, so such a send can still finish.
       def cancellation
         client, = counted_client
         worker = Thread.new do
@@ -291,16 +301,23 @@ module Fizzy
         rescue Exception => e # rubocop:disable Lint/RescueException -- the outcome under test
           e
         end
-        arrived = arrived?("/hold")
-        worker.raise(Cancelled) if arrived
-        outcome = worker.join(ARRIVAL_LIMIT) ? worker.value : :still_running
-        worker.kill if outcome == :still_running
-        @server.release_held
+        begin
+          arrived = arrived?("/hold")
+          worker.raise(Cancelled) if arrived
+          outcome = worker.join(ARRIVAL_LIMIT) ? worker.value : :still_running
+          worker.kill if outcome == :still_running
+          ended = arrived && within(ARRIVAL_LIMIT) { @server.closed?("/hold") }
+        ensure
+          @server.release_held
+        end
         check(arrived, "the held request never reached the server within #{ARRIVAL_LIMIT}s, so there was no " \
           "call in flight to cancel (send the request over the network to the URL given)")
         check(outcome.is_a?(Cancelled),
           "cancelling a call held by the server gave #{describe(outcome)}, expected the cancellation " \
           "(#{Cancelled}, raised into the calling thread) propagated unwrapped")
+        check(ended, "cancelling a call held by the server left the request open at the server for " \
+          "#{ARRIVAL_LIMIT}s (end the exchange when the caller's thread is cancelled; do not leave it running " \
+          "detached)")
       end
 
       # The SDK side of the seam (SPEC §13 "The executor's own errors are the
@@ -350,9 +367,24 @@ module Fizzy
 
       # Whether a request for suffix reached the server within ARRIVAL_LIMIT.
       def arrived?(suffix)
-        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + ARRIVAL_LIMIT
-        sleep 0.01 until @server.requests_for(suffix).any? || Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
-        @server.requests_for(suffix).any?
+        within(ARRIVAL_LIMIT) { @server.requests_for(suffix).any? }
+      end
+
+      # Whether the block turns true within limit seconds, polled.
+      def within(limit)
+        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + limit
+        sleep 0.01 until yield || Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+        yield
+      end
+
+      # Fails when a request to path reached the server without the
+      # only-if-cached directive, on any of its Cache-Control lines.
+      def check_only_if_cached(path)
+        bare = @server.requests_for(path).reject do |sent|
+          Http.only_if_cached?(values_of(sent, "Cache-Control").join(","))
+        end
+        check(bare.empty?, "a cache-only request to #{path} reached the server without only-if-cached " \
+          "(answer it from your store, or send it with the request's Cache-Control as given)")
       end
 
       def values_of(sent, name)
@@ -408,7 +440,8 @@ module Fizzy
     # - .../status/NNN answers NNN (429 with Retry-After: 1);
     # - .../count/... answers 503;
     # - /upload/... answers 200 once the whole body has arrived;
-    # - .../hold answers 200 only when released (or after 10 seconds);
+    # - .../hold answers 200 only when released (or after 10 seconds), and
+    #   records the request closed if the client ends it while held;
     # - anything else answers 200 with "[]".
     # @api private
     class LoopbackServer
@@ -419,6 +452,7 @@ module Fizzy
         @requests = []
         @mutex = Mutex.new
         @held = Queue.new
+        @closed = []
         @threads = []
         @acceptor = Thread.new { accept_loop }
       end
@@ -430,6 +464,12 @@ module Fizzy
       # The requests whose path ends with suffix.
       def requests_for(suffix)
         @mutex.synchronize { @requests.select { |r| r[:target].split("?", 2).first.end_with?(suffix) } }
+      end
+
+      # Whether a held request whose path ends with suffix was ended by the
+      # client while the server still held its reply.
+      def closed?(suffix)
+        @mutex.synchronize { @closed.any? { |path| path.end_with?(suffix) } }
       end
 
       def release_held
@@ -459,6 +499,7 @@ module Fizzy
         request = read_request(socket)
         if request
           @mutex.synchronize { @requests << request }
+          hold(socket, request[:target].split("?", 2).first) if held?(request)
           write_response(socket, *answer(request))
         end
       rescue IOError, SystemCallError
@@ -506,6 +547,14 @@ module Fizzy
         end
       end
 
+      # Whether the request is one the server holds its reply back for: the
+      # hold watches the socket, so it runs here rather than in answer, which
+      # a subclass may override.
+      def held?(request)
+        request[:target].split("?", 2).first.end_with?("/hold") &&
+          !Http.only_if_cached?(request[:headers]["cache-control"])
+      end
+
       def answer(request)
         path = request[:target].split("?", 2).first
         if Http.only_if_cached?(request[:headers]["cache-control"])
@@ -521,15 +570,31 @@ module Fizzy
         elsif path.start_with?("/upload/")
           [ 200, { "Content-Type" => "application/json" }, %({"size":#{request[:body].bytesize}}) ]
         elsif path.end_with?("/hold")
-          begin
-            Timeout.timeout(HOLD_LIMIT) { @held.pop }
-          rescue Timeout::Error
-            nil
-          end
           [ 200, { "Content-Type" => "application/json" }, "{}" ]
         else
           [ 200, { "Content-Type" => "application/json" }, "[]" ]
         end
+      end
+
+      # Holds the reply until released or HOLD_LIMIT, watching the socket: the
+      # client ending the exchange shows as end of stream (or a reset) on a
+      # connection that sends nothing more after its request.
+      def hold(socket, path)
+        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + HOLD_LIMIT
+        until Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+          break if @held.pop(timeout: 0.02)
+
+          if peer_closed?(socket)
+            @mutex.synchronize { @closed << path }
+            break
+          end
+        end
+      end
+
+      def peer_closed?(socket)
+        socket.read_nonblock(1, exception: false).nil?
+      rescue Errno::ECONNRESET
+        true
       end
 
       def revalidated(validator, etag, body)

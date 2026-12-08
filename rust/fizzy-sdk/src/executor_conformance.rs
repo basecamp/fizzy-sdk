@@ -340,6 +340,10 @@ const STATUSES: [(u16, ErrorCode); 8] = [
     (503, ErrorCode::ApiError),
 ];
 
+/// Each status comes back as itself, once, and maps to its code. The 429 also keeps its
+/// `Retry-After`: the direct answer must carry the header, and the client's error the
+/// retry hint the SDK derives from it, since an executor that drops response headers
+/// otherwise passes every status and leaves the caller retrying blind.
 async fn statuses_pass_through(
     server: &Server,
     executor: &Arc<dyn RequestExecutor>,
@@ -363,7 +367,15 @@ async fn statuses_pass_through(
             continue;
         };
         match executor.execute(sent).await {
-            Ok(answer) if answer.status.as_u16() == *status => {}
+            Ok(answer) if answer.status.as_u16() == *status => {
+                let retry_after = answer.headers.get("retry-after");
+                if *status == 429 && retry_after.and_then(|value| value.to_str().ok()) != Some("1")
+                {
+                    failures.push(format!(
+                        "429: the answer carried Retry-After {retry_after:?}, not \"1\""
+                    ));
+                }
+            }
             Ok(answer) => failures.push(format!("{status} came back as {}", answer.status)),
             Err(error) => failures.push(format!(
                 "{status} came back as an error, not a response: {error}"
@@ -388,6 +400,15 @@ async fn statuses_pass_through(
                     failures.push(format!(
                         "{status}: the client's error carries status {:?}",
                         error.http_status()
+                    ));
+                }
+                // The hint the 429 mapping derives from `Retry-After: 1`.
+                let expected = crate::Error::rate_limit(Some(1));
+                if *status == 429 && error.hint() != expected.hint() {
+                    failures.push(format!(
+                        "429: the client's error hints {:?}, not {:?}: Retry-After was lost",
+                        error.hint(),
+                        expected.hint()
                     ));
                 }
             }
@@ -573,6 +594,9 @@ fn pattern(offset: usize, length: usize) -> Bytes {
     Bytes::from(bytes)
 }
 
+/// A streamed upload arrives whole, in order, and exactly once: a stream is reopened per
+/// attempt, so an executor that sends it again succeeds quietly and only the server's
+/// count shows the second upload.
 async fn streaming_body(server: &Server, executor: &Arc<dyn RequestExecutor>) -> CaseReport {
     let mut failures = Vec::new();
     server.script("/999/stream.json", Reply::new(201).body("{}"));
@@ -612,7 +636,14 @@ async fn streaming_body(server: &Server, executor: &Arc<dyn RequestExecutor>) ->
             }
         }
     }
-    match server.received("/999/stream.json").first() {
+    let received = server.received("/999/stream.json");
+    if received.len() > 1 {
+        failures.push(format!(
+            "the upload reached the server {} times, not once",
+            received.len()
+        ));
+    }
+    match received.first() {
         None => failures.push("the upload never reached the server".into()),
         Some(seen) => {
             if seen.body.len() != STREAM_LENGTH {

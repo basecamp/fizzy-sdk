@@ -109,6 +109,103 @@ struct ExecutorTests {
         #expect(report.cases.filter { !$0.passed }.map(\.name) == ["sends-as-given"], "\(report)")
     }
 
+    /// An executor that keeps the cache-only promise in its result but not on
+    /// the wire: it drops Cache-Control, goes to the origin, discards the
+    /// answer and reports a miss. Only the directive check catches it.
+    @Test func anExecutorThatStripsOnlyIfCachedFailsCacheMissOnTheWire() async throws {
+        struct Stripping: RequestExecutor {
+            let inner = DefaultExecutor(accessToken: "token", userAgent: "fizzy-executor-conformance/1")
+            func execute(_ request: ExecutorRequest) async throws -> ExecutorResponse {
+                guard request.header("Cache-Control") != nil else { return try await inner.execute(request) }
+                let stripped = request.headers.filter { $0.key.caseInsensitiveCompare("Cache-Control") != .orderedSame }
+                _ = try await inner.execute(ExecutorRequest(
+                    operation: request.operation, method: request.method, url: request.url,
+                    headers: stripped, body: request.body, idempotent: request.idempotent,
+                    requestOptions: request.requestOptions, retryPolicy: request.retryPolicy))
+                throw ExecutorError.cacheMiss
+            }
+        }
+        let report = await ExecutorConformance.run(Stripping())
+        let cacheMiss = try #require(report["cache-miss"])
+        #expect(cacheMiss.failures == [
+            "/cache/never-fetched reached the server without only-if-cached",
+            "client: /200/boards.json reached the server without only-if-cached",
+        ])
+        #expect(report.cases.filter { !$0.passed }.map(\.name) == ["cache-miss"], "\(report)")
+    }
+
+    /// An executor that answers cancellation at once but leaves its send
+    /// running, detached from the caller, fails cancellation on the open
+    /// exchange, both halves, and only that.
+    @Test func anExecutorThatLeavesACancelledSendRunningFailsCancellation() async throws {
+        let detaching = Detaching()
+        let report = await ExecutorConformance.run(detaching)
+        // The suite released its holds and stopped its server: every detached
+        // send has ended, so none outlives the test.
+        await detaching.drain()
+        let cancellation = try #require(report["cancellation"])
+        #expect(cancellation.failures == [
+            "cancelling the execute left the request open at the server",
+            "client: cancelling the call left the request open at the server",
+        ])
+        #expect(report.cases.filter { !$0.passed }.map(\.name) == ["cancellation"], "\(report)")
+    }
+
+    /// Sends through the default executor in a detached task the caller's
+    /// cancellation never reaches, and throws CancellationError as soon as the
+    /// caller is cancelled.
+    final class Detaching: RequestExecutor, @unchecked Sendable {
+        let inner = DefaultExecutor(accessToken: "token", userAgent: "fizzy-executor-conformance/1")
+        private let lock = NSLock()
+        private var sends: [Task<Void, Never>] = []
+
+        /// Resumes the caller once: with the send's result, or with cancellation.
+        final class Outcome: @unchecked Sendable {
+            private let lock = NSLock()
+            private var continuation: CheckedContinuation<ExecutorResponse, any Error>?
+            private var early: Result<ExecutorResponse, any Error>?
+
+            func wait(_ continuation: CheckedContinuation<ExecutorResponse, any Error>) {
+                let settled = lock.withLock { () -> Result<ExecutorResponse, any Error>? in
+                    if let early { return early }
+                    self.continuation = continuation
+                    return nil
+                }
+                if let settled { continuation.resume(with: settled) }
+            }
+
+            func settle(_ result: Result<ExecutorResponse, any Error>) {
+                let waiting = lock.withLock { () -> CheckedContinuation<ExecutorResponse, any Error>? in
+                    if early != nil { return nil }
+                    early = result
+                    defer { continuation = nil }
+                    return continuation
+                }
+                waiting?.resume(with: result)
+            }
+        }
+
+        func execute(_ request: ExecutorRequest) async throws -> ExecutorResponse {
+            let inner = self.inner
+            let outcome = Outcome()
+            let send = Task.detached {
+                let result: Result<ExecutorResponse, any Error>
+                do { result = .success(try await inner.execute(request)) } catch { result = .failure(error) }
+                outcome.settle(result)
+            }
+            lock.withLock { sends.append(send) }
+            return try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { outcome.wait($0) }
+            } onCancel: {
+                outcome.settle(.failure(CancellationError()))
+            }
+        }
+
+        func drain() async {
+            for send in lock.withLock({ sends }) { await send.value }
+        }
+    }
+
     // MARK: - Construction
 
     @Test func aClientOnAnExecutorRefusesTheETagCache() {

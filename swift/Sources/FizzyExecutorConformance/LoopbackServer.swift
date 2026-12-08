@@ -29,6 +29,8 @@ final class LoopbackServer: @unchecked Sendable {
     enum Reply: Sendable {
         case respond(status: Int, headers: [(String, String)], body: Data)
         /// Hold the response back for up to this many seconds, then answer 200.
+        /// The hold ends early on `stop()`, on `release(path:)`, or when the
+        /// client closes the connection, which `closedEarly(path:)` then reports.
         case hold(seconds: Double)
     }
 
@@ -38,6 +40,8 @@ final class LoopbackServer: @unchecked Sendable {
     private let lock = NSLock()
     // Guarded by lock.
     private var received: [Request] = []
+    private var closedEarlyPaths: [String] = []
+    private var releasedPaths: Set<String> = []
     private var stopped = false
 
     init(handler: @escaping @Sendable (Request) -> Reply) throws {
@@ -88,6 +92,13 @@ final class LoopbackServer: @unchecked Sendable {
 
     func count(path: String) -> Int { requests.filter { $0.path == path }.count }
 
+    /// Whether the client ended a held exchange for `path` (closed or reset
+    /// the connection) while the server still held its answer back.
+    func closedEarly(path: String) -> Bool { lock.withLock { closedEarlyPaths.contains(path) } }
+
+    /// Ends every hold for `path`, now and later: each answers its 200.
+    func release(path: String) { lock.withLock { _ = releasedPaths.insert(path) } }
+
     func stop() {
         let wasStopped = lock.withLock { () -> Bool in
             defer { stopped = true }
@@ -127,12 +138,35 @@ final class LoopbackServer: @unchecked Sendable {
         case .respond(let status, let headers, let body):
             write(connection, status: status, headers: headers, body: body)
         case .hold(let seconds):
+            let path = request.path
             let deadline = Date().addingTimeInterval(seconds)
-            while Date() < deadline, !isStopped {
-                usleep(20_000)
+            while Date() < deadline, !isStopped, !lock.withLock({ releasedPaths.contains(path) }) {
+                if peerClosed(connection) {
+                    // Nobody is left to answer: record it, and stop holding.
+                    lock.withLock { closedEarlyPaths.append(path) }
+                    return
+                }
             }
             write(connection, status: 200, headers: [("Content-Type", "application/json")], body: Data("[]".utf8))
         }
+    }
+
+    /// Waits up to 20 ms for the connection to become readable, and reports
+    /// whether the peer has closed it: a held request has been read whole, so
+    /// readable with nothing to read (or an error) means closed or reset.
+    private func peerClosed(_ connection: Int32) -> Bool {
+        var descriptor = pollfd(fd: connection, events: Int16(POLLIN | POLLHUP), revents: 0)
+        let ready = poll(&descriptor, 1, 20)
+        if ready < 0 { return errno != EINTR }
+        if ready == 0 { return false }
+        if descriptor.revents & Int16(POLLHUP | POLLERR | POLLNVAL) != 0 { return true }
+        var byte: UInt8 = 0
+        let n = recv(connection, &byte, 1, Int32(MSG_PEEK | MSG_DONTWAIT))
+        if n == 0 { return true }
+        if n < 0 { return errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR }
+        // Bytes past the request (none are expected): hold on, without spinning.
+        usleep(20_000)
+        return false
     }
 
     private func write(_ connection: Int32, status: Int, headers: [(String, String)], body: Data) {

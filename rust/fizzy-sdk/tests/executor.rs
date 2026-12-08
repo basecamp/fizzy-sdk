@@ -185,6 +185,87 @@ async fn sends_as_given_fails_an_executor_that_sends_a_successful_post_twice() {
     );
 }
 
+/// Sends a streamed body twice, reopening it, and answers with the first send's response:
+/// the mistake streaming-body's send count is there to catch.
+struct StreamsTwice<E>(E);
+
+#[async_trait]
+impl<E: RequestExecutor> RequestExecutor for StreamsTwice<E> {
+    async fn execute(&self, request: ExecutorRequest) -> Result<ExecutorResponse, ExecutorError> {
+        let streamed = request
+            .body
+            .as_ref()
+            .is_some_and(|body| body.as_bytes().is_none() && body.path().is_none());
+        let first = self.0.execute(request.clone()).await;
+        if streamed {
+            let _ = self.0.execute(request).await;
+        }
+        first
+    }
+}
+
+#[tokio::test]
+async fn streaming_body_fails_an_executor_that_uploads_the_stream_twice() {
+    let client = quick_stack();
+    let report = executor_conformance::run(StreamsTwice(client.default_executor().unwrap())).await;
+    let case = report.case("streaming-body").unwrap();
+    assert!(
+        case.failures
+            .iter()
+            .any(|failure| failure.contains("the upload reached the server 2 times, not once")),
+        "{report}"
+    );
+    // Broken in that one way only.
+    assert!(
+        report
+            .cases
+            .iter()
+            .all(|other| other.name == "streaming-body" || other.passed()),
+        "{report}"
+    );
+}
+
+/// Drops `Retry-After` from every 429 it hands back: the mistake statuses-pass-through's
+/// header checks are there to catch.
+struct DropsRetryAfter<E>(E);
+
+#[async_trait]
+impl<E: RequestExecutor> RequestExecutor for DropsRetryAfter<E> {
+    async fn execute(&self, request: ExecutorRequest) -> Result<ExecutorResponse, ExecutorError> {
+        let mut answer = self.0.execute(request).await?;
+        if answer.status == StatusCode::TOO_MANY_REQUESTS {
+            answer.headers.remove("retry-after");
+        }
+        Ok(answer)
+    }
+}
+
+#[tokio::test]
+async fn statuses_pass_through_fails_an_executor_that_drops_retry_after() {
+    let client = quick_stack();
+    let report =
+        executor_conformance::run(DropsRetryAfter(client.default_executor().unwrap())).await;
+    let case = report.case("statuses-pass-through").unwrap();
+    for expected in [
+        "429: the answer carried Retry-After None",
+        "429: the client's error hints Some(\"Try again later\"), not Some(\"Try again in 1 seconds\"): Retry-After was lost",
+    ] {
+        assert!(
+            case.failures
+                .iter()
+                .any(|failure| failure.contains(expected)),
+            "{expected}\n{report}"
+        );
+    }
+    assert!(
+        report
+            .cases
+            .iter()
+            .all(|other| other.name == "statuses-pass-through" || other.passed()),
+        "{report}"
+    );
+}
+
 #[tokio::test]
 async fn each_call_is_one_execute_whatever_the_status_and_maps_it() {
     for (status, code) in [

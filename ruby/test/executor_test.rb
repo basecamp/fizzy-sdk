@@ -789,6 +789,66 @@ class FizzyExecutorTest < Minitest::Test
     refute Fizzy::ExecutorConformance.run(swallowing, cases: %w[cancellation]).passed?
   end
 
+  def test_an_executor_that_leaves_a_cancelled_send_running_fails_conformance
+    default = default_executor
+    detached = []
+    # Hands the caller its cancellation (Thread#raise interrupts the wait)
+    # while the send runs on in a thread of its own, holding the exchange.
+    detaching = lambda do |request|
+      sender = Thread.new { default.call(request) }
+      sender.report_on_exception = false
+      detached << sender
+      sender.value
+    end
+
+    report = Fizzy::ExecutorConformance.run(detaching, cases: %w[cancellation])
+
+    assert_match(/cancelling a call held by the server left the request open at the server/,
+      report["cancellation"].message)
+  ensure
+    detached&.each { |sender| sender.join(15) || sender.kill }
+  end
+
+  def test_an_executor_that_sends_a_cache_only_request_without_only_if_cached_fails_conformance
+    default = default_executor
+    report = Fizzy::ExecutorConformance.run(stripping_cache_control(default), cases: %w[cache-miss])
+
+    assert_match(%r{a cache-only request to /fresh/direct reached the server without only-if-cached},
+      report["cache-miss"].message)
+  end
+
+  def test_a_client_call_sent_without_only_if_cached_fails_conformance
+    default = default_executor
+    stripping = stripping_cache_control(default)
+    client_only = ->(request) { request.url.end_with?("/fresh/client") ? stripping.call(request) : default.call(request) }
+
+    report = Fizzy::ExecutorConformance.run(client_only, cases: %w[cache-miss])
+
+    assert_match(%r{a cache-only request to /fresh/client reached the server without only-if-cached},
+      report["cache-miss"].message)
+  end
+
+  # Sends a cache-only read uncached, throws the answer away and reports a miss.
+  def stripping_cache_control(default)
+    lambda do |request|
+      if Fizzy::Http.only_if_cached?(request.header("Cache-Control"))
+        default.call(request.with(headers: request.headers.reject { |name, _| name.casecmp?("Cache-Control") }))
+        raise Fizzy::Executor::CacheMiss
+      else
+        default.call(request)
+      end
+    end
+  end
+
+  def test_an_executor_that_sends_an_upload_twice_fails_conformance
+    default = default_executor
+    twice = ->(request) { 2.times.map { default.call(request) }.first }
+
+    report = Fizzy::ExecutorConformance.run(twice, cases: %w[streaming-body])
+
+    assert_match(/the server saw 2 uploads, expected 1/, report["streaming-body"].message)
+  end
+
   def test_an_executor_handing_back_a_raw_304_fails_revalidation
     default = default_executor
     revalidating = lambda do |request|

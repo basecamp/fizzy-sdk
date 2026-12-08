@@ -342,6 +342,135 @@ func TestExecutorConformance_CatchesBrokenExecutors(t *testing.T) {
 	}
 }
 
+// cacheStrippingExecutor sends a cache-only request as an ordinary read,
+// throws the origin's 200 away and reports a miss: the caller sees what it
+// asked for while the origin served a full fetch.
+type cacheStrippingExecutor struct{ inner fizzy.Executor }
+
+func (x cacheStrippingExecutor) Execute(ctx context.Context, req *fizzy.ExecutorRequest) (*http.Response, error) {
+	if req.Header.Get("Cache-Control") == "" && req.RequestOptions.Header.Get("Cache-Control") == "" {
+		return x.inner.Execute(ctx, req)
+	}
+	clone := *req
+	clone.Header = req.Header.Clone()
+	clone.Header.Del("Cache-Control")
+	clone.RequestOptions = fizzy.RequestOptions{} // the default stack would set it again from here
+	resp, err := x.inner.Execute(ctx, &clone)
+	if err != nil {
+		return nil, err
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close()
+	return nil, fizzy.ErrCacheMiss
+}
+
+// detachedExecutor sends on a context the caller cannot cancel and, when the
+// caller cancels, returns context.Canceled at once while the send runs on.
+// sends tracks those sends so the test can see them finish.
+type detachedExecutor struct {
+	inner fizzy.Executor
+	sends *sync.WaitGroup
+}
+
+func (x detachedExecutor) Execute(ctx context.Context, req *fizzy.ExecutorRequest) (*http.Response, error) {
+	type result struct {
+		resp *http.Response
+		err  error
+	}
+	ch := make(chan result, 1)
+	x.sends.Add(1)
+	go func() {
+		defer x.sends.Done()
+		resp, err := x.inner.Execute(context.WithoutCancel(ctx), req) //nolint:bodyclose // the caller closes it, or the drainer once the caller has gone
+		ch <- result{resp, err}
+	}()
+	select {
+	case r := <-ch:
+		return r.resp, r.err
+	case <-ctx.Done():
+		x.sends.Add(1)
+		go func() {
+			defer x.sends.Done()
+			if r := <-ch; r.resp != nil {
+				_, _ = io.Copy(io.Discard, r.resp.Body)
+				_ = r.resp.Body.Close()
+			}
+		}()
+		return nil, ctx.Err()
+	}
+}
+
+// doubleSendingExecutor sends a streamed body twice, reopening it, and
+// answers with the first response.
+type doubleSendingExecutor struct{ inner fizzy.Executor }
+
+func (x doubleSendingExecutor) Execute(ctx context.Context, req *fizzy.ExecutorRequest) (*http.Response, error) {
+	if req.Body == nil || req.Body.Open == nil {
+		return x.inner.Execute(ctx, req)
+	}
+	first, err := x.inner.Execute(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	body, err := io.ReadAll(first.Body)
+	_ = first.Body.Close()
+	if err != nil {
+		return nil, err
+	}
+	first.Body = io.NopCloser(bytes.NewReader(body))
+	if second, err := x.inner.Execute(ctx, req); err == nil {
+		_, _ = io.Copy(io.Discard, second.Body)
+		_ = second.Body.Close()
+	}
+	return first, nil
+}
+
+// Each executor here is the default one broken in a single way that the case
+// it fails once passed: it fails that case alone, with the message naming
+// the break.
+func TestExecutorConformance_CatchesExecutorsThatLookRight(t *testing.T) {
+	var detachedSends sync.WaitGroup
+	cases := []struct {
+		name     string
+		executor fizzy.Executor
+		fails    string
+		says     string
+	}{
+		{"strips only-if-cached and reports a miss", cacheStrippingExecutor{defaultExecutor()}, executortest.CaseCacheMiss, "reached the server without only-if-cached"},
+		{"returns on cancel but leaves the send running", detachedExecutor{defaultExecutor(), &detachedSends}, executortest.CaseCancellation, "cancelling the call left the request open at the server"},
+		{"sends a streamed body twice", doubleSendingExecutor{defaultExecutor()}, executortest.CaseStreamingBody, "the upload reached the server 2 times, not once"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			report := executortest.Check(tc.executor)
+			c, ok := report.Case(tc.fails)
+			t.Log(c.Failures)
+			if !ok || c.Passed {
+				t.Fatalf("case %s passed for a broken executor:\n%s", tc.fails, report.String())
+			}
+			if !strings.Contains(strings.Join(c.Failures, "\n"), tc.says) {
+				t.Fatalf("case %s failed without saying %q:\n%s", tc.fails, tc.says, report.String())
+			}
+			for _, other := range report.Cases {
+				if other.Name != tc.fails && !other.Passed {
+					t.Fatalf("broken in more than one way: %s failed too:\n%s", other.Name, report.String())
+				}
+			}
+		})
+	}
+	// The detached sends were released when the cancellation case ended.
+	joined := make(chan struct{})
+	go func() {
+		detachedSends.Wait()
+		close(joined)
+	}()
+	select {
+	case <-joined:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the detached sends never finished")
+	}
+}
+
 // panickingExecutor panics on every request.
 type panickingExecutor struct{}
 

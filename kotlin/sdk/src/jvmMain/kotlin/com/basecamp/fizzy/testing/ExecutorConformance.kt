@@ -23,6 +23,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.IOException
 import java.net.InetSocketAddress
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
@@ -64,13 +66,19 @@ import java.util.concurrent.atomic.AtomicReference
  *   each (a 304 to api_error, a 429 with its Retry-After of 1).
  * - **non-idempotent-once**: a non-idempotent POST answered 503 is sent once.
  * - **cache-miss**: an `only-if-cached` read with nothing cached either throws
- *   [ExecutorException.CacheMiss] or returns the 504, and is not retried.
- * - **streaming-body**: a 1 MiB streamed body arrives whole and in order; when
+ *   [ExecutorException.CacheMiss] or returns the 504, and is not retried; an
+ *   executor may answer it from its own store without sending, but whatever
+ *   it does send carries `only-if-cached`, so the origin can say "nothing
+ *   stored" instead of serving (and the executor discarding) a full read.
+ * - **streaming-body**: a 1 MiB streamed body arrives whole and in order, and
+ *   reaches the server exactly once (a POST sent twice is two uploads); when
  *   the executor declares [RequestExecutor.supportsUploadProgress], the last
  *   progress report's sent count equals its length.
  * - **cancellation**: cancelling the caller while the server stalls ends
  *   [RequestExecutor.execute] with cancellation, promptly: execute itself
- *   ends by throwing it, never by returning or swallowing it.
+ *   ends by throwing it, never by returning or swallowing it, and the request
+ *   it abandoned ends at the server too: the connection closes while the
+ *   server still holds the reply, never left running detached from the caller.
  * - **errors-pass-through**: a client on an executor the suite supplies, which
  *   throws an exception of a suite-private type, surfaces that same instance,
  *   unwrapped ("The executor's own errors are the app's"). It checks
@@ -116,6 +124,9 @@ object ExecutorConformance {
     private const val REVALIDATED_BOARD = """{"id":"7","name":"Revalidated","all_access":true,""" +
         """"created_at":"2026-01-01T00:00:00Z","url":"https://fizzy.do/1/boards/7"}"""
     private const val CACHE_ONLY = "only-if-cached"
+
+    /** How long the server probes a cancelled exchange for its close. */
+    private const val PROBE_MILLIS = 3_000L
 
     /**
      * A client built on [executor], for the cases that prove the mapping a
@@ -354,6 +365,7 @@ object ExecutorConformance {
     }
 
     private suspend fun cacheMiss(executor: RequestExecutor, server: Loopback): String {
+        val cachedBefore = server.arrivals()
         val outcome = try {
             val response = executor.execute(
                 request(
@@ -379,7 +391,13 @@ object ExecutorConformance {
         }
         val sent = server.count("/cached")
         expect(sent <= 1) { "an only-if-cached miss was sent $sent times" }
+        // Sending is allowed, sending it as a plain read is not: the origin
+        // would serve the whole resource for the executor to throw away.
+        expect(server.arrivalsSince(cachedBefore).filter { it.first == "/cached" }.all { it.second.cacheOnly() }) {
+            "/cached reached the server without only-if-cached"
+        }
         val readsBefore = server.countWhere(::isBoardsList)
+        val arrivedBefore = server.arrivals()
         val (thrown, executes) = readThroughClient(
             executor,
             server,
@@ -391,6 +409,8 @@ object ExecutorConformance {
         expect(executes == 1) { "a client on the executor executed a cache-only miss $executes times" }
         val reads = server.countWhere(::isBoardsList) - readsBefore
         expect(reads <= 1) { "a client on the executor's cache-only miss reached the server $reads times" }
+        val plain = server.arrivalsSince(arrivedBefore).firstOrNull { isBoardsList(it.first) && !it.second.cacheOnly() }
+        expect(plain == null) { "${plain?.first} reached the server without only-if-cached" }
         return "$outcome; a client on the executor surfaces cache_miss"
     }
 
@@ -446,6 +466,8 @@ object ExecutorConformance {
         expect(response.status == 200) { "expected 200, got ${response.status}" }
         expect(opens.get() >= 1) { "the stream was never opened" }
         expect(seen.body.contentEquals(bytes)) { "expected ${bytes.size} bytes as streamed, got ${seen.body.size}" }
+        val uploads = server.count("/upload")
+        expect(uploads == 1) { "the upload reached the server $uploads times, not once" }
         if (executor.supportsUploadProgress) {
             expect(lastSent.get() == bytes.size.toLong()) { "the last progress report said ${lastSent.get()} bytes sent, not ${bytes.size}" }
             return "${bytes.size} bytes arrived whole, progress reported to the end"
@@ -475,19 +497,28 @@ object ExecutorConformance {
             call.cancel()
             throw Failure("the stalled request never reached the server")
         }
-        call.cancel()
+        // The stall is released only after the verdict, pass or fail, so an
+        // executor whose send outlives the caller can finish and nothing leaks.
         try {
-            withTimeout(5_000) { call.join() }
-        } catch (e: TimeoutCancellationException) {
-            // Let the stalled exchange answer, so an executor that ignores
-            // cancellation can finish and this scope can end.
+            call.cancel()
+            try {
+                withTimeout(5_000) { call.join() }
+            } catch (e: TimeoutCancellationException) {
+                throw Failure("execute did not end within 5s of cancellation")
+            }
+            expect(outcome.get() == "cancelled") {
+                "execute ${outcome.get()} instead of ending with the cancellation"
+            }
+            // Ending the caller is not enough: a send left running detached
+            // still holds a connection and still reaches the app's handlers.
+            // The server can only see the close by writing, so it trickles
+            // the held reply until a write fails.
+            val closed = withTimeoutOrNull(PROBE_MILLIS + 1_000) { server.probeStall().await() } == true
+            expect(closed) { "cancelling the call left the request open at the server" }
+        } finally {
             server.releaseStall()
-            throw Failure("execute did not end within 5s of cancellation")
         }
-        expect(outcome.get() == "cancelled") {
-            "execute ${outcome.get()} instead of ending with the cancellation"
-        }
-        "ended with cancellation"
+        "ended with cancellation; the server saw the request closed"
     }
 
     /**
@@ -540,6 +571,12 @@ object ExecutorConformance {
 
         fun header(name: String): String? =
             headers.entries.firstOrNull { it.key.equals(name, ignoreCase = true) }?.value?.firstOrNull()
+
+        /** Whether any Cache-Control value carries the only-if-cached directive. */
+        fun cacheOnly(): Boolean = headers.entries.filter { it.key.equals("Cache-Control", ignoreCase = true) }
+            .flatMap { it.value }
+            .flatMap { it.split(',') }
+            .any { it.trim().equals(CACHE_ONLY, ignoreCase = true) }
     }
 
     /** The loopback server: 127.0.0.1 on an ephemeral port. */
@@ -549,7 +586,11 @@ object ExecutorConformance {
             Thread(r, "executor-conformance").apply { isDaemon = true }
         }
         private val seen = ConcurrentHashMap<String, MutableList<Seen>>()
+        // Every request in arrival order, for checks that span paths.
+        private val arrived = Collections.synchronizedList(mutableListOf<Pair<String, Seen>>())
         private val release = CountDownLatch(1)
+        private val probe = CountDownLatch(1)
+        private val stallClosed = CompletableDeferred<Boolean>()
         val stallReached = CompletableDeferred<Unit>()
         val baseUrl: String
 
@@ -568,7 +609,21 @@ object ExecutorConformance {
 
         fun lastWhere(path: (String) -> Boolean): Seen? = seen.entries.firstOrNull { path(it.key) }?.value?.lastOrNull()
 
+        /** A mark for [arrivalsSince]. */
+        fun arrivals(): Int = arrived.size
+
+        fun arrivalsSince(mark: Int): List<Pair<String, Seen>> = synchronized(arrived) { arrived.drop(mark) }
+
         fun releaseStall() = release.countDown()
+
+        /**
+         * Asks the /stall handler to probe its held exchange: true once a
+         * write fails (the client closed it), false at the probe's deadline.
+         */
+        fun probeStall(): CompletableDeferred<Boolean> {
+            probe.countDown()
+            return stallClosed
+        }
 
         fun stop() {
             release.countDown()
@@ -581,11 +636,10 @@ object ExecutorConformance {
                 val path = exchange.requestURI.path
                 val body = exchange.requestBody.readBytes()
                 val headers = exchange.requestHeaders.mapValues { it.value.toList() }
-                seen.computeIfAbsent(path) { Collections.synchronizedList(mutableListOf()) }
-                    .add(Seen(exchange.requestMethod, exchange.requestURI.rawQuery, headers, body))
-                val onlyIfCached = exchange.requestHeaders["Cache-Control"].orEmpty()
-                    .flatMap { it.split(',') }
-                    .any { it.trim().equals("only-if-cached", ignoreCase = true) }
+                val request = Seen(exchange.requestMethod, exchange.requestURI.rawQuery, headers, body)
+                seen.computeIfAbsent(path) { Collections.synchronizedList(mutableListOf()) }.add(request)
+                arrived.add(path to request)
+                val onlyIfCached = request.cacheOnly()
                 val answer = exchange.requestHeaders.getFirst(ANSWER_HEADER)?.toIntOrNull()
                 when {
                     onlyIfCached -> reply(exchange, 504, "nothing cached")
@@ -605,14 +659,47 @@ object ExecutorConformance {
                         reply(exchange, 200, SENDS_REPLY)
                     }
                     path == "/unavailable" -> reply(exchange, 503, "unavailable")
-                    path == "/stall" -> {
-                        stallReached.complete(Unit)
-                        release.await(CASE_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS)
-                        reply(exchange, 200, "late")
-                    }
+                    path == "/stall" -> stall(exchange)
                     else -> reply(exchange, 200, "{}")
                 }
             }
+        }
+
+        /**
+         * Holds the reply until released. Asked to probe, it starts a chunked
+         * 200 and writes a byte at a time: com.sun.net.httpserver gives no
+         * disconnect signal, but a write to a connection the client closed
+         * fails, and a held exchange the client still reads never does.
+         */
+        private fun stall(exchange: HttpExchange) {
+            stallReached.complete(Unit)
+            val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(CASE_TIMEOUT_MILLIS)
+            while (System.nanoTime() < deadline) {
+                if (release.await(50, TimeUnit.MILLISECONDS)) break
+                if (probe.count == 0L) {
+                    probeHeld(exchange)
+                    return
+                }
+            }
+            reply(exchange, 200, "late")
+        }
+
+        private fun probeHeld(exchange: HttpExchange) {
+            val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(PROBE_MILLIS)
+            try {
+                exchange.responseHeaders.add("Content-Type", "application/json")
+                exchange.sendResponseHeaders(200, 0)
+                while (System.nanoTime() < deadline && release.count > 0) {
+                    exchange.responseBody.write(' '.code)
+                    exchange.responseBody.flush()
+                    release.await(50, TimeUnit.MILLISECONDS)
+                }
+                stallClosed.complete(false)
+            } catch (e: IOException) {
+                stallClosed.complete(true)
+            }
+            // Returning closes the exchange, which ends the chunked reply, so
+            // a send still reading it (released after the verdict) finishes.
         }
 
         /** 200 with [etag] and [body], or 304 to a GET carrying [etag] as If-None-Match. */
