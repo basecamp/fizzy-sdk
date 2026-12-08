@@ -169,8 +169,10 @@ struct ServiceFakeTests {
             let requirements = Set(protoParts[1].components(separatedBy: "\n}\n")[0]
                 .split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) })
             for line in classParts[1].components(separatedBy: "\n}\n")[0].split(separator: "\n")
-            where line.hasPrefix("    public func ") {
-                guard line.hasSuffix(" {") else {
+            where line.range(of: #"^    (@\w+ )*public (\w+ )*func "#, options: .regularExpression) != nil {
+                // Only the generator's own shape is compared; an attribute or a
+                // modifier between `public` and `func` fails rather than skips.
+                guard line.hasPrefix("    public func "), line.hasSuffix(" {") else {
                     Issue.record("\(file): a method declaration outside the generated one-line shape: \(line)")
                     continue
                 }

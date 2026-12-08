@@ -13,14 +13,14 @@ import Foundation
 /// ```swift
 /// struct FakeBoards: BoardsServiceProtocol, FizzyFake {
 ///     let board: Board
-///     func get(boardId: String, requestOptions _: RequestOptions) async throws -> Board { board }
+///     func get(accountId: String, boardId: String, requestOptions _: RequestOptions) async throws -> Board { board }
 /// }
 /// ```
 ///
 /// Implement a method by its requirement's full signature, which ends in
 /// `requestOptions: RequestOptions` and keeps an `options` parameter where
-/// the method has one: `get(boardId:requestOptions:)`, not `get(boardId:)`.
-/// A fake's own `get(boardId:)` compiles, but it only shadows the
+/// the method has one: `get(accountId:boardId:requestOptions:)`, not
+/// `get(accountId:boardId:)`. A fake's own `get(accountId:boardId:)` compiles, but it only shadows the
 /// convenience, so a caller holding the protocol type still reaches the
 /// requirement and gets a `NotFakedError` that names it. The protocols
 /// refine `Sendable`, so a fake that records calls is an `actor` rather
@@ -38,7 +38,7 @@ public struct NotFakedError: LocalizedError, Sendable, Equatable, CustomStringCo
     public let service: String
     /// The method's base name, e.g. `"get"`.
     public let method: String
-    /// The requirement's full selector, e.g. `"get(boardId:requestOptions:)"`,
+    /// The requirement's full selector, e.g. `"get(accountId:boardId:requestOptions:)"`,
     /// when the generated body knows it.
     public let requirement: String?
 
@@ -55,7 +55,7 @@ public struct NotFakedError: LocalizedError, Sendable, Equatable, CustomStringCo
         var message = "\(service)Protocol.\(requirement) isn't faked."
         let suffix = "requestOptions:)"
         if requirement.hasSuffix(suffix) {
-            // "get(boardId:requestOptions:)" -> "get(boardId:)"
+            // "get(accountId:boardId:requestOptions:)" -> "get(accountId:boardId:)"
             message += " If you implemented \(requirement.dropLast(suffix.count))), add requestOptions _: RequestOptions"
         }
         return message

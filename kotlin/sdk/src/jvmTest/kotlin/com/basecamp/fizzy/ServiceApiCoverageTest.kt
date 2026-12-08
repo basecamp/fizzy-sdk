@@ -30,8 +30,10 @@ class ServiceApiCoverageTest {
     }
 
     private val member = Regex("""^    suspend fun (\w+)\((.*)\): (.+) =$""")
-    private val declaration = Regex("""^\s*(?:[a-z]+\s+)*(?:fun|val|var)\s""")
-    private val classFunction = Regex("""^    ((?:[a-z]+ )*)fun (\w+)\(.*""")
+    // Annotations ahead of the modifiers still make a declaration, so an
+    // annotated member falls outside the member shape and fails, not skips.
+    private val declaration = Regex("""^\s*(?:@[\w.]+(?:\([^)]*\))?\s+)*(?:[a-z]+\s+)*(?:fun|val|var)\s""")
+    private val classFunction = Regex("""^    (?:@[\w.]+(?:\([^)]*\))?\s+)*((?:[a-z]+ )*)fun (\w+)\(.*""")
 
     @Test
     fun everyInterfaceMemberIsOverriddenOnItsService() {
