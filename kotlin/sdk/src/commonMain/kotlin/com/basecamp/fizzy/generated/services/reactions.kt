@@ -6,11 +6,78 @@ import com.basecamp.fizzy.services.BaseService
 import kotlinx.serialization.json.JsonElement
 
 /**
+ * The Reactions surface as an interface, for injecting a test double.
+ *
+ * Depend on [ReactionsApi] where code should be testable without HTTP; the
+ * service on [AccountClient] implements it. Every member throws
+ * [NotImplementedError] until a fake overrides it, so a fake overrides only
+ * what its test calls.
+ *
+ * @generated from OpenAPI spec -- do not edit directly
+ */
+interface ReactionsApi {
+    /**
+     * listForComment operation
+     * @param cardNumber The card number
+     * @param commentId The comment ID
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
+     */
+    suspend fun listForComment(cardNumber: Long, commentId: String, requestOptions: RequestOptions = RequestOptions.Default): List<Reaction> =
+        throw NotImplementedError("ReactionsApi.listForComment is not faked: override it in your fake")
+
+    /**
+     * createForComment operation
+     * @param cardNumber The card number
+     * @param commentId The comment ID
+     * @param body Request body
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
+     */
+    suspend fun createForComment(cardNumber: Long, commentId: String, body: CreateCommentReactionBody, requestOptions: RequestOptions = RequestOptions.Default): Reaction =
+        throw NotImplementedError("ReactionsApi.createForComment is not faked: override it in your fake")
+
+    /**
+     * deleteForComment operation
+     * @param cardNumber The card number
+     * @param commentId The comment ID
+     * @param reactionId The reaction ID
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
+     */
+    suspend fun deleteForComment(cardNumber: Long, commentId: String, reactionId: String, requestOptions: RequestOptions = RequestOptions.Default): Unit =
+        throw NotImplementedError("ReactionsApi.deleteForComment is not faked: override it in your fake")
+
+    /**
+     * listForCard operation
+     * @param cardNumber The card number
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
+     */
+    suspend fun listForCard(cardNumber: Long, requestOptions: RequestOptions = RequestOptions.Default): List<Reaction> =
+        throw NotImplementedError("ReactionsApi.listForCard is not faked: override it in your fake")
+
+    /**
+     * createForCard operation
+     * @param cardNumber The card number
+     * @param body Request body
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
+     */
+    suspend fun createForCard(cardNumber: Long, body: CreateCardReactionBody, requestOptions: RequestOptions = RequestOptions.Default): Reaction =
+        throw NotImplementedError("ReactionsApi.createForCard is not faked: override it in your fake")
+
+    /**
+     * deleteForCard operation
+     * @param cardNumber The card number
+     * @param reactionId The reaction ID
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
+     */
+    suspend fun deleteForCard(cardNumber: Long, reactionId: String, requestOptions: RequestOptions = RequestOptions.Default): Unit =
+        throw NotImplementedError("ReactionsApi.deleteForCard is not faked: override it in your fake")
+}
+
+/**
  * Service for Reactions operations.
  *
  * @generated from OpenAPI spec -- do not edit directly
  */
-class ReactionsService(client: AccountClient) : BaseService(client) {
+class ReactionsService(client: AccountClient) : BaseService(client), ReactionsApi {
 
     /**
      * listForComment operation
@@ -18,7 +85,7 @@ class ReactionsService(client: AccountClient) : BaseService(client) {
      * @param commentId The comment ID
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun listForComment(cardNumber: Long, commentId: String, requestOptions: RequestOptions = RequestOptions.Default): List<Reaction> {
+    override suspend fun listForComment(cardNumber: Long, commentId: String, requestOptions: RequestOptions): List<Reaction> {
         val info = OperationInfo(
             service = "Reactions",
             operation = "ListCommentReactions",
@@ -41,7 +108,7 @@ class ReactionsService(client: AccountClient) : BaseService(client) {
      * @param body Request body
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun createForComment(cardNumber: Long, commentId: String, body: CreateCommentReactionBody, requestOptions: RequestOptions = RequestOptions.Default): Reaction {
+    override suspend fun createForComment(cardNumber: Long, commentId: String, body: CreateCommentReactionBody, requestOptions: RequestOptions): Reaction {
         val info = OperationInfo(
             service = "Reactions",
             operation = "CreateCommentReaction",
@@ -66,7 +133,7 @@ class ReactionsService(client: AccountClient) : BaseService(client) {
      * @param reactionId The reaction ID
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun deleteForComment(cardNumber: Long, commentId: String, reactionId: String, requestOptions: RequestOptions = RequestOptions.Default): Unit {
+    override suspend fun deleteForComment(cardNumber: Long, commentId: String, reactionId: String, requestOptions: RequestOptions): Unit {
         val info = OperationInfo(
             service = "Reactions",
             operation = "DeleteCommentReaction",
@@ -85,7 +152,7 @@ class ReactionsService(client: AccountClient) : BaseService(client) {
      * @param cardNumber The card number
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun listForCard(cardNumber: Long, requestOptions: RequestOptions = RequestOptions.Default): List<Reaction> {
+    override suspend fun listForCard(cardNumber: Long, requestOptions: RequestOptions): List<Reaction> {
         val info = OperationInfo(
             service = "Reactions",
             operation = "ListCardReactions",
@@ -107,7 +174,7 @@ class ReactionsService(client: AccountClient) : BaseService(client) {
      * @param body Request body
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun createForCard(cardNumber: Long, body: CreateCardReactionBody, requestOptions: RequestOptions = RequestOptions.Default): Reaction {
+    override suspend fun createForCard(cardNumber: Long, body: CreateCardReactionBody, requestOptions: RequestOptions): Reaction {
         val info = OperationInfo(
             service = "Reactions",
             operation = "CreateCardReaction",
@@ -131,7 +198,7 @@ class ReactionsService(client: AccountClient) : BaseService(client) {
      * @param reactionId The reaction ID
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun deleteForCard(cardNumber: Long, reactionId: String, requestOptions: RequestOptions = RequestOptions.Default): Unit {
+    override suspend fun deleteForCard(cardNumber: Long, reactionId: String, requestOptions: RequestOptions): Unit {
         val info = OperationInfo(
             service = "Reactions",
             operation = "DeleteCardReaction",

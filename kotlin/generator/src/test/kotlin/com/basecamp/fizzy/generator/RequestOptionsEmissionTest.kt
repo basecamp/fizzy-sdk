@@ -56,7 +56,10 @@ class RequestOptionsEmissionTest {
     private fun emit(vararg ops: ParsedOperation): String =
         ServiceEmitter(api).generateService(ServiceDefinition("Widgets", "WidgetsService", ops.toMutableList(), mutableSetOf()))
 
-    private val signatures = Regex("""suspend fun \w+\(([^)]*)\)""")
+    // The Api interface member declares the default; the class's override
+    // restates none (basecamp-sdk SPEC §18 "Service Test Doubles").
+    private val memberSignatures = Regex("""(?m)^    suspend fun \w+\(([^)]*)\)""")
+    private val overrideSignatures = Regex("""(?m)^    override suspend fun \w+\(([^)]*)\)""")
 
     @Test
     fun `every emitted method ends with the defaulted requestOptions parameter`() {
@@ -68,13 +71,20 @@ class RequestOptionsEmissionTest {
             op("CreateWidget", "create", httpMethod = "POST"),
             op("UploadWidget", "upload", httpMethod = "POST", bodyContentType = "octet-stream"),
         )
-        val params = signatures.findAll(out).map { it.groupValues[1] }.toList()
-        // Six operations plus the list's page sibling.
+        val params = memberSignatures.findAll(out).map { it.groupValues[1] }.toList()
+        // Six operations plus the list's page sibling, on the interface.
         assertEquals(7, params.size, out)
         for (p in params) {
             assertTrue(p.endsWith("requestOptions: RequestOptions = RequestOptions.Default"), "missing or not last: $p")
         }
+        val overrides = overrideSignatures.findAll(out).map { it.groupValues[1] }.toList()
+        // And each overridden on the class, the default left to the interface.
+        assertEquals(7, overrides.size, out)
+        for (p in overrides) {
+            assertTrue(p.endsWith("requestOptions: RequestOptions"), "missing or not last: $p")
+        }
         assertTrue(out.contains("suspend fun me(requestOptions: RequestOptions = RequestOptions.Default)"), "no leading comma when there are no other params")
+        assertTrue(out.contains("override suspend fun me(requestOptions: RequestOptions)"), "no leading comma when there are no other params")
     }
 
     @Test
@@ -89,6 +99,7 @@ class RequestOptionsEmissionTest {
         assertTrue(out.contains("return request(info, requestOptions, {"), out)
         assertTrue(out.contains("        request(info, requestOptions, {"), out)
         assertFalse(Regex("""request(Paginated|Page)?\(info, \{""").containsMatchIn(out), "an entry point call without options")
-        assertEquals(4, Regex("""@param requestOptions""").findAll(out).count())
+        // Each method's KDoc, on the interface member and on the class's override.
+        assertEquals(8, Regex("""@param requestOptions""").findAll(out).count())
     }
 }

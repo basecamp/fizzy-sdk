@@ -36,6 +36,8 @@ struct ServiceDefinition {
     var entityTypes: Set<String> = []
 
     var className: String { "\(name)Service" }
+    /// The protocol a test double conforms to (basecamp-sdk SPEC §18 "Service Test Doubles").
+    var protocolName: String { "\(name)ServiceProtocol" }
 }
 
 // MARK: - OperationId-Based Service Derivation

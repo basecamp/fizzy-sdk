@@ -57,6 +57,56 @@ struct PageSiblingGeneratorTests {
         #expect(code.components(separatedBy: "Metadata.retryConfig(for: \"ListThings\")").count - 1 == 2)
     }
 
+    /// The page sibling is part of the service protocol (basecamp-sdk SPEC §18
+    /// "Service Test Doubles"), so a test double can answer a page read: a
+    /// requirement, a `FizzyFake` body, and a convenience for each way the
+    /// class lets a caller leave defaults out.
+    @Test("The page sibling is a protocol requirement a fake can answer")
+    func siblingIsAProtocolRequirement() throws {
+        let service = ServiceDefinition(name: "Things", operations: [listThings(query: [statusParam])])
+        let code = emitService(service, schemas: schemas)
+        let protoParts = code.components(separatedBy: "public protocol ThingsServiceProtocol: Sendable {")
+        try #require(protoParts.count == 2)
+        let proto = protoParts[1].components(separatedBy: "\n}\n")[0]
+        #expect(proto.contains(
+            "    func listPage(accountId: String, options: ListPageThingOptions?, continuation: String?, requestOptions: RequestOptions) async throws -> Page<Thing>"))
+        #expect(proto.contains(
+            "    func list(accountId: String, options: ListThingOptions?, requestOptions: RequestOptions) async throws -> ListResult<Thing>"))
+
+        let fakeParts = code.components(separatedBy: "extension ThingsServiceProtocol where Self: FizzyFake {")
+        try #require(fakeParts.count == 2)
+        let fakes = fakeParts[1].components(separatedBy: "\n}\n")[0]
+        #expect(fakes.contains("""
+                public func listPage(accountId: String, options: ListPageThingOptions?, continuation: String?, requestOptions: RequestOptions) async throws -> Page<Thing> {
+                    throw NotFakedError(service: "ThingsService", method: "listPage", requirement: "listPage(accountId:options:continuation:requestOptions:)")
+            """))
+
+        let convParts = code.components(separatedBy: "extension ThingsServiceProtocol {")
+        try #require(convParts.count == 2)
+        let conveniences = convParts[1].components(separatedBy: "\n}\n")[0]
+        for (decl, forwarded) in [
+            ("listPage(accountId: String)", "listPage(accountId: accountId, options: nil, continuation: nil, requestOptions: .init())"),
+            ("listPage(accountId: String, options: ListPageThingOptions?)", "listPage(accountId: accountId, options: options, continuation: nil, requestOptions: .init())"),
+            ("listPage(accountId: String, continuation: String?)", "listPage(accountId: accountId, options: nil, continuation: continuation, requestOptions: .init())"),
+            ("listPage(accountId: String, requestOptions: RequestOptions)", "listPage(accountId: accountId, options: nil, continuation: nil, requestOptions: requestOptions)"),
+        ] {
+            #expect(conveniences.contains("""
+                    public func \(decl) async throws -> Page<Thing> {
+                        return try await \(forwarded)
+                """), "\(decl)")
+        }
+        // Seven proper subsets of three defaulted parameters for the sibling,
+        // three of two for the walk.
+        #expect(conveniences.components(separatedBy: "public func listPage(").count - 1 == 7)
+        #expect(conveniences.components(separatedBy: "public func list(").count - 1 == 3)
+        // No convenience restates a default: two that did would make
+        // `listPage(accountId:)` ambiguous on the protocol type.
+        #expect(!conveniences.contains("= nil"))
+        #expect(!conveniences.contains("= .init()"))
+        // The class conforms in a declaration of its own.
+        #expect(code.contains("extension ThingsService: ThingsServiceProtocol {}"))
+    }
+
     @Test("The sibling's options take the filters but no item cap")
     func noItemCap() throws {
         let service = ServiceDefinition(name: "Things", operations: [listThings(query: [statusParam])])

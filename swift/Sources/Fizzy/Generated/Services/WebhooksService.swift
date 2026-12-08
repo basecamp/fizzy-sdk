@@ -10,6 +10,89 @@ public struct ListWebhookDeliveriesWebhookOptions: Sendable {
 }
 
 
+/// The `WebhooksService` surface as a protocol, for injecting a test double.
+///
+/// Depend on `any WebhooksServiceProtocol` where code should be testable without
+/// HTTP; `FizzyClient.webhooks` satisfies it. A fake conforms to
+/// `FizzyFake` as well and implements only what its test calls; every other
+/// method throws `NotFakedError`.
+public protocol WebhooksServiceProtocol: Sendable {
+    func activate(accountId: String, boardId: String, webhookId: String, requestOptions: RequestOptions) async throws
+    func create(accountId: String, boardId: String, req: CreateWebhookRequest, requestOptions: RequestOptions) async throws -> Webhook
+    func delete(accountId: String, boardId: String, webhookId: String, requestOptions: RequestOptions) async throws
+    func get(accountId: String, boardId: String, webhookId: String, requestOptions: RequestOptions) async throws -> Webhook
+    func listWebhookDeliveries(accountId: String, boardId: String, webhookId: String, options: ListWebhookDeliveriesWebhookOptions?, requestOptions: RequestOptions) async throws -> ListResult<WebhookDelivery>
+    func listWebhookDeliveriesPage(accountId: String, boardId: String, webhookId: String, continuation: String?, requestOptions: RequestOptions) async throws -> Page<WebhookDelivery>
+    func list(accountId: String, boardId: String, requestOptions: RequestOptions) async throws -> [Webhook]
+    func update(accountId: String, boardId: String, webhookId: String, req: UpdateWebhookRequest, requestOptions: RequestOptions) async throws -> Webhook
+}
+
+extension WebhooksServiceProtocol {
+    public func activate(accountId: String, boardId: String, webhookId: String) async throws {
+        try await activate(accountId: accountId, boardId: boardId, webhookId: webhookId, requestOptions: .init())
+    }
+    public func create(accountId: String, boardId: String, req: CreateWebhookRequest) async throws -> Webhook {
+        return try await create(accountId: accountId, boardId: boardId, req: req, requestOptions: .init())
+    }
+    public func delete(accountId: String, boardId: String, webhookId: String) async throws {
+        try await delete(accountId: accountId, boardId: boardId, webhookId: webhookId, requestOptions: .init())
+    }
+    public func get(accountId: String, boardId: String, webhookId: String) async throws -> Webhook {
+        return try await get(accountId: accountId, boardId: boardId, webhookId: webhookId, requestOptions: .init())
+    }
+    public func listWebhookDeliveries(accountId: String, boardId: String, webhookId: String) async throws -> ListResult<WebhookDelivery> {
+        return try await listWebhookDeliveries(accountId: accountId, boardId: boardId, webhookId: webhookId, options: nil, requestOptions: .init())
+    }
+    public func listWebhookDeliveries(accountId: String, boardId: String, webhookId: String, options: ListWebhookDeliveriesWebhookOptions?) async throws -> ListResult<WebhookDelivery> {
+        return try await listWebhookDeliveries(accountId: accountId, boardId: boardId, webhookId: webhookId, options: options, requestOptions: .init())
+    }
+    public func listWebhookDeliveries(accountId: String, boardId: String, webhookId: String, requestOptions: RequestOptions) async throws -> ListResult<WebhookDelivery> {
+        return try await listWebhookDeliveries(accountId: accountId, boardId: boardId, webhookId: webhookId, options: nil, requestOptions: requestOptions)
+    }
+    public func listWebhookDeliveriesPage(accountId: String, boardId: String, webhookId: String) async throws -> Page<WebhookDelivery> {
+        return try await listWebhookDeliveriesPage(accountId: accountId, boardId: boardId, webhookId: webhookId, continuation: nil, requestOptions: .init())
+    }
+    public func listWebhookDeliveriesPage(accountId: String, boardId: String, webhookId: String, continuation: String?) async throws -> Page<WebhookDelivery> {
+        return try await listWebhookDeliveriesPage(accountId: accountId, boardId: boardId, webhookId: webhookId, continuation: continuation, requestOptions: .init())
+    }
+    public func listWebhookDeliveriesPage(accountId: String, boardId: String, webhookId: String, requestOptions: RequestOptions) async throws -> Page<WebhookDelivery> {
+        return try await listWebhookDeliveriesPage(accountId: accountId, boardId: boardId, webhookId: webhookId, continuation: nil, requestOptions: requestOptions)
+    }
+    public func list(accountId: String, boardId: String) async throws -> [Webhook] {
+        return try await list(accountId: accountId, boardId: boardId, requestOptions: .init())
+    }
+    public func update(accountId: String, boardId: String, webhookId: String, req: UpdateWebhookRequest) async throws -> Webhook {
+        return try await update(accountId: accountId, boardId: boardId, webhookId: webhookId, req: req, requestOptions: .init())
+    }
+}
+
+extension WebhooksServiceProtocol where Self: FizzyFake {
+    public func activate(accountId: String, boardId: String, webhookId: String, requestOptions: RequestOptions) async throws {
+        throw NotFakedError(service: "WebhooksService", method: "activate", requirement: "activate(accountId:boardId:webhookId:requestOptions:)")
+    }
+    public func create(accountId: String, boardId: String, req: CreateWebhookRequest, requestOptions: RequestOptions) async throws -> Webhook {
+        throw NotFakedError(service: "WebhooksService", method: "create", requirement: "create(accountId:boardId:req:requestOptions:)")
+    }
+    public func delete(accountId: String, boardId: String, webhookId: String, requestOptions: RequestOptions) async throws {
+        throw NotFakedError(service: "WebhooksService", method: "delete", requirement: "delete(accountId:boardId:webhookId:requestOptions:)")
+    }
+    public func get(accountId: String, boardId: String, webhookId: String, requestOptions: RequestOptions) async throws -> Webhook {
+        throw NotFakedError(service: "WebhooksService", method: "get", requirement: "get(accountId:boardId:webhookId:requestOptions:)")
+    }
+    public func listWebhookDeliveries(accountId: String, boardId: String, webhookId: String, options: ListWebhookDeliveriesWebhookOptions?, requestOptions: RequestOptions) async throws -> ListResult<WebhookDelivery> {
+        throw NotFakedError(service: "WebhooksService", method: "listWebhookDeliveries", requirement: "listWebhookDeliveries(accountId:boardId:webhookId:options:requestOptions:)")
+    }
+    public func listWebhookDeliveriesPage(accountId: String, boardId: String, webhookId: String, continuation: String?, requestOptions: RequestOptions) async throws -> Page<WebhookDelivery> {
+        throw NotFakedError(service: "WebhooksService", method: "listWebhookDeliveriesPage", requirement: "listWebhookDeliveriesPage(accountId:boardId:webhookId:continuation:requestOptions:)")
+    }
+    public func list(accountId: String, boardId: String, requestOptions: RequestOptions) async throws -> [Webhook] {
+        throw NotFakedError(service: "WebhooksService", method: "list", requirement: "list(accountId:boardId:requestOptions:)")
+    }
+    public func update(accountId: String, boardId: String, webhookId: String, req: UpdateWebhookRequest, requestOptions: RequestOptions) async throws -> Webhook {
+        throw NotFakedError(service: "WebhooksService", method: "update", requirement: "update(accountId:boardId:webhookId:req:requestOptions:)")
+    }
+}
+
 public final class WebhooksService: BaseService, @unchecked Sendable {
     public func activate(accountId: String, boardId: String, webhookId: String, requestOptions: RequestOptions = .init()) async throws {
         try await requestVoid(
@@ -103,3 +186,5 @@ public final class WebhooksService: BaseService, @unchecked Sendable {
         )
     }
 }
+
+extension WebhooksService: WebhooksServiceProtocol {}

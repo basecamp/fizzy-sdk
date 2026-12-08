@@ -6,18 +6,112 @@ import com.basecamp.fizzy.services.BaseService
 import kotlinx.serialization.json.JsonElement
 
 /**
+ * The Webhooks surface as an interface, for injecting a test double.
+ *
+ * Depend on [WebhooksApi] where code should be testable without HTTP; the
+ * service on [AccountClient] implements it. Every member throws
+ * [NotImplementedError] until a fake overrides it, so a fake overrides only
+ * what its test calls.
+ *
+ * @generated from OpenAPI spec -- do not edit directly
+ */
+interface WebhooksApi {
+    /**
+     * Lists the board's webhooks. Fizzy pages this list (a Link header with rel="next"); this operation returns the first page.
+     * @param boardId The board ID
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
+     */
+    suspend fun list(boardId: String, requestOptions: RequestOptions = RequestOptions.Default): List<Webhook> =
+        throw NotImplementedError("WebhooksApi.list is not faked: override it in your fake")
+
+    /**
+     * create operation
+     * @param boardId The board ID
+     * @param body Request body
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
+     */
+    suspend fun create(boardId: String, body: CreateWebhookBody, requestOptions: RequestOptions = RequestOptions.Default): Webhook =
+        throw NotImplementedError("WebhooksApi.create is not faked: override it in your fake")
+
+    /**
+     * get operation
+     * @param boardId The board ID
+     * @param webhookId The webhook ID
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
+     */
+    suspend fun get(boardId: String, webhookId: String, requestOptions: RequestOptions = RequestOptions.Default): Webhook =
+        throw NotImplementedError("WebhooksApi.get is not faked: override it in your fake")
+
+    /**
+     * Updates a webhook's name or subscribed actions. Send at least one: the controller expects a `webhook` object, so an empty body is a 400. The URL can't change after creation; delete the webhook and create a new one.
+     * @param boardId The board ID
+     * @param webhookId The webhook ID
+     * @param body Request body
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
+     */
+    suspend fun update(boardId: String, webhookId: String, body: UpdateWebhookBody, requestOptions: RequestOptions = RequestOptions.Default): Webhook =
+        throw NotImplementedError("WebhooksApi.update is not faked: override it in your fake")
+
+    /**
+     * delete operation
+     * @param boardId The board ID
+     * @param webhookId The webhook ID
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
+     */
+    suspend fun delete(boardId: String, webhookId: String, requestOptions: RequestOptions = RequestOptions.Default): Unit =
+        throw NotImplementedError("WebhooksApi.delete is not faked: override it in your fake")
+
+    /**
+     * activate operation
+     * @param boardId The board ID
+     * @param webhookId The webhook ID
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
+     */
+    suspend fun activate(boardId: String, webhookId: String, requestOptions: RequestOptions = RequestOptions.Default): Unit =
+        throw NotImplementedError("WebhooksApi.activate is not faked: override it in your fake")
+
+    /**
+     * listWebhookDeliveries operation
+     * @param boardId The board ID
+     * @param webhookId The webhook ID
+     * @param options Optional query parameters and pagination control
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
+     */
+    suspend fun listWebhookDeliveries(boardId: String, webhookId: String, options: PaginationOptions? = null, requestOptions: RequestOptions = RequestOptions.Default): ListResult<WebhookDelivery> =
+        throw NotImplementedError("WebhooksApi.listWebhookDeliveries is not faked: override it in your fake")
+
+    /**
+     * listWebhookDeliveries operation -- one page.
+     *
+     * Sends exactly one request and returns that page's items with the
+     * continuation for the next page; [listWebhookDeliveries] walks every page instead.
+     * @param boardId The board ID
+     * @param webhookId The webhook ID
+     * @param continuation The [Page.next] of a previous page of this operation, or null or
+     *   empty for the first page. When given, it is fetched verbatim. Refused with
+     *   [FizzyException.Usage] before any request unless it is
+     *   an absolute URL on the configured base URL's origin whose path is the one
+     *   this call's path parameters build: a continuation saved from another list,
+     *   operation or account is refused, not read as this one.
+     * @param requestOptions Per-call options carried to the transport on the request this call makes
+     */
+    suspend fun listWebhookDeliveriesPage(boardId: String, webhookId: String, continuation: String? = null, requestOptions: RequestOptions = RequestOptions.Default): Page<WebhookDelivery> =
+        throw NotImplementedError("WebhooksApi.listWebhookDeliveriesPage is not faked: override it in your fake")
+}
+
+/**
  * Service for Webhooks operations.
  *
  * @generated from OpenAPI spec -- do not edit directly
  */
-class WebhooksService(client: AccountClient) : BaseService(client) {
+class WebhooksService(client: AccountClient) : BaseService(client), WebhooksApi {
 
     /**
      * Lists the board's webhooks. Fizzy pages this list (a Link header with rel="next"); this operation returns the first page.
      * @param boardId The board ID
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun list(boardId: String, requestOptions: RequestOptions = RequestOptions.Default): List<Webhook> {
+    override suspend fun list(boardId: String, requestOptions: RequestOptions): List<Webhook> {
         val info = OperationInfo(
             service = "Webhooks",
             operation = "ListWebhooks",
@@ -39,7 +133,7 @@ class WebhooksService(client: AccountClient) : BaseService(client) {
      * @param body Request body
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun create(boardId: String, body: CreateWebhookBody, requestOptions: RequestOptions = RequestOptions.Default): Webhook {
+    override suspend fun create(boardId: String, body: CreateWebhookBody, requestOptions: RequestOptions): Webhook {
         val info = OperationInfo(
             service = "Webhooks",
             operation = "CreateWebhook",
@@ -65,7 +159,7 @@ class WebhooksService(client: AccountClient) : BaseService(client) {
      * @param webhookId The webhook ID
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun get(boardId: String, webhookId: String, requestOptions: RequestOptions = RequestOptions.Default): Webhook {
+    override suspend fun get(boardId: String, webhookId: String, requestOptions: RequestOptions): Webhook {
         val info = OperationInfo(
             service = "Webhooks",
             operation = "GetWebhook",
@@ -88,7 +182,7 @@ class WebhooksService(client: AccountClient) : BaseService(client) {
      * @param body Request body
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun update(boardId: String, webhookId: String, body: UpdateWebhookBody, requestOptions: RequestOptions = RequestOptions.Default): Webhook {
+    override suspend fun update(boardId: String, webhookId: String, body: UpdateWebhookBody, requestOptions: RequestOptions): Webhook {
         val info = OperationInfo(
             service = "Webhooks",
             operation = "UpdateWebhook",
@@ -113,7 +207,7 @@ class WebhooksService(client: AccountClient) : BaseService(client) {
      * @param webhookId The webhook ID
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun delete(boardId: String, webhookId: String, requestOptions: RequestOptions = RequestOptions.Default): Unit {
+    override suspend fun delete(boardId: String, webhookId: String, requestOptions: RequestOptions): Unit {
         val info = OperationInfo(
             service = "Webhooks",
             operation = "DeleteWebhook",
@@ -133,7 +227,7 @@ class WebhooksService(client: AccountClient) : BaseService(client) {
      * @param webhookId The webhook ID
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun activate(boardId: String, webhookId: String, requestOptions: RequestOptions = RequestOptions.Default): Unit {
+    override suspend fun activate(boardId: String, webhookId: String, requestOptions: RequestOptions): Unit {
         val info = OperationInfo(
             service = "Webhooks",
             operation = "ActivateWebhook",
@@ -154,7 +248,7 @@ class WebhooksService(client: AccountClient) : BaseService(client) {
      * @param options Optional query parameters and pagination control
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun listWebhookDeliveries(boardId: String, webhookId: String, options: PaginationOptions? = null, requestOptions: RequestOptions = RequestOptions.Default): ListResult<WebhookDelivery> {
+    override suspend fun listWebhookDeliveries(boardId: String, webhookId: String, options: PaginationOptions?, requestOptions: RequestOptions): ListResult<WebhookDelivery> {
         val info = OperationInfo(
             service = "Webhooks",
             operation = "ListWebhookDeliveries",
@@ -185,7 +279,7 @@ class WebhooksService(client: AccountClient) : BaseService(client) {
      *   operation or account is refused, not read as this one.
      * @param requestOptions Per-call options carried to the transport on the request this call makes
      */
-    suspend fun listWebhookDeliveriesPage(boardId: String, webhookId: String, continuation: String? = null, requestOptions: RequestOptions = RequestOptions.Default): Page<WebhookDelivery> {
+    override suspend fun listWebhookDeliveriesPage(boardId: String, webhookId: String, continuation: String?, requestOptions: RequestOptions): Page<WebhookDelivery> {
         val info = OperationInfo(
             service = "Webhooks",
             operation = "ListWebhookDeliveries",

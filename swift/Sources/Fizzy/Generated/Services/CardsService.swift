@@ -159,6 +159,386 @@ public struct SearchCardOptions: Sendable {
 }
 
 
+/// The `CardsService` surface as a protocol, for injecting a test double.
+///
+/// Depend on `any CardsServiceProtocol` where code should be testable without
+/// HTTP; `FizzyClient.cards` satisfies it. A fake conforms to
+/// `FizzyFake` as well and implements only what its test calls; every other
+/// method throws `NotFakedError`.
+public protocol CardsServiceProtocol: Sendable {
+    func assign(accountId: String, cardNumber: Int, req: AssignCardRequest, requestOptions: RequestOptions) async throws
+    func close(accountId: String, cardNumber: Int, requestOptions: RequestOptions) async throws
+    func create(accountId: String, req: CreateCardRequest, requestOptions: RequestOptions) async throws -> Card
+    func delete(accountId: String, cardNumber: Int, requestOptions: RequestOptions) async throws
+    func deleteImage(accountId: String, cardNumber: Int, requestOptions: RequestOptions) async throws
+    func get(accountId: String, cardNumber: Int, requestOptions: RequestOptions) async throws -> Card
+    func gold(accountId: String, cardNumber: Int, requestOptions: RequestOptions) async throws
+    func listActivities(accountId: String, options: ListActivitiesCardOptions?, requestOptions: RequestOptions) async throws -> ListResult<Activity>
+    func listActivitiesPage(accountId: String, options: ListActivitiesPageCardOptions?, continuation: String?, requestOptions: RequestOptions) async throws -> Page<Activity>
+    func list(accountId: String, options: ListCardOptions?, requestOptions: RequestOptions) async throws -> ListResult<Card>
+    func listPage(accountId: String, options: ListPageCardOptions?, continuation: String?, requestOptions: RequestOptions) async throws -> Page<Card>
+    func listClosedCards(accountId: String, boardId: String, options: ListClosedCardsCardOptions?, requestOptions: RequestOptions) async throws -> ListResult<Card>
+    func listClosedCardsPage(accountId: String, boardId: String, continuation: String?, requestOptions: RequestOptions) async throws -> Page<Card>
+    func listColumnCards(accountId: String, boardId: String, columnId: String, options: ListColumnCardsCardOptions?, requestOptions: RequestOptions) async throws -> ListResult<Card>
+    func listColumnCardsPage(accountId: String, boardId: String, columnId: String, continuation: String?, requestOptions: RequestOptions) async throws -> Page<Card>
+    func listPostponedCards(accountId: String, boardId: String, options: ListPostponedCardsCardOptions?, requestOptions: RequestOptions) async throws -> ListResult<Card>
+    func listPostponedCardsPage(accountId: String, boardId: String, continuation: String?, requestOptions: RequestOptions) async throws -> Page<Card>
+    func listStreamCards(accountId: String, boardId: String, options: ListStreamCardsCardOptions?, requestOptions: RequestOptions) async throws -> ListResult<Card>
+    func listStreamCardsPage(accountId: String, boardId: String, continuation: String?, requestOptions: RequestOptions) async throws -> Page<Card>
+    func move(accountId: String, cardNumber: Int, req: MoveCardRequest, requestOptions: RequestOptions) async throws -> Card
+    func pin(accountId: String, cardNumber: Int, requestOptions: RequestOptions) async throws
+    func postpone(accountId: String, cardNumber: Int, requestOptions: RequestOptions) async throws
+    func publishCard(accountId: String, cardNumber: Int, requestOptions: RequestOptions) async throws
+    func reopen(accountId: String, cardNumber: Int, requestOptions: RequestOptions) async throws
+    func search(accountId: String, q: String, options: SearchCardOptions?, requestOptions: RequestOptions) async throws -> ListResult<Card>
+    func searchPage(accountId: String, q: String?, continuation: String?, requestOptions: RequestOptions) async throws -> Page<Card>
+    func selfAssign(accountId: String, cardNumber: Int, requestOptions: RequestOptions) async throws
+    func tag(accountId: String, cardNumber: Int, req: TagCardRequest, requestOptions: RequestOptions) async throws
+    func triage(accountId: String, cardNumber: Int, req: TriageCardRequest, requestOptions: RequestOptions) async throws
+    func untriage(accountId: String, cardNumber: Int, requestOptions: RequestOptions) async throws
+    func ungold(accountId: String, cardNumber: Int, requestOptions: RequestOptions) async throws
+    func unpin(accountId: String, cardNumber: Int, requestOptions: RequestOptions) async throws
+    func unwatch(accountId: String, cardNumber: Int, requestOptions: RequestOptions) async throws
+    func update(accountId: String, cardNumber: Int, req: UpdateCardRequest, requestOptions: RequestOptions) async throws -> Card
+    func watch(accountId: String, cardNumber: Int, requestOptions: RequestOptions) async throws
+}
+
+extension CardsServiceProtocol {
+    public func assign(accountId: String, cardNumber: Int, req: AssignCardRequest) async throws {
+        try await assign(accountId: accountId, cardNumber: cardNumber, req: req, requestOptions: .init())
+    }
+    public func close(accountId: String, cardNumber: Int) async throws {
+        try await close(accountId: accountId, cardNumber: cardNumber, requestOptions: .init())
+    }
+    public func create(accountId: String, req: CreateCardRequest) async throws -> Card {
+        return try await create(accountId: accountId, req: req, requestOptions: .init())
+    }
+    public func delete(accountId: String, cardNumber: Int) async throws {
+        try await delete(accountId: accountId, cardNumber: cardNumber, requestOptions: .init())
+    }
+    public func deleteImage(accountId: String, cardNumber: Int) async throws {
+        try await deleteImage(accountId: accountId, cardNumber: cardNumber, requestOptions: .init())
+    }
+    public func get(accountId: String, cardNumber: Int) async throws -> Card {
+        return try await get(accountId: accountId, cardNumber: cardNumber, requestOptions: .init())
+    }
+    public func gold(accountId: String, cardNumber: Int) async throws {
+        try await gold(accountId: accountId, cardNumber: cardNumber, requestOptions: .init())
+    }
+    public func listActivities(accountId: String) async throws -> ListResult<Activity> {
+        return try await listActivities(accountId: accountId, options: nil, requestOptions: .init())
+    }
+    public func listActivities(accountId: String, options: ListActivitiesCardOptions?) async throws -> ListResult<Activity> {
+        return try await listActivities(accountId: accountId, options: options, requestOptions: .init())
+    }
+    public func listActivities(accountId: String, requestOptions: RequestOptions) async throws -> ListResult<Activity> {
+        return try await listActivities(accountId: accountId, options: nil, requestOptions: requestOptions)
+    }
+    public func listActivitiesPage(accountId: String) async throws -> Page<Activity> {
+        return try await listActivitiesPage(accountId: accountId, options: nil, continuation: nil, requestOptions: .init())
+    }
+    public func listActivitiesPage(accountId: String, options: ListActivitiesPageCardOptions?) async throws -> Page<Activity> {
+        return try await listActivitiesPage(accountId: accountId, options: options, continuation: nil, requestOptions: .init())
+    }
+    public func listActivitiesPage(accountId: String, continuation: String?) async throws -> Page<Activity> {
+        return try await listActivitiesPage(accountId: accountId, options: nil, continuation: continuation, requestOptions: .init())
+    }
+    public func listActivitiesPage(accountId: String, options: ListActivitiesPageCardOptions?, continuation: String?) async throws -> Page<Activity> {
+        return try await listActivitiesPage(accountId: accountId, options: options, continuation: continuation, requestOptions: .init())
+    }
+    public func listActivitiesPage(accountId: String, requestOptions: RequestOptions) async throws -> Page<Activity> {
+        return try await listActivitiesPage(accountId: accountId, options: nil, continuation: nil, requestOptions: requestOptions)
+    }
+    public func listActivitiesPage(accountId: String, options: ListActivitiesPageCardOptions?, requestOptions: RequestOptions) async throws -> Page<Activity> {
+        return try await listActivitiesPage(accountId: accountId, options: options, continuation: nil, requestOptions: requestOptions)
+    }
+    public func listActivitiesPage(accountId: String, continuation: String?, requestOptions: RequestOptions) async throws -> Page<Activity> {
+        return try await listActivitiesPage(accountId: accountId, options: nil, continuation: continuation, requestOptions: requestOptions)
+    }
+    public func list(accountId: String) async throws -> ListResult<Card> {
+        return try await list(accountId: accountId, options: nil, requestOptions: .init())
+    }
+    public func list(accountId: String, options: ListCardOptions?) async throws -> ListResult<Card> {
+        return try await list(accountId: accountId, options: options, requestOptions: .init())
+    }
+    public func list(accountId: String, requestOptions: RequestOptions) async throws -> ListResult<Card> {
+        return try await list(accountId: accountId, options: nil, requestOptions: requestOptions)
+    }
+    public func listPage(accountId: String) async throws -> Page<Card> {
+        return try await listPage(accountId: accountId, options: nil, continuation: nil, requestOptions: .init())
+    }
+    public func listPage(accountId: String, options: ListPageCardOptions?) async throws -> Page<Card> {
+        return try await listPage(accountId: accountId, options: options, continuation: nil, requestOptions: .init())
+    }
+    public func listPage(accountId: String, continuation: String?) async throws -> Page<Card> {
+        return try await listPage(accountId: accountId, options: nil, continuation: continuation, requestOptions: .init())
+    }
+    public func listPage(accountId: String, options: ListPageCardOptions?, continuation: String?) async throws -> Page<Card> {
+        return try await listPage(accountId: accountId, options: options, continuation: continuation, requestOptions: .init())
+    }
+    public func listPage(accountId: String, requestOptions: RequestOptions) async throws -> Page<Card> {
+        return try await listPage(accountId: accountId, options: nil, continuation: nil, requestOptions: requestOptions)
+    }
+    public func listPage(accountId: String, options: ListPageCardOptions?, requestOptions: RequestOptions) async throws -> Page<Card> {
+        return try await listPage(accountId: accountId, options: options, continuation: nil, requestOptions: requestOptions)
+    }
+    public func listPage(accountId: String, continuation: String?, requestOptions: RequestOptions) async throws -> Page<Card> {
+        return try await listPage(accountId: accountId, options: nil, continuation: continuation, requestOptions: requestOptions)
+    }
+    public func listClosedCards(accountId: String, boardId: String) async throws -> ListResult<Card> {
+        return try await listClosedCards(accountId: accountId, boardId: boardId, options: nil, requestOptions: .init())
+    }
+    public func listClosedCards(accountId: String, boardId: String, options: ListClosedCardsCardOptions?) async throws -> ListResult<Card> {
+        return try await listClosedCards(accountId: accountId, boardId: boardId, options: options, requestOptions: .init())
+    }
+    public func listClosedCards(accountId: String, boardId: String, requestOptions: RequestOptions) async throws -> ListResult<Card> {
+        return try await listClosedCards(accountId: accountId, boardId: boardId, options: nil, requestOptions: requestOptions)
+    }
+    public func listClosedCardsPage(accountId: String, boardId: String) async throws -> Page<Card> {
+        return try await listClosedCardsPage(accountId: accountId, boardId: boardId, continuation: nil, requestOptions: .init())
+    }
+    public func listClosedCardsPage(accountId: String, boardId: String, continuation: String?) async throws -> Page<Card> {
+        return try await listClosedCardsPage(accountId: accountId, boardId: boardId, continuation: continuation, requestOptions: .init())
+    }
+    public func listClosedCardsPage(accountId: String, boardId: String, requestOptions: RequestOptions) async throws -> Page<Card> {
+        return try await listClosedCardsPage(accountId: accountId, boardId: boardId, continuation: nil, requestOptions: requestOptions)
+    }
+    public func listColumnCards(accountId: String, boardId: String, columnId: String) async throws -> ListResult<Card> {
+        return try await listColumnCards(accountId: accountId, boardId: boardId, columnId: columnId, options: nil, requestOptions: .init())
+    }
+    public func listColumnCards(accountId: String, boardId: String, columnId: String, options: ListColumnCardsCardOptions?) async throws -> ListResult<Card> {
+        return try await listColumnCards(accountId: accountId, boardId: boardId, columnId: columnId, options: options, requestOptions: .init())
+    }
+    public func listColumnCards(accountId: String, boardId: String, columnId: String, requestOptions: RequestOptions) async throws -> ListResult<Card> {
+        return try await listColumnCards(accountId: accountId, boardId: boardId, columnId: columnId, options: nil, requestOptions: requestOptions)
+    }
+    public func listColumnCardsPage(accountId: String, boardId: String, columnId: String) async throws -> Page<Card> {
+        return try await listColumnCardsPage(accountId: accountId, boardId: boardId, columnId: columnId, continuation: nil, requestOptions: .init())
+    }
+    public func listColumnCardsPage(accountId: String, boardId: String, columnId: String, continuation: String?) async throws -> Page<Card> {
+        return try await listColumnCardsPage(accountId: accountId, boardId: boardId, columnId: columnId, continuation: continuation, requestOptions: .init())
+    }
+    public func listColumnCardsPage(accountId: String, boardId: String, columnId: String, requestOptions: RequestOptions) async throws -> Page<Card> {
+        return try await listColumnCardsPage(accountId: accountId, boardId: boardId, columnId: columnId, continuation: nil, requestOptions: requestOptions)
+    }
+    public func listPostponedCards(accountId: String, boardId: String) async throws -> ListResult<Card> {
+        return try await listPostponedCards(accountId: accountId, boardId: boardId, options: nil, requestOptions: .init())
+    }
+    public func listPostponedCards(accountId: String, boardId: String, options: ListPostponedCardsCardOptions?) async throws -> ListResult<Card> {
+        return try await listPostponedCards(accountId: accountId, boardId: boardId, options: options, requestOptions: .init())
+    }
+    public func listPostponedCards(accountId: String, boardId: String, requestOptions: RequestOptions) async throws -> ListResult<Card> {
+        return try await listPostponedCards(accountId: accountId, boardId: boardId, options: nil, requestOptions: requestOptions)
+    }
+    public func listPostponedCardsPage(accountId: String, boardId: String) async throws -> Page<Card> {
+        return try await listPostponedCardsPage(accountId: accountId, boardId: boardId, continuation: nil, requestOptions: .init())
+    }
+    public func listPostponedCardsPage(accountId: String, boardId: String, continuation: String?) async throws -> Page<Card> {
+        return try await listPostponedCardsPage(accountId: accountId, boardId: boardId, continuation: continuation, requestOptions: .init())
+    }
+    public func listPostponedCardsPage(accountId: String, boardId: String, requestOptions: RequestOptions) async throws -> Page<Card> {
+        return try await listPostponedCardsPage(accountId: accountId, boardId: boardId, continuation: nil, requestOptions: requestOptions)
+    }
+    public func listStreamCards(accountId: String, boardId: String) async throws -> ListResult<Card> {
+        return try await listStreamCards(accountId: accountId, boardId: boardId, options: nil, requestOptions: .init())
+    }
+    public func listStreamCards(accountId: String, boardId: String, options: ListStreamCardsCardOptions?) async throws -> ListResult<Card> {
+        return try await listStreamCards(accountId: accountId, boardId: boardId, options: options, requestOptions: .init())
+    }
+    public func listStreamCards(accountId: String, boardId: String, requestOptions: RequestOptions) async throws -> ListResult<Card> {
+        return try await listStreamCards(accountId: accountId, boardId: boardId, options: nil, requestOptions: requestOptions)
+    }
+    public func listStreamCardsPage(accountId: String, boardId: String) async throws -> Page<Card> {
+        return try await listStreamCardsPage(accountId: accountId, boardId: boardId, continuation: nil, requestOptions: .init())
+    }
+    public func listStreamCardsPage(accountId: String, boardId: String, continuation: String?) async throws -> Page<Card> {
+        return try await listStreamCardsPage(accountId: accountId, boardId: boardId, continuation: continuation, requestOptions: .init())
+    }
+    public func listStreamCardsPage(accountId: String, boardId: String, requestOptions: RequestOptions) async throws -> Page<Card> {
+        return try await listStreamCardsPage(accountId: accountId, boardId: boardId, continuation: nil, requestOptions: requestOptions)
+    }
+    public func move(accountId: String, cardNumber: Int, req: MoveCardRequest) async throws -> Card {
+        return try await move(accountId: accountId, cardNumber: cardNumber, req: req, requestOptions: .init())
+    }
+    public func pin(accountId: String, cardNumber: Int) async throws {
+        try await pin(accountId: accountId, cardNumber: cardNumber, requestOptions: .init())
+    }
+    public func postpone(accountId: String, cardNumber: Int) async throws {
+        try await postpone(accountId: accountId, cardNumber: cardNumber, requestOptions: .init())
+    }
+    public func publishCard(accountId: String, cardNumber: Int) async throws {
+        try await publishCard(accountId: accountId, cardNumber: cardNumber, requestOptions: .init())
+    }
+    public func reopen(accountId: String, cardNumber: Int) async throws {
+        try await reopen(accountId: accountId, cardNumber: cardNumber, requestOptions: .init())
+    }
+    public func search(accountId: String, q: String) async throws -> ListResult<Card> {
+        return try await search(accountId: accountId, q: q, options: nil, requestOptions: .init())
+    }
+    public func search(accountId: String, q: String, options: SearchCardOptions?) async throws -> ListResult<Card> {
+        return try await search(accountId: accountId, q: q, options: options, requestOptions: .init())
+    }
+    public func search(accountId: String, q: String, requestOptions: RequestOptions) async throws -> ListResult<Card> {
+        return try await search(accountId: accountId, q: q, options: nil, requestOptions: requestOptions)
+    }
+    public func searchPage(accountId: String) async throws -> Page<Card> {
+        return try await searchPage(accountId: accountId, q: nil, continuation: nil, requestOptions: .init())
+    }
+    public func searchPage(accountId: String, q: String?) async throws -> Page<Card> {
+        return try await searchPage(accountId: accountId, q: q, continuation: nil, requestOptions: .init())
+    }
+    public func searchPage(accountId: String, continuation: String?) async throws -> Page<Card> {
+        return try await searchPage(accountId: accountId, q: nil, continuation: continuation, requestOptions: .init())
+    }
+    public func searchPage(accountId: String, q: String?, continuation: String?) async throws -> Page<Card> {
+        return try await searchPage(accountId: accountId, q: q, continuation: continuation, requestOptions: .init())
+    }
+    public func searchPage(accountId: String, requestOptions: RequestOptions) async throws -> Page<Card> {
+        return try await searchPage(accountId: accountId, q: nil, continuation: nil, requestOptions: requestOptions)
+    }
+    public func searchPage(accountId: String, q: String?, requestOptions: RequestOptions) async throws -> Page<Card> {
+        return try await searchPage(accountId: accountId, q: q, continuation: nil, requestOptions: requestOptions)
+    }
+    public func searchPage(accountId: String, continuation: String?, requestOptions: RequestOptions) async throws -> Page<Card> {
+        return try await searchPage(accountId: accountId, q: nil, continuation: continuation, requestOptions: requestOptions)
+    }
+    public func selfAssign(accountId: String, cardNumber: Int) async throws {
+        try await selfAssign(accountId: accountId, cardNumber: cardNumber, requestOptions: .init())
+    }
+    public func tag(accountId: String, cardNumber: Int, req: TagCardRequest) async throws {
+        try await tag(accountId: accountId, cardNumber: cardNumber, req: req, requestOptions: .init())
+    }
+    public func triage(accountId: String, cardNumber: Int, req: TriageCardRequest) async throws {
+        try await triage(accountId: accountId, cardNumber: cardNumber, req: req, requestOptions: .init())
+    }
+    public func untriage(accountId: String, cardNumber: Int) async throws {
+        try await untriage(accountId: accountId, cardNumber: cardNumber, requestOptions: .init())
+    }
+    public func ungold(accountId: String, cardNumber: Int) async throws {
+        try await ungold(accountId: accountId, cardNumber: cardNumber, requestOptions: .init())
+    }
+    public func unpin(accountId: String, cardNumber: Int) async throws {
+        try await unpin(accountId: accountId, cardNumber: cardNumber, requestOptions: .init())
+    }
+    public func unwatch(accountId: String, cardNumber: Int) async throws {
+        try await unwatch(accountId: accountId, cardNumber: cardNumber, requestOptions: .init())
+    }
+    public func update(accountId: String, cardNumber: Int, req: UpdateCardRequest) async throws -> Card {
+        return try await update(accountId: accountId, cardNumber: cardNumber, req: req, requestOptions: .init())
+    }
+    public func watch(accountId: String, cardNumber: Int) async throws {
+        try await watch(accountId: accountId, cardNumber: cardNumber, requestOptions: .init())
+    }
+}
+
+extension CardsServiceProtocol where Self: FizzyFake {
+    public func assign(accountId: String, cardNumber: Int, req: AssignCardRequest, requestOptions: RequestOptions) async throws {
+        throw NotFakedError(service: "CardsService", method: "assign", requirement: "assign(accountId:cardNumber:req:requestOptions:)")
+    }
+    public func close(accountId: String, cardNumber: Int, requestOptions: RequestOptions) async throws {
+        throw NotFakedError(service: "CardsService", method: "close", requirement: "close(accountId:cardNumber:requestOptions:)")
+    }
+    public func create(accountId: String, req: CreateCardRequest, requestOptions: RequestOptions) async throws -> Card {
+        throw NotFakedError(service: "CardsService", method: "create", requirement: "create(accountId:req:requestOptions:)")
+    }
+    public func delete(accountId: String, cardNumber: Int, requestOptions: RequestOptions) async throws {
+        throw NotFakedError(service: "CardsService", method: "delete", requirement: "delete(accountId:cardNumber:requestOptions:)")
+    }
+    public func deleteImage(accountId: String, cardNumber: Int, requestOptions: RequestOptions) async throws {
+        throw NotFakedError(service: "CardsService", method: "deleteImage", requirement: "deleteImage(accountId:cardNumber:requestOptions:)")
+    }
+    public func get(accountId: String, cardNumber: Int, requestOptions: RequestOptions) async throws -> Card {
+        throw NotFakedError(service: "CardsService", method: "get", requirement: "get(accountId:cardNumber:requestOptions:)")
+    }
+    public func gold(accountId: String, cardNumber: Int, requestOptions: RequestOptions) async throws {
+        throw NotFakedError(service: "CardsService", method: "gold", requirement: "gold(accountId:cardNumber:requestOptions:)")
+    }
+    public func listActivities(accountId: String, options: ListActivitiesCardOptions?, requestOptions: RequestOptions) async throws -> ListResult<Activity> {
+        throw NotFakedError(service: "CardsService", method: "listActivities", requirement: "listActivities(accountId:options:requestOptions:)")
+    }
+    public func listActivitiesPage(accountId: String, options: ListActivitiesPageCardOptions?, continuation: String?, requestOptions: RequestOptions) async throws -> Page<Activity> {
+        throw NotFakedError(service: "CardsService", method: "listActivitiesPage", requirement: "listActivitiesPage(accountId:options:continuation:requestOptions:)")
+    }
+    public func list(accountId: String, options: ListCardOptions?, requestOptions: RequestOptions) async throws -> ListResult<Card> {
+        throw NotFakedError(service: "CardsService", method: "list", requirement: "list(accountId:options:requestOptions:)")
+    }
+    public func listPage(accountId: String, options: ListPageCardOptions?, continuation: String?, requestOptions: RequestOptions) async throws -> Page<Card> {
+        throw NotFakedError(service: "CardsService", method: "listPage", requirement: "listPage(accountId:options:continuation:requestOptions:)")
+    }
+    public func listClosedCards(accountId: String, boardId: String, options: ListClosedCardsCardOptions?, requestOptions: RequestOptions) async throws -> ListResult<Card> {
+        throw NotFakedError(service: "CardsService", method: "listClosedCards", requirement: "listClosedCards(accountId:boardId:options:requestOptions:)")
+    }
+    public func listClosedCardsPage(accountId: String, boardId: String, continuation: String?, requestOptions: RequestOptions) async throws -> Page<Card> {
+        throw NotFakedError(service: "CardsService", method: "listClosedCardsPage", requirement: "listClosedCardsPage(accountId:boardId:continuation:requestOptions:)")
+    }
+    public func listColumnCards(accountId: String, boardId: String, columnId: String, options: ListColumnCardsCardOptions?, requestOptions: RequestOptions) async throws -> ListResult<Card> {
+        throw NotFakedError(service: "CardsService", method: "listColumnCards", requirement: "listColumnCards(accountId:boardId:columnId:options:requestOptions:)")
+    }
+    public func listColumnCardsPage(accountId: String, boardId: String, columnId: String, continuation: String?, requestOptions: RequestOptions) async throws -> Page<Card> {
+        throw NotFakedError(service: "CardsService", method: "listColumnCardsPage", requirement: "listColumnCardsPage(accountId:boardId:columnId:continuation:requestOptions:)")
+    }
+    public func listPostponedCards(accountId: String, boardId: String, options: ListPostponedCardsCardOptions?, requestOptions: RequestOptions) async throws -> ListResult<Card> {
+        throw NotFakedError(service: "CardsService", method: "listPostponedCards", requirement: "listPostponedCards(accountId:boardId:options:requestOptions:)")
+    }
+    public func listPostponedCardsPage(accountId: String, boardId: String, continuation: String?, requestOptions: RequestOptions) async throws -> Page<Card> {
+        throw NotFakedError(service: "CardsService", method: "listPostponedCardsPage", requirement: "listPostponedCardsPage(accountId:boardId:continuation:requestOptions:)")
+    }
+    public func listStreamCards(accountId: String, boardId: String, options: ListStreamCardsCardOptions?, requestOptions: RequestOptions) async throws -> ListResult<Card> {
+        throw NotFakedError(service: "CardsService", method: "listStreamCards", requirement: "listStreamCards(accountId:boardId:options:requestOptions:)")
+    }
+    public func listStreamCardsPage(accountId: String, boardId: String, continuation: String?, requestOptions: RequestOptions) async throws -> Page<Card> {
+        throw NotFakedError(service: "CardsService", method: "listStreamCardsPage", requirement: "listStreamCardsPage(accountId:boardId:continuation:requestOptions:)")
+    }
+    public func move(accountId: String, cardNumber: Int, req: MoveCardRequest, requestOptions: RequestOptions) async throws -> Card {
+        throw NotFakedError(service: "CardsService", method: "move", requirement: "move(accountId:cardNumber:req:requestOptions:)")
+    }
+    public func pin(accountId: String, cardNumber: Int, requestOptions: RequestOptions) async throws {
+        throw NotFakedError(service: "CardsService", method: "pin", requirement: "pin(accountId:cardNumber:requestOptions:)")
+    }
+    public func postpone(accountId: String, cardNumber: Int, requestOptions: RequestOptions) async throws {
+        throw NotFakedError(service: "CardsService", method: "postpone", requirement: "postpone(accountId:cardNumber:requestOptions:)")
+    }
+    public func publishCard(accountId: String, cardNumber: Int, requestOptions: RequestOptions) async throws {
+        throw NotFakedError(service: "CardsService", method: "publishCard", requirement: "publishCard(accountId:cardNumber:requestOptions:)")
+    }
+    public func reopen(accountId: String, cardNumber: Int, requestOptions: RequestOptions) async throws {
+        throw NotFakedError(service: "CardsService", method: "reopen", requirement: "reopen(accountId:cardNumber:requestOptions:)")
+    }
+    public func search(accountId: String, q: String, options: SearchCardOptions?, requestOptions: RequestOptions) async throws -> ListResult<Card> {
+        throw NotFakedError(service: "CardsService", method: "search", requirement: "search(accountId:q:options:requestOptions:)")
+    }
+    public func searchPage(accountId: String, q: String?, continuation: String?, requestOptions: RequestOptions) async throws -> Page<Card> {
+        throw NotFakedError(service: "CardsService", method: "searchPage", requirement: "searchPage(accountId:q:continuation:requestOptions:)")
+    }
+    public func selfAssign(accountId: String, cardNumber: Int, requestOptions: RequestOptions) async throws {
+        throw NotFakedError(service: "CardsService", method: "selfAssign", requirement: "selfAssign(accountId:cardNumber:requestOptions:)")
+    }
+    public func tag(accountId: String, cardNumber: Int, req: TagCardRequest, requestOptions: RequestOptions) async throws {
+        throw NotFakedError(service: "CardsService", method: "tag", requirement: "tag(accountId:cardNumber:req:requestOptions:)")
+    }
+    public func triage(accountId: String, cardNumber: Int, req: TriageCardRequest, requestOptions: RequestOptions) async throws {
+        throw NotFakedError(service: "CardsService", method: "triage", requirement: "triage(accountId:cardNumber:req:requestOptions:)")
+    }
+    public func untriage(accountId: String, cardNumber: Int, requestOptions: RequestOptions) async throws {
+        throw NotFakedError(service: "CardsService", method: "untriage", requirement: "untriage(accountId:cardNumber:requestOptions:)")
+    }
+    public func ungold(accountId: String, cardNumber: Int, requestOptions: RequestOptions) async throws {
+        throw NotFakedError(service: "CardsService", method: "ungold", requirement: "ungold(accountId:cardNumber:requestOptions:)")
+    }
+    public func unpin(accountId: String, cardNumber: Int, requestOptions: RequestOptions) async throws {
+        throw NotFakedError(service: "CardsService", method: "unpin", requirement: "unpin(accountId:cardNumber:requestOptions:)")
+    }
+    public func unwatch(accountId: String, cardNumber: Int, requestOptions: RequestOptions) async throws {
+        throw NotFakedError(service: "CardsService", method: "unwatch", requirement: "unwatch(accountId:cardNumber:requestOptions:)")
+    }
+    public func update(accountId: String, cardNumber: Int, req: UpdateCardRequest, requestOptions: RequestOptions) async throws -> Card {
+        throw NotFakedError(service: "CardsService", method: "update", requirement: "update(accountId:cardNumber:req:requestOptions:)")
+    }
+    public func watch(accountId: String, cardNumber: Int, requestOptions: RequestOptions) async throws {
+        throw NotFakedError(service: "CardsService", method: "watch", requirement: "watch(accountId:cardNumber:requestOptions:)")
+    }
+}
+
 public final class CardsService: BaseService, @unchecked Sendable {
     public func assign(accountId: String, cardNumber: Int, req: AssignCardRequest, requestOptions: RequestOptions = .init()) async throws {
         try await requestVoid(
@@ -736,3 +1116,5 @@ public final class CardsService: BaseService, @unchecked Sendable {
         )
     }
 }
+
+extension CardsService: CardsServiceProtocol {}

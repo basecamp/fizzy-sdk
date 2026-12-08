@@ -6,17 +6,212 @@ import com.basecamp.fizzy.services.BaseService
 import kotlinx.serialization.json.JsonElement
 
 /**
+ * The Miscellaneous surface as an interface, for injecting a test double.
+ *
+ * Depend on [MiscellaneousApi] where code should be testable without HTTP; the
+ * service on [AccountClient] implements it. Every member throws
+ * [NotImplementedError] until a fake overrides it, so a fake overrides only
+ * what its test calls.
+ *
+ * @generated from OpenAPI spec -- do not edit directly
+ */
+interface MiscellaneousApi {
+    /**
+     * listAccessTokens operation
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
+     */
+    suspend fun listAccessTokens(requestOptions: RequestOptions = RequestOptions.Default): List<AccessToken> =
+        throw NotImplementedError("MiscellaneousApi.listAccessTokens is not faked: override it in your fake")
+
+    /**
+     * createAccessToken operation
+     * @param body Request body
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
+     */
+    suspend fun createAccessToken(body: CreateAccessTokenBody, requestOptions: RequestOptions = RequestOptions.Default): AccessToken =
+        throw NotImplementedError("MiscellaneousApi.createAccessToken is not faked: override it in your fake")
+
+    /**
+     * deleteAccessToken operation
+     * @param accessTokenId The access token ID
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
+     */
+    suspend fun deleteAccessToken(accessTokenId: String, requestOptions: RequestOptions = RequestOptions.Default): Unit =
+        throw NotImplementedError("MiscellaneousApi.deleteAccessToken is not faked: override it in your fake")
+
+    /**
+     * updateAccountEntropy operation
+     * @param body Request body
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
+     */
+    suspend fun updateAccountEntropy(body: UpdateAccountEntropyBody, requestOptions: RequestOptions = RequestOptions.Default): AccountSettings =
+        throw NotImplementedError("MiscellaneousApi.updateAccountEntropy is not faked: override it in your fake")
+
+    /**
+     * createAccountExport operation
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
+     */
+    suspend fun createAccountExport(requestOptions: RequestOptions = RequestOptions.Default): AccountExport =
+        throw NotImplementedError("MiscellaneousApi.createAccountExport is not faked: override it in your fake")
+
+    /**
+     * accountExport operation
+     * @param exportId The export ID
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
+     */
+    suspend fun accountExport(exportId: String, requestOptions: RequestOptions = RequestOptions.Default): AccountExport =
+        throw NotImplementedError("MiscellaneousApi.accountExport is not faked: override it in your fake")
+
+    /**
+     * joinCode operation
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
+     */
+    suspend fun joinCode(requestOptions: RequestOptions = RequestOptions.Default): JoinCode =
+        throw NotImplementedError("MiscellaneousApi.joinCode is not faked: override it in your fake")
+
+    /**
+     * updateJoinCode operation
+     * @param body Request body
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
+     */
+    suspend fun updateJoinCode(body: UpdateJoinCodeBody, requestOptions: RequestOptions = RequestOptions.Default): Unit =
+        throw NotImplementedError("MiscellaneousApi.updateJoinCode is not faked: override it in your fake")
+
+    /**
+     * Replaces the join code with a newly generated one and resets its usage count. Each call mints a different code and invalidates the previous one, so a retry invalidates the code the first call issued: not idempotent.
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
+     */
+    suspend fun resetJoinCode(requestOptions: RequestOptions = RequestOptions.Default): Unit =
+        throw NotImplementedError("MiscellaneousApi.resetJoinCode is not faked: override it in your fake")
+
+    /**
+     * accountSettings operation
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
+     */
+    suspend fun accountSettings(requestOptions: RequestOptions = RequestOptions.Default): AccountSettings =
+        throw NotImplementedError("MiscellaneousApi.accountSettings is not faked: override it in your fake")
+
+    /**
+     * updateAccountSettings operation
+     * @param body Request body
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
+     */
+    suspend fun updateAccountSettings(body: UpdateAccountSettingsBody, requestOptions: RequestOptions = RequestOptions.Default): Unit =
+        throw NotImplementedError("MiscellaneousApi.updateAccountSettings is not faked: override it in your fake")
+
+    /**
+     * updateBoardEntropy operation
+     * @param boardId The board ID
+     * @param body Request body
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
+     */
+    suspend fun updateBoardEntropy(boardId: String, body: UpdateBoardEntropyBody, requestOptions: RequestOptions = RequestOptions.Default): Board =
+        throw NotImplementedError("MiscellaneousApi.updateBoardEntropy is not faked: override it in your fake")
+
+    /**
+     * updateBoardInvolvement operation
+     * @param boardId The board ID
+     * @param body Request body
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
+     */
+    suspend fun updateBoardInvolvement(boardId: String, body: UpdateBoardInvolvementBody, requestOptions: RequestOptions = RequestOptions.Default): Unit =
+        throw NotImplementedError("MiscellaneousApi.updateBoardInvolvement is not faked: override it in your fake")
+
+    /**
+     * Marks the caller's notification for the card read. When the caller has no notification for the card, the call succeeds without changing anything.
+     * @param cardNumber The card number
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
+     */
+    suspend fun markCardRead(cardNumber: Long, requestOptions: RequestOptions = RequestOptions.Default): Unit =
+        throw NotImplementedError("MiscellaneousApi.markCardRead is not faked: override it in your fake")
+
+    /**
+     * Marks the caller's notification for the card unread. When the caller has no notification for the card, the call succeeds without changing anything.
+     * @param cardNumber The card number
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
+     */
+    suspend fun markCardUnread(cardNumber: Long, requestOptions: RequestOptions = RequestOptions.Default): Unit =
+        throw NotImplementedError("MiscellaneousApi.markCardUnread is not faked: override it in your fake")
+
+    /**
+     * Swaps the column with its left neighbor. Each call moves it again, so it is not idempotent; at the leftmost edge there is no neighbor and the call succeeds without changing anything.
+     * @param columnId The column ID
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
+     */
+    suspend fun moveColumnLeft(columnId: String, requestOptions: RequestOptions = RequestOptions.Default): Unit =
+        throw NotImplementedError("MiscellaneousApi.moveColumnLeft is not faked: override it in your fake")
+
+    /**
+     * Swaps the column with its right neighbor. Each call moves it again, so it is not idempotent; at the rightmost edge there is no neighbor and the call succeeds without changing anything.
+     * @param columnId The column ID
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
+     */
+    suspend fun moveColumnRight(columnId: String, requestOptions: RequestOptions = RequestOptions.Default): Unit =
+        throw NotImplementedError("MiscellaneousApi.moveColumnRight is not faked: override it in your fake")
+
+    /**
+     * notificationSettings operation
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
+     */
+    suspend fun notificationSettings(requestOptions: RequestOptions = RequestOptions.Default): NotificationSettings =
+        throw NotImplementedError("MiscellaneousApi.notificationSettings is not faked: override it in your fake")
+
+    /**
+     * updateNotificationSettings operation
+     * @param body Request body
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
+     */
+    suspend fun updateNotificationSettings(body: UpdateNotificationSettingsBody, requestOptions: RequestOptions = RequestOptions.Default): Unit =
+        throw NotImplementedError("MiscellaneousApi.updateNotificationSettings is not faked: override it in your fake")
+
+    /**
+     * deleteUserAvatar operation
+     * @param userId The user ID
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
+     */
+    suspend fun deleteUserAvatar(userId: String, requestOptions: RequestOptions = RequestOptions.Default): Unit =
+        throw NotImplementedError("MiscellaneousApi.deleteUserAvatar is not faked: override it in your fake")
+
+    /**
+     * createPushSubscription operation
+     * @param userId The user ID
+     * @param body Request body
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
+     */
+    suspend fun createPushSubscription(userId: String, body: CreatePushSubscriptionBody, requestOptions: RequestOptions = RequestOptions.Default): Unit =
+        throw NotImplementedError("MiscellaneousApi.createPushSubscription is not faked: override it in your fake")
+
+    /**
+     * deletePushSubscription operation
+     * @param userId The user ID
+     * @param pushSubscriptionId The push subscription ID
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
+     */
+    suspend fun deletePushSubscription(userId: String, pushSubscriptionId: String, requestOptions: RequestOptions = RequestOptions.Default): Unit =
+        throw NotImplementedError("MiscellaneousApi.deletePushSubscription is not faked: override it in your fake")
+
+    /**
+     * updateUserRole operation
+     * @param userId The user ID
+     * @param body Request body
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
+     */
+    suspend fun updateUserRole(userId: String, body: UpdateUserRoleBody, requestOptions: RequestOptions = RequestOptions.Default): Unit =
+        throw NotImplementedError("MiscellaneousApi.updateUserRole is not faked: override it in your fake")
+}
+
+/**
  * Service for Miscellaneous operations.
  *
  * @generated from OpenAPI spec -- do not edit directly
  */
-class MiscellaneousService(client: AccountClient) : BaseService(client) {
+class MiscellaneousService(client: AccountClient) : BaseService(client), MiscellaneousApi {
 
     /**
      * listAccessTokens operation
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun listAccessTokens(requestOptions: RequestOptions = RequestOptions.Default): List<AccessToken> {
+    override suspend fun listAccessTokens(requestOptions: RequestOptions): List<AccessToken> {
         val info = OperationInfo(
             service = "Miscellaneous",
             operation = "ListAccessTokens",
@@ -37,7 +232,7 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
      * @param body Request body
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun createAccessToken(body: CreateAccessTokenBody, requestOptions: RequestOptions = RequestOptions.Default): AccessToken {
+    override suspend fun createAccessToken(body: CreateAccessTokenBody, requestOptions: RequestOptions): AccessToken {
         val info = OperationInfo(
             service = "Miscellaneous",
             operation = "CreateAccessToken",
@@ -61,7 +256,7 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
      * @param accessTokenId The access token ID
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun deleteAccessToken(accessTokenId: String, requestOptions: RequestOptions = RequestOptions.Default): Unit {
+    override suspend fun deleteAccessToken(accessTokenId: String, requestOptions: RequestOptions): Unit {
         val info = OperationInfo(
             service = "Miscellaneous",
             operation = "DeleteAccessToken",
@@ -80,7 +275,7 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
      * @param body Request body
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun updateAccountEntropy(body: UpdateAccountEntropyBody, requestOptions: RequestOptions = RequestOptions.Default): AccountSettings {
+    override suspend fun updateAccountEntropy(body: UpdateAccountEntropyBody, requestOptions: RequestOptions): AccountSettings {
         val info = OperationInfo(
             service = "Miscellaneous",
             operation = "UpdateAccountEntropy",
@@ -102,7 +297,7 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
      * createAccountExport operation
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun createAccountExport(requestOptions: RequestOptions = RequestOptions.Default): AccountExport {
+    override suspend fun createAccountExport(requestOptions: RequestOptions): AccountExport {
         val info = OperationInfo(
             service = "Miscellaneous",
             operation = "CreateAccountExport",
@@ -123,7 +318,7 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
      * @param exportId The export ID
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun accountExport(exportId: String, requestOptions: RequestOptions = RequestOptions.Default): AccountExport {
+    override suspend fun accountExport(exportId: String, requestOptions: RequestOptions): AccountExport {
         val info = OperationInfo(
             service = "Miscellaneous",
             operation = "GetAccountExport",
@@ -143,7 +338,7 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
      * joinCode operation
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun joinCode(requestOptions: RequestOptions = RequestOptions.Default): JoinCode {
+    override suspend fun joinCode(requestOptions: RequestOptions): JoinCode {
         val info = OperationInfo(
             service = "Miscellaneous",
             operation = "GetJoinCode",
@@ -164,7 +359,7 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
      * @param body Request body
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun updateJoinCode(body: UpdateJoinCodeBody, requestOptions: RequestOptions = RequestOptions.Default): Unit {
+    override suspend fun updateJoinCode(body: UpdateJoinCodeBody, requestOptions: RequestOptions): Unit {
         val info = OperationInfo(
             service = "Miscellaneous",
             operation = "UpdateJoinCode",
@@ -184,7 +379,7 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
      * Replaces the join code with a newly generated one and resets its usage count. Each call mints a different code and invalidates the previous one, so a retry invalidates the code the first call issued: not idempotent.
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun resetJoinCode(requestOptions: RequestOptions = RequestOptions.Default): Unit {
+    override suspend fun resetJoinCode(requestOptions: RequestOptions): Unit {
         val info = OperationInfo(
             service = "Miscellaneous",
             operation = "ResetJoinCode",
@@ -202,7 +397,7 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
      * accountSettings operation
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun accountSettings(requestOptions: RequestOptions = RequestOptions.Default): AccountSettings {
+    override suspend fun accountSettings(requestOptions: RequestOptions): AccountSettings {
         val info = OperationInfo(
             service = "Miscellaneous",
             operation = "GetAccountSettings",
@@ -223,7 +418,7 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
      * @param body Request body
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun updateAccountSettings(body: UpdateAccountSettingsBody, requestOptions: RequestOptions = RequestOptions.Default): Unit {
+    override suspend fun updateAccountSettings(body: UpdateAccountSettingsBody, requestOptions: RequestOptions): Unit {
         val info = OperationInfo(
             service = "Miscellaneous",
             operation = "UpdateAccountSettings",
@@ -245,7 +440,7 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
      * @param body Request body
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun updateBoardEntropy(boardId: String, body: UpdateBoardEntropyBody, requestOptions: RequestOptions = RequestOptions.Default): Board {
+    override suspend fun updateBoardEntropy(boardId: String, body: UpdateBoardEntropyBody, requestOptions: RequestOptions): Board {
         val info = OperationInfo(
             service = "Miscellaneous",
             operation = "UpdateBoardEntropy",
@@ -269,7 +464,7 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
      * @param body Request body
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun updateBoardInvolvement(boardId: String, body: UpdateBoardInvolvementBody, requestOptions: RequestOptions = RequestOptions.Default): Unit {
+    override suspend fun updateBoardInvolvement(boardId: String, body: UpdateBoardInvolvementBody, requestOptions: RequestOptions): Unit {
         val info = OperationInfo(
             service = "Miscellaneous",
             operation = "UpdateBoardInvolvement",
@@ -290,7 +485,7 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
      * @param cardNumber The card number
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun markCardRead(cardNumber: Long, requestOptions: RequestOptions = RequestOptions.Default): Unit {
+    override suspend fun markCardRead(cardNumber: Long, requestOptions: RequestOptions): Unit {
         val info = OperationInfo(
             service = "Miscellaneous",
             operation = "MarkCardRead",
@@ -309,7 +504,7 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
      * @param cardNumber The card number
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun markCardUnread(cardNumber: Long, requestOptions: RequestOptions = RequestOptions.Default): Unit {
+    override suspend fun markCardUnread(cardNumber: Long, requestOptions: RequestOptions): Unit {
         val info = OperationInfo(
             service = "Miscellaneous",
             operation = "MarkCardUnread",
@@ -328,7 +523,7 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
      * @param columnId The column ID
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun moveColumnLeft(columnId: String, requestOptions: RequestOptions = RequestOptions.Default): Unit {
+    override suspend fun moveColumnLeft(columnId: String, requestOptions: RequestOptions): Unit {
         val info = OperationInfo(
             service = "Miscellaneous",
             operation = "MoveColumnLeft",
@@ -347,7 +542,7 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
      * @param columnId The column ID
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun moveColumnRight(columnId: String, requestOptions: RequestOptions = RequestOptions.Default): Unit {
+    override suspend fun moveColumnRight(columnId: String, requestOptions: RequestOptions): Unit {
         val info = OperationInfo(
             service = "Miscellaneous",
             operation = "MoveColumnRight",
@@ -365,7 +560,7 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
      * notificationSettings operation
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun notificationSettings(requestOptions: RequestOptions = RequestOptions.Default): NotificationSettings {
+    override suspend fun notificationSettings(requestOptions: RequestOptions): NotificationSettings {
         val info = OperationInfo(
             service = "Miscellaneous",
             operation = "GetNotificationSettings",
@@ -386,7 +581,7 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
      * @param body Request body
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun updateNotificationSettings(body: UpdateNotificationSettingsBody, requestOptions: RequestOptions = RequestOptions.Default): Unit {
+    override suspend fun updateNotificationSettings(body: UpdateNotificationSettingsBody, requestOptions: RequestOptions): Unit {
         val info = OperationInfo(
             service = "Miscellaneous",
             operation = "UpdateNotificationSettings",
@@ -407,7 +602,7 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
      * @param userId The user ID
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun deleteUserAvatar(userId: String, requestOptions: RequestOptions = RequestOptions.Default): Unit {
+    override suspend fun deleteUserAvatar(userId: String, requestOptions: RequestOptions): Unit {
         val info = OperationInfo(
             service = "Miscellaneous",
             operation = "DeleteUserAvatar",
@@ -427,7 +622,7 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
      * @param body Request body
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun createPushSubscription(userId: String, body: CreatePushSubscriptionBody, requestOptions: RequestOptions = RequestOptions.Default): Unit {
+    override suspend fun createPushSubscription(userId: String, body: CreatePushSubscriptionBody, requestOptions: RequestOptions): Unit {
         val info = OperationInfo(
             service = "Miscellaneous",
             operation = "CreatePushSubscription",
@@ -451,7 +646,7 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
      * @param pushSubscriptionId The push subscription ID
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun deletePushSubscription(userId: String, pushSubscriptionId: String, requestOptions: RequestOptions = RequestOptions.Default): Unit {
+    override suspend fun deletePushSubscription(userId: String, pushSubscriptionId: String, requestOptions: RequestOptions): Unit {
         val info = OperationInfo(
             service = "Miscellaneous",
             operation = "DeletePushSubscription",
@@ -471,7 +666,7 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
      * @param body Request body
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun updateUserRole(userId: String, body: UpdateUserRoleBody, requestOptions: RequestOptions = RequestOptions.Default): Unit {
+    override suspend fun updateUserRole(userId: String, body: UpdateUserRoleBody, requestOptions: RequestOptions): Unit {
         val info = OperationInfo(
             service = "Miscellaneous",
             operation = "UpdateUserRole",

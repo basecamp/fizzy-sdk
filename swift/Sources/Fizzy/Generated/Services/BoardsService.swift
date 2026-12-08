@@ -18,6 +18,102 @@ public struct ListBoardOptions: Sendable {
 }
 
 
+/// The `BoardsService` surface as a protocol, for injecting a test double.
+///
+/// Depend on `any BoardsServiceProtocol` where code should be testable without
+/// HTTP; `FizzyClient.boards` satisfies it. A fake conforms to
+/// `FizzyFake` as well and implements only what its test calls; every other
+/// method throws `NotFakedError`.
+public protocol BoardsServiceProtocol: Sendable {
+    func create(accountId: String, req: CreateBoardRequest, requestOptions: RequestOptions) async throws -> Board
+    func delete(accountId: String, boardId: String, requestOptions: RequestOptions) async throws
+    func get(accountId: String, boardId: String, requestOptions: RequestOptions) async throws -> Board
+    func listBoardAccesses(accountId: String, boardId: String, options: ListBoardAccessesBoardOptions?, requestOptions: RequestOptions) async throws -> BoardAccesses
+    func list(accountId: String, options: ListBoardOptions?, requestOptions: RequestOptions) async throws -> ListResult<Board>
+    func listPage(accountId: String, continuation: String?, requestOptions: RequestOptions) async throws -> Page<Board>
+    func publishBoard(accountId: String, boardId: String, requestOptions: RequestOptions) async throws
+    func unpublishBoard(accountId: String, boardId: String, requestOptions: RequestOptions) async throws
+    func update(accountId: String, boardId: String, req: UpdateBoardRequest, requestOptions: RequestOptions) async throws -> Board
+}
+
+extension BoardsServiceProtocol {
+    public func create(accountId: String, req: CreateBoardRequest) async throws -> Board {
+        return try await create(accountId: accountId, req: req, requestOptions: .init())
+    }
+    public func delete(accountId: String, boardId: String) async throws {
+        try await delete(accountId: accountId, boardId: boardId, requestOptions: .init())
+    }
+    public func get(accountId: String, boardId: String) async throws -> Board {
+        return try await get(accountId: accountId, boardId: boardId, requestOptions: .init())
+    }
+    public func listBoardAccesses(accountId: String, boardId: String) async throws -> BoardAccesses {
+        return try await listBoardAccesses(accountId: accountId, boardId: boardId, options: nil, requestOptions: .init())
+    }
+    public func listBoardAccesses(accountId: String, boardId: String, options: ListBoardAccessesBoardOptions?) async throws -> BoardAccesses {
+        return try await listBoardAccesses(accountId: accountId, boardId: boardId, options: options, requestOptions: .init())
+    }
+    public func listBoardAccesses(accountId: String, boardId: String, requestOptions: RequestOptions) async throws -> BoardAccesses {
+        return try await listBoardAccesses(accountId: accountId, boardId: boardId, options: nil, requestOptions: requestOptions)
+    }
+    public func list(accountId: String) async throws -> ListResult<Board> {
+        return try await list(accountId: accountId, options: nil, requestOptions: .init())
+    }
+    public func list(accountId: String, options: ListBoardOptions?) async throws -> ListResult<Board> {
+        return try await list(accountId: accountId, options: options, requestOptions: .init())
+    }
+    public func list(accountId: String, requestOptions: RequestOptions) async throws -> ListResult<Board> {
+        return try await list(accountId: accountId, options: nil, requestOptions: requestOptions)
+    }
+    public func listPage(accountId: String) async throws -> Page<Board> {
+        return try await listPage(accountId: accountId, continuation: nil, requestOptions: .init())
+    }
+    public func listPage(accountId: String, continuation: String?) async throws -> Page<Board> {
+        return try await listPage(accountId: accountId, continuation: continuation, requestOptions: .init())
+    }
+    public func listPage(accountId: String, requestOptions: RequestOptions) async throws -> Page<Board> {
+        return try await listPage(accountId: accountId, continuation: nil, requestOptions: requestOptions)
+    }
+    public func publishBoard(accountId: String, boardId: String) async throws {
+        try await publishBoard(accountId: accountId, boardId: boardId, requestOptions: .init())
+    }
+    public func unpublishBoard(accountId: String, boardId: String) async throws {
+        try await unpublishBoard(accountId: accountId, boardId: boardId, requestOptions: .init())
+    }
+    public func update(accountId: String, boardId: String, req: UpdateBoardRequest) async throws -> Board {
+        return try await update(accountId: accountId, boardId: boardId, req: req, requestOptions: .init())
+    }
+}
+
+extension BoardsServiceProtocol where Self: FizzyFake {
+    public func create(accountId: String, req: CreateBoardRequest, requestOptions: RequestOptions) async throws -> Board {
+        throw NotFakedError(service: "BoardsService", method: "create", requirement: "create(accountId:req:requestOptions:)")
+    }
+    public func delete(accountId: String, boardId: String, requestOptions: RequestOptions) async throws {
+        throw NotFakedError(service: "BoardsService", method: "delete", requirement: "delete(accountId:boardId:requestOptions:)")
+    }
+    public func get(accountId: String, boardId: String, requestOptions: RequestOptions) async throws -> Board {
+        throw NotFakedError(service: "BoardsService", method: "get", requirement: "get(accountId:boardId:requestOptions:)")
+    }
+    public func listBoardAccesses(accountId: String, boardId: String, options: ListBoardAccessesBoardOptions?, requestOptions: RequestOptions) async throws -> BoardAccesses {
+        throw NotFakedError(service: "BoardsService", method: "listBoardAccesses", requirement: "listBoardAccesses(accountId:boardId:options:requestOptions:)")
+    }
+    public func list(accountId: String, options: ListBoardOptions?, requestOptions: RequestOptions) async throws -> ListResult<Board> {
+        throw NotFakedError(service: "BoardsService", method: "list", requirement: "list(accountId:options:requestOptions:)")
+    }
+    public func listPage(accountId: String, continuation: String?, requestOptions: RequestOptions) async throws -> Page<Board> {
+        throw NotFakedError(service: "BoardsService", method: "listPage", requirement: "listPage(accountId:continuation:requestOptions:)")
+    }
+    public func publishBoard(accountId: String, boardId: String, requestOptions: RequestOptions) async throws {
+        throw NotFakedError(service: "BoardsService", method: "publishBoard", requirement: "publishBoard(accountId:boardId:requestOptions:)")
+    }
+    public func unpublishBoard(accountId: String, boardId: String, requestOptions: RequestOptions) async throws {
+        throw NotFakedError(service: "BoardsService", method: "unpublishBoard", requirement: "unpublishBoard(accountId:boardId:requestOptions:)")
+    }
+    public func update(accountId: String, boardId: String, req: UpdateBoardRequest, requestOptions: RequestOptions) async throws -> Board {
+        throw NotFakedError(service: "BoardsService", method: "update", requirement: "update(accountId:boardId:req:requestOptions:)")
+    }
+}
+
 public final class BoardsService: BaseService, @unchecked Sendable {
     public func create(accountId: String, req: CreateBoardRequest, requestOptions: RequestOptions = .init()) async throws -> Board {
         return try await request(
@@ -125,3 +221,5 @@ public final class BoardsService: BaseService, @unchecked Sendable {
         )
     }
 }
+
+extension BoardsService: BoardsServiceProtocol {}

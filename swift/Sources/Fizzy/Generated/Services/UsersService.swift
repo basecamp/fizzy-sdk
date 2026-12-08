@@ -10,6 +10,96 @@ public struct ListUserOptions: Sendable {
 }
 
 
+/// The `UsersService` surface as a protocol, for injecting a test double.
+///
+/// Depend on `any UsersServiceProtocol` where code should be testable without
+/// HTTP; `FizzyClient.users` satisfies it. A fake conforms to
+/// `FizzyFake` as well and implements only what its test calls; every other
+/// method throws `NotFakedError`.
+public protocol UsersServiceProtocol: Sendable {
+    func confirmEmailAddressChange(accountId: String, userId: String, emailAddressToken: String, requestOptions: RequestOptions) async throws
+    func createUserDataExport(accountId: String, userId: String, requestOptions: RequestOptions) async throws -> DataExport
+    func deactivate(accountId: String, userId: String, requestOptions: RequestOptions) async throws
+    func get(accountId: String, userId: String, requestOptions: RequestOptions) async throws -> User
+    func userDataExport(accountId: String, userId: String, exportId: String, requestOptions: RequestOptions) async throws -> DataExport
+    func list(accountId: String, options: ListUserOptions?, requestOptions: RequestOptions) async throws -> ListResult<User>
+    func listPage(accountId: String, continuation: String?, requestOptions: RequestOptions) async throws -> Page<User>
+    func requestEmailAddressChange(accountId: String, userId: String, req: RequestEmailAddressChangeRequest, requestOptions: RequestOptions) async throws
+    func update(accountId: String, userId: String, req: UpdateUserRequest, requestOptions: RequestOptions) async throws -> User
+}
+
+extension UsersServiceProtocol {
+    public func confirmEmailAddressChange(accountId: String, userId: String, emailAddressToken: String) async throws {
+        try await confirmEmailAddressChange(accountId: accountId, userId: userId, emailAddressToken: emailAddressToken, requestOptions: .init())
+    }
+    public func createUserDataExport(accountId: String, userId: String) async throws -> DataExport {
+        return try await createUserDataExport(accountId: accountId, userId: userId, requestOptions: .init())
+    }
+    public func deactivate(accountId: String, userId: String) async throws {
+        try await deactivate(accountId: accountId, userId: userId, requestOptions: .init())
+    }
+    public func get(accountId: String, userId: String) async throws -> User {
+        return try await get(accountId: accountId, userId: userId, requestOptions: .init())
+    }
+    public func userDataExport(accountId: String, userId: String, exportId: String) async throws -> DataExport {
+        return try await userDataExport(accountId: accountId, userId: userId, exportId: exportId, requestOptions: .init())
+    }
+    public func list(accountId: String) async throws -> ListResult<User> {
+        return try await list(accountId: accountId, options: nil, requestOptions: .init())
+    }
+    public func list(accountId: String, options: ListUserOptions?) async throws -> ListResult<User> {
+        return try await list(accountId: accountId, options: options, requestOptions: .init())
+    }
+    public func list(accountId: String, requestOptions: RequestOptions) async throws -> ListResult<User> {
+        return try await list(accountId: accountId, options: nil, requestOptions: requestOptions)
+    }
+    public func listPage(accountId: String) async throws -> Page<User> {
+        return try await listPage(accountId: accountId, continuation: nil, requestOptions: .init())
+    }
+    public func listPage(accountId: String, continuation: String?) async throws -> Page<User> {
+        return try await listPage(accountId: accountId, continuation: continuation, requestOptions: .init())
+    }
+    public func listPage(accountId: String, requestOptions: RequestOptions) async throws -> Page<User> {
+        return try await listPage(accountId: accountId, continuation: nil, requestOptions: requestOptions)
+    }
+    public func requestEmailAddressChange(accountId: String, userId: String, req: RequestEmailAddressChangeRequest) async throws {
+        try await requestEmailAddressChange(accountId: accountId, userId: userId, req: req, requestOptions: .init())
+    }
+    public func update(accountId: String, userId: String, req: UpdateUserRequest) async throws -> User {
+        return try await update(accountId: accountId, userId: userId, req: req, requestOptions: .init())
+    }
+}
+
+extension UsersServiceProtocol where Self: FizzyFake {
+    public func confirmEmailAddressChange(accountId: String, userId: String, emailAddressToken: String, requestOptions: RequestOptions) async throws {
+        throw NotFakedError(service: "UsersService", method: "confirmEmailAddressChange", requirement: "confirmEmailAddressChange(accountId:userId:emailAddressToken:requestOptions:)")
+    }
+    public func createUserDataExport(accountId: String, userId: String, requestOptions: RequestOptions) async throws -> DataExport {
+        throw NotFakedError(service: "UsersService", method: "createUserDataExport", requirement: "createUserDataExport(accountId:userId:requestOptions:)")
+    }
+    public func deactivate(accountId: String, userId: String, requestOptions: RequestOptions) async throws {
+        throw NotFakedError(service: "UsersService", method: "deactivate", requirement: "deactivate(accountId:userId:requestOptions:)")
+    }
+    public func get(accountId: String, userId: String, requestOptions: RequestOptions) async throws -> User {
+        throw NotFakedError(service: "UsersService", method: "get", requirement: "get(accountId:userId:requestOptions:)")
+    }
+    public func userDataExport(accountId: String, userId: String, exportId: String, requestOptions: RequestOptions) async throws -> DataExport {
+        throw NotFakedError(service: "UsersService", method: "userDataExport", requirement: "userDataExport(accountId:userId:exportId:requestOptions:)")
+    }
+    public func list(accountId: String, options: ListUserOptions?, requestOptions: RequestOptions) async throws -> ListResult<User> {
+        throw NotFakedError(service: "UsersService", method: "list", requirement: "list(accountId:options:requestOptions:)")
+    }
+    public func listPage(accountId: String, continuation: String?, requestOptions: RequestOptions) async throws -> Page<User> {
+        throw NotFakedError(service: "UsersService", method: "listPage", requirement: "listPage(accountId:continuation:requestOptions:)")
+    }
+    public func requestEmailAddressChange(accountId: String, userId: String, req: RequestEmailAddressChangeRequest, requestOptions: RequestOptions) async throws {
+        throw NotFakedError(service: "UsersService", method: "requestEmailAddressChange", requirement: "requestEmailAddressChange(accountId:userId:req:requestOptions:)")
+    }
+    public func update(accountId: String, userId: String, req: UpdateUserRequest, requestOptions: RequestOptions) async throws -> User {
+        throw NotFakedError(service: "UsersService", method: "update", requirement: "update(accountId:userId:req:requestOptions:)")
+    }
+}
+
 public final class UsersService: BaseService, @unchecked Sendable {
     public func confirmEmailAddressChange(accountId: String, userId: String, emailAddressToken: String, requestOptions: RequestOptions = .init()) async throws {
         try await requestVoid(
@@ -113,3 +203,5 @@ public final class UsersService: BaseService, @unchecked Sendable {
         )
     }
 }
+
+extension UsersService: UsersServiceProtocol {}
