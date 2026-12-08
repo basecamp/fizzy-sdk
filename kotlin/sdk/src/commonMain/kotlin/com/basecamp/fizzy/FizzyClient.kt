@@ -170,7 +170,8 @@ private object ExecutorOwnsAuth : AuthStrategy {
  */
 internal fun isLocalhost(url: String): Boolean {
     // The host Ktor will send to, so userinfo, a fragment or a query can't pose as it.
-    val parsed = runCatching { Url(url) }.getOrNull() ?: return false
+    // Absolute only: Ktor reads a string with no scheme as a path on localhost.
+    val parsed = parseAbsoluteUrl(url) ?: return false
     if (parsed.user != null || parsed.password != null) return false
     val host = parsed.host.lowercase()
     return host == "localhost" || host.endsWith(".localhost") || host == "127.0.0.1" || host == "::1" || host == "[::1]"
