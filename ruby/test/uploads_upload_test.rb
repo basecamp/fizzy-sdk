@@ -609,6 +609,51 @@ class UploadsUploadTest < Minitest::Test
     assert_empty server.requests
   end
 
+  def test_a_second_opening_that_reads_nothing_fails_before_the_create
+    ios = []
+    stream = Fizzy::RequestBody.stream(length: 12) do
+      StringIO.new(ios.empty? ? DATA.dup : "").tap { |io| ios << io }
+    end
+    server = same_origin
+
+    error = assert_raises(Fizzy::UsageError) do
+      client(server).uploads.upload(stream, account_id: "999", filename: "a")
+    end
+    assert_includes error.message, "empty when opened again"
+    assert_empty server.requests
+    assert_equal 2, ios.size
+    assert(ios.all?(&:closed?))
+  end
+
+  def test_a_second_opening_already_at_eof_fails_before_the_create
+    opens = 0
+    stream = Fizzy::RequestBody.stream(length: 12) do
+      opens += 1
+      StringIO.new(DATA.dup).tap { |io| io.read if opens > 1 }
+    end
+    server = same_origin
+
+    assert_raises(Fizzy::UsageError) { client(server).uploads.upload(stream, account_id: "999", filename: "a") }
+    assert_empty server.requests
+  end
+
+  def test_the_probe_chunk_is_sent_first_and_once_with_progress
+    big = Random.new(7).bytes(150 * 1024)
+    opens = 0
+    stream = Fizzy::RequestBody.stream(length: big.bytesize) do
+      opens += 1
+      StringIO.new(big)
+    end
+    seen = []
+    server = same_origin
+    client(server).uploads.upload(stream, account_id: "999", filename: "a",
+      on_progress: ->(sent, total) { seen << [ sent, total ] })
+
+    assert_equal 2, opens
+    assert_equal big, server.one("PUT").body.b
+    assert_equal [ big.bytesize, big.bytesize ], seen.last
+  end
+
   def test_the_probe_opening_is_closed_when_the_create_fails
     ios = []
     stream = Fizzy::RequestBody.stream(length: 12) { StringIO.new(DATA).tap { |io| ios << io } }

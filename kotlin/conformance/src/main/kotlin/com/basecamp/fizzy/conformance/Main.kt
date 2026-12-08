@@ -1282,7 +1282,8 @@ fun checkAssertion(
                 println("    ASSERT FAIL [requestBodyField]: no requests recorded")
                 return AssertResult.FAIL
             }
-            val index = a.index ?: records.lastIndex
+            // Un-indexed: the last request that carried a body (conformance/schema.json).
+            val index = a.index ?: records.indexOfLast { !it.body.isNullOrBlank() }.takeIf { it >= 0 } ?: records.lastIndex
             val last = records.getOrNull(index)
             if (last == null) {
                 println("    ASSERT FAIL [requestBodyField]: no request at index $index (${records.size} recorded)")
