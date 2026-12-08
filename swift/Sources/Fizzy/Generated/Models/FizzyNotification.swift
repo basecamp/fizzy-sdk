@@ -1,7 +1,11 @@
 // @generated from OpenAPI spec — do not edit directly
 import Foundation
+import FizzySDKCore
+import FizzySharedCardStatus
+import FizzySharedColumn
+import FizzySharedUser
 
-public struct Notification: Codable, Sendable {
+public struct FizzyNotification: Codable, Sendable {
     public let createdAt: Date
     public let creator: User
     public let id: String

@@ -12,6 +12,11 @@ func usage() -> Never {
           --openapi <path>    OpenAPI spec (default: ../openapi.json)
           --behavior <path>   Behavior model (default: ../behavior-model.json)
           --output <path>     Output directory (default: Sources/Fizzy/Generated)
+          --sources <path>    Library source root the targets are planned over (default:
+                              Sources/Fizzy)
+          --manifest <path>   Package manifest whose target table to rewrite (repeatable;
+                              none by default, so a run into a scratch --output never
+                              touches the committed manifest)
 
         """)
     exit(1)
@@ -23,6 +28,8 @@ func run() throws {
     var openapiPath = "../openapi.json"
     var behaviorPath = "../behavior-model.json"
     var outputDir = "Sources/Fizzy/Generated"
+    var manifestPaths: [String] = []
+    var sourcesDir: String?
 
     var i = 1
     while i < args.count {
@@ -35,6 +42,14 @@ func run() throws {
             i += 1
             guard i < args.count else { usage() }
             behaviorPath = args[i]
+        case "--sources":
+            i += 1
+            guard i < args.count else { usage() }
+            sourcesDir = args[i]
+        case "--manifest":
+            i += 1
+            guard i < args.count else { usage() }
+            manifestPaths.append(args[i])
         case "--output":
             i += 1
             guard i < args.count else { usage() }
@@ -137,42 +152,47 @@ func run() throws {
         exit(1)
     }
 
-    // MARK: - Clean + create output directories
+    // MARK: - Render everything, then clean, then write
+
+    // NOTHING IS DELETED UNTIL EVERY FILE'S CONTENT EXISTS. Placing files in
+    // targets needs every generated source in memory anyway, and any failure
+    // after a delete would destroy the committed tree.
 
     let modelsDir = resolvedOutput + "/Models"
     let servicesDir = resolvedOutput + "/Services"
+    let accessorsDir = resolvedOutput + "/Accessors"
+    // The library root every target's sources are relative to (Sources/Fizzy).
+    // Generated paths are named relative to it as if --output sat at its
+    // Generated/, so a drift check emitting elsewhere plans the same table.
+    let sourceRoot = FizzyGenerator.sourceRoot(sources: sourcesDir, resolve: resolvePath)
+    func relative(_ path: String) -> String { "Generated/" + String(path.dropFirst(resolvedOutput.count + 1)) }
 
-    // Remove stale generated files before writing
-    for dir in [modelsDir, servicesDir] {
-        if fm.fileExists(atPath: dir) {
-            try fm.removeItem(atPath: dir)
+    // type name -> (absolute path, code), before imports are settled.
+    var registry = ModelRegistry()
+    func addModel(_ typeName: String, schema: String, _ path: String, _ code: String) {
+        do {
+            try registry.add(typeName, schema: schema, path: path, code: code)
+        } catch {
+            // Nothing is deleted or written yet.
+            printError("Error: \(error)\n")
+            exit(1)
         }
     }
-
-    try fm.createDirectory(atPath: modelsDir, withIntermediateDirectories: true)
-    try fm.createDirectory(atPath: servicesDir, withIntermediateDirectories: true)
-
-    // MARK: - Emit entity models
 
     var entityCount = 0
     for schemaName in entitySchemaNames {
         let code = emitEntityModel(schemaName: schemaName, schemas: schemas, strictOpenEnums: strictOpenEnums)
         if code.isEmpty { continue }
-
-        let typeName = typeAliases[schemaName]?.name ?? schemaName
-        let filePath = modelsDir + "/\(typeName).swift"
-        try code.write(toFile: filePath, atomically: true, encoding: .utf8)
+        let typeName = swiftTypeName(schemaName)
+        addModel(typeName, schema: schemaName, modelsDir + "/\(typeName).swift", code)
         entityCount += 1
     }
     print("Generated \(entityCount) entity models")
-
-    // MARK: - Emit request models
 
     var requestCount = 0
     for schemaName in requestSchemaNames {
         let code = emitRequestModel(schemaName: schemaName, schemas: schemas)
         if code.isEmpty { continue }
-
         var typeName = schemaName
         if typeName.hasSuffix("Content") {
             typeName = String(typeName.dropLast("Content".count))
@@ -180,59 +200,103 @@ func run() throws {
         if !typeName.hasSuffix("Request") && !typeName.hasSuffix("Payload") {
             typeName += "Request"
         }
-
-        let filePath = modelsDir + "/\(typeName).swift"
-        try code.write(toFile: filePath, atomically: true, encoding: .utf8)
+        addModel(typeName, schema: schemaName, modelsDir + "/\(typeName).swift", code)
         requestCount += 1
     }
     print("Generated \(requestCount) request models")
 
-    // MARK: - Emit service files
-
-    for (_, service) in services.sorted(by: { $0.key < $1.key }) {
-        let code = emitService(service, schemas: schemas)
-        let filePath = servicesDir + "/\(service.className).swift"
-        try code.write(toFile: filePath, atomically: true, encoding: .utf8)
+    var serviceSources: [String: (service: (path: String, code: String), accessor: (path: String, code: String))] = [:]
+    for (name, service) in services.sorted(by: { $0.key < $1.key }) {
+        serviceSources[name] = (
+            (servicesDir + "/\(service.className).swift", emitService(service, schemas: schemas)),
+            (accessorsDir + "/\(name)Accessors.swift",
+             emitServiceAccessors(serviceName: name, className: service.className)))
         print("Generated \(service.className) (\(service.operations.count) operations)")
     }
 
-    // MARK: - Emit AccountClient+Services.swift
-
-    let extensionCode = emitAccountClientExtension(services: services)
-    let extensionPath = resolvedOutput + "/AccountClient+Services.swift"
-    try extensionCode.write(toFile: extensionPath, atomically: true, encoding: .utf8)
-    print("Generated AccountClient+Services.swift")
-
-    // MARK: - Emit FizzyClient+Services.swift
-
-    let fizzyClientCode = emitFizzyClientExtension(services: services)
-    let fizzyClientPath = resolvedOutput + "/FizzyClient+Services.swift"
-    try fizzyClientCode.write(toFile: fizzyClientPath, atomically: true, encoding: .utf8)
-    print("Generated FizzyClient+Services.swift")
-
-    // MARK: - Emit Metadata.swift
-
-    let metadataCode = emitMetadata(configs: retryConfigs)
     let metadataPath = resolvedOutput + "/Metadata.swift"
-    try metadataCode.write(toFile: metadataPath, atomically: true, encoding: .utf8)
-    print("Generated Metadata.swift")
-
-    // MARK: - Emit queryString helper
-
+    let queryStringPath = resolvedOutput + "/QueryString.swift"
+    let exportsPath = resolvedOutput + "/Exports.swift"
     let queryStringHelper = """
     // @generated from OpenAPI spec \u{2014} do not edit directly
     import Foundation
 
     /// Builds a URL query string from an array of URLQueryItem.
-    func queryString(_ items: [URLQueryItem]) -> String {
+    package func queryString(_ items: [URLQueryItem]) -> String {
         guard !items.isEmpty else { return "" }
         var components = URLComponents()
         components.queryItems = items
         return "?" + (components.query ?? "")
     }
     """
-    let queryStringPath = resolvedOutput + "/QueryString.swift"
-    try queryStringHelper.write(toFile: queryStringPath, atomically: true, encoding: .utf8)
+
+    // MARK: - Place every source in a target
+
+    let handWritten = try handWrittenSources(root: sourceRoot, output: resolvedOutput)
+
+    let targets: [PlannedTarget]
+    do {
+        targets = try planTargets(
+            models: registry.models.mapValues { (relative($0.path), $0.code) },
+            services: serviceSources.mapValues { ((relative($0.service.path), $0.service.code),
+                                                  (relative($0.accessor.path), $0.accessor.code)) },
+            handWritten: handWritten,
+            generatedCore: [relative(metadataPath), relative(queryStringPath)],
+            exports: relative(exportsPath))
+    } catch {
+        printError("Error: \(error)\n")
+        exit(1)
+    }
+    let homes = modelHomes(targets)
+    let dependencies = Dictionary(uniqueKeysWithValues: targets.map { ($0.name, $0.dependencies) })
+
+    // path -> content. A file outside core imports every target its own
+    // target depends on.
+    var rendered: [(path: String, code: String)] = []
+    for (typeName, model) in registry.models.sorted(by: { $0.key < $1.key }) {
+        let home = homes[typeName]!
+        rendered.append((model.path, home == coreTargetName ? model.code : importingCore(model.code, modules: dependencies[home]!)))
+    }
+    for (name, source) in serviceSources.sorted(by: { $0.key < $1.key }) {
+        let imports = dependencies[serviceTargetName(name)]!
+        rendered.append((source.service.path, importingCore(source.service.code, modules: imports)))
+        rendered.append((source.accessor.path, emitServiceAccessors(
+            serviceName: name, className: services[name]!.className, reexports: imports)))
+    }
+    rendered.append((metadataPath, emitMetadata(configs: retryConfigs)))
+    rendered.append((queryStringPath, queryStringHelper))
+    rendered.append((exportsPath, emitUmbrellaExports(targets)))
+    let sharedCount = targets.filter { $0.name.hasPrefix(sharedModelsTargetPrefix) }.count
+    print("Placed \(registry.models.count) models: \(homes.values.filter { $0 == coreTargetName }.count) in \(coreTargetName), \(homes.values.filter { $0.hasPrefix(sharedModelsTargetPrefix) }.count) in \(sharedCount) shared-models targets, the rest in \(targets.count - 2 - sharedCount) service and composite targets")
+
+    let block = renderManifestBlock(targets)
+    var manifests: [(path: String, code: String)] = []
+    for manifest in manifestPaths.map(resolvePath) {
+        do {
+            let current = try String(contentsOfFile: manifest, encoding: .utf8)
+            manifests.append((manifest, try replacingManifestBlock(in: current, with: block)))
+        } catch {
+            printError("Error: \(manifest): \(error)\n")
+            exit(1)
+        }
+    }
+
+    // Everything is rendered. ONLY NOW is anything destroyed.
+    for dir in [modelsDir, servicesDir, accessorsDir] where fm.fileExists(atPath: dir) {
+        try fm.removeItem(atPath: dir)
+    }
+    // Retired by the per-target accessors.
+    for retired in ["AccountClient+Services.swift", "FizzyClient+Services.swift"] {
+        let path = resolvedOutput + "/" + retired
+        if fm.fileExists(atPath: path) { try fm.removeItem(atPath: path) }
+    }
+    for dir in [modelsDir, servicesDir, accessorsDir] {
+        try fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
+    }
+
+    for (path, code) in rendered + manifests {
+        try code.write(toFile: path, atomically: true, encoding: .utf8)
+    }
 
     // MARK: - Summary
 

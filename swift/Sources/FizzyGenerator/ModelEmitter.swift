@@ -139,7 +139,7 @@ private func collectEntitySchemas(fromProperties schemaRef: String, schemas: [St
 func emitEntityModel(schemaName: String, schemas: [String: Any], strictOpenEnums: Set<String>? = nil) -> String {
     guard let schema = schemas[schemaName] as? [String: Any] else { return "" }
 
-    let typeName = typeAliases[schemaName]?.name ?? schemaName
+    let typeName = swiftTypeName(schemaName)
 
     // String enum schemas are open: an unknown value decodes and round-trips.
     if (schema["type"] as? String) == "string", schema["enum"] != nil {

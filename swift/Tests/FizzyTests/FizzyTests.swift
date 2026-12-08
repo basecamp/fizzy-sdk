@@ -3,7 +3,8 @@ import Foundation
 import FoundationNetworking
 #endif
 import Testing
-@testable import Fizzy
+import Fizzy
+@testable import FizzySDKCore
 
 @Suite("FizzyConfig Tests")
 struct FizzyConfigTests {
@@ -395,7 +396,8 @@ struct FizzyClientServiceBridgeTests {
             userAgent: "test/1.0 (test@example.com)"
         )
         // Typed bindings prove the bridge compiles and returns correct types.
-        // If FizzyClient+Services.swift is missing or wrong, this won't compile.
+        // If a service's generated accessors (Generated/Accessors/) are missing
+        // or wrong, this won't compile.
         let _: BoardsService = client.boards
         let _: CardsService = client.cards
         let _: ColumnsService = client.columns

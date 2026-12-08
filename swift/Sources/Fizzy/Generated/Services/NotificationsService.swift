@@ -1,5 +1,9 @@
 // @generated from OpenAPI spec — do not edit directly
 import Foundation
+import FizzySDKCore
+import FizzySharedCardStatus
+import FizzySharedColumn
+import FizzySharedUser
 
 public struct TrayNotificationOptions: Sendable {
     public var includeRead: Bool?
@@ -26,9 +30,9 @@ public struct ListNotificationOptions: Sendable {
 /// method throws `NotFakedError`.
 public protocol NotificationsServiceProtocol: Sendable {
     func bulkRead(accountId: String, req: BulkReadNotificationsRequest, requestOptions: RequestOptions) async throws
-    func tray(accountId: String, options: TrayNotificationOptions?, requestOptions: RequestOptions) async throws -> [Notification]
-    func list(accountId: String, options: ListNotificationOptions?, requestOptions: RequestOptions) async throws -> ListResult<Notification>
-    func listPage(accountId: String, continuation: String?, requestOptions: RequestOptions) async throws -> Page<Notification>
+    func tray(accountId: String, options: TrayNotificationOptions?, requestOptions: RequestOptions) async throws -> [FizzyNotification]
+    func list(accountId: String, options: ListNotificationOptions?, requestOptions: RequestOptions) async throws -> ListResult<FizzyNotification>
+    func listPage(accountId: String, continuation: String?, requestOptions: RequestOptions) async throws -> Page<FizzyNotification>
     func read(accountId: String, notificationId: String, requestOptions: RequestOptions) async throws
     func unread(accountId: String, notificationId: String, requestOptions: RequestOptions) async throws
 }
@@ -37,31 +41,31 @@ extension NotificationsServiceProtocol {
     public func bulkRead(accountId: String, req: BulkReadNotificationsRequest) async throws {
         try await bulkRead(accountId: accountId, req: req, requestOptions: .init())
     }
-    public func tray(accountId: String) async throws -> [Notification] {
+    public func tray(accountId: String) async throws -> [FizzyNotification] {
         return try await tray(accountId: accountId, options: nil, requestOptions: .init())
     }
-    public func tray(accountId: String, options: TrayNotificationOptions?) async throws -> [Notification] {
+    public func tray(accountId: String, options: TrayNotificationOptions?) async throws -> [FizzyNotification] {
         return try await tray(accountId: accountId, options: options, requestOptions: .init())
     }
-    public func tray(accountId: String, requestOptions: RequestOptions) async throws -> [Notification] {
+    public func tray(accountId: String, requestOptions: RequestOptions) async throws -> [FizzyNotification] {
         return try await tray(accountId: accountId, options: nil, requestOptions: requestOptions)
     }
-    public func list(accountId: String) async throws -> ListResult<Notification> {
+    public func list(accountId: String) async throws -> ListResult<FizzyNotification> {
         return try await list(accountId: accountId, options: nil, requestOptions: .init())
     }
-    public func list(accountId: String, options: ListNotificationOptions?) async throws -> ListResult<Notification> {
+    public func list(accountId: String, options: ListNotificationOptions?) async throws -> ListResult<FizzyNotification> {
         return try await list(accountId: accountId, options: options, requestOptions: .init())
     }
-    public func list(accountId: String, requestOptions: RequestOptions) async throws -> ListResult<Notification> {
+    public func list(accountId: String, requestOptions: RequestOptions) async throws -> ListResult<FizzyNotification> {
         return try await list(accountId: accountId, options: nil, requestOptions: requestOptions)
     }
-    public func listPage(accountId: String) async throws -> Page<Notification> {
+    public func listPage(accountId: String) async throws -> Page<FizzyNotification> {
         return try await listPage(accountId: accountId, continuation: nil, requestOptions: .init())
     }
-    public func listPage(accountId: String, continuation: String?) async throws -> Page<Notification> {
+    public func listPage(accountId: String, continuation: String?) async throws -> Page<FizzyNotification> {
         return try await listPage(accountId: accountId, continuation: continuation, requestOptions: .init())
     }
-    public func listPage(accountId: String, requestOptions: RequestOptions) async throws -> Page<Notification> {
+    public func listPage(accountId: String, requestOptions: RequestOptions) async throws -> Page<FizzyNotification> {
         return try await listPage(accountId: accountId, continuation: nil, requestOptions: requestOptions)
     }
     public func read(accountId: String, notificationId: String) async throws {
@@ -76,13 +80,13 @@ extension NotificationsServiceProtocol where Self: FizzyFake {
     public func bulkRead(accountId: String, req: BulkReadNotificationsRequest, requestOptions: RequestOptions) async throws {
         throw NotFakedError(service: "NotificationsService", method: "bulkRead", requirement: "bulkRead(accountId:req:requestOptions:)")
     }
-    public func tray(accountId: String, options: TrayNotificationOptions?, requestOptions: RequestOptions) async throws -> [Notification] {
+    public func tray(accountId: String, options: TrayNotificationOptions?, requestOptions: RequestOptions) async throws -> [FizzyNotification] {
         throw NotFakedError(service: "NotificationsService", method: "tray", requirement: "tray(accountId:options:requestOptions:)")
     }
-    public func list(accountId: String, options: ListNotificationOptions?, requestOptions: RequestOptions) async throws -> ListResult<Notification> {
+    public func list(accountId: String, options: ListNotificationOptions?, requestOptions: RequestOptions) async throws -> ListResult<FizzyNotification> {
         throw NotFakedError(service: "NotificationsService", method: "list", requirement: "list(accountId:options:requestOptions:)")
     }
-    public func listPage(accountId: String, continuation: String?, requestOptions: RequestOptions) async throws -> Page<Notification> {
+    public func listPage(accountId: String, continuation: String?, requestOptions: RequestOptions) async throws -> Page<FizzyNotification> {
         throw NotFakedError(service: "NotificationsService", method: "listPage", requirement: "listPage(accountId:continuation:requestOptions:)")
     }
     public func read(accountId: String, notificationId: String, requestOptions: RequestOptions) async throws {
@@ -105,7 +109,7 @@ public final class NotificationsService: BaseService, @unchecked Sendable {
         )
     }
 
-    public func tray(accountId: String, options: TrayNotificationOptions? = nil, requestOptions: RequestOptions = .init()) async throws -> [Notification] {
+    public func tray(accountId: String, options: TrayNotificationOptions? = nil, requestOptions: RequestOptions = .init()) async throws -> [FizzyNotification] {
         var queryItems: [URLQueryItem] = []
         if let includeRead = options?.includeRead {
             queryItems.append(URLQueryItem(name: "include_read", value: String(includeRead)))
@@ -119,7 +123,7 @@ public final class NotificationsService: BaseService, @unchecked Sendable {
         )
     }
 
-    public func list(accountId: String, options: ListNotificationOptions? = nil, requestOptions: RequestOptions = .init()) async throws -> ListResult<Notification> {
+    public func list(accountId: String, options: ListNotificationOptions? = nil, requestOptions: RequestOptions = .init()) async throws -> ListResult<FizzyNotification> {
         return try await requestPaginated(
             OperationInfo(service: "Notifications", operation: "ListNotifications", resourceType: "notification", isMutation: false),
             path: "/\(pathParam(accountId))/notifications.json",
@@ -139,7 +143,7 @@ public final class NotificationsService: BaseService, @unchecked Sendable {
     /// the one these path parameters build, or that is not an absolute URL on
     /// the configured base URL's origin, fails with `FizzyError.usage` before
     /// any request is sent.
-    public func listPage(accountId: String, continuation: String? = nil, requestOptions: RequestOptions = .init()) async throws -> Page<Notification> {
+    public func listPage(accountId: String, continuation: String? = nil, requestOptions: RequestOptions = .init()) async throws -> Page<FizzyNotification> {
         return try await requestPage(
             OperationInfo(service: "Notifications", operation: "ListNotifications", resourceType: "notification", isMutation: false),
             path: "/\(pathParam(accountId))/notifications.json",

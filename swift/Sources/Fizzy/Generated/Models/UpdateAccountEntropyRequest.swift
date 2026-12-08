@@ -1,5 +1,9 @@
 // @generated from OpenAPI spec — do not edit directly
 import Foundation
+import FizzySDKCore
+import FizzySharedBoard
+import FizzySharedExportStatus
+import FizzySharedUser
 
 public struct UpdateAccountEntropyRequest: Codable, Sendable {
     public let autoPostponePeriodInDays: Int32

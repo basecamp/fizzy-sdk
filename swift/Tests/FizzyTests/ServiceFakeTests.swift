@@ -1,6 +1,7 @@
 import Foundation
 import Testing
-@testable import Fizzy
+import Fizzy
+@testable import FizzySDKCore
 
 // Service test doubles (basecamp-sdk SPEC §18 "Service Test Doubles", ported
 // from basecamp-sdk's ServiceFakeTests): every generated service has a

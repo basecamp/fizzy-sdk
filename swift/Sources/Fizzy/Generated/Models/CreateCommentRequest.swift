@@ -1,5 +1,8 @@
 // @generated from OpenAPI spec — do not edit directly
 import Foundation
+import FizzySDKCore
+import FizzySharedCardRef
+import FizzySharedUser
 
 public struct CreateCommentRequest: Codable, Sendable {
     public let body: String

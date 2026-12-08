@@ -485,8 +485,10 @@ struct ExecutorOwnsAuth: AuthStrategy {
 
 /// The transport of a client built on an app executor: never reached, since
 /// every request goes to the executor.
-struct ExecutorOwnsTransport: Transport {
-    func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+package struct ExecutorOwnsTransport: Transport {
+    package init() {}
+
+    package func data(for request: URLRequest) async throws -> (Data, URLResponse) {
         throw FizzyError.usage(
             message: "This client sends API requests through its RequestExecutor",
             hint: nil)

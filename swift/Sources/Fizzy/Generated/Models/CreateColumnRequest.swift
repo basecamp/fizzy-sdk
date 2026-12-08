@@ -1,5 +1,7 @@
 // @generated from OpenAPI spec — do not edit directly
 import Foundation
+import FizzySDKCore
+import FizzySharedColumn
 
 public struct CreateColumnRequest: Codable, Sendable {
     public var color: String?

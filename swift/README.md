@@ -1,9 +1,54 @@
 # Fizzy Swift SDK
 
-The `Fizzy` module: `FizzyClient`, its generated services, auth (bearer
-token, cookie session, magic link), retry, the ETag cache, pagination and hooks.
-The [repository README](../README.md) covers installation and a first call; this
-file covers what is specific to Swift.
+`FizzyClient`, its generated services, auth (bearer token, cookie session,
+magic link), retry, the ETag cache, pagination and hooks. The
+[repository README](../README.md) covers a first call; this file covers what is
+specific to Swift.
+
+## Products
+
+The package is one library per service over a shared core, because an app links
+whole Swift modules: Swift keeps every public declaration of a module it links,
+so one `Fizzy` module cost every app every service and model whatever it called.
+
+| Product | What it holds |
+|---|---|
+| `Fizzy` | Everything, re-exported. `import Fizzy` sees what it always did. |
+| `Fizzy<Service>` (`FizzyBoards`, `FizzyCards`, `FizzyPins`, ...) | One generated service, its `client.<service>` and `account.<service>` accessors, and the models only it returns. Re-exports `FizzySDKCore` and every module its models live in, so `import FizzyPins` alone can name `FizzyClient`, `Card` and `User`. |
+| `FizzySessions` | `SessionsService` and `MagicLinkFlow`. An app that never signs in by magic link doesn't link it. |
+| `FizzySDKCore` | The client, auth strategies, transport, executor, errors, pagination, hooks, the webhook verifier. |
+| `FizzyExecutorConformance` | The request executor conformance suite (below). |
+
+Depend on the services you call to link only those, naming the SDK package the
+way your manifest's `.package(...)` entry does (the conformance runner's
+`.package(name: "Fizzy", path: …)`, say):
+
+```swift
+.product(name: "FizzyPins", package: "Fizzy"),
+```
+
+A one-call iOS app (Release, stripped) that imports `FizzyPins` adds about
+525 KB; through `Fizzy` it adds about 1.4 MB. `make swift-size-check` holds
+the first figure to a budget (`swift/SizeBudget/budget.json`).
+
+A model that two or more services return lives in an internal
+`FizzyShared…` module that each of those service products re-exports. Those
+modules are not products, and which one holds a model can change as the API
+does, so never name one: import the service, or `Fizzy`.
+
+The generator places every source in a target (`swift/Sources/FizzyGenerator/TargetPlan.swift`)
+and writes the table at the top of `Package.swift`. A new hand-written file
+under `Sources/Fizzy` lands in `FizzySDKCore` unless `TargetPlan.swift` lists
+it: under its service in `serviceHandWrittenSources` when it calls one
+service, in `compositeTargets` when it calls several. `make swift-generate`
+refuses a core file that names a service class and says which to use. That
+check sees only `<Name>Service` class names: a core file that reaches a
+service through its accessor (`client.uploads`) fails to compile instead, and
+one that names a model only a service returns pulls that model into core,
+which `make swift-size-check` reports as growth.
+
+Fizzy's `Notification` model is `FizzyNotification` in Swift, so a bare
+`Notification` beside `import Foundation` means Foundation's.
 
 ## Resolving Fizzy URLs
 

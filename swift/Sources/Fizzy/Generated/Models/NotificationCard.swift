@@ -1,5 +1,9 @@
 // @generated from OpenAPI spec — do not edit directly
 import Foundation
+import FizzySDKCore
+import FizzySharedCardStatus
+import FizzySharedColumn
+import FizzySharedUser
 
 public struct NotificationCard: Codable, Sendable {
     public let closed: Bool

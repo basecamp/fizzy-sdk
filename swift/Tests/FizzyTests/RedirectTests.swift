@@ -8,7 +8,8 @@ import Darwin
 import Glibc
 #endif
 import Testing
-@testable import Fizzy
+import Fizzy
+@testable import FizzySDKCore
 
 /// A redirect off the Fizzy origin is refused before anything is sent there, so no
 /// credential the auth strategy set — Authorization, Cookie, or a header of the

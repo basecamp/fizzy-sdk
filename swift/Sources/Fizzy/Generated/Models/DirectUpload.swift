@@ -1,5 +1,7 @@
 // @generated from OpenAPI spec — do not edit directly
 import Foundation
+import FizzySDKCore
+import FizzySharedStringMap
 
 public struct DirectUpload: Codable, Sendable {
     public let attachableSgid: String

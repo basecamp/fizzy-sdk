@@ -2,6 +2,7 @@ import Foundation
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
+import FizzySDKCore
 
 /// Signs in without a password: Fizzy emails a code, and the person types it back.
 ///

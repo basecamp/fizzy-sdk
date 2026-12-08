@@ -266,7 +266,7 @@ rb-clean:
 # Swift SDK (delegates to swift/Makefile)
 #---
 
-.PHONY: swift-build swift-test swift-check swift-check-drift swift-generate swift-clean
+.PHONY: swift-build swift-test swift-check swift-check-drift swift-generate swift-clean swift-size-check
 
 swift-build:
 	@$(MAKE) -C swift build
@@ -286,6 +286,16 @@ swift-clean:
 swift-check-drift:
 	@echo "==> Checking Swift service drift..."
 	./scripts/check-swift-service-drift.sh
+
+# A one-operation iOS app (swift/SizeBudget, FizzyPins) against the budget in
+# swift/SizeBudget/budget.json. Needs Xcode, so macOS only.
+swift-size-check:
+	@ruby ./scripts/test-swift-size-verdict.rb
+ifeq ($(shell uname -s),Darwin)
+	@./scripts/check-swift-size-budget
+else
+	@echo "SKIP: swift-size-check (macOS only)"
+endif
 
 #---
 # Kotlin SDK
@@ -553,6 +563,7 @@ help:
 	@echo "  swift-test           Run Swift tests"
 	@echo "  swift-check          Run all Swift checks"
 	@echo "  swift-clean          Remove Swift build artifacts"
+	@echo "  swift-size-check     Check a one-call iOS app's size against its budget (macOS)"
 	@echo ""
 	@echo "Kotlin SDK:"
 	@echo "  kt-generate-services Generate service classes from OpenAPI"

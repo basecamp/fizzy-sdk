@@ -17,7 +17,8 @@ check: build test
 # Regenerate service files from OpenAPI spec and behavior model
 generate:
 	@echo "==> Generating Swift SDK services..."
-	swift run FizzyGenerator --openapi ../openapi.json --behavior ../behavior-model.json --output Sources/Fizzy/Generated
+	swift run FizzyGenerator --openapi ../openapi.json --behavior ../behavior-model.json --output Sources/Fizzy/Generated \
+		--sources Sources/Fizzy --manifest Package.swift
 
 # Clean build artifacts
 clean:

@@ -1,5 +1,9 @@
 // @generated from OpenAPI spec — do not edit directly
 import Foundation
+import FizzySDKCore
+import FizzySharedBoard
+import FizzySharedExportStatus
+import FizzySharedUser
 
 /// How often notification emails are bundled. Values from fizzy
 /// app/models/user/settings.rb (`enum :bundle_email_frequency`).

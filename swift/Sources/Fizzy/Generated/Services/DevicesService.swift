@@ -1,5 +1,6 @@
 // @generated from OpenAPI spec — do not edit directly
 import Foundation
+import FizzySDKCore
 
 /// The `DevicesService` surface as a protocol, for injecting a test double.
 ///
