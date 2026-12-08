@@ -57,13 +57,27 @@ export interface ExecutorRequest {
   url: string;
   /**
    * User-Agent, Accept, Content-Type and the caller's validated headers. Never Authorization,
-   * and never Cookie but the one a `MagicLinkFlow` sends (the pending token on redeem, the
-   * session on completeSignup): the flow's state, not a credential the executor could hold.
+   * and never Cookie but the one a `MagicLinkFlow` sends on a {@link skipAuth} request (the
+   * pending token on redeem, the session on completeSignup): the flow's state, not a
+   * credential the executor could hold.
    */
   headers: Headers;
   body: ExecutorRequestBody | null;
   /** Whether resending it after a lost answer is safe. */
   idempotent: boolean;
+  /**
+   * Send without the client's auth strategy. `MagicLinkFlow` sets it on every request it
+   * makes: sign-in is pre-authentication bootstrap, so the only credential on the wire is
+   * the flow's own `Cookie` in {@link headers} (none on createSession, exactly the pending
+   * token on redeem, the session it was handed on completeSignup). False, or absent, for
+   * every generated operation called normally.
+   *
+   * {@link defaultExecutor} honours it: it runs no auth strategy on any attempt or redirect
+   * hop and sends the request's own Cookie as given, with every other protection unchanged.
+   * An app executor that does its own auth should honour it too: send no session
+   * credentials (no Authorization, no session Cookie of its own) when it is true.
+   */
+  skipAuth?: boolean;
   /**
    * The operation's own retry policy, read-only: what the default executor
    * would do. The SDK never retries under an app executor and does not check
@@ -328,7 +342,9 @@ function openBody(body: ExecutorRequestBody): {
  * through the transport under the SDK's redirect policy. It sends the
  * request's headers as given, over any same-named header the auth strategy
  * set (Authorization and Cookie excepted, which stay the strategy's): they
- * already carry the call's headers, and a wrapper's change to them stands.
+ * already carry the call's headers, and a wrapper's change to them stands. A
+ * request marked {@link ExecutorRequest.skipAuth} is sent without the auth
+ * strategy, with its own Cookie as given and no Authorization.
  *
  * A request that outlives `requestTimeoutMs` rejects with
  * {@link TimeoutError}, and a failure to send with the SDK's `network` error
@@ -403,6 +419,7 @@ export function defaultExecutor(options: DefaultExecutorOptions = {}): RequestEx
     };
     const maxAttempts = enableRetry ? declared.maxAttempts : 1;
     const body = request.body;
+    const skipAuth = request.skipAuth === true;
     const timeout = AbortSignal.timeout(requestTimeoutMs);
     const signal = request.signal ? AbortSignal.any([request.signal, timeout]) : timeout;
 
@@ -412,13 +429,17 @@ export function defaultExecutor(options: DefaultExecutorOptions = {}): RequestEx
       let built: Request;
       let opened: ReturnType<typeof openBody> | undefined;
       try {
-        await authenticate(authStrategy, headers);
+        // A skipAuth request (MagicLinkFlow's sign-in) runs no auth strategy:
+        // its only credential is its own Cookie, sent as given. Authorization
+        // never comes from a request.
+        if (skipAuth) headers.delete("Authorization");
+        else await authenticate(authStrategy, headers);
         // The request's own headers (the caller's, or a wrapper's replacement)
         // win over a same-named one the strategy set, as on the default stack,
         // where the caller's are applied after auth (SPEC §13 "Order on each
         // request"). The credential headers stay the strategy's.
         request.headers.forEach((value, name) => {
-          if (!CREDENTIAL_HEADERS.has(name)) headers.set(name, value);
+          if (!CREDENTIAL_HEADERS.has(name) || (skipAuth && name === "cookie")) headers.set(name, value);
         });
         opened = body ? openBody(body) : undefined;
         built = new Request(request.url, {

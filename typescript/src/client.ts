@@ -557,6 +557,8 @@ async function executeOnce(
     headers,
     body,
     idempotent,
+    // Generated operations are authenticated; only MagicLinkFlow marks its own.
+    skipAuth: false,
     // What the default stack would run under this client's settings: with
     // retry disabled, a single attempt.
     retryPolicy: enableRetry ? policy : Object.freeze({ ...policy, maxAttempts: 1 }),
