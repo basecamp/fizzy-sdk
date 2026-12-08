@@ -4,6 +4,7 @@ import com.basecamp.fizzy.auth.MagicLinkFlow
 import com.basecamp.fizzy.generated.boards
 import com.basecamp.fizzy.generated.services.CreateBoardBody
 import com.basecamp.fizzy.http.MaterializerEngine
+import com.basecamp.fizzy.services.BaseService
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -15,6 +16,8 @@ import io.ktor.http.headersOf
 import io.ktor.util.AttributeKey
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
 import kotlin.test.Test
@@ -378,6 +381,34 @@ class ExecutorTest {
         assertEquals(1, ex.requests.size)
         assertEquals(1, spy.starts.size)
         assertSame(thrown, spy.ends.single().error, "the request hook ends once, carrying the executor's own Error")
+    }
+
+    /** Reaches the streaming walk, which no generated method calls. */
+    private class FlowProbe(client: AccountClient) : BaseService(client) {
+        fun boards(): Flow<String> = requestPaginatedAsFlow(
+            OperationInfo("Boards", "ListBoards", "board", false, null, null),
+            { httpGet("/boards.json", operationName = "ListBoards") },
+        ) { listOf(it) }
+    }
+
+    @Test
+    fun anErrorTheExecutorThrowsEndsTheOperationHookOnEveryReadPath() = runTest {
+        val reads: List<Pair<String, suspend (AccountClient) -> Unit>> = listOf(
+            "a single request" to { it.boards.get("1") },
+            "a walk" to { it.boards.list() },
+            "a page read" to { it.boards.listPage() },
+            "the streaming walk" to { FlowProbe(it).boards().toList() },
+        )
+        for ((path, read) in reads) {
+            val thrown = NotImplementedError("execute is not implemented for this request")
+            val spy = Spy()
+            val caught = assertFailsWith<NotImplementedError>(path) {
+                read(client(Recording { _, _ -> throw thrown }) { hooks = spy }.forAccount("12345"))
+            }
+            assertSame(thrown, caught, path)
+            assertSame(thrown, spy.ends.single().error, path)
+            assertSame(thrown, spy.operationEnds.single().error, "$path: the operation hook ends once, carrying it")
+        }
     }
 
     @Test

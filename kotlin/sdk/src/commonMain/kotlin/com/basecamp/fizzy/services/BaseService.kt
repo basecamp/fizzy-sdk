@@ -249,7 +249,9 @@ abstract class BaseService(
             val duration = (currentTimeMillis() - startTime).millisToDuration()
             hooks.safeOnOperationEnd(info, OperationResult(duration, e))
             throw e
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
+            // Throwable: an Error (an app executor's NotImplementedError) ends
+            // the operation hook it started, as an Exception does.
             val duration = (currentTimeMillis() - startTime).millisToDuration()
             hooks.safeOnOperationEnd(info, OperationResult(duration, e))
             throw e
@@ -347,7 +349,9 @@ abstract class BaseService(
             val duration = (currentTimeMillis() - startTime).millisToDuration()
             hooks.safeOnOperationEnd(info, OperationResult(duration, e))
             throw e
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
+            // Throwable: an Error (an app executor's NotImplementedError) ends
+            // the operation hook it started, as an Exception does.
             val duration = (currentTimeMillis() - startTime).millisToDuration()
             hooks.safeOnOperationEnd(info, OperationResult(duration, e))
             throw e
@@ -430,7 +434,9 @@ abstract class BaseService(
             val duration = (currentTimeMillis() - startTime).millisToDuration()
             hooks.safeOnOperationEnd(info, OperationResult(duration))
             return page
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
+            // Throwable: an Error (an app executor's NotImplementedError) ends
+            // the operation hook it started, as an Exception does.
             val duration = (currentTimeMillis() - startTime).millisToDuration()
             hooks.safeOnOperationEnd(info, OperationResult(duration, e))
             throw e
@@ -566,7 +572,9 @@ abstract class BaseService(
 
             val duration = (currentTimeMillis() - startTime).millisToDuration()
             hooks.safeOnOperationEnd(info, OperationResult(duration))
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
+            // Throwable: an Error (an app executor's NotImplementedError) ends
+            // the operation hook it started, as an Exception does.
             val duration = (currentTimeMillis() - startTime).millisToDuration()
             hooks.safeOnOperationEnd(info, OperationResult(duration, e))
             throw e
