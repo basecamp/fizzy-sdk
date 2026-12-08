@@ -22,8 +22,11 @@ itself), or `{ stream: () => ReadableStream, size }`. The file is read twice: ha
 first (Active Storage takes its MD5 at create), then sent. So a stream is a
 function that opens a fresh one each time. It is opened twice before the create
 (once to hash, and once kept for the first PUT), so a bare `ReadableStream`, or a
-function that can open only once, is refused before any blob is made. Bytes are copied at the call. A stream that yields other bytes
-than it did when hashed fails as `usage` before the storage service has the whole file.
+function that can open only once, is refused before any blob is made. Bytes are copied at the call. Each PUT sends exactly the hashed size: a stream that
+ends short fails as `usage` and is never resent, and one that runs longer is cut at
+that size. The storage service checks the bytes it receives against the checksum the
+create took, so a stream that yields other bytes than it did when hashed is refused
+there (its status's error, with the 422 hint on Disk), never saved.
 
 `options` takes `filename` (required unless the source is a `File`),
 `contentType` (defaults to the `Blob`'s type, then the extension's, then

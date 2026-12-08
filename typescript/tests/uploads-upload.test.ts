@@ -7,6 +7,7 @@
  * and which credentials and headers the PUT carried.
  */
 import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
+import { createHash } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createFizzyClient, type FizzyClientOptions } from "../src/client.js";
@@ -51,6 +52,8 @@ interface Host {
   puts: Answer[];
   /** The create's answer; a function of this host's origin. */
   create: (origin: string) => Answer;
+  /** Answer a PUT whose body's MD5 isn't its Content-MD5 with 422, as Disk does (S3: 400 BadDigest). */
+  verify?: boolean;
 }
 
 const servers: Server[] = [];
@@ -94,9 +97,11 @@ async function listen(create: Host["create"] = (o) => json(directUpload(`${o}/ra
     req.on("data", (c: Buffer) => chunks.push(c));
     req.on("end", () => {
       host.seen.push({ method: req.method!, path: req.url!, headers: req.headers, body: Buffer.concat(chunks) });
+      const body = Buffer.concat(chunks);
       const answer = req.method === "POST" && req.url!.endsWith("/rails/active_storage/direct_uploads")
         ? host.create(host.origin)
-        : host.puts.shift() ?? { status: 204 };
+        : host.puts.shift() ??
+          (host.verify && createHash("md5").update(body).digest("base64") !== req.headers["content-md5"] ? { status: 422 } : { status: 204 });
       if (answer.destroy) {
         req.socket.destroy();
         return;
@@ -515,14 +520,26 @@ describe("uploads.upload", () => {
     });
   });
 
-  describe("refuses a stream that changed since it was hashed, before the storage service has it whole", () => {
-    it("other bytes of the same length", async () => {
+  describe("a stream that changed since it was hashed", () => {
+    it("of the same length is refused by the storage service, which checks its Content-MD5, and never resent", async () => {
+      api.verify = true;
       let opened = 0;
       const stream = () => chunkedStream(opened++ === 0 ? TEXT : "HELLO UPLOAD")();
       const err = await caught(client(api).uploads.upload({ stream, size: 12 }, { filename: "logo.png" }));
-      expect(err.code).toBe("usage");
-      expect(err.message).toContain("other bytes");
-      expect(puts(api)).toHaveLength(0);
+      expect(err.httpStatus).toBe(422);
+      expect(err.hint).toBe(UPLOAD_HINTS[422]);
+      expect(puts(api).map((p) => p.body.toString())).toEqual(["HELLO UPLOAD"]);
+    });
+
+    it("of the same length on a resend is refused there too", async () => {
+      api.verify = true;
+      let opened = 0;
+      const stream = () => chunkedStream(opened++ < 2 ? TEXT : "HELLO UPLOAD")();
+      api.puts = [{ status: 503, headers: { "Retry-After": "0" } }];
+      const err = await caught(client(api).uploads.upload({ stream, size: 12 }, { filename: "logo.png" }));
+      expect(err.httpStatus).toBe(422);
+      expect(err.hint).toBe(UPLOAD_HINTS[422]);
+      expect(puts(api).map((p) => p.body.toString())).toEqual([TEXT, "HELLO UPLOAD"]);
     });
 
     it.each([["more", TEXT + "!"], ["fewer", "hello"]])("%s bytes than its size, before the create", async (_label, text) => {
@@ -532,22 +549,35 @@ describe("uploads.upload", () => {
       expect(api.seen).toHaveLength(0);
     });
 
-    it.each([["more", TEXT + "!"], ["fewer", "hello upload".slice(0, 11)]])("%s bytes than its size on the PUT's opening", async (_label, text) => {
+    it("ending short on the PUT's opening is usage, never resent", async () => {
       let opened = 0;
-      const stream = () => chunkedStream(opened++ === 0 ? TEXT : text)();
+      const stream = () => chunkedStream(opened++ === 0 ? TEXT : TEXT.slice(0, 11))();
       const err = await caught(client(api).uploads.upload({ stream, size: 12 }, { filename: "logo.png" }));
       expect(err.code).toBe("usage");
       expect(err.message).toContain("its size says");
-      expect(api.seen.filter((s) => s.method === "PUT" && s.body.length === 12)).toHaveLength(0);
+      expect(opened).toBe(2);
+      expect(puts(api).filter((p) => p.body.length === 12)).toHaveLength(0);
     });
 
-    it("a resend of other bytes", async () => {
+    it("ending short on a resend is usage, never resent again", async () => {
       let opened = 0;
-      const stream = () => chunkedStream(opened++ < 2 ? TEXT : "HELLO UPLOAD")();
+      const stream = () => chunkedStream(opened++ < 2 ? TEXT : TEXT.slice(0, 11))();
       api.puts = [{ status: 503, headers: { "Retry-After": "0" } }];
       const err = await caught(client(api).uploads.upload({ stream, size: 12 }, { filename: "logo.png" }));
       expect(err.code).toBe("usage");
+      expect(opened).toBe(3);
       expect(puts(api).map((p) => p.body.toString())).toEqual([TEXT]);
+    });
+
+    it("running longer on the PUT's opening sends exactly its size", async () => {
+      let opened = 0;
+      const stream = () => chunkedStream(opened++ === 0 ? TEXT : TEXT + "!!!", 5)();
+      const seen: number[] = [];
+      const file = await client(api).uploads.upload({ stream, size: 12 }, { filename: "logo.png", onProgress: (s) => seen.push(s) });
+      expect(file.byteSize).toBe(12);
+      expect(puts(api).map((p) => p.body.toString())).toEqual([TEXT]);
+      expect(puts(api)[0]!.headers["content-length"]).toBe("12");
+      expect(seen).toEqual([5, 10, 12]);
     });
   });
 
@@ -575,6 +605,8 @@ describe("uploads.upload", () => {
     const sending = await caught(client(api).uploads.upload({ stream: late, size: 12 }, { filename: "logo.png" }));
     expect(sending.code).toBe("usage");
     expect(renderings(sending)).not.toContain("CALLERTEXT");
+    // The failed read is never resent: no fourth opening.
+    expect(opened).toBe(3);
   });
 
   it("sends the bytes it hashed when the producer reuses its Buffer", async () => {
@@ -769,9 +801,12 @@ describe("uploads.upload", () => {
     });
 
     it("uploads when it is empty too, skipping empty chunks", async () => {
-      await client(api).uploads.upload({ stream: empty, size: 0 }, { filename: "empty.txt" });
+      api.puts = [{ status: 204 }];
+      const file = await client(api).uploads.upload({ stream: empty, size: 0 }, { filename: "empty.txt" });
+      expect(file.signedId).toBe("signed-123");
       expect(puts(api)).toHaveLength(1);
       expect(puts(api)[0]!.body.byteLength).toBe(0);
+      expect(puts(api)[0]!.headers["content-length"]).toBe("0");
     });
   });
 
@@ -1012,107 +1047,6 @@ describe("uploads.upload", () => {
     setTimeout(() => controller.abort(new Error("stop")), 200);
     await expect(pending).rejects.toThrow("stop");
     expect(puts(api)).toHaveLength(1);
-  });
-});
-
-describe("a storage service that answers before the body is through", () => {
-  /** Answers each PUT as soon as its head arrives: a 503 first, then 200s. */
-  async function earlyStorage(statuses: number[]) {
-    const heads: string[] = [];
-    const server = createServer((req, res) => {
-      heads.push(req.method!);
-      req.on("data", () => {});
-      req.on("error", () => {});
-      const status = statuses.shift() ?? 200;
-      res.writeHead(status, status === 503 ? { "Retry-After": "0" } : {});
-      res.end();
-    });
-    servers.push(server);
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    return { origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, heads };
-  }
-
-  it("refuses a resend whose bytes changed, though storage answered 2xx at its head, and sends it no more", async () => {
-    const storage = await earlyStorage([503, 200]);
-    const api = await listen(() => json(directUpload(`${storage.origin}/bucket/key?sig=x`)));
-    let opened = 0;
-    // Openings 1 (hash) and 2 (probe, first PUT) yield the file; the 3rd,
-    // the resend, other bytes of the same length, its last chunk late.
-    const stream = () => {
-      const n = ++opened;
-      const all = new TextEncoder().encode(n < 3 ? TEXT : "HELLO UPLOAD");
-      let at = 0;
-      return new ReadableStream<Uint8Array>({
-        async pull(controller) {
-          if (at >= all.length) return controller.close();
-          if (n >= 3 && at >= 8) await new Promise((r) => setTimeout(r, 50));
-          controller.enqueue(all.slice(at, at + 4));
-          at += 4;
-        },
-      });
-    };
-    const err = await caught(client(api).uploads.upload({ stream, size: 12 }, { filename: "logo.png" }));
-    expect(err.code).toBe("usage");
-    expect(opened).toBe(3);
-    expect(storage.heads).toHaveLength(2);
-  });
-
-  it("settles an early 2xx whose connection closed before the body was through, without hanging", async () => {
-    const heads: string[] = [];
-    const server = createServer((req, res) => {
-      heads.push(req.method!);
-      req.on("error", () => {});
-      res.writeHead(200);
-      res.end(() => req.socket.destroy());
-    });
-    servers.push(server);
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-    const api = await listen(() => json(directUpload(`${origin}/bucket/key?sig=x`)));
-    let opened = 0;
-    const stream = () => {
-      const n = ++opened;
-      const all = new TextEncoder().encode(TEXT);
-      let at = 0;
-      return new ReadableStream<Uint8Array>({
-        async pull(controller) {
-          if (at >= all.length) return controller.close();
-          if (n === 2 && at >= 8) await new Promise((r) => setTimeout(r, 100));
-          controller.enqueue(all.slice(at, at + 4));
-          at += 4;
-        },
-      });
-    };
-    // The platform keeps reading the body or cancels it; either settles the
-    // wait. Verified bytes make the 2xx a success; a cancelled body, api_error.
-    const outcome = await client(api)
-      .uploads.upload({ stream, size: 12 }, { filename: "logo.png" })
-      .then(() => "ok", (e: FizzyError) => e.code);
-    expect(["ok", "api_error"]).toContain(outcome);
-    expect(heads).toHaveLength(1);
-  }, 5000);
-
-  it("takes an early 2xx as success only once the body it answered has been verified", async () => {
-    const storage = await earlyStorage([]);
-    const api = await listen(() => json(directUpload(`${storage.origin}/bucket/key?sig=x`)));
-    let opened = 0;
-    const stream = () => {
-      const n = ++opened;
-      const all = new TextEncoder().encode(TEXT);
-      let at = 0;
-      return new ReadableStream<Uint8Array>({
-        async pull(controller) {
-          if (at >= all.length) return controller.close();
-          // The PUT's opening yields its last chunk late, after the early answer.
-          if (n === 2 && at >= 8) await new Promise((r) => setTimeout(r, 50));
-          controller.enqueue(all.slice(at, at + 4));
-          at += 4;
-        },
-      });
-    };
-    const file = await client(api).uploads.upload({ stream, size: 12 }, { filename: "logo.png" });
-    expect(file.byteSize).toBe(12);
-    expect(storage.heads).toHaveLength(1);
   });
 });
 

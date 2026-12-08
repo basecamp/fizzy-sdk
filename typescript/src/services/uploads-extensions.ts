@@ -41,8 +41,11 @@ import { DEFAULT_RETRY_CONFIG, calculateBackoffDelay, sleepUnlessAborted } from 
  * A stream of a file's bytes, with its exact length. `stream` opens a fresh stream
  * each time it is called: once to hash the file before the create, and once
  * per PUT attempt, each from byte zero. Every opening must yield the same
- * bytes; one that doesn't is refused (usage) before the storage service has
- * the whole file.
+ * bytes. Each attempt sends exactly `size` bytes: an opening that ends short
+ * fails as usage and is never resent; one that runs longer is cut at `size`.
+ * The storage service checks what it receives against the Content-MD5 the
+ * create answered, so other bytes of the same length are refused there (a
+ * 422 or 400, with its hint), never saved.
  *
  * A chunk the stream has handed over (enqueued) must stay unchanged until it
  * is read: a producer that rewrites one buffer on each pull must enqueue a
@@ -617,52 +620,37 @@ async function storageError(response: Response, origin: string): Promise<FizzyEr
   });
 }
 
-/** Records why a stream body failed, so the hop surfaces that and never retries it. */
-interface StreamState {
-  failure?: unknown;
-  /**
-   * Set once the body has yielded exactly its size and its MD5 matched, just
-   * before its last bytes are handed to the platform: only then can a 2xx
-   * mean the storage service has the file that was hashed.
-   */
-  verified?: boolean;
-  /** Settles when the body is verified, fails, or is cancelled. */
-  settled: Promise<void>;
-  settle: () => void;
-}
-
-function streamState(): StreamState {
-  let settle!: () => void;
-  const settled = new Promise<void>((resolve) => (settle = resolve));
-  return { settled, settle };
-}
-
 /**
- * One attempt's body from a stream factory. It checks, as the bytes go out,
- * that the stream yields exactly `size` bytes hashing to `md5`, and holds the
- * last chunk back until that is known: a stream that changed since it was
- * hashed fails before the storage service has the whole body, so a Content-MD5
- * that no longer names the bytes is never what saves the file.
+ * One attempt's source failure, allocated per attempt and read only when that
+ * attempt failed (a transport error or a non-2xx): the caller's to fix, so
+ * never resent.
  */
+interface SourceFailure {
+  failure?: FizzyError;
+}
+
 const STREAM_FAILED = "uploads.upload's stream failed while the file was read";
 
-function checkedStream(
+/**
+ * One attempt's body from a stream factory, opened from byte zero: it hands
+ * over at most `size` bytes, never more (a longer stream is cut at `size`:
+ * the storage service checks those bytes against the Content-MD5 the create
+ * answered). A stream that ends short, or whose read fails, records the
+ * failure and fails the body. Storage verifies what it receives, so a stream
+ * that changed since it was hashed is refused there (a 4xx), never saved.
+ */
+function exactLengthStream(
   open: () => ReadableStream<Uint8Array>,
   size: number,
-  md5: string,
-  hasher: { update(data: Uint8Array): unknown; digest(): Uint8Array },
-  state: StreamState,
+  record: SourceFailure,
   progress: (sent: number) => void,
 ): ReadableStream<Uint8Array> {
-  let reader: ReadableStreamDefaultReader<Uint8Array>;
-  let held: Uint8Array | undefined;
-  let read = 0;
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
   let sent = 0;
-  const fail = (controller: ReadableStreamDefaultController<Uint8Array>, error: unknown) => {
+  const fail = (controller: ReadableStreamDefaultController<Uint8Array>, error: FizzyError) => {
     // Fixed text only, never the caller's or the platform's error: one raised
     // while a PUT runs could quote its request.
-    state.failure = error instanceof FizzyError ? error : usage(STREAM_FAILED);
-    state.settle();
+    record.failure = error;
     controller.error(error);
     void reader?.cancel(error).catch(() => {});
   };
@@ -678,71 +666,39 @@ function checkedStream(
       for (;;) {
         let chunk: Awaited<ReturnType<ReadableStreamDefaultReader<Uint8Array>["read"]>>;
         try {
-          chunk = await reader.read();
+          chunk = await reader!.read();
         } catch {
           // Whatever the stream threw, a FizzyError too: fixed text.
           return fail(controller, usage(STREAM_FAILED));
         }
         if (chunk.done) {
-          if (read !== size) {
-            return fail(controller, usage(`uploads.upload's stream yielded ${read} bytes, not the ${size} its size says`));
-          }
-          if (base64(hasher.digest()) !== md5) {
-            return fail(controller, usage("uploads.upload's stream yielded other bytes than it did when hashed; each opening must yield the same file"));
-          }
-          // Marked before the last bytes go: a 2xx can't be for a body that fails after this.
-          state.verified = true;
-          state.settle();
-          if (held) {
-            controller.enqueue(held);
-            sent += held.byteLength;
-            progress(sent);
-          }
-          controller.close();
-          return;
+          return sent === size
+            ? controller.close()
+            : fail(controller, usage(`uploads.upload's stream yielded ${sent} bytes, not the ${size} its size says`));
         }
         const value: unknown = chunk.value;
         if (!(value instanceof Uint8Array)) {
           return fail(controller, usage("uploads.upload's stream yielded a chunk that is not a Uint8Array"));
         }
         if (value.byteLength === 0) continue;
-        read += value.byteLength;
-        if (read > size) {
-          return fail(controller, usage(`uploads.upload's stream yielded more than the ${size} bytes its size says`));
-        }
-        // A copy, hashed as it is sent: the stream can't change a chunk after it is counted.
+        // A copy of at most what is left: the stream can't change a chunk
+        // after it is handed over, and nothing past `size` is sent.
         // new Uint8Array, not slice(): a Node Buffer's slice() shares the producer's memory.
-        const copy = new Uint8Array(value);
-        hasher.update(copy);
-        const out = held;
-        held = copy;
-        if (out) {
-          controller.enqueue(out);
-          sent += out.byteLength;
-          progress(sent);
-          return;
+        const copy = new Uint8Array(value.subarray(0, size - sent));
+        controller.enqueue(copy);
+        sent += copy.byteLength;
+        progress(sent);
+        if (sent === size) {
+          controller.close();
+          void reader!.cancel().catch(() => {});
         }
+        return;
       }
     },
     cancel(reason) {
-      state.settle();
       return reader?.cancel(reason);
     },
-  });
-}
-
-/** The promise, or the signal's reason once it aborts. */
-function settledUnlessAborted(promise: Promise<void>, signal: AbortSignal | undefined): Promise<void> {
-  if (!signal) return promise;
-  if (signal.aborted) return Promise.reject(signal.reason);
-  return new Promise<void>((resolve, reject) => {
-    const aborted = () => reject(signal.reason);
-    signal.addEventListener("abort", aborted, { once: true });
-    void promise.then(() => {
-      signal.removeEventListener("abort", aborted);
-      resolve();
-    });
-  });
+  }, { highWaterMark: 0 });
 }
 
 /** UploadsService with the one-call `upload` composite over the generated CreateDirectUpload. */
@@ -845,7 +801,7 @@ export class UploadsService extends GeneratedUploadsService {
       }
       answer = checkAnswer(created);
       const url = storageTarget(answer.url, this.storageHop.allowsPlainHttp);
-      await this.putToStorage(url, answer.headers, resolved, checksum, options.onProgress, call?.signal ?? undefined);
+      await this.putToStorage(url, answer.headers, resolved, options.onProgress, call?.signal ?? undefined);
     } finally {
       resolved.release?.();
     }
@@ -868,7 +824,6 @@ export class UploadsService extends GeneratedUploadsService {
     url: URL,
     answeredHeaders: [string, string][],
     resolved: ResolvedSource,
-    md5: string,
     onProgress: UploadOptions["onProgress"],
     signal: AbortSignal | undefined,
   ): Promise<void> {
@@ -900,16 +855,19 @@ export class UploadsService extends GeneratedUploadsService {
     const maxAttempts = enableRetry ? policy.maxAttempts : 1;
     let lastSent = -1;
 
+    // An empty stream source goes as an explicit empty body: its probe before
+    // the create proved it empty, and there is nothing to read per attempt.
+    const streaming = resolved.open !== undefined && total > 0;
     for (let attempt = 0; ; attempt++) {
       if (attempt > 0 && lastSent !== 0) report(0);
       lastSent = 0;
-      const state = streamState();
-      const body = resolved.open
-        ? checkedStream(resolved.open, total, md5, await createMd5(), state, (sent) => {
+      const record: SourceFailure = {};
+      const body = streaming
+        ? exactLengthStream(resolved.open!, total, record, (sent) => {
             lastSent = sent;
             report(sent);
           })
-        : resolved.whole!;
+        : (resolved.whole ?? new Uint8Array(0));
       const request = new Request(url.href, {
         method: "PUT",
         headers: new Headers(headers),
@@ -919,7 +877,7 @@ export class UploadsService extends GeneratedUploadsService {
         credentials: "omit",
         redirect: "manual",
         ...(signal ? { signal } : {}),
-        ...(resolved.open ? { duplex: "half" } : {}),
+        ...(streaming ? { duplex: "half" } : {}),
       } as RequestInit);
 
       let response: Response;
@@ -929,9 +887,9 @@ export class UploadsService extends GeneratedUploadsService {
         response = await globalThis.fetch(request);
       } catch (error) {
         if (signal?.aborted) throw signal.reason;
-        // The stream's own failure (it changed, or the caller's stream threw)
-        // is the caller's to fix: never resent.
-        if ("failure" in state) throw state.failure;
+        // The stream's own failure (it ended short, or the caller's stream
+        // threw), however the platform wraps it, is the caller's to fix: never resent.
+        if (record.failure) throw record.failure;
         if (attempt + 1 < maxAttempts) {
           await sleepUnlessAborted(calculateBackoffDelay(policy, attempt), signal);
           continue;
@@ -942,20 +900,8 @@ export class UploadsService extends GeneratedUploadsService {
 
       const status = response.status;
       void response.body?.cancel().catch(() => {});
-      if (resolved.open && !state.verified) {
-        // An answer that came before the body was through. A 2xx is only
-        // success for the bytes that were hashed, so wait for the body's own
-        // outcome; whatever the answer, a refused body is never resent.
-        if (response.ok) await settledUnlessAborted(state.settled, signal);
-        if ("failure" in state) throw state.failure;
-        if (response.ok && !state.verified) {
-          throw new FizzyError(
-            "api_error",
-            `The storage service at ${origin} answered the upload with ${status} before it had the whole file`,
-            { httpStatus: status, hint: "Start a new upload." },
-          );
-        }
-      }
+      // A refused attempt whose body failed on the caller's side is the caller's to fix: never resent.
+      if (!response.ok && record.failure) throw record.failure;
       if (response.type === "opaqueredirect" || (status >= 300 && status < 400)) {
         // Location is never dialled: the storage host doesn't choose a further destination for the bytes.
         throw new FizzyError("api_error", `The storage service at ${origin} answered the upload with a redirect, which is not followed`, {
