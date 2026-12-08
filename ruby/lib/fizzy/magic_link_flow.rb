@@ -51,7 +51,11 @@ module Fizzy
     # @param executor [#call, nil] the app's request executor, as {Client#initialize} takes
     #   it; the flow marks each request it hands it skip_auth and sets the pending cookie in
     #   it (see the example above)
+    # @raise [UsageError] when executor does not respond to #call, or is given with faraday:
     def initialize(base_url: Config::DEFAULT_BASE_URL, hooks: nil, pending_token: nil, faraday: nil, executor: nil)
+      # Checked here, before FlowCookieExecutor wraps it: the wrapper is
+      # callable whatever it wraps, so Client could not tell.
+      Executor.check!(executor, faraday: faraday) if executor
       @pending_token = pending_token
       @lock = Mutex.new
       @config = Config.new(base_url: base_url)

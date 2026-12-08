@@ -8,6 +8,28 @@ you upgrade, not after.
 
 # Unreleased
 
+## Cancellation, construction and cookies (executor follow-ups)
+
+- **TypeScript.** A `client.raw` call's `signal` reaches an app executor as
+  `ExecutorRequest.signal`, so aborting it cancels as a generated call's does.
+  `ExecutorRequest.signal` is the request's signal when the call passed none in its
+  request options (one that never aborts, for a call with no signal at all).
+- **Ruby.** `MagicLinkFlow.new(executor:)` refuses a non-callable executor, or one beside
+  `faraday:`, with `UsageError` when it is built, as `Client` does, rather than with a
+  `NoMethodError` on the first send. A 401's token refresh now belongs to the request
+  that refreshed: concurrent requests on one default executor no longer cancel or take
+  each other's replay.
+- **Swift.** `URLSessionTransport()` (the default transport) sends over the SDK's own
+  session instead of `URLSession.shared`: no cookie store (a cookie in
+  `HTTPCookieStorage.shared` no longer rides beside the auth strategy's credential, and a
+  `Set-Cookie` is not stored), no credential storage (a credential in
+  `URLCredentialStorage.shared` no longer answers an auth challenge) and no `URLCache`, so SDK requests no longer read or fill
+  `URLCache.shared`, and a `URLProtocol` registered with `URLProtocol.registerClass` (a test
+  stub, a network inspector) no longer sees them. `URLSessionTransport(session:)` keeps the
+  session you pass as it is; pass `.shared` for the old behavior. It no longer has a
+  default argument, so an initializer stored as a value (`URLSessionTransport.init`) is
+  ambiguous: write `URLSessionTransport.init(session:)`.
+
 ## Kotlin: the CIO engine is a separate artifact
 
 `com.basecamp:fizzy-sdk` no longer depends on Ktor's CIO engine. It depends on the Ktor

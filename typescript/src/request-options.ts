@@ -478,7 +478,7 @@ function runConfigure(request: Request, configure: (request: Request) => Request
  * A signal that aborts when either does, with that one's reason. Hand-rolled:
  * AbortSignal.any needs Node 20.3, and the package supports 20.0.
  */
-function eitherAborts(a: AbortSignal, b: AbortSignal): AbortSignal {
+export function eitherAborts(a: AbortSignal, b: AbortSignal): AbortSignal {
   const controller = new AbortController();
   for (const signal of [a, b]) {
     if (signal.aborted) {

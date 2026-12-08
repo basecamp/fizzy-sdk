@@ -19,7 +19,7 @@ import { type AuthStrategy, bearerAuth } from "./auth-strategy.js";
 import { authenticate } from "./credentials.js";
 import { fetchOnOrigin } from "./redirect.js";
 import { isLocalhost } from "./security.js";
-import { applyConfigure, bindRequestOptions, requestOptionsFor, type RequestOptions } from "./request-options.js";
+import { applyConfigure, bindRequestOptions, eitherAborts, requestOptionsFor, type RequestOptions } from "./request-options.js";
 import { metadata, retryConfigFor, retryDelay, sleepUnlessAborted, type RetryConfig } from "./retry.js";
 
 /**
@@ -86,7 +86,12 @@ export interface ExecutorRequest {
   readonly retryPolicy: RetryPolicy;
   /** The call's options, values untouched (the call's frozen snapshot). */
   requestOptions: RequestOptions;
-  /** The call's cancellation (the same signal as `requestOptions.signal`). */
+  /**
+   * The call's cancellation: `requestOptions.signal` when the call passed
+   * one, otherwise the signal of the request the call built, which carries a
+   * `client.raw` call's `RequestInit.signal` (and never aborts when the call
+   * gave none). Honor it as the platform's fetch does.
+   */
   signal: AbortSignal | undefined;
 }
 
@@ -421,7 +426,10 @@ export function defaultExecutor(options: DefaultExecutorOptions = {}): RequestEx
     const body = request.body;
     const skipAuth = request.skipAuth === true;
     const timeout = AbortSignal.timeout(requestTimeoutMs);
-    const signal = request.signal ? AbortSignal.any([request.signal, timeout]) : timeout;
+    // Every call has a signal now (a raw call's comes from its native
+    // Request), so this runs on every send: eitherAborts, not AbortSignal.any,
+    // which Node 20.0 to 20.2 lack.
+    const signal = request.signal ? eitherAborts(request.signal, timeout) : timeout;
 
     const attempt = async (): Promise<Response> => {
       const headers = new Headers(request.headers);
