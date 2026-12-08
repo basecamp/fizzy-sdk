@@ -228,15 +228,17 @@ impl<'a> BoardsService<'a> {
     /// `UpdateBoard` — `PATCH /{accountId}/boards/{boardId}`.
     ///
     /// Sent up to 3 times, backing off from 1000 ms, when the answer is 429, 500 or 503.
+    ///
+    /// Returns no board (`None`) when the update removes the caller's own access to the board: Fizzy answers 204 with no body then.
     pub async fn update(
         &self,
         board_id: &str,
         body: &UpdateBoardRequestContent,
-    ) -> Result<Board, Error> {
+    ) -> Result<Option<Board>, Error> {
         let mut operation = self.scope.operation(&routes::UPDATE_BOARD, &[&board_id])?;
         operation.resource_id(board_id);
         operation.json(body)?;
-        self.scope.client().send(operation).await
+        self.scope.client().send_optional(operation).await
     }
 
     /// `UpdateBoardEntropy` — `PUT /{accountId}/boards/{boardId}/entropy.json`.

@@ -4,6 +4,7 @@ package fizzy
 import (
 	"context"
 	"fmt"
+	"net/http"
 
 	"github.com/basecamp/fizzy-sdk/go/pkg/generated"
 )
@@ -225,10 +226,14 @@ func (s *BoardsService) Unpublish(ctx context.Context, boardID string) (*Respons
 }
 
 // Update updates a board.
+// Returns no board (nil) when the update removes the caller's own access to the board.
 func (s *BoardsService) Update(ctx context.Context, boardID string, req *generated.UpdateBoardRequest) (*generated.Board, *Response, error) {
 	resp, err := s.client.Patch(withOperation(ctx, "UpdateBoard"), fmt.Sprintf("/boards/%s", boardID), req)
 	if err != nil {
 		return nil, nil, err
+	}
+	if resp.StatusCode == http.StatusNoContent {
+		return nil, resp, nil
 	}
 	var result generated.Board
 	if err := resp.UnmarshalData(&result); err != nil {

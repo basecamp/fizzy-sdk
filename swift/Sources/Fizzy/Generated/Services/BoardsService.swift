@@ -36,7 +36,9 @@ public protocol BoardsServiceProtocol: Sendable {
     func listPage(accountId: String, continuation: String?, requestOptions: RequestOptions) async throws -> Page<Board>
     func publishBoard(accountId: String, boardId: String, requestOptions: RequestOptions) async throws -> Board
     func unpublishBoard(accountId: String, boardId: String, requestOptions: RequestOptions) async throws
-    func update(accountId: String, boardId: String, req: UpdateBoardRequest, requestOptions: RequestOptions) async throws -> Board
+    /// Returns no board (`nil`) when the update removes the caller's own access to the board.
+    /// Fizzy answers that success with 204 No Content and no body.
+    func update(accountId: String, boardId: String, req: UpdateBoardRequest, requestOptions: RequestOptions) async throws -> Board?
 }
 
 extension BoardsServiceProtocol {
@@ -82,7 +84,7 @@ extension BoardsServiceProtocol {
     public func unpublishBoard(accountId: String, boardId: String) async throws {
         try await unpublishBoard(accountId: accountId, boardId: boardId, requestOptions: .init())
     }
-    public func update(accountId: String, boardId: String, req: UpdateBoardRequest) async throws -> Board {
+    public func update(accountId: String, boardId: String, req: UpdateBoardRequest) async throws -> Board? {
         return try await update(accountId: accountId, boardId: boardId, req: req, requestOptions: .init())
     }
 }
@@ -112,7 +114,7 @@ extension BoardsServiceProtocol where Self: FizzyFake {
     public func unpublishBoard(accountId: String, boardId: String, requestOptions: RequestOptions) async throws {
         throw NotFakedError(service: "BoardsService", method: "unpublishBoard", requirement: "unpublishBoard(accountId:boardId:requestOptions:)")
     }
-    public func update(accountId: String, boardId: String, req: UpdateBoardRequest, requestOptions: RequestOptions) async throws -> Board {
+    public func update(accountId: String, boardId: String, req: UpdateBoardRequest, requestOptions: RequestOptions) async throws -> Board? {
         throw NotFakedError(service: "BoardsService", method: "update", requirement: "update(accountId:boardId:req:requestOptions:)")
     }
 }
@@ -213,8 +215,10 @@ public final class BoardsService: BaseService, @unchecked Sendable {
         )
     }
 
-    public func update(accountId: String, boardId: String, req: UpdateBoardRequest, requestOptions: RequestOptions = .init()) async throws -> Board {
-        return try await request(
+    /// Returns no board (`nil`) when the update removes the caller's own access to the board.
+    /// Fizzy answers that success with 204 No Content and no body.
+    public func update(accountId: String, boardId: String, req: UpdateBoardRequest, requestOptions: RequestOptions = .init()) async throws -> Board? {
+        return try await requestOptional(
             OperationInfo(service: "Boards", operation: "UpdateBoard", resourceType: "board", isMutation: true),
             method: "PATCH",
             path: "/\(pathParam(accountId))/boards/\(pathParam(boardId))",

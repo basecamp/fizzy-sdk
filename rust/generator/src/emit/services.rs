@@ -2,7 +2,7 @@
 
 use std::fmt::Write;
 
-use crate::emit::{HEADER, doc_comment, operation_doc};
+use crate::emit::{HEADER, doc_comment, method_doc};
 use crate::model::{
     Model, Operation, ParamKind, ParamRole, PathParam, Response, Service, page_sibling_name,
 };
@@ -98,7 +98,7 @@ fn render_params(out: &mut String, operation: &Operation) {
 }
 
 fn render_method(out: &mut String, operation: &Operation) {
-    out.push_str(&doc_comment(&operation_doc(operation), "    "));
+    out.push_str(&doc_comment(&method_doc(operation), "    "));
     let _ = writeln!(
         out,
         "    pub async fn {}({}) -> Result<{}, Error> {{",
@@ -297,6 +297,9 @@ fn return_type(operation: &Operation) -> String {
     match (&operation.response, operation.page_param.is_some()) {
         (Response::Empty, _) => "()".into(),
         (Response::Json(response), true) => format!("Page<{}>", response.rust_type),
+        (Response::Json(response), false) if operation.no_content_when.is_some() => {
+            format!("Option<{}>", response.rust_type)
+        }
         (Response::Json(response), false) => response.rust_type.clone(),
     }
 }
@@ -305,6 +308,7 @@ fn send_method(operation: &Operation) -> &'static str {
     match (&operation.response, operation.page_param.is_some()) {
         (Response::Empty, _) => "send_unit",
         (Response::Json(_), true) => "send_page",
+        (Response::Json(_), false) if operation.no_content_when.is_some() => "send_optional",
         (Response::Json(_), false) => "send",
     }
 }

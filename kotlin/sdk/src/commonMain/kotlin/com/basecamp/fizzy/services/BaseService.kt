@@ -229,6 +229,30 @@ abstract class BaseService(
         requestOptions: RequestOptions,
         fn: suspend () -> HttpResponse,
         parse: (String) -> T,
+    ): T = execute(info, requestOptions, fn, {
+        @Suppress("UNCHECKED_CAST")
+        Unit as T
+    }, parse)
+
+    /**
+     * [request] for an operation whose spec names a second success,
+     * `x-fizzy-no-content-success`: a 204 with no body is a success that
+     * carries no value, so it returns null rather than failing to decode the
+     * empty body. Every other status is handled exactly as [request] handles it.
+     */
+    protected suspend fun <T : Any> requestOrNoContent(
+        info: OperationInfo,
+        requestOptions: RequestOptions,
+        fn: suspend () -> HttpResponse,
+        parse: (String) -> T,
+    ): T? = execute(info, requestOptions, fn, { null }, parse)
+
+    private suspend fun <T> execute(
+        info: OperationInfo,
+        requestOptions: RequestOptions,
+        fn: suspend () -> HttpResponse,
+        noContent: () -> T,
+        parse: (String) -> T,
     ): T {
         val startTime = currentTimeMillis()
 
@@ -247,8 +271,7 @@ abstract class BaseService(
             // 204 No Content
             if (response.status.value == 204) {
                 hooks.safeOnOperationEnd(info, OperationResult(duration))
-                @Suppress("UNCHECKED_CAST")
-                return Unit as T
+                return noContent()
             }
 
             val bodyText = response.bodyAsText()

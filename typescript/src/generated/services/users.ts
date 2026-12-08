@@ -14,7 +14,7 @@ import type { components } from "../schema.js";
 export type User = components["schemas"]["User"];
 
 export interface UpdateUserRequest {
-  /** The user's display name. Required: it is the one field this operation sends, and a body without it is a 400; a blank name is rejected with 422. */
+  /** The user's display name. Required by this operation, which sends JSON and carries only this field: a JSON body without it is a 400, and a blank name is rejected with 422. (The endpoint also takes an avatar-only multipart form, which this operation doesn't model.) */
   name: string;
 }
 

@@ -807,6 +807,22 @@ impl Client {
         self.execute(operation).await?.json()
     }
 
+    /// Sends an operation that may also succeed with no content, and decodes its JSON body
+    /// when there is one: `Some` on a 2xx with a body, `None` on a 204. Anything else that
+    /// does not decode (a 200 with an empty body included) is the error [`Self::send`]
+    /// gives, never an empty value.
+    pub async fn send_optional<T: DeserializeOwned>(
+        &self,
+        operation: Operation,
+    ) -> Result<Option<T>, Error> {
+        let response = self.execute(operation).await?;
+        if response.status == StatusCode::NO_CONTENT {
+            Ok(None)
+        } else {
+            response.json().map(Some)
+        }
+    }
+
     /// Sends an operation whose answer carries no body worth reading.
     pub async fn send_unit(&self, operation: Operation) -> Result<(), Error> {
         self.execute(operation).await.map(|_| ())

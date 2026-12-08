@@ -1,3 +1,4 @@
+import ConformanceSupport
 import Fizzy
 import Foundation
 
@@ -22,11 +23,13 @@ struct DispatchResult {
     /// presence is what lets `responseMeta` tell a page whose `next` is
     /// genuinely null from an operation that produced no page at all.
     var page: PageMeta? = nil
-    /// The decoded result re-serialized through the SDK's own encoder
-    /// (snake_case keys, instants in UTC with milliseconds), for responseBody
-    /// assertions. Nil for an arm that captures none, which such an assertion
-    /// fails on rather than passing vacuously.
-    var body: JSON? = nil
+    /// The SDK's result, for responseBody assertions: a value is the decoded
+    /// result re-serialized through the SDK's own encoder (snake_case keys,
+    /// instants in UTC with milliseconds). `.notCaptured` for an arm that
+    /// keeps none, which such an assertion fails on rather than passing
+    /// vacuously; `.returnedNothing` only where the arm saw the SDK return nil
+    /// (an operation that may answer 204). See ConformanceSupport/ResultBody.swift.
+    var result: CapturedResult<JSON> = .notCaptured
 }
 
 /// Re-serializes a decoded SDK model through `BaseService.encoder`, so a
@@ -36,7 +39,14 @@ private func resultJSON<T: Encodable>(_ value: T) throws -> DispatchResult {
     guard let json = JSON.parse(try BaseService.encoder.encode(value)) else {
         throw RunnerError.badParameter("the SDK's encoder produced no JSON for \(T.self)")
     }
-    return DispatchResult(body: json)
+    return DispatchResult(result: .value(json))
+}
+
+/// An optional SDK result: `.returnedNothing` when it is nil, else as
+/// `resultJSON`.
+private func optionalResultJSON<T: Encodable>(_ value: T?) throws -> DispatchResult {
+    guard let value else { return DispatchResult(result: .returnedNothing) }
+    return try resultJSON(value)
 }
 
 /// What a page-read case observes of the last `Page` it read ("Single-page
@@ -300,14 +310,16 @@ func dispatchOperation(_ tc: TestCase, _ client: FizzyClient) async throws -> Di
     case "GetBoard":
         _ = try await client.boards.get(accountId: account(), boardId: boardId(), requestOptions: ro)
     case "UpdateBoard":
-        _ = try await client.boards.update(
+        // Board?: nil on a 204 (x-fizzy-no-content-success), which a
+        // responseBody assertion without a path reads as no value.
+        return try optionalResultJSON(try await client.boards.update(
             accountId: account(), boardId: boardId(),
             req: UpdateBoardRequest(
                 allAccess: rb.optBool("all_access"),
                 autoPostponePeriodInDays: rb.optInt32("auto_postpone_period_in_days"),
                 name: rb.optString("name"),
                 publicDescription: rb.optString("public_description"),
-                userIds: rb.optStringList("user_ids")))
+                userIds: rb.optStringList("user_ids"))))
     case "DeleteBoard":
         try await client.boards.delete(accountId: account(), boardId: boardId(), requestOptions: ro)
     case "ListBoardAccesses":

@@ -24,7 +24,17 @@ data class ParsedOperation(
     val resourceType: String,
     val hasPagination: Boolean,
     val isAccountScoped: Boolean,
+    /**
+     * The `when` of the operation's `x-fizzy-no-content-success`: the
+     * condition under which it answers 204 with no body instead of its model.
+     * Its result is then nullable, null on that 204. Null when the operation
+     * names no second success.
+     */
+    val noContentSuccessWhen: String? = null,
 )
+
+/** The operation extension naming a 204-with-no-body success beside the modeled one. */
+internal const val NO_CONTENT_SUCCESS = "x-fizzy-no-content-success"
 
 data class PathParam(val name: String, val type: String, val description: String?)
 data class QueryParam(val name: String, val type: String, val required: Boolean, val description: String?)
@@ -181,6 +191,16 @@ class OperationParser(private val api: OpenApiParser) {
         val hasPagination = operation.containsKey("x-fizzy-pagination")
 
         val isAccountScoped = path.startsWith("/{accountId}")
+        val noContentSuccessWhen = operation[NO_CONTENT_SUCCESS]?.let { ext ->
+            val condition = (ext as? JsonObject)?.get("when")?.let { it as? JsonPrimitive }?.takeIf { it.isString }?.content
+            require(!condition.isNullOrBlank()) {
+                "$operationId: $NO_CONTENT_SUCCESS needs a non-empty string \"when\", got $ext"
+            }
+            require(!returnsVoid && !returnsArray && !hasPagination) {
+                "$operationId: $NO_CONTENT_SUCCESS is supported only on an operation returning a single model"
+            }
+            condition
+        }
         val convertedPath = path.replace(Regex("^/\\{accountId}"), "")
 
         return ParsedOperation(
@@ -202,6 +222,7 @@ class OperationParser(private val api: OpenApiParser) {
             resourceType = resourceType,
             hasPagination = hasPagination,
             isAccountScoped = isAccountScoped,
+            noContentSuccessWhen = noContentSuccessWhen,
         )
     }
 

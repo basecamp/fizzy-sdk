@@ -222,11 +222,18 @@ struct Assertion: Decodable, Sendable {
     let max: JSON?
     /// Which captured request a `requestPath` assertion reads; 0 when absent.
     let index: Int?
+    /// requestBodyField: the JSON value the named field must carry. Nil when
+    /// the key is absent (presence alone is checked); an explicit
+    /// `"value": null` is `.null`, as with `expected`.
+    let value: JSON?
 
     var fieldPath: String { path ?? "" }
+    /// Whether the fixture named a `path` at all. A responseBody assertion
+    /// without one compares the whole result; an empty one names no field.
+    var hasPath: Bool { path != nil }
 
     private enum CodingKeys: String, CodingKey {
-        case type, expected, path, min, max, index
+        case type, expected, path, min, max, index, value
     }
 
     init(from decoder: Decoder) throws {
@@ -240,5 +247,6 @@ struct Assertion: Decodable, Sendable {
         min = try container.decodeIfPresent(Int.self, forKey: .min)
         max = try container.decodeIfPresent(JSON.self, forKey: .max)
         index = try container.decodeIfPresent(Int.self, forKey: .index)
+        value = container.contains(.value) ? try container.decode(JSON.self, forKey: .value) : nil
     }
 }

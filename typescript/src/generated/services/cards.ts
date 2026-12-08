@@ -32,7 +32,7 @@ export interface ListCardsOptions extends PaginationOptions {
   closerIds?: string[];
   cardIds?: string[];
   columnIds?: string[];
-  /** Which cards to list. Only published cards are ever listed. Every index but "not_now" leaves out cards postponed to Not Now, and closed cards are left out unless "closed", closure or closer_ids asks for them. Naming cards in card_ids lifts both of those exclusions, though the index's own selection still applies. "all" (default): open cards. "maybe": open cards awaiting triage (in no column). "closed": closed cards. "not_now": open cards postponed to Not Now, always most recently active first (sorted_by has no effect). "stalled", "postponing_soon" and "golden": those open cards. "draft" lists nothing, since drafts are never listed. Any other value lists the same cards as "all". */
+  /** Which cards to list. Only published cards are ever listed. By default closed cards and cards postponed to Not Now are left out: "closed", closure or closer_ids brings closed cards in, "not_now" lists postponed ones, and naming cards in card_ids lifts both exclusions for those cards. Each index then selects among what remains. "all" (default): no further selection. "maybe": open, not-postponed cards awaiting triage (in no column). "stalled" and "postponing_soon": open, not-postponed cards of that kind, whatever the other filters say. "golden": golden cards. "closed": closed cards. "not_now": open cards postponed to Not Now, always most recently active first (sorted_by has no effect). "draft" lists nothing, since drafts are never listed. Any other value lists the same cards as "all". */
   indexedBy?: string;
   /** "latest" (default, most recently active first), "newest" or "oldest" (by creation). Any other value sorts as "latest". */
   sortedBy?: string;
@@ -82,7 +82,7 @@ export interface AssignCardRequest {
 }
 
 export interface MoveCardRequest {
-  /** The destination board. No column can be named: a card moved to another board arrives there in no column, awaiting triage. Naming the board the card is already on changes nothing. */
+  /** The destination board. No column can be named: a card moved to another board arrives there in no column. An open card that isn't postponed then awaits triage; a closed or postponed card keeps its state. Naming the board the card is already on changes nothing. */
   boardId: string;
 }
 

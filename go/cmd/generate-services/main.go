@@ -40,6 +40,16 @@ type Operation struct {
 	} `json:"requestBody"`
 	Responses  map[string]ResponseDef `json:"responses"`
 	Pagination *json.RawMessage       `json:"x-fizzy-pagination"`
+	// NoContentSuccess is x-fizzy-no-content-success: the operation may also
+	// succeed with 204 and an empty body, which carries no result.
+	NoContentSuccess *NoContentSuccessTrait `json:"x-fizzy-no-content-success"`
+}
+
+// NoContentSuccessTrait is the x-fizzy-no-content-success extension: an
+// operation whose result is optional, present on its documented success and
+// absent on a 204 with an empty body. When says when the 204 comes.
+type NoContentSuccessTrait struct {
+	When string `json:"when"`
 }
 
 // PaginationTrait is the x-fizzy-pagination extension: the style of a
@@ -110,6 +120,9 @@ type ParsedOp struct {
 	PaginationStyle string // x-fizzy-pagination style, e.g. "link"
 	NoRetry         bool   // true for non-POST operations with retry_on: null
 	IdempotentPost  bool   // true for POST operations marked idempotent in behavior model
+	// NoContentWhen is x-fizzy-no-content-success's when: non-empty, the
+	// method returns a nil result and no error on a 204.
+	NoContentWhen string
 }
 
 // SchemaDef is a minimal representation of a JSON Schema definition used
@@ -517,8 +530,12 @@ func generateServiceFile(svc ServiceDef) string {
 	needsJSON := false
 	needsGenerated := false
 	needsURL := false
+	needsHTTP := false
 
 	for _, op := range svc.Operations {
+		if op.NoContentWhen != "" {
+			needsHTTP = true
+		}
 		if op.HasRequestBody || (op.HasResponseData && op.ResponseGoType != "") {
 			needsGenerated = true
 		}
@@ -537,7 +554,7 @@ func generateServiceFile(svc ServiceDef) string {
 		}
 	}
 
-	if needsFmt || needsJSON || needsGenerated || needsURL {
+	if needsFmt || needsJSON || needsGenerated || needsURL || needsHTTP {
 		buf.WriteString("import (\n")
 		buf.WriteString("\t\"context\"\n")
 		if needsJSON {
@@ -545,6 +562,9 @@ func generateServiceFile(svc ServiceDef) string {
 		}
 		if needsFmt {
 			buf.WriteString("\t\"fmt\"\n")
+		}
+		if needsHTTP {
+			buf.WriteString("\t\"net/http\"\n")
 		}
 		if needsURL {
 			buf.WriteString("\t\"net/url\"\n")
@@ -935,6 +955,10 @@ func generateDocComment(methodName, serviceName string, op ParsedOp) string {
 		}
 	}
 
+	if op.NoContentWhen != "" {
+		comment += fmt.Sprintf("\n// Returns no %s (nil) when %s.", camelToWords(strings.TrimPrefix(op.ResponseGoType, "generated.")), op.NoContentWhen)
+	}
+
 	return comment + "\n"
 }
 
@@ -970,11 +994,36 @@ func generateUnmarshalReturn(op ParsedOp) string {
 		buf.WriteString("\tif err := resp.UnmarshalData(&result); err != nil {\n\t\treturn nil, resp, err\n\t}\n")
 		buf.WriteString("\treturn result, resp, nil\n")
 	} else {
+		if op.NoContentWhen != "" {
+			// A 204 is this operation's other success: no result, and no
+			// decode of the empty body into a zero value.
+			buf.WriteString("\tif resp.StatusCode == http.StatusNoContent {\n\t\treturn nil, resp, nil\n\t}\n")
+		}
 		fmt.Fprintf(&buf, "\tvar result %s\n", op.ResponseGoType)
 		buf.WriteString("\tif err := resp.UnmarshalData(&result); err != nil {\n\t\treturn nil, resp, err\n\t}\n")
 		buf.WriteString("\treturn &result, resp, nil\n")
 	}
 	return buf.String()
+}
+
+// checkNoContentSuccess refuses x-fizzy-no-content-success where the
+// generated method could not return an absent result: an empty when, a
+// DELETE (already result-less), a list, a paginated read, or an operation with
+// no typed result.
+func checkNoContentSuccess(op ParsedOp, trait *NoContentSuccessTrait) error {
+	switch {
+	case strings.TrimSpace(trait.When) == "":
+		return fmt.Errorf("when is empty")
+	case op.HTTPMethod == "DELETE":
+		return fmt.Errorf("a DELETE returns no result to make optional")
+	case !op.HasResponseData || op.ResponseGoType == "":
+		return fmt.Errorf("no typed result to make optional")
+	case op.ResponseIsList:
+		return fmt.Errorf("a list result can't be absent")
+	case op.HasPagination:
+		return fmt.Errorf("a paginated read can't be absent")
+	}
+	return nil
 }
 
 func generateQueryStringBlock(queryParams []QueryParam) string {
@@ -1289,6 +1338,15 @@ func main() {
 					log.Fatalf("parsing x-fizzy-pagination of %s: %v", op.OperationID, err)
 				}
 				parsed.PaginationStyle = trait.Style
+			}
+
+			// A second, empty success: only a typed singular result can be
+			// absent, so refuse the extension anywhere else rather than drop it.
+			if op.NoContentSuccess != nil {
+				if err := checkNoContentSuccess(parsed, op.NoContentSuccess); err != nil {
+					log.Fatalf("x-fizzy-no-content-success on %s: %v", op.OperationID, err)
+				}
+				parsed.NoContentWhen = op.NoContentSuccess.When
 			}
 
 			// NoRetry: non-POST operations with retry_on: null in behavior model

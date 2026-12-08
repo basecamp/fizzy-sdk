@@ -369,7 +369,30 @@ async fn update() {
         .update("x-board_id", &body)
         .await
         .unwrap();
-    assert_eq!(answer, expected);
+    assert_eq!(answer, Some(expected));
+    server.verify().await;
+}
+
+/// `UpdateBoard`, answered with 204 and no body.
+#[tokio::test]
+async fn update_no_content() {
+    let server = MockServer::start().await;
+    let body = UpdateBoardRequestContent::default();
+    Mock::given(method("PATCH"))
+        .and(path("/999/boards/x-board_id"))
+        .and(body_json(serde_json::to_value(&body).unwrap()))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let answer = client(&server)
+        .for_account("999")
+        .unwrap()
+        .boards()
+        .update("x-board_id", &body)
+        .await
+        .unwrap();
+    assert_eq!(answer, None);
     server.verify().await;
 }
 

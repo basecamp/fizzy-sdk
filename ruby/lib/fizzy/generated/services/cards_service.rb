@@ -182,7 +182,7 @@ module Fizzy
       # @param closer_ids [Array, nil] closer ids
       # @param card_ids [Array, nil] card ids
       # @param column_ids [Array, nil] column ids
-      # @param indexed_by [String, nil] Which cards to list. Only published cards are ever listed. Every index but "not_now" leaves out cards postponed to Not Now, and closed cards are left out unless "closed", closure or closer_ids asks for them. Naming cards in card_ids lifts both of those exclusions, though the index's own selection still applies. "all" (default): open cards. "maybe": open cards awaiting triage (in no column). "closed": closed cards. "not_now": open cards postponed to Not Now, always most recently active first (sorted_by has no effect). "stalled", "postponing_soon" and "golden": those open cards. "draft" lists nothing, since drafts are never listed. Any other value lists the same cards as "all".
+      # @param indexed_by [String, nil] Which cards to list. Only published cards are ever listed. By default closed cards and cards postponed to Not Now are left out: "closed", closure or closer_ids brings closed cards in, "not_now" lists postponed ones, and naming cards in card_ids lifts both exclusions for those cards. Each index then selects among what remains. "all" (default): no further selection. "maybe": open, not-postponed cards awaiting triage (in no column). "stalled" and "postponing_soon": open, not-postponed cards of that kind, whatever the other filters say. "golden": golden cards. "closed": closed cards. "not_now": open cards postponed to Not Now, always most recently active first (sorted_by has no effect). "draft" lists nothing, since drafts are never listed. Any other value lists the same cards as "all".
       # @param sorted_by [String, nil] "latest" (default, most recently active first), "newest" or "oldest" (by creation). Any other value sorts as "latest".
       # @param assignment_status [String, nil] "unassigned" lists only cards with no assignee; any other value is ignored.
       # @param creation [String, nil] Created within: "today", "yesterday", "thisweek", "lastweek", "thismonth", "lastmonth", "thisyear" or "lastyear"; any other value is ignored.
@@ -213,7 +213,7 @@ module Fizzy
       # @param closer_ids [Array, nil] closer ids
       # @param card_ids [Array, nil] card ids
       # @param column_ids [Array, nil] column ids
-      # @param indexed_by [String, nil] Which cards to list. Only published cards are ever listed. Every index but "not_now" leaves out cards postponed to Not Now, and closed cards are left out unless "closed", closure or closer_ids asks for them. Naming cards in card_ids lifts both of those exclusions, though the index's own selection still applies. "all" (default): open cards. "maybe": open cards awaiting triage (in no column). "closed": closed cards. "not_now": open cards postponed to Not Now, always most recently active first (sorted_by has no effect). "stalled", "postponing_soon" and "golden": those open cards. "draft" lists nothing, since drafts are never listed. Any other value lists the same cards as "all".
+      # @param indexed_by [String, nil] Which cards to list. Only published cards are ever listed. By default closed cards and cards postponed to Not Now are left out: "closed", closure or closer_ids brings closed cards in, "not_now" lists postponed ones, and naming cards in card_ids lifts both exclusions for those cards. Each index then selects among what remains. "all" (default): no further selection. "maybe": open, not-postponed cards awaiting triage (in no column). "stalled" and "postponing_soon": open, not-postponed cards of that kind, whatever the other filters say. "golden": golden cards. "closed": closed cards. "not_now": open cards postponed to Not Now, always most recently active first (sorted_by has no effect). "draft" lists nothing, since drafts are never listed. Any other value lists the same cards as "all".
       # @param sorted_by [String, nil] "latest" (default, most recently active first), "newest" or "oldest" (by creation). Any other value sorts as "latest".
       # @param assignment_status [String, nil] "unassigned" lists only cards with no assignee; any other value is ignored.
       # @param creation [String, nil] Created within: "today", "yesterday", "thisweek", "lastweek", "thismonth", "lastmonth", "thisyear" or "lastyear"; any other value is ignored.
@@ -301,7 +301,7 @@ module Fizzy
       # move operation
       # @param account_id [String] account id ID
       # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy stores it as a 64-bit integer.
-      # @param board_id [String] The destination board. No column can be named: a card moved to another board arrives there in no column, awaiting triage. Naming the board the card is already on changes nothing.
+      # @param board_id [String] The destination board. No column can be named: a card moved to another board arrives there in no column. An open card that isn't postponed then awaits triage; a closed or postponed card keeps its state. Naming the board the card is already on changes nothing.
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Hash] response data
       def move(account_id:, card_number:, board_id:, request_options: nil)

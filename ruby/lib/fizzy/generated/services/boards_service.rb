@@ -71,10 +71,13 @@ module Fizzy
       # @param public_description [String, nil] public description
       # @param user_ids [Array, nil] Replaces the membership of a board whose all_access is false (after this update's all_access, if sent, applies): the users listed are granted access and every current member not listed loses it, the caller included, in which case the reply is a 204 with no board. On a board whose access is open to everyone (all_access true), it revokes nobody: every active user keeps access and the list changes nothing. Ids that aren't active users of the account are ignored. Omit it to leave access unchanged. It can't be sent alone (see the operation).
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
-      # @return [Hash] response data
+      #
+      # Returns no board (nil) when the update removes the caller's own access to the board: Fizzy answers that with a 204 and no body.
+      # @return [Hash, nil] response data, or nil on that 204
       def update(account_id:, board_id:, name: nil, all_access: nil, auto_postpone_period_in_days: nil, public_description: nil, user_ids: nil, request_options: nil)
         with_operation(service: "boards", operation: "UpdateBoard", is_mutation: true, resource_id: board_id) do |operation|
-          http_patch("/#{account_id}/boards/#{board_id}", body: compact_params(name: name, all_access: all_access, auto_postpone_period_in_days: auto_postpone_period_in_days, public_description: public_description, user_ids: user_ids), operation: operation, request_options: request_options).json
+          response = http_patch("/#{account_id}/boards/#{board_id}", body: compact_params(name: name, all_access: all_access, auto_postpone_period_in_days: auto_postpone_period_in_days, public_description: public_description, user_ids: user_ids), operation: operation, request_options: request_options)
+          response.status == 204 ? nil : response.json
         end
       end
 

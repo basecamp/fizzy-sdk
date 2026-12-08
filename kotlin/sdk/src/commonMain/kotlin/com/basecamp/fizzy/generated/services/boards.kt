@@ -58,11 +58,13 @@ interface BoardsApi {
 
     /**
      * Updates a board. Send at least one of name, all_access, auto_postpone_period_in_days or public_description: a body without any of them (including one carrying only user_ids) is a 400.
+     *
+     * Returns no board (null) when the update removes the caller's own access to the board.
      * @param boardId The board ID
      * @param body Request body
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun update(boardId: String, body: UpdateBoardBody, requestOptions: RequestOptions = RequestOptions.Default): Board =
+    suspend fun update(boardId: String, body: UpdateBoardBody, requestOptions: RequestOptions = RequestOptions.Default): Board? =
         throw NotImplementedError("BoardsApi.update is not faked: override it in your fake")
 
     /**
@@ -205,11 +207,13 @@ class BoardsService(client: AccountClient) : BaseService(client), BoardsApi {
 
     /**
      * Updates a board. Send at least one of name, all_access, auto_postpone_period_in_days or public_description: a body without any of them (including one carrying only user_ids) is a 400.
+     *
+     * Returns no board (null) when the update removes the caller's own access to the board.
      * @param boardId The board ID
      * @param body Request body
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    override suspend fun update(boardId: String, body: UpdateBoardBody, requestOptions: RequestOptions): Board {
+    override suspend fun update(boardId: String, body: UpdateBoardBody, requestOptions: RequestOptions): Board? {
         val info = OperationInfo(
             service = "Boards",
             operation = "UpdateBoard",
@@ -218,7 +222,7 @@ class BoardsService(client: AccountClient) : BaseService(client), BoardsApi {
             boardId = boardId,
             resourceId = null,
         )
-        return request(info, requestOptions, {
+        return requestOrNoContent(info, requestOptions, {
             httpPatch("/boards/${boardId}", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
                 body.name?.let { put("name", kotlinx.serialization.json.JsonPrimitive(it)) }
                 body.allAccess?.let { put("all_access", kotlinx.serialization.json.JsonPrimitive(it)) }

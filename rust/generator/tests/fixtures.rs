@@ -180,10 +180,29 @@ fn the_mini_model_says_what_it_should() {
     ));
     assert_eq!(
         widgets.matches("pub async fn ").count(),
-        widgets.matches("pub async fn list_page(").count() + 3,
+        widgets.matches("pub async fn list_page(").count() + 4,
         "one sibling, for the one Link-paginated read"
     );
     assert!(widgets.contains("pub async fn close(&self, widget_number: i32) -> Result<(), Error>"));
+
+    // `x-fizzy-no-content-success`: the result is optional, decoded through `send_optional`,
+    // and the doc says when it is absent. Only that operation: every other JSON answer is
+    // still decoded through `send` into its plain type.
+    assert!(widgets.contains(
+        "pub async fn update(\n        &self,\n        widget_number: i32,\n        body: &UpdateWidgetRequestContent,\n    ) -> Result<Option<Widget>, Error> {"
+    ));
+    assert!(widgets.contains(
+        "/// Returns no widget (`None`) when the update hides the widget from the caller: Fizzy answers 204 with no body then."
+    ));
+    assert_eq!(widgets.matches("send_optional(operation)").count(), 1);
+    assert_eq!(widgets.matches("Option<Widget>").count(), 1);
+    assert!(widgets.contains("self.scope.client().send(operation).await"));
+    assert!(!routes.contains("Returns no widget"));
+    let widget_tests = &files[Path::new("tests/generated_calls/widgets.rs")];
+    assert!(widget_tests.contains("assert_eq!(answer, Some(expected));"));
+    assert!(widget_tests.contains("async fn update_no_content() {"));
+    assert!(widget_tests.contains(".respond_with(ResponseTemplate::new(204))"));
+    assert!(widget_tests.contains("assert_eq!(answer, None);"));
     assert!(sessions.contains("body: &CreateSessionRequestContent,"));
     assert!(
         accessors
@@ -313,6 +332,54 @@ fn a_page_sibling_taking_another_methods_name_fails_generation() {
     }
     let fine = names.replace("\"list_page\"", "\"get\"");
     assert!(build(&with_paged_list(true), PAGED_BEHAVIOR, &fine).is_ok());
+}
+
+/// `x-fizzy-no-content-success` without a `when` has nothing to document and is refused;
+/// on an operation that answers no body, or a paginated read, it has nothing to make
+/// optional and is refused too.
+#[test]
+fn a_malformed_no_content_success_fails_generation() {
+    let with = |extension: &str| {
+        WIDGET_GET.replace(
+            r#""operationId": "GetWidget","#,
+            &format!(r#""operationId": "GetWidget", "x-fizzy-no-content-success": {extension},"#),
+        )
+    };
+    assert!(
+        build(
+            &with(r#"{"when": "it is gone"}"#),
+            WIDGET_BEHAVIOR,
+            WIDGET_NAMES
+        )
+        .is_ok()
+    );
+    for extension in ["{}", r#"{"when": ""}"#, r#"{"when": 1}"#, "true"] {
+        let error = build(&with(extension), WIDGET_BEHAVIOR, WIDGET_NAMES)
+            .err()
+            .unwrap();
+        assert!(
+            error.contains("GetWidget: x-fizzy-no-content-success without a `when`"),
+            "{extension}: {error}"
+        );
+    }
+    let empty = with(r#"{"when": "it is gone"}"#).replace(
+        r##"{"200": {"content": {"application/json": {"schema": {"$ref": "#/components/schemas/Widget"}}}}}"##,
+        r#"{"204": {"description": "gone"}}"#,
+    );
+    let error = build(&empty, WIDGET_BEHAVIOR, WIDGET_NAMES).err().unwrap();
+    assert!(error.contains("answers no body already"), "{error}");
+    let paged = with_paged_list(true).replace(
+        r#""operationId":"ListWidgets","#,
+        r#""operationId":"ListWidgets","x-fizzy-no-content-success":{"when":"it is gone"},"#,
+    );
+    assert_ne!(paged, with_paged_list(true));
+    let names = "service_suffixes = [{ suffix = \"Widgets\", service = \"widgets\" }, { suffix = \"Widget\", service = \"widgets\" }]\n[resource_types]\nwidgets = \"widget\"\n";
+    assert!(build(&with_paged_list(true), PAGED_BEHAVIOR, names).is_ok());
+    let error = build(&paged, PAGED_BEHAVIOR, names).err().unwrap();
+    assert!(
+        error.contains("ListWidgets: x-fizzy-no-content-success on a paginated read"),
+        "{error}"
+    );
 }
 
 #[test]

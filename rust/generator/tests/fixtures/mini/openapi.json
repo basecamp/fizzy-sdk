@@ -40,6 +40,17 @@
         ],
         "responses": { "200": { "description": "ok", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/GetWidgetResponseContent" } } } } },
         "x-fizzy-retry": { "maxAttempts": 3, "baseDelayMs": 1000, "backoff": "exponential", "retryOn": [429, 500, 503] }
+      },
+      "patch": {
+        "operationId": "UpdateWidget",
+        "parameters": [
+          { "name": "accountId", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "widgetNumber", "in": "path", "required": true, "schema": { "type": "integer", "format": "int32" } }
+        ],
+        "requestBody": { "content": { "application/json": { "schema": { "$ref": "#/components/schemas/UpdateWidgetRequestContent" } } }, "required": true },
+        "responses": { "200": { "description": "ok", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/UpdateWidgetResponseContent" } } } } },
+        "x-fizzy-no-content-success": { "when": "the update hides the widget from the caller" },
+        "x-fizzy-retry": { "maxAttempts": 1 }
       }
     },
     "/{accountId}/widgets/{widgetNumber}/closure.json": {
@@ -67,6 +78,11 @@
       },
       "CreateSessionResponseContent": { "$ref": "#/components/schemas/PendingAuthentication" },
       "GetWidgetResponseContent": { "$ref": "#/components/schemas/Widget" },
+      "UpdateWidgetRequestContent": {
+        "type": "object",
+        "properties": { "hidden": { "type": "boolean" } }
+      },
+      "UpdateWidgetResponseContent": { "$ref": "#/components/schemas/Widget" },
       "ListWidgetsResponseContent": { "type": "array", "items": { "$ref": "#/components/schemas/Widget" } },
       "PendingAuthentication": {
         "type": "object",

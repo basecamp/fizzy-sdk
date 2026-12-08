@@ -7,7 +7,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use fizzy_sdk::http::Method;
-use fizzy_sdk::models::{CreateBoardRequestContent, CreateDirectUploadRequestContent};
+use fizzy_sdk::models::{
+    CreateBoardRequestContent, CreateDirectUploadRequestContent, UpdateBoardRequestContent,
+};
 use fizzy_sdk::routes::{Pagination, Route};
 use fizzy_sdk::{
     AccountClient, CachePolicy, Client, ClientBuilder, Config, Error, Page, RequestOptions,
@@ -41,6 +43,10 @@ pub enum Outcome {
     /// The result a generated service method decoded, re-serialized to JSON: what a
     /// `responseBody` assertion reads, so a decoder that drops or rewrites a value fails.
     Decoded(Value),
+    /// A generated service method whose result is optional returned none (`Option::None`):
+    /// distinct from a decoded `null`, so only an SDK that really returned no value passes a
+    /// `responseBody` asking for none.
+    Absent,
     /// A client built without a request, for the construction-failure cases.
     Client,
 }
@@ -52,7 +58,7 @@ impl Outcome {
             | Outcome::Items(body)
             | Outcome::Page { items: body, .. }
             | Outcome::Decoded(body) => Some(body),
-            Outcome::Client => None,
+            Outcome::Absent | Outcome::Client => None,
         }
     }
 }
@@ -101,7 +107,7 @@ fn page_read_route(case: &TestCase) -> Option<&'static Route> {
 /// method in [`typed_read`]. A `responseBody` case naming any other is refused at
 /// validation, by name: the raw verbs answer the wire body, which would pass a case the
 /// SDK's decoder fails.
-const TYPED_READS: [&str; 7] = [
+const TYPED_READS: [&str; 8] = [
     "CreateDirectUpload",
     "GetAccountExport",
     "GetCard",
@@ -109,6 +115,7 @@ const TYPED_READS: [&str; 7] = [
     "GetNotificationSettings",
     "GetUser",
     "PublishBoard",
+    "UpdateBoard",
 ];
 
 /// A case must agree with the generated route it names: same method, same path template
@@ -573,6 +580,14 @@ async fn typed_read(client: &Client, case: &TestCase) -> Result<Outcome, Error> 
             serde_json::to_value(account.uploads().create_direct_upload(&body).await?)
         }
         "PublishBoard" => serde_json::to_value(account.boards().publish(&param("boardId")?).await?),
+        // The optional result: a 204 is `None`, which only `Outcome::Absent` stands for.
+        "UpdateBoard" => {
+            let body: UpdateBoardRequestContent = typed_body(case)?;
+            match account.boards().update(&param("boardId")?, &body).await? {
+                Some(board) => serde_json::to_value(board),
+                None => return Ok(Outcome::Absent),
+            }
+        }
         other => return Err(Error::usage(format!("no typed dispatch for {other}"))),
     };
     decoded.map(Outcome::Decoded).map_err(|error| {
@@ -580,6 +595,29 @@ async fn typed_read(client: &Client, case: &TestCase) -> Result<Outcome, Error> 
             "could not re-serialize the decoded result: {error}"
         ))
     })
+}
+
+/// The case's `requestBody` as the operation's typed request. It must survive the round
+/// trip whole: a key the typed request drops or rewrites (`false` read as unset, an unknown
+/// member) is refused here rather than sent as a different request than the fixture wrote.
+fn typed_body<T: serde::de::DeserializeOwned + serde::Serialize>(
+    case: &TestCase,
+) -> Result<T, Error> {
+    let given = case
+        .request_body
+        .clone()
+        .ok_or_else(|| Error::usage("a typed write needs a requestBody"))?;
+    let body: T = serde_json::from_value(given.clone())
+        .map_err(|error| Error::usage(format!("requestBody: {error}")))?;
+    let sent = serde_json::to_value(&body)
+        .map_err(|error| Error::usage(format!("requestBody: {error}")))?;
+    if sent == given {
+        Ok(body)
+    } else {
+        Err(Error::usage(format!(
+            "requestBody {given} does not map onto the typed request, which sends {sent}"
+        )))
+    }
 }
 
 /// A write with no body — `CloseCard`, `MarkCardRead` — sent as the raw verbs cannot:

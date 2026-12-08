@@ -284,6 +284,8 @@ class ServiceGenerator
     response_schema = success_response&.dig('content', 'application/json', 'schema')
     returns_void = response_schema.nil?
     returns_array = response_schema&.dig('type') == 'array'
+    no_content_when = no_content_success(operation, returns_void: returns_void,
+                                         paginated: returns_array || !!operation['x-fizzy-pagination'])
 
     # Check behavior model for retry overrides
     no_retry = false
@@ -315,8 +317,43 @@ class ServiceGenerator
       is_mutation: http_method != 'GET',
       has_pagination: !!operation['x-fizzy-pagination'],
       no_retry: no_retry,
-      idempotent_post: idempotent_post
+      idempotent_post: idempotent_post,
+      no_content_when: no_content_when,
+      result_noun: no_content_when && result_noun(response_schema)
     }
+  end
+
+  # x-fizzy-no-content-success: the operation also succeeds with a 204 and no
+  # body, under the condition its +when+ names. Returns that condition as one
+  # doc line, or nil when the operation carries no such extension. A malformed
+  # extension, or one on an operation with no single result to make optional
+  # (void, or a list), stops generation rather than emitting a method that
+  # decodes the empty body.
+  def no_content_success(operation, returns_void:, paginated:)
+    ext = operation['x-fizzy-no-content-success']
+    condition = ext.is_a?(Hash) ? doc_line(ext['when']) : nil
+    operation_id = operation['operationId']
+
+    if ext.nil?
+      nil
+    elsif condition.nil? || condition.empty?
+      raise ArgumentError, "#{operation_id}: x-fizzy-no-content-success needs a non-empty \"when\""
+    elsif returns_void || paginated
+      raise ArgumentError, "#{operation_id}: x-fizzy-no-content-success needs a single JSON result to make optional"
+    else
+      condition
+    end
+  end
+
+  # The result's name for the 204 doc line: the resource a *ResponseContent
+  # schema refers to (UpdateBoardResponseContent -> Board -> "board"), else
+  # "result".
+  def result_noun(response_schema)
+    content = response_schema && resolve_schema_ref(response_schema)
+    ref = content&.dig('$ref') || response_schema&.dig('$ref')
+    name = ref&.split('/')&.last
+    name = nil if name&.end_with?('ResponseContent')
+    name ? to_snake_case(name).tr('_', ' ') : 'result'
   end
 
   # Extract body parameters from a schema reference
@@ -507,7 +544,11 @@ class ServiceGenerator
     lines << '      # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport'
 
     # Add @return tag
-    if op[:returns_void]
+    if op[:no_content_when]
+      lines << '      #'
+      lines << "      # Returns no #{op[:result_noun]} (nil) when #{op[:no_content_when]}: Fizzy answers that with a 204 and no body."
+      lines << "      # @return [Hash, nil] response data, or nil on that 204"
+    elsif op[:returns_void]
       lines << '      # @return [void]'
     elsif op[:returns_array] || op[:has_pagination]
       lines << '      # @return [Enumerator<Hash>] paginated results'
@@ -534,6 +575,8 @@ class ServiceGenerator
 
       body_lines = if op[:returns_void]
         generate_void_method_body(op, path_expr)
+      elsif op[:no_content_when]
+        optional_result_body(generate_get_method_body(op, path_expr))
       else
         generate_get_method_body(op, path_expr)
       end
@@ -740,6 +783,18 @@ class ServiceGenerator
     end
     lines << '        nil'
     lines
+  end
+
+  # A result the operation may answer with a 204 and no body: the request's
+  # response is kept, and only a 204 reads as nil. Every other status decodes,
+  # so a 200 with an empty body is still a decode error.
+  def optional_result_body(request_lines)
+    request = request_lines.join("\n")
+    unless request_lines.length == 1 && request.end_with?('.json')
+      raise ArgumentError, "x-fizzy-no-content-success: unexpected request shape #{request.inspect}"
+    end
+
+    [ request.delete_suffix('.json').sub(/\A(\s*)/, '\1response = '), '        response.status == 204 ? nil : response.json' ]
   end
 
   def generate_list_method_body(op, path_expr)

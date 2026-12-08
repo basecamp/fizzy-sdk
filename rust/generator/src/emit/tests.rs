@@ -73,6 +73,39 @@ pub fn render_service(service: &Service) -> String {
     out
 }
 
+/// The params struct a test passes, every optional query parameter set to its sample
+/// value; whether there is one.
+fn render_params_value(out: &mut String, operation: &Operation) -> bool {
+    let optional: Vec<_> = operation
+        .query_params
+        .iter()
+        .filter(|param| !param.required)
+        .collect();
+    if optional.is_empty() {
+        return false;
+    }
+    {
+        let _ = writeln!(out, "    let params = {}Params {{", operation.id);
+        for param in &optional {
+            let value = sample_query_argument(param.kind);
+            let value = if param.list {
+                format!("vec![{value}.into()]")
+            } else if param.kind == ParamKind::String {
+                format!("{value}.into()")
+            } else {
+                value
+            };
+            let _ = writeln!(
+                out,
+                "        {}: Some({value}),",
+                field_ident(&param.wire_name)
+            );
+        }
+        out.push_str("    };\n");
+    }
+    true
+}
+
 /// One operation's test, or, with `sibling`, its page sibling's: with no continuation the
 /// sibling must send exactly the request the walking method sends, once.
 fn render_test(out: &mut String, service: &Service, operation: &Operation, sibling: bool) {
@@ -103,42 +136,12 @@ fn render_test(out: &mut String, service: &Service, operation: &Operation, sibli
     if let Some(body) = &operation.body {
         let _ = writeln!(out, "    let body = {body}::default();");
     }
-    let optional: Vec<_> = operation
-        .query_params
-        .iter()
-        .filter(|param| !param.required)
-        .collect();
-    if !optional.is_empty() {
-        let _ = writeln!(out, "    let params = {}Params {{", operation.id);
-        for param in &optional {
-            let value = sample_query_argument(param.kind);
-            let value = if param.list {
-                format!("vec![{value}.into()]")
-            } else if param.kind == ParamKind::String {
-                format!("{value}.into()")
-            } else {
-                value
-            };
-            let _ = writeln!(
-                out,
-                "        {}: Some({value}),",
-                field_ident(&param.wire_name)
-            );
-        }
-        out.push_str("    };\n");
-    }
+    let has_params = render_params_value(out, operation);
 
     render_mock(out, operation, status, expected_type.is_some());
 
-    let accessor = if operation.account_scoped {
-        format!(
-            "client(&server).for_account(\"{ACCOUNT}\").unwrap().{}()",
-            service.name
-        )
-    } else {
-        format!("client(&server).{}()", service.name)
-    };
-    let arguments = call_arguments(operation, sibling, !optional.is_empty());
+    let accessor = accessor(service, operation);
+    let arguments = call_arguments(operation, sibling, has_params);
     let binding = if expected_type.is_some() {
         "let answer = "
     } else {
@@ -155,9 +158,54 @@ fn render_test(out: &mut String, service: &Service, operation: &Operation, sibli
             out.push_str("    assert_eq!(answer.value(), &expected);\n");
             out.push_str("    assert!(!answer.has_next());\n");
         }
+        (Some(_), false) if operation.no_content_when.is_some() => {
+            out.push_str("    assert_eq!(answer, Some(expected));\n");
+        }
         (Some(_), false) => out.push_str("    assert_eq!(answer, expected);\n"),
     }
     out.push_str("    server.verify().await;\n}\n\n");
+    if operation.no_content_when.is_some() && !sibling {
+        render_no_content_test(out, service, operation);
+    }
+}
+
+/// An operation that may also succeed with no content (`x-fizzy-no-content-success`):
+/// a 204 with an empty body is `None`, not a decode error and not an empty value.
+fn render_no_content_test(out: &mut String, service: &Service, operation: &Operation) {
+    let _ = writeln!(
+        out,
+        "/// `{}`, answered with 204 and no body.",
+        operation.id
+    );
+    out.push_str("#[tokio::test]\n");
+    let _ = writeln!(out, "async fn {}_no_content() {{", operation.method_name);
+    out.push_str("    let server = MockServer::start().await;\n");
+    if let Some(body) = &operation.body {
+        let _ = writeln!(out, "    let body = {body}::default();");
+    }
+    let has_params = render_params_value(out, operation);
+    render_mock(out, operation, 204, false);
+    let arguments = call_arguments(operation, false, has_params);
+    let _ = writeln!(
+        out,
+        "    let answer = {}\n        .{}({})\n        .await\n        .unwrap();",
+        accessor(service, operation),
+        operation.method_name,
+        arguments.join(", ")
+    );
+    out.push_str("    assert_eq!(answer, None);\n");
+    out.push_str("    server.verify().await;\n}\n\n");
+}
+
+fn accessor(service: &Service, operation: &Operation) -> String {
+    if operation.account_scoped {
+        format!(
+            "client(&server).for_account(\"{ACCOUNT}\").unwrap().{}()",
+            service.name
+        )
+    } else {
+        format!("client(&server).{}()", service.name)
+    }
 }
 
 /// The arguments a test passes: sample path and required query values, the params struct

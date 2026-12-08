@@ -146,8 +146,10 @@ export class BoardsService extends BaseService {
 
   /**
    * Updates a board. Send at least one of name, all_access, auto_postpone_period_in_days or public_description: a body without any of them (including one carrying only user_ids) is a 400.
+   *
+   * Returns no board (undefined) when the update removes the caller's own access to the board.
    */
-  async update(boardId: string, body?: UpdateBoardRequest, requestOptions?: RequestOptions): Promise<Board> {
+  async update(boardId: string, body?: UpdateBoardRequest, requestOptions?: RequestOptions): Promise<Board | undefined> {
     return this.request(
       {
         service: "Board",

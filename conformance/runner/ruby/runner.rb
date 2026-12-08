@@ -732,6 +732,47 @@ class ConformanceRunner
     end
   end
 
+  # requestBodyField: nil when the last recorded request body carries +field+
+  # and, when the assertion has a "value" key, that field's JSON value equals
+  # it (false is false: absent, null and true all fail); else the failure. The
+  # gate is the key, never the value's truthiness, or value: false would fall
+  # back to the presence check.
+  def self.request_body_field_failure(records, field, assertion)
+    body = records.reverse.find { |r| r[:body] && !r[:body].empty? }&.dig(:body)
+    parsed = body && (JSON.parse(body) rescue nil)
+    if records.empty?
+      "no requests recorded"
+    elsif body.nil?
+      "no request body found"
+    elsif !parsed.is_a?(Hash)
+      "the request body is not a JSON object: #{body[0, 200].inspect}"
+    elsif !parsed.key?(field)
+      "field #{field.inspect} not found (keys: #{parsed.keys})"
+    elsif assertion.key?("value") && !json_equal?(parsed[field], assertion["value"])
+      "field #{field.inspect} expected #{JSON.generate(assertion["value"])}, got #{JSON.generate(parsed[field])}"
+    end
+  end
+
+  # Equality as JSON values: a boolean equals only the same boolean (Ruby
+  # already keeps false, nil and 0 apart), objects compare by key.
+  def self.json_equal?(actual, expected)
+    JSON.parse(JSON.generate([ actual ])) == JSON.parse(JSON.generate([ expected ]))
+  end
+
+  # responseBody with no path: the whole decoded result. expected null passes
+  # only when the SDK returned no value (nil), never an empty Hash or Page;
+  # any other expected compares with the result re-serialized to JSON.
+  def self.whole_result_failure(result, expected)
+    if expected.nil?
+      "expected no value, got #{result.class}: #{result.inspect[0, 200]}" unless result.nil?
+    elsif result.nil?
+      "expected #{expected.inspect}, got no value"
+    else
+      _, actual = response_body_at(result, nil)
+      "expected #{expected.inspect}, got #{actual.inspect}" unless actual == expected
+    end
+  end
+
   RESPONSE_BODY_CHECKS = [
     [ { "creator" => { "role" => "admin" } }, "creator.role", [ true, "admin" ] ],
     [ { "a" => nil }, "a", [ true, nil ] ],
@@ -759,6 +800,25 @@ class ConformanceRunner
       [ "X-Probe", "a", 1, true ], [ "X-Probe", "a", 2, true ] ].each do |name, expected, index, fails|
       failure = header_injected_failure(records, name, expected, index)
       abort "runner self-check: headerInjected(#{name}, #{expected}, #{index}) #{failure.inspect}" unless failure.nil? != fails
+    end
+    # requestBodyField with a value must fail on a different value, a missing
+    # field, null and a missing body; without one, presence alone passes.
+    body_records = [ { body: JSON.generate("all_access" => false, "name" => nil, "ids" => [ "7" ]) } ]
+    [ [ body_records, "all_access", { "value" => false }, false ], [ body_records, "all_access", { "value" => true }, true ],
+      [ [ { body: JSON.generate("all_access" => true) } ], "all_access", { "value" => false }, true ],
+      [ body_records, "all_access", { "value" => nil }, true ], [ body_records, "all_access", {}, false ],
+      [ body_records, "name", { "value" => false }, true ], [ body_records, "name", { "value" => nil }, false ],
+      [ body_records, "missing", { "value" => false }, true ], [ body_records, "missing", {}, true ],
+      [ body_records, "ids", { "value" => [ "7" ] }, false ], [ body_records, "ids", { "value" => [ 7 ] }, true ],
+      [ [], "all_access", { "value" => false }, true ], [ [ { body: "" } ], "all_access", {}, true ] ].each do |recs, field, assertion, fails|
+      failure = request_body_field_failure(recs, field, assertion)
+      abort "runner self-check: requestBodyField(#{field}, #{assertion}) #{failure.inspect}" unless failure.nil? != fails
+    end
+    # responseBody with no path and expected null must pass only on no value.
+    [ [ nil, nil, false ], [ {}, nil, true ], [ [], nil, true ], [ "", nil, true ], [ false, nil, true ],
+      [ { "a" => 1 }, { "a" => 1 }, false ], [ nil, { "a" => 1 }, true ], [ { "a" => 2 }, { "a" => 1 }, true ] ].each do |result, expected, fails|
+      failure = whole_result_failure(result, expected)
+      abort "runner self-check: whole_result_failure(#{result.inspect}, #{expected.inspect}) #{failure.inspect}" unless failure.nil? != fails
     end
     # headerAbsent must fail on a present header, in any case, and on a missing
     # request, or a case asserting no directive passes whatever was sent.
@@ -934,25 +994,9 @@ class ConformanceRunner
         end
 
       when "requestBodyField"
-        if log[:records].empty?
-          puts "    ASSERT FAIL [requestBodyField]: no requests recorded"
-          false
-        else
-          last_body = log[:records].reverse.find { |r| r[:body] && !r[:body].empty? }&.dig(:body)
-          if last_body
-            parsed = JSON.parse(last_body) rescue nil
-            if parsed&.key?(expected)
-              true
-            else
-              keys = parsed&.keys || []
-              puts "    ASSERT FAIL [requestBodyField]: field #{expected.inspect} not found (keys: #{keys})"
-              false
-            end
-          else
-            puts "    ASSERT FAIL [requestBodyField]: no request body found"
-            false
-          end
-        end
+        failure = self.class.request_body_field_failure(log[:records], expected, assertion)
+        puts "    ASSERT FAIL [requestBodyField]: #{failure}" if failure
+        failure.nil?
 
       when "urlOrigin"
         if expected == "rejected" && page_read
@@ -1004,6 +1048,10 @@ class ConformanceRunner
         if error
           puts "    ASSERT FAIL [responseBody]: the operation raised #{error.class}: #{error.message}"
           false
+        elsif path.nil?
+          failure = self.class.whole_result_failure(result, expected)
+          puts "    ASSERT FAIL [responseBody]: #{failure}" if failure
+          failure.nil?
         else
           found, actual = self.class.response_body_at(result, path)
           if !found

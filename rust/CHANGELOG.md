@@ -6,6 +6,11 @@ what a Rust consumer needs to know before upgrading.
 
 ## Unreleased
 
+- **Breaking:** `boards().update(id, body)` returns `Option<Board>` (was `Board`): Fizzy answers
+  204 with no body when the update removes the caller's own access to the board, and that is
+  `Ok(None)` rather than a decode error. A 200 is `Some(board)`. The generator makes any
+  operation carrying `x-fizzy-no-content-success` optional this way, through the new
+  `Client::send_optional`.
 - `ClientBuilder::development_http_hosts`: hosts that may use plain `http` as localhost may,
   for a Fizzy on the LAN or a self-hosted development box (`http://fizzy.10.0.1.1.nip.io:3006`).
   Code only and empty by default; exact, case-insensitive host match at any port, no wildcards;

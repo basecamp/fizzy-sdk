@@ -112,6 +112,16 @@ pub struct Assertion {
     pub max: Option<Value>,
     /// Which recorded request a `requestPath` reads; the first when absent.
     pub index: Option<usize>,
+    /// The JSON value a `requestBodyField` must carry. `Some(Value::Null)` when the fixture
+    /// writes `"value": null`, `None` only when it writes no `value` at all.
+    #[serde(deserialize_with = "present")]
+    pub value: Option<Value>,
+}
+
+/// A key that is there, whatever it holds: `null` included, so a `value: null` fixture is
+/// checked for null rather than read as asking only for presence.
+fn present<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(deserializer).map(Some)
 }
 
 impl TestCase {

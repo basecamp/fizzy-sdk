@@ -11,8 +11,10 @@ import {
   FizzyError,
   requestOptionsFor,
   type FizzyClient,
+  type Board,
   type CachePolicy,
   type Page,
+  type UpdateBoardRequest,
   type RequestOptions,
 } from "@37signals/fizzy";
 
@@ -34,6 +36,8 @@ interface Assertion {
   max?: unknown;
   /** requestPath and requestQueryParam: which recorded request to check (default 0, the first). */
   index?: number;
+  /** requestBodyField: the field's JSON value must equal this, when present. */
+  value?: unknown;
 }
 
 interface TestCase {
@@ -320,15 +324,27 @@ async function dispatch(
         });
         break;
       }
-      case "UpdateBoard":
-        data = await (client as any).boards.update(p.boardId as number, {
-          name: body.name,
-          allAccess: body.all_access,
-          autoPostponePeriodInDays: body.auto_postpone_period_in_days,
-          publicDescription: body.public_description,
-          userIds: body.user_ids,
-        });
+      case "UpdateBoard": {
+        // Through the typed method, whose result is optional: a board on a
+        // 200, undefined on the 204 Fizzy answers when the update removes the
+        // caller's own access. Every fixture key maps onto the typed request;
+        // one this arm does not know would be dropped, so it fails instead.
+        const known = ["name", "all_access", "auto_postpone_period_in_days", "public_description", "user_ids"];
+        const unknownKeys = Object.keys(body).filter((key) => !known.includes(key));
+        if (unknownKeys.length > 0) {
+          throw new Error(`Fixture error: UpdateBoard dispatch does not map requestBody ${unknownKeys.join(", ")}`);
+        }
+        const request: UpdateBoardRequest = {
+          name: body.name as string | undefined,
+          allAccess: body.all_access as boolean | undefined,
+          autoPostponePeriodInDays: body.auto_postpone_period_in_days as UpdateBoardRequest["autoPostponePeriodInDays"],
+          publicDescription: body.public_description as string | undefined,
+          userIds: body.user_ids as string[] | undefined,
+        };
+        const updated: Board | undefined = await client.boards.update(String(p.boardId), request, requestOptionsOf(tc));
+        data = updated;
         break;
+      }
       case "DeleteBoard":
         data = await (client as any).boards.delete(p.boardId as number, requestOptionsOf(tc));
         break;
@@ -1059,11 +1075,19 @@ function checkAssertion(
     }
 
     case "responseBody": {
-      expect(data, `responseBody: expected data`).toBeDefined();
       if (assertion.path === undefined) {
-        expect(data).toEqual(assertion.expected);
+        // The whole result. Expected null: the SDK returned no value, which
+        // in TypeScript is undefined, and not because the call failed.
+        if (assertion.expected === null) {
+          expect(error, `responseBody: expected no value, but the call failed: ${error?.code}: ${error?.message}`).toBeUndefined();
+          expect(data, `responseBody: expected no value, got ${JSON.stringify(data)}`).toBeUndefined();
+        } else {
+          expect(data, `responseBody: expected data`).toBeDefined();
+          expect(JSON.parse(JSON.stringify(data)), `responseBody`).toEqual(assertion.expected);
+        }
         break;
       }
+      expect(data, `responseBody: expected data`).toBeDefined();
       // The SDK's decoded result re-serialized to JSON, read at a dot-separated
       // path (a number indexes an array). TypeScript keeps instants as the
       // strings the server sent, so they compare as strings, exactly.
@@ -1117,6 +1141,14 @@ function checkAssertion(
         fieldName in lastBody!,
         `requestBodyField: expected field '${fieldName}' in body ${JSON.stringify(lastBody)}`,
       ).toBe(true);
+      if (Object.prototype.hasOwnProperty.call(assertion, "value")) {
+        // Compared as JSON: the recorded body is parsed JSON, so false must be
+        // false, not absent, null or true.
+        expect(
+          (lastBody as Record<string, unknown>)[fieldName],
+          `requestBodyField: expected ${fieldName} = ${JSON.stringify(assertion.value)} in body ${JSON.stringify(lastBody)}`,
+        ).toStrictEqual(assertion.value);
+      }
       break;
     }
 

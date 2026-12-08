@@ -133,7 +133,18 @@ data class Assertion(
     val max: JsonElement? = null,
     /** requestPath and requestQueryParam: which recorded request to read, zero-based; absent means the first. */
     val index: Int? = null,
-)
+    /**
+     * requestBodyField: the JSON value the named field must hold. [ABSENT] when
+     * the fixture gives none (presence only); a JSON null in the fixture decodes
+     * to JsonNull, not to [ABSENT], so it asserts a null value.
+     */
+    val value: JsonElement = ABSENT,
+) {
+    companion object {
+        /** Compared by identity: no decoded value is this instance. */
+        val ABSENT: JsonElement = JsonPrimitive("<runner: no value given>")
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Execution result
@@ -1226,6 +1237,24 @@ fun checkAssertion(
                 println("    ASSERT FAIL [responseBody]: got error: ${result.error.message}")
                 return AssertResult.FAIL
             }
+            // No path: the whole result. Expected null passes only when the SDK
+            // returned no value at all (Kotlin null). Unit, an empty model or a
+            // model of defaults is a value, so it fails, as does any value
+            // against a non-null expected that it does not equal.
+            if (a.path.isNullOrEmpty()) {
+                val expected = a.expected ?: JsonNull
+                if (expected is JsonNull) {
+                    if (result.value != null) {
+                        println("    ASSERT FAIL [responseBody]: expected no value, got ${result.value::class.simpleName}: ${result.value}")
+                        return AssertResult.FAIL
+                    }
+                    return AssertResult.PASS
+                }
+                if (result.value == null || result.value is Unit) {
+                    println("    ASSERT FAIL [responseBody]: expected $expected, got no value")
+                    return AssertResult.FAIL
+                }
+            }
             val body = try {
                 encodeResult(result.value)
             } catch (e: Exception) {
@@ -1259,6 +1288,12 @@ fun checkAssertion(
             val bodyObj = json.parseToJsonElement(last.body).jsonObject
             if (expected !in bodyObj) {
                 println("    ASSERT FAIL [requestBodyField]: field \"$expected\" not found in request body (keys: ${bodyObj.keys})")
+                return AssertResult.FAIL
+            }
+            // With a value, the field's JSON must equal it as JSON: false is
+            // false, not true, null or a string. Without one, presence alone.
+            if (a.value !== Assertion.ABSENT && bodyObj[expected] != a.value) {
+                println("    ASSERT FAIL [requestBodyField]: field \"$expected\" expected ${a.value}, got ${bodyObj[expected]}")
                 return AssertResult.FAIL
             }
             return AssertResult.PASS

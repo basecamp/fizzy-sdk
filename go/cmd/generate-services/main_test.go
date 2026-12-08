@@ -332,3 +332,79 @@ func TestCheckPageSiblings_RefusesCollisions(t *testing.T) {
 		}
 	})
 }
+
+func updateBoardOp(when string) ParsedOp {
+	return ParsedOp{
+		OperationID:     "UpdateBoard",
+		HTTPMethod:      "PATCH",
+		Path:            "/{accountId}/boards/{boardId}",
+		PathParams:      []string{"accountId", "boardId"},
+		HasRequestBody:  true,
+		BodyRefName:     "UpdateBoardRequestContent",
+		HasResponseData: true,
+		ResponseRefName: "UpdateBoardResponseContent",
+		ResponseGoType:  "generated.Board",
+		NoContentWhen:   when,
+	}
+}
+
+// x-fizzy-no-content-success: a 204 returns a nil result and no error, ahead
+// of the decode, and the doc comment says when.
+func TestGenerateMethod_NoContentSuccessReturnsNilOn204(t *testing.T) {
+	code := generateMethod("Boards", updateBoardOp("the update removes the caller's own access to the board"))
+	for _, want := range []string{
+		"// Returns no board (nil) when the update removes the caller's own access to the board.\n",
+		"func (s *BoardsService) Update(ctx context.Context, boardID string, req *generated.UpdateBoardRequest) (*generated.Board, *Response, error) {",
+		"\tif resp.StatusCode == http.StatusNoContent {\n\t\treturn nil, resp, nil\n\t}\n\tvar result generated.Board\n",
+	} {
+		if !strings.Contains(code, want) {
+			t.Errorf("missing %q in:\n%s", want, code)
+		}
+	}
+	file := generateServiceFile(ServiceDef{Name: "Boards", Operations: []ParsedOp{updateBoardOp("x")}})
+	if !strings.Contains(file, "\t\"net/http\"\n") {
+		t.Errorf("service file with a no-content operation must import net/http:\n%s", file)
+	}
+}
+
+// Without the extension the method is unchanged: no 204 branch, no extra
+// doc line, no net/http import.
+func TestGenerateMethod_NoNoContentBranchWithoutTheExtension(t *testing.T) {
+	code := generateMethod("Boards", updateBoardOp(""))
+	if strings.Contains(code, "StatusNoContent") || strings.Contains(code, "Returns no") {
+		t.Errorf("unflagged operation got a no-content branch:\n%s", code)
+	}
+	file := generateServiceFile(ServiceDef{Name: "Boards", Operations: []ParsedOp{updateBoardOp("")}})
+	if strings.Contains(file, "net/http") {
+		t.Errorf("unflagged service file imports net/http:\n%s", file)
+	}
+}
+
+func TestCheckNoContentSuccess_RefusesWhatCannotBeAbsent(t *testing.T) {
+	ok := updateBoardOp("")
+	if err := checkNoContentSuccess(ok, &NoContentSuccessTrait{When: "w"}); err != nil {
+		t.Fatalf("typed singular PATCH refused: %v", err)
+	}
+	list := ok
+	list.ResponseIsList = true
+	untyped := ok
+	untyped.ResponseGoType = ""
+	del := ok
+	del.HTTPMethod = "DELETE"
+	paged := ok
+	paged.HasPagination = true
+	for name, c := range map[string]struct {
+		op   ParsedOp
+		when string
+	}{
+		"empty when": {ok, " "},
+		"list":       {list, "w"},
+		"untyped":    {untyped, "w"},
+		"delete":     {del, "w"},
+		"paginated":  {paged, "w"},
+	} {
+		if err := checkNoContentSuccess(c.op, &NoContentSuccessTrait{When: c.when}); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}

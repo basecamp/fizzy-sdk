@@ -173,9 +173,10 @@ from a same-origin check. See [SECURITY.md](SECURITY.md#development-hosts).
 
 The new parameter is defaulted everywhere, so source that doesn't name it compiles
 unchanged, with two exceptions: Kotlin code compiled against the old `FizzyConfig` or
-`MagicLinkFlow` constructors must be recompiled, and a Swift reference to an old full
-signature as a function value (`MagicLinkFlow.resume(pendingToken:baseURL:userAgent:transport:)`)
-names the new one.
+`MagicLinkFlow` constructors must be recompiled, and Swift code that names an old full
+signature (a function value or selector-style reference to `FizzyConfig.init`, the
+`MagicLinkFlow` initializer, or `MagicLinkFlow.resume(pendingToken:baseURL:userAgent:transport:)`)
+names the new one, with `developmentHTTPHosts:` in it.
 
 Two behaviour changes come with it:
 
@@ -186,7 +187,9 @@ Two behaviour changes come with it:
 - **TypeScript.** `client.forAccount(id)` rebuilt the client on `https://fizzy.do`
   whatever `baseUrl` it was made with, so a client on a self-hosted or development
   Fizzy sent its token to the hosted one. It now keeps the configured server, with the
-  new account in place of the old one.
+  new account in place of the old one: the `accountId` the client was made with, or,
+  for a client scoped by its base URL alone (`https://fizzy.example/123`), the base
+  URL's last path segment when it is a Fizzy account id (all digits).
 - **TypeScript.** `new MagicLinkFlow(options)` and `MagicLinkFlow.resume` now refuse an
   `http` base URL that is neither localhost nor listed, and a malformed development host,
   with `usage` when called, where the refusal used to come from the first step. The flow
@@ -225,6 +228,27 @@ notification tray's `include_read=false` query flag.
 | Rust | `boards().publish(id) -> Result<(), Error>` | `Result<Board, Error>` |
 
 A fake of the generated Swift protocol or Kotlin interface must return a board too.
+
+## Every SDK: updating a board can return no board
+
+**Breaking in TypeScript, Swift, Kotlin and Rust types.** Fizzy answers `PATCH
+/boards/{id}.json` with 204 and no body when the update removes the caller's own access to
+the board (say, turning off `all_access` without listing themselves in `user_ids`). That
+is a success, and the SDKs failed it as an empty or undecodable body. They now return
+no board for it, and the board as before on a 200.
+
+| SDK | Before | After |
+|---|---|---|
+| Go | `Boards().Update(...)` failed on the 204 | same signature; the `*generated.Board` is `nil` with a nil error |
+| TypeScript | `boards.update(...): Promise<Board>` | `Promise<Board \| undefined>` |
+| Ruby | `boards.update` raised on the empty body | returns `nil` |
+| Swift | `boards.update(...) -> Board` | `-> Board?` |
+| Kotlin | `boards.update(...): Board` | `Board?` |
+| Rust | `boards().update(...) -> Result<Board, Error>` | `Result<Option<Board>, Error>` |
+
+A fake of the generated Swift protocol or Kotlin interface returns `Board?` too. A 200
+with an empty body is still an error everywhere. The spec marks the operation with
+`x-fizzy-no-content-success`, and a conformance case holds all six to it.
 
 ## Every SDK: webhooks list pages
 

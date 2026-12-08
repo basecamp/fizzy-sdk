@@ -534,13 +534,15 @@ class FizzyGeneratedRequestOptionsTest < Minitest::Test
 
     def hooks = Fizzy::NoopHooks.new
 
-    Reply = Struct.new(:json)
+    # A 200 with an empty object: status for the operations that may also
+    # answer 204 (x-fizzy-no-content-success), which branch on it.
+    Reply = Struct.new(:json, :status)
 
     %i[get post put patch delete post_raw].each do |verb|
       define_method(verb) do |*_args, operation: nil, request_options: nil, **|
         @seen << request_options
         @operations << operation
-        Reply.new({})
+        Reply.new({}, 200)
       end
     end
 
