@@ -234,6 +234,20 @@ async fn dispatch(client: &Client, case: &TestCase) -> Result<Outcome, Error> {
     if case.has_assertion("responseBody") {
         return typed_read(client, case).await;
     }
+    // An operation with a generated dispatch goes through its generated method even
+    // without options, so a path case proves the SDK builds and escapes its own path
+    // (and refuses one it cannot build) rather than the runner's expansion of it.
+    // Two kinds of case stay on the raw verbs, which the generated methods cannot
+    // answer: a status assertion (a typed read answers only its decoded result) and
+    // a paginated read that must not follow its Link (the generated walk follows it).
+    let walk_without_following = route(case)
+        .is_ok_and(|route| !matches!(route.pagination, Pagination::None) && !case.follows_links());
+    if OPTIONS_DISPATCH.contains(&case.operation.as_str())
+        && !case.has_assertion("statusCode")
+        && !walk_without_following
+    {
+        return with_options(client, case, RequestOptions::new()).await;
+    }
     let route = route(case).map_err(Error::usage)?;
     let method = method(case).map_err(Error::usage)?;
     let full_path = case.request_path().map_err(Error::usage)?;
@@ -272,7 +286,7 @@ async fn dispatch(client: &Client, case: &TestCase) -> Result<Outcome, Error> {
     };
 
     let path = full_path
-        .strip_prefix(&format!("/{account}"))
+        .strip_prefix(&format!("/{}", crate::fixtures::encode_segment(&account)))
         .map_or(full_path.clone(), str::to_string);
     let scoped = client.for_account(account)?;
     if paginate {
@@ -318,6 +332,7 @@ fn request_options(case: &TestCase) -> Option<RequestOptions> {
 /// The operations a request-options case is dispatched through, each by its generated
 /// service method on a scope carrying the options: the proof is that generated operations,
 /// not the raw verbs, take them. Validation refuses a request-options case naming any other.
+/// Any other case naming one of these goes through the same dispatch with empty options.
 const OPTIONS_DISPATCH: [&str; 6] = [
     "GetMyIdentity",
     "ListBoards",

@@ -173,7 +173,7 @@ class UsersService(client: AccountClient) : BaseService(client), UsersApi {
             resourceId = userId,
         )
         return request(info, requestOptions, {
-            httpGet("/users/${userId}", operationName = info.operation)
+            httpGet("/users/${pathParam(userId)}", operationName = info.operation)
         }) { body ->
             json.decodeFromString<User>(body)
         }
@@ -195,7 +195,7 @@ class UsersService(client: AccountClient) : BaseService(client), UsersApi {
             resourceId = userId,
         )
         return request(info, requestOptions, {
-            httpPatch("/users/${userId}", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
+            httpPatch("/users/${pathParam(userId)}", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
                 put("name", kotlinx.serialization.json.JsonPrimitive(body.name))
             }), operationName = info.operation)
         }) { body ->
@@ -218,7 +218,7 @@ class UsersService(client: AccountClient) : BaseService(client), UsersApi {
             resourceId = userId,
         )
         request(info, requestOptions, {
-            httpDelete("/users/${userId}", operationName = info.operation)
+            httpDelete("/users/${pathParam(userId)}", operationName = info.operation)
         }) { Unit }
     }
 
@@ -237,7 +237,7 @@ class UsersService(client: AccountClient) : BaseService(client), UsersApi {
             resourceId = userId,
         )
         return request(info, requestOptions, {
-            httpPost("/users/${userId}/data_exports.json", operationName = info.operation)
+            httpPost("/users/${pathParam(userId)}/data_exports.json", operationName = info.operation)
         }) { body ->
             json.decodeFromString<DataExport>(body)
         }
@@ -259,7 +259,7 @@ class UsersService(client: AccountClient) : BaseService(client), UsersApi {
             resourceId = userId,
         )
         return request(info, requestOptions, {
-            httpGet("/users/${userId}/data_exports/${exportId}", operationName = info.operation)
+            httpGet("/users/${pathParam(userId)}/data_exports/${pathParam(exportId)}", operationName = info.operation)
         }) { body ->
             json.decodeFromString<DataExport>(body)
         }
@@ -281,7 +281,7 @@ class UsersService(client: AccountClient) : BaseService(client), UsersApi {
             resourceId = userId,
         )
         request(info, requestOptions, {
-            httpPost("/users/${userId}/email_addresses.json", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
+            httpPost("/users/${pathParam(userId)}/email_addresses.json", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
                 put("email_address", kotlinx.serialization.json.JsonPrimitive(body.emailAddress))
             }), operationName = info.operation)
         }) { Unit }
@@ -303,7 +303,7 @@ class UsersService(client: AccountClient) : BaseService(client), UsersApi {
             resourceId = userId,
         )
         request(info, requestOptions, {
-            httpPost("/users/${userId}/email_addresses/${emailAddressToken}/confirmation.json", operationName = info.operation)
+            httpPost("/users/${pathParam(userId)}/email_addresses/${pathParam(emailAddressToken)}/confirmation.json", operationName = info.operation)
         }) { Unit }
     }
 }

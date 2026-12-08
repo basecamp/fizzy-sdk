@@ -78,7 +78,7 @@ class DevicesService(client: AccountClient) : BaseService(client), DevicesApi {
             resourceId = null,
         )
         request(info, requestOptions, {
-            httpDelete("/devices/${deviceToken}", operationName = info.operation)
+            httpDelete("/devices/${pathParam(deviceToken)}", operationName = info.operation)
         }) { Unit }
     }
 }

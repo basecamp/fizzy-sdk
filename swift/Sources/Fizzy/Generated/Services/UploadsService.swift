@@ -28,7 +28,7 @@ public final class UploadsService: BaseService, @unchecked Sendable {
         return try await request(
             OperationInfo(service: "Uploads", operation: "CreateDirectUpload", resourceType: "direct_upload", isMutation: true),
             method: "POST",
-            path: "/\(accountId)/rails/active_storage/direct_uploads",
+            path: "/\(pathParam(accountId))/rails/active_storage/direct_uploads",
             body: req,
             retryConfig: Metadata.retryConfig(for: "CreateDirectUpload"),
             requestOptions: requestOptions

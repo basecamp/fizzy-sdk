@@ -84,7 +84,7 @@ class ColumnsService(client: AccountClient) : BaseService(client), ColumnsApi {
             resourceId = null,
         )
         return request(info, requestOptions, {
-            httpGet("/boards/${boardId}/columns.json", operationName = info.operation)
+            httpGet("/boards/${pathParam(boardId)}/columns.json", operationName = info.operation)
         }) { body ->
             json.decodeFromString<List<Column>>(body)
         }
@@ -106,7 +106,7 @@ class ColumnsService(client: AccountClient) : BaseService(client), ColumnsApi {
             resourceId = null,
         )
         return request(info, requestOptions, {
-            httpPost("/boards/${boardId}/columns.json", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
+            httpPost("/boards/${pathParam(boardId)}/columns.json", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
                 put("name", kotlinx.serialization.json.JsonPrimitive(body.name))
                 body.color?.let { put("color", kotlinx.serialization.json.JsonPrimitive(it)) }
             }), operationName = info.operation)
@@ -131,7 +131,7 @@ class ColumnsService(client: AccountClient) : BaseService(client), ColumnsApi {
             resourceId = columnId,
         )
         return request(info, requestOptions, {
-            httpGet("/boards/${boardId}/columns/${columnId}", operationName = info.operation)
+            httpGet("/boards/${pathParam(boardId)}/columns/${pathParam(columnId)}", operationName = info.operation)
         }) { body ->
             json.decodeFromString<Column>(body)
         }
@@ -154,7 +154,7 @@ class ColumnsService(client: AccountClient) : BaseService(client), ColumnsApi {
             resourceId = columnId,
         )
         return request(info, requestOptions, {
-            httpPatch("/boards/${boardId}/columns/${columnId}", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
+            httpPatch("/boards/${pathParam(boardId)}/columns/${pathParam(columnId)}", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
                 body.name?.let { put("name", kotlinx.serialization.json.JsonPrimitive(it)) }
                 body.color?.let { put("color", kotlinx.serialization.json.JsonPrimitive(it)) }
             }), operationName = info.operation)
@@ -179,7 +179,7 @@ class ColumnsService(client: AccountClient) : BaseService(client), ColumnsApi {
             resourceId = columnId,
         )
         request(info, requestOptions, {
-            httpDelete("/boards/${boardId}/columns/${columnId}", operationName = info.operation)
+            httpDelete("/boards/${pathParam(boardId)}/columns/${pathParam(columnId)}", operationName = info.operation)
         }) { Unit }
     }
 }

@@ -190,7 +190,7 @@ class NotificationsService(client: AccountClient) : BaseService(client), Notific
             resourceId = notificationId,
         )
         request(info, requestOptions, {
-            httpPost("/notifications/${notificationId}/reading.json", operationName = info.operation)
+            httpPost("/notifications/${pathParam(notificationId)}/reading.json", operationName = info.operation)
         }) { Unit }
     }
 
@@ -209,7 +209,7 @@ class NotificationsService(client: AccountClient) : BaseService(client), Notific
             resourceId = notificationId,
         )
         request(info, requestOptions, {
-            httpDelete("/notifications/${notificationId}/reading.json", operationName = info.operation)
+            httpDelete("/notifications/${pathParam(notificationId)}/reading.json", operationName = info.operation)
         }) { Unit }
     }
 }

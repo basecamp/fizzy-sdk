@@ -23,12 +23,20 @@ func (s *BoardsService) Create(ctx context.Context, req *generated.CreateBoardRe
 
 // Delete deletes a board.
 func (s *BoardsService) Delete(ctx context.Context, boardID string) (*Response, error) {
-	return s.client.Delete(withOperation(ctx, "DeleteBoard"), fmt.Sprintf("/boards/%s", boardID))
+	path, err := renderPath("DeleteBoard", "/boards/%s", boardID)
+	if err != nil {
+		return nil, err
+	}
+	return s.client.Delete(withOperation(ctx, "DeleteBoard"), path)
 }
 
 // Get returns a board.
 func (s *BoardsService) Get(ctx context.Context, boardID string) (*generated.Board, *Response, error) {
-	resp, err := s.client.Get(withOperation(ctx, "GetBoard"), fmt.Sprintf("/boards/%s", boardID))
+	path, err := renderPath("GetBoard", "/boards/%s", boardID)
+	if err != nil {
+		return nil, nil, err
+	}
+	resp, err := s.client.Get(withOperation(ctx, "GetBoard"), path)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -41,7 +49,10 @@ func (s *BoardsService) Get(ctx context.Context, boardID string) (*generated.Boa
 
 // ListBoardAccesses returns board accesses.
 func (s *BoardsService) ListBoardAccesses(ctx context.Context, boardID string, page *int64) (*generated.BoardAccesses, *Response, error) {
-	path := fmt.Sprintf("/boards/%s/accesses.json", boardID)
+	path, err := renderPath("ListBoardAccesses", "/boards/%s/accesses.json", boardID)
+	if err != nil {
+		return nil, nil, err
+	}
 	sep := "?"
 	if page != nil {
 		path += fmt.Sprintf("%spage=%d", sep, *page)
@@ -98,7 +109,10 @@ func (s *BoardsService) ListPage(ctx context.Context, path string, continuation 
 // ListClosed returns closed cards.
 func (s *BoardsService) ListClosed(ctx context.Context, boardID string, path string) ([]generated.Card, *Response, error) {
 	if path == "" {
-		path = fmt.Sprintf("/boards/%s/columns/closed.json", boardID)
+		var err error
+		if path, err = renderPath("ListClosedCards", "/boards/%s/columns/closed.json", boardID); err != nil {
+			return nil, nil, err
+		}
 	}
 	resp, err := s.client.Get(withOperation(ctx, "ListClosedCards"), path)
 	if err != nil {
@@ -135,7 +149,10 @@ func (s *BoardsService) ListClosedPage(ctx context.Context, boardID string, path
 // ListPostponed returns postponed cards.
 func (s *BoardsService) ListPostponed(ctx context.Context, boardID string, path string) ([]generated.Card, *Response, error) {
 	if path == "" {
-		path = fmt.Sprintf("/boards/%s/columns/not_now.json", boardID)
+		var err error
+		if path, err = renderPath("ListPostponedCards", "/boards/%s/columns/not_now.json", boardID); err != nil {
+			return nil, nil, err
+		}
 	}
 	resp, err := s.client.Get(withOperation(ctx, "ListPostponedCards"), path)
 	if err != nil {
@@ -172,7 +189,10 @@ func (s *BoardsService) ListPostponedPage(ctx context.Context, boardID string, p
 // ListStream returns streams.
 func (s *BoardsService) ListStream(ctx context.Context, boardID string, path string) ([]generated.Card, *Response, error) {
 	if path == "" {
-		path = fmt.Sprintf("/boards/%s/columns/stream.json", boardID)
+		var err error
+		if path, err = renderPath("ListStreamCards", "/boards/%s/columns/stream.json", boardID); err != nil {
+			return nil, nil, err
+		}
 	}
 	resp, err := s.client.Get(withOperation(ctx, "ListStreamCards"), path)
 	if err != nil {
@@ -208,18 +228,30 @@ func (s *BoardsService) ListStreamPage(ctx context.Context, boardID string, path
 
 // Publish performs the Publish operation on a board.
 func (s *BoardsService) Publish(ctx context.Context, boardID string) (*Response, error) {
-	resp, err := s.client.Post(WithIdempotent(withOperation(ctx, "PublishBoard")), fmt.Sprintf("/boards/%s/publication.json", boardID), nil)
+	path, err := renderPath("PublishBoard", "/boards/%s/publication.json", boardID)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := s.client.Post(WithIdempotent(withOperation(ctx, "PublishBoard")), path, nil)
 	return resp, err
 }
 
 // Unpublish performs the Unpublish operation on a board.
 func (s *BoardsService) Unpublish(ctx context.Context, boardID string) (*Response, error) {
-	return s.client.Delete(withOperation(ctx, "UnpublishBoard"), fmt.Sprintf("/boards/%s/publication.json", boardID))
+	path, err := renderPath("UnpublishBoard", "/boards/%s/publication.json", boardID)
+	if err != nil {
+		return nil, err
+	}
+	return s.client.Delete(withOperation(ctx, "UnpublishBoard"), path)
 }
 
 // Update updates a board.
 func (s *BoardsService) Update(ctx context.Context, boardID string, req *generated.UpdateBoardRequest) (*generated.Board, *Response, error) {
-	resp, err := s.client.Patch(withOperation(ctx, "UpdateBoard"), fmt.Sprintf("/boards/%s", boardID), req)
+	path, err := renderPath("UpdateBoard", "/boards/%s", boardID)
+	if err != nil {
+		return nil, nil, err
+	}
+	resp, err := s.client.Patch(withOperation(ctx, "UpdateBoard"), path, req)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -232,7 +264,11 @@ func (s *BoardsService) Update(ctx context.Context, boardID string, req *generat
 
 // UpdateEntropy updates an entropy.
 func (s *BoardsService) UpdateEntropy(ctx context.Context, boardID string, req *generated.UpdateBoardEntropyRequest) (*generated.Board, *Response, error) {
-	resp, err := s.client.Put(withOperation(ctx, "UpdateBoardEntropy"), fmt.Sprintf("/boards/%s/entropy.json", boardID), req)
+	path, err := renderPath("UpdateBoardEntropy", "/boards/%s/entropy.json", boardID)
+	if err != nil {
+		return nil, nil, err
+	}
+	resp, err := s.client.Put(withOperation(ctx, "UpdateBoardEntropy"), path, req)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -245,6 +281,10 @@ func (s *BoardsService) UpdateEntropy(ctx context.Context, boardID string, req *
 
 // UpdateInvolvement updates an involvement.
 func (s *BoardsService) UpdateInvolvement(ctx context.Context, boardID string, req *generated.UpdateBoardInvolvementRequest) (*Response, error) {
-	resp, err := s.client.Patch(withOperation(ctx, "UpdateBoardInvolvement"), fmt.Sprintf("/boards/%s/involvement.json", boardID), req)
+	path, err := renderPath("UpdateBoardInvolvement", "/boards/%s/involvement.json", boardID)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := s.client.Patch(withOperation(ctx, "UpdateBoardInvolvement"), path, req)
 	return resp, err
 }

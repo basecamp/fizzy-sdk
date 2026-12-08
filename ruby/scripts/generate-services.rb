@@ -388,11 +388,12 @@ class ServiceGenerator
   end
 
   def convert_path(path)
-    # Convert {camelCaseParam} to #{snake_case_param}
+    # Convert {camelCaseParam} to #{path_param(snake_case_param)}: each argument
+    # escaped as exactly one path segment, and refused when it cannot be one.
     path.gsub(/\{(\w+)\}/) do |_match|
       param = ::Regexp.last_match(1)
       snake_param = to_snake_case(param)
-      "\#{#{snake_param}}"
+      "\#{path_param(#{snake_param})}"
     end
   end
 

@@ -84,7 +84,7 @@ class StepsService(client: AccountClient) : BaseService(client), StepsApi {
             resourceId = cardNumber,
         )
         return request(info, requestOptions, {
-            httpGet("/cards/${cardNumber}/steps.json", operationName = info.operation)
+            httpGet("/cards/${pathParam(cardNumber)}/steps.json", operationName = info.operation)
         }) { body ->
             json.decodeFromString<List<Step>>(body)
         }
@@ -106,7 +106,7 @@ class StepsService(client: AccountClient) : BaseService(client), StepsApi {
             resourceId = cardNumber,
         )
         return request(info, requestOptions, {
-            httpPost("/cards/${cardNumber}/steps.json", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
+            httpPost("/cards/${pathParam(cardNumber)}/steps.json", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
                 put("content", kotlinx.serialization.json.JsonPrimitive(body.content))
                 body.completed?.let { put("completed", kotlinx.serialization.json.JsonPrimitive(it)) }
             }), operationName = info.operation)
@@ -131,7 +131,7 @@ class StepsService(client: AccountClient) : BaseService(client), StepsApi {
             resourceId = cardNumber,
         )
         return request(info, requestOptions, {
-            httpGet("/cards/${cardNumber}/steps/${stepId}", operationName = info.operation)
+            httpGet("/cards/${pathParam(cardNumber)}/steps/${pathParam(stepId)}", operationName = info.operation)
         }) { body ->
             json.decodeFromString<Step>(body)
         }
@@ -154,7 +154,7 @@ class StepsService(client: AccountClient) : BaseService(client), StepsApi {
             resourceId = cardNumber,
         )
         return request(info, requestOptions, {
-            httpPatch("/cards/${cardNumber}/steps/${stepId}", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
+            httpPatch("/cards/${pathParam(cardNumber)}/steps/${pathParam(stepId)}", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
                 body.content?.let { put("content", kotlinx.serialization.json.JsonPrimitive(it)) }
                 body.completed?.let { put("completed", kotlinx.serialization.json.JsonPrimitive(it)) }
             }), operationName = info.operation)
@@ -179,7 +179,7 @@ class StepsService(client: AccountClient) : BaseService(client), StepsApi {
             resourceId = cardNumber,
         )
         request(info, requestOptions, {
-            httpDelete("/cards/${cardNumber}/steps/${stepId}", operationName = info.operation)
+            httpDelete("/cards/${pathParam(cardNumber)}/steps/${pathParam(stepId)}", operationName = info.operation)
         }) { Unit }
     }
 }
