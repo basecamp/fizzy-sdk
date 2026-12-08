@@ -1,6 +1,7 @@
 package fizzy
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -8,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -943,6 +945,140 @@ func TestUploadMalformedCreateAnswerRendersNoneOfIt(t *testing.T) {
 			}
 		})
 	}
+}
+
+// earlyStorage is a storage service that answers each PUT as soon as its head
+// has arrived, before reading any of the body: answers[i] is the status of
+// the i-th PUT. net/http's server can't do this (it reads a small unread body
+// before writing headers), so it speaks HTTP/1.1 over a raw listener. answered
+// is closed once the second PUT has been answered.
+type earlyStorage struct {
+	ln       net.Listener
+	puts     atomic.Int32
+	answered chan struct{}
+}
+
+func newEarlyStorage(t *testing.T, answers ...int) *earlyStorage {
+	t.Helper()
+	ln, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &earlyStorage{ln: ln, answered: make(chan struct{})}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go e.serve(conn, answers)
+		}
+	}()
+	return e
+}
+
+func (e *earlyStorage) serve(conn net.Conn, answers []int) {
+	defer func() { _ = conn.Close() }()
+	br := bufio.NewReader(conn)
+	for {
+		req, err := http.ReadRequest(br)
+		if err != nil {
+			return
+		}
+		n := int(e.puts.Add(1))
+		code := http.StatusNoContent
+		if n <= len(answers) {
+			code = answers[n-1]
+		}
+		_, _ = fmt.Fprintf(conn, "HTTP/1.1 %d %s\r\nContent-Length: 0\r\n\r\n", code, http.StatusText(code))
+		if n == 2 {
+			close(e.answered)
+		}
+		if _, err := io.Copy(io.Discard, req.Body); err != nil {
+			return
+		}
+	}
+}
+
+func (e *earlyStorage) url() string {
+	return "http://" + e.ln.Addr().String() + "/bucket/key?X-Amz-Signature=x"
+}
+
+// A storage service (or a transport) that answers 2xx before the body is
+// whole must not make the body count as stored: here the resend yields other
+// bytes of the same length, and its 204 arrives as soon as the request head
+// does, before the source has given a byte. The upload fails, unretried.
+func TestUploadEarlyAnswerDoesNotOutrunTheRefusal(t *testing.T) {
+	storage := newEarlyStorage(t, http.StatusServiceUnavailable, http.StatusNoContent)
+	s := newUpServer(t)
+	s.putURL = func(string) string { return storage.url() }
+
+	var opens atomic.Int32
+	source := StreamBody("", 12, func() (io.ReadCloser, error) {
+		if opens.Add(1) <= 2 { // the hash, and the first PUT's opening
+			return io.NopCloser(strings.NewReader("hello upload")), nil
+		}
+		return io.NopCloser(&afterAnswer{answered: storage.answered, r: strings.NewReader("HELLO UPLOAD")}), nil
+	})
+	_, err := upAccount(s, WithMaxRetries(4)).Uploads().Upload(context.Background(), source, pngOpts())
+	if err == nil {
+		t.Fatal("an early 204 made a refused body count as stored")
+	}
+	if e := asError(t, err); e.Retryable || (e.Code != CodeUsage && e.Code != CodeAPI) {
+		t.Errorf("error = %+v", e)
+	}
+	if n := storage.puts.Load(); n != 2 {
+		t.Errorf("%d PUTs, want 2 (no resend after the refusal)", n)
+	}
+	if n := opens.Load(); n != 3 {
+		t.Errorf("Open called %d times, want 3", n)
+	}
+}
+
+// An honest source answered early is not success either: the 2xx came before
+// the body passed its check, so nothing says storage holds the file.
+func TestUploadEarlyAnswerBeforeTheBodyIsSentIsNotSuccess(t *testing.T) {
+	storage := newEarlyStorage(t, http.StatusOK)
+	s := newUpServer(t)
+	s.putURL = func(string) string { return storage.url() }
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	var opens atomic.Int32
+	source := StreamBody("", 12, func() (io.ReadCloser, error) {
+		if opens.Add(1) == 1 {
+			return io.NopCloser(strings.NewReader("hello upload")), nil
+		}
+		// The first byte comes at once (Upload reads it to check the source
+		// opens a second time); the rest only after the answer.
+		return io.NopCloser(io.MultiReader(strings.NewReader("h"), &afterAnswer{answered: release, r: strings.NewReader("ello upload")})), nil
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_, err := upAccount(s, WithMaxRetries(4)).Uploads().Upload(ctx, source, pngOpts())
+	if e := asError(t, err); e.Code != CodeAPI || e.Retryable || e.HTTPStatus != http.StatusOK {
+		t.Errorf("error = %+v", e)
+	}
+	if n := storage.puts.Load(); n != 1 {
+		t.Errorf("%d PUTs, want 1", n)
+	}
+}
+
+// afterAnswer yields r only once answered is closed, and a little later, so
+// the response is in the client's hands before the bytes are.
+type afterAnswer struct {
+	answered <-chan struct{}
+	r        io.Reader
+	waited   bool
+}
+
+func (a *afterAnswer) Read(p []byte) (int, error) {
+	if !a.waited {
+		<-a.answered
+		time.Sleep(100 * time.Millisecond)
+		a.waited = true
+	}
+	return a.r.Read(p)
 }
 
 func TestUploadedFileRichTextTag(t *testing.T) {
