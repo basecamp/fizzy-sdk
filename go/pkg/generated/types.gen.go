@@ -504,10 +504,8 @@ type CreateCommentResponseContent = Comment
 
 // CreateDirectUploadRequestContent defines model for CreateDirectUploadRequestContent.
 type CreateDirectUploadRequestContent struct {
-	ByteSize    int64  `json:"byte_size"`
-	Checksum    string `json:"checksum"`
-	ContentType string `json:"content_type"`
-	Filename    string `json:"filename"`
+	// Blob A file's metadata, sent to CreateDirectUpload before its bytes go to storage.
+	Blob DirectUploadBlob `json:"blob"`
 }
 
 // CreateDirectUploadResponseContent defines model for CreateDirectUploadResponseContent.
@@ -567,25 +565,36 @@ type DataExport struct {
 
 // DirectUpload defines model for DirectUpload.
 type DirectUpload struct {
-	ByteSize     int64                `json:"byte_size"`
-	Checksum     string               `json:"checksum"`
-	ContentType  string               `json:"content_type"`
-	DirectUpload DirectUploadMetadata `json:"direct_upload"`
-	Filename     string               `json:"filename"`
-	Id           string               `json:"id"`
-	Key          string               `json:"key"`
+	// AttachableSgid The sgid to embed this upload in rich text, as `<action-text-attachment sgid="...">`. The `signed_id` doesn't work there.
+	AttachableSgid string               `json:"attachable_sgid"`
+	ByteSize       int64                `json:"byte_size"`
+	Checksum       string               `json:"checksum"`
+	ContentType    string               `json:"content_type"`
+	DirectUpload   DirectUploadMetadata `json:"direct_upload"`
+	Filename       string               `json:"filename"`
+	Id             string               `json:"id"`
+	Key            string               `json:"key"`
+
+	// SignedId The blob's signed id. A card's `image` takes it, to set the card's header image from this upload.
+	SignedId string `json:"signed_id"`
 }
 
-// DirectUploadHeaders defines model for DirectUploadHeaders.
-type DirectUploadHeaders struct {
-	ContentMD5  string `json:"Content_MD5,omitempty"`
-	ContentType string `json:"Content_Type"`
+// DirectUploadBlob A file's metadata, sent to CreateDirectUpload before its bytes go to storage.
+type DirectUploadBlob struct {
+	ByteSize int64 `json:"byte_size"`
+
+	// Checksum The Base64-encoded MD5 digest of the file's bytes.
+	Checksum    string `json:"checksum"`
+	ContentType string `json:"content_type"`
+	Filename    string `json:"filename"`
 }
 
 // DirectUploadMetadata defines model for DirectUploadMetadata.
 type DirectUploadMetadata struct {
-	Headers DirectUploadHeaders `json:"headers"`
-	Url     string              `json:"url"`
+	Headers StringMap `json:"headers"`
+
+	// Url Where to PUT the file's bytes.
+	Url string `json:"url"`
 }
 
 // ExportStatus An export's progress. Values from fizzy app/models/export.rb

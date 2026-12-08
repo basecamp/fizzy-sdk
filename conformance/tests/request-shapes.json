@@ -1,5 +1,30 @@
 [
   {
+    "name": "CreateDirectUpload sends the file under blob and reads back every upload header",
+    "operation": "CreateDirectUpload",
+    "method": "POST",
+    "path": "/{accountId}/rails/active_storage/direct_uploads",
+    "pathParams": { "accountId": "999" },
+    "requestBody": { "blob": { "filename": "a.png", "content_type": "image/png", "byte_size": 3, "checksum": "rL0Y20zC+Fzt72VPzMSk2A==" } },
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": { "Content-Type": "application/json" },
+        "body": { "id": "blob-1", "key": "k1", "filename": "a.png", "content_type": "image/png", "byte_size": 3, "checksum": "rL0Y20zC+Fzt72VPzMSk2A==", "direct_upload": { "url": "https://storage.example.com/upload", "headers": { "Content-Type": "image/png", "Content-MD5": "rL0Y20zC+Fzt72VPzMSk2A==", "Content-Disposition": "inline; filename=\"a.png\"", "x-amz-meta-custom_key": "v1" } }, "signed_id": "signed-123", "attachable_sgid": "sgid-456" }
+      }
+    ],
+    "assertions": [
+      { "type": "requestBodyField", "expected": "blob" },
+      { "type": "noError" },
+      { "type": "responseBody", "path": "signed_id", "expected": "signed-123" },
+      { "type": "responseBody", "path": "attachable_sgid", "expected": "sgid-456" },
+      { "type": "responseBody", "path": "direct_upload.headers.Content-Type", "expected": "image/png" },
+      { "type": "responseBody", "path": "direct_upload.headers.Content-Disposition", "expected": "inline; filename=\"a.png\"" },
+      { "type": "responseBody", "path": "direct_upload.headers.x-amz-meta-custom_key", "expected": "v1" }
+    ],
+    "tags": ["request-shapes"]
+  },
+  {
     "name": "CreateSession sends email_address field",
     "operation": "CreateSession",
     "method": "POST",

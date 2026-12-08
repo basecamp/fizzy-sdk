@@ -398,8 +398,10 @@ class ServiceGenerator
 
   def schema_to_ruby_type(schema)
     return 'Object' unless schema
+    return 'Hash' if schema['$ref']
 
     case schema['type']
+    when 'object' then 'Hash'
     when 'integer' then 'Integer'
     when 'boolean' then 'Boolean'
     when 'array' then 'Array'

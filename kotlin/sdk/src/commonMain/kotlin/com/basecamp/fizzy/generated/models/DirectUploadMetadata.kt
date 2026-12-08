@@ -1,6 +1,7 @@
 package com.basecamp.fizzy.generated.models
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
 
 /**
  * DirectUploadMetadata entity from the Fizzy API.
@@ -10,5 +11,5 @@ import kotlinx.serialization.Serializable
 @Serializable
 data class DirectUploadMetadata(
     val url: String,
-    val headers: DirectUploadHeaders
+    val headers: JsonObject
 )

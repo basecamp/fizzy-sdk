@@ -121,6 +121,17 @@ extension Optional where Wrapped == [String: JSON] {
         return string
     }
 
+    /// A nested object member of a request body, read with these same helpers.
+    func objectParam(_ key: String) throws -> [String: JSON]? {
+        guard let value = self?[key] else {
+            throw RunnerError.badParameter("missing object parameter \"\(key)\"")
+        }
+        guard let object = value.objectValue else {
+            throw RunnerError.badParameter("parameter \"\(key)\" must be an object, got \(value.display)")
+        }
+        return object
+    }
+
     func intParam(_ key: String) throws -> Int {
         guard let value = self?[key] else {
             throw RunnerError.badParameter("missing integer parameter \"\(key)\"")
@@ -558,13 +569,14 @@ func dispatchOperation(_ tc: TestCase, _ client: FizzyClient) async throws -> Di
 
     // Uploads
     case "CreateDirectUpload":
-        _ = try await client.uploads.createDirect(
+        let blob = try rb.objectParam("blob")
+        return try resultJSON(try await client.uploads.createDirect(
             accountId: account(),
-            req: CreateDirectUploadRequest(
-                byteSize: rb.intParam("byte_size"),
-                checksum: rb.stringParam("checksum"),
-                contentType: rb.stringParam("content_type"),
-                filename: rb.stringParam("filename")))
+            req: CreateDirectUploadRequest(blob: DirectUploadBlob(
+                byteSize: blob.intParam("byte_size"),
+                checksum: blob.stringParam("checksum"),
+                contentType: blob.stringParam("content_type"),
+                filename: blob.stringParam("filename")))))
 
     // Users
     case "ListUsers":

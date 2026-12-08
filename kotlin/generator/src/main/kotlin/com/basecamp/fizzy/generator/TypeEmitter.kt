@@ -41,6 +41,13 @@ class TypeEmitter {
                         sb.append(generateBodyClass(op, className))
                         sb.appendLine()
                     }
+                    for (nested in nestedBodyClasses(op.bodyProperties)) {
+                        if (nested.type !in generatedBodies) {
+                            generatedBodies += nested.type
+                            sb.append(generateClass("/** The `${nested.name}` member of a request body. */", nested.type, nested.nested!!))
+                            sb.appendLine()
+                        }
+                    }
                 }
 
                 // Options class
@@ -77,13 +84,20 @@ class TypeEmitter {
         return sb.toString()
     }
 
-    private fun generateBodyClass(op: ParsedOperation, className: String): String {
+    private fun generateBodyClass(op: ParsedOperation, className: String): String =
+        generateClass("/** Request body for ${op.operationId}. */", className, op.bodyProperties)
+
+    /** Every object member of a body, at any depth, each needing its own class. */
+    private fun nestedBodyClasses(props: List<BodyProperty>): List<BodyProperty> =
+        props.filter { it.nested != null }.flatMap { listOf(it) + nestedBodyClasses(it.nested!!) }
+
+    private fun generateClass(doc: String, className: String, props: List<BodyProperty>): String {
         val sb = StringBuilder()
-        sb.appendLine("/** Request body for ${op.operationId}. */")
+        sb.appendLine(doc)
         sb.appendLine("data class $className(")
 
         val lines = mutableListOf<String>()
-        for (p in op.bodyProperties) {
+        for (p in props) {
             val camelName = p.name.snakeToCamelCase()
             val type = mapBodyPropertyType(p)
             val nullable = if (!p.required) "?" else ""
@@ -133,7 +147,7 @@ class TypeEmitter {
         return sb.toString()
     }
 
-    private fun mapBodyPropertyType(p: BodyProperty): String = when (p.type) {
+    private fun mapBodyPropertyType(p: BodyProperty): String = if (p.nested != null) p.type else when (p.type) {
         "Long" -> "Long"
         "Int" -> "Int"
         "Boolean" -> "Boolean"

@@ -28,7 +28,15 @@ data class ParsedOperation(
 
 data class PathParam(val name: String, val type: String, val description: String?)
 data class QueryParam(val name: String, val type: String, val required: Boolean, val description: String?)
-data class BodyProperty(val name: String, val type: String, val required: Boolean, val description: String?, val formatHint: String?)
+data class BodyProperty(
+    val name: String,
+    val type: String,
+    val required: Boolean,
+    val description: String?,
+    val formatHint: String?,
+    /** For a member that is itself an object (a `$ref` to an object model), its own members; [type] is then that model's name. */
+    val nested: List<BodyProperty>? = null,
+)
 
 data class ServiceDefinition(
     val name: String,
@@ -197,7 +205,9 @@ class OperationParser(private val api: OpenApiParser) {
 
         return properties.entries.map { (name, prop) ->
             val propObj = prop.jsonObject
-            val type = api.schemaToKotlinType(propObj)
+            val nestedRef = propObj["\$ref"]?.jsonPrimitive?.content?.let(api::resolveRef)
+            val nested = nestedRef?.takeIf { api.isObjectModel(api.getSchema(it)) }?.let(::parseBodyProperties)
+            val type = if (nested != null) nestedRef else api.schemaToKotlinType(propObj)
             val desc = propObj["description"]?.jsonPrimitive?.content
             val fizzyType = api.getFizzyType(propObj)
             val formatHint = when {
@@ -207,7 +217,7 @@ class OperationParser(private val api: OpenApiParser) {
                 propObj["format"]?.jsonPrimitive?.content == "date-time" -> "ISO 8601"
                 else -> null
             }
-            BodyProperty(name, type, name in required, desc, formatHint)
+            BodyProperty(name, type, name in required, desc, formatHint, nested)
         }
     }
 
