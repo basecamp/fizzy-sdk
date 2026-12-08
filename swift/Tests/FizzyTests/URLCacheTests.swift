@@ -36,7 +36,8 @@ struct URLCacheTests {
     /// A session with a URLCache of its own, as an app's might have.
     static func cachingSession() -> URLSession {
         let configuration = URLSessionConfiguration.ephemeral
-        configuration.urlCache = URLCache(memoryCapacity: 1 << 20, diskCapacity: 0)
+        // diskPath: FoundationNetworking has no initializer without it.
+        configuration.urlCache = URLCache(memoryCapacity: 1 << 20, diskCapacity: 0, diskPath: nil)
         configuration.requestCachePolicy = .useProtocolCachePolicy
         return URLSession(configuration: configuration)
     }
