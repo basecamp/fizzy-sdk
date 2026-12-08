@@ -15,6 +15,7 @@ import { Errors, FizzyError, isOnlyIfCachedMiss, noteCacheDirective } from "./er
 import { retryConfigFor, retryDelay, sleepUnlessAborted, type RetryConfig } from "./retry.js";
 import { assertSendable, authenticate } from "./credentials.js";
 import { isLocalhost } from "./security.js";
+import { resolveFizzyUrl, resolverBinding, type ResolvedUrl, type ResolveUrlOptions } from "./resolve-url.js";
 import { fetchOnOrigin, refuseOffApiOrigin } from "./redirect.js";
 import { parseNextLink, resolveURL, isSameOrigin, resolveNextLink } from "./pagination-utils.js";
 import { type AuthStrategy, bearerAuth } from "./auth-strategy.js";
@@ -80,6 +81,16 @@ export interface FizzyClient extends RawClient {
    * targets a different account URL prefix.
    */
   forAccount(accountId: string): FizzyClient;
+
+  /**
+   * Resolves a Fizzy URL to the modeled read it addresses (spec/url-resolution.md),
+   * offline: the kind, the generated operation and its params, or why it
+   * addresses nothing this client can read. Bound to the origin and account
+   * this client sends its requests to, which is the base URL's origin and its
+   * account path segment (`https://fizzy.do/123`). Throws a `usage`
+   * FizzyError only for a malformed `origins` entry.
+   */
+  resolveUrl(url: string, options?: ResolveUrlOptions): ResolvedUrl;
 
   readonly boards: BoardsService;
   readonly cards: CardsService;
@@ -360,6 +371,15 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
         baseUrl: `${DEFAULT_BASE_URL}/${newAccountId}`,
       });
     },
+    writable: false,
+    enumerable: false,
+  });
+
+  // resolveUrl: bound to the base URL requests are sent with, so a resolved
+  // reference names this client's own origin and account.
+  const resolverBound = resolverBinding(baseUrl);
+  Object.defineProperty(enhancedClient, "resolveUrl", {
+    value: (url: string, resolveOptions?: ResolveUrlOptions) => resolveFizzyUrl(resolverBound, url, resolveOptions),
     writable: false,
     enumerable: false,
   });

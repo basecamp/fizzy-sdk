@@ -47,6 +47,20 @@ export { MagicLinkFlow, type MagicLinkFlowOptions, type MagicLinkRequestResult, 
 // Pagination helpers
 export { fetchAllPages, paginateAll } from "./client.js";
 
+// URL resolution (client.resolveUrl)
+export type {
+  ResolvedUrl,
+  ResolvedResource,
+  ResolvedOtherAccount,
+  ResolvedUnrecognized,
+  ResolvedForeign,
+  ResolvedInvalid,
+  ResolveUrlOptions,
+  ResourceKind,
+  ResourceParam,
+  ResourceReads,
+} from "./resolve-url.js";
+
 // Per-call request options
 export { requestOptionsFor, type RequestOptions } from "./request-options.js";
 
