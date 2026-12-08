@@ -42,6 +42,9 @@ type Client struct {
 	// stack below it.
 	executor      Executor
 	httpClientSet bool
+	// skipAuth marks every request this client hands its executor SkipAuth:
+	// a MagicLinkFlow's client, which signs in before there is a session.
+	skipAuth bool
 
 	// Account-independent services
 	accessTokensMu sync.Mutex

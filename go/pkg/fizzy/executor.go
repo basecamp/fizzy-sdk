@@ -76,7 +76,7 @@ type ExecutorRequest struct {
 	// Header holds User-Agent, Accept, Content-Type and the caller's
 	// validated headers. Never Authorization, and never Cookie but the one a
 	// MagicLinkFlow sends: its pending token on RedeemMagicLink, the flow's
-	// state rather than a credential the executor could hold.
+	// state rather than a credential the executor could hold (see SkipAuth).
 	Header http.Header
 	// Body is nil for a request without one. JSON bodies are bytes.
 	Body *RequestBody
@@ -95,6 +95,19 @@ type ExecutorRequest struct {
 	// RequestOptions are the call's options (WithRequestOptions). Opaque
 	// per-call values ride ctx, which Execute receives.
 	RequestOptions RequestOptions
+	// SkipAuth asks for the request to be sent without the client's
+	// credentials: no session cookie, no bearer token, nothing the app's auth
+	// adds. A MagicLinkFlow sets it on every request it builds, since signing
+	// in is the step before there is a session, and the only credential its
+	// requests carry is the flow's own Cookie in Header. It is false for every
+	// generated operation called normally.
+	//
+	// The default executor honours it: it runs no auth strategy on any attempt
+	// or redirect hop and sends Header's Cookie as given, while every other
+	// protection (origin checks, credential refusal, retries, redirect guards,
+	// hooks) still applies. An app executor that does its own auth should
+	// honour it too, and send no session credentials on such a request.
+	SkipAuth bool
 }
 
 // UploadProgressReporter is implemented by an executor that declares upload
@@ -314,6 +327,7 @@ func (c *Client) executeRequest(ctx context.Context, req *http.Request, body []b
 		Header:      req.Header.Clone(),
 		Idempotent:  requestIdempotent(ctx, req.Method),
 		RetryPolicy: c.clientRetryPolicy(ctx, req.Method),
+		SkipAuth:    c.skipAuth,
 	}
 	er.OperationID, er.Operation = operationFromContext(ctx)
 	if er.OperationID != "" {
@@ -496,13 +510,17 @@ func (d *DefaultExecutor) Execute(ctx context.Context, req *ExecutorRequest) (*h
 		if err != nil {
 			return nil, err
 		}
-		if err := c.authStrategy.Authenticate(ctx, hr); err != nil {
-			if hr.Body != nil {
-				_ = hr.Body.Close()
+		// A request sent without the client's credentials (SkipAuth) goes out
+		// with exactly the headers it carries, its own Cookie included.
+		if !req.SkipAuth {
+			if err := c.authStrategy.Authenticate(ctx, hr); err != nil {
+				if hr.Body != nil {
+					_ = hr.Body.Close()
+				}
+				return nil, err
 			}
-			return nil, err
+			restoreRequestHeaders(hr, req.Header)
 		}
-		restoreRequestHeaders(hr, req.Header)
 		hr, cacheKey, cached := d.conditionalGET(req, hr)
 
 		resp, err := c.httpClient.Do(hr)
