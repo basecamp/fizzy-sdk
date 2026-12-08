@@ -531,6 +531,107 @@ class UploadsUploadTest < Minitest::Test
     assert_equal 1, server.requests.size
   end
 
+  def test_the_put_never_rides_the_api_adapter_or_its_construction_args
+    server = same_origin
+    stubs = Faraday::Adapter::Test::Stubs.new
+    stubs.post("/999/rails/active_storage/direct_uploads") do
+      [ 200, { "Content-Type" => "application/json" }, JSON.generate(answer("#{server.origin}/up?#{SECRET}")) ]
+    end
+    client(server, faraday: ->(f) { f.adapter :test, stubs }).uploads.upload(DATA, account_id: "999", filename: "a")
+
+    stubs.verify_stubbed_calls
+    assert_empty server.of("POST"), "the create went through the app's adapter"
+    put = server.one("PUT")
+    assert_equal DATA, put.body
+  end
+
+  def test_an_opted_in_storage_adapter_carries_the_put
+    stubs = Faraday::Adapter::Test::Stubs.new
+    seen = []
+    stubs.put(%r{/up}) do |env|
+      seen << [ env.url.to_s, env.request_headers["Authorization"] ]
+      [ 204, {}, "" ]
+    end
+    server_answer = nil
+    server = listen do |request|
+      request.method == "POST" ? json(200, server_answer = answer("#{server.origin}/up")) : status(500)
+    end
+    client(server, storage_faraday: ->(f) { f.adapter :test, stubs }).uploads.upload(DATA, account_id: "999",
+      filename: "a")
+
+    assert_equal [ [ "#{server.origin}/up", nil ] ], seen
+    assert_empty server.of("PUT")
+    refute_nil server_answer
+  end
+
+  def test_a_same_length_edit_between_attempts_never_completes_a_put
+    opens = 0
+    stream = Fizzy::RequestBody.stream(length: 12) do
+      opens += 1
+      StringIO.new(opens <= 2 ? DATA : "HELLO UPLOAD")
+    end
+    server = same_origin(puts: [ status(503, "Retry-After" => "0"), status(204) ])
+
+    error = assert_raises(Fizzy::UsageError) do
+      client(server).uploads.upload(stream, account_id: "999", filename: "a")
+    end
+    assert_includes error.message, "has changed"
+    assert_equal 3, opens, "hash, probe (sent by the first PUT), then the resend"
+    puts = server.of("PUT")
+    refute(puts.any? { |put| put.body == "HELLO UPLOAD" }, "the changed bytes completed a PUT")
+    assert_operator puts.size, :<=, 2
+  end
+
+  def test_the_probe_opening_feeds_the_first_put
+    opens = 0
+    stream = Fizzy::RequestBody.stream(length: 12) do
+      opens += 1
+      StringIO.new(DATA)
+    end
+    server = same_origin
+    client(server).uploads.upload(stream, account_id: "999", filename: "a")
+
+    assert_equal 2, opens
+    assert_equal DATA, server.one("PUT").body
+  end
+
+  def test_a_source_that_cannot_open_twice_fails_before_the_create
+    opens = 0
+    stream = Fizzy::RequestBody.stream(length: 12) do
+      opens += 1
+      raise IOError, "gone" if opens > 1
+
+      StringIO.new(DATA)
+    end
+    server = same_origin
+
+    assert_raises(IOError) { client(server).uploads.upload(stream, account_id: "999", filename: "a") }
+    assert_empty server.requests
+  end
+
+  def test_the_probe_opening_is_closed_when_the_create_fails
+    ios = []
+    stream = Fizzy::RequestBody.stream(length: 12) { StringIO.new(DATA).tap { |io| ios << io } }
+    server = listen { |_| status(422) }
+
+    assert_raises(Fizzy::ValidationError) { client(server).uploads.upload(stream, account_id: "999", filename: "a") }
+    assert_equal 2, ios.size
+    assert(ios.all?(&:closed?))
+  end
+
+  def test_a_create_answer_that_is_not_json_is_an_api_error_that_quotes_none_of_it
+    server = listen do |request|
+      text = "{\"direct_upload\":{\"url\":\"https://s.example/k?#{SECRET}\""
+      request.method == "POST" ? "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: #{text.bytesize}\r\nConnection: close\r\n\r\n#{text}" : status(204)
+    end
+    error = assert_raises(Fizzy::APIError) { client(server).uploads.upload(DATA, account_id: "999", filename: "a") }
+
+    assert_nil error.cause
+    assert_nil Exception.instance_method(:cause).bind_call(error)
+    refute_includes error.full_message(highlight: false), "SECRETSIG"
+    assert_empty server.of("PUT")
+  end
+
   def test_a_source_that_changed_since_it_was_hashed_sends_no_bytes_past_its_length
     opens = 0
     stream = Fizzy::RequestBody.stream(length: 12) do
@@ -563,8 +664,8 @@ class UploadsUploadTest < Minitest::Test
 
   def test_a_refused_put_is_mapped_hinted_and_never_renders_the_signed_url_in_errors_hooks_or_logs
     hints = {
-      403 => [ Fizzy::ForbiddenError, "The storage service refused the upload: its URL lasts five minutes from the create, " \
-                                      "and only for the size, type and checksum it was made for. Start a new upload." ],
+      403 => [ Fizzy::ForbiddenError, "The storage service refused the upload: its URL has expired, or the request " \
+                                      "didn't match the size, type or checksum it was made for. Start a new upload." ],
       404 => [ Fizzy::NotFoundError, "The upload's URL has expired or was never valid. Start a new upload." ],
       422 => [ Fizzy::ValidationError, "The file sent didn't match the size, type or checksum its upload was created with." ]
     }
@@ -601,7 +702,7 @@ class UploadsUploadTest < Minitest::Test
     hooks = RecordingHooks.new
     config = Fizzy::Config.new(base_url: origin, max_retries: 2, base_delay: 0.0, max_jitter: 0.0)
     client = Fizzy::Client.new(config: config, token_provider: Fizzy::StaticTokenProvider.new("t"), hooks: hooks,
-      faraday: ->(f) { f.adapter :test, stubs })
+      faraday: ->(f) { f.adapter :test, stubs }, storage_faraday: ->(f) { f.adapter :test, stubs })
 
     error = assert_raises(Fizzy::NetworkError) { client.uploads.upload(DATA, account_id: "999", filename: "a") }
     assert_equal 2, attempts

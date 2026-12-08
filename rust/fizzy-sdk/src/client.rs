@@ -131,17 +131,16 @@ impl StorageClient {
         }
     }
 
-    /// The client, and whether it is the caller's: a caller's client may write the URL it
-    /// failed on into its error, so its failures are rebuilt from the URL's origin alone.
-    pub(crate) fn get(&self) -> Result<(Arc<dyn HttpClient>, bool), Error> {
+    /// The client: the caller's, else the shipped one, built on first use.
+    pub(crate) fn get(&self) -> Result<Arc<dyn HttpClient>, Error> {
         match self {
-            StorageClient::Named(http) => Ok((http.clone(), true)),
+            StorageClient::Named(http) => Ok(http.clone()),
             StorageClient::Shipped { timeout, built } => {
                 if let Some(http) = built.get() {
-                    return Ok((http.clone(), false));
+                    return Ok(http.clone());
                 }
                 let http = shipped_storage_client(*timeout)?;
-                Ok((built.get_or_init(|| http).clone(), false))
+                Ok(built.get_or_init(|| http).clone())
             }
         }
     }

@@ -9,7 +9,7 @@
 //! signed Disk-service token on a self-hosted Fizzy, which sits on the API's own origin — so
 //! the PUT never goes through the client's auth strategy, its executor, its [`HttpClient`],
 //! its request options or its hooks, and carries no `Authorization` or `Cookie`, on any
-//! origin. The URL is itself a credential for five minutes, so nothing the SDK renders
+//! origin. The URL is itself a credential until it expires, so nothing the SDK renders
 //! (an error, a `Debug`, a log line) names more of it than its origin.
 //!
 //! Departures from basecamp-sdk's `attachments.upload`, which this ports: Fizzy has no API
@@ -43,7 +43,7 @@ use crate::request_options::RequestOptions;
 use crate::security::require_secure_endpoint;
 
 /// The hint a 403 from the storage PUT carries.
-pub const UPLOAD_REFUSED_HINT: &str = "The storage service refused the upload: its URL lasts five minutes from the create, and only for the size, type and checksum it was made for. Start a new upload.";
+pub const UPLOAD_REFUSED_HINT: &str = "The storage service refused the upload: its URL has expired, or the request didn't match the size, type or checksum it was made for. Start a new upload.";
 /// The hint a 404 from the storage PUT carries.
 pub const UPLOAD_EXPIRED_HINT: &str =
     "The upload's URL has expired or was never valid. Start a new upload.";
@@ -477,14 +477,14 @@ fn storage_target(created: &DirectUpload) -> Result<StorageTarget, Error> {
         let name = HeaderName::from_bytes(name.as_bytes()).map_err(|_| {
             Error::new(
                 ErrorCode::ApiError,
-                format!("direct_upload.headers names {name:?}, which is not a header name"),
+                "direct_upload.headers names something that is not a header name",
             )
         })?;
         // The value is never rendered: a storage service may sign one.
         let value = HeaderValue::from_str(value).map_err(|_| {
             Error::new(
                 ErrorCode::ApiError,
-                format!("direct_upload.headers gives {name} a value that is not a header value"),
+                "direct_upload.headers gives a header a value that is not a header value",
             )
         })?;
         headers.push((name, value));
@@ -494,6 +494,23 @@ fn storage_target(created: &DirectUpload) -> Result<StorageTarget, Error> {
         origin,
         headers,
     })
+}
+
+/// The create's failure as the upload returns it. A create answered 2xx whose body would
+/// not decode becomes fixed text, its status and its request id: the decoder's own words can
+/// quote a value of the answer, the signed URL among them. Any other failure is the SDK's
+/// usual one for the create, which comes before there is a URL.
+fn create_failed(error: Error) -> Error {
+    match error.http_status() {
+        Some(status) if (200..300).contains(&status) => {
+            let rebuilt = Error::api(status, "the direct upload Fizzy created could not be read");
+            match error.request_id() {
+                Some(request_id) => rebuilt.with_request_id(request_id),
+                None => rebuilt,
+            }
+        }
+        _ => error,
+    }
 }
 
 /// Calls the progress callback, ignoring a panic in it.
@@ -535,13 +552,12 @@ fn storage_error(status: StatusCode, headers: &HeaderMap) -> Error {
     }
 }
 
-/// A failure from a storage client the caller named, rebuilt from the URL's origin alone:
-/// its rendering may carry the URL it failed on. The shipped client's is kept, since it
-/// strips the URL from every error it makes.
-fn projected(error: Error, named: bool, origin: &str) -> Error {
-    if !named {
-        return error;
-    }
+/// A storage transport's failure, rebuilt from fixed text, the URL's origin and its
+/// classification (timeout, network, status, retryable): the transport's own words may
+/// carry the URL it failed on, or the storage's answer, so none of them are kept. The
+/// shipped client strips the URL too, but its error's cause chain is not the SDK's to vouch
+/// for.
+fn projected(error: &Error, origin: &str) -> Error {
     let message = format!("the upload to {origin} failed");
     if error.is_timeout() {
         return Error::network_timeout(format!("{message}: timed out"));
@@ -661,7 +677,7 @@ async fn put(
     (byte_size, checksum): (u64, &str),
     on_progress: Option<&Progress>,
 ) -> Result<(), Error> {
-    let (http, named) = client.shared.storage.get()?;
+    let http = client.shared.storage.get()?;
     let attempts = client.shared.max_attempts.max(1);
     let max_retry_after = client.shared.max_retry_after;
     let mut delay = client.shared.base_delay;
@@ -696,7 +712,7 @@ async fn put(
         }
         let wait = match answered {
             Err(error) => {
-                let error = projected(error, named, &target.origin);
+                let error = projected(&error, &target.origin);
                 if !error.is_retryable() || attempt >= attempts {
                     return Err(error);
                 }
@@ -789,9 +805,9 @@ impl UploadsService<'_> {
     /// fires no hooks. It goes out on [`ClientBuilder::storage_http_client`]'s client, else
     /// the shipped one. It follows no redirect (a 3xx is an `api_error` with its status),
     /// and is resent from byte zero on a network failure or 429/502/503/504 under the
-    /// client's retry settings. A 403 means the URL expired (it lasts five minutes from the
-    /// create) or the request doesn't match what it was signed for; a 404 that it expired
-    /// or was never valid; a 422 that the file didn't match its size, type or checksum.
+    /// client's retry settings. A 403 means the URL expired (Fizzy sets its lifetime) or
+    /// the request doesn't match what it was signed for; a 404 that it expired or was never
+    /// valid; a 422 that the file didn't match its size, type or checksum.
     /// Each carries a hint. No error renders more of the URL than its origin.
     ///
     /// When the PUT fails, the blob the create made is left unattached, for Active Storage
@@ -847,7 +863,8 @@ impl UploadsService<'_> {
                     checksum: checksum.clone(),
                 },
             })
-            .await?;
+            .await
+            .map_err(create_failed)?;
         let target = storage_target(&created)?;
         put(
             self.scope().client(),
@@ -1025,15 +1042,14 @@ mod tests {
     }
 
     #[test]
-    fn a_named_clients_failure_keeps_its_kind_and_drops_its_text() {
+    fn a_transports_failure_keeps_its_kind_and_drops_its_text() {
         let leaky = Error::network(std::io::Error::other("reset at https://s3/k?sig=SECRET"));
-        let rebuilt = projected(leaky, true, "https://s3");
+        let rebuilt = projected(&leaky, "https://s3");
         assert_eq!(rebuilt.code(), ErrorCode::Network);
         assert!(rebuilt.is_retryable());
         assert!(!format!("{rebuilt:?}").contains("SECRET"));
         let timeout = projected(
-            Error::network_timeout("timed out at https://s3/k?sig=SECRET"),
-            true,
+            &Error::network_timeout("timed out at https://s3/k?sig=SECRET"),
             "https://s3",
         );
         assert!(timeout.is_timeout());

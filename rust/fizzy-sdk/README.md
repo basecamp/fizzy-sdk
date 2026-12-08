@@ -215,8 +215,8 @@ The PUT carries only the headers Fizzy answered with and an exact `Content-Lengt
 the client's credentials, request options, executor or hooks, even when the storage URL is on
 Fizzy's own origin. It follows no redirect, is resent from the first byte on a network
 failure or 429/502/503/504 under the client's retry settings, and no error names more of the
-signed URL than its origin. A 403, 404 or 422 from storage carries a hint (the URL lasts five
-minutes; start a new upload). The PUT goes out on `ClientBuilder::storage_http_client`'s
+signed URL than its origin. A 403, 404 or 422 from storage carries a hint (the URL may have
+expired; start a new upload). The PUT goes out on `ClientBuilder::storage_http_client`'s
 client when one is named, else on the shipped client, bounded by `ClientBuilder::timeout` for
 the whole transfer; without the `reqwest` feature, name one.
 

@@ -326,9 +326,9 @@ fn check_error_message_absent(run: &Run, assertion: &Assertion) -> Result<(), St
     }
 }
 
-/// A header on the request at `index` (the first when absent).
+/// A header on the request at `index` (the last when absent).
 fn check_header_present(run: &Run, assertion: &Assertion) -> Result<(), String> {
-    let record = indexed_request(run, assertion)?;
+    let record = indexed_or_last(run, assertion)?;
     if header(&record.headers, &assertion.path).is_empty() {
         Err(format!("header {:?} not present", assertion.path))
     } else {
@@ -336,10 +336,10 @@ fn check_header_present(run: &Run, assertion: &Assertion) -> Result<(), String> 
     }
 }
 
-/// A header's value on the request at `index` (the first when absent).
+/// A header's value on the request at `index` (the last when absent).
 fn check_header_value(run: &Run, assertion: &Assertion) -> Result<(), String> {
     let expected = expected_string(assertion)?;
-    let record = indexed_request(run, assertion)?;
+    let record = indexed_or_last(run, assertion)?;
     let actual = header(&record.headers, &assertion.path);
     if actual == expected {
         Ok(())
@@ -581,10 +581,10 @@ fn check_request_scheme(run: &Run, assertion: &Assertion) -> Result<(), String> 
     }
 }
 
-/// A top-level field of the JSON body of the request at `index` (the first when absent).
+/// A top-level field of the JSON body of the request at `index` (the last when absent).
 fn check_request_body_field(run: &Run, assertion: &Assertion) -> Result<(), String> {
     let expected = expected_string(assertion)?;
-    let record = indexed_request(run, assertion)?;
+    let record = indexed_or_last(run, assertion)?;
     let body: Value = serde_json::from_slice(&record.body)
         .map_err(|error| format!("could not parse the request body: {error}"))?;
     let Some(fields) = body.as_object() else {
@@ -644,6 +644,16 @@ fn check_request_query_param(run: &Run, assertion: &Assertion) -> Result<(), Str
 
 fn first_request<'a>(run: &Run<'a>) -> Result<&'a RequestRecord, String> {
     run.recorded.first().ok_or_else(no_requests)
+}
+
+/// The request at the assertion's `index`, the last when it names none: main's reading for
+/// `headerValue`, `headerPresent` and `requestBodyField`, so a retry's last attempt is the
+/// one an un-indexed assertion holds to.
+fn indexed_or_last<'a>(run: &Run<'a>, assertion: &Assertion) -> Result<&'a RequestRecord, String> {
+    match assertion.index {
+        Some(_) => indexed_request(run, assertion),
+        None => run.recorded.last().ok_or_else(no_requests),
+    }
 }
 
 /// The request at the assertion's `index`, the first when it names none.
