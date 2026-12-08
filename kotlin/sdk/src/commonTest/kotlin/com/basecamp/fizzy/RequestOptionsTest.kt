@@ -10,6 +10,7 @@ import io.ktor.client.engine.mock.*
 import io.ktor.client.plugins.api.createClientPlugin
 import io.ktor.client.request.HttpRequestData
 import io.ktor.client.request.HttpResponseData
+import io.ktor.client.request.setBody
 import io.ktor.http.*
 import io.ktor.http.content.OutgoingContent
 import io.ktor.http.content.TextContent
@@ -473,6 +474,103 @@ class RequestOptionsTest {
                 "injected=$injected",
             )
             assertEquals(2, runs, "configure runs on the hop too (injected=$injected)")
+        }
+    }
+
+    /**
+     * Wraps a non-empty body and derives X-Hop-Mark from the one it finds, recording
+     * what it found: run on its own output, it would wrap twice and mark "+1+1".
+     */
+    private fun transformingOptions(entered: MutableList<Pair<String, String?>>) = RequestOptions(
+        headers = mapOf("X-Hop-Mark" to "m"),
+        configure = {
+            val mark = headers["X-Hop-Mark"]
+            val text = when (val current = body) {
+                is String -> current
+                is TextContent -> current.text
+                else -> null
+            }
+            entered += (text ?: "") to mark
+            headers["X-Hop-Mark"] = "${mark ?: ""}+1"
+            if (!text.isNullOrEmpty()) setBody("<$text>")
+        },
+    )
+
+    private fun sentText(request: HttpRequestData): String =
+        (request.body as? TextContent)?.text
+            ?: (request.body as? OutgoingContent.ByteArrayContent)?.bytes()?.decodeToString()
+            ?: ""
+
+    @Test
+    fun aPostAnsweredWithARedirectIsSentOnceTransformedOnce() = runTest {
+        // Kotlin follows only GET and HEAD (as Ktor's HttpRedirect did), so a POST's
+        // 307, 308 or 303 is never re-sent: the one request carries configure's
+        // output exactly once, and the redirect comes back to the caller.
+        for (injected in listOf(false, true)) {
+            for (status in listOf(HttpStatusCode.TemporaryRedirect, HttpStatusCode.PermanentRedirect, HttpStatusCode.SeeOther)) {
+                val label = "${status.value} injected=$injected"
+                val seen = Seen()
+                val engine = MockEngine { request ->
+                    seen.requests.add(request)
+                    if (request.url.encodedPath.endsWith("/next")) {
+                        respond(board, HttpStatusCode.Created, jsonHeaders)
+                    } else {
+                        respond("", status, headersOf(HttpHeaders.Location, "/12345/next"))
+                    }
+                }
+                val client = if (injected) appClient(seen, engine) else FizzyClient {
+                    accessToken("test-token")
+                    baseUrl = "http://localhost:3000"
+                    this.engine = engine
+                }
+                val entered = mutableListOf<Pair<String, String?>>()
+                val outcome = runCatching {
+                    client.forAccount("12345").boards.create(CreateBoardBody(name = "B"), requestOptions = transformingOptions(entered))
+                }
+                assertTrue(outcome.isFailure, "$label: the redirect is the answer, not a board")
+                val request = seen.requests.single()
+                assertEquals(HttpMethod.Post, request.method, label)
+                assertEquals(listOf("m+1"), request.headers.getAll("X-Hop-Mark"), label)
+                val sdkBody = entered.single().first
+                assertTrue(sdkBody.startsWith("{"), "$label: configure saw the SDK's body: $sdkBody")
+                assertEquals("m", entered.single().second, label)
+                assertEquals("<$sdkBody>", sentText(request), label)
+            }
+        }
+    }
+
+    @Test
+    fun configureTransformsEachRedirectHopOfAGetOnce() = runTest {
+        // A GET through a 307, a 308 and a 303: each hop is built afresh and dressed
+        // afresh, so the derived header is derived once per hop.
+        for (injected in listOf(false, true)) {
+            val seen = Seen()
+            val hops = mapOf(
+                "/12345/a" to (HttpStatusCode.PermanentRedirect to "/12345/b"),
+                "/12345/b" to (HttpStatusCode.SeeOther to "/12345/c"),
+            )
+            val engine = MockEngine { request ->
+                seen.requests.add(request)
+                val path = request.url.encodedPath
+                val hop = if (seen.requests.size == 1) HttpStatusCode.TemporaryRedirect to "/12345/a" else hops[path]
+                if (hop != null) {
+                    respond("", hop.first, headersOf(HttpHeaders.Location, hop.second))
+                } else {
+                    respond(board, HttpStatusCode.OK, jsonHeaders)
+                }
+            }
+            val client = if (injected) appClient(seen, engine) else FizzyClient {
+                accessToken("test-token")
+                baseUrl = "http://localhost:3000"
+                this.engine = engine
+            }
+            val entered = mutableListOf<Pair<String, String?>>()
+            client.forAccount("12345").boards.get("1", requestOptions = transformingOptions(entered))
+            assertEquals(4, seen.requests.size, "injected=$injected")
+            assertEquals(listOf("/12345/a", "/12345/b", "/12345/c"), seen.requests.drop(1).map { it.url.encodedPath }, "injected=$injected")
+            assertEquals(List<List<String>?>(4) { listOf("m+1") }, seen.requests.map { it.headers.getAll("X-Hop-Mark") }, "injected=$injected")
+            assertEquals(List<Pair<String, String?>>(4) { "" to "m" }, entered, "injected=$injected")
+            assertTrue(seen.requests.all { it.method == HttpMethod.Get && sentText(it).isEmpty() }, "injected=$injected")
         }
     }
 
