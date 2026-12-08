@@ -481,7 +481,7 @@ func (c *Client) putOnce(ctx context.Context, rt http.RoundTripper, target *url.
 	// early answer, a failure); progress from this attempt stops when it
 	// does, so a resend's reports start from zero and nothing reports after
 	// Upload returns.
-	var active, changed atomic.Bool
+	var active, changed, verified atomic.Bool
 	var last atomic.Int64
 	last.Store(-1)
 	active.Store(true)
@@ -496,7 +496,7 @@ func (c *Client) putOnce(ctx context.Context, rt http.RoundTripper, target *url.
 				return nil, err
 			}
 		}
-		rc = &verifyingReader{rc: rc, size: size, want: checksum, h: newContentMD5(), changed: &changed, sourceErr: &sourceErr}
+		rc = &verifyingReader{rc: rc, size: size, want: checksum, h: newContentMD5(), changed: &changed, verified: &verified, sourceErr: &sourceErr}
 		if onProgress == nil {
 			return rc, nil
 		}
@@ -563,7 +563,25 @@ func (c *Client) putOnce(ctx context.Context, rt http.RoundTripper, target *url.
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, MaxErrorBodyBytes))
 	_ = resp.Body.Close()
 
+	// An answer can arrive before the body is whole: the transport returns it
+	// as soon as it comes and goes on writing. So the body's verdict is read
+	// after every answer, not only after a failure, and wins over it.
+	if changed.Load() {
+		return resp.StatusCode, 0, lastSent, ErrUsage("the upload's source changed after it was hashed; its bytes must stay the same until Upload returns")
+	}
+	if p := sourceErr.Load(); p != nil {
+		return resp.StatusCode, 0, lastSent, sourceError(*p)
+	}
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		if size > 0 && !verified.Load() {
+			// Storage answered before the body passed its length and MD5
+			// check (marked before its last byte goes), so nothing says it
+			// holds the file. Not resent: the next attempt could be answered
+			// the same way.
+			return resp.StatusCode, 0, lastSent, &Error{Code: CodeAPI, HTTPStatus: resp.StatusCode,
+				Message: fmt.Sprintf("The storage service answered the upload (HTTP %d) before the whole file was sent", resp.StatusCode),
+				Hint:    "Start a new upload."}
+		}
 		return resp.StatusCode, 0, lastSent, nil
 	}
 	return resp.StatusCode, parseRetryAfter(resp.Header.Get("Retry-After")), lastSent, storageStatusError(resp.StatusCode, resp.Header.Get("X-Request-Id"))
@@ -571,8 +589,9 @@ func (c *Client) putOnce(ctx context.Context, rt http.RoundTripper, target *url.
 
 // verifyingReader sends one PUT attempt's body, hashing it as it goes, and
 // holds back its last byte until the source has ended at exactly size bytes
-// with the create's MD5. A source that yields more, fewer or other bytes fails
-// the body there, so storage never receives the attempt whole: the Disk service
+// with the create's MD5, marking the attempt verified just before it hands
+// that byte over: a 2xx counts only once it is. A source that yields more,
+// fewer or other bytes fails the body there, so storage never receives the attempt whole: the Disk service
 // would otherwise write it over a file already stored before its checksum
 // check refused it. It records which failure it was, for putOnce to report.
 type verifyingReader struct {
@@ -582,6 +601,7 @@ type verifyingReader struct {
 	h         *contentMD5
 	done      bool
 	changed   *atomic.Bool
+	verified  *atomic.Bool // set before the last byte is handed over
 	sourceErr *atomic.Pointer[error]
 }
 
@@ -625,6 +645,7 @@ func (v *verifyingReader) Read(p []byte) (int, error) {
 		return 0, v.fail() // other bytes than were hashed
 	}
 	v.done = true
+	v.verified.Store(true)
 	p[0] = last[0]
 	return 1, nil
 }
