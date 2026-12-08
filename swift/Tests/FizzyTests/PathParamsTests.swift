@@ -3,7 +3,8 @@ import Foundation
 import FoundationNetworking
 #endif
 import Testing
-@testable import Fizzy
+import Fizzy
+@testable import FizzySDKCore
 
 // Path arguments, the account ID among them, are each escaped as exactly one
 // path segment, and a value that cannot be one (empty, ".", "..") is refused
