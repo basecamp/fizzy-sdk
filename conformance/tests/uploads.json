@@ -1,0 +1,504 @@
+[
+  {
+    "name": "UploadsUpload creates a direct upload, then PUTs the bytes to direct_upload.url with its headers",
+    "description": "Two requests: CreateDirectUpload with the blob's filename, byte_size, content_type and checksum (the base64 of the bytes' MD5, which Active Storage requires at create), then a PUT of exactly those bytes to the direct_upload.url the create answered, carrying every direct_upload header as given and an exact Content-Length. The URL here is the Disk service's, on the API's own origin, as a self-hosted Fizzy answers it.",
+    "operation": "UploadsUpload",
+    "method": "POST",
+    "path": "/{accountId}/rails/active_storage/direct_uploads",
+    "pathParams": {
+      "accountId": "999"
+    },
+    "requestBody": {
+      "filename": "logo.png",
+      "contentType": "image/png",
+      "data": "hello upload"
+    },
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "id": "blob-1",
+          "key": "k1",
+          "filename": "logo.png",
+          "content_type": "image/png",
+          "byte_size": 12,
+          "checksum": "u5DT3gEmPtJ7lZyy7/An+Q==",
+          "direct_upload": {
+            "url": "{{origin}}/rails/active_storage/disk/TOKEN123/logo.png",
+            "headers": {
+              "Content-Type": "image/png",
+              "Content-MD5": "u5DT3gEmPtJ7lZyy7/An+Q=="
+            }
+          },
+          "signed_id": "signed-123",
+          "attachable_sgid": "sgid-456"
+        }
+      },
+      {
+        "status": 204
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 2
+      },
+      {
+        "type": "requestMethod",
+        "index": 0,
+        "expected": "POST"
+      },
+      {
+        "type": "requestPath",
+        "index": 0,
+        "expected": "/999/rails/active_storage/direct_uploads"
+      },
+      {
+        "type": "requestBodyField",
+        "expected": "blob"
+      },
+      {
+        "type": "requestMethod",
+        "index": 1,
+        "expected": "PUT"
+      },
+      {
+        "type": "requestPath",
+        "index": 1,
+        "expected": "/rails/active_storage/disk/TOKEN123/logo.png"
+      },
+      {
+        "type": "headerValue",
+        "index": 1,
+        "path": "Content-MD5",
+        "expected": "u5DT3gEmPtJ7lZyy7/An+Q=="
+      },
+      {
+        "type": "headerValue",
+        "index": 1,
+        "path": "Content-Type",
+        "expected": "image/png"
+      },
+      {
+        "type": "headerValue",
+        "index": 1,
+        "path": "Content-Length",
+        "expected": "12"
+      },
+      {
+        "type": "noError"
+      },
+      {
+        "type": "responseBody",
+        "path": "signed_id",
+        "expected": "signed-123"
+      },
+      {
+        "type": "responseBody",
+        "path": "attachable_sgid",
+        "expected": "sgid-456"
+      },
+      {
+        "type": "responseBody",
+        "path": "byte_size",
+        "expected": 12
+      }
+    ],
+    "tags": [
+      "uploads"
+    ]
+  },
+  {
+    "name": "UploadsUpload sends no credentials to direct_upload.url, even on the API's own origin",
+    "description": "The URL authenticates the PUT itself (a signed token or a presigned query). The client's Authorization and Cookie go on the create only.",
+    "operation": "UploadsUpload",
+    "method": "POST",
+    "path": "/{accountId}/rails/active_storage/direct_uploads",
+    "pathParams": {
+      "accountId": "999"
+    },
+    "requestBody": {
+      "filename": "logo.png",
+      "contentType": "image/png",
+      "data": "hello upload"
+    },
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "id": "blob-1",
+          "key": "k1",
+          "filename": "logo.png",
+          "content_type": "image/png",
+          "byte_size": 12,
+          "checksum": "u5DT3gEmPtJ7lZyy7/An+Q==",
+          "direct_upload": {
+            "url": "{{origin}}/rails/active_storage/disk/TOKEN123/logo.png",
+            "headers": {
+              "Content-Type": "image/png",
+              "Content-MD5": "u5DT3gEmPtJ7lZyy7/An+Q=="
+            }
+          },
+          "signed_id": "signed-123",
+          "attachable_sgid": "sgid-456"
+        }
+      },
+      {
+        "status": 204
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 2
+      },
+      {
+        "type": "headerPresent",
+        "path": "Authorization"
+      },
+      {
+        "type": "headerAbsent",
+        "index": 1,
+        "path": "Authorization"
+      },
+      {
+        "type": "headerAbsent",
+        "index": 1,
+        "path": "Cookie"
+      },
+      {
+        "type": "noError"
+      }
+    ],
+    "tags": [
+      "uploads",
+      "security"
+    ]
+  },
+  {
+    "name": "UploadsUpload resends the PUT on 503, from the first byte with the same headers",
+    "description": "The PUT names its bytes by Content-MD5 and the storage key is fixed at create, so a resend is safe. 429, 502, 503 and 504 and network errors are resent under the client's retry settings; the create is not.",
+    "operation": "UploadsUpload",
+    "method": "POST",
+    "path": "/{accountId}/rails/active_storage/direct_uploads",
+    "pathParams": {
+      "accountId": "999"
+    },
+    "requestBody": {
+      "filename": "logo.png",
+      "contentType": "image/png",
+      "data": "hello upload"
+    },
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "id": "blob-1",
+          "key": "k1",
+          "filename": "logo.png",
+          "content_type": "image/png",
+          "byte_size": 12,
+          "checksum": "u5DT3gEmPtJ7lZyy7/An+Q==",
+          "direct_upload": {
+            "url": "{{origin}}/rails/active_storage/disk/TOKEN123/logo.png",
+            "headers": {
+              "Content-Type": "image/png",
+              "Content-MD5": "u5DT3gEmPtJ7lZyy7/An+Q=="
+            }
+          },
+          "signed_id": "signed-123",
+          "attachable_sgid": "sgid-456"
+        }
+      },
+      {
+        "status": 503,
+        "headers": {
+          "Retry-After": "0"
+        }
+      },
+      {
+        "status": 204
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 3
+      },
+      {
+        "type": "requestPath",
+        "index": 2,
+        "expected": "/rails/active_storage/disk/TOKEN123/logo.png"
+      },
+      {
+        "type": "headerValue",
+        "index": 2,
+        "path": "Content-MD5",
+        "expected": "u5DT3gEmPtJ7lZyy7/An+Q=="
+      },
+      {
+        "type": "headerValue",
+        "index": 2,
+        "path": "Content-Length",
+        "expected": "12"
+      },
+      {
+        "type": "noError"
+      }
+    ],
+    "tags": [
+      "uploads",
+      "retry"
+    ]
+  },
+  {
+    "name": "UploadsUpload does not follow a redirect from direct_upload.url",
+    "description": "The storage host doesn't get to choose a further destination for the bytes.",
+    "operation": "UploadsUpload",
+    "method": "POST",
+    "path": "/{accountId}/rails/active_storage/direct_uploads",
+    "pathParams": {
+      "accountId": "999"
+    },
+    "requestBody": {
+      "filename": "logo.png",
+      "contentType": "image/png",
+      "data": "hello upload"
+    },
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "id": "blob-1",
+          "key": "k1",
+          "filename": "logo.png",
+          "content_type": "image/png",
+          "byte_size": 12,
+          "checksum": "u5DT3gEmPtJ7lZyy7/An+Q==",
+          "direct_upload": {
+            "url": "{{origin}}/rails/active_storage/disk/TOKEN123/logo.png",
+            "headers": {
+              "Content-Type": "image/png",
+              "Content-MD5": "u5DT3gEmPtJ7lZyy7/An+Q=="
+            }
+          },
+          "signed_id": "signed-123",
+          "attachable_sgid": "sgid-456"
+        }
+      },
+      {
+        "status": 307,
+        "headers": {
+          "Location": "{{foreignOrigin}}/elsewhere"
+        }
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 2
+      },
+      {
+        "type": "foreignRequestCount",
+        "expected": 0
+      },
+      {
+        "type": "statusCode",
+        "expected": 307
+      },
+      {
+        "type": "errorCode",
+        "expected": "api_error"
+      }
+    ],
+    "tags": [
+      "uploads",
+      "security"
+    ]
+  },
+  {
+    "name": "UploadsUpload refuses a plain-HTTP direct_upload.url off the API's origin before sending anything to it",
+    "description": "The bytes and the URL's signature would cross the network in the clear. The create has happened; the PUT never does.",
+    "operation": "UploadsUpload",
+    "method": "POST",
+    "path": "/{accountId}/rails/active_storage/direct_uploads",
+    "pathParams": {
+      "accountId": "999"
+    },
+    "requestBody": {
+      "filename": "logo.png",
+      "contentType": "image/png",
+      "data": "hello upload"
+    },
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "id": "blob-1",
+          "key": "k1",
+          "filename": "logo.png",
+          "content_type": "image/png",
+          "byte_size": 12,
+          "checksum": "u5DT3gEmPtJ7lZyy7/An+Q==",
+          "direct_upload": {
+            "url": "http://storage.example.test/bucket/key?X-Amz-Signature=SECRET",
+            "headers": {
+              "Content-Type": "image/png",
+              "Content-MD5": "u5DT3gEmPtJ7lZyy7/An+Q=="
+            }
+          },
+          "signed_id": "signed-123",
+          "attachable_sgid": "sgid-456"
+        }
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 1
+      },
+      {
+        "type": "errorCode",
+        "expected": "usage"
+      },
+      {
+        "type": "errorMessage",
+        "expected": "direct_upload.url"
+      }
+    ],
+    "tags": [
+      "uploads",
+      "security"
+    ]
+  },
+  {
+    "name": "UploadsUpload maps a refused PUT to an error that never renders the signed URL",
+    "description": "S3 answers 403 once the presigned URL has expired (five minutes after the create, Active Storage's default) or when a signed header doesn't match. The error carries the status and a hint, and names at most the URL's origin.",
+    "operation": "UploadsUpload",
+    "method": "POST",
+    "path": "/{accountId}/rails/active_storage/direct_uploads",
+    "pathParams": {
+      "accountId": "999"
+    },
+    "requestBody": {
+      "filename": "logo.png",
+      "contentType": "image/png",
+      "data": "hello upload"
+    },
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "id": "blob-1",
+          "key": "k1",
+          "filename": "logo.png",
+          "content_type": "image/png",
+          "byte_size": 12,
+          "checksum": "u5DT3gEmPtJ7lZyy7/An+Q==",
+          "direct_upload": {
+            "url": "{{origin}}/bucket/key?X-Amz-Signature=SECRETSIG",
+            "headers": {
+              "Content-Type": "image/png",
+              "Content-MD5": "u5DT3gEmPtJ7lZyy7/An+Q=="
+            }
+          },
+          "signed_id": "signed-123",
+          "attachable_sgid": "sgid-456"
+        }
+      },
+      {
+        "status": 403
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 2
+      },
+      {
+        "type": "errorCode",
+        "expected": "forbidden"
+      },
+      {
+        "type": "errorField",
+        "path": "httpStatus",
+        "expected": 403
+      },
+      {
+        "type": "errorMessageAbsent",
+        "expected": "SECRETSIG"
+      }
+    ],
+    "tags": [
+      "uploads",
+      "security"
+    ]
+  },
+  {
+    "name": "UploadsUpload refuses a create answer without a direct_upload.url before any PUT",
+    "operation": "UploadsUpload",
+    "method": "POST",
+    "path": "/{accountId}/rails/active_storage/direct_uploads",
+    "pathParams": {
+      "accountId": "999"
+    },
+    "requestBody": {
+      "filename": "logo.png",
+      "contentType": "image/png",
+      "data": "hello upload"
+    },
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "id": "blob-1",
+          "key": "k1",
+          "filename": "logo.png",
+          "content_type": "image/png",
+          "byte_size": 12,
+          "checksum": "u5DT3gEmPtJ7lZyy7/An+Q==",
+          "direct_upload": {
+            "url": "",
+            "headers": {}
+          },
+          "signed_id": "signed-123",
+          "attachable_sgid": "sgid-456"
+        }
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 1
+      },
+      {
+        "type": "errorCode",
+        "expected": "api_error"
+      }
+    ],
+    "tags": [
+      "uploads"
+    ]
+  }
+]

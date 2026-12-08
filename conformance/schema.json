@@ -14,7 +14,7 @@
       "path": { "type": "string", "description": "URI template for the operation" },
       "pathParams": { "type": "object", "additionalProperties": true },
       "queryParams": { "type": "object", "additionalProperties": true },
-      "requestBody": { "type": "object" },
+      "requestBody": { "type": "object", "description": "The operation's JSON body. For UploadsUpload, the one-call upload composite (README \"Uploads\"), the composite's input instead: filename, contentType, and data, the file's bytes as a UTF-8 string." },
       "requestOptions": {
         "type": "object",
         "description": "Per-call request options (README, Request options) the runner attaches to this case's call. headers become the call's caller headers. probe is passed as an opaque value under a key the runner owns; the runner's probe transport, standing in for an app's, reads it and sets X-Conformance-Probe from it, which is how a fixture observes that the value reached the transport on each request (headerInjected with index). An absent requestOptions means the call is made with the empty default. On a page read with followNext, every call in the chain carries the same options.",
@@ -69,6 +69,7 @@
       },
       "mockResponses": {
         "type": "array",
+        "description": "Answers, in order, to the requests the case makes. In a body, a string value containing {{origin}} has it replaced by the mock server's origin (the client's configured base URL origin), and {{foreignOrigin}} by the foreign recorder's; in a header value, {{foreignOrigin}} only.",
         "items": {
           "type": "object",
           "properties": {
@@ -99,7 +100,8 @@
                 "responseMeta",
                 "responseBody", "errorMessage", "headerInjected",
                 "requestScheme", "requestBodyField", "requestQueryParam",
-                "foreignRequestCount", "headerAbsent"
+                "foreignRequestCount", "headerAbsent",
+                "requestMethod", "errorMessageAbsent"
               ]
             },
             "expected": {},
@@ -109,7 +111,7 @@
             "index": {
               "type": "integer",
               "minimum": 0,
-              "description": "requestPath, requestQueryParam, headerInjected and headerAbsent: which recorded request to read, zero-based. Absent means the first."
+              "description": "requestPath, requestQueryParam, requestMethod, headerValue, headerInjected and headerAbsent: which recorded request to read, zero-based. Absent means the first. (requestMethod: the method that request was sent with. errorMessageAbsent: passes when the call raised an error whose rendering does not contain expected; no error fails.)"
             }
           }
         }
