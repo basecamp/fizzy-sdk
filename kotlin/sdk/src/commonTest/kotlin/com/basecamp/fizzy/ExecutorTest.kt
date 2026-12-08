@@ -213,6 +213,38 @@ class ExecutorTest {
         assertTrue(ex.requests.all { it.operation.operation == "ListBoards" })
     }
 
+    @Test
+    fun everyPageOfAWalkAndAContinuationPageNameTheFirstPagesOperation() = runTest {
+        val ex = Recording { _, n ->
+            when (n) {
+                1 -> status(200, "[$board]", link = "<$base/12345/boards.json?page=2>; rel=\"next\"")
+                2 -> status(200, "[$board]", link = "<$base/12345/boards.json?page=3>; rel=\"next\"")
+                3 -> status(200, "[$board]")
+                4 -> status(200, "[$board]", link = "<$base/12345/boards.json?page=2>; rel=\"next\"")
+                else -> status(200, "[$board]")
+            }
+        }
+        val account = client(ex).forAccount("12345")
+
+        assertEquals(3, account.boards.list().size)
+        val first = account.boards.listPage()
+        account.boards.listPage(first.next)
+
+        assertEquals(
+            listOf(
+                "$base/12345/boards.json", "$base/12345/boards.json?page=2", "$base/12345/boards.json?page=3",
+                "$base/12345/boards.json", "$base/12345/boards.json?page=2",
+            ),
+            ex.requests.map { it.url },
+        )
+        val op = ex.requests[0].operation
+        assertEquals("Boards", op.service)
+        assertEquals("ListBoards", op.operation)
+        assertEquals(listOf(op, op, op), ex.requests.take(3).map { it.operation }, "walk pages 2 and 3")
+        assertEquals(op, ex.requests[3].operation, "page read, first page")
+        assertEquals(op, ex.requests[4].operation, "page read, continuation")
+    }
+
     // -- Refusals --
 
     @Test
