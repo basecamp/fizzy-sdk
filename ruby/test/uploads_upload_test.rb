@@ -649,6 +649,78 @@ class UploadsUploadTest < Minitest::Test
     assert_empty server.requests
   end
 
+  def test_an_empty_source_that_gains_bytes_before_its_second_opening_fails_before_the_create
+    opens = 0
+    stream = Fizzy::RequestBody.stream(length: 0) do
+      opens += 1
+      StringIO.new(opens == 1 ? "" : DATA.dup)
+    end
+    server = same_origin
+
+    error = assert_raises(Fizzy::UsageError) do
+      client(server).uploads.upload(stream, account_id: "999", filename: "a")
+    end
+    assert_includes error.message, "has bytes when opened again"
+    assert_empty server.requests
+  end
+
+  def test_an_empty_source_whose_opener_returns_the_same_reader_twice_fails_before_the_create
+    io = StringIO.new(+"")
+    stream = Fizzy::RequestBody.stream(length: 0) { io }
+    server = same_origin
+
+    error = assert_raises(Fizzy::UsageError) do
+      client(server).uploads.upload(stream, account_id: "999", filename: "a")
+    end
+    assert_includes error.message, "can't be read when opened again"
+    assert_empty server.requests
+  end
+
+  def test_a_close_that_fails_after_an_unreadable_second_opening_keeps_the_usage_error
+    opens = 0
+    stream = Fizzy::RequestBody.stream(length: 12) do
+      opens += 1
+      opens == 1 ? StringIO.new(DATA.dup) : Unreadable.new
+    end
+    server = same_origin
+
+    error = assert_raises(Fizzy::UsageError) do
+      client(server).uploads.upload(stream, account_id: "999", filename: "a")
+    end
+    assert_includes error.message, "can't be read when opened again"
+    assert_empty server.requests
+  end
+
+  def test_a_close_that_fails_after_an_empty_second_opening_keeps_the_usage_error
+    opens = 0
+    stream = Fizzy::RequestBody.stream(length: 12) do
+      opens += 1
+      opens == 1 ? StringIO.new(DATA.dup) : Unreadable.new(read: "")
+    end
+    server = same_origin
+
+    error = assert_raises(Fizzy::UsageError) do
+      client(server).uploads.upload(stream, account_id: "999", filename: "a")
+    end
+    assert_includes error.message, "empty when opened again"
+    assert_empty server.requests
+  end
+
+  # A reader whose read fails (or answers +read+) and whose close fails.
+  class Unreadable
+    def initialize(read: nil)
+      @read = read
+    end
+
+    def read(*)
+      @read || raise(IOError, "not opened for reading")
+    end
+
+    def close
+      raise IOError, "close failed"
+    end
+  end
+
   def test_the_probe_chunk_is_sent_first_and_once_with_progress
     big = Random.new(7).bytes(150 * 1024)
     opens = 0
