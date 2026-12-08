@@ -1175,6 +1175,9 @@
             }
           }
         },
+        "x-fizzy-resource-route": {
+          "kind": "AccountExport"
+        },
         "x-fizzy-retry": {
           "maxAttempts": 3,
           "baseDelayMs": 1000,
@@ -2194,6 +2197,9 @@
             }
           }
         },
+        "x-fizzy-resource-route": {
+          "kind": "Board"
+        },
         "x-fizzy-retry": {
           "maxAttempts": 3,
           "baseDelayMs": 1000,
@@ -3198,6 +3204,9 @@
               }
             }
           }
+        },
+        "x-fizzy-resource-route": {
+          "kind": "Column"
         },
         "x-fizzy-retry": {
           "maxAttempts": 3,
@@ -4321,6 +4330,9 @@
             }
           }
         },
+        "x-fizzy-resource-route": {
+          "kind": "Webhook"
+        },
         "x-fizzy-retry": {
           "maxAttempts": 3,
           "baseDelayMs": 1000,
@@ -5229,6 +5241,9 @@
               }
             }
           }
+        },
+        "x-fizzy-resource-route": {
+          "kind": "Card"
         },
         "x-fizzy-retry": {
           "maxAttempts": 3,
@@ -6227,6 +6242,9 @@
               }
             }
           }
+        },
+        "x-fizzy-resource-route": {
+          "kind": "Comment"
         },
         "x-fizzy-retry": {
           "maxAttempts": 3,
@@ -8478,6 +8496,9 @@
               }
             }
           }
+        },
+        "x-fizzy-resource-route": {
+          "kind": "Step"
         },
         "x-fizzy-retry": {
           "maxAttempts": 3,
@@ -11034,6 +11055,9 @@
             }
           }
         },
+        "x-fizzy-resource-route": {
+          "kind": "User"
+        },
         "x-fizzy-retry": {
           "maxAttempts": 3,
           "baseDelayMs": 1000,
@@ -11469,6 +11493,9 @@
               }
             }
           }
+        },
+        "x-fizzy-resource-route": {
+          "kind": "UserDataExport"
         },
         "x-fizzy-retry": {
           "maxAttempts": 3,

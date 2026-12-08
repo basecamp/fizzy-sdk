@@ -1,0 +1,16 @@
+{
+  "$comment": "Origin families for the URL resolver (spec/url-resolution.md). A client whose base URL's origin is in a family accepts URLs on every origin of it. Evidence for each origin is in `evidence`; no rule derives one host from another.",
+  "origin_families": [
+    {
+      "name": "production",
+      "origins": [
+        "https://app.fizzy.do",
+        "https://fizzy.do"
+      ],
+      "evidence": {
+        "https://app.fizzy.do": "Hosted Fizzy writes every URL on it: saas/config/environments/production.rb sets default_url_options host app.fizzy.do, and saas/script/configure-lb-production.sh serves the app there.",
+        "https://fizzy.do": "The SDKs' default base URL (go/pkg/fizzy/config.go DefaultConfig). It is the marketing site (fizzy-site config/server.conf) and writes no app URL; it is in the family so a client left on the default accepts the URLs app.fizzy.do writes."
+      }
+    }
+  ]
+}

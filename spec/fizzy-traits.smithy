@@ -64,6 +64,29 @@ structure fizzySensitive {
     redact: Boolean
 }
 
+// ─── Resource route ──────────────────────────────────────────────────────
+/// A read a Fizzy URL can address (spec/url-resolution.md). `kind` names the
+/// resource, one kind per read. The operation's own @http path (account segment
+/// and .json removed) always addresses it; `paths` lists further paths that
+/// do, relative to the account segment, in @http label syntax. Every one of the
+/// operation's path labels appears in every path.
+///
+/// scripts/generate-resource-routes derives spec/resource-routes.json and each
+/// SDK's copy from the projected x-fizzy-resource-route extension;
+/// scripts/check-resource-routes.rb holds the table's invariants.
+@trait(selector: "operation")
+@specificationExtension(as: "x-fizzy-resource-route")
+structure fizzyResourceRoute {
+    @required
+    kind: String
+
+    paths: ResourceRoutePaths
+}
+
+list ResourceRoutePaths {
+    member: String
+}
+
 // ─── Wire format ─────────────────────────────────────────────────────────
 /// The format a string carries on the wire, for the strings Smithy has no shape
 /// for. The mapper (spec/smithy-bare-arrays WireFormatSchemaMapper) projects it

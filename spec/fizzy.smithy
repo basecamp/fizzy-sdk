@@ -7,6 +7,7 @@ use fizzy.traits#fizzyRetry
 use fizzy.traits#fizzyPagination
 use fizzy.traits#fizzyIdempotent
 use fizzy.traits#fizzySensitive
+use fizzy.traits#fizzyResourceRoute
 use fizzy.traits#wireFormat
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -1153,6 +1154,7 @@ structure CreateAccountExportOutput {
 @http(method: "GET", uri: "/{accountId}/account/exports/{exportId}")
 @tags(["Account"])
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
+@fizzyResourceRoute(kind: "AccountExport")
 operation GetAccountExport {
     input: GetAccountExportInput
     output: GetAccountExportOutput
@@ -1241,6 +1243,7 @@ structure CreateBoardOutput {
 @http(method: "GET", uri: "/{accountId}/boards/{boardId}")
 @tags(["Boards"])
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
+@fizzyResourceRoute(kind: "Board")
 operation GetBoard {
     input: GetBoardInput
     output: GetBoardOutput
@@ -1572,6 +1575,7 @@ structure CreateColumnOutput {
 @http(method: "GET", uri: "/{accountId}/boards/{boardId}/columns/{columnId}")
 @tags(["Columns"])
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
+@fizzyResourceRoute(kind: "Column")
 operation GetColumn {
     input: GetColumnInput
     output: GetColumnOutput
@@ -1798,6 +1802,7 @@ structure CreateCardOutput {
 @http(method: "GET", uri: "/{accountId}/cards/{cardNumber}")
 @tags(["Cards"])
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
+@fizzyResourceRoute(kind: "Card")
 operation GetCard {
     input: GetCardInput
     output: GetCardOutput
@@ -2190,6 +2195,7 @@ structure CreateCommentOutput {
 @http(method: "GET", uri: "/{accountId}/cards/{cardNumber}/comments/{commentId}")
 @tags(["Comments"])
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
+@fizzyResourceRoute(kind: "Comment")
 operation GetComment {
     input: GetCommentInput
     output: GetCommentOutput
@@ -2323,6 +2329,7 @@ structure CreateStepOutput {
 @http(method: "GET", uri: "/{accountId}/cards/{cardNumber}/steps/{stepId}")
 @tags(["Steps"])
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
+@fizzyResourceRoute(kind: "Step")
 operation GetStep {
     input: GetStepInput
     output: GetStepOutput
@@ -2838,6 +2845,7 @@ structure ListUsersOutput {
 @http(method: "GET", uri: "/{accountId}/users/{userId}")
 @tags(["Users"])
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
+@fizzyResourceRoute(kind: "User")
 operation GetUser {
     input: GetUserInput
     output: GetUserOutput
@@ -2970,6 +2978,7 @@ structure CreateUserDataExportOutput {
 @http(method: "GET", uri: "/{accountId}/users/{userId}/data_exports/{exportId}")
 @tags(["Users"])
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
+@fizzyResourceRoute(kind: "UserDataExport")
 operation GetUserDataExport {
     input: GetUserDataExportInput
     output: GetUserDataExportOutput
@@ -3227,6 +3236,7 @@ structure CreateWebhookOutput {
 @http(method: "GET", uri: "/{accountId}/boards/{boardId}/webhooks/{webhookId}")
 @tags(["Webhooks"])
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
+@fizzyResourceRoute(kind: "Webhook")
 operation GetWebhook {
     input: GetWebhookInput
     output: GetWebhookOutput

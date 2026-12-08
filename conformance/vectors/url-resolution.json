@@ -1,0 +1,2622 @@
+{
+  "$comment": "URL resolution conformance cases (spec/url-resolution.md). Each expectation is written by hand. A case's base_url and account_id default to the values in defaults; origins is the caller's extra origins. A docs case is a url-family value from Fizzy's docs/api at the provenance pin, verbatim (make url-resolution-upstream-check). expect.outcome is resource, other_account, unrecognized, foreign, invalid, or origins_error when the call must refuse its origins with the SDK's usage error. params lists [label, value] in the operation's label order: an integer label's value is a JSON number, an id label's a string.",
+  "version": 1,
+  "defaults": {
+    "base_url": "https://app.fizzy.do",
+    "account_id": "1234567"
+  },
+  "cases": [
+    {
+      "name": "docs: app.fizzy.localhost:3006/897362094/boards/03f5v9zkft4hj9qq0lsn9ohcm",
+      "url": "http://app.fizzy.localhost:3006/897362094/boards/03f5v9zkft4hj9qq0lsn9ohcm",
+      "base_url": "https://app.fizzy.do",
+      "account_id": "897362094",
+      "origins": [
+        "http://app.fizzy.localhost:3006",
+        "http://fizzy.localhost:3006"
+      ],
+      "source": "docs",
+      "expect": {
+        "outcome": "resource",
+        "account_id": "897362094",
+        "kind": "Board",
+        "operation": "GetBoard",
+        "params": [
+          [
+            "boardId",
+            "03f5v9zkft4hj9qq0lsn9ohcm"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "docs: app.fizzy.localhost:3006/897362094/boards/03f5v9zkft4hj9qq0lsn9ohcy",
+      "url": "http://app.fizzy.localhost:3006/897362094/boards/03f5v9zkft4hj9qq0lsn9ohcy",
+      "base_url": "https://app.fizzy.do",
+      "account_id": "897362094",
+      "origins": [
+        "http://app.fizzy.localhost:3006",
+        "http://fizzy.localhost:3006"
+      ],
+      "source": "docs",
+      "expect": {
+        "outcome": "resource",
+        "account_id": "897362094",
+        "kind": "Board",
+        "operation": "GetBoard",
+        "params": [
+          [
+            "boardId",
+            "03f5v9zkft4hj9qq0lsn9ohcy"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "docs: app.fizzy.localhost:3006/897362094/boards/03f5v9zkft4hj9qq0lsn9ohcy/webhooks/03f5v9zkft4hj9qq0lsn9ohcm",
+      "url": "http://app.fizzy.localhost:3006/897362094/boards/03f5v9zkft4hj9qq0lsn9ohcy/webhooks/03f5v9zkft4hj9qq0lsn9ohcm",
+      "base_url": "https://app.fizzy.do",
+      "account_id": "897362094",
+      "origins": [
+        "http://app.fizzy.localhost:3006",
+        "http://fizzy.localhost:3006"
+      ],
+      "source": "docs",
+      "expect": {
+        "outcome": "resource",
+        "account_id": "897362094",
+        "kind": "Webhook",
+        "operation": "GetWebhook",
+        "params": [
+          [
+            "boardId",
+            "03f5v9zkft4hj9qq0lsn9ohcy"
+          ],
+          [
+            "webhookId",
+            "03f5v9zkft4hj9qq0lsn9ohcm"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "docs: app.fizzy.localhost:3006/897362094/boards/03f6abc123",
+      "url": "http://app.fizzy.localhost:3006/897362094/boards/03f6abc123",
+      "base_url": "https://app.fizzy.do",
+      "account_id": "897362094",
+      "origins": [
+        "http://app.fizzy.localhost:3006",
+        "http://fizzy.localhost:3006"
+      ],
+      "source": "docs",
+      "note": "a 10-character id is not one Fizzy writes",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "897362094"
+      }
+    },
+    {
+      "name": "docs: app.fizzy.localhost:3006/897362094/cards/03f5v9zo9qlcwwpyc0ascnikz",
+      "url": "http://app.fizzy.localhost:3006/897362094/cards/03f5v9zo9qlcwwpyc0ascnikz",
+      "base_url": "https://app.fizzy.do",
+      "account_id": "897362094",
+      "origins": [
+        "http://app.fizzy.localhost:3006",
+        "http://fizzy.localhost:3006"
+      ],
+      "source": "docs",
+      "note": "a card is addressed by its number, not its id",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "897362094"
+      }
+    },
+    {
+      "name": "docs: app.fizzy.localhost:3006/897362094/cards/1",
+      "url": "http://app.fizzy.localhost:3006/897362094/cards/1",
+      "base_url": "https://app.fizzy.do",
+      "account_id": "897362094",
+      "origins": [
+        "http://app.fizzy.localhost:3006",
+        "http://fizzy.localhost:3006"
+      ],
+      "source": "docs",
+      "expect": {
+        "outcome": "resource",
+        "account_id": "897362094",
+        "kind": "Card",
+        "operation": "GetCard",
+        "params": [
+          [
+            "cardNumber",
+            1
+          ]
+        ]
+      }
+    },
+    {
+      "name": "docs: app.fizzy.localhost:3006/897362094/cards/3",
+      "url": "http://app.fizzy.localhost:3006/897362094/cards/3",
+      "base_url": "https://app.fizzy.do",
+      "account_id": "897362094",
+      "origins": [
+        "http://app.fizzy.localhost:3006",
+        "http://fizzy.localhost:3006"
+      ],
+      "source": "docs",
+      "expect": {
+        "outcome": "resource",
+        "account_id": "897362094",
+        "kind": "Card",
+        "operation": "GetCard",
+        "params": [
+          [
+            "cardNumber",
+            3
+          ]
+        ]
+      }
+    },
+    {
+      "name": "docs: app.fizzy.localhost:3006/897362094/cards/3/comments/03f5v9zo9qlcwwpyc0ascnikz",
+      "url": "http://app.fizzy.localhost:3006/897362094/cards/3/comments/03f5v9zo9qlcwwpyc0ascnikz",
+      "base_url": "https://app.fizzy.do",
+      "account_id": "897362094",
+      "origins": [
+        "http://app.fizzy.localhost:3006",
+        "http://fizzy.localhost:3006"
+      ],
+      "source": "docs",
+      "expect": {
+        "outcome": "resource",
+        "account_id": "897362094",
+        "kind": "Comment",
+        "operation": "GetComment",
+        "params": [
+          [
+            "cardNumber",
+            3
+          ],
+          [
+            "commentId",
+            "03f5v9zo9qlcwwpyc0ascnikz"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "docs: app.fizzy.localhost:3006/897362094/cards/3/comments/03f5v9zo9qlcwwpyc0ascnikz/reactions",
+      "url": "http://app.fizzy.localhost:3006/897362094/cards/3/comments/03f5v9zo9qlcwwpyc0ascnikz/reactions",
+      "base_url": "https://app.fizzy.do",
+      "account_id": "897362094",
+      "origins": [
+        "http://app.fizzy.localhost:3006",
+        "http://fizzy.localhost:3006"
+      ],
+      "source": "docs",
+      "note": "a reaction list",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "897362094"
+      }
+    },
+    {
+      "name": "docs: app.fizzy.localhost:3006/897362094/cards/3/comments/03f5v9zo9qlcwwpyc0ascnikz/reactions/03f5v9zo9qlcwwpyc0ascnikz",
+      "url": "http://app.fizzy.localhost:3006/897362094/cards/3/comments/03f5v9zo9qlcwwpyc0ascnikz/reactions/03f5v9zo9qlcwwpyc0ascnikz",
+      "base_url": "https://app.fizzy.do",
+      "account_id": "897362094",
+      "origins": [
+        "http://app.fizzy.localhost:3006",
+        "http://fizzy.localhost:3006"
+      ],
+      "source": "docs",
+      "note": "no read takes a single reaction",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "897362094"
+      }
+    },
+    {
+      "name": "docs: app.fizzy.localhost:3006/897362094/cards/3/reactions/03f5v9zo9qlcwwpyc0ascnikz",
+      "url": "http://app.fizzy.localhost:3006/897362094/cards/3/reactions/03f5v9zo9qlcwwpyc0ascnikz",
+      "base_url": "https://app.fizzy.do",
+      "account_id": "897362094",
+      "origins": [
+        "http://app.fizzy.localhost:3006",
+        "http://fizzy.localhost:3006"
+      ],
+      "source": "docs",
+      "note": "no read takes a single reaction",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "897362094"
+      }
+    },
+    {
+      "name": "docs: app.fizzy.localhost:3006/897362094/cards/4",
+      "url": "http://app.fizzy.localhost:3006/897362094/cards/4",
+      "base_url": "https://app.fizzy.do",
+      "account_id": "897362094",
+      "origins": [
+        "http://app.fizzy.localhost:3006",
+        "http://fizzy.localhost:3006"
+      ],
+      "source": "docs",
+      "expect": {
+        "outcome": "resource",
+        "account_id": "897362094",
+        "kind": "Card",
+        "operation": "GetCard",
+        "params": [
+          [
+            "cardNumber",
+            4
+          ]
+        ]
+      }
+    },
+    {
+      "name": "docs: app.fizzy.localhost:3006/897362094/cards/4/comments",
+      "url": "http://app.fizzy.localhost:3006/897362094/cards/4/comments",
+      "base_url": "https://app.fizzy.do",
+      "account_id": "897362094",
+      "origins": [
+        "http://app.fizzy.localhost:3006",
+        "http://fizzy.localhost:3006"
+      ],
+      "source": "docs",
+      "note": "a comment list",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "897362094"
+      }
+    },
+    {
+      "name": "docs: app.fizzy.localhost:3006/897362094/cards/4/reactions",
+      "url": "http://app.fizzy.localhost:3006/897362094/cards/4/reactions",
+      "base_url": "https://app.fizzy.do",
+      "account_id": "897362094",
+      "origins": [
+        "http://app.fizzy.localhost:3006",
+        "http://fizzy.localhost:3006"
+      ],
+      "source": "docs",
+      "note": "a reaction list",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "897362094"
+      }
+    },
+    {
+      "name": "docs: app.fizzy.localhost:3006/897362094/cards/42",
+      "url": "http://app.fizzy.localhost:3006/897362094/cards/42",
+      "base_url": "https://app.fizzy.do",
+      "account_id": "897362094",
+      "origins": [
+        "http://app.fizzy.localhost:3006",
+        "http://fizzy.localhost:3006"
+      ],
+      "source": "docs",
+      "expect": {
+        "outcome": "resource",
+        "account_id": "897362094",
+        "kind": "Card",
+        "operation": "GetCard",
+        "params": [
+          [
+            "cardNumber",
+            42
+          ]
+        ]
+      }
+    },
+    {
+      "name": "docs: app.fizzy.localhost:3006/897362094/cards/42#comment_03facomment9",
+      "url": "http://app.fizzy.localhost:3006/897362094/cards/42#comment_03facomment9",
+      "base_url": "https://app.fizzy.do",
+      "account_id": "897362094",
+      "origins": [
+        "http://app.fizzy.localhost:3006",
+        "http://fizzy.localhost:3006"
+      ],
+      "source": "docs",
+      "note": "the anchor names a 12-character id, not one Fizzy writes, so it is ignored",
+      "expect": {
+        "outcome": "resource",
+        "account_id": "897362094",
+        "kind": "Card",
+        "operation": "GetCard",
+        "params": [
+          [
+            "cardNumber",
+            42
+          ]
+        ]
+      }
+    },
+    {
+      "name": "docs: app.fizzy.localhost:3006/897362094/cards/42/comments/03facomment9",
+      "url": "http://app.fizzy.localhost:3006/897362094/cards/42/comments/03facomment9",
+      "base_url": "https://app.fizzy.do",
+      "account_id": "897362094",
+      "origins": [
+        "http://app.fizzy.localhost:3006",
+        "http://fizzy.localhost:3006"
+      ],
+      "source": "docs",
+      "note": "a 12-character id is not one Fizzy writes",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "897362094"
+      }
+    },
+    {
+      "name": "docs: app.fizzy.localhost:3006/897362094/cards/42/comments/03facomment9/reactions",
+      "url": "http://app.fizzy.localhost:3006/897362094/cards/42/comments/03facomment9/reactions",
+      "base_url": "https://app.fizzy.do",
+      "account_id": "897362094",
+      "origins": [
+        "http://app.fizzy.localhost:3006",
+        "http://fizzy.localhost:3006"
+      ],
+      "source": "docs",
+      "note": "a reaction list",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "897362094"
+      }
+    },
+    {
+      "name": "docs: app.fizzy.localhost:3006/897362094/cards?tag_ids[]=03f5v9zo9qlcwwpyc0ascnikz",
+      "url": "http://app.fizzy.localhost:3006/897362094/cards?tag_ids[]=03f5v9zo9qlcwwpyc0ascnikz",
+      "base_url": "https://app.fizzy.do",
+      "account_id": "897362094",
+      "origins": [
+        "http://app.fizzy.localhost:3006",
+        "http://fizzy.localhost:3006"
+      ],
+      "source": "docs",
+      "note": "the card list; the query is ignored",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "897362094"
+      }
+    },
+    {
+      "name": "docs: app.fizzy.localhost:3006/897362094/cards?tag_ids[]=03f5v9zo9qlcwwpyc0ascnilz",
+      "url": "http://app.fizzy.localhost:3006/897362094/cards?tag_ids[]=03f5v9zo9qlcwwpyc0ascnilz",
+      "base_url": "https://app.fizzy.do",
+      "account_id": "897362094",
+      "origins": [
+        "http://app.fizzy.localhost:3006",
+        "http://fizzy.localhost:3006"
+      ],
+      "source": "docs",
+      "note": "the card list; the query is ignored",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "897362094"
+      }
+    },
+    {
+      "name": "docs: app.fizzy.localhost:3006/897362094/join/abc123",
+      "url": "http://app.fizzy.localhost:3006/897362094/join/abc123",
+      "base_url": "https://app.fizzy.do",
+      "account_id": "897362094",
+      "origins": [
+        "http://app.fizzy.localhost:3006",
+        "http://fizzy.localhost:3006"
+      ],
+      "source": "docs",
+      "note": "a join link",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "897362094"
+      }
+    },
+    {
+      "name": "docs: app.fizzy.localhost:3006/897362094/notifications/03f5va03bpuvkcjemcxl73ho2",
+      "url": "http://app.fizzy.localhost:3006/897362094/notifications/03f5va03bpuvkcjemcxl73ho2",
+      "base_url": "https://app.fizzy.do",
+      "account_id": "897362094",
+      "origins": [
+        "http://app.fizzy.localhost:3006",
+        "http://fizzy.localhost:3006"
+      ],
+      "source": "docs",
+      "note": "no read takes a notification",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "897362094"
+      }
+    },
+    {
+      "name": "docs: app.fizzy.localhost:3006/897362094/public/boards/aB3dEfGhIjKlMnOp",
+      "url": "http://app.fizzy.localhost:3006/897362094/public/boards/aB3dEfGhIjKlMnOp",
+      "base_url": "https://app.fizzy.do",
+      "account_id": "897362094",
+      "origins": [
+        "http://app.fizzy.localhost:3006",
+        "http://fizzy.localhost:3006"
+      ],
+      "source": "docs",
+      "note": "a public board, read by publication key",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "897362094"
+      }
+    },
+    {
+      "name": "docs: app.fizzy.localhost:3006/897362094/users/03f5user123",
+      "url": "http://app.fizzy.localhost:3006/897362094/users/03f5user123",
+      "base_url": "https://app.fizzy.do",
+      "account_id": "897362094",
+      "origins": [
+        "http://app.fizzy.localhost:3006",
+        "http://fizzy.localhost:3006"
+      ],
+      "source": "docs",
+      "note": "an 11-character id is not one Fizzy writes",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "897362094"
+      }
+    },
+    {
+      "name": "docs: app.fizzy.localhost:3006/897362094/users/03f5user123/avatar",
+      "url": "http://app.fizzy.localhost:3006/897362094/users/03f5user123/avatar",
+      "base_url": "https://app.fizzy.do",
+      "account_id": "897362094",
+      "origins": [
+        "http://app.fizzy.localhost:3006",
+        "http://fizzy.localhost:3006"
+      ],
+      "source": "docs",
+      "note": "an avatar",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "897362094"
+      }
+    },
+    {
+      "name": "docs: app.fizzy.localhost:3006/897362094/users/03f5v9zjw7pz8717a4no1h8a7",
+      "url": "http://app.fizzy.localhost:3006/897362094/users/03f5v9zjw7pz8717a4no1h8a7",
+      "base_url": "https://app.fizzy.do",
+      "account_id": "897362094",
+      "origins": [
+        "http://app.fizzy.localhost:3006",
+        "http://fizzy.localhost:3006"
+      ],
+      "source": "docs",
+      "expect": {
+        "outcome": "resource",
+        "account_id": "897362094",
+        "kind": "User",
+        "operation": "GetUser",
+        "params": [
+          [
+            "userId",
+            "03f5v9zjw7pz8717a4no1h8a7"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "docs: app.fizzy.localhost:3006/897362094/users/03f5v9zjw7pz8717a4no1h8a7/avatar",
+      "url": "http://app.fizzy.localhost:3006/897362094/users/03f5v9zjw7pz8717a4no1h8a7/avatar",
+      "base_url": "https://app.fizzy.do",
+      "account_id": "897362094",
+      "origins": [
+        "http://app.fizzy.localhost:3006",
+        "http://fizzy.localhost:3006"
+      ],
+      "source": "docs",
+      "note": "an avatar",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "897362094"
+      }
+    },
+    {
+      "name": "docs: app.fizzy.localhost:3006/897362094/users/03f5v9zjysoy0fqs9yg0ei3hq",
+      "url": "http://app.fizzy.localhost:3006/897362094/users/03f5v9zjysoy0fqs9yg0ei3hq",
+      "base_url": "https://app.fizzy.do",
+      "account_id": "897362094",
+      "origins": [
+        "http://app.fizzy.localhost:3006",
+        "http://fizzy.localhost:3006"
+      ],
+      "source": "docs",
+      "expect": {
+        "outcome": "resource",
+        "account_id": "897362094",
+        "kind": "User",
+        "operation": "GetUser",
+        "params": [
+          [
+            "userId",
+            "03f5v9zjysoy0fqs9yg0ei3hq"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "docs: app.fizzy.localhost:3006/897362094/users/03f5v9zk1dtqduod5bkhv3k8m",
+      "url": "http://app.fizzy.localhost:3006/897362094/users/03f5v9zk1dtqduod5bkhv3k8m",
+      "base_url": "https://app.fizzy.do",
+      "account_id": "897362094",
+      "origins": [
+        "http://app.fizzy.localhost:3006",
+        "http://fizzy.localhost:3006"
+      ],
+      "source": "docs",
+      "expect": {
+        "outcome": "resource",
+        "account_id": "897362094",
+        "kind": "User",
+        "operation": "GetUser",
+        "params": [
+          [
+            "userId",
+            "03f5v9zk1dtqduod5bkhv3k8m"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "docs: app.fizzy.localhost:3006/897362094/users/03f5v9zk3nw9ja92e7s4h2wbe",
+      "url": "http://app.fizzy.localhost:3006/897362094/users/03f5v9zk3nw9ja92e7s4h2wbe",
+      "base_url": "https://app.fizzy.do",
+      "account_id": "897362094",
+      "origins": [
+        "http://app.fizzy.localhost:3006",
+        "http://fizzy.localhost:3006"
+      ],
+      "source": "docs",
+      "expect": {
+        "outcome": "resource",
+        "account_id": "897362094",
+        "kind": "User",
+        "operation": "GetUser",
+        "params": [
+          [
+            "userId",
+            "03f5v9zk3nw9ja92e7s4h2wbe"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "docs: app.fizzy.localhost:3006/users/03f5v9zjw7pz8717a4no1h8a7",
+      "url": "http://app.fizzy.localhost:3006/users/03f5v9zjw7pz8717a4no1h8a7",
+      "base_url": "https://app.fizzy.do",
+      "account_id": "897362094",
+      "origins": [
+        "http://app.fizzy.localhost:3006",
+        "http://fizzy.localhost:3006"
+      ],
+      "source": "docs",
+      "note": "an untenanted path names no account",
+      "expect": {
+        "outcome": "unrecognized"
+      }
+    },
+    {
+      "name": "docs: app.fizzy.localhost:3006/users/03f5v9zppzlksuj4mxba2nbzn",
+      "url": "http://app.fizzy.localhost:3006/users/03f5v9zppzlksuj4mxba2nbzn",
+      "base_url": "https://app.fizzy.do",
+      "account_id": "897362094",
+      "origins": [
+        "http://app.fizzy.localhost:3006",
+        "http://fizzy.localhost:3006"
+      ],
+      "source": "docs",
+      "note": "an untenanted path names no account",
+      "expect": {
+        "outcome": "unrecognized"
+      }
+    },
+    {
+      "name": "docs: fizzy.localhost:3006/897362094/boards/03f5v9zkft4hj9qq0lsn9ohcm",
+      "url": "http://fizzy.localhost:3006/897362094/boards/03f5v9zkft4hj9qq0lsn9ohcm",
+      "base_url": "https://app.fizzy.do",
+      "account_id": "897362094",
+      "origins": [
+        "http://app.fizzy.localhost:3006",
+        "http://fizzy.localhost:3006"
+      ],
+      "source": "docs",
+      "expect": {
+        "outcome": "resource",
+        "account_id": "897362094",
+        "kind": "Board",
+        "operation": "GetBoard",
+        "params": [
+          [
+            "boardId",
+            "03f5v9zkft4hj9qq0lsn9ohcm"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "docs: fizzy.localhost:3006/897362094/boards/03f5v9zkft4hj9qq0lsn9ohcm/columns/03f5v9zkft4hj9qq0lsn9ohcm/cards",
+      "url": "http://fizzy.localhost:3006/897362094/boards/03f5v9zkft4hj9qq0lsn9ohcm/columns/03f5v9zkft4hj9qq0lsn9ohcm/cards",
+      "base_url": "https://app.fizzy.do",
+      "account_id": "897362094",
+      "origins": [
+        "http://app.fizzy.localhost:3006",
+        "http://fizzy.localhost:3006"
+      ],
+      "source": "docs",
+      "note": "a column's card list",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "897362094"
+      }
+    },
+    {
+      "name": "docs: fizzy.localhost:3006/897362094/boards/03f5v9zkft4hj9qq0lsn9ohcm/columns/03f5v9zkft4hj9qq0lsn9ohcn/cards",
+      "url": "http://fizzy.localhost:3006/897362094/boards/03f5v9zkft4hj9qq0lsn9ohcm/columns/03f5v9zkft4hj9qq0lsn9ohcn/cards",
+      "base_url": "https://app.fizzy.do",
+      "account_id": "897362094",
+      "origins": [
+        "http://app.fizzy.localhost:3006",
+        "http://fizzy.localhost:3006"
+      ],
+      "source": "docs",
+      "note": "a column's card list",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "897362094"
+      }
+    },
+    {
+      "name": "docs: fizzy.localhost:3006/897362094/cards/4",
+      "url": "http://fizzy.localhost:3006/897362094/cards/4",
+      "base_url": "https://app.fizzy.do",
+      "account_id": "897362094",
+      "origins": [
+        "http://app.fizzy.localhost:3006",
+        "http://fizzy.localhost:3006"
+      ],
+      "source": "docs",
+      "expect": {
+        "outcome": "resource",
+        "account_id": "897362094",
+        "kind": "Card",
+        "operation": "GetCard",
+        "params": [
+          [
+            "cardNumber",
+            4
+          ]
+        ]
+      }
+    },
+    {
+      "name": "docs: fizzy.localhost:3006/897362094/cards/4/comments",
+      "url": "http://fizzy.localhost:3006/897362094/cards/4/comments",
+      "base_url": "https://app.fizzy.do",
+      "account_id": "897362094",
+      "origins": [
+        "http://app.fizzy.localhost:3006",
+        "http://fizzy.localhost:3006"
+      ],
+      "source": "docs",
+      "note": "a comment list",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "897362094"
+      }
+    },
+    {
+      "name": "docs: fizzy.localhost:3006/897362094/cards/4/reactions",
+      "url": "http://fizzy.localhost:3006/897362094/cards/4/reactions",
+      "base_url": "https://app.fizzy.do",
+      "account_id": "897362094",
+      "origins": [
+        "http://app.fizzy.localhost:3006",
+        "http://fizzy.localhost:3006"
+      ],
+      "source": "docs",
+      "note": "a reaction list",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "897362094"
+      }
+    },
+    {
+      "name": "docs: fizzy.localhost:3006/897362094/users/03f5v9zjw7pz8717a4no1h8a7",
+      "url": "http://fizzy.localhost:3006/897362094/users/03f5v9zjw7pz8717a4no1h8a7",
+      "base_url": "https://app.fizzy.do",
+      "account_id": "897362094",
+      "origins": [
+        "http://app.fizzy.localhost:3006",
+        "http://fizzy.localhost:3006"
+      ],
+      "source": "docs",
+      "expect": {
+        "outcome": "resource",
+        "account_id": "897362094",
+        "kind": "User",
+        "operation": "GetUser",
+        "params": [
+          [
+            "userId",
+            "03f5v9zjw7pz8717a4no1h8a7"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "docs: fizzy.localhost:3006/897362094/users/03f5v9zjw7pz8717a4no1h8a7/avatar",
+      "url": "http://fizzy.localhost:3006/897362094/users/03f5v9zjw7pz8717a4no1h8a7/avatar",
+      "base_url": "https://app.fizzy.do",
+      "account_id": "897362094",
+      "origins": [
+        "http://app.fizzy.localhost:3006",
+        "http://fizzy.localhost:3006"
+      ],
+      "source": "docs",
+      "note": "an avatar",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "897362094"
+      }
+    },
+    {
+      "name": "docs: fizzy.localhost:3006/897362094/users/03f5v9zppzlksuj4mxba2nbzn",
+      "url": "http://fizzy.localhost:3006/897362094/users/03f5v9zppzlksuj4mxba2nbzn",
+      "base_url": "https://app.fizzy.do",
+      "account_id": "897362094",
+      "origins": [
+        "http://app.fizzy.localhost:3006",
+        "http://fizzy.localhost:3006"
+      ],
+      "source": "docs",
+      "expect": {
+        "outcome": "resource",
+        "account_id": "897362094",
+        "kind": "User",
+        "operation": "GetUser",
+        "params": [
+          [
+            "userId",
+            "03f5v9zppzlksuj4mxba2nbzn"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "docs: fizzy.localhost:3006/897362094/users/03f5v9zppzlksuj4mxba2nbzn/avatar",
+      "url": "http://fizzy.localhost:3006/897362094/users/03f5v9zppzlksuj4mxba2nbzn/avatar",
+      "base_url": "https://app.fizzy.do",
+      "account_id": "897362094",
+      "origins": [
+        "http://app.fizzy.localhost:3006",
+        "http://fizzy.localhost:3006"
+      ],
+      "source": "docs",
+      "note": "an avatar",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "897362094"
+      }
+    },
+    {
+      "name": "docs: api.example.com/webhooks",
+      "url": "https://api.example.com/webhooks",
+      "base_url": "https://app.fizzy.do",
+      "account_id": "897362094",
+      "origins": [
+        "http://app.fizzy.localhost:3006",
+        "http://fizzy.localhost:3006"
+      ],
+      "source": "docs",
+      "note": "a webhook payload URL",
+      "expect": {
+        "outcome": "foreign"
+      }
+    },
+    {
+      "name": "docs: app.fizzy.do/rails/active_storage/blobs/redirect/.../fizzy-account-export.zip",
+      "url": "https://app.fizzy.do/rails/active_storage/blobs/redirect/.../fizzy-account-export.zip",
+      "base_url": "https://app.fizzy.do",
+      "account_id": "897362094",
+      "origins": [
+        "http://app.fizzy.localhost:3006",
+        "http://fizzy.localhost:3006"
+      ],
+      "source": "docs",
+      "note": "a blob download names no account",
+      "expect": {
+        "outcome": "unrecognized"
+      }
+    },
+    {
+      "name": "docs: app.fizzy.do/rails/active_storage/blobs/redirect/.../fizzy-user-data-export.zip",
+      "url": "https://app.fizzy.do/rails/active_storage/blobs/redirect/.../fizzy-user-data-export.zip",
+      "base_url": "https://app.fizzy.do",
+      "account_id": "897362094",
+      "origins": [
+        "http://app.fizzy.localhost:3006",
+        "http://fizzy.localhost:3006"
+      ],
+      "source": "docs",
+      "note": "a blob download names no account",
+      "expect": {
+        "outcome": "unrecognized"
+      }
+    },
+    {
+      "name": "docs: storage.example.com/...",
+      "url": "https://storage.example.com/...",
+      "base_url": "https://app.fizzy.do",
+      "account_id": "897362094",
+      "origins": [
+        "http://app.fizzy.localhost:3006",
+        "http://fizzy.localhost:3006"
+      ],
+      "source": "docs",
+      "note": "a storage URL",
+      "expect": {
+        "outcome": "foreign"
+      }
+    },
+    {
+      "name": "table: account/exports/{id}",
+      "url": "https://app.fizzy.do/1234567/account/exports/0export000000000000000001",
+      "expect": {
+        "outcome": "resource",
+        "account_id": "1234567",
+        "kind": "AccountExport",
+        "operation": "GetAccountExport",
+        "params": [
+          [
+            "exportId",
+            "0export000000000000000001"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "table: account/exports/{id}.json",
+      "url": "https://app.fizzy.do/1234567/account/exports/0export000000000000000001.json",
+      "expect": {
+        "outcome": "resource",
+        "account_id": "1234567",
+        "kind": "AccountExport",
+        "operation": "GetAccountExport",
+        "params": [
+          [
+            "exportId",
+            "0export000000000000000001"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "table: boards/{id}",
+      "url": "https://app.fizzy.do/1234567/boards/0board0000000000000000001",
+      "expect": {
+        "outcome": "resource",
+        "account_id": "1234567",
+        "kind": "Board",
+        "operation": "GetBoard",
+        "params": [
+          [
+            "boardId",
+            "0board0000000000000000001"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "table: boards/{id}.json",
+      "url": "https://app.fizzy.do/1234567/boards/0board0000000000000000001.json",
+      "expect": {
+        "outcome": "resource",
+        "account_id": "1234567",
+        "kind": "Board",
+        "operation": "GetBoard",
+        "params": [
+          [
+            "boardId",
+            "0board0000000000000000001"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "table: cards/42",
+      "url": "https://app.fizzy.do/1234567/cards/42",
+      "expect": {
+        "outcome": "resource",
+        "account_id": "1234567",
+        "kind": "Card",
+        "operation": "GetCard",
+        "params": [
+          [
+            "cardNumber",
+            42
+          ]
+        ]
+      }
+    },
+    {
+      "name": "table: cards/42.json",
+      "url": "https://app.fizzy.do/1234567/cards/42.json",
+      "expect": {
+        "outcome": "resource",
+        "account_id": "1234567",
+        "kind": "Card",
+        "operation": "GetCard",
+        "params": [
+          [
+            "cardNumber",
+            42
+          ]
+        ]
+      }
+    },
+    {
+      "name": "table: boards/{id}/columns/{id}",
+      "url": "https://app.fizzy.do/1234567/boards/0board0000000000000000001/columns/0column000000000000000001",
+      "expect": {
+        "outcome": "resource",
+        "account_id": "1234567",
+        "kind": "Column",
+        "operation": "GetColumn",
+        "params": [
+          [
+            "boardId",
+            "0board0000000000000000001"
+          ],
+          [
+            "columnId",
+            "0column000000000000000001"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "table: boards/{id}/columns/{id}.json",
+      "url": "https://app.fizzy.do/1234567/boards/0board0000000000000000001/columns/0column000000000000000001.json",
+      "expect": {
+        "outcome": "resource",
+        "account_id": "1234567",
+        "kind": "Column",
+        "operation": "GetColumn",
+        "params": [
+          [
+            "boardId",
+            "0board0000000000000000001"
+          ],
+          [
+            "columnId",
+            "0column000000000000000001"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "table: cards/42/comments/{id}",
+      "url": "https://app.fizzy.do/1234567/cards/42/comments/0comment00000000000000001",
+      "expect": {
+        "outcome": "resource",
+        "account_id": "1234567",
+        "kind": "Comment",
+        "operation": "GetComment",
+        "params": [
+          [
+            "cardNumber",
+            42
+          ],
+          [
+            "commentId",
+            "0comment00000000000000001"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "table: cards/42/comments/{id}.json",
+      "url": "https://app.fizzy.do/1234567/cards/42/comments/0comment00000000000000001.json",
+      "expect": {
+        "outcome": "resource",
+        "account_id": "1234567",
+        "kind": "Comment",
+        "operation": "GetComment",
+        "params": [
+          [
+            "cardNumber",
+            42
+          ],
+          [
+            "commentId",
+            "0comment00000000000000001"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "table: cards/42/steps/{id}",
+      "url": "https://app.fizzy.do/1234567/cards/42/steps/0step00000000000000000001",
+      "expect": {
+        "outcome": "resource",
+        "account_id": "1234567",
+        "kind": "Step",
+        "operation": "GetStep",
+        "params": [
+          [
+            "cardNumber",
+            42
+          ],
+          [
+            "stepId",
+            "0step00000000000000000001"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "table: cards/42/steps/{id}.json",
+      "url": "https://app.fizzy.do/1234567/cards/42/steps/0step00000000000000000001.json",
+      "expect": {
+        "outcome": "resource",
+        "account_id": "1234567",
+        "kind": "Step",
+        "operation": "GetStep",
+        "params": [
+          [
+            "cardNumber",
+            42
+          ],
+          [
+            "stepId",
+            "0step00000000000000000001"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "table: users/{id}",
+      "url": "https://app.fizzy.do/1234567/users/0user00000000000000000001",
+      "expect": {
+        "outcome": "resource",
+        "account_id": "1234567",
+        "kind": "User",
+        "operation": "GetUser",
+        "params": [
+          [
+            "userId",
+            "0user00000000000000000001"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "table: users/{id}.json",
+      "url": "https://app.fizzy.do/1234567/users/0user00000000000000000001.json",
+      "expect": {
+        "outcome": "resource",
+        "account_id": "1234567",
+        "kind": "User",
+        "operation": "GetUser",
+        "params": [
+          [
+            "userId",
+            "0user00000000000000000001"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "table: users/{id}/data_exports/{id}",
+      "url": "https://app.fizzy.do/1234567/users/0user00000000000000000001/data_exports/0export000000000000000001",
+      "expect": {
+        "outcome": "resource",
+        "account_id": "1234567",
+        "kind": "UserDataExport",
+        "operation": "GetUserDataExport",
+        "params": [
+          [
+            "userId",
+            "0user00000000000000000001"
+          ],
+          [
+            "exportId",
+            "0export000000000000000001"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "table: users/{id}/data_exports/{id}.json",
+      "url": "https://app.fizzy.do/1234567/users/0user00000000000000000001/data_exports/0export000000000000000001.json",
+      "expect": {
+        "outcome": "resource",
+        "account_id": "1234567",
+        "kind": "UserDataExport",
+        "operation": "GetUserDataExport",
+        "params": [
+          [
+            "userId",
+            "0user00000000000000000001"
+          ],
+          [
+            "exportId",
+            "0export000000000000000001"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "table: boards/{id}/webhooks/{id}",
+      "url": "https://app.fizzy.do/1234567/boards/0board0000000000000000001/webhooks/0webhook00000000000000001",
+      "expect": {
+        "outcome": "resource",
+        "account_id": "1234567",
+        "kind": "Webhook",
+        "operation": "GetWebhook",
+        "params": [
+          [
+            "boardId",
+            "0board0000000000000000001"
+          ],
+          [
+            "webhookId",
+            "0webhook00000000000000001"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "table: boards/{id}/webhooks/{id}.json",
+      "url": "https://app.fizzy.do/1234567/boards/0board0000000000000000001/webhooks/0webhook00000000000000001.json",
+      "expect": {
+        "outcome": "resource",
+        "account_id": "1234567",
+        "kind": "Webhook",
+        "operation": "GetWebhook",
+        "params": [
+          [
+            "boardId",
+            "0board0000000000000000001"
+          ],
+          [
+            "webhookId",
+            "0webhook00000000000000001"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "origin: app.fizzy.do",
+      "url": "https://app.fizzy.do/1234567/cards/7",
+      "expect": {
+        "outcome": "resource",
+        "account_id": "1234567",
+        "kind": "Card",
+        "operation": "GetCard",
+        "params": [
+          [
+            "cardNumber",
+            7
+          ]
+        ]
+      }
+    },
+    {
+      "name": "origin: fizzy.do, in the production family",
+      "url": "https://fizzy.do/1234567/cards/7",
+      "expect": {
+        "outcome": "resource",
+        "account_id": "1234567",
+        "kind": "Card",
+        "operation": "GetCard",
+        "params": [
+          [
+            "cardNumber",
+            7
+          ]
+        ]
+      }
+    },
+    {
+      "name": "origin: app.fizzy.do from a client on the fizzy.do default",
+      "url": "https://app.fizzy.do/1234567/cards/7",
+      "base_url": "https://fizzy.do",
+      "expect": {
+        "outcome": "resource",
+        "account_id": "1234567",
+        "kind": "Card",
+        "operation": "GetCard",
+        "params": [
+          [
+            "cardNumber",
+            7
+          ]
+        ]
+      }
+    },
+    {
+      "name": "origin: upper-case scheme and host",
+      "url": "HTTPS://APP.FIZZY.DO/1234567/cards/7",
+      "expect": {
+        "outcome": "resource",
+        "account_id": "1234567",
+        "kind": "Card",
+        "operation": "GetCard",
+        "params": [
+          [
+            "cardNumber",
+            7
+          ]
+        ]
+      }
+    },
+    {
+      "name": "origin: explicit default port",
+      "url": "https://app.fizzy.do:443/1234567/cards/7",
+      "expect": {
+        "outcome": "resource",
+        "account_id": "1234567",
+        "kind": "Card",
+        "operation": "GetCard",
+        "params": [
+          [
+            "cardNumber",
+            7
+          ]
+        ]
+      }
+    },
+    {
+      "name": "origin: production host on another port",
+      "url": "https://app.fizzy.do:8443/1234567/cards/7",
+      "expect": {
+        "outcome": "foreign"
+      }
+    },
+    {
+      "name": "origin: plain http to a production host",
+      "url": "http://app.fizzy.do/1234567/cards/7",
+      "expect": {
+        "outcome": "foreign"
+      }
+    },
+    {
+      "name": "origin: www.fizzy.do is not in the family",
+      "url": "https://www.fizzy.do/1234567/cards/7",
+      "expect": {
+        "outcome": "foreign"
+      }
+    },
+    {
+      "name": "origin: suffix host",
+      "url": "https://app.fizzy.do.evil.example/1234567/cards/7",
+      "expect": {
+        "outcome": "foreign"
+      }
+    },
+    {
+      "name": "origin: userinfo",
+      "url": "https://app.fizzy.do@evil.example/1234567/cards/7",
+      "expect": {
+        "outcome": "invalid"
+      }
+    },
+    {
+      "name": "origin: percent-encoded host",
+      "url": "https://app%2efizzy.do/1234567/cards/7",
+      "expect": {
+        "outcome": "invalid"
+      }
+    },
+    {
+      "name": "origin: self-hosted client accepts its own origin",
+      "url": "https://fizzy.example.com/1234567/cards/7",
+      "base_url": "https://fizzy.example.com",
+      "expect": {
+        "outcome": "resource",
+        "account_id": "1234567",
+        "kind": "Card",
+        "operation": "GetCard",
+        "params": [
+          [
+            "cardNumber",
+            7
+          ]
+        ]
+      }
+    },
+    {
+      "name": "origin: self-hosted client does not accept hosted Fizzy",
+      "url": "https://app.fizzy.do/1234567/cards/7",
+      "base_url": "https://fizzy.example.com",
+      "expect": {
+        "outcome": "foreign"
+      }
+    },
+    {
+      "name": "origin: hosted client does not accept a self-hosted Fizzy",
+      "url": "https://fizzy.example.com/1234567/cards/7",
+      "expect": {
+        "outcome": "foreign"
+      }
+    },
+    {
+      "name": "origin: caller origin, plain http on a .localhost host",
+      "url": "http://app.fizzy.localhost:3006/1234567/cards/7",
+      "origins": [
+        "http://app.fizzy.localhost:3006"
+      ],
+      "expect": {
+        "outcome": "resource",
+        "account_id": "1234567",
+        "kind": "Card",
+        "operation": "GetCard",
+        "params": [
+          [
+            "cardNumber",
+            7
+          ]
+        ]
+      }
+    },
+    {
+      "name": "origin: caller origin with a trailing slash",
+      "url": "http://app.fizzy.localhost:3006/1234567/cards/7",
+      "origins": [
+        "http://app.fizzy.localhost:3006/"
+      ],
+      "expect": {
+        "outcome": "resource",
+        "account_id": "1234567",
+        "kind": "Card",
+        "operation": "GetCard",
+        "params": [
+          [
+            "cardNumber",
+            7
+          ]
+        ]
+      }
+    },
+    {
+      "name": "origin: caller origin, plain http on localhost",
+      "url": "http://localhost:3006/1234567/cards/7",
+      "origins": [
+        "http://localhost:3006"
+      ],
+      "expect": {
+        "outcome": "resource",
+        "account_id": "1234567",
+        "kind": "Card",
+        "operation": "GetCard",
+        "params": [
+          [
+            "cardNumber",
+            7
+          ]
+        ]
+      }
+    },
+    {
+      "name": "origin: caller origin, plain http on 127.0.0.1",
+      "url": "http://127.0.0.1:3006/1234567/cards/7",
+      "origins": [
+        "http://127.0.0.1:3006"
+      ],
+      "expect": {
+        "outcome": "resource",
+        "account_id": "1234567",
+        "kind": "Card",
+        "operation": "GetCard",
+        "params": [
+          [
+            "cardNumber",
+            7
+          ]
+        ]
+      }
+    },
+    {
+      "name": "origin: caller origin, https staging host",
+      "url": "https://fizzy-staging.example/1234567/cards/7",
+      "origins": [
+        "https://fizzy-staging.example"
+      ],
+      "expect": {
+        "outcome": "resource",
+        "account_id": "1234567",
+        "kind": "Card",
+        "operation": "GetCard",
+        "params": [
+          [
+            "cardNumber",
+            7
+          ]
+        ]
+      }
+    },
+    {
+      "name": "origin: caller origin on another port does not match",
+      "url": "http://app.fizzy.localhost:3007/1234567/cards/7",
+      "origins": [
+        "http://app.fizzy.localhost:3006"
+      ],
+      "expect": {
+        "outcome": "foreign"
+      }
+    },
+    {
+      "name": "origins: plain http off localhost is refused",
+      "url": "https://app.fizzy.do/1234567/cards/7",
+      "origins": [
+        "http://fizzy-staging.example"
+      ],
+      "expect": {
+        "outcome": "origins_error"
+      }
+    },
+    {
+      "name": "origins: a path is refused",
+      "url": "https://app.fizzy.do/1234567/cards/7",
+      "origins": [
+        "https://fizzy-staging.example/1234567"
+      ],
+      "expect": {
+        "outcome": "origins_error"
+      }
+    },
+    {
+      "name": "origins: a query is refused",
+      "url": "https://app.fizzy.do/1234567/cards/7",
+      "origins": [
+        "https://fizzy-staging.example?x=1"
+      ],
+      "expect": {
+        "outcome": "origins_error"
+      }
+    },
+    {
+      "name": "origins: no scheme is refused",
+      "url": "https://app.fizzy.do/1234567/cards/7",
+      "origins": [
+        "fizzy-staging.example"
+      ],
+      "expect": {
+        "outcome": "origins_error"
+      }
+    },
+    {
+      "name": "origins: userinfo is refused",
+      "url": "https://app.fizzy.do/1234567/cards/7",
+      "origins": [
+        "https://user@fizzy-staging.example"
+      ],
+      "expect": {
+        "outcome": "origins_error"
+      }
+    },
+    {
+      "name": "origins: an IPv6 literal is refused",
+      "url": "https://app.fizzy.do/1234567/cards/7",
+      "origins": [
+        "http://[::1]:3006"
+      ],
+      "expect": {
+        "outcome": "origins_error"
+      }
+    },
+    {
+      "name": "origins: an empty string is refused",
+      "url": "https://app.fizzy.do/1234567/cards/7",
+      "origins": [
+        ""
+      ],
+      "expect": {
+        "outcome": "origins_error"
+      }
+    },
+    {
+      "name": "origins: another scheme is refused",
+      "url": "https://app.fizzy.do/1234567/cards/7",
+      "origins": [
+        "ftp://fizzy-staging.example"
+      ],
+      "expect": {
+        "outcome": "origins_error"
+      }
+    },
+    {
+      "name": "account: another account",
+      "url": "https://app.fizzy.do/7654321/cards/7",
+      "expect": {
+        "outcome": "other_account",
+        "account_id": "7654321"
+      }
+    },
+    {
+      "name": "account: another account, short slug",
+      "url": "https://app.fizzy.do/42/cards/7",
+      "expect": {
+        "outcome": "other_account",
+        "account_id": "42"
+      }
+    },
+    {
+      "name": "account: zero-padded slug is this account",
+      "url": "https://app.fizzy.do/0001234567/cards/7",
+      "expect": {
+        "outcome": "resource",
+        "account_id": "1234567",
+        "kind": "Card",
+        "operation": "GetCard",
+        "params": [
+          [
+            "cardNumber",
+            7
+          ]
+        ]
+      }
+    },
+    {
+      "name": "account: a short account id",
+      "url": "https://app.fizzy.do/42/cards/7",
+      "account_id": "42",
+      "expect": {
+        "outcome": "resource",
+        "account_id": "42",
+        "kind": "Card",
+        "operation": "GetCard",
+        "params": [
+          [
+            "cardNumber",
+            7
+          ]
+        ]
+      }
+    },
+    {
+      "name": "account: a padded slug for a short account id",
+      "url": "https://app.fizzy.do/0042/cards/7",
+      "account_id": "42",
+      "expect": {
+        "outcome": "resource",
+        "account_id": "42",
+        "kind": "Card",
+        "operation": "GetCard",
+        "params": [
+          [
+            "cardNumber",
+            7
+          ]
+        ]
+      }
+    },
+    {
+      "name": "account: a padded config account id",
+      "url": "https://app.fizzy.do/42/cards/7",
+      "account_id": "0042",
+      "expect": {
+        "outcome": "resource",
+        "account_id": "42",
+        "kind": "Card",
+        "operation": "GetCard",
+        "params": [
+          [
+            "cardNumber",
+            7
+          ]
+        ]
+      }
+    },
+    {
+      "name": "account: another account, padded slug",
+      "url": "https://app.fizzy.do/007654321/cards/7",
+      "expect": {
+        "outcome": "other_account",
+        "account_id": "7654321"
+      }
+    },
+    {
+      "name": "account: a long slug",
+      "url": "https://app.fizzy.do/123456789012345678901234567890/cards/7",
+      "expect": {
+        "outcome": "other_account",
+        "account_id": "123456789012345678901234567890"
+      }
+    },
+    {
+      "name": "account: zero",
+      "url": "https://app.fizzy.do/0000000/cards/7",
+      "expect": {
+        "outcome": "unrecognized"
+      }
+    },
+    {
+      "name": "account: digits then letters",
+      "url": "https://app.fizzy.do/123abc/cards/7",
+      "expect": {
+        "outcome": "unrecognized"
+      }
+    },
+    {
+      "name": "account: non-numeric first segment",
+      "url": "https://app.fizzy.do/my/identity",
+      "expect": {
+        "outcome": "unrecognized"
+      }
+    },
+    {
+      "name": "account: a negative number",
+      "url": "https://app.fizzy.do/-1234567/cards/7",
+      "expect": {
+        "outcome": "unrecognized"
+      }
+    },
+    {
+      "name": "account: the account root",
+      "url": "https://app.fizzy.do/1234567",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "1234567"
+      }
+    },
+    {
+      "name": "account: the account root with a slash",
+      "url": "https://app.fizzy.do/1234567/",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "1234567"
+      }
+    },
+    {
+      "name": "account: a non-numeric config account id",
+      "url": "https://app.fizzy.do/1234567/cards/7",
+      "account_id": "acme",
+      "expect": {
+        "outcome": "other_account",
+        "account_id": "1234567"
+      }
+    },
+    {
+      "name": "account: the origin root",
+      "url": "https://app.fizzy.do",
+      "expect": {
+        "outcome": "unrecognized"
+      }
+    },
+    {
+      "name": "account: the origin root with a slash",
+      "url": "https://app.fizzy.do/",
+      "expect": {
+        "outcome": "unrecognized"
+      }
+    },
+    {
+      "name": "account: the origin root with a query",
+      "url": "https://app.fizzy.do?x=1",
+      "expect": {
+        "outcome": "unrecognized"
+      }
+    },
+    {
+      "name": "step 1: a space",
+      "url": "https://app.fizzy.do/1234567/cards/7 ",
+      "expect": {
+        "outcome": "invalid"
+      }
+    },
+    {
+      "name": "step 1: a tab",
+      "url": "https://app.fizzy.do/1234567/cards/\t7",
+      "expect": {
+        "outcome": "invalid"
+      }
+    },
+    {
+      "name": "step 1: DEL",
+      "url": "https://app.fizzy.do/1234567/cards/7",
+      "expect": {
+        "outcome": "invalid"
+      }
+    },
+    {
+      "name": "step 1: non-ASCII",
+      "url": "https://app.fizzy.do/1234567/cards/7é",
+      "expect": {
+        "outcome": "invalid"
+      }
+    },
+    {
+      "name": "step 1: a backslash",
+      "url": "https://app.fizzy.do/1234567\\cards\\7",
+      "expect": {
+        "outcome": "invalid"
+      }
+    },
+    {
+      "name": "step 1: no scheme",
+      "url": "app.fizzy.do/1234567/cards/7",
+      "expect": {
+        "outcome": "invalid"
+      }
+    },
+    {
+      "name": "step 1: a scheme-relative URL",
+      "url": "//app.fizzy.do/1234567/cards/7",
+      "expect": {
+        "outcome": "invalid"
+      }
+    },
+    {
+      "name": "step 1: another scheme",
+      "url": "ftp://app.fizzy.do/1234567/cards/7",
+      "expect": {
+        "outcome": "invalid"
+      }
+    },
+    {
+      "name": "step 1: an empty host",
+      "url": "https:///1234567/cards/7",
+      "expect": {
+        "outcome": "invalid"
+      }
+    },
+    {
+      "name": "step 1: an empty port",
+      "url": "https://app.fizzy.do:/1234567/cards/7",
+      "expect": {
+        "outcome": "invalid"
+      }
+    },
+    {
+      "name": "step 1: port zero",
+      "url": "https://app.fizzy.do:0/1234567/cards/7",
+      "expect": {
+        "outcome": "invalid"
+      }
+    },
+    {
+      "name": "step 1: port past 65535",
+      "url": "https://app.fizzy.do:65536/1234567/cards/7",
+      "expect": {
+        "outcome": "invalid"
+      }
+    },
+    {
+      "name": "step 1: a six-digit port",
+      "url": "https://app.fizzy.do:000443/1234567/cards/7",
+      "expect": {
+        "outcome": "invalid"
+      }
+    },
+    {
+      "name": "step 1: two colons",
+      "url": "https://app.fizzy.do:443:443/1234567/cards/7",
+      "expect": {
+        "outcome": "invalid"
+      }
+    },
+    {
+      "name": "step 1: an IPv6 literal",
+      "url": "https://[::1]/1234567/cards/7",
+      "expect": {
+        "outcome": "invalid"
+      }
+    },
+    {
+      "name": "step 1: a label starting with a hyphen",
+      "url": "https://-app.fizzy.do/1234567/cards/7",
+      "expect": {
+        "outcome": "invalid"
+      }
+    },
+    {
+      "name": "step 1: an empty label",
+      "url": "https://app..fizzy.do/1234567/cards/7",
+      "expect": {
+        "outcome": "invalid"
+      }
+    },
+    {
+      "name": "step 1: a trailing dot",
+      "url": "https://app.fizzy.do./1234567/cards/7",
+      "expect": {
+        "outcome": "invalid"
+      }
+    },
+    {
+      "name": "step 1: an underscore in the host",
+      "url": "https://app_fizzy.do/1234567/cards/7",
+      "expect": {
+        "outcome": "invalid"
+      }
+    },
+    {
+      "name": "step 1: a bare percent in the path",
+      "url": "https://app.fizzy.do/1234567/cards/7%",
+      "expect": {
+        "outcome": "invalid"
+      }
+    },
+    {
+      "name": "step 1: a percent without two hex digits",
+      "url": "https://app.fizzy.do/1234567/cards/7%2",
+      "expect": {
+        "outcome": "invalid"
+      }
+    },
+    {
+      "name": "step 1: a percent with a non-hex digit",
+      "url": "https://app.fizzy.do/1234567/cards/%G7",
+      "expect": {
+        "outcome": "invalid"
+      }
+    },
+    {
+      "name": "step 1: an empty string",
+      "url": "",
+      "expect": {
+        "outcome": "invalid"
+      }
+    },
+    {
+      "name": "step 3: one trailing slash",
+      "url": "https://app.fizzy.do/1234567/cards/7/",
+      "expect": {
+        "outcome": "resource",
+        "account_id": "1234567",
+        "kind": "Card",
+        "operation": "GetCard",
+        "params": [
+          [
+            "cardNumber",
+            7
+          ]
+        ]
+      }
+    },
+    {
+      "name": "step 3: two trailing slashes",
+      "url": "https://app.fizzy.do/1234567/cards/7//",
+      "expect": {
+        "outcome": "invalid"
+      }
+    },
+    {
+      "name": "step 3: an empty segment",
+      "url": "https://app.fizzy.do/1234567//cards/7",
+      "expect": {
+        "outcome": "invalid"
+      }
+    },
+    {
+      "name": "step 3: a dot segment",
+      "url": "https://app.fizzy.do/1234567/./cards/7",
+      "expect": {
+        "outcome": "invalid"
+      }
+    },
+    {
+      "name": "step 3: a dot-dot segment",
+      "url": "https://app.fizzy.do/1234567/boards/../cards/7",
+      "expect": {
+        "outcome": "invalid"
+      }
+    },
+    {
+      "name": "step 3: an encoded dot-dot",
+      "url": "https://app.fizzy.do/1234567/boards/%2e%2E/cards/7",
+      "expect": {
+        "outcome": "invalid"
+      }
+    },
+    {
+      "name": "step 3: an encoded dot",
+      "url": "https://app.fizzy.do/1234567/%2E/cards/7",
+      "expect": {
+        "outcome": "invalid"
+      }
+    },
+    {
+      "name": "step 3: an encoded slash",
+      "url": "https://app.fizzy.do/1234567/cards%2F7",
+      "expect": {
+        "outcome": "invalid"
+      }
+    },
+    {
+      "name": "step 3: an encoded slash, lower case",
+      "url": "https://app.fizzy.do/1234567/cards%2f7",
+      "expect": {
+        "outcome": "invalid"
+      }
+    },
+    {
+      "name": "step 3: an encoded backslash",
+      "url": "https://app.fizzy.do/1234567/cards%5C7",
+      "expect": {
+        "outcome": "invalid"
+      }
+    },
+    {
+      "name": "step 3: an encoded backslash, lower case",
+      "url": "https://app.fizzy.do/1234567/cards%5c7",
+      "expect": {
+        "outcome": "invalid"
+      }
+    },
+    {
+      "name": "step 3: other percent-encoding is not decoded",
+      "url": "https://app.fizzy.do/1234567/cards/%37",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "1234567"
+      }
+    },
+    {
+      "name": "query: ignored",
+      "url": "https://app.fizzy.do/1234567/cards/7?utm_source=email",
+      "expect": {
+        "outcome": "resource",
+        "account_id": "1234567",
+        "kind": "Card",
+        "operation": "GetCard",
+        "params": [
+          [
+            "cardNumber",
+            7
+          ]
+        ]
+      }
+    },
+    {
+      "name": "query: ignored before a fragment",
+      "url": "https://app.fizzy.do/1234567/cards/7?x=1#comment_0comment00000000000000001",
+      "expect": {
+        "outcome": "resource",
+        "account_id": "1234567",
+        "kind": "Card",
+        "operation": "GetCard",
+        "params": [
+          [
+            "cardNumber",
+            7
+          ]
+        ],
+        "anchor": "0comment00000000000000001"
+      }
+    },
+    {
+      "name": "fragment: a comment anchor",
+      "url": "https://app.fizzy.do/1234567/cards/7#comment_0comment00000000000000001",
+      "expect": {
+        "outcome": "resource",
+        "account_id": "1234567",
+        "kind": "Card",
+        "operation": "GetCard",
+        "params": [
+          [
+            "cardNumber",
+            7
+          ]
+        ],
+        "anchor": "0comment00000000000000001"
+      }
+    },
+    {
+      "name": "fragment: a comment anchor on a .json path",
+      "url": "https://app.fizzy.do/1234567/cards/7.json#comment_0comment00000000000000001",
+      "expect": {
+        "outcome": "resource",
+        "account_id": "1234567",
+        "kind": "Card",
+        "operation": "GetCard",
+        "params": [
+          [
+            "cardNumber",
+            7
+          ]
+        ],
+        "anchor": "0comment00000000000000001"
+      }
+    },
+    {
+      "name": "fragment: a comment anchor on another kind",
+      "url": "https://app.fizzy.do/1234567/boards/0board0000000000000000001#comment_0comment00000000000000001",
+      "expect": {
+        "outcome": "resource",
+        "account_id": "1234567",
+        "kind": "Board",
+        "operation": "GetBoard",
+        "params": [
+          [
+            "boardId",
+            "0board0000000000000000001"
+          ]
+        ],
+        "anchor": "0comment00000000000000001"
+      }
+    },
+    {
+      "name": "fragment: a short comment id is ignored",
+      "url": "https://app.fizzy.do/1234567/cards/7#comment_abc",
+      "expect": {
+        "outcome": "resource",
+        "account_id": "1234567",
+        "kind": "Card",
+        "operation": "GetCard",
+        "params": [
+          [
+            "cardNumber",
+            7
+          ]
+        ]
+      }
+    },
+    {
+      "name": "fragment: an upper-case comment id is ignored",
+      "url": "https://app.fizzy.do/1234567/cards/7#comment_0COMMENT00000000000000001",
+      "expect": {
+        "outcome": "resource",
+        "account_id": "1234567",
+        "kind": "Card",
+        "operation": "GetCard",
+        "params": [
+          [
+            "cardNumber",
+            7
+          ]
+        ]
+      }
+    },
+    {
+      "name": "fragment: a comment anchor with a suffix is ignored",
+      "url": "https://app.fizzy.do/1234567/cards/7#comment_0comment00000000000000001x",
+      "expect": {
+        "outcome": "resource",
+        "account_id": "1234567",
+        "kind": "Card",
+        "operation": "GetCard",
+        "params": [
+          [
+            "cardNumber",
+            7
+          ]
+        ]
+      }
+    },
+    {
+      "name": "fragment: an unknown fragment is ignored",
+      "url": "https://app.fizzy.do/1234567/cards/7#activity",
+      "expect": {
+        "outcome": "resource",
+        "account_id": "1234567",
+        "kind": "Card",
+        "operation": "GetCard",
+        "params": [
+          [
+            "cardNumber",
+            7
+          ]
+        ]
+      }
+    },
+    {
+      "name": "fragment: an empty fragment",
+      "url": "https://app.fizzy.do/1234567/cards/7#",
+      "expect": {
+        "outcome": "resource",
+        "account_id": "1234567",
+        "kind": "Card",
+        "operation": "GetCard",
+        "params": [
+          [
+            "cardNumber",
+            7
+          ]
+        ]
+      }
+    },
+    {
+      "name": "fragment: a question mark in the fragment is not a query",
+      "url": "https://app.fizzy.do/1234567/cards/7#comment_0comment00000000000000001?x=1",
+      "expect": {
+        "outcome": "resource",
+        "account_id": "1234567",
+        "kind": "Card",
+        "operation": "GetCard",
+        "params": [
+          [
+            "cardNumber",
+            7
+          ]
+        ]
+      }
+    },
+    {
+      "name": "fragment: a path in the fragment is ignored",
+      "url": "https://app.fizzy.do/1234567/cards/7#/boards/0board0000000000000000001",
+      "expect": {
+        "outcome": "resource",
+        "account_id": "1234567",
+        "kind": "Card",
+        "operation": "GetCard",
+        "params": [
+          [
+            "cardNumber",
+            7
+          ]
+        ]
+      }
+    },
+    {
+      "name": "integer: a leading zero",
+      "url": "https://app.fizzy.do/1234567/cards/07",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "1234567"
+      }
+    },
+    {
+      "name": "integer: zero",
+      "url": "https://app.fizzy.do/1234567/cards/0",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "1234567"
+      }
+    },
+    {
+      "name": "integer: the int32 maximum",
+      "url": "https://app.fizzy.do/1234567/cards/2147483647",
+      "expect": {
+        "outcome": "resource",
+        "account_id": "1234567",
+        "kind": "Card",
+        "operation": "GetCard",
+        "params": [
+          [
+            "cardNumber",
+            2147483647
+          ]
+        ]
+      }
+    },
+    {
+      "name": "integer: past the int32 maximum",
+      "url": "https://app.fizzy.do/1234567/cards/2147483648",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "1234567"
+      }
+    },
+    {
+      "name": "integer: a 20-digit number",
+      "url": "https://app.fizzy.do/1234567/cards/99999999999999999999",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "1234567"
+      }
+    },
+    {
+      "name": "integer: a sign",
+      "url": "https://app.fizzy.do/1234567/cards/+7",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "1234567"
+      }
+    },
+    {
+      "name": "integer: an id where a card number goes",
+      "url": "https://app.fizzy.do/1234567/cards/0comment00000000000000001",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "1234567"
+      }
+    },
+    {
+      "name": "integer: .json alone is no number",
+      "url": "https://app.fizzy.do/1234567/cards/.json",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "1234567"
+      }
+    },
+    {
+      "name": "integer: .json twice",
+      "url": "https://app.fizzy.do/1234567/cards/7.json.json",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "1234567"
+      }
+    },
+    {
+      "name": "integer: upper-case .JSON",
+      "url": "https://app.fizzy.do/1234567/cards/7.JSON",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "1234567"
+      }
+    },
+    {
+      "name": "id: 24 characters",
+      "url": "https://app.fizzy.do/1234567/boards/board0000000000000000001",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "1234567"
+      }
+    },
+    {
+      "name": "id: 26 characters",
+      "url": "https://app.fizzy.do/1234567/boards/00board0000000000000000001",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "1234567"
+      }
+    },
+    {
+      "name": "id: upper case",
+      "url": "https://app.fizzy.do/1234567/boards/0BOARD0000000000000000001",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "1234567"
+      }
+    },
+    {
+      "name": "id: a hyphen",
+      "url": "https://app.fizzy.do/1234567/boards/0board000000000000000000-",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "1234567"
+      }
+    },
+    {
+      "name": "id: a percent-encoded character",
+      "url": "https://app.fizzy.do/1234567/boards/0board0000000000000000%61",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "1234567"
+      }
+    },
+    {
+      "name": "id: all zeros",
+      "url": "https://app.fizzy.do/1234567/boards/0000000000000000000000000",
+      "expect": {
+        "outcome": "resource",
+        "account_id": "1234567",
+        "kind": "Board",
+        "operation": "GetBoard",
+        "params": [
+          [
+            "boardId",
+            "0000000000000000000000000"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "id: all letters",
+      "url": "https://app.fizzy.do/1234567/boards/zzzzzzzzzzzzzzzzzzzzzzzzz",
+      "expect": {
+        "outcome": "resource",
+        "account_id": "1234567",
+        "kind": "Board",
+        "operation": "GetBoard",
+        "params": [
+          [
+            "boardId",
+            "zzzzzzzzzzzzzzzzzzzzzzzzz"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "unrecognized: boards/new",
+      "url": "https://app.fizzy.do/1234567/boards/new",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "1234567"
+      }
+    },
+    {
+      "name": "unrecognized: boards/{id}/edit",
+      "url": "https://app.fizzy.do/1234567/boards/0board0000000000000000001/edit",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "1234567"
+      }
+    },
+    {
+      "name": "unrecognized: boards/{id}/columns/stream",
+      "url": "https://app.fizzy.do/1234567/boards/0board0000000000000000001/columns/stream",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "1234567"
+      }
+    },
+    {
+      "name": "unrecognized: boards/{id}/columns/not_now",
+      "url": "https://app.fizzy.do/1234567/boards/0board0000000000000000001/columns/not_now",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "1234567"
+      }
+    },
+    {
+      "name": "unrecognized: boards/{id}/columns/closed",
+      "url": "https://app.fizzy.do/1234567/boards/0board0000000000000000001/columns/closed",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "1234567"
+      }
+    },
+    {
+      "name": "unrecognized: boards/{id}/columns",
+      "url": "https://app.fizzy.do/1234567/boards/0board0000000000000000001/columns",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "1234567"
+      }
+    },
+    {
+      "name": "unrecognized: boards/{id}/columns/{id}/cards",
+      "url": "https://app.fizzy.do/1234567/boards/0board0000000000000000001/columns/0column000000000000000001/cards",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "1234567"
+      }
+    },
+    {
+      "name": "unrecognized: boards",
+      "url": "https://app.fizzy.do/1234567/boards",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "1234567"
+      }
+    },
+    {
+      "name": "unrecognized: cards",
+      "url": "https://app.fizzy.do/1234567/cards",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "1234567"
+      }
+    },
+    {
+      "name": "unrecognized: cards/new",
+      "url": "https://app.fizzy.do/1234567/cards/new",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "1234567"
+      }
+    },
+    {
+      "name": "unrecognized: cards/7/edit",
+      "url": "https://app.fizzy.do/1234567/cards/7/edit",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "1234567"
+      }
+    },
+    {
+      "name": "unrecognized: cards/7/steps",
+      "url": "https://app.fizzy.do/1234567/cards/7/steps",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "1234567"
+      }
+    },
+    {
+      "name": "unrecognized: cards/7/comments",
+      "url": "https://app.fizzy.do/1234567/cards/7/comments",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "1234567"
+      }
+    },
+    {
+      "name": "unrecognized: cards/7/comments/{id}/edit",
+      "url": "https://app.fizzy.do/1234567/cards/7/comments/0comment00000000000000001/edit",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "1234567"
+      }
+    },
+    {
+      "name": "unrecognized: cards/7/draft",
+      "url": "https://app.fizzy.do/1234567/cards/7/draft",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "1234567"
+      }
+    },
+    {
+      "name": "unrecognized: users/joins",
+      "url": "https://app.fizzy.do/1234567/users/joins",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "1234567"
+      }
+    },
+    {
+      "name": "unrecognized: users/verifications/new",
+      "url": "https://app.fizzy.do/1234567/users/verifications/new",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "1234567"
+      }
+    },
+    {
+      "name": "unrecognized: users/{id}/avatar",
+      "url": "https://app.fizzy.do/1234567/users/0user00000000000000000001/avatar",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "1234567"
+      }
+    },
+    {
+      "name": "unrecognized: users/{id}/data_exports",
+      "url": "https://app.fizzy.do/1234567/users/0user00000000000000000001/data_exports",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "1234567"
+      }
+    },
+    {
+      "name": "unrecognized: notifications/{id}",
+      "url": "https://app.fizzy.do/1234567/notifications/0notification000000000001",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "1234567"
+      }
+    },
+    {
+      "name": "unrecognized: notifications/tray",
+      "url": "https://app.fizzy.do/1234567/notifications/tray",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "1234567"
+      }
+    },
+    {
+      "name": "unrecognized: notifications/settings",
+      "url": "https://app.fizzy.do/1234567/notifications/settings",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "1234567"
+      }
+    },
+    {
+      "name": "unrecognized: account/settings",
+      "url": "https://app.fizzy.do/1234567/account/settings",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "1234567"
+      }
+    },
+    {
+      "name": "unrecognized: account/join_code",
+      "url": "https://app.fizzy.do/1234567/account/join_code",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "1234567"
+      }
+    },
+    {
+      "name": "unrecognized: account/exports",
+      "url": "https://app.fizzy.do/1234567/account/exports",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "1234567"
+      }
+    },
+    {
+      "name": "unrecognized: my/pins",
+      "url": "https://app.fizzy.do/1234567/my/pins",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "1234567"
+      }
+    },
+    {
+      "name": "unrecognized: search",
+      "url": "https://app.fizzy.do/1234567/search",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "1234567"
+      }
+    },
+    {
+      "name": "unrecognized: tags",
+      "url": "https://app.fizzy.do/1234567/tags",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "1234567"
+      }
+    },
+    {
+      "name": "unrecognized: activities",
+      "url": "https://app.fizzy.do/1234567/activities",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "1234567"
+      }
+    },
+    {
+      "name": "unrecognized: public/boards/{id}",
+      "url": "https://app.fizzy.do/1234567/public/boards/0board0000000000000000001",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "1234567"
+      }
+    },
+    {
+      "name": "unrecognized: join/abc123",
+      "url": "https://app.fizzy.do/1234567/join/abc123",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "1234567"
+      }
+    },
+    {
+      "name": "unrecognized: collections/{id}",
+      "url": "https://app.fizzy.do/1234567/collections/0board0000000000000000001",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "1234567"
+      }
+    },
+    {
+      "name": "unrecognized: collections/{id}/cards/7",
+      "url": "https://app.fizzy.do/1234567/collections/0board0000000000000000001/cards/7",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "1234567"
+      }
+    },
+    {
+      "name": "unrecognized: Cards/7",
+      "url": "https://app.fizzy.do/1234567/Cards/7",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "1234567"
+      }
+    },
+    {
+      "name": "unrecognized: boards/{id}/webhooks/{id}/deliveries",
+      "url": "https://app.fizzy.do/1234567/boards/0board0000000000000000001/webhooks/0webhook00000000000000001/deliveries",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "1234567"
+      }
+    },
+    {
+      "name": "unrecognized: events",
+      "url": "https://app.fizzy.do/1234567/events",
+      "expect": {
+        "outcome": "unrecognized",
+        "account_id": "1234567"
+      }
+    },
+    {
+      "name": "unrecognized: an untenanted session page",
+      "url": "https://app.fizzy.do/session/new",
+      "expect": {
+        "outcome": "unrecognized"
+      }
+    },
+    {
+      "name": "unrecognized: the identity read",
+      "url": "https://app.fizzy.do/my/identity.json",
+      "expect": {
+        "outcome": "unrecognized"
+      }
+    }
+  ]
+}
