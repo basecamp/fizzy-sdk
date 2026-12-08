@@ -97,9 +97,16 @@ public struct UploadedFile: Sendable, Equatable, Codable {
 ///   ``decode(response:request:)`` rejects that answer after the transfer; it
 ///   cannot unsend the bytes. Only a foreground session that installs
 ///   ``DirectUploadRedirects`` in its delegate refuses the redirect itself.
-/// - **The bytes.** The SDK can't hash what a session reads from ``fileURL``.
-///   If the file changes after `prepareUpload`, the storage service's
-///   `Content-MD5` check rejects the PUT; the SDK doesn't stop it first.
+/// - **The bytes.** The SDK's send hands over exactly the length prepared
+///   and fails a file that ends short of it; your session sends whatever
+///   ``fileURL`` holds. Either way the storage service checks the bytes
+///   against the checksum prepared (`Content-MD5` on S3, the checksum signed
+///   into the Disk service's URL) and refuses a file that changed since.
+///
+/// ``signedId`` and ``attachableSgid`` exist before the bytes are sent. Don't
+/// change ``fileURL`` until the send has finished, and don't send a prepared
+/// upload again once it has succeeded: a resend replaces the stored file, and
+/// one the storage service refuses can leave the blob without it.
 ///
 /// ```swift
 /// let upload = try await client.uploads.prepareUpload(accountId: account, file: url)
@@ -130,10 +137,10 @@ public struct PreparedUpload: Sendable, Equatable, Codable {
     public let signedId: String
     public let attachableSgid: String
     /// The base64 MD5 of the file as `prepareUpload` hashed it, the checksum
-    /// the create was made for. ``UploadsService/sendPreparedUpload(_:progress:)``
-    /// sends only these bytes. Kept here because ``headers`` need not carry
-    /// it: the Disk service signs the checksum into its URL's token and answers
-    /// no `Content-MD5` header.
+    /// the create was made for and the storage service checks the PUT
+    /// against. Kept here because ``headers`` need not carry it: the Disk
+    /// service signs the checksum into its URL's token and answers no
+    /// `Content-MD5` header.
     public let contentMD5: String
 
     init(
@@ -326,9 +333,13 @@ extension UploadsService {
     /// of `requestOptions`. It rides `Transport/storageTransport`, never the
     /// request executor, fires no hooks and follows no redirect. It is resent
     /// from byte zero with the same headers on a network error or 429, 502, 503
-    /// or 504, under the client's retry setting. Each send is hashed as it
-    /// goes and stopped before its last bytes if they aren't the bytes the
-    /// create was made for. No error renders more of the URL than its origin. A failed PUT leaves an unattached blob, which Active Storage
+    /// or 504, under the client's retry setting. Each send reads the source
+    /// from byte zero and sends exactly the length hashed; the storage
+    /// service checks those bytes against the checksum and length the create
+    /// was made for, and refuses others (a 422 or 400). A source that ends
+    /// short of that length, or can't be read, fails the upload with a usage
+    /// error and is not resent. No error renders more of the URL than its
+    /// origin. A failed PUT leaves an unattached blob, which Active Storage
     /// purges itself.
     ///
     /// - Parameters:
@@ -384,23 +395,16 @@ extension UploadsService {
     /// Sends a prepared upload's file in this process, under the same rules as
     /// ``upload(accountId:file:filename:contentType:progress:requestOptions:)``'s PUT. The
     /// URL is checked again against this client's plain-HTTP policy, and the
-    /// file must still be the size it was prepared at. An expired URL answers
-    /// 403: prepare the upload again.
+    /// file must still be the size it was prepared at; the storage service
+    /// refuses bytes other than the ones prepared. An expired URL answers
+    /// 403: prepare the upload again. Don't send it again once it has
+    /// succeeded (see ``PreparedUpload``).
     public func sendPreparedUpload(
         _ upload: PreparedUpload,
         progress: (@Sendable (_ sent: Int64, _ total: Int64) -> Void)? = nil
     ) async throws -> UploadedFile {
         let url = try Self.checkStorageURL(upload.url.absoluteString, config: accountClient.client.config)
-        // Bound to the checksum prepareUpload computed, as the composite's
-        // sends are to theirs: not to a Content-MD5 header, which the Disk
-        // service doesn't answer with.
-        guard let digest = Data(base64Encoded: upload.contentMD5), digest.count == 16 else {
-            throw FizzyError.usage(
-                message: "The prepared upload has no Content-MD5 to send against",
-                hint: "Prepare the upload again")
-        }
-        let unhashed = try Self.fileBody(upload.fileURL, hashing: false)
-        let body = UploadBody(length: unhashed.length, contentMD5: upload.contentMD5, kind: unhashed.kind)
+        let body = try Self.fileBody(upload.fileURL, hashing: false)
         guard body.length == upload.byteSize else {
             throw FizzyError.usage(
                 message: "The upload file is \(body.length) bytes, but the upload was prepared for \(upload.byteSize)",
@@ -700,7 +704,6 @@ extension UploadsService {
         let maxAttempts = config.enableRetry ? max(policy.maxAttempts, 1) : 1
         let total = body.length
         let reporter = progress.map { StorageProgress($0, total: total) }
-        let expectedMD5 = body.contentMD5.isEmpty ? nil : body.contentMD5
 
         for attempt in 1...maxAttempts {
             try Task.checkCancellation()
@@ -712,12 +715,13 @@ extension UploadsService {
             request.cachePolicy = .reloadIgnoringLocalCacheData
             for (name, value) in hop.headers { request.setValue(value, forHTTPHeaderField: name) }
             var reopen: (@Sendable () -> InputStream?)?
-            // Every streamed send is hashed as it is read and stopped before
-            // its last bytes unless they are the length and Content-MD5 the
-            // create was made for. In-memory data is the bytes hashed.
-            let guardian = BodyGuard()
-            let verified: @Sendable (InputStream) -> InputStream = { source in
-                VerifyingInputStream(source: source, length: total, contentMD5: expectedMD5, guardian: guardian)
+            // Every streamed send hands over exactly the length hashed, from
+            // byte zero; the storage service checks those bytes. A source that
+            // ends short or can't be read is recorded here, for this attempt
+            // alone. In-memory data is the bytes hashed.
+            let failure = SourceFailure()
+            let exact: @Sendable (InputStream) -> InputStream = { source in
+                ExactLengthInputStream(source: source, length: total, failure: failure)
             }
             if total == 0 {
                 request.httpBody = Data()
@@ -733,11 +737,11 @@ extension UploadsService {
                             message: "The upload file \(url.lastPathComponent) changed while it was being uploaded",
                             hint: "Start a new upload")
                     }
-                    request.httpBodyStream = verified(stream)
-                    reopen = { Self.fileSize(url) == total ? InputStream(url: url).map(verified) : nil }
+                    request.httpBodyStream = exact(stream)
+                    reopen = { Self.fileSize(url) == total ? InputStream(url: url).map(exact) : nil }
                 case .stream(let opener):
-                    request.httpBodyStream = verified(try opener.fresh())
-                    reopen = { (try? opener.fresh()).map(verified) }
+                    request.httpBodyStream = exact(try opener.fresh())
+                    reopen = { (try? opener.fresh()).map(exact) }
                 }
             }
 
@@ -756,7 +760,10 @@ extension UploadsService {
                     (data, response) = try await transport.data(for: request)
                 }
             } catch {
-                if let refusal = guardian.refusal { throw refusal }
+                // A source failure is the cause, whatever the transport made
+                // of it (URLSession wraps a body stream error as a network
+                // one): never resent.
+                if let sourceError = failure.error { throw sourceError }
                 if HTTPClient.isCancellation(error) { throw CancellationError() }
                 // Whatever the transport threw (a URLError, its own
                 // FizzyError) can render the URL: the error is rebuilt from
@@ -770,23 +777,12 @@ extension UploadsService {
                     cause: Self.projectedStorageError(error))
             }
             _ = data  // The storage host's body is never read: it can echo the URL.
-            // The body's verdict decides the PUT, answered or thrown, and is
-            // never retried: a refusal is the error whatever the answer.
-            if let refusal = guardian.refusal { throw refusal }
-
             guard let http = response as? HTTPURLResponse else {
                 throw FizzyError.network(message: "Invalid response type", cause: nil)
             }
-            // A 2xx counts only once the body passed its length and MD5 check,
-            // which is marked before its last bytes go: a storage service (or
-            // a transport) that answers before the body was sent has not been
-            // given the bytes hashed at create. Not retried: the answer, not
-            // the network, is wrong.
-            if (200..<300).contains(http.statusCode), !guardian.passed {
-                throw FizzyError.api(
-                    message: "The storage service on \(Self.displayOrigin(hop.url)) answered the upload (HTTP \(http.statusCode)) before its body was sent",
-                    httpStatus: http.statusCode, hint: "Start a new upload", requestId: nil)
-            }
+            // A 2xx is success. Any other answer to a send whose source failed
+            // is that failure, never resent.
+            if !(200..<300).contains(http.statusCode), let sourceError = failure.error { throw sourceError }
             if Self.storageRetryStatuses.contains(http.statusCode), attempt < maxAttempts,
                http.url.map({ Self.isSameResource($0, hop.url) }) ?? true {
                 let retryAfter = Self.retryAfterSeconds(http.value(forHTTPHeaderField: "Retry-After"))
@@ -998,60 +994,38 @@ struct ContentMD5 {
     }
 }
 
-/// The verdict of a send's verifying body streams, read after the send: a
-/// refusal once a stream found the bytes aren't the ones the create was made
-/// for, and whether the latest stream passed its check (so its last bytes
-/// went). True while no verifying stream exists: an in-memory body is the
-/// bytes hashed.
-final class BodyGuard: @unchecked Sendable {
+/// What went wrong with one attempt's source while it was sent, if anything:
+/// it ended short of the length hashed, or a read failed. Each attempt has its
+/// own, read only when the attempt failed.
+final class SourceFailure: @unchecked Sendable {
     private let lock = NSLock()
     private var stored: FizzyError?
-    private var verified = true
 
-    var refusal: FizzyError? { lock.withLock { stored } }
-    var passed: Bool { lock.withLock { verified && stored == nil } }
+    var error: FizzyError? { lock.withLock { stored } }
 
-    /// A verifying stream was made: its bytes are unchecked until it passes.
-    func began() { lock.withLock { verified = false } }
-
-    /// The stream's whole is the length and Content-MD5 hashed at create;
-    /// marked before its last bytes are handed out.
-    func pass() { lock.withLock { verified = true } }
-
-    func refuse(_ why: String) {
-        lock.withLock {
-            if stored == nil {
-                stored = .usage(
-                    message: "The upload source changed after it was hashed: \(why); its last bytes were not sent",
-                    hint: "Start a new upload with the file as it is now")
-            }
-        }
+    func record(_ error: FizzyError) {
+        lock.withLock { if stored == nil { stored = error } }
     }
 }
 
-/// A body stream that hashes what it hands out and refuses to hand out the
-/// last bytes unless the whole is exactly `length` bytes with `contentMD5`
-/// (when known). It reads ahead to the end before the final read returns, so
-/// a send of other bytes fails with a stream error, never with the storage
-/// service holding a complete body.
-final class VerifyingInputStream: InputStream, @unchecked Sendable {
+/// A body stream that hands over exactly `length` bytes of its source: never
+/// more (a longer source is cut at `length`, and the storage service checks
+/// those bytes), and fails the body, recording why, when the source ends
+/// short of it or a read fails.
+final class ExactLengthInputStream: InputStream, @unchecked Sendable {
     private let source: InputStream
     private let length: Int64
-    private let contentMD5: String?
-    private let guardian: BodyGuard
-    private var hasher = ContentMD5()
+    private let failure: SourceFailure
     private var delivered: Int64 = 0
     private var status: Stream.Status = .notOpen
-    private var failure: (any Error)?
+    private var streamFailure: (any Error)?
     private weak var assignedDelegate: (any StreamDelegate)?
 
-    init(source: InputStream, length: Int64, contentMD5: String?, guardian: BodyGuard) {
+    init(source: InputStream, length: Int64, failure: SourceFailure) {
         self.source = source
         self.length = length
-        self.contentMD5 = contentMD5
-        self.guardian = guardian
+        self.failure = failure
         super.init(data: Data())
-        guardian.began()
     }
 
     override func open() {
@@ -1066,7 +1040,7 @@ final class VerifyingInputStream: InputStream, @unchecked Sendable {
     }
 
     override var streamStatus: Stream.Status { status }
-    override var streamError: (any Error)? { failure }
+    override var streamError: (any Error)? { streamFailure }
     override var hasBytesAvailable: Bool { status == .open }
 
     override var delegate: (any StreamDelegate)? {
@@ -1097,28 +1071,29 @@ final class VerifyingInputStream: InputStream, @unchecked Sendable {
         var got = 0
         while got < want {
             let count = source.read(buffer + got, maxLength: want - got)
-            if count < 0 { return fail("it could not be read") }
+            if count < 0 {
+                return fail(.usage(
+                    message: "The upload source could not be read: \(source.streamError?.localizedDescription ?? "read failed")",
+                    hint: nil))
+            }
             if count == 0 { break }
             got += count
         }
-        if got == 0 { return fail("it ended at \(delivered) of \(length) bytes") }
-        hasher.update(UnsafeRawBufferPointer(start: buffer, count: got))
-        if delivered + Int64(got) == length {
-            // The last bytes go only once the whole is known to be the bytes
-            // hashed at create: nothing past the length, and the same digest.
-            var extra: UInt8 = 0
-            if source.read(&extra, maxLength: 1) > 0 { return fail("it is longer than \(length) bytes") }
-            if let contentMD5, hasher.finalize() != contentMD5 { return fail("its Content-MD5 differs") }
-            guardian.pass()
+        // Ending under the length would send a short body under a full
+        // Content-Length: the body fails instead.
+        if got == 0 {
+            return fail(.usage(
+                message: "The upload source changed after it was hashed: it ended at \(delivered) of \(length) bytes",
+                hint: "Start a new upload with the file as it is now"))
         }
         delivered += Int64(got)
         return got
     }
 
-    private func fail(_ why: String) -> Int {
-        guardian.refuse(why)
+    private func fail(_ error: FizzyError) -> Int {
+        failure.record(error)
         status = .error
-        failure = NSError(domain: "FizzyUploadBody", code: 1)
+        streamFailure = NSError(domain: "FizzyUploadBody", code: 1)
         return -1
     }
 }

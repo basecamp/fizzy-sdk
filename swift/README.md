@@ -254,10 +254,12 @@ The source is `.data`, `.file` (streamed, never read whole), or
 `.stream(length:open:)`, whose `open` must return a fresh stream over the same
 bytes on every call: a one-shot stream is refused before any request, since the
 SDK reads the source once for its `Content-MD5`, opens it once more to check it
-can, and again for each send. Each send is hashed as it is read and stopped
-before its last bytes unless they are the length and `Content-MD5` the create
-was made for (a usage error, not resent). The content type defaults by the
-filename's extension.
+can, and again for each send. Each send reads the source from byte zero and
+sends exactly the length hashed (a longer source is cut there); the storage
+service checks those bytes against the length and checksum the create was made
+for and refuses others, with the error and its hint surfaced. A source that
+ends short of the length, or fails a read, is a usage error and is not resent.
+The content type defaults by the filename's extension.
 
 The call hashes the file, creates a direct upload (the generated
 `createDirect`, with your `requestOptions` and hooks), then PUTs the bytes to the
@@ -285,8 +287,11 @@ The no-redirect rule holds only for the SDK's own sends and for a foreground
 session that answers its delegate with
 `DirectUploadRedirects.request(_:redirectedFrom:)`. A background session
 follows redirects without asking: `decode` rejects a redirected answer, but
-only after the bytes have gone. Nor can the SDK hash what your session reads
-from the file; the storage service's `Content-MD5` check rejects a changed one.
+only after the bytes have gone. The storage service checks the bytes against
+the checksum prepared (`Content-MD5` on S3, the Disk service's signed token)
+and rejects a changed file. The blob's `signedId` exists before the PUT: don't
+change the file until the send has finished, and don't send a prepared upload
+again once it has succeeded.
 
 ## Request executor
 

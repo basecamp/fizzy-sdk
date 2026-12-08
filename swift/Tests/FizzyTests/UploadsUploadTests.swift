@@ -42,8 +42,13 @@ final class UploadWire: Transport, @unchecked Sendable {
 
     enum StorageReply {
         case status(Int, headers: [String: String] = [:], answeredAt: URL? = nil)
-        /// Answered on the request head: the body stream is never read.
-        case early(Int)
+        /// As a storage service checks the PUT: 204 when the body's MD5 is
+        /// `expected` (the create's Content-MD5 header when nil, as S3 checks
+        /// it; the checksum signed into the URL, as the Disk service does),
+        /// else 422.
+        case verify(expected: String? = nil)
+        /// Answered whatever the body stream did, even when it failed.
+        case regardless(Int, headers: [String: String] = [:])
         case fail(any Error)
     }
 
@@ -62,26 +67,29 @@ final class UploadWire: Transport, @unchecked Sendable {
     var sent: [Sent] { lock.withLock { sentRequests } }
     var puts: [Sent] { sent.filter { $0.request.httpMethod == "PUT" } }
 
-    func record(_ via: String, _ request: URLRequest, readBody: Bool = true) -> Int {
+    /// Records the request and the body it sent; returns false when its body
+    /// stream failed.
+    @discardableResult
+    func record(_ via: String, _ request: URLRequest) -> Bool {
         var body = request.httpBody ?? Data()
-        if readBody, let stream = request.httpBodyStream {
+        var whole = true
+        if let stream = request.httpBodyStream {
             stream.open()
             var buffer = [UInt8](repeating: 0, count: 4096)
             while true {
                 let count = stream.read(&buffer, maxLength: buffer.count)
+                if count < 0 { whole = false }
                 if count <= 0 { break }
                 body.append(contentsOf: buffer[0..<count])
             }
             stream.close()
         }
-        return lock.withLock {
-            sentRequests.append(Sent(via: via, request: request, body: body))
-            return sentRequests.filter { $0.via == via }.count
-        }
+        lock.withLock { sentRequests.append(Sent(via: via, request: request, body: body)) }
+        return whole
     }
 
     func data(for request: URLRequest) async throws -> (Data, URLResponse) {
-        _ = record("api", request)
+        record("api", request)
         let response = HTTPURLResponse(
             url: request.url!, statusCode: createStatus, httpVersion: nil,
             headerFields: ["Content-Type": "application/json"])!
@@ -95,11 +103,21 @@ final class UploadWire: Transport, @unchecked Sendable {
         func data(for request: URLRequest) async throws -> (Data, URLResponse) {
             let attempt = wire.lock.withLock { wire.sentRequests.filter { $0.via == "storage" }.count } + 1
             let reply = wire.storageReplies(attempt)
-            if case .early = reply {} else { _ = wire.record("storage", request) }
+            // A body stream that fails fails the send, as URLSession reports
+            // it: a network error.
+            let whole = wire.record("storage", request)
+            if case .regardless(let status, let headers) = reply {
+                return (Data(), HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: headers)!)
+            }
+            guard whole else { throw URLError(.networkConnectionLost) }
             switch reply {
-            case .early(let status):
-                _ = wire.record("storage", request, readBody: false)
-                return (Data(), HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: [:])!)
+            case .regardless:
+                fatalError("answered above")
+            case .verify(let expected):
+                var hasher = ContentMD5()
+                hasher.update(wire.puts.last?.body ?? Data())
+                let matches = hasher.finalize() == (expected ?? request.value(forHTTPHeaderField: "Content-MD5"))
+                return (Data(), HTTPURLResponse(url: request.url!, statusCode: matches ? 204 : 422, httpVersion: nil, headerFields: [:])!)
             case .fail(let error):
                 throw error
             case .status(let status, let headers, let answeredAt):
@@ -529,8 +547,8 @@ final class ProgressLog: @unchecked Sendable {
 struct UploadsHardeningTests {
     static let hello = UploadsUploadTests.hello
 
-    @Test("a send whose bytes differ from the hashed ones is stopped before its last bytes, and not resent")
-    func changedBytesStopped() async throws {
+    @Test("a send whose bytes differ from the hashed ones: storage refuses other bytes, a longer source is cut, a short one is a usage error; none resent")
+    func changedBytes() async throws {
         let cases: [(String, @Sendable (Int) -> Data)] = [
             ("same length, other bytes", { $0 == 1 ? UploadsHardeningTests.hello : Data("hello UPLOAD".utf8) }),
             ("longer", { $0 == 1 ? UploadsHardeningTests.hello : Data("hello upload!".utf8) }),
@@ -542,100 +560,127 @@ struct UploadsHardeningTests {
                 calls.add(1, 1)
                 return InputStream(data: bytes(calls.values.count))
             })
-            let wire = UploadWire(createBody: directUploadAnswer(url: secretURL)) { _ in .status(204) }
+            let wire = UploadWire(createBody: directUploadAnswer(url: secretURL)) { _ in .verify() }
             do {
-                _ = try await UploadsUploadTests.client(wire, retry: true).uploads.upload(accountId: "999", source, filename: "a.txt")
-                Issue.record("\(name): should be refused")
+                let file = try await UploadsUploadTests.client(wire, retry: true).uploads.upload(accountId: "999", source, filename: "a.txt")
+                #expect(name == "longer", "\(name): should fail, got \(file)")
+                #expect(wire.puts.first?.body == UploadsHardeningTests.hello, "longer: exactly the 12 bytes hashed")
             } catch let error as FizzyError {
-                guard case .usage = error else { Issue.record("\(name): \(error)"); continue }
-                #expect(error.message.contains("changed after it was hashed"), "\(name)")
+                switch (name, error) {
+                case ("same length, other bytes", .validation(_, let status, let hint, _, _)):
+                    #expect(status == 422)
+                    #expect(hint == UploadsService.storageHints[422])
+                    #expect(wire.puts.first?.body == Data("hello UPLOAD".utf8), "the whole body was sent")
+                    #expect(!rendered(error).contains("SECRETSIG"))
+                case ("shorter", .usage):
+                    #expect(error.message.contains("changed after it was hashed"))
+                default:
+                    Issue.record("\(name): \(error)")
+                }
             }
             #expect(wire.puts.count == 1, "\(name): not resent")
-            #expect((wire.puts.first?.body.count ?? 0) < 12, "\(name): the last bytes were withheld")
+            #expect(calls.values.count == 3, "\(name) opens: hashed, probed, then one send")
         }
     }
 
-    @Test("a 2xx answered before the body was sent is not success, and is not resent")
-    func earlyAnswerIsNotSuccess() async throws {
+    @Test("a source that fails a read while it is sent is a usage error, not resent, though the transport reports a network error")
+    func readErrorNotResent() async throws {
         let calls = ProgressLog()
         let source = UploadsService.UploadSource.stream(length: 12, open: {
             calls.add(1, 1)
-            return InputStream(data: calls.values.count == 1 ? UploadsHardeningTests.hello : Data("hello UPLOAD".utf8))
+            return calls.values.count < 3 ? InputStream(data: UploadsHardeningTests.hello) : FailingInputStream(UploadsHardeningTests.hello, failAfter: 5)
         })
-        let wire = UploadWire(createBody: directUploadAnswer(url: secretURL)) { _ in .early(204) }
+        let wire = UploadWire(createBody: directUploadAnswer(url: secretURL)) { _ in .status(204) }
         do {
             _ = try await UploadsUploadTests.client(wire, retry: true).uploads.upload(accountId: "999", source, filename: "a.txt")
-            Issue.record("an answer before the body must not count as the upload")
+            Issue.record("should fail")
         } catch let error as FizzyError {
-            guard case .api(_, let status, _, _) = error else { Issue.record("\(error)"); return }
-            #expect(status == 204)
+            guard case .usage = error else { Issue.record("\(error)"); return }
+            #expect(error.message.contains("could not be read"))
             #expect(!error.isRetryable)
-            #expect(error.message.contains("before its body was sent"))
-            #expect(!rendered(error).contains("SECRET"))
         }
         #expect(wire.puts.count == 1, "not resent")
-    }
+        #expect(calls.values.count == 3)
 
-    @Test("on the wire, a storage host answering 204 on the request head can't pass off a changed resend")
-    func earlyAnswerOnTheWire() async throws {
-        // A small body URLSession sends with its head, and one large enough
-        // that the answer arrives while it is still being sent.
-        let large = Data(repeating: 0x61, count: 2_000_000)
-        var largeChanged = large
-        largeChanged[large.count - 1] = 0x62
-        let bodies = [(UploadsHardeningTests.hello, Data("hello UPLOAD".utf8)), (large, largeChanged)]
-        for round in 1...20 {
-            let (hashed, resent) = bodies[round % 2]
-            let storage = try EarlyAnswerServer()
-            defer { storage.stop() }
-            let calls = ProgressLog()
-            let source = UploadsService.UploadSource.stream(length: Int64(hashed.count), open: {
-                calls.add(1, 1)
-                return InputStream(data: calls.values.count == 1 ? hashed : resent)
-            })
-            let wire = CreateOnly(answer: directUploadAnswer(url: "http://127.0.0.1:\(storage.port)/storage/TOKEN?sig=SECRET"))
-            let client = FizzyClient(
-                tokenProvider: StaticTokenProvider("t"), userAgent: "wire/1.0",
-                config: FizzyConfig(baseURL: "https://fizzy.do", enableRetry: true), transport: wire)
-            do {
-                _ = try await client.uploads.upload(accountId: "999", source, filename: "a.txt")
-                Issue.record("round \(round): a changed resend was accepted")
-            } catch let error as FizzyError {
-                switch error {
-                case .usage:
-                    #expect(error.message.contains("changed after it was hashed"), "round \(round)")
-                case .api(_, let status, _, _):
-                    #expect(status == 204 && !error.isRetryable, "round \(round): \(error)")
-                default:
-                    Issue.record("round \(round): expected the refusal or the early-answer error, got \(error)")
-                }
-            }
-            #expect(calls.values.count == 3, "round \(round) opens: hashed, probed, then one send, not resent")
-            #expect(storage.puts == 1, "round \(round): one PUT")
-            #expect(storage.longestBody < hashed.count, "round \(round): storage received a whole body")
+        // A storage answer to the failed body (a 503 asking for a resend) is
+        // the source failure all the same: not resent.
+        let shortCalls = ProgressLog()
+        let short = UploadsService.UploadSource.stream(length: 12, open: {
+            shortCalls.add(1, 1)
+            return InputStream(data: shortCalls.values.count < 3 ? UploadsHardeningTests.hello : Data("hello".utf8))
+        })
+        let answering = UploadWire(createBody: directUploadAnswer(url: secretURL)) { _ in .regardless(503, headers: ["Retry-After": "0"]) }
+        do {
+            _ = try await UploadsUploadTests.client(answering, retry: true).uploads.upload(accountId: "999", short, filename: "a.txt")
+            Issue.record("should fail")
+        } catch let error as FizzyError {
+            guard case .usage = error else { Issue.record("\(error)"); return }
+            #expect(error.message.contains("changed after it was hashed"))
         }
+        #expect(answering.puts.count == 1, "not resent")
     }
 
-    @Test("on the wire, a changed stream never reaches the storage host whole")
+    @Test("on the wire, storage refusing a changed stream (422) is the error, sent once; a failing read is not resent")
     func changedBytesOnTheWire() async throws {
-        let server = try UploadsWireTests.server()
+        // A storage host that checks the body against its Content-MD5, as S3
+        // does, and answers 422 as the Disk service does.
+        let server = try LoopbackServer { request in
+            let host = request.header("Host") ?? "127.0.0.1"
+            if request.method == "POST" {
+                // The create's checksum is the Content-MD5 the PUT must carry.
+                let checksum = (try? JSONSerialization.jsonObject(with: request.body) as? [String: Any])
+                    .flatMap { $0["blob"] as? [String: Any] }?["checksum"] as? String ?? ""
+                let body = directUploadAnswer(
+                    url: "http://\(host)/rails/active_storage/disk/TOKEN/s.bin?sig=SECRETSIG",
+                    headers: ["Content-Type": "application/octet-stream", "Content-MD5": checksum])
+                return .respond(status: 200, headers: [("Content-Type", "application/json")], body: Data(body.utf8))
+            }
+            var hasher = ContentMD5()
+            hasher.update(request.body)
+            let matches = hasher.finalize() == request.header("Content-MD5")
+            return .respond(status: matches ? 204 : 422, headers: [], body: Data())
+        }
         defer { server.stop() }
         let client = FizzyClient(
             tokenProvider: StaticTokenProvider("t"), userAgent: "wire/1.0",
             config: FizzyConfig(baseURL: server.baseURL, enableRetry: true))
-        let big = Data(repeating: 0x61, count: 300_000)
+        let big = Data(repeating: 0x61, count: 12)
+        // The control: the bytes hashed pass storage's check.
+        _ = try await client.uploads.upload(accountId: "999", .data(big), filename: "s.bin")
+        #expect(server.requests.filter { $0.method == "PUT" }.count == 1)
         var changed = big
-        changed[299_999] = 0x62
+        changed[11] = 0x62
         let other = changed
         let calls = ProgressLog()
         let source = UploadsService.UploadSource.stream(length: Int64(big.count), open: {
             calls.add(1, 1)
             return InputStream(data: calls.values.count == 1 ? big : other)
         })
-        await #expect(throws: FizzyError.self) {
+        do {
             _ = try await client.uploads.upload(accountId: "999", source, filename: "s.bin")
+            Issue.record("a changed body should be refused")
+        } catch let error as FizzyError {
+            guard case .validation(_, let status, let hint, _, _) = error else { Issue.record("\(error)"); return }
+            #expect(status == 422)
+            #expect(hint == UploadsService.storageHints[422])
+            #expect(!rendered(error).contains("SECRETSIG"))
         }
-        #expect(server.requests.filter { $0.method == "PUT" && $0.body.count == big.count }.isEmpty)
+        #expect(server.requests.filter { $0.method == "PUT" }.count == 2, "not resent")
+
+        let reads = ProgressLog()
+        let failing = UploadsService.UploadSource.stream(length: 300_000, open: {
+            reads.add(1, 1)
+            let bytes = Data(repeating: 0x61, count: 300_000)
+            return reads.values.count < 3 ? InputStream(data: bytes) : FailingInputStream(bytes, failAfter: 100_000)
+        })
+        do {
+            _ = try await client.uploads.upload(accountId: "999", failing, filename: "s.bin")
+            Issue.record("a failing read should fail the upload")
+        } catch let error as FizzyError {
+            guard case .usage = error else { Issue.record("\(error)"); return }
+            #expect(error.message.contains("could not be read"))
+        }
+        #expect(reads.values.count == 3, "opens: hashed, probed, then one send, not resent")
     }
 
     @Test("a create answer the SDK can't read fails with fixed text, keeping the signed URL out")
@@ -725,12 +770,16 @@ struct UploadsHardeningTests {
         #expect(try prepared.decode(response: answered, request: canonical) == prepared.uploadedFile)
     }
 
-    @Test("a Disk-style answer with no Content-MD5 header: the prepared checksum still binds the send")
+    @Test("a Disk-style answer with no Content-MD5 header: the prepared checksum is kept, and storage refuses a changed file")
     func diskStylePrepared() async throws {
         let (dir, path) = try PreparedUploadTests.file()
         defer { try? FileManager.default.removeItem(at: dir) }
+        // The Disk service checks the bytes against the checksum signed into
+        // its URL's token, and answers 422 when they differ.
         let wire = UploadWire(createBody: directUploadAnswer(
-            url: "https://fizzy.do/rails/active_storage/disk/TOKEN/a.txt", headers: ["Content-Type": "text/plain"]))
+            url: "https://fizzy.do/rails/active_storage/disk/TOKEN/a.txt", headers: ["Content-Type": "text/plain"])) { _ in
+            .verify(expected: "u5DT3gEmPtJ7lZyy7/An+Q==")
+        }
         let client = UploadsUploadTests.client(wire, retry: true)
         let prepared = try await client.uploads.prepareUpload(accountId: "999", file: path)
         #expect(prepared.headers.keys.contains { $0.lowercased() == "content-md5" } == false)
@@ -742,28 +791,21 @@ struct UploadsHardeningTests {
             _ = try await client.uploads.sendPreparedUpload(prepared)
             Issue.record("a same-size edit should be refused")
         } catch let error as FizzyError {
-            guard case .usage = error else { Issue.record("\(error)"); return }
+            guard case .validation(_, 422, let hint, _, _) = error else { Issue.record("\(error)"); return }
+            #expect(hint == UploadsService.storageHints[422])
         }
-        #expect(wire.puts.count == 1)
-        #expect((wire.puts.first?.body.count ?? 0) < 12, "the last bytes were withheld")
+        #expect(wire.puts.count == 1, "not resent")
 
         try UploadsUploadTests.hello.write(to: path)
         #expect(try await client.uploads.sendPreparedUpload(prepared) == prepared.uploadedFile)
         #expect(wire.puts.last?.body == UploadsUploadTests.hello)
-
-        // A prepared upload without a usable checksum is refused before any send.
-        let stripped = try prepared.serialized().replacingOccurrences(of: prepared.contentMD5.replacingOccurrences(of: "/", with: "\\/"), with: "")
-        let unbound = try PreparedUpload(serialized: stripped)
-        #expect(unbound.contentMD5.isEmpty)
-        await #expect(throws: FizzyError.self) { _ = try await client.uploads.sendPreparedUpload(unbound) }
-        #expect(wire.puts.count == 2)
     }
 
-    @Test("sendPreparedUpload stops a file whose bytes changed at the same size")
+    @Test("sendPreparedUpload of a file whose bytes changed at the same size: storage's 422 is the error, not resent")
     func preparedChangedBytes() async throws {
         let (dir, path) = try PreparedUploadTests.file()
         defer { try? FileManager.default.removeItem(at: dir) }
-        let wire = UploadWire(createBody: directUploadAnswer(url: secretURL))
+        let wire = UploadWire(createBody: directUploadAnswer(url: secretURL)) { _ in .verify() }
         let client = UploadsUploadTests.client(wire, retry: true)
         let prepared = try await client.uploads.prepareUpload(accountId: "999", file: path)
         try Data("hello UPLOAD".utf8).write(to: path)
@@ -771,10 +813,11 @@ struct UploadsHardeningTests {
             _ = try await client.uploads.sendPreparedUpload(prepared)
             Issue.record("should be refused")
         } catch let error as FizzyError {
-            guard case .usage = error else { Issue.record("\(error)"); return }
+            guard case .validation(_, 422, let hint, _, _) = error else { Issue.record("\(error)"); return }
+            #expect(hint == UploadsService.storageHints[422])
         }
         #expect(wire.puts.count == 1)
-        #expect((wire.puts.first?.body.count ?? 0) < 12)
+        #expect(wire.puts.first?.body == Data("hello UPLOAD".utf8))
     }
 }
 
@@ -1129,96 +1172,34 @@ struct UploadsWireTests {
     }
 }
 
-/// The API side of an upload alone: every request is the create, answered with
-/// `answer`. Its storage hop is the SDK's own (`Transport/storageTransport`).
-struct CreateOnly: Transport {
-    let answer: String
-    func data(for request: URLRequest) async throws -> (Data, URLResponse) {
-        (Data(answer.utf8), HTTPURLResponse(
-            url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!)
-    }
-}
+/// A source stream that hands out `failAfter` bytes of `data`, then fails a
+/// read, as a file on a failing disk can.
+final class FailingInputStream: InputStream, @unchecked Sendable {
+    private let data: Data
+    private let failAfter: Int
+    private var offset = 0
+    private var status: Stream.Status = .notOpen
 
-/// A storage host that answers every request `204` as soon as its head has
-/// arrived, then reads whatever body follows until the client closes, keeping
-/// the longest body it was given.
-final class EarlyAnswerServer: @unchecked Sendable {
-    let port: UInt16
-    private let listener: Int32
-    private let lock = NSLock()
-    private var putCount = 0
-    private var longest = 0
-    private var stopped = false
-
-    var puts: Int { lock.withLock { putCount } }
-    var longestBody: Int { lock.withLock { longest } }
-
-    init() throws {
-        let fd = socket(AF_INET, SOCK_STREAM, 0)
-        guard fd >= 0 else { throw URLError(.cannotConnectToHost) }
-        var yes: Int32 = 1
-        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
-        var address = sockaddr_in()
-        #if canImport(Darwin)
-        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-        #endif
-        address.sin_family = sa_family_t(AF_INET)
-        address.sin_addr.s_addr = inet_addr("127.0.0.1")
-        address.sin_port = 0
-        let bound = withUnsafePointer(to: &address) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
-            }
-        }
-        guard bound == 0, listen(fd, 8) == 0 else { close(fd); throw URLError(.cannotConnectToHost) }
-        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
-        _ = withUnsafeMutablePointer(to: &address) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &length) }
-        }
-        port = UInt16(bigEndian: address.sin_port)
-        listener = fd
-        let thread = Thread { [self] in acceptLoop() }
-        thread.start()
+    init(_ data: Data, failAfter: Int) {
+        self.data = data
+        self.failAfter = failAfter
+        super.init(data: Data())
     }
 
-    func stop() {
-        lock.withLock { stopped = true }
-        shutdown(listener, Int32(SHUT_RDWR))
-        close(listener)
-    }
+    override func open() { status = .open }
+    override func close() { status = .closed }
+    override var streamStatus: Stream.Status { status }
+    override var streamError: (any Error)? { status == .error ? URLError(.cannotOpenFile) : nil }
+    override var hasBytesAvailable: Bool { status == .open }
 
-    private func acceptLoop() {
-        while true {
-            let connection = accept(listener, nil, nil)
-            if connection < 0 { return }
-            if lock.withLock({ stopped }) { close(connection); return }
-            Thread { [self] in serve(connection) }.start()
+    override func read(_ buffer: UnsafeMutablePointer<UInt8>, maxLength len: Int) -> Int {
+        guard offset < failAfter else {
+            status = .error
+            return -1
         }
-    }
-
-    private func serve(_ connection: Int32) {
-        defer { close(connection) }
-        var timeout = timeval(tv_sec: 5, tv_usec: 0)
-        setsockopt(connection, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
-        var received = Data()
-        var buffer = [UInt8](repeating: 0, count: 4096)
-        let separator = Data("\r\n\r\n".utf8)
-        var headEnd: Range<Data.Index>?
-        while headEnd == nil {
-            let count = recv(connection, &buffer, buffer.count, 0)
-            if count <= 0 { return }
-            received.append(contentsOf: buffer[0..<count])
-            headEnd = received.range(of: separator)
-        }
-        if String(decoding: received.prefix(4), as: UTF8.self) == "PUT " { lock.withLock { putCount += 1 } }
-        let answer = Data("HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8)
-        _ = answer.withUnsafeBytes { send(connection, $0.baseAddress, answer.count, 0) }
-        var body = received.count - headEnd!.upperBound
-        while true {
-            let count = recv(connection, &buffer, buffer.count, 0)
-            if count <= 0 { break }
-            body += count
-        }
-        lock.withLock { longest = max(longest, body) }
+        let count = min(len, failAfter - offset)
+        data.copyBytes(to: buffer, from: offset..<(offset + count))
+        offset += count
+        return count
     }
 }
