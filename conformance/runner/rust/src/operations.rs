@@ -9,6 +9,7 @@ use std::time::Duration;
 use fizzy_sdk::http::Method;
 use fizzy_sdk::models::{CreateBoardRequestContent, CreateDirectUploadRequestContent};
 use fizzy_sdk::routes::{Pagination, Route};
+use fizzy_sdk::uploads::{UploadOptions, UploadSource};
 use fizzy_sdk::{
     AccountClient, CachePolicy, Client, ClientBuilder, Config, Error, Page, RequestOptions,
     Response, RetryOptions, StaticTokenProvider, routes,
@@ -75,8 +76,17 @@ fn route(case: &TestCase) -> Result<&'static Route, String> {
     let find = |id: &str| routes::ROUTES.iter().find(|route| route.id == id).copied();
     find(&case.operation)
         .or_else(|| page_read_route(case))
+        .or_else(|| {
+            (case.operation == UPLOAD)
+                .then(|| find("CreateDirectUpload"))
+                .flatten()
+        })
         .ok_or_else(|| format!("unknown operation {:?}", case.operation))
 }
+
+/// The one-call upload, a composite over `CreateDirectUpload` (its first request, and the
+/// route a case is validated against) and the storage PUT that follows it.
+const UPLOAD: &str = "UploadsUpload";
 
 /// The page siblings [`page_read`] dispatches. Every `Link`-paginated route has one in the
 /// SDK, but a case naming any other is an unknown operation here, so it fails validation
@@ -116,7 +126,10 @@ const TYPED_READS: [&str; 6] = [
 /// what stops a fixture from testing a request the model does not describe.
 pub fn validate(case: &TestCase) -> Result<(), String> {
     let route = route(case)?;
-    if case.has_assertion("responseBody") && !TYPED_READS.contains(&case.operation.as_str()) {
+    if case.has_assertion("responseBody")
+        && !TYPED_READS.contains(&case.operation.as_str())
+        && case.operation != UPLOAD
+    {
         return Err(format!(
             "responseBody reads the SDK's decoded result, and {} has no typed dispatch in this runner",
             case.operation
@@ -184,6 +197,7 @@ fn build_client(
         Some("cookie") => builder.session_token(TOKEN),
         _ => builder.token_provider(StaticTokenProvider::new(TOKEN)),
     }
+    .storage_http_client(transport.clone())
     .http_client(transport);
     if let Some(max_retries) = case.config_overrides.max_retries {
         builder = builder.max_attempts(max_retries);
@@ -225,6 +239,9 @@ pub async fn execute(
 }
 
 async fn dispatch(client: &Client, case: &TestCase) -> Result<Outcome, Error> {
+    if case.operation == UPLOAD {
+        return upload(client, case).await;
+    }
     if page_read_route(case).is_some() {
         return page_read(client, case).await;
     }
@@ -382,6 +399,32 @@ async fn with_options(
             "no request-options dispatch for {other}"
         ))),
     }
+}
+
+/// `UploadsUpload`: the composite, given the bytes, filename and content type the case's
+/// `requestBody` names (`data`, `filename`, `contentType`). Answers the uploaded file.
+async fn upload(client: &Client, case: &TestCase) -> Result<Outcome, Error> {
+    let account_id = case
+        .account_id()
+        .ok_or_else(|| Error::usage("UploadsUpload needs an accountId path param"))?;
+    let body = case.request_body.as_ref();
+    let field = |name: &str| body.and_then(|body| body.get(name)).and_then(Value::as_str);
+    let data = field("data")
+        .ok_or_else(|| Error::usage("UploadsUpload needs requestBody.data"))?
+        .to_string();
+    let mut options = UploadOptions::new();
+    if let Some(filename) = field("filename") {
+        options = options.filename(filename);
+    }
+    if let Some(content_type) = field("contentType") {
+        options = options.content_type(content_type);
+    }
+    let uploaded = client
+        .for_account(account_id)?
+        .uploads()
+        .upload(UploadSource::bytes(data.into_bytes()), options)
+        .await?;
+    decoded(uploaded)
 }
 
 fn decoded(value: impl serde::Serialize) -> Result<Outcome, Error> {

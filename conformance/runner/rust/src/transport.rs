@@ -23,6 +23,9 @@ pub struct Probe(pub String);
 
 pub const PROBE_HEADER: &str = "x-conformance-probe";
 
+/// Cloned to be the client's storage client too (an upload's PUT), sharing the refusal
+/// count, so a PUT bound off the mock server's two origins is refused and counted the same.
+#[derive(Clone)]
 pub struct Intercept {
     inner: ReqwestClient,
     allowed: Vec<Url>,

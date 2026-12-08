@@ -2,6 +2,8 @@ package com.basecamp.fizzy
 
 import com.basecamp.fizzy.http.ETagCache
 import com.basecamp.fizzy.http.FizzyHttpClient
+import com.basecamp.fizzy.http.NO_ENGINE_UPLOAD_MESSAGE
+import com.basecamp.fizzy.http.defaultEngineAvailable
 import com.basecamp.fizzy.http.defaultHttpClient
 import com.basecamp.fizzy.http.materializerClient
 import io.ktor.client.*
@@ -151,8 +153,11 @@ private object ExecutorOwnsAuth : AuthStrategy {
     }
 }
 
-/** Returns true if the URL points to localhost (for dev/test). */
-private fun isLocalhost(url: String): Boolean {
+/**
+ * Returns true if the URL points to localhost (for dev/test): the client's
+ * plain-HTTP policy, for its base URL and for an upload's storage URL alike.
+ */
+internal fun isLocalhost(url: String): Boolean {
     val hostStart = url.indexOf("://")
     if (hostStart < 0) return false
     val afterScheme = hostStart + 3
@@ -259,6 +264,59 @@ class FizzyClient internal constructor(
     private fun releaseCallersWrapper(wrapper: HttpClient) {
         if (wrapper.engine is HttpClientEngineBase) {
             (wrapper.coroutineContext[Job] as? CompletableJob)?.complete()
+        }
+    }
+
+    /**
+     * Refuses an upload whose storage PUT could not be sent, before anything is
+     * staged: under an app executor the PUT runs on the classpath's engine, and
+     * there may be none.
+     */
+    internal fun requireStorageTransport() {
+        if (httpClient.executor != null && !defaultEngineAvailable()) throw FizzyException.Usage(NO_ENGINE_UPLOAD_MESSAGE)
+    }
+
+    /**
+     * The storage PUT's client under an app executor: the classpath's engine,
+     * built on first use and closed by [close]. The executor never sends the
+     * PUT, whose URL is the storage service's and whose credential is the URL.
+     */
+    private val storageClientDelegate = lazy {
+        requireStorageTransport()
+        defaultHttpClient { configureStorageClient() }
+    }
+
+    /**
+     * Runs [block] on the upload storage hop's client: the engine alone, with
+     * no plugin of the caller's (an auth plugin, a cookie jar, default headers
+     * would add their credential), no redirect following, and no transformers
+     * (no Accept-Charset). On the SDK's own stack that is this client's engine
+     * (the caller's, for an [HttpClient] or engine they passed), in a client
+     * built for the upload and released after, which leaves the engine open.
+     * Under an app executor it is the classpath's engine.
+     */
+    internal suspend fun <T> withStorageClient(block: suspend (HttpClient) -> T): T {
+        if (httpClient.executor != null) return block(storageClientDelegate.value)
+        val client = HttpClient(httpClient.httpClient.engine) { configureStorageClient() }
+        try {
+            return block(client)
+        } finally {
+            client.close()
+        }
+    }
+
+    /**
+     * Connect and socket timeouts from the configured timeout, and no
+     * whole-request budget: a large file takes as long as it takes to send,
+     * while a stalled connection still fails.
+     */
+    private fun HttpClientConfig<*>.configureStorageClient() {
+        expectSuccess = false
+        followRedirects = false
+        useDefaultTransformers = false
+        install(HttpTimeout) {
+            connectTimeoutMillis = config.timeout.inWholeMilliseconds
+            socketTimeoutMillis = config.timeout.inWholeMilliseconds
         }
     }
 
@@ -446,6 +504,7 @@ class FizzyClient internal constructor(
      */
     fun close() {
         httpClient.closeStore()
+        if (storageClientDelegate.isInitialized()) storageClientDelegate.value.close()
         // Not close() on the wrapper around a caller's client: Ktor's config{}
         // carries the original's engine ownership and plugin configuration.
         if (ownsHttpClient) {

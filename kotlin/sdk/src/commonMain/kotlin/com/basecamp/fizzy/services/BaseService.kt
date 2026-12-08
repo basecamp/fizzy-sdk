@@ -35,7 +35,8 @@ import kotlinx.serialization.json.jsonPrimitive
  * ```
  */
 abstract class BaseService(
-    private val accountClient: AccountClient,
+    /** The client this service calls through; internal, for the hand-written composites on generated services (Uploads.kt). */
+    internal val accountClient: AccountClient,
 ) {
     private val http: FizzyHttpClient get() = accountClient.httpClient
     private val hooks: FizzyHooks get() = accountClient.parent.hooks
