@@ -83,6 +83,12 @@ final class ScriptedTransport: Transport, @unchecked Sendable {
     private let responses: [MockResponse]
     /// Each response's headers with `{{foreignOrigin}}` resolved.
     private let headers: [[String: String]]
+    /// Each response's body with `{{origin}}` and `{{foreignOrigin}}`
+    /// resolved in every string value.
+    private let bodies: [JSON?]
+    /// Every `direct_upload.url` the queue answers with, resolved: where an
+    /// upload's storage hop goes (README "Uploads").
+    let storageURLs: Set<String>
     private let foreignURL = URL(string: ScriptedTransport.foreignOrigin)!
     /// When any fixture response carries a Link header the SDK may paginate
     /// past the scripted queue; answer the overflow with an empty terminal page
@@ -94,8 +100,18 @@ final class ScriptedTransport: Transport, @unchecked Sendable {
 
     /// Throws `UnrecognisedHeaderToken` when a response header carries a
     /// `{{` other than `{{foreignOrigin}}`: a fixture error the case fails on.
-    init(responses: [MockResponse]) throws {
+    init(responses: [MockResponse], origin: String) throws {
         self.responses = responses
+        let bodies = try responses.map { mock in
+            try mock.body.map { try resolveBodyTokens($0, origin: origin, foreignOrigin: ScriptedTransport.foreignOrigin) }
+        }
+        self.bodies = bodies
+        self.storageURLs = Set(bodies.compactMap { body -> String? in
+            guard case .object(let object)? = body, case .object(let upload)? = object["direct_upload"],
+                  case .string(let url)? = upload["url"], !url.isEmpty
+            else { return nil }
+            return url
+        })
         self.pagesPastTheQueue = responses.contains(where: \.hasLinkHeader)
         self.headers = try responses.map { mock in
             try mock.allHeaders.reduce(into: [String: String]()) { resolved, header in
@@ -126,6 +142,17 @@ final class ScriptedTransport: Transport, @unchecked Sendable {
 
     func data(for request: URLRequest) async throws -> (Data, URLResponse) {
         try await serve(request)
+    }
+
+    /// An upload's storage hop comes here too, so the queue answers it in
+    /// order and it is recorded like any request. Nothing is added to it on
+    /// the way: what the SDK hands its storage transport is what's recorded.
+    var storageTransport: any Transport { self }
+
+    /// Whether a recorded request is an upload's storage hop: sent to a
+    /// `direct_upload.url` the queue answered with.
+    func isStorageHop(_ request: CapturedRequest) -> Bool {
+        request.request.url.map { storageURLs.contains($0.absoluteString) } ?? false
     }
 
     /// The probe seam: standing in for an app's transport, it reads the
@@ -188,7 +215,7 @@ final class ScriptedTransport: Transport, @unchecked Sendable {
         }
 
         let body: Data
-        if let fixtureBody = mock.body, fixtureBody != .null {
+        if let fixtureBody = bodies[index], fixtureBody != .null {
             body = try fixtureBody.serialized()
         } else {
             body = Data()
@@ -200,5 +227,34 @@ final class ScriptedTransport: Transport, @unchecked Sendable {
             url: url, statusCode: mock.status ?? 200,
             httpVersion: "HTTP/1.1", headerFields: headerFields)!
         return (body, response)
+    }
+}
+
+/// A mock body with `{{origin}}` (the client's base URL origin) and
+/// `{{foreignOrigin}}` replaced in every string value. Any other `{{` left in
+/// a string is a fixture error the case fails on.
+func resolveBodyTokens(_ json: JSON, origin: String, foreignOrigin: String) throws -> JSON {
+    switch json {
+    case .string(let value):
+        let resolved = value
+            .replacingOccurrences(of: "{{origin}}", with: origin)
+            .replacingOccurrences(of: "{{foreignOrigin}}", with: foreignOrigin)
+        if resolved.contains("{{") {
+            throw UnrecognisedBodyToken(value: value)
+        }
+        return .string(resolved)
+    case .array(let items):
+        return .array(try items.map { try resolveBodyTokens($0, origin: origin, foreignOrigin: foreignOrigin) })
+    case .object(let object):
+        return .object(try object.mapValues { try resolveBodyTokens($0, origin: origin, foreignOrigin: foreignOrigin) })
+    default:
+        return json
+    }
+}
+
+struct UnrecognisedBodyToken: Error, CustomStringConvertible {
+    let value: String
+    var description: String {
+        "mock body string \"\(value)\" carries a {{ token other than {{origin}} or {{foreignOrigin}}"
     }
 }
