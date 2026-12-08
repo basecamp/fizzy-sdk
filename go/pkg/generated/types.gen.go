@@ -1129,7 +1129,7 @@ type ListCardsParams struct {
 	CardIds     []string `form:"card_ids[],omitempty" json:"card_ids[],omitempty"`
 	ColumnIds   []string `form:"column_ids[],omitempty" json:"column_ids[],omitempty"`
 
-	// IndexedBy Which cards to list. Only published cards are ever listed, and every index but "not_now" leaves out cards postponed to Not Now (unless card_ids names them). "all" (default): open cards. "maybe": open cards awaiting triage (in no column). "closed": closed cards. "not_now": open cards postponed to Not Now, always most recently active first (sorted_by has no effect). "stalled", "postponing_soon" and "golden": those open cards. "draft" lists nothing, since drafts are never listed. Any other value lists the same cards as "all".
+	// IndexedBy Which cards to list. Only published cards are ever listed. Every index but "not_now" leaves out cards postponed to Not Now, and closed cards are left out unless "closed", closure or closer_ids asks for them; cards card_ids names are kept whatever their state. "all" (default): open cards. "maybe": open cards awaiting triage (in no column). "closed": closed cards. "not_now": open cards postponed to Not Now, always most recently active first (sorted_by has no effect). "stalled", "postponing_soon" and "golden": those open cards. "draft" lists nothing, since drafts are never listed. Any other value lists the same cards as "all".
 	IndexedBy string `form:"indexed_by,omitempty" json:"indexed_by,omitempty"`
 
 	// SortedBy "latest" (default, most recently active first), "newest" or "oldest" (by creation). Any other value sorts as "latest".
