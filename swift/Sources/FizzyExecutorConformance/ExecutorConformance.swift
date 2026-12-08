@@ -80,7 +80,7 @@ public enum ExecutorConformance {
 
     @Sendable static func route(_ request: LoopbackServer.Request) -> LoopbackServer.Reply {
         // RFC 9111 §5.2.1.7: nothing is stored here, so only-if-cached is a 504.
-        if let cacheControl = request.header("Cache-Control"),
+        if let cacheControl = request.combined("Cache-Control"),
            cacheControl.lowercased().contains("only-if-cached") {
             return .respond(status: 504, headers: [], body: Data())
         }
@@ -452,7 +452,7 @@ private struct Suite {
     /// only-if-cached directive (comma-separated, case-insensitive).
     func arrivedWithoutOnlyIfCached(path: String) -> [String] {
         server.requests.filter { $0.path == path }.compactMap { seen in
-            let directives = (seen.header("Cache-Control") ?? "").split(separator: ",")
+            let directives = (seen.combined("Cache-Control") ?? "").split(separator: ",")
             let carried = directives.contains {
                 $0.trimmingCharacters(in: .whitespaces).caseInsensitiveCompare("only-if-cached") == .orderedSame
             }

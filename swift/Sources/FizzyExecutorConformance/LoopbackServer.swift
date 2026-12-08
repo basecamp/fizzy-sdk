@@ -23,6 +23,13 @@ final class LoopbackServer: @unchecked Sendable {
             headers.first { $0.name.caseInsensitiveCompare(name) == .orderedSame }?.value
         }
 
+        /// Every line of a list-valued header, joined with commas as RFC 9110
+        /// §5.3 combines them: a directive may arrive on any of them.
+        func combined(_ name: String) -> String? {
+            let values = headers.filter { $0.name.caseInsensitiveCompare(name) == .orderedSame }.map(\.value)
+            return values.isEmpty ? nil : values.joined(separator: ", ")
+        }
+
         var path: String { String(target.split(separator: "?", maxSplits: 1).first ?? "") }
     }
 

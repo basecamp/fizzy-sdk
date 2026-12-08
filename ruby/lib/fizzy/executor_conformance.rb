@@ -521,7 +521,9 @@ module Fizzy
           name, value = header.chomp("\r\n").split(":", 2)
           name = name.strip.downcase
           lines << [ name, value.to_s.strip ]
-          headers[name] = value.to_s.strip
+          # Repeated lines combine with commas (RFC 9110 §5.3), so a directive
+          # on any Cache-Control line counts.
+          headers[name] = [ headers[name], value.to_s.strip ].compact.join(", ")
         end
         socket.write("HTTP/1.1 100 Continue\r\n\r\n") if headers["expect"]&.casecmp?("100-continue")
         { method: method, target: target, headers: headers, header_lines: lines, body: read_body(socket, headers) }

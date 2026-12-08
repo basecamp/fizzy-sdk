@@ -434,12 +434,20 @@ func TestExecutorConformance_CatchesExecutorsThatLookRight(t *testing.T) {
 		name     string
 		executor fizzy.Executor
 		fails    string
-		says     string
+		// says holds every failure the case must report: one per half
+		// where the executor breaks both, so each half's check is held.
+		says []string
 	}{
-		{"strips only-if-cached and reports a miss", cacheStrippingExecutor{defaultExecutor()}, executortest.CaseCacheMiss, "reached the server without only-if-cached"},
-		{"returns on cancel but leaves the send running", detachedExecutor{defaultExecutor(), &detachedSends}, executortest.CaseCancellation, "cancelling the call left the request open at the server"},
-		{"sends a streamed body twice", doubleSendingExecutor{defaultExecutor()}, executortest.CaseStreamingBody, "the upload reached the server 2 times, not once"},
-		{"drops a client's 429 Retry-After", retryAfterDroppingExecutor{defaultExecutor()}, executortest.CaseStatusesPassThrough, "429: the client's request hooks saw RetryAfter 0, want 7"},
+		{"strips only-if-cached and reports a miss", cacheStrippingExecutor{defaultExecutor()}, executortest.CaseCacheMiss, []string{
+			"Execute: /999/boards.json?never=fetched reached the server without only-if-cached",
+			"client: /999/boards.json reached the server without only-if-cached",
+		}},
+		{"returns on cancel but leaves the send running", detachedExecutor{defaultExecutor(), &detachedSends}, executortest.CaseCancellation, []string{
+			"Execute: cancelling the call left the request open at the server",
+			"client: cancelling the call left the request open at the server",
+		}},
+		{"sends a streamed body twice", doubleSendingExecutor{defaultExecutor()}, executortest.CaseStreamingBody, []string{"the upload reached the server 2 times, not once"}},
+		{"drops a client's 429 Retry-After", retryAfterDroppingExecutor{defaultExecutor()}, executortest.CaseStatusesPassThrough, []string{"429: the client's request hooks saw RetryAfter 0, want 7"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -449,8 +457,10 @@ func TestExecutorConformance_CatchesExecutorsThatLookRight(t *testing.T) {
 			if !ok || c.Passed {
 				t.Fatalf("case %s passed for a broken executor:\n%s", tc.fails, report.String())
 			}
-			if !strings.Contains(strings.Join(c.Failures, "\n"), tc.says) {
-				t.Fatalf("case %s failed without saying %q:\n%s", tc.fails, tc.says, report.String())
+			for _, says := range tc.says {
+				if !strings.Contains(strings.Join(c.Failures, "\n"), says) {
+					t.Fatalf("case %s failed without saying %q:\n%s", tc.fails, says, report.String())
+				}
 			}
 			for _, other := range report.Cases {
 				if other.Name != tc.fails && !other.Passed {

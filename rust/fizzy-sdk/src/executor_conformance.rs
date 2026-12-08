@@ -536,11 +536,13 @@ async fn cache_miss(
             failures.push(format!("{path} reached the origin {} times", arrived.len()));
         }
         for seen in arrived {
-            let carried = seen.header("cache-control").is_some_and(|value| {
-                value
-                    .split(',')
-                    .any(|directive| directive.trim().eq_ignore_ascii_case("only-if-cached"))
-            });
+            // Any Cache-Control line may carry it: repeated lines combine (RFC 9110 §5.3).
+            let carried = seen
+                .headers
+                .iter()
+                .filter(|(name, _)| name.eq_ignore_ascii_case("cache-control"))
+                .flat_map(|(_, value)| value.split(','))
+                .any(|directive| directive.trim().eq_ignore_ascii_case("only-if-cached"));
             if !carried {
                 failures.push(format!("{path} reached the origin without only-if-cached"));
             }
