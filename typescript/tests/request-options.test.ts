@@ -999,6 +999,20 @@ describe("a relative next link on a response with no url, after the path moved",
       expect(t.sent).toEqual([`${BASE_URL}/moved/boards.json`, `${BASE_URL}/moved/boards.json?page=2`]);
     });
 
+    it(`a walk follows it from where a redirect moved a later page (${kind})`, async () => {
+      const t = transport({
+        "/999/boards.json": () => Response.json([board(1)], { headers: { Link: '<?page=2>; rel="next"' } }),
+        "/999/boards.json?page=2": () => new Response(null, { status: 302, headers: { Location: `${moved}?page=2` } }),
+        [`${moved}?page=2`]: () => Response.json([board(2)], { headers: { Link: '<?page=3>; rel="next"' } }),
+        [`${moved}?page=3`]: () => Response.json([board(3)]),
+      }, built);
+      const client = createFizzyClient({ accessToken: "t", baseUrl: BASE_URL, fetch: t.fetch, enableRetry: false });
+      expect((await client.boards.list()).map((b) => b.id)).toEqual(["1", "2", "3"]);
+      expect(t.sent).toEqual([
+        `${BASE_URL}/boards.json`, `${BASE_URL}/boards.json?page=2`, `${ORIGIN}${moved}?page=2`, `${ORIGIN}${moved}?page=3`,
+      ]);
+    });
+
     it(`a page read returns the continuation where a redirect moved it (${kind})`, async () => {
       const t = transport(redirected, built);
       const client = createFizzyClient({ accessToken: "t", baseUrl: BASE_URL, fetch: t.fetch, enableRetry: false });
