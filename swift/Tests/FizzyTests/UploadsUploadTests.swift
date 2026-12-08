@@ -1005,6 +1005,33 @@ struct UploadsWireTests {
         #expect(log.values == [4, 10])
     }
 
+    @Test("a partial report of the finished attempt, after finish(), is dropped")
+    func partialAfterTotalIsDropped() {
+        let log = ProgressLog()
+        let progress = StorageProgress({ log.add($0, $1) }, total: 10)
+        progress.sent(10, attempt: 1)
+        progress.finish()
+        progress.sent(7, attempt: 1)
+        #expect(log.values == [10])
+    }
+
+    @Test("a client or executor over URLSessionTransport(session:) builds no storage session until an upload sends")
+    func storageSessionIsLazy() async throws {
+        let server = try Self.server()
+        defer { server.stop() }
+        let transport = URLSessionTransport(session: URLSession(configuration: .ephemeral))
+        let derived = try #require(transport.derivedStorage)
+        let config = FizzyConfig(baseURL: server.baseURL, enableRetry: false)
+        let client = FizzyClient(
+            tokenProvider: StaticTokenProvider("t"), userAgent: "wire/1.0", config: config, transport: transport)
+        let executor = DefaultExecutor(accessToken: "t", userAgent: "wire/1.0", config: config, transport: transport)
+        _ = try FizzyClient(executor: executor, userAgent: "wire/1.0", config: config)
+        _ = client.uploads
+        #expect(!derived.isBuilt)
+        _ = try await client.uploads.upload(accountId: "999", .data(UploadsUploadTests.hello), filename: "a.txt")
+        #expect(derived.isBuilt)
+    }
+
     @Test("a session's default headers and cookies don't reach the PUT through URLSessionTransport(session:)")
     func derivedSession() async throws {
         let server = try Self.server()

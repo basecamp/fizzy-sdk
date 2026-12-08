@@ -25,7 +25,13 @@ package final class HTTPClient: Sendable {
     /// The transport an upload's storage hop rides: the one named at
     /// construction, else the API transport's `Transport/storageTransport`.
     /// Never the API transport itself, the auth strategy or an app executor.
-    package let storageTransport: any Transport
+    /// Read when an upload sends, not at construction: a
+    /// `URLSessionTransport(session:)` builds its storage session on first
+    /// read, so a client that never uploads builds none.
+    package var storageTransport: any Transport {
+        namedStorageTransport ?? transport.storageTransport
+    }
+    private let namedStorageTransport: (any Transport)?
 
     private static let maxJitterMs: UInt64 = 100
     private static let defaultBaseDelayMs: UInt64 = 1_000
@@ -42,7 +48,7 @@ package final class HTTPClient: Sendable {
         appExecutor: (any RequestExecutor)? = nil,
         storageTransport: (any Transport)? = nil
     ) {
-        self.storageTransport = storageTransport ?? transport.storageTransport
+        self.namedStorageTransport = storageTransport
         self.transport = transport
         self.authStrategy = authStrategy
         self.config = config

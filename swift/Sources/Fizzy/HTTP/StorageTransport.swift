@@ -109,6 +109,9 @@ final class DerivedStorageTransport: @unchecked Sendable {
 
     init(from base: URLSession) { self.base = base }
 
+    /// Whether the session has been built: false until an upload first sends.
+    var isBuilt: Bool { lock.withLock { built != nil } }
+
     var transport: StorageTransport {
         lock.withLock {
             if let built { return built }
