@@ -153,7 +153,10 @@ jobs:
           java-version: '17'
       - uses: gradle/actions/setup-gradle@9c971963bec38e04b3d30dcc455b5382be2fdbfb # v6.3.0
       - name: Build
-        run: cd kotlin && ./gradlew :fizzy-sdk:compileKotlinJvm
+        run: cd kotlin && ./gradlew :fizzy-sdk:compileKotlinJvm :fizzy-sdk-cio:compileKotlinJvm
+      - name: Test
+        # check carries the engine guards: jvmTestNoEngine and checkNoBundledEngine.
+        run: cd kotlin && ./gradlew :fizzy-sdk:check :fizzy-sdk-cio:check
       - name: Check service drift
         run: ./scripts/check-kotlin-service-drift.sh
       - name: Check service freshness

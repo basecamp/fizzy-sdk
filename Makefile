@@ -280,11 +280,11 @@ kt-generate-services:
 
 kt-build:
 	@echo "==> Building Kotlin SDK..."
-	cd kotlin && ./gradlew :fizzy-sdk:build
+	cd kotlin && ./gradlew :fizzy-sdk:build :fizzy-sdk-cio:build
 
 kt-test:
 	@echo "==> Running Kotlin tests..."
-	cd kotlin && ./gradlew :fizzy-sdk:check :generator:test
+	cd kotlin && ./gradlew :fizzy-sdk:check :fizzy-sdk-cio:check :generator:test
 
 kt-check: kt-test
 	@echo "==> Kotlin SDK checks passed"
