@@ -226,28 +226,33 @@ module Fizzy
       end
     end
 
-    # A reader over an opened body that yields exactly +length+ bytes, for the
-    # upload's storage PUT, whose Content-Length is the size its create
-    # declared: Net::HTTP copies a body_stream to its end whatever the header
-    # says, so a source that grew since it was hashed would put bytes past the
-    # request on the wire. A source that ends short, or still has bytes at
-    # +length+, raises {LengthMismatch} instead. Reports progress as
-    # {ProgressReader} does.
+    # A reader over an opened body that yields exactly +length+ bytes whose
+    # MD5 is +checksum+, for the upload's storage PUT. Its Content-Length is
+    # the size the create declared, and Net::HTTP copies a body_stream to its
+    # end whatever the header says, so a source that grew would put bytes past
+    # the request on the wire; and a resend reopens the source, which may have
+    # changed at the same length. So it hashes what it yields, and holds back
+    # the chunk that would complete the body until the source is at its end
+    # and everything read hashes to +checksum+: a changed source raises
+    # {SourceChanged} with the request still short, and storage never takes
+    # it. Reports progress as {ProgressReader} does.
     # @api private
     class ExactReader
-      # The source's length differs from the one it was hashed at.
-      class LengthMismatch < StandardError; end
+      # The source differs from the bytes it was hashed at.
+      class SourceChanged < StandardError; end
 
-      def initialize(io, length:, on_progress:)
+      def initialize(io, length:, checksum:, on_progress:)
         @io = io
         @length = length
+        @checksum = checksum
         @on_progress = on_progress
+        @md5 = ContentMD5.new
         @sent = 0
       end
 
       def read(length = nil, outbuf = nil)
         remaining = @length - @sent
-        chunk = remaining.zero? ? at_end : next_chunk(length.nil? ? remaining : [ length, remaining ].min)
+        chunk = remaining.zero? ? nil : next_chunk(length.nil? ? remaining : [ length, remaining ].min)
         if chunk.nil?
           outbuf&.clear
           length.nil? || length.zero? ? "".b : nil
@@ -269,21 +274,23 @@ module Fizzy
 
       private
 
-      # At +length+: the source must be at its end too.
-      def at_end
-        extra = @io.read(1)
-        raise LengthMismatch, "is longer" unless extra.nil? || extra.empty?
-
-        nil
-      end
-
       def next_chunk(want)
-        chunk = want.zero? ? "".b : @io.read(want)
-        raise LengthMismatch, "is shorter" if want.positive? && (chunk.nil? || chunk.empty?)
+        chunk = want.zero? ? "".b : @io.read(want).to_s.b
+        raise SourceChanged, "is shorter" if want.positive? && chunk.empty?
 
+        @md5 << chunk
+        verify_complete if @sent + chunk.bytesize == @length
         @sent += chunk.bytesize
         @on_progress&.call(@sent, @length) unless chunk.empty?
         chunk
+      end
+
+      # Before the last chunk goes out: the source ends here, and every byte
+      # read hashes to the checksum the create declared.
+      def verify_complete
+        extra = @io.read(1)
+        raise SourceChanged, "is longer" unless extra.nil? || extra.empty?
+        raise SourceChanged, "has changed" unless @md5.base64digest == @checksum
       end
     end
   end
