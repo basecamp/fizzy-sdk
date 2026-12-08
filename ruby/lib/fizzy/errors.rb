@@ -342,7 +342,7 @@ module Fizzy
   # @param body [String, nil]
   # @return [String, nil]
   def self.parse_error_message(body)
-    return nil if body.nil? || body.empty?
+    return nil unless body.is_a?(String) && !body.empty?
 
     # Guard against oversized error bodies before parsing
     Fizzy::Security.check_body_size!(body, Fizzy::Security::MAX_ERROR_BODY_BYTES, "Error")
@@ -360,10 +360,13 @@ module Fizzy
   # (Fizzy's docs/api/README.md, "Error Responses"). The error keeps the body
   # for a caller that wants the fields themselves; see {.validation_message}
   # for its message.
-  # @param body [String, nil]
+  # A body a caller's Faraday middleware already parsed (conn.response :json)
+  # arrives as a Hash or Array, and is kept as its JSON.
+  # @param body [String, Hash, Array, nil]
   # @return [ValidationError]
   def self.validation_error(body)
-    kept = body if body.is_a?(String) && !body.empty? && body.bytesize <= Fizzy::Security::MAX_ERROR_BODY_BYTES
+    text = body.is_a?(Hash) || body.is_a?(Array) ? JSON.generate(body) : body
+    kept = text if text.is_a?(String) && !text.empty? && text.bytesize <= Fizzy::Security::MAX_ERROR_BODY_BYTES
     ValidationError.new(Fizzy::Security.truncate(validation_message(kept)), http_status: 422, body: kept)
   end
 

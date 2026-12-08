@@ -55,7 +55,9 @@ The 422's response body is kept on the error for a caller that wants the fields 
   used to raise `NoMethodError`; it is now a `ValidationError`, and a 400 takes the other
   key's string, or its default message.
 - **Kotlin.** `FizzyException.Validation.body`, a new last constructor parameter with a
-  default; `@JvmOverloads` keeps the old JVM constructors. `FizzyException.fromHttpStatus(422)`
+  default, so Kotlin and Java source still compiles (`@JvmOverloads` keeps the explicit
+  JVM constructors); code compiled against an older SDK that leaned on a default argument
+  must be recompiled. `FizzyException.fromHttpStatus(422)`
   with no message now says `Validation failed`, not `Request failed (HTTP 422)`. A 422 whose body had both strings used to take
   `message` over `error`; `error` now wins.
 - **Swift.** `FizzyError.body`, backed by a new last associated value on

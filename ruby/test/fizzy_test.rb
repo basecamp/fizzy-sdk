@@ -275,6 +275,12 @@ class FizzyErrorFromResponseTest < Minitest::Test
     assert_nil Fizzy.error_from_response(400, body).body
   end
 
+  def test_422_validation_reads_a_body_faraday_middleware_parsed
+    e = Fizzy.error_from_response(422, { "title" => [ "is too short" ] })
+    assert_equal "title: is too short", e.message
+    assert_equal '{"title":["is too short"]}', e.body
+  end
+
   def test_422_validation_message_is_truncated
     e = Fizzy.error_from_response(422, { title: [ "x" * 1000 ] }.to_json)
     assert_operator e.message.bytesize, :<=, Fizzy::Security::MAX_ERROR_MESSAGE_BYTES
