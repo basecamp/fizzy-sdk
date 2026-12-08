@@ -73,9 +73,10 @@ class DefaultExecutorStackTest {
         body: RequestBody? = null,
         policy: RetryPolicy = RetryPolicy.OPERATION_DEFAULT,
         url: String = "$base$path",
+        options: RequestOptions = RequestOptions.Default,
     ) = ExecutorRequest(
         OperationInfo(service = "Boards", operation = "ListBoards", resourceType = "board", isMutation = false),
-        method, url, headers, body, true, RequestOptions.Default, policy,
+        method, url, headers, body, true, options, policy,
     )
 
     // -- The request's retry policy and backoff curve --
@@ -127,6 +128,84 @@ class DefaultExecutorStackTest {
         }
         assertEquals(504, response.status)
         assertEquals(1, sent.size)
+    }
+
+    // -- A policy in the options with no Cache-Control in the headers is sent as its directive --
+
+    private val cacheOnly = RequestOptions.with(CachePolicy.Key, CachePolicy.CacheOnly)
+    private val networkOnly = RequestOptions.with(CachePolicy.Key, CachePolicy.NetworkOnly)
+
+    @Test
+    fun aCacheOnlyPolicyWithoutItsHeaderIsSentOnlyIfCachedOnceAndThe504Returned() = runTest {
+        val sent = mutableListOf<HttpRequestData>()
+        val policy = RetryPolicy(3, setOf(504), 1, RetryPolicy.Backoff.Constant)
+        val response = stack(sent = sent) { respond("", HttpStatusCode.GatewayTimeout, json) }.use {
+            it.execute(request(options = cacheOnly, policy = policy))
+        }
+        assertEquals(504, response.status)
+        assertEquals(listOf("only-if-cached"), sent.map { it.headers[HttpHeaders.CacheControl] })
+    }
+
+    @Test
+    fun aConfigureThatReplacesTheDirectiveIsRetriedAndThe504Returned() = runTest {
+        val sent = mutableListOf<HttpRequestData>()
+        val policy = RetryPolicy(3, setOf(504), 1, RetryPolicy.Backoff.Constant)
+        val options = RequestOptions(configure = { headers[HttpHeaders.CacheControl] = "no-cache" })
+            .with(CachePolicy.Key, CachePolicy.CacheOnly)
+        val response = stack(sent = sent) { respond("", HttpStatusCode.GatewayTimeout, json) }.use {
+            it.execute(request(options = options, policy = policy))
+        }
+        assertEquals(504, response.status)
+        assertEquals(listOf("no-cache", "no-cache", "no-cache"), sent.map { it.headers[HttpHeaders.CacheControl] })
+    }
+
+    @Test
+    fun aNetworkOnlyPolicyWithoutItsHeaderIsSentNoCache() = runTest {
+        val sent = mutableListOf<HttpRequestData>()
+        stack(sent = sent) { respond("[]", HttpStatusCode.OK, json) }.use { it.execute(request(options = networkOnly)) }
+        assertEquals("no-cache", sent.single().headers[HttpHeaders.CacheControl])
+    }
+
+    @Test
+    fun aCacheControlTheRequestCarriesWinsOverItsPolicy() = runTest {
+        val sent = mutableListOf<HttpRequestData>()
+        val response = stack(sent = sent) { respond("", HttpStatusCode.GatewayTimeout, json) }.use {
+            it.execute(request(options = cacheOnly, headers = headersOf(HttpHeaders.CacheControl, "max-age=0"), policy = RetryPolicy(1, setOf(504), 1, RetryPolicy.Backoff.Constant)))
+        }
+        assertEquals(504, response.status)
+        assertEquals(listOf("max-age=0"), sent.single().headers.getAll(HttpHeaders.CacheControl))
+    }
+
+    @Test
+    fun aWriteWhosePolicyIsCacheOnlyIsSentWithoutADirective() = runTest {
+        val sent = mutableListOf<HttpRequestData>()
+        val r = request(options = cacheOnly)
+        val post = ExecutorRequest(r.operation, HttpMethod.Post, r.url, r.headers, null, false, r.requestOptions, r.retryPolicy)
+        stack(sent = sent) { respond("{}", HttpStatusCode.OK, json) }.use { it.execute(post) }
+        assertNull(sent.single().headers[HttpHeaders.CacheControl])
+    }
+
+    @Test
+    fun aWrapperThatMakesAReadCacheOnlyOwnsTheClassificationOfItsDirective() = runTest {
+        val sent = mutableListOf<HttpRequestData>()
+        val stack = stack(sent = sent) { respond("", HttpStatusCode.GatewayTimeout, json) }
+        val wrapper = object : RequestExecutor {
+            override suspend fun execute(request: ExecutorRequest) = stack.execute(ExecutorRequest(
+                request.operation, request.method, request.url,
+                Headers.build { request.headers.forEach { n, v -> if (!n.equals(HttpHeaders.CacheControl, true)) appendAll(n, v) } },
+                request.body, request.idempotent, request.requestOptions.with(CachePolicy.Key, CachePolicy.CacheOnly), request.retryPolicy,
+            ))
+        }
+        val client = FizzyClient { accessToken("t"); baseUrl = base; executor = wrapper }
+        // The client classifies the 504 from the request it built (no-cache):
+        // a gateway error, sent once, since an app executor is never resent.
+        val e = assertFailsWith<FizzyException> {
+            client.forAccount("12345").boards.list(requestOptions = networkOnly)
+        }
+        assertFalse(e is FizzyException.CacheMiss)
+        assertEquals(504, e.httpStatus)
+        assertEquals(listOf("only-if-cached"), sent.map { it.headers[HttpHeaders.CacheControl] })
+        stack.close()
     }
 
     @Test

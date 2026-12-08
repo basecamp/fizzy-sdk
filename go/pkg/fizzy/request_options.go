@@ -41,6 +41,63 @@ type RequestOptions struct {
 	// ETag cache off for that request (no lookup, no validator, nothing
 	// stored): a caller If-None-Match, and its 304, are the caller's.
 	Header http.Header
+	// CachePolicy is the SDK-owned cache policy for the call's GETs
+	// (basecamp-sdk SPEC §13 "Cache Policy and Reactive Reads"); the zero value
+	// is Default, and so is any value not declared below. It is not a caller
+	// header: the directive it sets is the SDK's, so it does not turn the ETag
+	// cache off, and a Cache-Control in Header still wins.
+	CachePolicy CachePolicy
+}
+
+// CachePolicy is how a read uses what is stored, one request wide, with the
+// meaning of the matching HTTP request directive (RFC 9111 §5.2.1).
+type CachePolicy int
+
+const (
+	// CachePolicyDefault revalidates: the ETag cache sends its validator and
+	// answers a 304 from what it holds. No directive is sent.
+	CachePolicyDefault CachePolicy = iota
+	// CachePolicyCacheOnly answers from the ETag cache without sending
+	// anything, and is a cache_miss error when it holds nothing (or steps
+	// aside for a caller header). Without the cache, or under an executor,
+	// the request carries Cache-Control: only-if-cached.
+	CachePolicyCacheOnly
+	// CachePolicyNetworkOnly goes to the origin before using anything
+	// stored: Cache-Control: no-cache, with the cache's validator, so a 304
+	// confirms what is stored; the answer is stored.
+	CachePolicyNetworkOnly
+)
+
+// cachePolicyOf is the policy req is sent under: the call's on a GET, and
+// Default on any other method (basecamp-sdk SPEC §13: the policy has no
+// effect off a GET).
+func cachePolicyOf(req *http.Request) CachePolicy {
+	if req.Method != http.MethodGet {
+		return CachePolicyDefault
+	}
+	opts, _ := req.Context().Value(requestOptionsKey{}).(RequestOptions)
+	return opts.CachePolicy.normalize()
+}
+
+// setCachePolicyHeader sets the directive req's policy means. It runs before
+// the caller's headers, so a caller's own Cache-Control wins.
+func setCachePolicyHeader(req *http.Request) {
+	switch cachePolicyOf(req) {
+	case CachePolicyCacheOnly:
+		req.Header.Set("Cache-Control", "only-if-cached")
+	case CachePolicyNetworkOnly:
+		req.Header.Set("Cache-Control", "no-cache")
+	case CachePolicyDefault:
+	}
+}
+
+// normalize is p, or Default for a value not declared above.
+func (p CachePolicy) normalize() CachePolicy {
+	switch p {
+	case CachePolicyDefault, CachePolicyCacheOnly, CachePolicyNetworkOnly:
+		return p
+	}
+	return CachePolicyDefault
 }
 
 type requestOptionsKey struct{}
@@ -49,7 +106,7 @@ type requestOptionsKey struct{}
 // with it. It replaces any options an outer context carried. The header is
 // copied, so later changes to opts.Header do not reach calls already made.
 func WithRequestOptions(ctx context.Context, opts RequestOptions) context.Context {
-	return context.WithValue(ctx, requestOptionsKey{}, RequestOptions{Header: opts.Header.Clone()})
+	return context.WithValue(ctx, requestOptionsKey{}, RequestOptions{Header: opts.Header.Clone(), CachePolicy: opts.CachePolicy})
 }
 
 // RequestOptionsFromContext returns the options WithRequestOptions attached to
@@ -59,7 +116,7 @@ func RequestOptionsFromContext(ctx context.Context) (RequestOptions, bool) {
 	if !ok {
 		return RequestOptions{}, false
 	}
-	return RequestOptions{Header: opts.Header.Clone()}, true
+	return RequestOptions{Header: opts.Header.Clone(), CachePolicy: opts.CachePolicy}, true
 }
 
 // ownedRequestHeaders are the headers the SDK sets on every request, keyed by

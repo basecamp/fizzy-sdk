@@ -33,7 +33,7 @@ use crate::observability::{
 };
 use crate::operation::{DEFAULT_RETRY_ON, Operation, RetryPolicy};
 use crate::pagination::Page;
-use crate::request_options::{Carried, RequestOptions};
+use crate::request_options::{CachePolicy, Carried, RequestOptions};
 use crate::route::Route;
 use crate::security::{is_localhost, is_same_origin, require_secure_endpoint};
 use crate::version::default_user_agent;
@@ -158,10 +158,10 @@ impl AccountClient {
     ///
     /// // A type the application owns; its transport reads it back from the options.
     /// #[derive(Clone)]
-    /// enum CachePolicy { CacheThenNetwork }
+    /// enum Screen { Home }
     ///
     /// let options = RequestOptions::new()
-    ///     .value(CachePolicy::CacheThenNetwork)
+    ///     .value(Screen::Home)
     ///     .header("X-Request-Tag", "home-screen");
     /// let board = account.with_request_options(options).boards().get("42").await?;
     /// # let _ = board;
@@ -881,17 +881,20 @@ impl Client {
             )
             .await
             .map_err(|error| error.answering_only_if_cached(answered.only_if_cached));
-        self.shared.hooks.on_request_end(
-            &answered.info,
-            &RequestResult {
-                status: Some(status),
-                duration: answered.duration,
-                error: finished.as_ref().err(),
-                from_cache: finished.as_ref().is_ok_and(|response| response.from_cache),
-                retryable: answered.retryable,
-                retry_after: answered.retry_after,
-            },
-        );
+        // A cache-only read the store answered sent nothing, so no request started.
+        if answered.sent {
+            self.shared.hooks.on_request_end(
+                &answered.info,
+                &RequestResult {
+                    status: Some(status),
+                    duration: answered.duration,
+                    error: finished.as_ref().err(),
+                    from_cache: finished.as_ref().is_ok_and(|response| response.from_cache),
+                    retryable: answered.retryable,
+                    retry_after: answered.retry_after,
+                },
+            );
+        }
         finished
     }
 
@@ -926,10 +929,23 @@ impl Client {
         if let Some(body) = &body {
             headers.insert(CONTENT_TYPE, header_value(body.content_type())?);
         }
+        // basecamp-sdk SPEC §13 "Cache Policy and Reactive Reads": the executor sees the
+        // policy as the directive too, under the caller's headers so theirs wins: a raw
+        // call's own `Cache-Control` (`Operation::header`, on above) as `prepare` keeps it,
+        // and a request option's, inserted over it below.
+        policy_directive(operation, &mut headers);
         for (name, value) in caller {
             headers.insert(name.clone(), value.clone());
         }
         let only_if_cached = only_if_cached(&headers);
+        let mut request_options = operation.options.get().cloned().unwrap_or_default();
+        // The policy has no effect off a GET, so a write's executor is not told cache-only
+        // and refuses nothing as a miss.
+        if operation.method != Method::GET
+            && operation.options.cache_policy() != CachePolicy::Default
+        {
+            request_options = request_options.value(CachePolicy::Default);
+        }
         let request = ExecutorRequest {
             operation: operation.info.clone(),
             method: operation.method.clone(),
@@ -937,7 +953,7 @@ impl Client {
             headers,
             body,
             idempotent: operation.idempotent,
-            request_options: operation.options.get().cloned().unwrap_or_default(),
+            request_options,
             skip_auth: operation.skip_auth,
             retry_policy: self.policy_for(operation),
         };
@@ -1124,6 +1140,12 @@ impl Client {
         url: &Url,
         caller: &[(HeaderName, HeaderValue)],
     ) -> Result<Answered, Error> {
+        if self.shared.cache.is_some()
+            && CachePolicy::of(&operation.method, &operation.options) == CachePolicy::CacheOnly
+        {
+            // Boxed: not the common path, and inline it would grow every call's future.
+            return Box::pin(self.answer_from_store(operation, url)).await;
+        }
         let policy = self.policy_for(operation);
         let mut backoff = Backoff {
             attempt: 1,
@@ -1182,7 +1204,7 @@ impl Client {
 
         // Whether the request that drew the answer asked for a cache-only one: the one sent
         // on the final hop, since `configure` runs again on each.
-        let (final_url, response, only_if_cached) = match sent {
+        let (final_url, response, only_if_cached, redirected) = match sent {
             Err(error) => {
                 let again = error.is_retryable() && attempt < policy.attempts;
                 hooks.on_request_end(
@@ -1211,6 +1233,18 @@ impl Client {
             _ => None,
         };
         let too_long = wait.is_some_and(|wait| wait > self.shared.max_retry_after);
+        // Evicted on the status, on every attempt and before the body is read: a 401 whose
+        // body breaks off, or one a retry policy resends, still says the entry is no longer
+        // this credential's to read, and a resend carries no validator of it.
+        if self.evict_on(operation, status, cached.as_ref()).await {
+            *cached = None;
+        }
+        // basecamp-sdk SPEC §17: a redirected answer is neither stored nor answered from the
+        // entry, even one that ends back at the URL it left (its validator was left behind on
+        // the first hop), so a 304 to it never replays the entry.
+        if redirected {
+            *cached = None;
+        }
         if retryable && attempt < policy.attempts && !too_long {
             let cause = Error::from_response(status, &operation.method, response.headers(), &[]);
             hooks.on_request_end(
@@ -1235,6 +1269,7 @@ impl Client {
                 retryable,
                 retry_after,
                 only_if_cached,
+                sent: true,
             })),
             Err(error) => {
                 let (error, retryable) = unread(operation, status, &parts.headers, error);
@@ -1251,6 +1286,43 @@ impl Client {
                     Err(error)
                 }
             }
+        }
+    }
+
+    /// A cache-only read on a client with a response cache (basecamp-sdk SPEC §13 "Cache
+    /// Policy and Reactive Reads"): answered from the stored entry, sending nothing, as the
+    /// 304 that entry would have drawn, so [`Client::finish`] rebuilds it with the entry's
+    /// `Link` and `X-Total-Count`. Nothing stored, or a call the cache steps aside for (a
+    /// caller header, a `configure` hook, no credential to key it by), is `cache_miss`:
+    /// nothing local can answer it. The entry's URL is the request's: an answer that came
+    /// from elsewhere is never stored.
+    async fn answer_from_store(&self, operation: &Operation, url: &Url) -> Result<Answered, Error> {
+        // A call the store steps aside for is a miss whoever asks: decided before the auth
+        // strategy runs, so a failing or fetching one never stands in for it.
+        if self.cacheable(operation).is_none() {
+            return Err(Error::cache_miss());
+        }
+        let mut cached = None;
+        self.prepare(operation, url, &mut cached).await?;
+        match cached {
+            Some((key, entry)) if !entry.etag.is_empty() => Ok(Answered {
+                url: url.clone(),
+                status: StatusCode::NOT_MODIFIED,
+                headers: HeaderMap::new(),
+                body: Bytes::new(),
+                cached: Some((key, entry)),
+                info: RequestInfo {
+                    method: operation.method.clone(),
+                    url: url.clone(),
+                    attempt: 1,
+                },
+                duration: Duration::ZERO,
+                retryable: false,
+                retry_after: None,
+                only_if_cached: true,
+                sent: false,
+            }),
+            _ => Err(Error::cache_miss()),
         }
     }
 
@@ -1340,6 +1412,11 @@ impl Client {
             headers.insert(USER_AGENT, header_value(&self.shared.user_agent)?);
             headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
         }
+        // basecamp-sdk SPEC §13 "Cache Policy and Reactive Reads": the policy's directive,
+        // before the caller's headers, so a caller `Cache-Control` (a raw call's own, or one
+        // handed to the default executor) replaces it. Each retry and redirect hop is built
+        // from this request, so each carries it.
+        policy_directive(operation, headers);
         for (name, value) in &operation.headers {
             headers.append(name.clone(), value.clone());
         }
@@ -1357,18 +1434,25 @@ impl Client {
                 headers.insert(CONTENT_LENGTH, HeaderValue::from(length));
             }
         }
+        let cache = self.cacheable(operation);
+        // What the auth strategy sets is told from what was there before it ran, so every
+        // header it writes keys the cache, whatever its name. A header added below the SDK
+        // (a transport, or an executor wrapper adding one the strategy never set) is not a
+        // credential the SDK sees, and is outside the key by contract (basecamp-sdk SPEC §17).
+        // Boxed, as it is held across the strategy's await: inline it grows every call's future.
+        let unauthenticated = cache.map(|_| Box::new(request.headers().clone()));
         // A request sent without the client's auth strategy carries only the credentials in
         // its own headers: the magic-link flow, signing in before there are any.
         if !operation.skip_auth {
             self.shared.auth.authenticate(&mut request).await?;
         }
 
-        let key = match self.cacheable(operation) {
+        let key = match cache.zip(unauthenticated) {
             None => None,
-            Some(cache) => match credential(request.headers()) {
+            Some((cache, before)) => match sent_identity(operation, &before, request.headers()) {
                 None => None,
-                Some(credential) => {
-                    let key = cache_key(url.as_str(), &credential);
+                Some(identity) => {
+                    let key = cache_key(url.as_str(), &identity);
                     if cached.as_ref().is_none_or(|(held, _)| *held != key) {
                         *cached = self.look_up(cache, &key).await;
                     }
@@ -1415,6 +1499,11 @@ impl Client {
         if operation.no_cache
             || operation.method != Method::GET
             || operation.options.steps_aside_cache()
+            // A raw call's own headers (`Operation::header`) are caller headers too: the
+            // store steps aside for them as for request-option ones (basecamp-sdk SPEC §17).
+            // A default executor's handed headers are the whole request, so only a
+            // conditional of their own does.
+            || (!operation.as_given && !operation.headers.is_empty())
             || (operation.as_given && conditional(&operation.headers))
         {
             None
@@ -1446,7 +1535,7 @@ impl Client {
         mut url: Url,
         (mut base, mut validated): (Outgoing, bool),
         mut request: Request<Bytes>,
-    ) -> Result<(Url, HttpResponse<Body>, bool), Error> {
+    ) -> Result<(Url, HttpResponse<Body>, bool, bool), Error> {
         let mut hops = 0;
         // A default executor's body: a file or stream goes out through `send_stream`, opened
         // afresh for each request that carries it, a redirect that keeps the body included.
@@ -1475,7 +1564,7 @@ impl Client {
             };
             let status = response.status();
             match redirect_target(&url, &response) {
-                None => return Ok((url, response, cache_only)),
+                None => return Ok((url, response, cache_only, hops > 0)),
                 Some(next) => {
                     require_secure_endpoint(&next)?;
                     if !next.username().is_empty() || next.password().is_some() {
@@ -1616,6 +1705,25 @@ impl Client {
         }
     }
 
+    /// Removes the entry a request was keyed to when its answer says the credential no
+    /// longer reads it or the resource is gone: 401, 403, 404 or 410 (basecamp-sdk SPEC §17
+    /// "Cache Algorithm"), wherever the answer came from.
+    async fn evict_on(
+        &self,
+        operation: &Operation,
+        status: StatusCode,
+        cached: Option<&(String, CachedResponse)>,
+    ) -> bool {
+        let evicting = matches!(status.as_u16(), 401 | 403 | 404 | 410);
+        if evicting
+            && let Some((key, _)) = cached
+            && let Some(cache) = self.cacheable(operation)
+        {
+            cache_invalidate(cache, key).await;
+        }
+        evicting
+    }
+
     async fn wait(&self, delay: Duration) {
         let jitter = match u64::try_from(self.shared.max_jitter.as_millis()).unwrap_or(u64::MAX) {
             0 => Duration::ZERO,
@@ -1724,21 +1832,94 @@ struct Answered {
     retry_after: Option<u64>,
     /// The request as sent asked for a cache-only answer (`Cache-Control: only-if-cached`).
     only_if_cached: bool,
+    /// Whether a request went out for it: not for a cache-only read the store answered.
+    sent: bool,
 }
 
-/// The credential a request carries, for keying the cache: the bearer token, else every
-/// `Cookie` field joined, since a custom strategy may put the session in any of them.
-/// `None`, so the read is not cached, when there is neither or a `Cookie` value is not text.
-fn credential(headers: &HeaderMap) -> Option<String> {
-    if let Some(value) = headers.get(AUTHORIZATION) {
-        return value.to_str().ok().map(str::to_string);
-    }
-    let cookies = headers
-        .get_all(COOKIE)
+/// The policy's directive (basecamp-sdk SPEC §13 "Cache Policy and Reactive Reads"), unless
+/// the operation carries a `Cache-Control` of its own (a raw call's `Operation::header`, or
+/// one handed to the default executor), which wins.
+fn policy_directive(operation: &Operation, headers: &mut HeaderMap) {
+    if !operation
+        .headers
         .iter()
-        .map(|value| value.to_str().ok())
-        .collect::<Option<Vec<_>>>()?;
-    (!cookies.is_empty()).then(|| cookies.join("; "))
+        .any(|(name, _)| *name == CACHE_CONTROL)
+    {
+        CachePolicy::of(&operation.method, &operation.options).set_directive(headers);
+    }
+}
+
+/// The identity of the request as it goes out. The default executor's handed headers go on
+/// over the auth strategy's (`given_over_credentials`, in `dressed`), so a wrapper that hands
+/// its own value for a header the strategy set is keyed by that value, never the strategy's:
+/// the answer is the handed identity's.
+///
+/// Every header on the request before the strategy ran is keyed by name too, beside the ones
+/// the value diff finds: a strategy that writes a value already there (the `User-Agent` the
+/// client set, a header a wrapper handed) is invisible to the diff, and only a header already
+/// there can be masked so. The request conditionals are left out (`If-None-Match`,
+/// `If-Modified-Since`, `Cache-Control`, `Content-Length`), so a default, network-only and
+/// cache-only read, and the 304 that revalidates one, compute one key. This fails safe: a
+/// wrapper that hands a per-call header (a trace id, say) never hits the store, since every
+/// call is keyed apart.
+fn sent_identity(operation: &Operation, before: &HeaderMap, after: &HeaderMap) -> Option<String> {
+    let present = before.keys().filter(|name| {
+        ![
+            IF_NONE_MATCH,
+            IF_MODIFIED_SINCE,
+            CACHE_CONTROL,
+            CONTENT_LENGTH,
+        ]
+        .contains(name)
+    });
+    if operation.as_given {
+        let mut sent = after.clone();
+        given_over_credentials(&operation.headers, &mut sent);
+        identity(before, after, &sent, present)
+    } else {
+        identity(before, after, after, present)
+    }
+}
+
+/// Every credential the SDK sees on the request when it builds it, for keying the cache
+/// (basecamp-sdk SPEC §17 "Cache Key"): `Authorization`, `Cookie` and any other header the
+/// client's auth strategy set (one that
+/// differs between `before` and `after` it ran), each by name and its value as `sent`, one
+/// `name:value` line per name in sorted order, repeated fields joined by NUL. So a bearer
+/// identity and a cookie session, or two sessions in a second `Cookie` field, never share
+/// an entry. `None`, so the read is not cached, when it carries none or one is not text.
+fn identity<'a>(
+    before: &'a HeaderMap,
+    after: &'a HeaderMap,
+    sent: &'a HeaderMap,
+    handed: impl Iterator<Item = &'a HeaderName>,
+) -> Option<String> {
+    use std::fmt::Write;
+    let mut names: Vec<&HeaderName> = vec![&AUTHORIZATION, &COOKIE];
+    for name in handed {
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    for name in after.keys() {
+        if !names.contains(&name) && !after.get_all(name).iter().eq(before.get_all(name).iter()) {
+            names.push(name);
+        }
+    }
+    let after = sent;
+    names.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+    let mut lines = String::new();
+    for name in names {
+        let values = after
+            .get_all(name)
+            .iter()
+            .map(|value| value.to_str().ok())
+            .collect::<Option<Vec<_>>>()?;
+        if !values.is_empty() {
+            let _ = writeln!(lines, "{name}:{}", values.join("\0"));
+        }
+    }
+    (!lines.is_empty()).then_some(lines)
 }
 
 const X_TOTAL_COUNT: HeaderName = HeaderName::from_static("x-total-count");

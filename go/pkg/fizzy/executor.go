@@ -318,6 +318,10 @@ func (c *Client) executeRequest(ctx context.Context, req *http.Request, body []b
 		return nil, ErrUsage("fizzy: an executor sends only API requests; " + describeOrigin(rawURL) + " is not the configured base URL's origin")
 	}
 	c.setDescriptiveHeaders(req)
+	// The cache policy's directive goes on the request too, before the
+	// caller's headers (basecamp-sdk SPEC §13 "Cache Policy and Reactive
+	// Reads"), so an executor that keys on either sees it.
+	setCachePolicyHeader(req)
 	setCallerHeaders(req, callerHdr)
 
 	u := *req.URL
@@ -336,6 +340,9 @@ func (c *Client) executeRequest(ctx context.Context, req *http.Request, body []b
 	if opts, ok := RequestOptionsFromContext(ctx); ok {
 		er.RequestOptions = opts
 	}
+	// The policy has no effect off a GET (basecamp-sdk SPEC §13): a write is
+	// handed Default, and so is an undeclared value.
+	er.RequestOptions.CachePolicy = cachePolicyOf(req)
 	if body != nil {
 		er.Body = BytesBody(req.Header.Get("Content-Type"), body)
 	}
@@ -416,6 +423,16 @@ func executorError(err error) error {
 	return err
 }
 
+// hasHeader reports whether h carries name, under any spelling of it.
+func hasHeader(h http.Header, name string) bool {
+	for key, values := range h {
+		if len(values) > 0 && http.CanonicalHeaderKey(key) == name {
+			return true
+		}
+	}
+	return false
+}
+
 // isCacheMissResponse reports whether resp is a 504 answering a request
 // carrying Cache-Control: only-if-cached (RFC 9111 §5.2.1.7).
 func isCacheMissResponse(req *http.Request, resp *http.Response) bool {
@@ -430,6 +447,12 @@ func isCacheMissResponse(req *http.Request, resp *http.Response) bool {
 		}
 	}
 	return false
+}
+
+// errCacheMiss is a cache-only read the ETag cache could not answer, with
+// nothing sent (basecamp-sdk SPEC §13 "Cache Policy and Reactive Reads").
+func errCacheMiss() *Error {
+	return &Error{Code: CodeCacheMiss, Message: "Cache miss", Hint: "The request was cache-only and nothing was stored", Cause: ErrCacheMiss}
 }
 
 // errCacheMissStatus is a 504 answering only-if-cached.
@@ -503,7 +526,7 @@ func (d *DefaultExecutor) Execute(ctx context.Context, req *ExecutorRequest) (*h
 
 	// The call's options are the request's, as a wrapper may have changed
 	// them, whatever the context it hands the request on under carries.
-	ctx = context.WithValue(ctx, requestOptionsKey{}, RequestOptions{Header: req.RequestOptions.Header.Clone()})
+	ctx = context.WithValue(ctx, requestOptionsKey{}, RequestOptions{Header: req.RequestOptions.Header.Clone(), CachePolicy: req.RequestOptions.CachePolicy})
 
 	for attempt := 1; ; attempt++ {
 		hr, err := req.NewHTTPRequest(contextWithAttempt(ctx, attempt))
@@ -513,7 +536,7 @@ func (d *DefaultExecutor) Execute(ctx context.Context, req *ExecutorRequest) (*h
 		// A request sent without the client's credentials (SkipAuth) goes out
 		// with exactly the headers it carries, its own Cookie included.
 		if !req.SkipAuth {
-			if err := c.authStrategy.Authenticate(ctx, hr); err != nil {
+			if err := c.authenticate(ctx, hr); err != nil {
 				if hr.Body != nil {
 					_ = hr.Body.Close()
 				}
@@ -521,9 +544,46 @@ func (d *DefaultExecutor) Execute(ctx context.Context, req *ExecutorRequest) (*h
 			}
 			restoreRequestHeaders(hr, req.Header)
 		}
+		// The directive the request's options mean, when its headers carry
+		// none: a request built by hand, or one a wrapper re-policied and
+		// took the old directive off. A Cache-Control it carries wins, as a
+		// caller's does on the default stack.
+		if !hasHeader(req.Header, "Cache-Control") {
+			setCachePolicyHeader(hr)
+		}
 		hr, cacheKey, cached := d.conditionalGET(req, hr)
+		if c.cache != nil && cachePolicyOf(hr) == CachePolicyCacheOnly {
+			// Answered from the store without sending anything, or a miss
+			// (basecamp-sdk SPEC §13 "Cache Policy and Reactive Reads"),
+			// unless the call is already cancelled: that is its answer.
+			if hr.Body != nil {
+				_ = hr.Body.Close()
+			}
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			if !cached.answerable() {
+				return nil, ErrCacheMiss
+			}
+			answered := hr
+			if u, perr := url.Parse(cached.URL); perr == nil {
+				moved := *hr
+				moved.URL = u
+				answered = &moved
+			}
+			return &http.Response{
+				Status: "200 OK", StatusCode: http.StatusOK, Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1,
+				Header: cached.header(), Body: io.NopCloser(bytes.NewReader(cached.Body)), ContentLength: int64(len(cached.Body)), Request: answered,
+			}, nil
+		}
 
+		hr = watchRedirects(hr)
 		resp, err := c.httpClient.Do(hr)
+		if err == nil && cacheKey != "" && evictingStatus(resp.StatusCode) {
+			// The credential no longer reads the entry, or the resource is
+			// gone (basecamp-sdk SPEC §17).
+			_ = c.cache.remove(cacheKey)
+		}
 		var lastErr error
 		switch {
 		case err != nil:
@@ -549,7 +609,7 @@ func (d *DefaultExecutor) Execute(ctx context.Context, req *ExecutorRequest) (*h
 			// The store's own validator was answered, for the URL the entry
 			// was stored under: the stored 200.
 			drainAndClose(resp)
-			headers, entry := revalidated(cached, resp.Header)
+			headers, entry := revalidated(cached, resp.Header, hr.URL.String())
 			_ = c.cache.revalidate(cacheKey, cached, entry)
 			return &http.Response{
 				Status: "200 OK", StatusCode: http.StatusOK, Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1,
@@ -561,7 +621,7 @@ func (d *DefaultExecutor) Execute(ctx context.Context, req *ExecutorRequest) (*h
 			if err != nil {
 				return nil, fmt.Errorf("failed to read response: %w", err)
 			}
-			_ = c.cache.Put(cacheKey, newCacheEntry(resp.Header.Get("ETag"), b, resp.Header))
+			_ = c.cache.Put(cacheKey, newCacheEntry(resp.Header.Get("ETag"), b, resp.Header, hr.URL.String()))
 			resp.Body = io.NopCloser(bytes.NewReader(b))
 			return resp, nil
 		case isCacheMissResponse(hr, resp) || !containsStatus(policy.RetryOn, resp.StatusCode) || !req.Idempotent || attempt >= policy.MaxAttempts:
@@ -610,18 +670,13 @@ func restoreRequestHeaders(hr *http.Request, h http.Header) {
 }
 
 // conditionalGET makes a GET conditional on the ETag store, as the default
-// stack does: only when the store is on, and never for a call carrying caller
-// headers or a validator of its own (the caller's conditional GET). It returns
-// the request to send, marked when the store set its validator.
+// stack does (Client.conditionalGET): only when the store is on, and never
+// for a call carrying caller headers or a validator of its own (the caller's
+// conditional GET). It returns the request to send, marked when the store set
+// its validator; a cache-only read is sent no validator, since it is not sent.
 func (d *DefaultExecutor) conditionalGET(req *ExecutorRequest, hr *http.Request) (*http.Request, string, *CacheEntry) {
-	c := d.c
-	if c.cache == nil || hr.Method != http.MethodGet || len(req.RequestOptions.Header) > 0 ||
-		hr.Header.Get("If-None-Match") != "" || hr.Header.Get("If-Modified-Since") != "" {
-		return hr, "", nil
-	}
-	key := c.cache.Key(hr.URL.String(), "", requestCredential(hr))
-	cached := c.cache.Get(key)
-	if cached != nil && cached.ETag != "" {
+	key, cached := d.c.conditionalGET(hr, len(req.RequestOptions.Header) > 0, req.Header)
+	if cached != nil && cachePolicyOf(hr) != CachePolicyCacheOnly {
 		hr = withStoreValidator(hr, cached.ETag)
 	}
 	return hr, key, cached

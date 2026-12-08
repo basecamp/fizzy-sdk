@@ -895,7 +895,7 @@ func TestDefaultExecutor_ObeysTheRequestsOptionsOverTheContexts(t *testing.T) {
 	_ = resp.Body.Close()
 	// The request carried no options, so the store was consulted and kept
 	// the 200; the context's options did not turn it aside.
-	key := d.c.cache.Key(srv.URL+"/999/boards.json", "", "Bearer t")
+	key := d.c.cache.Key(srv.URL+"/999/boards.json", "", d.c.credentials.identity(http.Header{"Authorization": {"Bearer t"}}, nil))
 	if d.c.cache.Get(key) == nil || len(seen) != 1 || seen[0] != "" {
 		t.Fatalf("seen %q, stored %v", seen, d.c.cache.Get(key) != nil)
 	}

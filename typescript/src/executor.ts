@@ -17,6 +17,7 @@ import { FizzyError, Errors, noteCacheDirective, isOnlyIfCachedMiss } from "./er
 import type { OperationInfo } from "./hooks.js";
 import { type AuthStrategy, bearerAuth } from "./auth-strategy.js";
 import { authenticate } from "./credentials.js";
+import { directive, policyOf } from "./cache/cache-policy.js";
 import { fetchOnOrigin } from "./redirect.js";
 import { isLocalhost } from "./security.js";
 import { applyConfigure, bindRequestOptions, eitherAborts, requestOptionsFor, type RequestOptions } from "./request-options.js";
@@ -455,6 +456,15 @@ export function defaultExecutor(options: DefaultExecutorOptions = {}): RequestEx
         request.headers.forEach((value, name) => {
           if (!CREDENTIAL_HEADERS.has(name) || (skipAuth && name === "cookie")) headers.set(name, value);
         });
+        // A GET handed here without its policy's directive (hand-built, or a
+        // wrapper that changed the policy and dropped the header) still asks
+        // for it, as this executor keeps no store to answer locally: a 504 to
+        // only-if-cached is then cache_miss. A Cache-Control the request
+        // carries wins (basecamp-sdk SPEC §13 "No SDK store").
+        const policyDirective = directive(policyOf(request.requestOptions));
+        if (policyDirective && request.method.toUpperCase() === "GET" && !request.headers.has("Cache-Control")) {
+          headers.set("Cache-Control", policyDirective);
+        }
         opened = body ? openBody(body) : undefined;
         built = new Request(request.url, {
           method: request.method,

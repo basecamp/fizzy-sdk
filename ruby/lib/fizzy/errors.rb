@@ -278,8 +278,10 @@ module Fizzy
 
   # Raised when a cache-only read found nothing (basecamp-sdk SPEC §6
   # cache_miss, §13 "Request Executor"): an executor raised
-  # {Executor::CacheMiss}, or a 504 answered a request whose Cache-Control
-  # carried only-if-cached. Not retryable: the request asked not to reach the
+  # {Executor::CacheMiss}, a 504 answered a request whose Cache-Control
+  # carried only-if-cached, or a {CachePolicy::CACHE_ONLY} read the SDK's
+  # ETag store ({Cache}) could not answer (§13 "Cache Policy and Reactive
+  # Reads"), nothing sent. Not retryable: the request asked not to reach the
   # origin, and a resend cannot change the answer.
   class CacheMissError < Error
     # @param message [String] error message

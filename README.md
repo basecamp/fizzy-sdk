@@ -170,6 +170,7 @@ develop loop.
 | Circuit breaker | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | Per-call request options | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | Request executor | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Cache policy | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 
 ## Single-page reads
 
@@ -333,6 +334,51 @@ That header is what proves the value reached the transport on each request.
 
 The same contract, with the same names, is in basecamp-sdk's SPEC.md §13 "Per-Call
 Request Options". Fizzy's one difference is that `Cookie` is owned.
+
+### Cache policy
+
+One value under `values` is the SDK's own: the **cache policy**, how a read uses what
+is stored, one request wide. Each value means what the matching HTTP request directive
+means (RFC 9111 §5.2.1).
+
+| Policy | Directive | With the ETag cache |
+|--------|-----------|---------------------|
+| default | (none) | Revalidate: send the stored validator; a 304 is answered from the store. |
+| cacheOnly | `only-if-cached` | Answer from the store without sending anything. Nothing stored is `cache_miss`, never retried. |
+| networkOnly | `no-cache` | Go to the origin first; a 304 confirms what is stored, and what comes back is stored. |
+
+- **Without the ETag cache**, a GET under cacheOnly or networkOnly carries
+  `Cache-Control: only-if-cached` or `no-cache`, set before the caller's headers, so a
+  caller `Cache-Control` replaces it. The transport still receives the policy with the
+  other values, so an HTTP cache beneath it (URLCache, OkHttp, a service worker, a
+  Faraday cache middleware) can act on either. A 504 answering `only-if-cached` is
+  `cache_miss`.
+- **Under a request executor**, the policy reaches `execute` in the request options and
+  the matching `Cache-Control` is set too, so an executor that keys on either sees it.
+- **Reads only.** A request that is not a GET ignores the policy, and an executor is
+  handed default for it, so a write called with cacheOnly is sent, not refused as a miss.
+  A value that is not one of the three is default.
+- **The store** keys an entry on the URL and every credential the SDK sets on the request
+  (`Authorization`, `Cookie`, any other header the auth strategy sets), each by name and
+  value, so a token and a cookie session never share one. A credential added below the
+  SDK, by your middleware, transport or executor, is not guaranteed to be in the key: an
+  app that carries identity there should leave the store off. Nor does the store keep a redirected answer. It keeps the response's `Link`, `X-Total-Count` and
+  final URL, so a walk answered from the store resolves its pages as the network walk
+  would. It steps aside for a call carrying caller headers or `configure` (cacheOnly is
+  then `cache_miss` without sending anything), and drops an entry on 401, 403, 404 and
+  410.
+
+| SDK | Key | Values |
+|-----|-----|--------|
+| Go | the `RequestOptions.CachePolicy` field | `fizzy.CachePolicyDefault` (the zero value), `CachePolicyCacheOnly`, `CachePolicyNetworkOnly` |
+| TypeScript | the exported symbol `CACHE_POLICY`: `{ values: { [CACHE_POLICY]: "cache-only" } }` | `"default"`, `"cache-only"`, `"network-only"` |
+| Ruby | `Fizzy::CachePolicy::KEY`: `values: { Fizzy::CachePolicy::KEY => Fizzy::CachePolicy::CACHE_ONLY }` | `:default`, `:cache_only`, `:network_only` |
+| Swift | `CachePolicy.Key`: `.init().with(CachePolicy.Key.self, .cacheOnly)` | `.default`, `.cacheOnly`, `.networkOnly` |
+| Kotlin | `CachePolicy.Key`: `RequestOptions.with(CachePolicy.Key, CachePolicy.CacheOnly)` | `Default`, `CacheOnly`, `NetworkOnly` |
+| Rust | the `fizzy_sdk::CachePolicy` type: `RequestOptions::new().value(CachePolicy::CacheOnly)` | `Default`, `CacheOnly`, `NetworkOnly` |
+
+The conformance cases are in `conformance/tests/cache_policy.json`. The contract is
+basecamp-sdk's SPEC.md §13 "Cache Policy and Reactive Reads", up to reactive reads.
 
 ## Request executor
 

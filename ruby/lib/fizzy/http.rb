@@ -88,11 +88,16 @@ module Fizzy
     # @param executor [#call, nil] the app's request executor ({Executor});
     #   when given, every API request goes through it and this stack's auth,
     #   retry and transport step aside
-    def initialize(config:, token_provider: nil, auth_strategy: nil, hooks: nil, faraday: nil, executor: nil)
+    # @param cache [Cache, nil] the SDK's ETag store (basecamp-sdk SPEC §17),
+    #   used by this stack's GETs; never with an app executor, whose cache is
+    #   its own
+    def initialize(config:, token_provider: nil, auth_strategy: nil, hooks: nil, faraday: nil, executor: nil,
+      cache: nil)
       raise ArgumentError, "faraday must respond to #call" unless faraday.nil? || faraday.respond_to?(:call)
 
       @config = config
       @executor = executor
+      @cache = executor ? nil : cache
       @configure_faraday = faraday
       @auth_strategy = auth_strategy || BearerAuth.new(token_provider)
       @token_provider = token_provider || (@auth_strategy.is_a?(BearerAuth) ? @auth_strategy.token_provider : nil)
@@ -202,6 +207,15 @@ module Fizzy
       method = request.method.to_s.downcase.to_sym
       options = request.request_options
       options = nil if options.nil? || options.empty?
+      # The call's cache policy as its directive (basecamp-sdk SPEC §13 "Cache
+      # Policy and Reactive Reads"): this stack has no store answering
+      # locally, so a GET whose options say cache-only or network-only carries
+      # only-if-cached or no-cache even when the handed request was built
+      # without it (by hand, or by a wrapper that changed the policy). A
+      # Cache-Control the request already carries wins.
+      directive = CachePolicy.directive(method, options)
+      base_headers = directive && request.header("Cache-Control").nil? ? \
+        request.headers.merge("Cache-Control" => directive) : request.headers
       policy = request.retry_policy || \
         RetryPolicy.for(retried: request.idempotent?, cap: @config.max_retries, base_delay: @config.base_delay)
       # Resent only when idempotent, as the ordinary stack resends: a policy
@@ -219,17 +233,17 @@ module Fizzy
           # when it can be opened again (not an IO that cannot seek back).
           if retried && body.rereadable?
             request_with_retry(method, url, raw_body: body, request_options: options, \
-              base_headers: request.headers, policy: policy, skip_auth: skip_auth)
+              base_headers: base_headers, policy: policy, skip_auth: skip_auth)
           else
             single_request_raw(method, url, body: body, content_type: nil, attempt: 1, \
-              request_options: options, base_headers: request.headers, skip_auth: skip_auth)
+              request_options: options, base_headers: base_headers, skip_auth: skip_auth)
           end
         elsif retried
           request_with_retry(method, url, body: body&.data, request_options: options, \
-            base_headers: request.headers, policy: policy, skip_auth: skip_auth)
+            base_headers: base_headers, policy: policy, skip_auth: skip_auth)
         else
           single_request(method, url, params: {}, body: body&.data, attempt: 1, \
-            request_options: options, base_headers: request.headers, skip_auth: skip_auth)
+            request_options: options, base_headers: base_headers, skip_auth: skip_auth)
         end
       rescue Fizzy::Error => e
         # A mapped status is handed back as the response it was; anything
@@ -474,6 +488,8 @@ module Fizzy
       if @executor
         execute_app(method, url, params: params, json_body: body, retryable: retryable, operation: operation, \
           request_options: request_options)
+      elsif @cache && method == :get
+        stored_get(url, params: params, retried: should_retry, request_options: request_options)
       elsif should_retry
         request_with_retry(method, url, params: params, body: body, request_options: request_options)
       else
@@ -485,6 +501,132 @@ module Fizzy
     # unless the operation says otherwise.
     def retried?(method, retryable)
       retryable.nil? ? (method != :post) : retryable
+    end
+
+    # The statuses that remove a stored entry (basecamp-sdk SPEC §17).
+    EVICTING_STATUSES = [ 401, 403, 404, 410 ].freeze
+
+    # Where one GET's entry lives in the store: the URL it is sent to (query
+    # included) and the credentials it carries.
+    StoreSlot = Data.define(:url, :identity)
+    private_constant :StoreSlot
+
+    # A GET through the SDK's ETag store (basecamp-sdk SPEC §13 "Cache Policy
+    # and Reactive Reads", §17 "Cache Algorithm"). The store steps aside
+    # entirely (no lookup, no validator, nothing stored) for a call carrying
+    # caller headers or configure, either of which can change what the
+    # response is for. Under cache-only it answers from the store without
+    # sending anything, and nothing stored (or a call it steps aside for) is
+    # cache_miss. Otherwise the request revalidates: default and network-only
+    # alike send the stored validator, a 304 is answered from the store and a
+    # 2xx with an ETag is stored (network-only also carries Cache-Control:
+    # no-cache, set with the call's options).
+    def stored_get(url, params:, retried:, request_options:)
+      aside = request_options && (!request_options.headers.empty? || request_options.configure)
+      if CachePolicy.of(request_options) == CachePolicy::CACHE_ONLY
+        answer_cache_only(url, params, aside: aside)
+      elsif retried
+        request_with_retry(:get, url, params: params, request_options: request_options, store: !aside)
+      else
+        single_request(:get, url, params: params, body: nil, attempt: 1, request_options: request_options,
+          store: !aside)
+      end
+    end
+
+    # A cache-only GET answered locally: the stored entry for the URL and the
+    # credentials the request would carry, or cache_miss. Nothing is sent, so
+    # no request hook fires (as basecamp-sdk's Go store does), and every start
+    # the hooks see still has its end.
+    def answer_cache_only(url, params, aside:)
+      slot = aside ? nil : StoreSlot.new(executor_url(url, params), credential_identity(request_headers))
+      entry = slot && @cache.entry(slot.url, identity: slot.identity)
+      raise Fizzy::CacheMissError.new, cause: nil unless entry
+
+      stored_response(entry, slot.url)
+    end
+
+    # The identity an authenticated GET is stored under: every header the SDK
+    # sees on the request when it builds it, by name and value -- its own
+    # User-Agent and Accept plus whatever the auth strategy set
+    # (Authorization, Cookie, anything else) -- as basecamp-sdk SPEC §17
+    # "Cache Key" defines it. None is excluded: a strategy may set or
+    # overwrite even Accept or User-Agent. A header added below the SDK (a
+    # Faraday middleware or adapter installed through +faraday:+) is not seen
+    # here, so is not part of the key, by that contract.
+    #
+    # Each value is copied and frozen: a strategy that rotates a shared
+    # credential String in place while the GET is in flight must not move the
+    # response to the new credential's key.
+    def credential_identity(headers)
+      headers.to_h { |name, value| [ name.to_s.downcase, sent_form(value).dup.freeze ] }
+    end
+
+    # Settles a revalidated GET's answer against the store: a 304 to a request
+    # that carried the entry's validator is answered from it (the 304's own
+    # Link and X-Total-Count win, else the entry's are restored; its final URL
+    # likewise), and the merge stored back when it changed anything, only
+    # over the entry revalidated (compare-and-set: an entry removed or
+    # replaced meanwhile, by a 403 or a newer 200, is not resurrected); a 2xx
+    # with an ETag is stored. Returns the stored answer, or nil when the
+    # response is the answer.
+    #
+    # A response from a URL other than the one requested (an app's Faraday
+    # middleware or adapter followed a redirect, or moved the request) is not
+    # the requested URL's: nothing is stored, no 304 is answered from the
+    # store, and the requested URL's entry is dropped, as fizzy's other SDKs
+    # keep redirected answers out of the store.
+    def settle_stored(slot, entry, response)
+      final_url = response.env&.url&.to_s
+      if final_url && final_url != slot.url
+        invalidate_entry(slot)
+        nil
+      elsif response.status == 304 && entry
+        merged = entry.merge(
+          "etag" => response.headers["ETag"].to_s.empty? ? entry["etag"] : response.headers["ETag"],
+          "link" => response.headers["Link"] || entry["link"],
+          "total_count" => response.headers["X-Total-Count"] || entry["total_count"],
+          "url" => final_url || entry["url"]
+        )
+        store_entry(slot, merged, over: entry) if %w[etag link total_count url].any? { |field| merged[field] != entry[field] }
+        stored_response(merged, slot.url, answered: response)
+      else
+        etag = response.headers["ETag"]
+        if response.status.between?(200, 299) && etag && !etag.empty?
+          store_entry(slot, { "etag" => etag, "body" => response.body.to_s, "link" => response.headers["Link"],
+            "total_count" => response.headers["X-Total-Count"], "url" => final_url })
+        end
+        nil
+      end
+    end
+
+    # Best effort, as fizzy's Go client ignores a failed cache write: a store
+    # that cannot be written (a read-only directory, a body JSON cannot carry)
+    # never fails the GET it would have recorded.
+    # over: the entry a 304 revalidated; written only if it is still the
+    # stored one.
+    def store_entry(slot, entry, over: nil)
+      @cache.store(slot.url, etag: entry["etag"], body: entry["body"], identity: slot.identity, link: entry["link"],
+        total_count: entry["total_count"], final_url: entry["url"], **(over ? { over: over } : {}))
+    rescue SystemCallError, IOError, JSON::GeneratorError, EncodingError
+      nil
+    end
+
+    # Removes a slot's entry, best effort as store_entry writes.
+    def invalidate_entry(slot)
+      @cache.invalidate(slot.url, identity: slot.identity)
+    rescue SystemCallError, IOError
+      nil
+    end
+
+    # A stored entry as a 200, with the headers a walk reads, at its final URL.
+    # answered: the 304 it answers, whose headers it starts from.
+    def stored_response(entry, url, answered: nil)
+      headers = Faraday::Utils::Headers.new.update(answered&.headers || {})
+      headers.delete("Content-Length")
+      headers["Content-Type"] ||= "application/json"
+      headers["Link"] ||= entry["link"] if entry["link"]
+      headers["X-Total-Count"] ||= entry["total_count"] if entry["total_count"]
+      Response.new(body: entry["body"].to_s, status: 200, headers: headers, url: entry["url"] || url)
     end
 
     # policy: the default executor's {RetryPolicy}, which governs the attempt
@@ -517,7 +659,16 @@ module Fizzy
 
       headers = { "User-Agent" => USER_AGENT, "Accept" => "application/json" }
       headers["Content-Type"] = body.content_type if body&.content_type
+      # The cache policy's directive, before the caller's headers: a caller
+      # Cache-Control, in any case, replaces it (basecamp-sdk SPEC §13 "Cache
+      # Policy and Reactive Reads").
+      directive = CachePolicy.directive(method, options)
+      headers["Cache-Control"] = directive \
+        if directive && options.headers.none? { |name, _| name.casecmp?("cache-control") }
       headers.merge!(options.headers)
+      # A policy reaches the executor on a GET only: any other request is
+      # handed default, so a write called with cache-only is sent.
+      options = CachePolicy.for_executor(method, options)
 
       # Idempotent is what the default stack resends: every method but POST,
       # PATCH included, unless the operation says otherwise.
@@ -638,7 +789,7 @@ module Fizzy
     # raw_body: the default executor's streamed RequestBody, sent through
     # single_request_raw, which opens it afresh on each attempt.
     def request_with_retry(method, url, params: {}, body: nil, raw_body: nil, request_options: nil, base_headers: nil,
-      policy: nil, skip_auth: false)
+      policy: nil, skip_auth: false, store: false)
       # max_retries counts total attempts and is floored at one: whether a
       # request reaches the wire at all must not depend on the retry budget.
       max_attempts = [ policy ? policy.max_attempts : @config.max_retries, 1 ].max
@@ -654,7 +805,7 @@ module Fizzy
             single_request_raw(method, url, body: raw_body, content_type: nil, attempt: attempt, \
               request_options: request_options, base_headers: base_headers, skip_auth: skip_auth) : \
             single_request(method, url, params: params, body: body, attempt: attempt, request_options: request_options,
-              base_headers: base_headers, skip_auth: skip_auth)
+              base_headers: base_headers, skip_auth: skip_auth, store: store)
         rescue Fizzy::RateLimitError, Fizzy::NetworkError, Fizzy::APIError => e
           raise e unless retry_eligible?(e, policy)
 
@@ -691,8 +842,12 @@ module Fizzy
     # (the caller's headers already among them), with only the credential
     # added here. skip_auth: the request's own Cookie is that credential, and
     # a 401 refreshes nothing.
+    #
+    # store: this GET goes through the SDK's ETag store (#stored_get), keyed
+    # per attempt on the credentials the SDK builds it with, so the replay after a
+    # refreshed 401 is looked up and stored under the identity it carries.
     def single_request(method, url, params:, body:, attempt:, retry_count: 0, request_options: nil, base_headers: nil,
-      skip_auth: false)
+      skip_auth: false, store: false)
       info = RequestInfo.new(method: method.to_s.upcase, url: url, attempt: attempt)
       pair = RequestPair.new(@hooks)
       pair.start(info)
@@ -704,6 +859,11 @@ module Fizzy
       result = begin
         headers = authenticated_headers(info, start_time, pair: pair, json_body: !body.nil?, base_headers: base_headers,
           skip_auth: skip_auth)
+        if store
+          slot = StoreSlot.new(executor_url(url, params), credential_identity(headers))
+          entry = @cache.entry(slot.url, identity: slot.identity)
+          headers["If-None-Match"] = entry["etag"] if entry
+        end
         response = @faraday.run_request(method, url, body, headers) do |req|
           req.params.merge!(params) if params.any?
           apply_request_options(req, request_options, merge_headers: base_headers.nil?)
@@ -712,11 +872,13 @@ module Fizzy
 
         duration = Process.clock_gettime(Process::CLOCK_MONOTONIC) - start_time
         refusal = off_origin_redirect_refusal(response, url)
-        result = RequestResult.new(status_code: response.status, duration: duration, error: refusal)
+        answered = settle_stored(slot, entry, response) if slot && !refusal
+        result = RequestResult.new(status_code: answered ? answered.status : response.status, duration: duration,
+          error: refusal, from_cache: !answered.nil?)
         pair.on_request_end(info, result)
         raise refusal if refusal
 
-        Response.new(
+        answered || Response.new(
           body: response.body,
           status: response.status,
           headers: response.headers,
@@ -732,12 +894,14 @@ module Fizzy
       if failure.nil?
         result
       else
+        # An entry is removed on 401, 403, 404 and 410 (basecamp-sdk SPEC §17).
+        invalidate_entry(slot) if slot && EVICTING_STATUSES.include?(failure.response&.dig(:status))
         error = faraday_failure(failure, info: info, start_time: start_time, pair: pair, cache_only: cache_only,
           refresh_on_401: !skip_auth)
         # After a successful token refresh on 401, retry the request once
         if retry_count < 1 && replay_after_refresh?(error)
           single_request(method, url, params: params, body: body, attempt: attempt, retry_count: retry_count + 1,
-            request_options: request_options, base_headers: base_headers, skip_auth: skip_auth)
+            request_options: request_options, base_headers: base_headers, skip_auth: skip_auth, store: store)
         else
           raise error, cause: error.cause
         end
@@ -982,8 +1146,15 @@ module Fizzy
     # exactly as it was. Runs on every attempt and every page.
     # merge_headers: false for the default executor, whose request headers
     # already carry the caller's.
+    #
+    # The cache policy's directive (basecamp-sdk SPEC §13 "Cache Policy and
+    # Reactive Reads") is set before the caller's headers, so a caller
+    # Cache-Control replaces it. Not for the default executor, whose request
+    # headers are the complete set (an app executor's client set it there).
     def apply_request_options(req, request_options, merge_headers: true)
       unless request_options.nil? || request_options.empty?
+        directive = CachePolicy.directive(req.http_method, request_options) if merge_headers
+        req.headers["Cache-Control"] = directive if directive
         req.headers.merge!(request_options.headers) if merge_headers
         req.options.context = (req.options.context || {}).merge(RequestOptions::CONTEXT_KEY => request_options)
         configure_within_origin(req, request_options.configure) if request_options.configure

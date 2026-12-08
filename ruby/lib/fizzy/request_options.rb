@@ -7,8 +7,9 @@ module Fizzy
   # call makes -- each retry attempt, the replay after a 401 token refresh,
   # every page a walk fetches.
   #
-  # - +values+ is opaque. The SDK never reads, copies into the request, logs or
-  #   serializes it; key it by something the caller owns (a Symbol or an object
+  # - +values+ is opaque, but for the one key the SDK owns,
+  #   {CachePolicy::KEY}. The SDK never reads any other, nor copies into the
+  #   request, logs or serializes it; key it by something the caller owns (a Symbol or an object
   #   it exported). The transport (Faraday middleware or an adapter the app
   #   installs through {Client#initialize}'s +faraday:+ seam) reads it from the
   #   Faraday request context:
@@ -35,12 +36,19 @@ module Fizzy
   # call to an absolute URL on another origin is refused before anything is
   # sent, with options or without, since it would carry the credential too.
   #
-  # @example A cache policy chosen per call, read by the app's middleware
-  #   CACHE_POLICY = Object.new.freeze  # a key the app owns
-  #   opts = Fizzy::RequestOptions.new(values: { CACHE_POLICY => :cache_then_network })
+  # One key in +values+ is the SDK's own: {CachePolicy::KEY}, the call's
+  # cache policy, which the SDK reads (basecamp-sdk SPEC §13 "Cache Policy and
+  # Reactive Reads"). Every other key is the caller's.
+  #
+  # @example A tracing tag chosen per call, read by the app's middleware
+  #   TRACE_TAG = Object.new.freeze  # a key the app owns
+  #   opts = Fizzy::RequestOptions.new(values: { TRACE_TAG => "sync-job-42" })
   #   client.boards.list(account_id: "1", request_options: opts)
   #   # ...and in a Faraday middleware installed with Client.new(faraday: ->(c) { c.use ... }):
-  #   #   policy = env.request.context&.dig(Fizzy::RequestOptions::CONTEXT_KEY)&.values&.[](CACHE_POLICY)
+  #   #   tag = env.request.context&.dig(Fizzy::RequestOptions::CONTEXT_KEY)&.values&.[](TRACE_TAG)
+  #
+  # @example The SDK's cache policy
+  #   opts = Fizzy::RequestOptions.new(values: { Fizzy::CachePolicy::KEY => Fizzy::CachePolicy::CACHE_ONLY })
   class RequestOptions
     # The Faraday request-context key the options ride under.
     CONTEXT_KEY = :fizzy_request_options
@@ -62,7 +70,7 @@ module Fizzy
     # by its bytes rather than raising ArgumentError.
     UNSAFE_VALUE = /[\r\n\0]/
 
-    # @return [Hash] the caller's opaque values (a frozen copy), never read by the SDK
+    # @return [Hash] the caller's opaque values (a frozen copy), never read by the SDK but for {CachePolicy::KEY}
     attr_reader :values
 
     # @return [Hash{String => String}] extra request headers (frozen)

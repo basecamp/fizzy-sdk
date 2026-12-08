@@ -211,6 +211,7 @@ private final class SameOriginRedirectDelegate: NSObject, URLSessionTaskDelegate
             lock.withLock { storedRefusal = error }
             hop = nil
         }
+        if hop != nil { requestOptions.redirectWitness?.markFollowed() }
         completionHandler(hop)
     }
 }

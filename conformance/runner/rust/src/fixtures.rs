@@ -53,6 +53,20 @@ pub struct RequestOptionsCase {
     pub headers: BTreeMap<String, String>,
     #[serde(default)]
     pub probe: Option<String>,
+    /// The SDK-owned cache policy (basecamp-sdk SPEC §13 "Cache Policy and Reactive
+    /// Reads"), set as the SDK's own `CachePolicy` value. A value outside the schema's enum
+    /// fails the case's load rather than running it under the default.
+    #[serde(default, rename = "cachePolicy")]
+    pub cache_policy: Option<CachePolicyCase>,
+}
+
+/// `requestOptions.cachePolicy` as the schema spells it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CachePolicyCase {
+    Default,
+    CacheOnly,
+    NetworkOnly,
 }
 
 /// `maxPages` and `maxItems` are in the schema but no fixture sets them; the runner
