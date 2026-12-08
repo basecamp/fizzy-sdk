@@ -1362,7 +1362,7 @@ structure DeleteBoardInput {
     boardId: BoardId
 }
 
-@http(method: "POST", uri: "/{accountId}/boards/{boardId}/publication.json")
+@http(method: "POST", uri: "/{accountId}/boards/{boardId}/publication.json", code: 201)
 @tags(["Boards"])
 @fizzyIdempotent(natural: true)
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
@@ -2090,7 +2090,7 @@ structure MoveCardInput {
     @httpLabel
     cardNumber: CardNumber
 
-    /// The destination board. No column can be named: the card arrives there in no column, awaiting triage.
+    /// The destination board. No column can be named: a card moved to another board arrives there in no column, awaiting triage. Naming the board the card is already on changes nothing.
     @required
     board_id: BoardId
 }
