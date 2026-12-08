@@ -23,7 +23,7 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -98,8 +98,9 @@ impl UploadSource {
     /// per attempt of the PUT, so a resend starts again from byte zero. Each opening must
     /// yield the same bytes; `length` is their exact count. A stream given `None`, one that
     /// yields another count when hashed, or one that yields nothing when opened again (a
-    /// one-shot stream behind a factory) is a `usage` error before any request. The upload
-    /// needs a filename for it.
+    /// one-shot stream behind a factory) is a `usage` error before any request; an opening
+    /// for the PUT that yields other bytes is a `usage` error before its last byte is sent.
+    /// The upload needs a filename for it.
     pub fn stream<F, S>(length: Option<u64>, open: F) -> UploadSource
     where
         F: Fn() -> S + Send + Sync + 'static,
@@ -588,6 +589,66 @@ async fn opened(source: &Source, held: Option<ByteStream>) -> Result<ByteStream,
     })
 }
 
+/// The `usage` error of a source that, read for the PUT, yielded other bytes than it did
+/// when it was hashed for the create.
+const SOURCE_CHANGED: &str = "the upload's source yielded other bytes when it was sent than when it was hashed for the create (a file that changed, or a stream whose openings differ); start a new upload";
+
+/// What one attempt's body is held to, and where it reports.
+struct Checked {
+    byte_size: u64,
+    checksum: String,
+    sent: Arc<AtomicU64>,
+    changed: Arc<AtomicBool>,
+    progress: Option<Progress>,
+}
+
+/// The PUT's body for one attempt, held to the bytes the create named: a piece past the
+/// declared size, a last piece that completes another digest, or an end short of the size
+/// fails the body there and sets `changed`, so the piece that would complete a wrong body
+/// is never handed to the transport. Counts and reports progress as the transport reads.
+fn checked(
+    body: ByteStream,
+    check: Checked,
+) -> impl Stream<Item = Result<Bytes, Error>> + Send + 'static {
+    let Checked {
+        byte_size,
+        checksum,
+        sent,
+        changed,
+        progress,
+    } = check;
+    let failed = |changed: &AtomicBool| {
+        changed.store(true, Ordering::SeqCst);
+        Error::network(std::io::Error::other(SOURCE_CHANGED))
+    };
+    let (end_sent, end_changed) = (sent.clone(), changed.clone());
+    let mut md5 = Some(crate::checksum::Md5::new());
+    let pieces = body.map(move |chunk| {
+        let chunk = chunk.map_err(Error::network)?;
+        let length = chunk.len() as u64;
+        let so_far = sent.fetch_add(length, Ordering::SeqCst) + length;
+        if so_far > byte_size {
+            return Err(failed(&changed));
+        }
+        if let Some(digest) = md5.as_mut() {
+            digest.update(&chunk);
+        }
+        if so_far == byte_size && length > 0 {
+            let digest = md5.take().map(crate::checksum::Md5::finish);
+            if digest.is_some_and(|digest| crate::checksum::content_md5(&digest) != checksum) {
+                return Err(failed(&changed));
+            }
+        }
+        report(progress.as_ref(), so_far, byte_size);
+        Ok(chunk)
+    });
+    let end = stream::once(async move {
+        (end_sent.load(Ordering::SeqCst) < byte_size).then(|| Err(failed(&end_changed)))
+    })
+    .filter_map(std::future::ready);
+    pieces.chain(end)
+}
+
 /// The storage hop: the PUT of the source's bytes to `target`, on the storage client alone,
 /// resent from byte zero with the same headers on a network failure or 429/502/503/504
 /// under the client's retry settings (attempt cap, backoff, `Retry-After` up to its
@@ -597,7 +658,7 @@ async fn put(
     target: &StorageTarget,
     source: &Source,
     mut held: Option<ByteStream>,
-    byte_size: u64,
+    (byte_size, checksum): (u64, &str),
     on_progress: Option<&Progress>,
 ) -> Result<(), Error> {
     let (http, named) = client.shared.storage.get()?;
@@ -606,25 +667,34 @@ async fn put(
     let mut delay = client.shared.base_delay;
     let mut attempt = 1;
     let sent = Arc::new(AtomicU64::new(0));
+    let changed = Arc::new(AtomicBool::new(false));
     loop {
         sent.store(0, Ordering::Relaxed);
         report(on_progress, 0, byte_size);
-        let counter = sent.clone();
-        let progress = on_progress.cloned();
-        let body = opened(source, held.take()).await?.map(move |chunk| {
-            let chunk = chunk.map_err(Error::network)?;
-            let length = chunk.len() as u64;
-            let so_far = counter.fetch_add(length, Ordering::Relaxed) + length;
-            report(progress.as_ref(), so_far, byte_size);
-            Ok(chunk)
-        });
+        let body = checked(
+            opened(source, held.take()).await?,
+            Checked {
+                byte_size,
+                checksum: checksum.to_string(),
+                sent: sent.clone(),
+                changed: changed.clone(),
+                progress: on_progress.cloned(),
+            },
+        );
         let request = storage_request(
             client,
             target,
             Body::from_stream(body, Some(byte_size)),
             byte_size,
         )?;
-        let wait = match http.send_stream(request, &RequestOptions::new()).await {
+        let answered = http.send_stream(request, &RequestOptions::new()).await;
+        // Whatever the transport made of a body that failed its check, or the storage of
+        // one it took anyway: other bytes than the create named are never an upload, and a
+        // resend would read the same changed source.
+        if changed.load(Ordering::SeqCst) {
+            return Err(Error::usage(SOURCE_CHANGED));
+        }
+        let wait = match answered {
             Err(error) => {
                 let error = projected(error, named, &target.origin);
                 if !error.is_retryable() || attempt >= attempts {
@@ -774,7 +844,7 @@ impl UploadsService<'_> {
                     filename: filename.clone(),
                     content_type: content_type.clone(),
                     byte_size: declared_size,
-                    checksum,
+                    checksum: checksum.clone(),
                 },
             })
             .await?;
@@ -784,7 +854,7 @@ impl UploadsService<'_> {
             &target,
             &source.0,
             held,
-            byte_size,
+            (byte_size, &checksum),
             on_progress.as_ref(),
         )
         .await?;

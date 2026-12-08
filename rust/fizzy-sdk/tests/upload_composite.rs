@@ -553,6 +553,107 @@ async fn a_resend_sends_identical_bytes_from_every_kind_of_source() {
     );
 }
 
+/// A stream whose openings yield `openings` in turn, the last one ever after.
+fn openings(openings: Vec<&'static [u8]>) -> UploadSource {
+    let next = Arc::new(AtomicUsize::new(0));
+    UploadSource::stream(Some(openings[0].len() as u64), move || {
+        let at = next.fetch_add(1, Ordering::SeqCst).min(openings.len() - 1);
+        futures_util::stream::iter(vec![Ok::<_, std::io::Error>(Bytes::from_static(
+            openings[at],
+        ))])
+    })
+}
+
+/// An upload whose PUT is answered 503, then 200; the error it ends in, and the bodies of
+/// the PUTs the server took whole.
+async fn changing(source: UploadSource) -> (fizzy_sdk::Error, Vec<Vec<u8>>) {
+    let server = MockServer::start().await;
+    mount_create(&server, created(&storage_url(&server), 3, ABC_MD5)).await;
+    Mock::given(method("PUT"))
+        .and(path(STORAGE))
+        .respond_with(ResponseTemplate::new(503))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    mount_put(&server, ResponseTemplate::new(200)).await;
+    let error = account(&server)
+        .uploads()
+        .upload(source, UploadOptions::new().filename("a.png"))
+        .await
+        .unwrap_err();
+    let bodies = requests(&server, "PUT")
+        .await
+        .into_iter()
+        .map(|put| put.body)
+        .collect();
+    (error, bodies)
+}
+
+#[tokio::test]
+async fn a_source_that_changes_after_it_is_hashed_is_never_sent_whole() {
+    for (name, later) in [
+        ("same length, other bytes", b"abd" as &'static [u8]),
+        ("shorter", b"ab"),
+        ("longer", b"abcd"),
+    ] {
+        // Hashed, then the first PUT (answered 503), then the resend that changed.
+        let (error, bodies) = changing(openings(vec![b"abc", b"abc", later])).await;
+        assert_eq!(error.code(), ErrorCode::Usage, "{name}: {error}");
+        assert!(error.to_string().contains("hashed"), "{name}: {error}");
+        assert!(
+            bodies.iter().all(|body| body == b"abc"),
+            "{name}: the server took {bodies:?}"
+        );
+
+        // Changed from the first PUT on.
+        let (error, bodies) = changing(openings(vec![b"abc", later])).await;
+        assert_eq!(error.code(), ErrorCode::Usage, "{name}, first PUT: {error}");
+        assert!(
+            bodies.is_empty(),
+            "{name}, first PUT: the server took {bodies:?}"
+        );
+    }
+}
+
+/// Answers the create, rewriting the file it names first: the file changes between the
+/// hash and the PUT.
+struct RewritesFile(std::path::PathBuf, Value);
+
+impl wiremock::Respond for RewritesFile {
+    fn respond(&self, _request: &Request) -> ResponseTemplate {
+        std::fs::write(&self.0, b"xyz").unwrap();
+        ResponseTemplate::new(200).set_body_json(self.1.clone())
+    }
+}
+
+#[tokio::test]
+async fn a_file_rewritten_after_it_is_hashed_is_never_sent_whole() {
+    let server = MockServer::start().await;
+    let dir = std::env::temp_dir().join(format!("fizzy-upload-rewrite-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("a.png");
+    std::fs::write(&file, b"abc").unwrap();
+    Mock::given(method("POST"))
+        .and(path(CREATE))
+        .respond_with(RewritesFile(
+            file.clone(),
+            created(&storage_url(&server), 3, ABC_MD5),
+        ))
+        .mount(&server)
+        .await;
+    mount_put(&server, ResponseTemplate::new(200)).await;
+
+    let error = account(&server)
+        .uploads()
+        .upload(UploadSource::file(&file), UploadOptions::new())
+        .await
+        .unwrap_err();
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(error.code(), ErrorCode::Usage, "{error}");
+    assert!(requests(&server, "PUT").await.is_empty());
+}
+
 #[tokio::test]
 async fn one_attempt_when_retries_are_off() {
     let server = MockServer::start().await;

@@ -208,7 +208,8 @@ let body = format!("<p>Q3</p>{}", uploaded.rich_text_tag(Some("Q3 chart")));
 A source is bytes (`UploadSource::bytes`, with a filename), a file, or a stream factory with
 its exact length (`UploadSource::stream`). Each is read once to hash it before anything is
 sent and again for each attempt of the PUT, so a stream that can be read only once is refused
-up front. The content type defaults to the one the filename's extension names.
+up front, and a source that yields other bytes when sent than when hashed (a file rewritten
+meanwhile) fails the PUT before its last byte goes out. The content type defaults to the one the filename's extension names.
 
 The PUT carries only the headers Fizzy answered with and an exact `Content-Length`: never
 the client's credentials, request options, executor or hooks, even when the storage URL is on
