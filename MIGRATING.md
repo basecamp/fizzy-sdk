@@ -164,11 +164,11 @@ environment: set it only in development builds.
 | Ruby | `Fizzy.client(development_http_hosts: [...])` or `Fizzy::Config.new(development_http_hosts: [...])` | `Fizzy::MagicLinkFlow.new(development_http_hosts: [...])` |
 | Swift | `FizzyConfig(developmentHTTPHosts: ["fizzy.10.0.1.1.nip.io"], ...)` | `developmentHTTPHosts:` on `MagicLinkFlow.init` and `resume` |
 | Kotlin | `FizzyClient { developmentHttpHosts = setOf("fizzy.10.0.1.1.nip.io") }` (`FizzyConfig.developmentHttpHosts`) | `MagicLinkFlow(developmentHttpHosts = ...)` |
-| Rust | `Client::builder().development_http_hosts(["fizzy.10.0.1.1.nip.io"])` | `MagicLinkFlow::from_builder(builder)` with that builder |
+| Rust | `Client::builder(config).development_http_hosts(["fizzy.10.0.1.1.nip.io"])` | `MagicLinkFlow::from_builder(builder)` with that builder |
 
 Each entry is a bare host, matched exactly and case-insensitively, on any port; a listed
 host does not admit its subdomains, and a malformed entry fails construction as a usage
-error (Kotlin: `IllegalArgumentException`). It exempts those hosts from HTTPS only, never
+error (Kotlin: `IllegalArgumentException`; Swift: a precondition failure; Go: a panic). It exempts those hosts from HTTPS only, never
 from a same-origin check. See [SECURITY.md](SECURITY.md#development-hosts).
 
 Two behaviour changes come with it:

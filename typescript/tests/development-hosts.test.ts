@@ -365,3 +365,12 @@ describe("developmentHttpHosts: MagicLinkFlow", () => {
     expect(urls).toEqual([`${DEV_ORIGIN}/session.json`]);
   });
 });
+
+describe("forAccount and the development-host list", () => {
+  it("scopes a client from the list validated at construction, not the caller's array", () => {
+    const hosts = [DEV_HOST];
+    const client = createFizzyClient({ accessToken: "t", baseUrl: DEV_BASE, developmentHttpHosts: hosts });
+    hosts.length = 0;
+    expect(() => client.forAccount("123")).not.toThrow();
+  });
+});

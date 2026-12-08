@@ -346,7 +346,11 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
   // Validate HTTPS (skip for localhost and listed development hosts). An empty
   // base URL is invalid too: every request's redirects are checked against its
   // origin. A malformed development host is refused here, never ignored.
-  assertCredentialBaseUrl(baseUrl, normalizeDevelopmentHttpHosts(developmentHttpHosts));
+  // The validated list, copied: a scoped client (forAccount) is built from this
+  // copy, never from the caller's array, which it may change after construction.
+  const developmentHosts = normalizeDevelopmentHttpHosts(developmentHttpHosts);
+  assertCredentialBaseUrl(baseUrl, developmentHosts);
+  const developmentHostList: readonly string[] = Object.freeze([...developmentHosts]);
 
   const hooksMiddleware = hooks ? createHooksMiddleware(hooks, executor !== undefined) : undefined;
   let client: RawClient;
@@ -500,6 +504,7 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
     value: (newAccountId: string) => {
       return createFizzyClient({
         ...options,
+        developmentHttpHosts: developmentHostList,
         accountId: newAccountId,
         baseUrl: `${accountRoot(baseUrlOption, accountId)}/${pathParam("accountId", newAccountId)}`,
       });

@@ -253,4 +253,22 @@ class DevelopmentHttpHostsTest {
         }
         malformed({ MagicLinkFlow(baseUrl = "https://fizzy.do", engine = engine, developmentHttpHosts = setOf("$dev:3006")) }, "$dev:3006")
     }
+
+    @Test
+    fun theMagicLinkFlowKeepsItsOwnCopyOfTheHosts() = runTest {
+        val engine = MockEngine { req ->
+            if (req.url.encodedPath.endsWith("/session.json")) {
+                respond("""{"pending_authentication_token":"pend-1"}""", HttpStatusCode.Created, json)
+            } else {
+                respond("""{"session_token":"st","requires_signup_completion":false}""", HttpStatusCode.OK, json)
+            }
+        }
+        val hosts = mutableSetOf(dev)
+        val flow = MagicLinkFlow(baseUrl = devBase, engine = engine, developmentHttpHosts = hosts)
+        flow.requestMagicLink("ada@example.com")
+        hosts.clear()
+        // The redeem step builds its own client: it reads the flow's copy, not the cleared set.
+        assertEquals("st", flow.redeemMagicLink("123456").sessionToken)
+        flow.close()
+    }
 }

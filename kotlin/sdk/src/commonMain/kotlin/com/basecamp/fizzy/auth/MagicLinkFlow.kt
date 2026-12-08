@@ -70,8 +70,11 @@ class MagicLinkFlow(
      * IllegalArgumentException, as an http base URL that is neither localhost
      * nor listed does.
      */
-    private val developmentHttpHosts: Set<String> = emptySet(),
+    developmentHttpHosts: Set<String> = emptySet(),
 ) {
+    /** The flow's own copy, so a set the caller changes later can't change a later step's client. */
+    private val developmentHttpHosts: Set<String> = developmentHttpHosts.toSet()
+
     private val pending = AtomicReference(pendingToken?.takeIf { it.isNotBlank() })
 
     /** The pending authentication token of the sign-in under way, or null before one starts. */
