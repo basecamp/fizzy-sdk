@@ -22,8 +22,8 @@
 
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -98,8 +98,11 @@ impl UploadSource {
     /// per attempt of the PUT, so a resend starts again from byte zero. Each opening must
     /// yield the same bytes; `length` is their exact count. A stream given `None`, one that
     /// yields another count when hashed, or one that yields nothing when opened again (a
-    /// one-shot stream behind a factory) is a `usage` error before any request; an opening
-    /// for the PUT that yields other bytes is a `usage` error before its last byte is sent.
+    /// one-shot stream behind a factory) is a `usage` error before any request. The PUT sends
+    /// exactly `length` bytes of each opening: one that ends short of it, or fails to read, is
+    /// a `usage` error and is not resent; one that runs longer is cut at `length`; and one
+    /// that yields other bytes is refused by the storage service, which checks them against
+    /// the checksum the create was made with.
     /// The upload needs a filename for it.
     pub fn stream<F, S>(length: Option<u64>, open: F) -> UploadSource
     where
@@ -605,109 +608,96 @@ async fn opened(source: &Source, held: Option<ByteStream>) -> Result<ByteStream,
     })
 }
 
-/// The `usage` error of a source that, read for the PUT, yielded other bytes than it did
-/// when it was hashed for the create.
+/// The `usage` error of a source that, read for the PUT, ended before the byte size it was
+/// hashed at.
 const SOURCE_CHANGED: &str = "the upload's source yielded other bytes when it was sent than when it was hashed for the create (a file that changed, or a stream whose openings differ); start a new upload";
 
-/// The `api_error` of a storage service that answered 2xx before the PUT's body was read to
-/// its end and checked: such an answer can't vouch for the bytes, so it is no upload.
-const EARLY_ANSWER: &str = "the storage service answered before the upload's bytes were all sent and checked; start a new upload";
-
-/// What one attempt's body is held to, and where it reports.
-struct Checked {
-    byte_size: u64,
-    checksum: String,
-    sent: Arc<AtomicU64>,
-    changed: Arc<AtomicBool>,
-    /// Set once the source has ended at the declared size with the declared digest, before
-    /// the last piece is handed to the transport: only then can a 2xx be about these bytes.
-    verified: Arc<AtomicBool>,
-    progress: Option<Progress>,
+/// How one attempt's source failed while the transport read it: it ended short of the
+/// declared size, or a read raised.
+enum SourceFailure {
+    Short,
+    Read(std::io::Error),
 }
 
-/// The PUT's body for one attempt, held to the bytes the create named. A piece past the
-/// declared size, a piece that completes another digest, or an end short of the size fails
-/// the body there and sets `changed`. The piece that completes the size is held until the
-/// source reports its end, so a source that grew (its old bytes, then more in a later piece)
-/// fails too, even against a transport that would stop reading at `Content-Length`: the
-/// transport never has the whole body until the source has been read to its end. Counts and
-/// reports progress as pieces are handed to the transport.
-fn checked(
+/// The `usage` error a source's failure during the PUT is: never resent, since a resend
+/// would read the same source.
+fn source_failed(source: &Source, failure: SourceFailure) -> Error {
+    match failure {
+        SourceFailure::Short => Error::usage(SOURCE_CHANGED),
+        SourceFailure::Read(error) => match source {
+            Source::File(path) => {
+                Error::usage(format!("{} could not be read: {error}", path.display()))
+            }
+            Source::Stream { .. } | Source::Bytes(_) => {
+                Error::usage(format!("the upload's stream could not be read: {error}"))
+            }
+        },
+    }
+}
+
+/// The PUT's body for one attempt: at most `byte_size` bytes of the source, never more (a
+/// longer source is cut there; the storage service checks those bytes against the size and
+/// checksum it was signed for). A source that ends short of the size, or whose read raises,
+/// fails the body and records why in `failure`, which belongs to this attempt alone. Counts
+/// into `sent` and reports progress as pieces are handed to the transport.
+fn exact(
     body: ByteStream,
-    check: Checked,
+    byte_size: u64,
+    failure: Arc<Mutex<Option<SourceFailure>>>,
+    sent: Arc<AtomicU64>,
+    progress: Option<Progress>,
 ) -> impl Stream<Item = Result<Bytes, Error>> + Send + 'static {
     struct State {
         body: Option<ByteStream>,
-        check: Checked,
-        md5: Option<crate::checksum::Md5>,
-        read: u64,
-        held: Option<Bytes>,
+        left: u64,
+        byte_size: u64,
+        failure: Arc<Mutex<Option<SourceFailure>>>,
+        sent: Arc<AtomicU64>,
+        progress: Option<Progress>,
     }
 
     /// The body's failure; the state, its source dropped, ends the stream after it.
-    fn failed(mut state: State) -> (Result<Bytes, Error>, State) {
-        state.check.changed.store(true, Ordering::SeqCst);
+    fn failed(mut state: State, failure: SourceFailure) -> (Result<Bytes, Error>, State) {
+        *state.failure.lock().unwrap_or_else(PoisonError::into_inner) = Some(failure);
         state.body = None;
         (
-            Err(Error::network(std::io::Error::other(SOURCE_CHANGED))),
+            Err(Error::network(std::io::Error::other(
+                "the upload's source failed while it was sent",
+            ))),
             state,
         )
     }
 
-    fn handed(state: State, chunk: Bytes) -> (Result<Bytes, Error>, State) {
-        let length = chunk.len() as u64;
-        let so_far = state.check.sent.fetch_add(length, Ordering::SeqCst) + length;
-        report(state.check.progress.as_ref(), so_far, state.check.byte_size);
-        (Ok(chunk), state)
-    }
-
     let state = State {
         body: Some(body),
-        check,
-        md5: Some(crate::checksum::Md5::new()),
-        read: 0,
-        held: None,
+        left: byte_size,
+        byte_size,
+        failure,
+        sent,
+        progress,
     };
     stream::unfold(state, |mut state| async move {
         loop {
+            if state.left == 0 {
+                // Every declared byte is handed over: the source is not read further, and is
+                // dropped with the state.
+                return None;
+            }
             let body = state.body.as_mut()?;
             match body.next().await {
-                Some(Err(error)) => {
-                    state.body = None;
-                    return Some((Err(Error::network(error)), state));
-                }
+                Some(Err(error)) => return Some(failed(state, SourceFailure::Read(error))),
                 Some(Ok(chunk)) if chunk.is_empty() => {}
-                Some(Ok(chunk)) => {
-                    let byte_size = state.check.byte_size;
-                    state.read += chunk.len() as u64;
-                    if state.read > byte_size {
-                        return Some(failed(state));
+                Some(Ok(mut chunk)) => {
+                    if chunk.len() as u64 > state.left {
+                        chunk.truncate(usize::try_from(state.left).unwrap_or(usize::MAX));
                     }
-                    if let Some(digest) = state.md5.as_mut() {
-                        digest.update(&chunk);
-                    }
-                    if state.read < byte_size {
-                        return Some(handed(state, chunk));
-                    }
-                    let digest = state.md5.take().map(crate::checksum::Md5::finish);
-                    if digest.is_some_and(|digest| {
-                        crate::checksum::content_md5(&digest) != state.check.checksum
-                    }) {
-                        return Some(failed(state));
-                    }
-                    // Complete: held until the source says it has nothing more.
-                    state.held = Some(chunk);
+                    let length = chunk.len() as u64;
+                    state.left -= length;
+                    let so_far = state.sent.fetch_add(length, Ordering::SeqCst) + length;
+                    report(state.progress.as_ref(), so_far, state.byte_size);
+                    return Some((Ok(chunk), state));
                 }
-                None => {
-                    state.body = None;
-                    if state.read < state.check.byte_size {
-                        return Some(failed(state));
-                    }
-                    // Marked before the last bytes go out, so a 2xx the storage service
-                    // sends once it has them all can never be read as unverified.
-                    state.check.verified.store(true, Ordering::SeqCst);
-                    return state.held.take().map(|chunk| handed(state, chunk));
-                }
+                None => return Some(failed(state, SourceFailure::Short)),
             }
         }
     })
@@ -716,13 +706,15 @@ fn checked(
 /// The storage hop: the PUT of the source's bytes to `target`, on the storage client alone,
 /// resent from byte zero with the same headers on a network failure or 429/502/503/504
 /// under the client's retry settings (attempt cap, backoff, `Retry-After` up to its
-/// ceiling). One attempt when the client sends everything once.
+/// ceiling). One attempt when the client sends everything once. A 2xx is the upload; an
+/// attempt that failed while its source failed is that source's `usage` error, never
+/// resent.
 async fn put(
     client: &Client,
     target: &StorageTarget,
     source: &Source,
     mut held: Option<ByteStream>,
-    (byte_size, checksum): (u64, &str),
+    byte_size: u64,
     on_progress: Option<&Progress>,
 ) -> Result<(), Error> {
     let http = client.shared.storage.get()?;
@@ -730,40 +722,41 @@ async fn put(
     let max_retry_after = client.shared.max_retry_after;
     let mut delay = client.shared.base_delay;
     let mut attempt = 1;
-    let sent = Arc::new(AtomicU64::new(0));
-    let changed = Arc::new(AtomicBool::new(false));
-    let verified = Arc::new(AtomicBool::new(false));
     loop {
-        sent.store(0, Ordering::Relaxed);
-        // An empty body has nothing to verify, and a transport may never read it.
-        verified.store(byte_size == 0, Ordering::SeqCst);
+        let sent = Arc::new(AtomicU64::new(0));
+        let failure = Arc::new(Mutex::new(None));
         report(on_progress, 0, byte_size);
-        let body = checked(
-            opened(source, held.take()).await?,
-            Checked {
-                byte_size,
-                checksum: checksum.to_string(),
-                sent: sent.clone(),
-                changed: changed.clone(),
-                verified: verified.clone(),
-                progress: on_progress.cloned(),
-            },
-        );
-        let request = storage_request(
-            client,
-            target,
-            Body::from_stream(body, Some(byte_size)),
-            byte_size,
-        )?;
+        // An empty file is an explicit empty body: there is nothing of the source to read.
+        let body = if byte_size == 0 {
+            Body::empty()
+        } else {
+            Body::from_stream(
+                exact(
+                    opened(source, held.take()).await?,
+                    byte_size,
+                    failure.clone(),
+                    sent.clone(),
+                    on_progress.cloned(),
+                ),
+                Some(byte_size),
+            )
+        };
+        let request = storage_request(client, target, body, byte_size)?;
         let answered = http.send_stream(request, &RequestOptions::new()).await;
-        // Whatever the transport made of a body that failed its check, or the storage of
-        // one it took anyway: other bytes than the create named are never an upload, and a
-        // resend would read the same changed source.
-        if changed.load(Ordering::SeqCst) {
-            return Err(Error::usage(SOURCE_CHANGED));
-        }
+        // Read only once the attempt has failed: whatever the transport made of a body whose
+        // source failed, a resend would read the same source.
+        let source_failure = || {
+            failure
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take()
+                .map(|failure| source_failed(source, failure))
+        };
         let wait = match answered {
             Err(error) => {
+                if let Some(error) = source_failure() {
+                    return Err(error);
+                }
                 let error = projected(&error, &target.origin);
                 if !error.is_retryable() || attempt >= attempts {
                     return Err(error);
@@ -773,13 +766,7 @@ async fn put(
             Ok(response) => {
                 let status = response.status();
                 if status.is_success() {
-                    // A 2xx before the body passed its check answers bytes the storage
-                    // service can't have had: whatever it took is unproven, and a resend
-                    // would race the same way.
-                    if !verified.load(Ordering::SeqCst) {
-                        return Err(Error::api(status.as_u16(), EARLY_ANSWER));
-                    }
-                    if byte_size == 0 || sent.load(Ordering::Relaxed) != byte_size {
+                    if byte_size == 0 || sent.load(Ordering::SeqCst) != byte_size {
                         report(on_progress, byte_size, byte_size);
                     }
                     return Ok(());
@@ -787,6 +774,9 @@ async fn put(
                 // The body is never read: it can quote the signed URL.
                 let headers = response.headers().clone();
                 drop(response);
+                if let Some(error) = source_failure() {
+                    return Err(error);
+                }
                 let asked = retry_after_seconds(&headers)
                     .filter(|seconds| *seconds > 0)
                     .map(Duration::from_secs);
@@ -918,7 +908,7 @@ impl UploadsService<'_> {
                     filename: filename.clone(),
                     content_type: content_type.clone(),
                     byte_size: declared_size,
-                    checksum: checksum.clone(),
+                    checksum,
                 },
             })
             .await
@@ -929,7 +919,7 @@ impl UploadsService<'_> {
             &target,
             &source.0,
             held,
-            (byte_size, &checksum),
+            byte_size,
             on_progress.as_ref(),
         )
         .await?;

@@ -591,67 +591,119 @@ async fn a_resend_sends_identical_bytes_from_every_kind_of_source() {
     );
 }
 
-/// A stream whose openings yield `openings` in turn, the last one ever after.
-fn openings(openings: Vec<&'static [u8]>) -> UploadSource {
+/// A stream whose openings yield `openings` in turn, the last one ever after, and the count
+/// of its openings.
+fn openings(openings: Vec<&'static [u8]>) -> (UploadSource, Arc<AtomicUsize>) {
     let next = Arc::new(AtomicUsize::new(0));
-    UploadSource::stream(Some(openings[0].len() as u64), move || {
+    let opened = next.clone();
+    let source = UploadSource::stream(Some(openings[0].len() as u64), move || {
         let at = next.fetch_add(1, Ordering::SeqCst).min(openings.len() - 1);
         futures_util::stream::iter(vec![Ok::<_, std::io::Error>(Bytes::from_static(
             openings[at],
         ))])
-    })
+    });
+    (source, opened)
 }
 
-/// An upload whose PUT is answered 503, then 200; the error it ends in, and the bodies of
-/// the PUTs the server took whole.
-async fn changing(source: UploadSource) -> (fizzy_sdk::Error, Vec<Vec<u8>>) {
+/// Storage that checks the bytes it is sent, as Disk and S3 do against what the create
+/// signed: 204 for "abc" under its `Content-MD5`, 422 for anything else.
+struct ChecksBytes;
+
+impl wiremock::Respond for ChecksBytes {
+    fn respond(&self, request: &Request) -> ResponseTemplate {
+        let named = header(request, "content-md5") == Some(ABC_MD5) && request.body == b"abc";
+        ResponseTemplate::new(if named { 204 } else { 422 })
+    }
+}
+
+/// An upload to storage that checks its bytes; its outcome and the bodies the server took.
+async fn to_checking_storage(
+    source: UploadSource,
+) -> (Result<UploadedFile, fizzy_sdk::Error>, Vec<Vec<u8>>) {
     let server = MockServer::start().await;
     mount_create(&server, created(&storage_url(&server), 3, ABC_MD5)).await;
     Mock::given(method("PUT"))
         .and(path(STORAGE))
-        .respond_with(ResponseTemplate::new(503))
-        .up_to_n_times(1)
-        .with_priority(1)
+        .respond_with(ChecksBytes)
         .mount(&server)
         .await;
-    mount_put(&server, ResponseTemplate::new(200)).await;
-    let error = account(&server)
+    let outcome = account(&server)
         .uploads()
         .upload(source, UploadOptions::new().filename("a.png"))
-        .await
-        .unwrap_err();
+        .await;
     let bodies = requests(&server, "PUT")
         .await
         .into_iter()
         .map(|put| put.body)
         .collect();
-    (error, bodies)
+    (outcome, bodies)
 }
 
 #[tokio::test]
-async fn a_source_that_changes_after_it_is_hashed_is_never_sent_whole() {
-    for (name, later) in [
-        ("same length, other bytes", b"abd" as &'static [u8]),
-        ("shorter", b"ab"),
-        ("longer", b"abcd"),
-    ] {
-        // Hashed, then the first PUT (answered 503), then the resend that changed.
-        let (error, bodies) = changing(openings(vec![b"abc", b"abc", later])).await;
-        assert_eq!(error.code(), ErrorCode::Usage, "{name}: {error}");
-        assert!(error.to_string().contains("hashed"), "{name}: {error}");
-        assert!(
-            bodies.iter().all(|body| body == b"abc"),
-            "{name}: the server took {bodies:?}"
-        );
+async fn a_source_with_other_bytes_is_refused_by_storage_and_not_resent() {
+    // Hashed as "abc", sent as "abd": the storage service refuses it, and the 422 is final.
+    let (source, opened) = openings(vec![b"abc", b"abd"]);
+    let (outcome, bodies) = to_checking_storage(source).await;
+    let error = outcome.unwrap_err();
+    assert_eq!(error.code(), ErrorCode::Validation, "{error}");
+    assert_eq!(error.http_status(), Some(422));
+    assert_eq!(error.hint(), Some(UPLOAD_MISMATCH_HINT));
+    assert_eq!(bodies, vec![b"abd".to_vec()], "exactly one PUT");
+    assert_eq!(opened.load(Ordering::SeqCst), 2, "hashed, then one attempt");
+}
 
-        // Changed from the first PUT on.
-        let (error, bodies) = changing(openings(vec![b"abc", later])).await;
-        assert_eq!(error.code(), ErrorCode::Usage, "{name}, first PUT: {error}");
-        assert!(
-            bodies.is_empty(),
-            "{name}, first PUT: the server took {bodies:?}"
-        );
-    }
+#[tokio::test]
+async fn a_source_shorter_than_it_was_hashed_is_a_usage_error_and_not_resent() {
+    let (source, opened) = openings(vec![b"abc", b"ab"]);
+    let (outcome, bodies) = to_checking_storage(source).await;
+    let error = outcome.unwrap_err();
+    assert_eq!(error.code(), ErrorCode::Usage, "{error}");
+    assert!(error.to_string().contains("hashed"), "{error}");
+    assert!(!error.is_retryable());
+    assert!(bodies.is_empty(), "the server took {bodies:?}");
+    assert_eq!(opened.load(Ordering::SeqCst), 2, "hashed, then one attempt");
+}
+
+#[tokio::test]
+async fn a_source_longer_than_it_was_hashed_sends_exactly_its_hashed_size() {
+    let (source, _) = openings(vec![b"abc", b"abcd"]);
+    let (outcome, bodies) = to_checking_storage(source).await;
+    outcome.unwrap();
+    assert_eq!(bodies, vec![b"abc".to_vec()]);
+}
+
+#[tokio::test]
+async fn a_source_that_fails_to_read_is_a_usage_error_and_not_resent() {
+    let server = MockServer::start().await;
+    mount_create(&server, created(&storage_url(&server), 3, ABC_MD5)).await;
+    // Resendable, so only the source's failure keeps the upload from being sent again.
+    mount_put(&server, ResponseTemplate::new(503)).await;
+    let opened = Arc::new(AtomicUsize::new(0));
+    let count = opened.clone();
+    let source = UploadSource::stream(Some(3), move || {
+        // Hashed as "abc"; for the PUT, "ab" and then a read that fails (after the first
+        // piece, which the pre-create probe of the second opening reads).
+        let pieces: Vec<Result<Bytes, std::io::Error>> =
+            if count.fetch_add(1, Ordering::SeqCst) == 0 {
+                vec![Ok(Bytes::from_static(b"abc"))]
+            } else {
+                vec![
+                    Ok(Bytes::from_static(b"ab")),
+                    Err(std::io::Error::other("the disk went away")),
+                ]
+            };
+        futures_util::stream::iter(pieces)
+    });
+    let error = account(&server)
+        .uploads()
+        .upload(source, UploadOptions::new().filename("a.png"))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), ErrorCode::Usage, "{error}");
+    assert!(error.to_string().contains("could not be read"), "{error}");
+    assert!(error.to_string().contains("the disk went away"), "{error}");
+    assert!(!error.is_retryable());
+    assert_eq!(opened.load(Ordering::SeqCst), 2, "hashed, then one attempt");
 }
 
 /// Answers the create, rewriting the file it names first: the file changes between the
@@ -666,7 +718,7 @@ impl wiremock::Respond for RewritesFile {
 }
 
 #[tokio::test]
-async fn a_file_rewritten_after_it_is_hashed_is_never_sent_whole() {
+async fn a_file_rewritten_after_it_is_hashed_is_refused_by_storage_and_not_resent() {
     let server = MockServer::start().await;
     let dir = std::env::temp_dir().join(format!("fizzy-upload-rewrite-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -680,7 +732,11 @@ async fn a_file_rewritten_after_it_is_hashed_is_never_sent_whole() {
         ))
         .mount(&server)
         .await;
-    mount_put(&server, ResponseTemplate::new(200)).await;
+    Mock::given(method("PUT"))
+        .and(path(STORAGE))
+        .respond_with(ChecksBytes)
+        .mount(&server)
+        .await;
 
     let error = account(&server)
         .uploads()
@@ -688,12 +744,15 @@ async fn a_file_rewritten_after_it_is_hashed_is_never_sent_whole() {
         .await
         .unwrap_err();
     std::fs::remove_file(&file).unwrap();
-    assert_eq!(error.code(), ErrorCode::Usage, "{error}");
-    assert!(requests(&server, "PUT").await.is_empty());
+    assert_eq!(error.code(), ErrorCode::Validation, "{error}");
+    assert_eq!(error.hint(), Some(UPLOAD_MISMATCH_HINT));
+    let puts = requests(&server, "PUT").await;
+    assert_eq!(puts.len(), 1, "never resent");
+    assert_eq!(puts[0].body, b"xyz");
 }
 
 /// A storage client that reads a body only up to its `Content-Length`, as a transport may,
-/// and answers 200 without looking further.
+/// and answers 204 without looking further.
 struct StopsAtLength(Arc<Mutex<Vec<Vec<u8>>>>);
 
 #[async_trait]
@@ -718,14 +777,15 @@ impl fizzy_sdk::HttpClient for StopsAtLength {
         let body = request.into_body().prefix(length).await?;
         self.0.lock().unwrap().push(body.to_vec());
         Ok(fizzy_sdk::http::Response::builder()
-            .status(200)
+            .status(204)
             .body(fizzy_sdk::http::Body::empty())
             .unwrap())
     }
 }
 
 #[tokio::test]
-async fn a_source_that_grew_by_a_separate_piece_fails_where_the_transport_stops_at_length() {
+async fn a_source_that_grew_by_a_separate_piece_sends_its_hashed_size_where_the_transport_stops_at_length()
+ {
     let server = MockServer::start().await;
     mount_create(&server, created(&storage_url(&server), 3, ABC_MD5)).await;
     let taken = Arc::new(Mutex::new(Vec::new()));
@@ -744,162 +804,37 @@ async fn a_source_that_grew_by_a_separate_piece_fails_where_the_transport_stops_
             };
         futures_util::stream::iter(pieces)
     });
-    let error = client
+    client
         .for_account(ACCOUNT)
         .unwrap()
         .uploads()
         .upload(source, UploadOptions::new().filename("a.png"))
         .await
-        .unwrap_err();
-    assert_eq!(error.code(), ErrorCode::Usage, "{error}");
-    assert!(error.to_string().contains("hashed"), "{error}");
-    assert!(
-        taken.lock().unwrap().is_empty(),
-        "the transport took a whole body"
-    );
+        .unwrap();
+    assert_eq!(*taken.lock().unwrap(), vec![b"abc".to_vec()]);
+}
 
-    // The same source, unchanged, uploads through that client.
+#[tokio::test]
+async fn an_empty_file_uploads_through_a_transport_that_never_reads_its_body() {
     let server = MockServer::start().await;
-    mount_create(&server, created(&storage_url(&server), 3, ABC_MD5)).await;
+    mount_create(&server, created(&storage_url(&server), 0, EMPTY_MD5)).await;
     let taken = Arc::new(Mutex::new(Vec::new()));
     let client = builder(&server)
         .storage_http_client(StopsAtLength(taken.clone()))
         .build()
         .unwrap();
-    client
+    let uploaded = client
         .for_account(ACCOUNT)
         .unwrap()
         .uploads()
         .upload(
-            UploadSource::stream(Some(3), || {
-                futures_util::stream::iter(vec![
-                    Ok::<_, std::io::Error>(Bytes::from_static(b"ab")),
-                    Ok(Bytes::from_static(b"c")),
-                ])
-            }),
-            UploadOptions::new().filename("a.png"),
+            UploadSource::bytes(Bytes::new()),
+            UploadOptions::new().filename("empty.txt"),
         )
         .await
         .unwrap();
-    assert_eq!(*taken.lock().unwrap(), vec![b"abc".to_vec()]);
-}
-
-/// A storage server that answers as soon as a request's head arrives, before reading any of
-/// its body, from `answers` in turn (the last ever after), then drains the connection. Its
-/// URL, and the count of request heads it answered.
-async fn answers_early(answers: Vec<u16>) -> (String, Arc<AtomicUsize>) {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!(
-        "http://{}{STORAGE}?{SIGNATURE}",
-        listener.local_addr().unwrap()
-    );
-    let heads = Arc::new(AtomicUsize::new(0));
-    let counted = heads.clone();
-    tokio::spawn(async move {
-        loop {
-            let Ok((mut socket, _)) = listener.accept().await else {
-                return;
-            };
-            let at = counted
-                .fetch_add(1, Ordering::SeqCst)
-                .min(answers.len() - 1);
-            let status = answers[at];
-            tokio::spawn(async move {
-                let mut head = Vec::new();
-                let mut byte = [0u8; 1];
-                while !head.ends_with(b"\r\n\r\n") {
-                    if socket.read(&mut byte).await.unwrap_or(0) == 0 {
-                        return;
-                    }
-                    head.push(byte[0]);
-                }
-                let answer = format!(
-                    "HTTP/1.1 {status} X\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
-                );
-                let _ = socket.write_all(answer.as_bytes()).await;
-                let _ = socket.shutdown().await;
-                let mut drain = [0u8; 1024];
-                while socket.read(&mut drain).await.unwrap_or(0) > 0 {}
-            });
-        }
-    });
-    (url, heads)
-}
-
-/// A source hashed as "abc" and first sent as "abc"; every later opening yields "ab" at
-/// once and then, a moment later, "d": the same length, other bytes, finished after a
-/// storage server that answers early has answered.
-fn changes_late() -> UploadSource {
-    let opened = Arc::new(AtomicUsize::new(0));
-    UploadSource::stream(Some(3), move || {
-        let late = opened.fetch_add(1, Ordering::SeqCst) >= 2;
-        futures_util::stream::unfold(0u8, move |step| async move {
-            match (late, step) {
-                (false, 0) => Some((Ok(Bytes::from_static(b"abc")), 1)),
-                (true, 0) => Some((Ok(Bytes::from_static(b"ab")), 1)),
-                (true, 1) => {
-                    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-                    Some((Ok::<_, std::io::Error>(Bytes::from_static(b"d")), 2))
-                }
-                _ => None,
-            }
-        })
-    })
-}
-
-#[tokio::test]
-async fn a_2xx_before_the_body_is_verified_is_never_an_upload_and_never_resent() {
-    let server = MockServer::start().await;
-    let (url, heads) = answers_early(vec![503, 200]).await;
-    mount_create(&server, created(&url, 3, ABC_MD5)).await;
-
-    let error = account(&server)
-        .uploads()
-        .upload(changes_late(), UploadOptions::new().filename("a.png"))
-        .await
-        .unwrap_err();
-
-    // The resend's bytes differ: whether the refusal or the early 200 surfaces first, the
-    // upload fails, and the 200 is not resent.
-    assert!(
-        matches!(error.code(), ErrorCode::Usage | ErrorCode::ApiError),
-        "{error}"
-    );
-    assert!(!error.is_retryable(), "{error}");
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-    assert_eq!(heads.load(Ordering::SeqCst), 2, "one resend, then nothing");
-}
-
-#[tokio::test]
-async fn a_2xx_answered_early_to_an_unchanged_source_is_an_api_error() {
-    // An early 2xx proves nothing about the bytes: storage can't have checked them yet.
-    let server = MockServer::start().await;
-    let (url, heads) = answers_early(vec![200]).await;
-    mount_create(&server, created(&url, 3, ABC_MD5)).await;
-    let slow = UploadSource::stream(Some(3), || {
-        futures_util::stream::unfold(0u8, |step| async move {
-            match step {
-                0 => Some((Ok(Bytes::from_static(b"ab")), 1)),
-                1 => {
-                    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-                    Some((Ok::<_, std::io::Error>(Bytes::from_static(b"c")), 2))
-                }
-                _ => None,
-            }
-        })
-    });
-
-    let error = account(&server)
-        .uploads()
-        .upload(slow, UploadOptions::new().filename("a.png"))
-        .await
-        .unwrap_err();
-    assert_eq!(error.code(), ErrorCode::ApiError, "{error}");
-    assert_eq!(error.http_status(), Some(200));
-    assert!(!error.is_retryable());
-    assert_eq!(heads.load(Ordering::SeqCst), 1);
+    assert_eq!(uploaded.byte_size, 0);
+    assert_eq!(*taken.lock().unwrap(), vec![Vec::<u8>::new()]);
 }
 
 #[tokio::test]
@@ -945,7 +880,7 @@ async fn a_retry_after_past_the_ceiling_is_not_waited_for() {
 async fn an_empty_file_uploads() {
     let server = MockServer::start().await;
     mount_create(&server, created(&storage_url(&server), 0, EMPTY_MD5)).await;
-    mount_put(&server, ResponseTemplate::new(200)).await;
+    mount_put(&server, ResponseTemplate::new(204)).await;
 
     let progress = Arc::new(Mutex::new(Vec::new()));
     let seen = progress.clone();

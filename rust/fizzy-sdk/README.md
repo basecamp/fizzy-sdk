@@ -208,8 +208,12 @@ let body = format!("<p>Q3</p>{}", uploaded.rich_text_tag(Some("Q3 chart")));
 A source is bytes (`UploadSource::bytes`, with a filename), a file, or a stream factory with
 its exact length (`UploadSource::stream`). Each is read once to hash it before anything is
 sent and again for each attempt of the PUT, so a stream that can be read only once is refused
-up front, and a source that yields other bytes when sent than when hashed (a file rewritten
-meanwhile) fails the PUT before its last byte goes out. The content type defaults to the one the filename's extension names.
+up front. The PUT sends exactly the byte size that was hashed: a source that ends short of it
+or fails to read is a `usage` error and is not resent, and one that grew is cut at that size.
+A source that yields other bytes when sent than when hashed (a file rewritten meanwhile) is
+refused by the storage service, which checks them against the checksum the upload was created
+with, and that 422 is the upload's error. A 2xx from storage is the upload. The content type
+defaults to the one the filename's extension names.
 
 The PUT carries only the headers Fizzy answered with and an exact `Content-Length`: never
 the client's credentials, request options, executor or hooks, even when the storage URL is on
