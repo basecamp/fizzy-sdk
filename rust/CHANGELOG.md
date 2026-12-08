@@ -4,7 +4,7 @@ Rust-specific notes for the `fizzy-sdk` crate. Release notes for every language 
 the [GitHub releases](https://github.com/basecamp/fizzy-sdk/releases); this file carries
 what a Rust consumer needs to know before upgrading.
 
-## Unreleased
+## 0.4.0
 
 - **Breaking:** `boards().update(id, body)` returns `Option<Board>` (was `Board`): Fizzy answers
   204 with no body when the update removes the caller's own access to the board, and that is

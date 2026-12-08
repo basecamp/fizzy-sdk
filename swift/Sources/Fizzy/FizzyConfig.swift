@@ -49,7 +49,7 @@ public struct FizzyConfig: Sendable {
     public let developmentHTTPHosts: Set<String>
 
     /// SDK version string.
-    public static let sdkVersion = "0.3.0"
+    public static let sdkVersion = "0.4.0"
 
     /// Fizzy API version this SDK targets.
     public static let apiVersion = "2026-03-01"
