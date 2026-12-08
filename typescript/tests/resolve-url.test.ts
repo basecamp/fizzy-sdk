@@ -100,6 +100,11 @@ describe("resolveUrl binding", () => {
     expect(other.resolveUrl(link)).toMatchObject({ outcome: "resource", accountId: "456", kind: "Card" });
   });
 
+  it("binds the account of a base URL with an upper-case scheme, which requests use", () => {
+    const client = createFizzyClient({ accessToken: "t", baseUrl: "HTTPS://app.fizzy.do/123" });
+    expect(client.resolveUrl("https://app.fizzy.do/123/cards/42")).toMatchObject({ outcome: "resource", accountId: "123" });
+  });
+
   it("names no account for a base URL with a query, which builds no table path", () => {
     for (const baseUrl of ["https://app.fizzy.do/123?view=1", "https://app.fizzy.do/123?", "https://app.fizzy.do/123#", "https://app.fizzy.do/123\\", "https://app.fizzy.do/123 "]) {
       const client = createFizzyClient({ accessToken: "t", baseUrl });

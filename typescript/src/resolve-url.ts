@@ -124,7 +124,7 @@ export function resolverBinding(baseUrl: string): ResolverBinding {
     // describes, so it names no account.
     // Read from the string as written, as the request builder appends paths to
     // it: only a bare origin plus one account segment builds the table's paths.
-    accountId: /^https?:\/\/[A-Za-z0-9.-]+(:[0-9]+)?\/[0-9]+\/?$/.test(baseUrl) ? segment : "",
+    accountId: /^https?:\/\/[A-Za-z0-9.-]+(:[0-9]+)?\/[0-9]+\/?$/i.test(baseUrl) ? segment : "",
   };
 }
 
