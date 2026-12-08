@@ -114,9 +114,15 @@ package final class HTTPClient: Sendable {
             if let body = request.body {
                 if case .data(let data) = body.source { bodyData = data } else { streamBody = body }
             }
+            // `retryPolicy` is public and mutable: a wrapper may hand over any
+            // policy. A request that is not safe to resend is sent once
+            // whatever it says, as the initializer's cap would have it.
+            let policy = request.idempotent ? request.retryPolicy : RetryConfig(
+                maxAttempts: 1, baseDelayMs: request.retryPolicy.baseDelayMs,
+                backoff: request.retryPolicy.backoff, retryOn: request.retryPolicy.retryOn)
             return try await performRequest(
                 method: request.method, url: url, body: bodyData, contentType: request.body?.contentType,
-                retryConfig: request.retryPolicy, requestOptions: request.requestOptions,
+                retryConfig: policy, requestOptions: request.requestOptions,
                 headers: request.headers, streamBody: streamBody)
         }
     }

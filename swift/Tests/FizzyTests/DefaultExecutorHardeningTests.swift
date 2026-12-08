@@ -242,4 +242,38 @@ struct DefaultExecutorHardeningTests {
         #expect(hooks.events == ["start 1", "end 1", "retry 1"])
         #expect(t.sent.count == 1)
     }
+
+    // MARK: - A wrapper's retry policy never resends a non-idempotent request
+
+    /// Sets one retry policy on every request it forwards, as an app might
+    /// to apply a house policy across calls.
+    struct HousePolicy: RequestExecutor {
+        let inner: DefaultExecutor
+        func execute(_ request: ExecutorRequest) async throws -> ExecutorResponse {
+            var request = request
+            request.retryPolicy = RetryConfig(maxAttempts: 3, baseDelayMs: 1, backoff: .constant, retryOn: [503])
+            return try await inner.execute(request)
+        }
+    }
+
+    @Test func aWrappersRetryPolicyNeverResendsANonIdempotentCreate() async throws {
+        let t = Recorder { _, _ in RequestOptionsTests.ok(Data(), status: 503) }
+        let inner = DefaultExecutor(accessToken: "secret", userAgent: "test-suite", transport: t)
+        let client = try FizzyClient(executor: HousePolicy(inner: inner), userAgent: "test-suite")
+        await #expect(throws: FizzyError.self) {
+            _ = try await client.boards.create(accountId: "999", req: CreateBoardRequest(name: "New"))
+        }
+        #expect(t.sent.count == 1, "a create is sent once, whatever policy the wrapper set")
+        #expect(t.sent.first?.request.httpMethod == "POST")
+    }
+
+    @Test func aWrappersRetryPolicyStillRetriesAnIdempotentRead() async throws {
+        let t = Recorder { _, _ in RequestOptionsTests.ok(Data(), status: 503) }
+        let inner = DefaultExecutor(accessToken: "secret", userAgent: "test-suite", transport: t)
+        let client = try FizzyClient(executor: HousePolicy(inner: inner), userAgent: "test-suite")
+        await #expect(throws: FizzyError.self) {
+            _ = try await client.boards.get(accountId: "999", boardId: "1")
+        }
+        #expect(t.sent.count == 3, "a read follows the wrapper's three-attempt policy")
+    }
 }
