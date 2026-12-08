@@ -44,7 +44,7 @@ func (s *SearchService) SearchPage(ctx context.Context, q *string, continuation 
 	if continuation == "" && q == nil {
 		return nil, ErrUsage("SearchPage: q is required without a continuation")
 	}
-	return readPage(ctx, s.client.parent, continuation, func(ctx context.Context) ([]generated.Card, *Response, error) {
+	return readPage(withOperation(ctx, "SearchCards"), s.client.parent, continuation, func(ctx context.Context) ([]generated.Card, *Response, error) {
 		return s.Search(ctx, q)
 	})
 }

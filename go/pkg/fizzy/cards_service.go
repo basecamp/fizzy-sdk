@@ -94,7 +94,7 @@ func (s *CardsService) ListActivitiesPage(ctx context.Context, path string, cont
 	if err := checkPagePath(path); err != nil {
 		return nil, err
 	}
-	return readPage(ctx, s.client.parent, continuation, func(ctx context.Context) ([]generated.Activity, *Response, error) {
+	return readPage(withOperation(ctx, "ListActivities"), s.client.parent, continuation, func(ctx context.Context) ([]generated.Activity, *Response, error) {
 		return s.ListActivities(ctx, path)
 	})
 }
@@ -131,7 +131,7 @@ func (s *CardsService) ListPage(ctx context.Context, path string, continuation s
 	if err := checkPagePath(path); err != nil {
 		return nil, err
 	}
-	return readPage(ctx, s.client.parent, continuation, func(ctx context.Context) ([]generated.Card, *Response, error) {
+	return readPage(withOperation(ctx, "ListCards"), s.client.parent, continuation, func(ctx context.Context) ([]generated.Card, *Response, error) {
 		return s.List(ctx, path)
 	})
 }
@@ -168,7 +168,7 @@ func (s *CardsService) ListColumnCardsPage(ctx context.Context, boardID string, 
 	if err := checkPagePath(path); err != nil {
 		return nil, err
 	}
-	return readPage(ctx, s.client.parent, continuation, func(ctx context.Context) ([]generated.Card, *Response, error) {
+	return readPage(withOperation(ctx, "ListColumnCards"), s.client.parent, continuation, func(ctx context.Context) ([]generated.Card, *Response, error) {
 		return s.ListColumnCards(ctx, boardID, columnID, path)
 	})
 }

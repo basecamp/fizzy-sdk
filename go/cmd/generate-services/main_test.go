@@ -223,7 +223,7 @@ func TestGeneratePageSibling_EmitsSibling(t *testing.T) {
 		"a continuation whose path is not the one these arguments build",
 		"continuation or not",
 		"\tif err := checkPagePath(path); err != nil {\n\t\treturn nil, err\n\t}\n\treturn readPage(",
-		"return readPage(ctx, s.client.parent, continuation, func(ctx context.Context) ([]generated.Board, *Response, error) {",
+		"return readPage(withOperation(ctx, \"ListColumnCards\"), s.client.parent, continuation, func(ctx context.Context) ([]generated.Board, *Response, error) {",
 		"return s.ListColumnCards(ctx, boardID, columnID, path)",
 	} {
 		if !strings.Contains(code, want) {

@@ -78,7 +78,7 @@ func (s *NotificationsService) ListPage(ctx context.Context, path string, contin
 	if err := checkPagePath(path); err != nil {
 		return nil, err
 	}
-	return readPage(ctx, s.client.parent, continuation, func(ctx context.Context) ([]generated.Notification, *Response, error) {
+	return readPage(withOperation(ctx, "ListNotifications"), s.client.parent, continuation, func(ctx context.Context) ([]generated.Notification, *Response, error) {
 		return s.List(ctx, path)
 	})
 }

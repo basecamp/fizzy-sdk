@@ -77,7 +77,7 @@ func (s *WebhooksService) ListWebhookDeliveriesPage(ctx context.Context, boardID
 	if err := checkPagePath(path); err != nil {
 		return nil, err
 	}
-	return readPage(ctx, s.client.parent, continuation, func(ctx context.Context) ([]generated.WebhookDelivery, *Response, error) {
+	return readPage(withOperation(ctx, "ListWebhookDeliveries"), s.client.parent, continuation, func(ctx context.Context) ([]generated.WebhookDelivery, *Response, error) {
 		return s.ListWebhookDeliveries(ctx, boardID, webhookID, path)
 	})
 }

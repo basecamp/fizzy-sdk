@@ -454,6 +454,12 @@ func TestExecutor_PageReadAndContinuationAreOneExecuteEach(t *testing.T) {
 	if f.reqs[0].OperationID != "ListBoards" || f.reqs[1].URL.String() != execBase+"/999/boards.json?page=2" {
 		t.Fatalf("requests: %q %s", f.reqs[0].OperationID, f.reqs[1].URL)
 	}
+	// The continuation read is the same operation as the first page: an
+	// executor routing or labelling by operation must not see it unnamed.
+	if f.reqs[1].OperationID != f.reqs[0].OperationID || f.reqs[1].Operation != f.reqs[0].Operation {
+		t.Fatalf("continuation operation %q %+v, want page 1's %q %+v",
+			f.reqs[1].OperationID, f.reqs[1].Operation, f.reqs[0].OperationID, f.reqs[0].Operation)
+	}
 }
 
 func TestExecutor_WalkRefusesForeignNextLink(t *testing.T) {

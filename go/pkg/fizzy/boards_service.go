@@ -90,7 +90,7 @@ func (s *BoardsService) ListPage(ctx context.Context, path string, continuation 
 	if err := checkPagePath(path); err != nil {
 		return nil, err
 	}
-	return readPage(ctx, s.client.parent, continuation, func(ctx context.Context) ([]generated.Board, *Response, error) {
+	return readPage(withOperation(ctx, "ListBoards"), s.client.parent, continuation, func(ctx context.Context) ([]generated.Board, *Response, error) {
 		return s.List(ctx, path)
 	})
 }
@@ -127,7 +127,7 @@ func (s *BoardsService) ListClosedPage(ctx context.Context, boardID string, path
 	if err := checkPagePath(path); err != nil {
 		return nil, err
 	}
-	return readPage(ctx, s.client.parent, continuation, func(ctx context.Context) ([]generated.Card, *Response, error) {
+	return readPage(withOperation(ctx, "ListClosedCards"), s.client.parent, continuation, func(ctx context.Context) ([]generated.Card, *Response, error) {
 		return s.ListClosed(ctx, boardID, path)
 	})
 }
@@ -164,7 +164,7 @@ func (s *BoardsService) ListPostponedPage(ctx context.Context, boardID string, p
 	if err := checkPagePath(path); err != nil {
 		return nil, err
 	}
-	return readPage(ctx, s.client.parent, continuation, func(ctx context.Context) ([]generated.Card, *Response, error) {
+	return readPage(withOperation(ctx, "ListPostponedCards"), s.client.parent, continuation, func(ctx context.Context) ([]generated.Card, *Response, error) {
 		return s.ListPostponed(ctx, boardID, path)
 	})
 }
@@ -201,7 +201,7 @@ func (s *BoardsService) ListStreamPage(ctx context.Context, boardID string, path
 	if err := checkPagePath(path); err != nil {
 		return nil, err
 	}
-	return readPage(ctx, s.client.parent, continuation, func(ctx context.Context) ([]generated.Card, *Response, error) {
+	return readPage(withOperation(ctx, "ListStreamCards"), s.client.parent, continuation, func(ctx context.Context) ([]generated.Card, *Response, error) {
 		return s.ListStream(ctx, boardID, path)
 	})
 }

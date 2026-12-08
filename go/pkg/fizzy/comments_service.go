@@ -71,7 +71,7 @@ func (s *CommentsService) ListPage(ctx context.Context, cardNumber string, path 
 	if err := checkPagePath(path); err != nil {
 		return nil, err
 	}
-	return readPage(ctx, s.client.parent, continuation, func(ctx context.Context) ([]generated.Comment, *Response, error) {
+	return readPage(withOperation(ctx, "ListComments"), s.client.parent, continuation, func(ctx context.Context) ([]generated.Comment, *Response, error) {
 		return s.List(ctx, cardNumber, path)
 	})
 }

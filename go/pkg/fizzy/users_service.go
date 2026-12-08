@@ -106,7 +106,7 @@ func (s *UsersService) ListPage(ctx context.Context, path string, continuation s
 	if err := checkPagePath(path); err != nil {
 		return nil, err
 	}
-	return readPage(ctx, s.client.parent, continuation, func(ctx context.Context) ([]generated.User, *Response, error) {
+	return readPage(withOperation(ctx, "ListUsers"), s.client.parent, continuation, func(ctx context.Context) ([]generated.User, *Response, error) {
 		return s.List(ctx, path)
 	})
 }

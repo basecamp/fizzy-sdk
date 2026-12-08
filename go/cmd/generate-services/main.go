@@ -863,8 +863,10 @@ func generatePageSibling(serviceName string, op ParsedOp) string {
 	if op.NoRetry {
 		buf.WriteString("\tctx = WithNoRetry(ctx)\n")
 	}
-	fmt.Fprintf(&buf, "\treturn readPage(ctx, %s, continuation, func(ctx context.Context) ([]%s, *Response, error) {\n",
-		clientExpr, itemType)
+	// The whole page read is the list operation's, so a continuation request
+	// names it to hooks and an executor as the first page's request does.
+	fmt.Fprintf(&buf, "\treturn readPage(withOperation(ctx, %q), %s, continuation, func(ctx context.Context) ([]%s, *Response, error) {\n",
+		op.OperationID, clientExpr, itemType)
 	fmt.Fprintf(&buf, "\t\treturn s.%s(%s)\n", methodName, strings.Join(callArgs, ", "))
 	buf.WriteString("\t})\n")
 	buf.WriteString("}\n")

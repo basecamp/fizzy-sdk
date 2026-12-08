@@ -39,7 +39,7 @@ func (s *TagsService) ListPage(ctx context.Context, path string, continuation st
 	if err := checkPagePath(path); err != nil {
 		return nil, err
 	}
-	return readPage(ctx, s.client.parent, continuation, func(ctx context.Context) ([]generated.Tag, *Response, error) {
+	return readPage(withOperation(ctx, "ListTags"), s.client.parent, continuation, func(ctx context.Context) ([]generated.Tag, *Response, error) {
 		return s.List(ctx, path)
 	})
 }
