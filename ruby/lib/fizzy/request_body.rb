@@ -225,5 +225,66 @@ module Fizzy
         @io.close if @io.respond_to?(:close)
       end
     end
+
+    # A reader over an opened body that yields exactly +length+ bytes, for the
+    # upload's storage PUT, whose Content-Length is the size its create
+    # declared: Net::HTTP copies a body_stream to its end whatever the header
+    # says, so a source that grew since it was hashed would put bytes past the
+    # request on the wire. A source that ends short, or still has bytes at
+    # +length+, raises {LengthMismatch} instead. Reports progress as
+    # {ProgressReader} does.
+    # @api private
+    class ExactReader
+      # The source's length differs from the one it was hashed at.
+      class LengthMismatch < StandardError; end
+
+      def initialize(io, length:, on_progress:)
+        @io = io
+        @length = length
+        @on_progress = on_progress
+        @sent = 0
+      end
+
+      def read(length = nil, outbuf = nil)
+        remaining = @length - @sent
+        chunk = remaining.zero? ? at_end : next_chunk(length.nil? ? remaining : [ length, remaining ].min)
+        if chunk.nil?
+          outbuf&.clear
+          length.nil? || length.zero? ? "".b : nil
+        else
+          outbuf ? outbuf.replace(chunk) : chunk
+        end
+      end
+
+      def readpartial(length, outbuf = nil)
+        chunk = read(length, outbuf)
+        raise EOFError if chunk.nil? || (length&.positive? && chunk.empty?)
+
+        chunk
+      end
+
+      def close
+        @io.close if @io.respond_to?(:close)
+      end
+
+      private
+
+      # At +length+: the source must be at its end too.
+      def at_end
+        extra = @io.read(1)
+        raise LengthMismatch, "is longer" unless extra.nil? || extra.empty?
+
+        nil
+      end
+
+      def next_chunk(want)
+        chunk = want.zero? ? "".b : @io.read(want)
+        raise LengthMismatch, "is shorter" if want.positive? && (chunk.nil? || chunk.empty?)
+
+        @sent += chunk.bytesize
+        @on_progress&.call(@sent, @length) unless chunk.empty?
+        chunk
+      end
+    end
   end
 end
