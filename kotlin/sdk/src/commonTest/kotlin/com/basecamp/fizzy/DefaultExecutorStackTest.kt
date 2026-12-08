@@ -31,6 +31,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 /**
@@ -136,7 +137,7 @@ class DefaultExecutorStackTest {
         assertEquals(3, sent.size)
     }
 
-    // -- The auth strategy's headers win; a bad content type is usage --
+    // -- The auth strategy's credentials win, the request's other headers win; a bad content type is usage --
 
     @Test
     fun theAuthStrategysHeaderWinsOverTheRequests() = runTest {
@@ -190,6 +191,70 @@ class DefaultExecutorStackTest {
         assertEquals(listOf("/12345/boards.json", "/12345/boards.json", "/12345/boards/all.json"), sent.map { it.url.encodedPath })
         sent.forEachIndexed { i, req ->
             assertEquals(listOf("from-caller"), req.headers.getAll("X-Tenant"), "send ${i + 1}")
+            assertEquals(listOf("Bearer a"), req.headers.getAll(HttpHeaders.Authorization), "send ${i + 1}")
+        }
+    }
+
+    @Test
+    fun theRequestsAcceptAndUserAgentWinOverTheStrategysOnEveryAttemptAndHop() = runTest {
+        // A shared strategy that also sets the descriptive headers: the request's
+        // own Accept and User-Agent are sent, one of each, on the 503 retry and on
+        // the same-origin redirect hop, beside the strategy's credential.
+        val sent = mutableListOf<HttpRequestData>()
+        val policy = RetryPolicy(3, setOf(503), 1, RetryPolicy.Backoff.Constant)
+        val strategy = AuthStrategy { r ->
+            r.header(HttpHeaders.Accept, "text/html")
+            r.header(HttpHeaders.UserAgent, "shared-strategy/1")
+            r.header(HttpHeaders.Authorization, "Bearer a")
+        }
+        stack(sent = sent, block = { auth(strategy) }) { n ->
+            when (n) {
+                1 -> respond("", HttpStatusCode.ServiceUnavailable, json)
+                2 -> respond("", HttpStatusCode.Found, headersOf(HttpHeaders.Location, "$base/12345/boards/all.json"))
+                else -> respond("[]", HttpStatusCode.OK, json)
+            }
+        }.use {
+            it.execute(request(
+                headers = Headers.build {
+                    append(HttpHeaders.Accept, "application/json")
+                    append(HttpHeaders.UserAgent, "fizzy-app/2")
+                    // A transport header stays the transport's, never replayed.
+                    append(HttpHeaders.Expect, "100-continue")
+                },
+                policy = policy,
+            ))
+        }
+        assertEquals(listOf("/12345/boards.json", "/12345/boards.json", "/12345/boards/all.json"), sent.map { it.url.encodedPath })
+        sent.forEachIndexed { i, req ->
+            assertEquals(listOf("application/json"), req.headers.getAll(HttpHeaders.Accept), "send ${i + 1}")
+            assertEquals(listOf("fizzy-app/2"), req.headers.getAll(HttpHeaders.UserAgent), "send ${i + 1}")
+            assertEquals(listOf("Bearer a"), req.headers.getAll(HttpHeaders.Authorization), "send ${i + 1}")
+            assertNull(req.headers[HttpHeaders.Expect], "send ${i + 1}")
+        }
+    }
+
+    @Test
+    fun aBodysContentTypeWinsOverTheStrategysOnEveryAttempt() = runTest {
+        val sent = mutableListOf<HttpRequestData>()
+        val policy = RetryPolicy(2, setOf(503), 1, RetryPolicy.Backoff.Constant)
+        val strategy = AuthStrategy { r ->
+            r.header(HttpHeaders.ContentType, "text/plain")
+            r.header(HttpHeaders.Authorization, "Bearer a")
+        }
+        stack(sent = sent, block = { auth(strategy) }) { n ->
+            if (n == 1) respond("", HttpStatusCode.ServiceUnavailable, json) else respond("{}", HttpStatusCode.OK, json)
+        }.use {
+            it.execute(request(
+                method = HttpMethod.Post,
+                headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                body = RequestBody.bytes("{}".encodeToByteArray(), "application/json"),
+                policy = policy,
+            ))
+        }
+        assertEquals(2, sent.size)
+        sent.forEachIndexed { i, req ->
+            assertEquals("application/json", req.body.contentType?.toString(), "send ${i + 1}")
+            assertNull(req.headers[HttpHeaders.ContentType], "send ${i + 1}: no second Content-Type beside the body's")
             assertEquals(listOf("Bearer a"), req.headers.getAll(HttpHeaders.Authorization), "send ${i + 1}")
         }
     }
@@ -305,6 +370,87 @@ class DefaultExecutorStackTest {
         assertEquals(listOf("start 1", "end 1", "retry", "start 2", "end 2"), hooks.events)
         assertIs<CancellationException>(hooks.endErrors.last())
         assertEquals(2, sends)
+    }
+
+    // -- An Error from auth, configure or the transport ends the attempt --
+
+    @Test
+    fun anErrorFromADelegatedDefaultExecutorsAuthEndsBothRequestHooksAndReachesTheCallerAsItself() = runTest {
+        val thrown = NotImplementedError("authenticate is not implemented")
+        val innerHooks = Paired()
+        val outerHooks = Paired()
+        var sends = 0
+        val inner = DefaultExecutor {
+            auth { _: HttpRequestBuilder -> throw thrown }
+            baseUrl = base
+            hooks = innerHooks
+            engine = MockEngine { sends++; respond("[]", HttpStatusCode.OK, json) }
+        }
+        val client = FizzyClient {
+            baseUrl = base
+            hooks = outerHooks
+            executor = RequestExecutor { inner.execute(it) }
+        }
+        val caught = assertFailsWith<NotImplementedError> { client.forAccount("12345").boards.list() }
+        client.close()
+        inner.close()
+        assertSame(thrown, caught)
+        assertEquals(0, sends)
+        assertEquals(listOf("start 1", "end 1"), innerHooks.events, "the default executor's own attempt")
+        assertSame(thrown, innerHooks.endErrors.single())
+        assertEquals(listOf("start 1", "end 1"), outerHooks.events, "the app executor's request")
+        assertSame(thrown, outerHooks.endErrors.single())
+    }
+
+    @Test
+    fun anErrorFromConfigureOrTheTransportEndsTheAttemptAndReachesTheCallerAsItself() = runTest {
+        val cases = listOf("configure", "transport")
+        for (case in cases) {
+            val thrown = NotImplementedError("$case is not implemented")
+            val hooks = Paired()
+            val inner = DefaultExecutor {
+                accessToken("t")
+                baseUrl = base
+                this.hooks = hooks
+                engine = MockEngine { if (case == "transport") throw thrown else respond("[]", HttpStatusCode.OK, json) }
+            }
+            val options = if (case == "configure") RequestOptions(configure = { throw thrown }) else RequestOptions.Default
+            val r = request()
+            val caught = assertFailsWith<NotImplementedError>(case) {
+                inner.execute(ExecutorRequest(r.operation, r.method, r.url, r.headers, null, true, options, r.retryPolicy))
+            }
+            inner.close()
+            assertEquals(listOf("start 1", "end 1"), hooks.events, case)
+            assertSame(caught, hooks.endErrors.single(), "$case: the hook and the caller see one instance")
+            if (case == "transport") {
+                // Leaving the engine's coroutine, kotlinx.coroutines' stack-trace
+                // recovery (on under -ea) may copy it, keeping the original as cause.
+                assertTrue(caught === thrown || caught.cause === thrown, case)
+            } else {
+                assertSame(thrown, caught, case)
+            }
+        }
+    }
+
+    @Test
+    fun anErrorFromAnUploadsAuthEndsItsAttemptAndReachesTheCallerAsItself() = runTest {
+        val thrown = NotImplementedError("authenticate is not implemented")
+        val hooks = Paired()
+        var sends = 0
+        val client = FizzyClient {
+            auth { _: HttpRequestBuilder -> throw thrown }
+            baseUrl = base
+            this.hooks = hooks
+            engine = MockEngine { sends++; respond("{}", HttpStatusCode.OK, json) }
+        }
+        val caught = assertFailsWith<NotImplementedError> {
+            client.httpClient.requestBinaryWithRetry(HttpMethod.Post, "$base/12345/uploads", byteArrayOf(1), "application/octet-stream")
+        }
+        client.close()
+        assertSame(thrown, caught)
+        assertEquals(0, sends)
+        assertEquals(listOf("start 1", "end 1"), hooks.events)
+        assertSame(thrown, hooks.endErrors.single())
     }
 
     @Test
