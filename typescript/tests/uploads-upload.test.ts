@@ -598,8 +598,10 @@ describe("uploads.upload", () => {
         { highWaterMark: 0 },
       );
     };
+    // Resent once, so a fresh opening (not the one probed before the create) goes too.
+    api.puts = [{ status: 503, headers: { "Retry-After": "0" } }];
     await client(api).uploads.upload({ stream, size: 6 }, { filename: "a.txt" });
-    expect(puts(api)[0]!.body.toString()).toBe("abcdef");
+    expect(puts(api).map((p) => p.body.toString())).toEqual(["abcdef", "abcdef"]);
   });
 
   it("refuses a second opening already at its end, before the create", async () => {
