@@ -12,10 +12,7 @@ import type { components } from "../schema.js";
 export type DirectUpload = components["schemas"]["DirectUpload"];
 
 export interface CreateDirectUploadRequest {
-  filename: string;
-  contentType: string;
-  byteSize: number;
-  checksum: string;
+  blob: components["schemas"]["DirectUploadBlob"];
 }
 
 export class UploadsService extends BaseService {
@@ -32,7 +29,7 @@ export class UploadsService extends BaseService {
         isMutation: true,
       },
       (init) => this.client.POST("/rails/active_storage/direct_uploads" as never, {
-        body: { filename: body.filename, content_type: body.contentType, byte_size: body.byteSize, checksum: body.checksum } as never,
+        body: { blob: body.blob } as never,
         ...init,
       } as never),
       requestOptions,

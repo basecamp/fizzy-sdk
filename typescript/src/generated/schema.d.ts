@@ -1539,11 +1539,7 @@ export interface components {
         };
         CreateCommentResponseContent: components["schemas"]["Comment"];
         CreateDirectUploadRequestContent: {
-            filename: string;
-            content_type: string;
-            /** Format: int64 */
-            byte_size: number;
-            checksum: string;
+            blob: components["schemas"]["DirectUploadBlob"];
         };
         CreateDirectUploadResponseContent: components["schemas"]["DirectUpload"];
         CreatePushSubscriptionRequestContent: {
@@ -1585,14 +1581,24 @@ export interface components {
             byte_size: number;
             checksum: string;
             direct_upload: components["schemas"]["DirectUploadMetadata"];
+            /** @description The blob's signed id. A card's `image` takes it, to set the card's header image from this upload. */
+            signed_id: string;
+            /** @description The sgid to embed this upload in rich text, as `<action-text-attachment sgid="...">`. The `signed_id` doesn't work there. */
+            attachable_sgid: string;
         };
-        DirectUploadHeaders: {
-            Content_Type: string;
-            Content_MD5?: string;
+        /** @description A file's metadata, sent to CreateDirectUpload before its bytes go to storage. */
+        DirectUploadBlob: {
+            filename: string;
+            content_type: string;
+            /** Format: int64 */
+            byte_size: number;
+            /** @description The Base64-encoded MD5 digest of the file's bytes. */
+            checksum: string;
         };
         DirectUploadMetadata: {
+            /** @description Where to PUT the file's bytes. */
             url: string;
-            headers: components["schemas"]["DirectUploadHeaders"];
+            headers: components["schemas"]["StringMap"];
         };
         /**
          * @description An export's progress. Values from fizzy app/models/export.rb

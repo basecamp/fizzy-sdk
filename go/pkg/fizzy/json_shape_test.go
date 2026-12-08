@@ -250,10 +250,7 @@ var wireKey = regexp.MustCompile(`^[a-z][a-z0-9_]*(\[\])?$`)
 
 // wireKeyExceptions are keys Fizzy itself sends in another case; the SDK must
 // keep them as sent.
-var wireKeyExceptions = map[string]string{
-	"Content_Type": "direct-upload header name, sent by Fizzy as-is",
-	"Content_MD5":  "direct-upload header name, sent by Fizzy as-is",
-}
+var wireKeyExceptions = map[string]string{}
 
 // untaggedTypes are exported structs in package fizzy that carry no API data,
 // so their Go field names never reach JSON the SDK writes. Each needs a reason.

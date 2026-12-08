@@ -48,10 +48,12 @@ class UploadsService(client: AccountClient) : BaseService(client), UploadsApi {
         )
         return request(info, requestOptions, {
             httpPost("/rails/active_storage/direct_uploads", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
-                put("filename", kotlinx.serialization.json.JsonPrimitive(body.filename))
-                put("content_type", kotlinx.serialization.json.JsonPrimitive(body.contentType))
-                put("byte_size", kotlinx.serialization.json.JsonPrimitive(body.byteSize))
-                put("checksum", kotlinx.serialization.json.JsonPrimitive(body.checksum))
+                put("blob", kotlinx.serialization.json.buildJsonObject {
+                    put("filename", kotlinx.serialization.json.JsonPrimitive(body.blob.filename))
+                    put("content_type", kotlinx.serialization.json.JsonPrimitive(body.blob.contentType))
+                    put("byte_size", kotlinx.serialization.json.JsonPrimitive(body.blob.byteSize))
+                    put("checksum", kotlinx.serialization.json.JsonPrimitive(body.blob.checksum))
+                })
             }), operationName = info.operation)
         }) { body ->
             json.decodeFromString<DirectUpload>(body)

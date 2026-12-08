@@ -602,12 +602,7 @@ async function dispatch(
 
       // Uploads
       case "CreateDirectUpload":
-        data = await (client as any).uploads.createDirect({
-          filename: body.filename as string,
-          contentType: body.content_type as string,
-          byteSize: body.byte_size as number,
-          checksum: body.checksum as string,
-        });
+        data = await (client as any).uploads.createDirect({ blob: body.blob });
         break;
 
       // Miscellaneous — Access Tokens

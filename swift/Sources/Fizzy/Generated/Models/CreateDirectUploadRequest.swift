@@ -2,20 +2,9 @@
 import Foundation
 
 public struct CreateDirectUploadRequest: Codable, Sendable {
-    public let byteSize: Int
-    public let checksum: String
-    public let contentType: String
-    public let filename: String
+    public let blob: DirectUploadBlob
 
-    public init(
-        byteSize: Int,
-        checksum: String,
-        contentType: String,
-        filename: String
-    ) {
-        self.byteSize = byteSize
-        self.checksum = checksum
-        self.contentType = contentType
-        self.filename = filename
+    public init(blob: DirectUploadBlob) {
+        self.blob = blob
     }
 }

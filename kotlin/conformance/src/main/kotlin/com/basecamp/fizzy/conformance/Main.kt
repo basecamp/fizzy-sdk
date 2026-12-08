@@ -689,10 +689,14 @@ suspend fun dispatchOperation(tc: TestCase, account: AccountClient): Any? {
         // Uploads
         "CreateDirectUpload" -> account.uploads.createDirect(
             CreateDirectUploadBody(
-                filename = body?.str("filename") ?: "",
-                contentType = body?.str("content_type") ?: "",
-                byteSize = body?.long("byte_size") ?: 0,
-                checksum = body?.str("checksum") ?: "",
+                blob = body?.get("blob")?.jsonObject.let { blob ->
+                    DirectUploadBlob(
+                        filename = blob?.str("filename") ?: "",
+                        contentType = blob?.str("content_type") ?: "",
+                        byteSize = blob?.long("byte_size") ?: 0,
+                        checksum = blob?.str("checksum") ?: "",
+                    )
+                },
             )
         )
 

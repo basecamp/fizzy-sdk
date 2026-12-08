@@ -8,6 +8,29 @@ you upgrade, not after.
 
 # Unreleased
 
+## CreateDirectUpload: the file goes under `blob`, and upload headers are a string map
+
+The old request shape never succeeded against Fizzy (Rails reads `params.expect(blob: …)`
+and answered 400), so no working caller breaks; code that built the request still has to
+change to compile.
+
+- **Request.** The four fields move under one `blob` member: Go
+  `generated.CreateDirectUploadRequest{Blob: generated.DirectUploadBlob{...}}`, TypeScript
+  `uploads.createDirect({ blob: { filename, content_type, byte_size, checksum } })`, Ruby
+  `uploads.create_direct(account_id:, blob: { filename:, content_type:, byte_size:, checksum: })`,
+  Swift `CreateDirectUploadRequest(blob: DirectUploadBlob(...))`, Kotlin
+  `CreateDirectUploadBody(blob = DirectUploadBlob(...))`, Rust
+  `CreateDirectUploadRequestContent { blob: DirectUploadBlob { .. } }`.
+- **Response.** `DirectUpload` gains `signed_id` (what a card's `image` takes) and
+  `attachable_sgid` (what an `<action-text-attachment sgid=…>` takes).
+- **Headers.** `direct_upload.headers` is keyed by HTTP header name and carries every
+  header the storage service signs (`Content-Type`, `Content-MD5`,
+  `Content-Disposition`, `x-amz-meta-*`, …). The `DirectUploadHeaders` type with its
+  `Content_Type`/`Content_MD5` members is gone; the field is now the string map each SDK
+  already uses for `StringMap` (Go `map[string]string`, TypeScript
+  `Record<string, string>`, Ruby `Hash`, Swift `[String: String]`, Kotlin `JsonObject`,
+  Rust `BTreeMap<String, String>`). Send every entry on the PUT to `direct_upload.url`.
+
 ## Cancellation, construction and cookies (executor follow-ups)
 
 - **TypeScript.** A `client.raw` call's `signal` reaches an app executor as
