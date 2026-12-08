@@ -50,7 +50,7 @@ pub static ASSIGN_CARD: Route = Route {
     params: &[RouteParam {
         name: "cardNumber",
         role: ParamRole::Parent,
-        kind: ParamKind::Int32,
+        kind: ParamKind::Int64,
     }],
     idempotent: false,
     readonly: false,
@@ -90,7 +90,7 @@ pub static CLOSE_CARD: Route = Route {
     params: &[RouteParam {
         name: "cardNumber",
         role: ParamRole::Parent,
-        kind: ParamKind::Int32,
+        kind: ParamKind::Int64,
     }],
     idempotent: true,
     readonly: false,
@@ -253,7 +253,7 @@ pub static CREATE_CARD_REACTION: Route = Route {
     params: &[RouteParam {
         name: "cardNumber",
         role: ParamRole::Parent,
-        kind: ParamKind::Int32,
+        kind: ParamKind::Int64,
     }],
     idempotent: false,
     readonly: false,
@@ -297,7 +297,7 @@ pub static CREATE_COMMENT: Route = Route {
     params: &[RouteParam {
         name: "cardNumber",
         role: ParamRole::Parent,
-        kind: ParamKind::Int32,
+        kind: ParamKind::Int64,
     }],
     idempotent: false,
     readonly: false,
@@ -320,7 +320,7 @@ pub static CREATE_COMMENT_REACTION: Route = Route {
         RouteParam {
             name: "cardNumber",
             role: ParamRole::Parent,
-            kind: ParamKind::Int32,
+            kind: ParamKind::Int64,
         },
         RouteParam {
             name: "commentId",
@@ -406,7 +406,7 @@ pub static CREATE_STEP: Route = Route {
     params: &[RouteParam {
         name: "cardNumber",
         role: ParamRole::Parent,
-        kind: ParamKind::Int32,
+        kind: ParamKind::Int64,
     }],
     idempotent: false,
     readonly: false,
@@ -550,7 +550,7 @@ pub static DELETE_CARD: Route = Route {
     params: &[RouteParam {
         name: "cardNumber",
         role: ParamRole::Recording,
-        kind: ParamKind::Int32,
+        kind: ParamKind::Int64,
     }],
     idempotent: true,
     readonly: false,
@@ -576,7 +576,7 @@ pub static DELETE_CARD_IMAGE: Route = Route {
     params: &[RouteParam {
         name: "cardNumber",
         role: ParamRole::Parent,
-        kind: ParamKind::Int32,
+        kind: ParamKind::Int64,
     }],
     idempotent: true,
     readonly: false,
@@ -603,7 +603,7 @@ pub static DELETE_CARD_REACTION: Route = Route {
         RouteParam {
             name: "cardNumber",
             role: ParamRole::Parent,
-            kind: ParamKind::Int32,
+            kind: ParamKind::Int64,
         },
         RouteParam {
             name: "reactionId",
@@ -669,7 +669,7 @@ pub static DELETE_COMMENT: Route = Route {
         RouteParam {
             name: "cardNumber",
             role: ParamRole::Parent,
-            kind: ParamKind::Int32,
+            kind: ParamKind::Int64,
         },
         RouteParam {
             name: "commentId",
@@ -702,7 +702,7 @@ pub static DELETE_COMMENT_REACTION: Route = Route {
         RouteParam {
             name: "cardNumber",
             role: ParamRole::Parent,
-            kind: ParamKind::Int32,
+            kind: ParamKind::Int64,
         },
         RouteParam {
             name: "commentId",
@@ -773,7 +773,7 @@ pub static DELETE_STEP: Route = Route {
         RouteParam {
             name: "cardNumber",
             role: ParamRole::Parent,
-            kind: ParamKind::Int32,
+            kind: ParamKind::Int64,
         },
         RouteParam {
             name: "stepId",
@@ -956,7 +956,7 @@ pub static GET_CARD: Route = Route {
     params: &[RouteParam {
         name: "cardNumber",
         role: ParamRole::Recording,
-        kind: ParamKind::Int32,
+        kind: ParamKind::Int64,
     }],
     idempotent: true,
     readonly: true,
@@ -1016,7 +1016,7 @@ pub static GET_COMMENT: Route = Route {
         RouteParam {
             name: "cardNumber",
             role: ParamRole::Parent,
-            kind: ParamKind::Int32,
+            kind: ParamKind::Int64,
         },
         RouteParam {
             name: "commentId",
@@ -1137,7 +1137,7 @@ pub static GET_STEP: Route = Route {
         RouteParam {
             name: "cardNumber",
             role: ParamRole::Parent,
-            kind: ParamKind::Int32,
+            kind: ParamKind::Int64,
         },
         RouteParam {
             name: "stepId",
@@ -1261,7 +1261,7 @@ pub static GOLD_CARD: Route = Route {
     params: &[RouteParam {
         name: "cardNumber",
         role: ParamRole::Parent,
-        kind: ParamKind::Int32,
+        kind: ParamKind::Int64,
     }],
     idempotent: true,
     readonly: false,
@@ -1383,7 +1383,7 @@ pub static LIST_CARD_REACTIONS: Route = Route {
     params: &[RouteParam {
         name: "cardNumber",
         role: ParamRole::Parent,
-        kind: ParamKind::Int32,
+        kind: ParamKind::Int64,
     }],
     idempotent: true,
     readonly: true,
@@ -1523,7 +1523,7 @@ pub static LIST_COMMENT_REACTIONS: Route = Route {
         RouteParam {
             name: "cardNumber",
             role: ParamRole::Parent,
-            kind: ParamKind::Int32,
+            kind: ParamKind::Int64,
         },
         RouteParam {
             name: "commentId",
@@ -1557,7 +1557,7 @@ pub static LIST_COMMENTS: Route = Route {
     params: &[RouteParam {
         name: "cardNumber",
         role: ParamRole::Parent,
-        kind: ParamKind::Int32,
+        kind: ParamKind::Int64,
     }],
     idempotent: true,
     readonly: true,
@@ -1657,7 +1657,7 @@ pub static LIST_STEPS: Route = Route {
     params: &[RouteParam {
         name: "cardNumber",
         role: ParamRole::Parent,
-        kind: ParamKind::Int32,
+        kind: ParamKind::Int64,
     }],
     idempotent: true,
     readonly: true,
@@ -1783,6 +1783,8 @@ pub static LIST_WEBHOOK_DELIVERIES: Route = Route {
 /// `ListWebhooks` — `GET /{accountId}/boards/{boardId}/webhooks.json`.
 ///
 /// Sent up to 3 times, backing off from 1000 ms, when the answer is 429, 500 or 503.
+///
+/// Paginated: the answer is a page with `page` as its cursor, and the next one is read with `next_page`; `list_page` reads one page at a time.
 pub static LIST_WEBHOOKS: Route = Route {
     id: "ListWebhooks",
     service: "Webhooks",
@@ -1798,7 +1800,7 @@ pub static LIST_WEBHOOKS: Route = Route {
     }],
     idempotent: true,
     readonly: true,
-    pagination: Pagination::None,
+    pagination: Pagination::Link { page_param: "page" },
     retry: Some(Retry {
         max: 3,
         base_delay_ms: 1000,
@@ -1820,7 +1822,7 @@ pub static MARK_CARD_READ: Route = Route {
     params: &[RouteParam {
         name: "cardNumber",
         role: ParamRole::Parent,
-        kind: ParamKind::Int32,
+        kind: ParamKind::Int64,
     }],
     idempotent: true,
     readonly: false,
@@ -1846,7 +1848,7 @@ pub static MARK_CARD_UNREAD: Route = Route {
     params: &[RouteParam {
         name: "cardNumber",
         role: ParamRole::Parent,
-        kind: ParamKind::Int32,
+        kind: ParamKind::Int64,
     }],
     idempotent: true,
     readonly: false,
@@ -1872,7 +1874,7 @@ pub static MOVE_CARD: Route = Route {
     params: &[RouteParam {
         name: "cardNumber",
         role: ParamRole::Parent,
-        kind: ParamKind::Int32,
+        kind: ParamKind::Int64,
     }],
     idempotent: true,
     readonly: false,
@@ -1942,7 +1944,7 @@ pub static PIN_CARD: Route = Route {
     params: &[RouteParam {
         name: "cardNumber",
         role: ParamRole::Parent,
-        kind: ParamKind::Int32,
+        kind: ParamKind::Int64,
     }],
     idempotent: true,
     readonly: false,
@@ -1968,7 +1970,7 @@ pub static POSTPONE_CARD: Route = Route {
     params: &[RouteParam {
         name: "cardNumber",
         role: ParamRole::Parent,
-        kind: ParamKind::Int32,
+        kind: ParamKind::Int64,
     }],
     idempotent: false,
     readonly: false,
@@ -2016,7 +2018,7 @@ pub static PUBLISH_CARD: Route = Route {
     params: &[RouteParam {
         name: "cardNumber",
         role: ParamRole::Parent,
-        kind: ParamKind::Int32,
+        kind: ParamKind::Int64,
     }],
     idempotent: false,
     readonly: false,
@@ -2100,7 +2102,7 @@ pub static REOPEN_CARD: Route = Route {
     params: &[RouteParam {
         name: "cardNumber",
         role: ParamRole::Parent,
-        kind: ParamKind::Int32,
+        kind: ParamKind::Int64,
     }],
     idempotent: true,
     readonly: false,
@@ -2190,7 +2192,7 @@ pub static SELF_ASSIGN_CARD: Route = Route {
     params: &[RouteParam {
         name: "cardNumber",
         role: ParamRole::Parent,
-        kind: ParamKind::Int32,
+        kind: ParamKind::Int64,
     }],
     idempotent: false,
     readonly: false,
@@ -2212,7 +2214,7 @@ pub static TAG_CARD: Route = Route {
     params: &[RouteParam {
         name: "cardNumber",
         role: ParamRole::Parent,
-        kind: ParamKind::Int32,
+        kind: ParamKind::Int64,
     }],
     idempotent: false,
     readonly: false,
@@ -2234,7 +2236,7 @@ pub static TRIAGE_CARD: Route = Route {
     params: &[RouteParam {
         name: "cardNumber",
         role: ParamRole::Parent,
-        kind: ParamKind::Int32,
+        kind: ParamKind::Int64,
     }],
     idempotent: false,
     readonly: false,
@@ -2256,7 +2258,7 @@ pub static UN_TRIAGE_CARD: Route = Route {
     params: &[RouteParam {
         name: "cardNumber",
         role: ParamRole::Parent,
-        kind: ParamKind::Int32,
+        kind: ParamKind::Int64,
     }],
     idempotent: true,
     readonly: false,
@@ -2278,7 +2280,7 @@ pub static UNGOLD_CARD: Route = Route {
     params: &[RouteParam {
         name: "cardNumber",
         role: ParamRole::Parent,
-        kind: ParamKind::Int32,
+        kind: ParamKind::Int64,
     }],
     idempotent: true,
     readonly: false,
@@ -2304,7 +2306,7 @@ pub static UNPIN_CARD: Route = Route {
     params: &[RouteParam {
         name: "cardNumber",
         role: ParamRole::Parent,
-        kind: ParamKind::Int32,
+        kind: ParamKind::Int64,
     }],
     idempotent: true,
     readonly: false,
@@ -2404,7 +2406,7 @@ pub static UNWATCH_CARD: Route = Route {
     params: &[RouteParam {
         name: "cardNumber",
         role: ParamRole::Parent,
-        kind: ParamKind::Int32,
+        kind: ParamKind::Int64,
     }],
     idempotent: true,
     readonly: false,
@@ -2552,7 +2554,7 @@ pub static UPDATE_CARD: Route = Route {
     params: &[RouteParam {
         name: "cardNumber",
         role: ParamRole::Recording,
-        kind: ParamKind::Int32,
+        kind: ParamKind::Int64,
     }],
     idempotent: true,
     readonly: false,
@@ -2612,7 +2614,7 @@ pub static UPDATE_COMMENT: Route = Route {
         RouteParam {
             name: "cardNumber",
             role: ParamRole::Parent,
-            kind: ParamKind::Int32,
+            kind: ParamKind::Int64,
         },
         RouteParam {
             name: "commentId",
@@ -2711,7 +2713,7 @@ pub static UPDATE_STEP: Route = Route {
         RouteParam {
             name: "cardNumber",
             role: ParamRole::Parent,
-            kind: ParamKind::Int32,
+            kind: ParamKind::Int64,
         },
         RouteParam {
             name: "stepId",
@@ -2828,7 +2830,7 @@ pub static WATCH_CARD: Route = Route {
     params: &[RouteParam {
         name: "cardNumber",
         role: ParamRole::Parent,
-        kind: ParamKind::Int32,
+        kind: ParamKind::Int64,
     }],
     idempotent: true,
     readonly: false,

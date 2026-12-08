@@ -189,7 +189,7 @@ fn check_status_code(run: &Run, assertion: &Assertion) -> Result<(), String> {
                 "expected status {expected}, but a paginated fetch has no single response"
             ));
         }
-        Ok(Outcome::Decoded(_)) => {
+        Ok(Outcome::Decoded(_) | Outcome::Absent) => {
             return Err(format!(
                 "expected status {expected}, but a typed read answers only its decoded result"
             ));
@@ -485,13 +485,42 @@ fn check_page_meta(
     }
 }
 
+/// With a `path`, that field of the decoded result. With none, the whole result, and an
+/// `expected` of `null` asks that the SDK returned no value at all (`Option::None`), which
+/// only [`Outcome::Absent`] is: a decoded `null` or an empty body read raw does not pass it.
 fn check_response_body(run: &Run, assertion: &Assertion) -> Result<(), String> {
-    let body = match run.outcome {
+    let outcome = match run.outcome {
         Err(error) => return Err(format!("expected a response body, got: {error}")),
-        Ok(outcome) => outcome
-            .body()
-            .ok_or_else(|| "no response body captured".to_string())?,
+        Ok(outcome) => outcome,
     };
+    if assertion.path.is_empty() && assertion.expected.is_null() {
+        return match outcome {
+            Outcome::Absent => Ok(()),
+            Outcome::Decoded(value) => Err(format!(
+                "expected the SDK to return no value, got {}",
+                display(value)
+            )),
+            _ => Err(
+                "expected the SDK to return no value, but this dispatch cannot return one or none"
+                    .to_string(),
+            ),
+        };
+    }
+    if matches!(outcome, Outcome::Absent) {
+        return Err(format!(
+            "expected {}{} = {}, but the SDK returned no value",
+            "body",
+            if assertion.path.is_empty() {
+                String::new()
+            } else {
+                format!(".{}", assertion.path)
+            },
+            display(&assertion.expected)
+        ));
+    }
+    let body = outcome
+        .body()
+        .ok_or_else(|| "no response body captured".to_string())?;
     let actual = lookup(body, &assertion.path)
         .ok_or_else(|| format!("field {:?} not present in the response", assertion.path))?;
     if values_match(&assertion.expected, actual) || same_instant(&assertion.expected, actual) {
@@ -583,7 +612,9 @@ fn check_request_scheme(run: &Run, assertion: &Assertion) -> Result<(), String> 
 
 /// A top-level field of the JSON body of the request at `index`. Without one, the last
 /// request whose raw body is non-empty (an upload's create, before a bodyless resend or
-/// PUT answer); when none has a body, the last request, which then fails to parse.
+/// PUT answer); when none has a body, the last request, which then fails to parse. With a
+/// `value`, the field holds exactly that JSON (`false` is `false`, not absent, `null`
+/// or `true`).
 fn check_request_body_field(run: &Run, assertion: &Assertion) -> Result<(), String> {
     let expected = expected_string(assertion)?;
     let record = match assertion.index {
@@ -603,13 +634,16 @@ fn check_request_body_field(run: &Run, assertion: &Assertion) -> Result<(), Stri
     let Some(fields) = body.as_object() else {
         return Err("request body is not a JSON object".to_string());
     };
-    if fields.contains_key(expected) {
-        Ok(())
-    } else {
-        Err(format!(
+    match (fields.get(expected), &assertion.value) {
+        (None, _) => Err(format!(
             "field {expected:?} not found in request body (keys: {:?})",
             fields.keys().collect::<Vec<_>>()
-        ))
+        )),
+        (Some(_), None) => Ok(()),
+        (Some(actual), Some(value)) if values_match(value, actual) => Ok(()),
+        (Some(actual), Some(value)) => {
+            Err(format!("field {expected:?} expected {value}, got {actual}"))
+        }
     }
 }
 
@@ -950,6 +984,109 @@ mod tests {
                 "{blank:?}"
             );
         }
+    }
+
+    fn case() -> TestCase {
+        serde_json::from_value(json!({"name": "t", "operation": "UpdateBoard", "assertions": []}))
+            .unwrap()
+    }
+
+    fn run<'a>(
+        case: &'a TestCase,
+        outcome: &'a Result<Outcome, SdkError>,
+        recorded: &'a [RequestRecord],
+    ) -> Run<'a> {
+        Run {
+            case,
+            outcome,
+            recorded,
+            foreign_origin: &[],
+            refused_requests: 0,
+            wrong_pages: 0,
+            base_url: "http://127.0.0.1",
+        }
+    }
+
+    fn sent(body: &Value) -> RequestRecord {
+        RequestRecord {
+            time: std::time::Instant::now(),
+            served_at: std::time::Instant::now(),
+            method: "PATCH".into(),
+            path: "/999/boards/1".into(),
+            query: Vec::new(),
+            body: bytes::Bytes::from(body.to_string()),
+            headers: HeaderMap::new(),
+        }
+    }
+
+    /// With a `value`, the field must hold exactly that JSON: `false` is not `true`, `null`,
+    /// `"false"` or absent. Without one, presence is enough, as before. `"value": null` is a
+    /// value to check, not a missing one.
+    #[test]
+    fn request_body_field_compares_a_value_as_json() {
+        let case = case();
+        let outcome = Ok(Outcome::Client);
+        let assertion = |value: Value| -> Assertion { serde_json::from_value(value).unwrap() };
+        let wants_false = assertion(
+            json!({"type": "requestBodyField", "expected": "all_access", "value": false}),
+        );
+        let present = assertion(json!({"type": "requestBodyField", "expected": "all_access"}));
+        let wants_null =
+            assertion(json!({"type": "requestBodyField", "expected": "all_access", "value": null}));
+        assert_eq!(present.value, None);
+        assert_eq!(wants_null.value, Some(Value::Null));
+        let check = |body: Value, assertion: &Assertion| {
+            let recorded = [sent(&body)];
+            check_request_body_field(&run(&case, &outcome, &recorded), assertion)
+        };
+        assert!(check(json!({"all_access": false}), &wants_false).is_ok());
+        for wrong in [
+            json!({"all_access": true}),
+            json!({"all_access": null}),
+            json!({"all_access": "false"}),
+            json!({"all_access": 0}),
+            json!({"name": "B"}),
+        ] {
+            assert!(check(wrong.clone(), &wants_false).is_err(), "{wrong}");
+        }
+        assert!(check(json!({"all_access": true}), &present).is_ok());
+        assert!(check(json!({"name": "B"}), &present).is_err());
+        assert!(check(json!({"all_access": null}), &wants_null).is_ok());
+        assert!(check(json!({"all_access": false}), &wants_null).is_err());
+    }
+
+    /// No `path` and `expected: null` passes only on an SDK that returned no value: not on a
+    /// decoded `null`, a raw response, or an error. Any other check fails on no value.
+    #[test]
+    fn response_body_null_without_a_path_wants_no_value() {
+        let case = case();
+        let assertion = |value: Value| -> Assertion { serde_json::from_value(value).unwrap() };
+        let none = assertion(json!({"type": "responseBody", "expected": null}));
+        let named = assertion(json!({"type": "responseBody", "path": "name", "expected": "B"}));
+        let whole = assertion(json!({"type": "responseBody", "expected": {"name": "B"}}));
+        let check = |outcome: Result<Outcome, SdkError>, assertion: &Assertion| {
+            check_response_body(&run(&case, &outcome, &[]), assertion)
+        };
+        assert!(check(Ok(Outcome::Absent), &none).is_ok());
+        assert!(check(Ok(Outcome::Decoded(Value::Null)), &none).is_err());
+        assert!(check(Ok(Outcome::Decoded(json!({"name": "B"}))), &none).is_err());
+        assert!(
+            check(
+                Ok(Outcome::Response {
+                    status: 204,
+                    headers: HeaderMap::new(),
+                    body: Value::Null,
+                }),
+                &none
+            )
+            .is_err()
+        );
+        assert!(check(Err(SdkError::usage("x")), &none).is_err());
+        assert!(check(Ok(Outcome::Absent), &named).is_err());
+        assert!(check(Ok(Outcome::Absent), &whole).is_err());
+        assert!(check(Ok(Outcome::Decoded(json!({"name": "B"}))), &named).is_ok());
+        assert!(check(Ok(Outcome::Decoded(json!({"name": "B"}))), &whole).is_ok());
+        assert!(check(Ok(Outcome::Decoded(json!({"name": "C"}))), &whole).is_err());
     }
 
     #[test]

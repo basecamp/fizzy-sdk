@@ -60,6 +60,215 @@
     "tags": ["security"]
   },
   {
+    "name": "HTTP allowed for a listed development host",
+    "description": "A host named in developmentHttpHosts may use plain HTTP like localhost: the client constructs and its request is sent to that host. Runners route the request to their mock whatever its host.",
+    "operation": "ListBoards",
+    "method": "GET",
+    "path": "/{accountId}/boards.json",
+    "pathParams": {
+      "accountId": "999"
+    },
+    "configOverrides": {
+      "baseUrl": "http://fizzy.10.0.1.1.nip.io:3006",
+      "developmentHttpHosts": [
+        "fizzy.10.0.1.1.nip.io"
+      ]
+    },
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": []
+      }
+    ],
+    "assertions": [
+      {
+        "type": "noError"
+      },
+      {
+        "type": "requestCount",
+        "expected": 1
+      }
+    ],
+    "tags": [
+      "security",
+      "https",
+      "development-hosts"
+    ]
+  },
+  {
+    "name": "A listed development host does not admit another HTTP host",
+    "description": "Listing one development host leaves every other plain-HTTP base URL refused with usage at construction.",
+    "operation": "ListBoards",
+    "method": "GET",
+    "path": "/{accountId}/boards.json",
+    "pathParams": {
+      "accountId": "999"
+    },
+    "configOverrides": {
+      "baseUrl": "http://evil.example.com",
+      "developmentHttpHosts": [
+        "fizzy.10.0.1.1.nip.io"
+      ]
+    },
+    "mockResponses": [],
+    "assertions": [
+      {
+        "type": "errorCode",
+        "expected": "usage"
+      },
+      {
+        "type": "requestCount",
+        "expected": 0
+      }
+    ],
+    "tags": [
+      "security",
+      "https",
+      "development-hosts"
+    ]
+  },
+  {
+    "name": "Development host match is exact",
+    "description": "A listed development host does not admit its subdomains: matching is exact, with no wildcard or suffix rule.",
+    "operation": "ListBoards",
+    "method": "GET",
+    "path": "/{accountId}/boards.json",
+    "pathParams": {
+      "accountId": "999"
+    },
+    "configOverrides": {
+      "baseUrl": "http://storage.fizzy.10.0.1.1.nip.io:3006",
+      "developmentHttpHosts": [
+        "fizzy.10.0.1.1.nip.io"
+      ]
+    },
+    "mockResponses": [],
+    "assertions": [
+      {
+        "type": "errorCode",
+        "expected": "usage"
+      },
+      {
+        "type": "requestCount",
+        "expected": 0
+      }
+    ],
+    "tags": [
+      "security",
+      "https",
+      "development-hosts"
+    ]
+  },
+  {
+    "name": "Same-origin Link on a listed development host followed",
+    "description": "A pagination Link back to the listed base origin, over plain HTTP, is followed: the HTTPS exemption reaches the pages a walk follows, not only the first request.",
+    "operation": "ListBoards",
+    "method": "GET",
+    "path": "/{accountId}/boards.json",
+    "pathParams": {
+      "accountId": "999"
+    },
+    "configOverrides": {
+      "baseUrl": "http://fizzy.10.0.1.1.nip.io:3006",
+      "developmentHttpHosts": [
+        "fizzy.10.0.1.1.nip.io"
+      ]
+    },
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json",
+          "Link": "<http://fizzy.10.0.1.1.nip.io:3006/999/boards.json?page=2>; rel=\"next\""
+        },
+        "body": [
+          {
+            "id": "1",
+            "name": "Board 1",
+            "all_access": true,
+            "created_at": "2026-01-01T00:00:00Z",
+            "url": "http://fizzy.10.0.1.1.nip.io:3006/999/boards/1"
+          }
+        ]
+      },
+      {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": []
+      }
+    ],
+    "assertions": [
+      {
+        "type": "noError"
+      },
+      {
+        "type": "requestCount",
+        "expected": 2
+      }
+    ],
+    "tags": [
+      "security",
+      "pagination",
+      "development-hosts"
+    ]
+  },
+  {
+    "name": "Cross-origin Link header to another listed development host rejected",
+    "description": "A development host is exempt from HTTPS only, not from the same-origin rule: a pagination Link to a different listed host is not followed, so the credential never reaches it.",
+    "operation": "ListBoards",
+    "method": "GET",
+    "path": "/{accountId}/boards.json",
+    "pathParams": {
+      "accountId": "999"
+    },
+    "configOverrides": {
+      "baseUrl": "http://fizzy.10.0.1.1.nip.io:3006",
+      "developmentHttpHosts": [
+        "fizzy.10.0.1.1.nip.io",
+        "storage.fizzy.10.0.1.1.nip.io"
+      ]
+    },
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json",
+          "Link": "<http://storage.fizzy.10.0.1.1.nip.io:3006/999/boards.json?page=2>; rel=\"next\""
+        },
+        "body": [
+          {
+            "id": "1",
+            "name": "Board 1",
+            "all_access": true,
+            "created_at": "2026-01-01T00:00:00Z",
+            "url": "http://fizzy.10.0.1.1.nip.io:3006/999/boards/1"
+          }
+        ]
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 1
+      },
+      {
+        "type": "urlOrigin",
+        "expected": "rejected"
+      }
+    ],
+    "tags": [
+      "security",
+      "pagination",
+      "cross-origin",
+      "development-hosts"
+    ]
+  },
+  {
     "name": "Same-origin pagination follows relative Link",
     "description": "Relative Link URLs should be resolved against the original origin",
     "operation": "ListBoards",

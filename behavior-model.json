@@ -863,6 +863,11 @@
     },
     "ListWebhooks": {
       "readonly": true,
+      "pagination": {
+        "style": "link",
+        "page_param": "page",
+        "max_page_size": null
+      },
       "retry": {
         "max": 3,
         "base_delay_ms": 1000,

@@ -9,7 +9,7 @@
 import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
 import { createHash } from "node:crypto";
 import type { AddressInfo } from "node:net";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createFizzyClient, type FizzyClientOptions } from "../src/client.js";
 import { CookieAuth } from "../src/auth/cookie-auth.js";
 import { FizzyError } from "../src/errors.js";
@@ -372,6 +372,36 @@ describe("uploads.upload", () => {
       api.create = (o) => json(directUpload(`${o.replace("127.0.0.1", "localhost")}/x`));
       await client(api).uploads.upload(bytes(), { filename: "logo.png" });
       expect(puts(api)).toHaveLength(1);
+    });
+
+    it("allows plain http to the client's development hosts, and still refuses an unlisted host before any PUT", async () => {
+      // The dev host doesn't resolve here: the platform fetch the PUT goes on
+      // answers it, and passes everything else (the create) through.
+      const platformFetch = globalThis.fetch;
+      const storagePuts: string[] = [];
+      const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+        const request = new Request(input, init);
+        if (new URL(request.url).hostname !== "storage.dev.test") return platformFetch(request);
+        storagePuts.push(`${request.method} ${request.url}`);
+        return new Response(null, { status: 204 });
+      });
+      try {
+        const devClient = client(api, { developmentHttpHosts: ["Storage.Dev.Test"] });
+
+        api.create = () => json(directUpload("http://storage.dev.test:3006/bucket/key"));
+        await devClient.uploads.upload(bytes(), { filename: "logo.png" });
+        expect(storagePuts).toEqual(["PUT http://storage.dev.test:3006/bucket/key"]);
+
+        api.create = () => json(directUpload(`http://unlisted.dev.test:3006${SIGNED_PATH}`));
+        const err = await caught(devClient.uploads.upload(bytes(), { filename: "logo.png" }));
+        expect(err.code).toBe("usage");
+        expect(err.message).toContain("direct_upload.url");
+        expect(renderings(err)).not.toContain(SECRET);
+        expect(storagePuts).toHaveLength(1);
+        expect(api.seen.map((s) => s.method)).toEqual(["POST", "POST"]);
+      } finally {
+        spy.mockRestore();
+      }
     });
   });
 

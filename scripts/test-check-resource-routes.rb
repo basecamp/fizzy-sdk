@@ -44,7 +44,7 @@ cases = {
   "a path missing a label" => [ "not the operation's", ->(i) { kind(i, "Comment")["paths"] << "comments/{commentId}" } ],
   "labels out of the operation's order" => [ "in order", ->(i) { kind(i, "Column")["paths"] << "columns/{columnId}/boards/{boardId}" } ],
   "a label that is neither type" => [ "neither an id nor a bounded integer", ->(i) { kind(i, "Board")["labels"][0]["type"] = "string" } ],
-  "an integer past 2^53 - 1" => [ "neither an id nor a bounded integer", ->(i) { kind(i, "Card")["labels"][0]["max"] = 2**60 } ],
+  "an integer past 2^63 - 1" => [ "neither an id nor a bounded integer", ->(i) { kind(i, "Card")["labels"][0]["max"] = 2**63 } ],
   "a required query input" => [ "required inputs beyond the path labels", ->(i) { op(i, "GetBoard")["parameters"] << { "name" => "q", "in" => "query", "required" => true } } ],
   "two paths that match one URL" => [ "paths can match one URL", ->(i) {
     kind(i, "User")["labels"] = [ { "name" => "boardId", "type" => "id" } ]

@@ -63,6 +63,16 @@ class FizzyClientBuilder {
     /** Observability hooks. */
     var hooks: FizzyHooks = NoopHooks
 
+    /**
+     * Hosts allowed to use plain http (see [FizzyConfig.developmentHttpHosts]).
+     * Set it only in debug builds: e.g.
+     * `developmentHttpHosts = setOf("fizzy.10.0.1.1.nip.io")` with
+     * `baseUrl = "http://fizzy.10.0.1.1.nip.io:3006"`. Exact host match, any
+     * port; an HTTPS exemption only, never a same-origin one. A malformed entry
+     * fails the build with an IllegalArgumentException.
+     */
+    var developmentHttpHosts: Set<String> = emptySet()
+
     /** Custom Ktor [HttpClientEngine] (e.g., for testing with MockEngine). */
     var engine: HttpClientEngine? = null
 
@@ -143,10 +153,11 @@ class FizzyClientBuilder {
             enableCache = enableCache,
             enableRetry = enableRetry,
             maxRetries = maxRetries,
+            developmentHttpHosts = developmentHttpHosts,
         )
 
-        // Validate HTTPS (allow localhost for testing)
-        if (!isLocalhost(baseUrl)) {
+        // Validate HTTPS (allow localhost and the listed development hosts)
+        if (!permitsCleartext(baseUrl, config.normalizedDevelopmentHttpHosts)) {
             val parsed = Url(baseUrl)
             require(parsed.protocol == URLProtocol.HTTPS) {
                 "Base URL must use HTTPS: $baseUrl"
@@ -175,10 +186,49 @@ private object ExecutorOwnsAuth : AuthStrategy {
  */
 internal fun isLocalhost(url: String): Boolean {
     // The host Ktor will send to, so userinfo, a fragment or a query can't pose as it.
-    val parsed = runCatching { Url(url) }.getOrNull() ?: return false
+    // Absolute only: Ktor reads a string with no scheme as a path on localhost.
+    val parsed = parseAbsoluteUrl(url) ?: return false
     if (parsed.user != null || parsed.password != null) return false
     val host = parsed.host.lowercase()
     return host == "localhost" || host.endsWith(".localhost") || host == "127.0.0.1" || host == "::1" || host == "[::1]"
+}
+
+/**
+ * Validates one [FizzyConfig.developmentHttpHosts] entry and returns it
+ * lowercased. An entry is a bare host: no scheme, port, path, query, fragment,
+ * userinfo or wildcard, and not empty. It must also round-trip through
+ * [parseAbsoluteUrl] (the transport's own parser) as exactly that host, so an
+ * entry can never name a host the client would not dial. IPv6 literals are not
+ * accepted (a bracketed host carries a ':', which reads as a port here).
+ *
+ * @throws IllegalArgumentException on a malformed entry, as every other
+ *   builder configuration failure does.
+ */
+internal fun normalizeDevelopmentHttpHost(entry: String): String {
+    val h = entry.lowercase()
+    val malformed = h.isEmpty() ||
+        h.any { it <= ' ' || it == '\u007f' || it in "/\\:@*?#%[]" } ||
+        parseAbsoluteUrl("http://$h/")?.host?.lowercase() != h
+    require(!malformed) {
+        "developmentHttpHosts entry must be a bare host (no scheme, port, path, userinfo or wildcard): \"$entry\""
+    }
+    return h
+}
+
+/**
+ * True when [url] may use plain http under a client's configuration: a
+ * localhost URL ([isLocalhost]), or an http(s) URL whose parsed host is one of
+ * [devHosts] (lowercased entries, [normalizeDevelopmentHttpHost]) by exact,
+ * case-insensitive match, on any port. A SCHEME exemption only, never an origin
+ * waiver: every same-origin guard ([isSameOrigin], the redirect and executor
+ * origin checks) compares origins exactly and does not consult [devHosts], so a
+ * listed host is reached with credentials only as the base URL's own origin.
+ */
+internal fun permitsCleartext(url: String, devHosts: Set<String>): Boolean {
+    if (isLocalhost(url)) return true
+    if (devHosts.isEmpty()) return false
+    val parsed = parseAbsoluteUrl(url) ?: return false
+    return parsed.protocol.name.lowercase() in setOf("http", "https") && parsed.host.lowercase() in devHosts
 }
 
 /**

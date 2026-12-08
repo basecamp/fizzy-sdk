@@ -8,7 +8,7 @@ import FizzySharedUser
 public struct NotificationCard: Codable, Sendable {
     public let closed: Bool
     public let id: String
-    public let number: Int32
+    public let number: Int
     public let postponed: Bool
     public let status: CardStatus
     public let title: String
@@ -19,7 +19,7 @@ public struct NotificationCard: Codable, Sendable {
     public init(
         closed: Bool,
         id: String,
-        number: Int32,
+        number: Int,
         postponed: Bool,
         status: CardStatus,
         title: String,

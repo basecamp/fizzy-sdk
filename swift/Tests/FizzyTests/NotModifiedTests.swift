@@ -76,7 +76,7 @@ struct NotModifiedTests {
         let t = CachePolicyTests.revalidating()
         let executor = DefaultExecutor(
             accessToken: "t", userAgent: "t", config: FizzyConfig(enableCache: true), transport: t)
-        let url = URL(string: "https://fizzy.do/999/boards/1")!
+        let url = URL(string: "https://app.fizzy.do/999/boards/1")!
         let get = ExecutorRequest(operation: CachePolicyTests.getBoard, method: "GET", url: url, idempotent: true)
         let cached = ExecutorRequest(
             operation: CachePolicyTests.getBoard, method: "GET", url: url, headers: ["Cache-Control": "only-if-cached"],
@@ -96,7 +96,7 @@ struct NotModifiedTests {
         let t = CachePolicyTests.revalidating()
         let executor = DefaultExecutor(accessToken: "t", userAgent: "t", transport: t)
         let get = ExecutorRequest(
-            operation: CachePolicyTests.getBoard, method: "GET", url: URL(string: "https://fizzy.do/999/boards/1")!,
+            operation: CachePolicyTests.getBoard, method: "GET", url: URL(string: "https://app.fizzy.do/999/boards/1")!,
             headers: ["If-None-Match": "\"v1\""], idempotent: true)
         let response = try await executor.execute(get)
         #expect(response.status == 304, "the caller's own conditional GET gets its 304")

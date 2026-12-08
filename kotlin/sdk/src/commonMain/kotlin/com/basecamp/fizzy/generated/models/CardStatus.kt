@@ -11,9 +11,8 @@ import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
 
 /**
- * A card's publication state. Values from fizzy app/models/card/statuses.rb
- * (`enum :status`). Whether a card is closed or postponed is its `closed` and
- * `postponed` flags, not this field.
+ * A card's publication state. Whether a card is closed or postponed is its
+ * `closed` and `postponed` flags, not this field.
  * Open: Fizzy can add a value. A value this SDK does not list still decodes,
  * keeps its exact string, and is sent back unchanged.
  *

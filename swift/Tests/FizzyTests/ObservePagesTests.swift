@@ -11,7 +11,7 @@ import FoundationNetworking
 /// `revalidates`, a request carrying a page's ETag as If-None-Match is
 /// answered 304.
 final class TwoPages: Transport, @unchecked Sendable {
-    static let listURL = "https://fizzy.do/999/boards.json"
+    static let listURL = "https://app.fizzy.do/999/boards.json"
     private let lock = NSLock()
     private var _requests: [String] = []
     private var _sent: [RequestOptions?] = []

@@ -11,8 +11,7 @@ import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
 
 /**
- * How often notification emails are bundled. Values from fizzy
- * app/models/user/settings.rb (`enum :bundle_email_frequency`).
+ * How often notification emails are bundled.
  * Open: Fizzy can add a value. A value this SDK does not list still decodes,
  * keeps its exact string, and is sent back unchanged.
  *

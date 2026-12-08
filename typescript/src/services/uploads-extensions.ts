@@ -34,7 +34,7 @@ import type { OperationInfo } from "../hooks.js";
 import type { RawClient } from "./base.js";
 import { snapshotRequestOptions, type RequestOptions } from "../request-options.js";
 import { base64, blobContentMD5, contentMD5, createMd5, readUnlessAborted } from "../md5.js";
-import { isLocalhost } from "../security.js";
+import { permitsCleartext } from "../security.js";
 import { DEFAULT_RETRY_CONFIG, calculateBackoffDelay, sleepUnlessAborted } from "../retry.js";
 
 /**
@@ -204,7 +204,7 @@ export interface StorageHopSettings {
 const DEFAULT_STORAGE_HOP: StorageHopSettings = {
   userAgent: "fizzy-sdk-ts",
   enableRetry: true,
-  allowsPlainHttp: (url) => isLocalhost(url.hostname),
+  allowsPlainHttp: (url) => permitsCleartext(url),
 };
 
 /** The property createFizzyClient sets its storage-hop settings under, on the raw client. */

@@ -131,9 +131,10 @@ describe("MagicLinkFlow", () => {
     });
   });
 
-  it("refuses a plain-HTTP origin other than localhost", async () => {
-    const flow = new MagicLinkFlow({ baseUrl: "http://fizzy.example.com" });
-    await expect(flow.createSession("ada@example.com")).rejects.toMatchObject({ code: "usage" });
+  it("refuses a plain-HTTP origin other than localhost, at construction", () => {
+    expect(() => new MagicLinkFlow({ baseUrl: "http://fizzy.example.com" })).toThrow(
+      expect.objectContaining({ code: "usage" }),
+    );
   });
 });
 

@@ -25,7 +25,7 @@ impl<'a> ReactionsService<'a> {
     /// Sent once and never resent.
     pub async fn create_card(
         &self,
-        card_number: i32,
+        card_number: i64,
         body: &CreateCardReactionRequestContent,
     ) -> Result<Reaction, Error> {
         let mut operation = self
@@ -41,7 +41,7 @@ impl<'a> ReactionsService<'a> {
     /// Sent once and never resent.
     pub async fn create_comment(
         &self,
-        card_number: i32,
+        card_number: i64,
         comment_id: &str,
         body: &CreateCommentReactionRequestContent,
     ) -> Result<Reaction, Error> {
@@ -57,7 +57,7 @@ impl<'a> ReactionsService<'a> {
     /// `DeleteCardReaction` — `DELETE /{accountId}/cards/{cardNumber}/reactions/{reactionId}`.
     ///
     /// Sent up to 3 times, backing off from 1000 ms, when the answer is 429, 500 or 503.
-    pub async fn delete_card(&self, card_number: i32, reaction_id: &str) -> Result<(), Error> {
+    pub async fn delete_card(&self, card_number: i64, reaction_id: &str) -> Result<(), Error> {
         let mut operation = self
             .scope
             .operation(&routes::DELETE_CARD_REACTION, &[&card_number, &reaction_id])?;
@@ -70,7 +70,7 @@ impl<'a> ReactionsService<'a> {
     /// Sent up to 3 times, backing off from 1000 ms, when the answer is 429, 500 or 503.
     pub async fn delete_comment(
         &self,
-        card_number: i32,
+        card_number: i64,
         comment_id: &str,
         reaction_id: &str,
     ) -> Result<(), Error> {
@@ -85,7 +85,7 @@ impl<'a> ReactionsService<'a> {
     /// `ListCardReactions` — `GET /{accountId}/cards/{cardNumber}/reactions.json`.
     ///
     /// Sent up to 3 times, backing off from 1000 ms, when the answer is 429, 500 or 503.
-    pub async fn list_card(&self, card_number: i32) -> Result<Vec<Reaction>, Error> {
+    pub async fn list_card(&self, card_number: i64) -> Result<Vec<Reaction>, Error> {
         let mut operation = self
             .scope
             .operation(&routes::LIST_CARD_REACTIONS, &[&card_number])?;
@@ -98,7 +98,7 @@ impl<'a> ReactionsService<'a> {
     /// Sent up to 3 times, backing off from 1000 ms, when the answer is 429, 500 or 503.
     pub async fn list_comment(
         &self,
-        card_number: i32,
+        card_number: i64,
         comment_id: &str,
     ) -> Result<Vec<Reaction>, Error> {
         let mut operation = self.scope.operation(

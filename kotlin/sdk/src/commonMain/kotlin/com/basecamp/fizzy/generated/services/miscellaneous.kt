@@ -119,7 +119,8 @@ interface MiscellaneousApi {
 
     /**
      * Marks the caller's notification for the card read. When the caller has no notification for the card, the call succeeds without changing anything.
-     * @param cardNumber The card number
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
     suspend fun markCardRead(cardNumber: Long, requestOptions: RequestOptions = RequestOptions.Default): Unit =
@@ -127,7 +128,8 @@ interface MiscellaneousApi {
 
     /**
      * Marks the caller's notification for the card unread. When the caller has no notification for the card, the call succeeds without changing anything.
-     * @param cardNumber The card number
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
     suspend fun markCardUnread(cardNumber: Long, requestOptions: RequestOptions = RequestOptions.Default): Unit =
@@ -482,7 +484,8 @@ class MiscellaneousService(client: AccountClient) : BaseService(client), Miscell
 
     /**
      * Marks the caller's notification for the card read. When the caller has no notification for the card, the call succeeds without changing anything.
-     * @param cardNumber The card number
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
     override suspend fun markCardRead(cardNumber: Long, requestOptions: RequestOptions): Unit {
@@ -501,7 +504,8 @@ class MiscellaneousService(client: AccountClient) : BaseService(client), Miscell
 
     /**
      * Marks the caller's notification for the card unread. When the caller has no notification for the card, the call succeeds without changing anything.
-     * @param cardNumber The card number
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
     override suspend fun markCardUnread(cardNumber: Long, requestOptions: RequestOptions): Unit {

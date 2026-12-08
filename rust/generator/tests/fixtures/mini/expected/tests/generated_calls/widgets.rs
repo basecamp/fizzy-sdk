@@ -2,7 +2,7 @@
 
 use fizzy_sdk::models::*;
 use fizzy_sdk::services::widgets::*;
-use wiremock::matchers::{method, path, query_param};
+use wiremock::matchers::{body_json, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::client;
@@ -113,5 +113,54 @@ async fn list_page() {
         .unwrap();
     assert_eq!(answer.value(), &expected);
     assert!(!answer.has_next());
+    server.verify().await;
+}
+
+/// `UpdateWidget`.
+#[tokio::test]
+async fn update() {
+    let server = MockServer::start().await;
+    let expected: Widget = Default::default();
+    let body = UpdateWidgetRequestContent::default();
+    Mock::given(method("PATCH"))
+        .and(path("/999/widgets/7"))
+        .and(body_json(serde_json::to_value(&body).unwrap()))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(serde_json::to_value(&expected).unwrap()),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let answer = client(&server)
+        .for_account("999")
+        .unwrap()
+        .widgets()
+        .update(7, &body)
+        .await
+        .unwrap();
+    assert_eq!(answer, Some(expected));
+    server.verify().await;
+}
+
+/// `UpdateWidget`, answered with 204 and no body.
+#[tokio::test]
+async fn update_no_content() {
+    let server = MockServer::start().await;
+    let body = UpdateWidgetRequestContent::default();
+    Mock::given(method("PATCH"))
+        .and(path("/999/widgets/7"))
+        .and(body_json(serde_json::to_value(&body).unwrap()))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let answer = client(&server)
+        .for_account("999")
+        .unwrap()
+        .widgets()
+        .update(7, &body)
+        .await
+        .unwrap();
+    assert_eq!(answer, None);
     server.verify().await;
 }

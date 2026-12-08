@@ -81,5 +81,20 @@ elif [[ "$out" != *"format: date has no Go mapping yet"* ]]; then
   echo "FAIL: go-oapi-codegen refused format: date without saying why: $out" >&2; fail=1
 fi
 
-[[ $fail -eq 0 ]] && echo "go-oapi-codegen: collapse meets the contract ($count refusals); wire formats refused as they should be"
+# Optional request booleans become pointers, so false can be sent; required
+# ones, and booleans of other schemas, are left alone.
+jq -n '{openapi: "3.1.0", paths: {}, components: {schemas: {
+  ThingRequestContent: {type: "object", required: ["must"], properties: {
+    may: {type: "boolean"}, must: {type: "boolean"}, name: {type: "string"}}},
+  Thing: {type: "object", properties: {may: {type: "boolean"}}}}}}' > "$work/bools.json"
+marked=$("$CODEGEN" --pointer-request-bools "$work/bools.json" | jq -c '[paths(objects) as $p | select(getpath($p) | has("x-go-type-skip-optional-pointer")) | $p | join(".")]')
+if [[ "$marked" != '["components.schemas.ThingRequestContent.properties.may"]' ]]; then
+  echo "FAIL: --pointer-request-bools marked $marked, not ThingRequestContent.may alone" >&2; fail=1
+fi
+real=$("$CODEGEN" --pointer-request-bools "$ROOT/openapi.json" | jq '[.. | objects | select(.["x-go-type-skip-optional-pointer"] == false)] | length')
+if [[ "$real" -eq 0 ]]; then
+  echo "FAIL: openapi.json has no optional request boolean to pointer" >&2; fail=1
+fi
+
+[[ $fail -eq 0 ]] && echo "go-oapi-codegen: collapse meets the contract ($count refusals); wire formats refused as they should be; optional request booleans are pointers"
 exit $fail

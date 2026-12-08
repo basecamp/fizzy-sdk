@@ -19,10 +19,28 @@ interface WebhooksApi {
     /**
      * Lists the board's webhooks. Fizzy pages this list (a Link header with rel="next"); this operation returns the first page.
      * @param boardId The board ID
+     * @param options Optional query parameters and pagination control
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun list(boardId: String, requestOptions: RequestOptions = RequestOptions.Default): List<Webhook> =
+    suspend fun list(boardId: String, options: PaginationOptions? = null, requestOptions: RequestOptions = RequestOptions.Default): ListResult<Webhook> =
         throw NotImplementedError("WebhooksApi.list is not faked: override it in your fake")
+
+    /**
+     * Lists the board's webhooks. Fizzy pages this list (a Link header with rel="next"); this operation returns the first page. -- one page.
+     *
+     * Sends exactly one request and returns that page's items with the
+     * continuation for the next page; [list] walks every page instead.
+     * @param boardId The board ID
+     * @param continuation The [Page.next] of a previous page of this operation, or null or
+     *   empty for the first page. When given, it is fetched verbatim. Refused with
+     *   [FizzyException.Usage] before any request unless it is
+     *   an absolute URL on the configured base URL's origin whose path is the one
+     *   this call's path parameters build: a continuation saved from another list,
+     *   operation or account is refused, not read as this one.
+     * @param requestOptions Per-call options carried to the transport on the request this call makes
+     */
+    suspend fun listPage(boardId: String, continuation: String? = null, requestOptions: RequestOptions = RequestOptions.Default): Page<Webhook> =
+        throw NotImplementedError("WebhooksApi.listPage is not faked: override it in your fake")
 
     /**
      * create operation
@@ -43,7 +61,7 @@ interface WebhooksApi {
         throw NotImplementedError("WebhooksApi.get is not faked: override it in your fake")
 
     /**
-     * Updates a webhook's name or subscribed actions. Send at least one: the controller expects a `webhook` object, so an empty body is a 400. The URL can't change after creation; delete the webhook and create a new one.
+     * Updates a webhook's name or subscribed actions. Send at least one: an empty body is a 400. The URL can't change after creation; delete the webhook and create a new one.
      * @param boardId The board ID
      * @param webhookId The webhook ID
      * @param body Request body
@@ -109,9 +127,10 @@ class WebhooksService(client: AccountClient) : BaseService(client), WebhooksApi 
     /**
      * Lists the board's webhooks. Fizzy pages this list (a Link header with rel="next"); this operation returns the first page.
      * @param boardId The board ID
+     * @param options Optional query parameters and pagination control
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    override suspend fun list(boardId: String, requestOptions: RequestOptions): List<Webhook> {
+    override suspend fun list(boardId: String, options: PaginationOptions?, requestOptions: RequestOptions): ListResult<Webhook> {
         val info = OperationInfo(
             service = "Webhooks",
             operation = "ListWebhooks",
@@ -120,7 +139,37 @@ class WebhooksService(client: AccountClient) : BaseService(client), WebhooksApi 
             boardId = boardId,
             resourceId = null,
         )
-        return request(info, requestOptions, {
+        return requestPaginated(info, options, requestOptions, {
+            httpGet("/boards/${pathParam(boardId)}/webhooks.json", operationName = info.operation)
+        }) { body ->
+            json.decodeFromString<List<Webhook>>(body)
+        }
+    }
+
+    /**
+     * Lists the board's webhooks. Fizzy pages this list (a Link header with rel="next"); this operation returns the first page. -- one page.
+     *
+     * Sends exactly one request and returns that page's items with the
+     * continuation for the next page; [list] walks every page instead.
+     * @param boardId The board ID
+     * @param continuation The [Page.next] of a previous page of this operation, or null or
+     *   empty for the first page. When given, it is fetched verbatim. Refused with
+     *   [FizzyException.Usage] before any request unless it is
+     *   an absolute URL on the configured base URL's origin whose path is the one
+     *   this call's path parameters build: a continuation saved from another list,
+     *   operation or account is refused, not read as this one.
+     * @param requestOptions Per-call options carried to the transport on the request this call makes
+     */
+    override suspend fun listPage(boardId: String, continuation: String?, requestOptions: RequestOptions): Page<Webhook> {
+        val info = OperationInfo(
+            service = "Webhooks",
+            operation = "ListWebhooks",
+            resourceType = "webhook",
+            isMutation = false,
+            boardId = boardId,
+            resourceId = null,
+        )
+        return requestPage(info, continuation, accountUrl("/boards/${pathParam(boardId)}/webhooks.json"), requestOptions, {
             httpGet("/boards/${pathParam(boardId)}/webhooks.json", operationName = info.operation)
         }) { body ->
             json.decodeFromString<List<Webhook>>(body)
@@ -176,7 +225,7 @@ class WebhooksService(client: AccountClient) : BaseService(client), WebhooksApi 
     }
 
     /**
-     * Updates a webhook's name or subscribed actions. Send at least one: the controller expects a `webhook` object, so an empty body is a 400. The URL can't change after creation; delete the webhook and create a new one.
+     * Updates a webhook's name or subscribed actions. Send at least one: an empty body is a 400. The URL can't change after creation; delete the webhook and create a new one.
      * @param boardId The board ID
      * @param webhookId The webhook ID
      * @param body Request body

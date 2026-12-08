@@ -74,7 +74,8 @@ module Fizzy
       # fires the hooks as any call does, and is not retried. Its answer is
       # checked before any PUT: no signed_id, attachable_sgid or
       # direct_upload.url is an {APIError}; a URL that is not absolute, carries
-      # userinfo, or is plain http off localhost is a {UsageError}.
+      # userinfo, or is plain http off localhost and the client's
+      # development_http_hosts is a {UsageError}.
       #
       # The PUT carries no credential and none of +request_options+, fires no
       # hooks, follows no redirect (a 3xx is an {APIError} carrying its
@@ -290,8 +291,9 @@ module Fizzy
 
       # direct_upload.url, refused unless it is absolute http(s), carries no
       # userinfo, and is https, or plain http where the client's base-URL
-      # policy allows plain http (localhost; {Security.localhost?}). No
-      # message names more than its origin: the path and query sign it.
+      # policy allows plain http (localhost or a listed development host;
+      # {Http#permits_cleartext?}). No message names more than its origin:
+      # the path and query sign it.
       def storage_url!(url)
         uri = begin
           URI.parse(url)
@@ -302,8 +304,9 @@ module Fizzy
           "is not an absolute http(s) URL"
         elsif uri.userinfo
           "carries credentials of its own"
-        elsif uri.scheme.casecmp?("http") && !Security.localhost?(url)
-          "is plain HTTP off localhost, which would send the file and the URL's signature in the clear"
+        elsif uri.scheme.casecmp?("http") && !http.permits_cleartext?(url)
+          "is plain HTTP off localhost and the client's development_http_hosts, " \
+            "which would send the file and the URL's signature in the clear"
         end
         raise UsageError.new("CreateDirectUpload answered a direct_upload.url that #{problem} " \
           "(#{Security.origin(url)}); nothing was sent to it") if problem

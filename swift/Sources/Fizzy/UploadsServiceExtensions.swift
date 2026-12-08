@@ -608,7 +608,8 @@ extension UploadsService {
     /// The create's direct_upload.url, checked before anything is sent to it:
     /// absolute, no userinfo, and https, or plain http only where the client's
     /// own plain-HTTP policy for its base URL allows that host
-    /// (`HTTPClient.requireSecureTransport`: loopback, or `allowInsecure`). A
+    /// (`HTTPClient.requireSecureTransport`: loopback, a listed
+    /// `developmentHTTPHosts` host, or `allowInsecure`). A
     /// refusal names at most the URL's origin.
     static func checkStorageURL(_ string: String, config: FizzyConfig) throws -> URL {
         guard let url = URL(string: string), let scheme = url.scheme?.lowercased(),
@@ -626,7 +627,8 @@ extension UploadsService {
             return url
         case "http":
             do {
-                try HTTPClient.requireSecureTransport(url, allowInsecure: config.allowInsecure)
+                try HTTPClient.requireSecureTransport(
+                    url, allowInsecure: config.allowInsecure, developmentHosts: config.developmentHTTPHosts)
             } catch {
                 throw FizzyError.usage(
                     message: "Refusing to send the upload over plain HTTP to direct_upload.url on \(displayOrigin(url))",

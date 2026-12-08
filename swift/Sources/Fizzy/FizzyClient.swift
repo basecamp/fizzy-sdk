@@ -97,10 +97,13 @@ public final class FizzyClient: Sendable {
         let effectiveTransport = transport ?? URLSessionTransport()
         let cache = config.enableCache ? ETagCache() : nil
 
-        // Validate base URL uses HTTPS (skip for localhost/loopback or explicit opt-out)
+        // Validate base URL uses HTTPS (skip for localhost/loopback, a listed
+        // development host, or explicit opt-out)
         if let url = URL(string: effectiveConfig.baseURL) {
             do {
-                try HTTPClient.requireSecureTransport(url, allowInsecure: effectiveConfig.allowInsecure)
+                try HTTPClient.requireSecureTransport(
+                    url, allowInsecure: effectiveConfig.allowInsecure,
+                    developmentHosts: effectiveConfig.developmentHTTPHosts)
             } catch {
                 preconditionFailure("Base URL must use HTTPS: \(effectiveConfig.baseURL)")
             }
@@ -142,7 +145,8 @@ public final class FizzyClient: Sendable {
     ///     credential. Nil: the SDK's own bare session
     ///     (`Transport/storageTransport`).
     /// - Throws: `FizzyError.usage` when `config.enableCache` is on, or the
-    ///   base URL is not HTTPS (localhost aside, or `allowInsecure`).
+    ///   base URL is not HTTPS (localhost and `developmentHTTPHosts` aside, or
+    ///   `allowInsecure`).
     public init(
         executor: any RequestExecutor,
         userAgent: String,
@@ -157,7 +161,9 @@ public final class FizzyClient: Sendable {
         }
         let effectiveConfig = config.withUserAgent(userAgent)
         if let url = URL(string: effectiveConfig.baseURL) {
-            try HTTPClient.requireSecureTransport(url, allowInsecure: effectiveConfig.allowInsecure)
+            try HTTPClient.requireSecureTransport(
+                url, allowInsecure: effectiveConfig.allowInsecure,
+                developmentHosts: effectiveConfig.developmentHTTPHosts)
         }
         let effectiveHooks = hooks ?? NoopHooks()
         self.config = effectiveConfig

@@ -32,15 +32,15 @@ export interface ListCardsOptions extends PaginationOptions {
   closerIds?: string[];
   cardIds?: string[];
   columnIds?: string[];
-  /** Which cards to list: "all" (default, open cards), "maybe" (awaiting triage), "closed", "not_now", "stalled", "postponing_soon" or "golden". Any other value lists the same cards as "all". */
+  /** Which cards to list. Only published cards are ever listed. By default closed cards and cards postponed to Not Now are left out: "closed", closure or closer_ids brings closed cards in, "not_now" lists postponed ones, and naming cards in card_ids lifts both exclusions for those cards. Each index then selects among what remains. "all" (default): no further selection. "maybe": open, not-postponed cards awaiting triage (in no column). "stalled" and "postponing_soon": open, not-postponed cards of that kind, even where closure, closer_ids or card_ids would bring others in. "golden": golden cards. "closed": closed cards. "not_now": open cards postponed to Not Now, always most recently active first (sorted_by has no effect). "draft" lists nothing, since drafts are never listed. Any other value lists the same cards as "all". */
   indexedBy?: string;
   /** "latest" (default, most recently active first), "newest" or "oldest" (by creation). Any other value sorts as "latest". */
   sortedBy?: string;
   /** "unassigned" lists only cards with no assignee; any other value is ignored. */
   assignmentStatus?: string;
-  /** Created within: "today", "yesterday", "thisweek", "lastweek", "thismonth", "lastmonth", "thisyear" or "lastyear" (TimeWindowParser); any other value is ignored. */
+  /** Created within: "today", "yesterday", "thisweek", "lastweek", "thismonth", "lastmonth", "thisyear" or "lastyear"; any other value is ignored. */
   creation?: string;
-  /** Closed within: "today", "yesterday", "thisweek", "lastweek", "thismonth", "lastmonth", "thisyear" or "lastyear" (TimeWindowParser); any other value is ignored. */
+  /** Closed within: "today", "yesterday", "thisweek", "lastweek", "thismonth", "lastmonth", "thisyear" or "lastyear"; any other value is ignored. */
   closure?: string;
   terms?: string[];
 }
@@ -54,7 +54,7 @@ export interface ListPageCardsOptions extends Omit<ListCardsOptions, "maxItems">
 export interface CreateCardRequest {
   /** Title */
   title: string;
-  /** The board to create the card on. Required: CardsController finds it unconditionally. */
+  /** The board to create the card on. Required: without it the request is a 404. */
   boardId: string;
   /** Rich text description (HTML) */
   description?: string;
@@ -82,7 +82,7 @@ export interface AssignCardRequest {
 }
 
 export interface MoveCardRequest {
-  /** The destination board. Cards::BoardsController reads no column. */
+  /** The destination board. No column can be named: a card moved to another board arrives there in no column. A published, open card that isn't postponed then awaits triage; a draft, closed or postponed card keeps its state. Naming the board the card is already on changes nothing. */
   boardId: string;
 }
 
@@ -481,7 +481,7 @@ export class CardsService extends BaseService {
   }
 
   /**
-   * Updates a card. Send at least one of title, description, image or created_at: the controller expects a `card` object, so an empty body is a 400. Moving a card between columns is TriageCard, and between boards MoveCard.
+   * Updates a card. Send at least one of title, description, image or created_at: an empty body is a 400. Moving a card between columns is TriageCard, and between boards MoveCard.
    */
   async update(cardNumber: number, body?: UpdateCardRequest, requestOptions?: RequestOptions): Promise<Card> {
     return this.request(
@@ -655,7 +655,7 @@ export class CardsService extends BaseService {
   }
 
   /**
-   * Unpins the card for the caller. Unpinning a card the caller hasn't pinned currently fails with a 500 (Card::Pinnable#unpin_by destroys a pin it didn't find), so a retry after a success fails: not idempotent.
+   * Unpins the card for the caller. Unpinning a card the caller hasn't pinned currently fails with a 500, so a retry after a success fails: not idempotent.
    */
   async unpin(cardNumber: number, requestOptions?: RequestOptions): Promise<void> {
     return this.request(

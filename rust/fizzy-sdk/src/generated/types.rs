@@ -191,7 +191,7 @@ pub struct AccountSettings {
         default,
         deserialize_with = "crate::types::null_as_default::deserialize"
     )]
-    pub cards_count: i32,
+    pub cards_count: i64,
     /// `created_at`.
     pub created_at: DateTime,
     /// `auto_postpone_period_in_days`.
@@ -261,7 +261,7 @@ pub struct ActivityEventable {
     pub id: String,
     /// `number`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub number: Option<i32>,
+    pub number: Option<i64>,
     /// `title`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
@@ -703,7 +703,7 @@ pub struct Card {
         default,
         deserialize_with = "crate::types::null_as_default::deserialize"
     )]
-    pub number: i32,
+    pub number: i64,
     /// `title`.
     #[serde(
         default,
@@ -1697,7 +1697,7 @@ pub struct NotificationCard {
         default,
         deserialize_with = "crate::types::null_as_default::deserialize"
     )]
-    pub number: i32,
+    pub number: i64,
     /// `title`.
     #[serde(
         default,
@@ -1759,6 +1759,9 @@ pub struct PendingAuthentication {
     )]
     pub pending_authentication_token: SensitiveString,
 }
+
+/// `PublishBoardResponseContent`, as the model names it.
+pub type PublishBoardResponseContent = Board;
 
 /// `RateLimitErrorResponseContent`, as Fizzy sends it. Read-only, so a field added later is not a breaking change.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

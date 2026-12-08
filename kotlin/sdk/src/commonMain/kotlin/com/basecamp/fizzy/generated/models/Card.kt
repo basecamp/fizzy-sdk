@@ -14,7 +14,7 @@ import kotlin.time.Instant
 @Serializable
 data class Card(
     val id: String,
-    val number: Int,
+    val number: Long,
     val title: String,
     val status: CardStatus,
     @SerialName("has_attachments") val hasAttachments: Boolean,

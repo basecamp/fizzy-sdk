@@ -492,6 +492,35 @@ struct UploadsUploadTests {
         #expect(insecure.puts.count == 1)
     }
 
+    @Test("plain http to a listed development host is sent; to an unlisted host it is refused before any PUT")
+    func plainHTTPDevelopmentHosts() async throws {
+        let devHost = "fizzy.10.0.1.1.nip.io"
+        func client(_ wire: UploadWire) -> FizzyClient {
+            FizzyClient(
+                tokenProvider: StaticTokenProvider("t"), userAgent: "u",
+                config: FizzyConfig(baseURL: "http://\(devHost):3006", enableRetry: false, developmentHTTPHosts: [devHost]),
+                transport: wire)
+        }
+
+        let listed = UploadWire(createBody: directUploadAnswer(
+            url: "http://\(devHost):3006/rails/active_storage/disk/TOKEN/a.txt"))
+        _ = try await client(listed).uploads.upload(accountId: "999", .data(Self.hello), filename: "a.txt")
+        #expect(listed.puts.count == 1)
+        #expect(listed.puts.first?.via == "storage")
+
+        let unlisted = UploadWire(createBody: directUploadAnswer(url: "http://storage.example.test/up?sig=SECRETSIG"))
+        do {
+            _ = try await client(unlisted).uploads.upload(accountId: "999", .data(Self.hello), filename: "a.txt")
+            Issue.record("plain http to an unlisted host should be refused")
+        } catch let error as FizzyError {
+            guard case .usage = error else { Issue.record("\(error)"); return }
+            #expect(error.message.contains("direct_upload.url"))
+            #expect(!rendered(error).contains("SECRETSIG"))
+        }
+        #expect(unlisted.puts.isEmpty)
+        #expect(unlisted.sent.count == 1)
+    }
+
     @Test("a one-shot or already-opened stream, a short stream, and a missing filename are refused before any request")
     func refusedBeforeRequests() async throws {
         nonisolated(unsafe) let oneShot = InputStream(data: Self.hello)

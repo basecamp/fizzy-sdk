@@ -6,14 +6,14 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 /// Where a client sends when nothing says otherwise.
-pub const DEFAULT_BASE_URL: &str = "https://fizzy.do";
+pub const DEFAULT_BASE_URL: &str = "https://app.fizzy.do";
 
 /// What a client needs to know before it can talk to Fizzy.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 #[non_exhaustive]
 pub struct Config {
-    /// The API origin: `https://fizzy.do`, or a Fizzy running on this machine.
+    /// The API origin: `https://app.fizzy.do`, or a Fizzy running on this machine.
     pub base_url: String,
     /// The account most calls are scoped to, when there is a usual one.
     pub account: Option<String>,
@@ -59,7 +59,7 @@ impl Config {
         self
     }
 
-    /// Points the client somewhere other than `https://fizzy.do`.
+    /// Points the client somewhere other than `https://app.fizzy.do`.
     pub fn with_base_url(mut self, base_url: impl Into<String>) -> Config {
         self.base_url = base_url.into();
         self

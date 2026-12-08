@@ -47,6 +47,10 @@ interface Operation {
     maxPageSize?: number;
     pageParam?: string;
   };
+  /** A second success: 204 with no body, in place of the declared output; `when` says when. */
+  "x-fizzy-no-content-success"?: {
+    when: string;
+  };
 }
 
 interface Parameter {
@@ -102,6 +106,11 @@ interface ParsedOperation {
   hasPagination: boolean;
   /** x-fizzy-pagination style ("link" for Link-header pagination), when paginated. */
   paginationStyle?: string;
+  /**
+   * x-fizzy-no-content-success's `when`: the operation may also answer 204
+   * with no body, so its result is optional (undefined on the 204).
+   */
+  noContentSuccessWhen?: string;
 }
 
 interface PathParam {
@@ -581,12 +590,30 @@ function parseOperation(
     returnsVoid = true;
   }
 
+  // A second success, 204 with no body: the result becomes optional. Only a
+  // single decoded entity can be absent; anything else is refused, not
+  // silently emitted with a result type that cannot say "no value".
+  const noContentSuccess = operation["x-fizzy-no-content-success"];
+  let noContentSuccessWhen: string | undefined;
+  let fullDescription = description;
+  if (noContentSuccess !== undefined) {
+    const when = noContentSuccess?.when;
+    if (typeof when !== "string" || when.trim() === "") {
+      throw new Error(`${operationId}: x-fizzy-no-content-success needs a non-empty "when"`);
+    }
+    if (returnsVoid || returnsArray || !responseSchemaRef || hasPagination) {
+      throw new Error(`${operationId}: x-fizzy-no-content-success needs a single-entity response to make optional`);
+    }
+    noContentSuccessWhen = when.trim();
+    fullDescription = `${description}\n\nReturns no ${entityWords(responseSchemaRef)} (undefined) when ${noContentSuccessWhen.replace(/\.$/, "")}.`;
+  }
+
   return {
     operationId,
     methodName: extractMethodName(operationId),
     httpMethod: method,
     path: pathKey,
-    description,
+    description: fullDescription,
     pathParams,
     queryParams,
     bodySchemaRef,
@@ -600,7 +627,13 @@ function parseOperation(
     resourceType: extractResourceType(operationId),
     hasPagination,
     paginationStyle: operation["x-fizzy-pagination"]?.style,
+    ...(noContentSuccessWhen !== undefined ? { noContentSuccessWhen } : {}),
   };
+}
+
+/** "BoardAccess" -> "board access": an entity's name as words, for doc comments. */
+function entityWords(schemaRef: string): string {
+  return schemaRef.replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase();
 }
 
 // =============================================================================
@@ -979,6 +1012,9 @@ function generateMethodSignature(op: ParsedOperation, localTypes: Map<string, Ty
     returnType = "Promise<void>";
   } else if (op.returnsArray) {
     returnType = `Promise<ListResult<${resolveEntityType(op.responseSchemaRef)}>>`;
+  } else if (op.noContentSuccessWhen !== undefined) {
+    // Absent on the 204 x-fizzy-no-content-success allows.
+    returnType = `Promise<${resolveEntityType(op.responseSchemaRef)} | undefined>`;
   } else {
     returnType = `Promise<${resolveEntityType(op.responseSchemaRef)}>`;
   }
@@ -995,7 +1031,9 @@ function generateMethodBody(op: ParsedOperation, pageRead?: "requestPage"): stri
   const opName = capitalize(op.methodName);
 
   // Determine request method
-  const methodFn = pageRead ?? (op.returnsArray && op.hasPagination ? "requestPaginated" : "request");
+  const methodFn = pageRead
+    ?? (op.returnsArray && op.hasPagination ? "requestPaginated"
+      : op.noContentSuccessWhen !== undefined ? "requestOrNoContent" : "request");
 
   lines.push(`${indent}return this.${methodFn}(`);
   lines.push(`${indent}  {`);

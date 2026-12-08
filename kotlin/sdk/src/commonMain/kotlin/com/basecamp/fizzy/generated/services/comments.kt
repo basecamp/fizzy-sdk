@@ -18,7 +18,8 @@ import kotlinx.serialization.json.JsonElement
 interface CommentsApi {
     /**
      * list operation
-     * @param cardNumber The card number
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param options Optional query parameters and pagination control
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
@@ -30,7 +31,8 @@ interface CommentsApi {
      *
      * Sends exactly one request and returns that page's items with the
      * continuation for the next page; [list] walks every page instead.
-     * @param cardNumber The card number
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param continuation The [Page.next] of a previous page of this operation, or null or
      *   empty for the first page. When given, it is fetched verbatim. Refused with
      *   [FizzyException.Usage] before any request unless it is
@@ -44,7 +46,8 @@ interface CommentsApi {
 
     /**
      * create operation
-     * @param cardNumber The card number
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param body Request body
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
@@ -53,7 +56,8 @@ interface CommentsApi {
 
     /**
      * get operation
-     * @param cardNumber The card number
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param commentId The comment ID
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
@@ -62,7 +66,8 @@ interface CommentsApi {
 
     /**
      * update operation
-     * @param cardNumber The card number
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param commentId The comment ID
      * @param body Request body
      * @param requestOptions Per-call options carried to the transport on every request this call makes
@@ -72,7 +77,8 @@ interface CommentsApi {
 
     /**
      * delete operation
-     * @param cardNumber The card number
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param commentId The comment ID
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
@@ -89,7 +95,8 @@ class CommentsService(client: AccountClient) : BaseService(client), CommentsApi 
 
     /**
      * list operation
-     * @param cardNumber The card number
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param options Optional query parameters and pagination control
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
@@ -114,7 +121,8 @@ class CommentsService(client: AccountClient) : BaseService(client), CommentsApi 
      *
      * Sends exactly one request and returns that page's items with the
      * continuation for the next page; [list] walks every page instead.
-     * @param cardNumber The card number
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param continuation The [Page.next] of a previous page of this operation, or null or
      *   empty for the first page. When given, it is fetched verbatim. Refused with
      *   [FizzyException.Usage] before any request unless it is
@@ -141,7 +149,8 @@ class CommentsService(client: AccountClient) : BaseService(client), CommentsApi 
 
     /**
      * create operation
-     * @param cardNumber The card number
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param body Request body
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
@@ -166,7 +175,8 @@ class CommentsService(client: AccountClient) : BaseService(client), CommentsApi 
 
     /**
      * get operation
-     * @param cardNumber The card number
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param commentId The comment ID
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
@@ -188,7 +198,8 @@ class CommentsService(client: AccountClient) : BaseService(client), CommentsApi 
 
     /**
      * update operation
-     * @param cardNumber The card number
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param commentId The comment ID
      * @param body Request body
      * @param requestOptions Per-call options carried to the transport on every request this call makes
@@ -213,7 +224,8 @@ class CommentsService(client: AccountClient) : BaseService(client), CommentsApi 
 
     /**
      * delete operation
-     * @param cardNumber The card number
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param commentId The comment ID
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */

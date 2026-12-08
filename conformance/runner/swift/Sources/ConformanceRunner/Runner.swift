@@ -12,12 +12,15 @@ struct Runner {
         // client with a non-HTTPS, non-localhost base URL must trap
         // (preconditionFailure), which only a subprocess can observe. Exit 0
         // means construction survived — the parent treats that as a failure.
+        // Any arguments after the base URL are the case's developmentHttpHosts.
         if CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "--https-probe" {
             _ = FizzyClient(
                 tokenProvider: StaticTokenProvider(testToken),
                 userAgent: runnerUserAgent,
-                config: FizzyConfig(baseURL: CommandLine.arguments[2]),
-                transport: try! ScriptedTransport(responses: [], origin: originOf(CommandLine.arguments[2]))
+                config: FizzyConfig(
+                    baseURL: CommandLine.arguments[2],
+                    developmentHTTPHosts: Set(CommandLine.arguments.dropFirst(3))),
+                transport: try! ScriptedTransport(responses: [], baseURL: CommandLine.arguments[2])
             )
             exit(0)
         }
@@ -123,10 +126,17 @@ struct Runner {
         // their Link headers against it, so same-origin links stay same-origin
         // without any rewriting, and the transport never dials anyway.
         let baseURL = tc.configOverrides?.baseUrl ?? FizzyConfig.defaultBaseURL
+        // ScriptedTransport answers every request itself, whatever its host,
+        // so a development host that does not resolve (nip.io) still reaches
+        // the mock, and a request to any OTHER listed host draws from the same
+        // queue and is counted with the API's: a Link the SDK wrongly followed
+        // there shows up as a second request. Only the base host on another
+        // scheme or port goes unanswered (see ScriptedTransport).
+        let developmentHosts = tc.configOverrides?.developmentHttpHosts ?? []
 
         let transport: ScriptedTransport
         do {
-            transport = try ScriptedTransport(responses: tc.responses, origin: originOf(baseURL))
+            transport = try ScriptedTransport(responses: tc.responses, baseURL: baseURL)
         } catch {
             return .fail("\(error)")
         }
@@ -135,13 +145,13 @@ struct Runner {
         var httpStatus: Int?
         var dispatch = DispatchResult()
 
-        if requiresHTTPSCrashProbe(baseURL) {
+        if requiresHTTPSCrashProbe(baseURL, developmentHosts: developmentHosts) {
             // The SDK enforces HTTPS with preconditionFailure — a trap, not a
             // thrown error — so it can only be observed from outside the
             // process. The probe re-runs this binary in --https-probe mode and
             // expects the child to die; a surviving child means enforcement
             // did not fire.
-            switch runHTTPSProbe(baseURL) {
+            switch runHTTPSProbe(baseURL, developmentHosts: developmentHosts) {
             case .enforced:
                 caughtError = .usage(message: "Base URL must use HTTPS: \(baseURL)", hint: nil)
             case .constructionSucceeded:
@@ -156,7 +166,8 @@ struct Runner {
                 config: FizzyConfig(
                     baseURL: baseURL,
                     enableRetry: retryEnabled(forMaxRetries: tc.configOverrides?.maxRetries),
-                    maxPages: tc.configOverrides?.maxPages ?? 10_000
+                    maxPages: tc.configOverrides?.maxPages ?? 10_000,
+                    developmentHTTPHosts: Set(developmentHosts)
                 ),
                 transport: transport
             )
@@ -202,7 +213,9 @@ private enum HTTPSProbeOutcome {
 }
 
 /// Mirrors the SDK's carve-out (`HTTPClient.requireSecureTransport`: https,
-/// or http to localhost / 127.0.0.1 / ::1) just to ROUTE the test: carved-out
+/// or http to localhost / 127.0.0.1 / ::1 or to one of the case's
+/// developmentHttpHosts, matched exactly and case-insensitively on the parsed
+/// host) just to ROUTE the test: carved-out
 /// URLs are safe to construct in-process; everything else must go through
 /// the crash probe. The probe itself exercises the SDK's real enforcement, so
 /// a routing mistake here surfaces as a loud failure, never a silent pass.
@@ -210,20 +223,22 @@ private enum HTTPSProbeOutcome {
 /// Every parsed non-HTTPS scheme outside the carve-out routes to the probe,
 /// not just `http`: a fixture with `ftp://` would otherwise trap in-process
 /// and take the whole run down with it.
-private func requiresHTTPSCrashProbe(_ baseURL: String) -> Bool {
+private func requiresHTTPSCrashProbe(_ baseURL: String, developmentHosts: [String]) -> Bool {
     // An unparseable URL never reaches the scheme check in the SDK either: the
     // guard is `if let url = URL(string:)`, so construction survives.
     guard let url = URL(string: baseURL) else { return false }
     let scheme = url.scheme?.lowercased()
     if scheme == "https" { return false }
     guard scheme == "http", let host = url.host?.lowercased() else { return true }
-    return !(host == "localhost" || host == "127.0.0.1" || host == "::1")
+    let isLocal = host == "localhost" || host == "127.0.0.1" || host == "::1"
+    let isListed = developmentHosts.contains { $0.lowercased() == host }
+    return !(isLocal || isListed)
 }
 
-private func runHTTPSProbe(_ baseURL: String) -> HTTPSProbeOutcome {
+private func runHTTPSProbe(_ baseURL: String, developmentHosts: [String]) -> HTTPSProbeOutcome {
     let probe = Process()
     probe.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])
-    probe.arguments = ["--https-probe", baseURL]
+    probe.arguments = ["--https-probe", baseURL] + developmentHosts
     probe.standardError = Pipe()  // suppress the expected crash banner
     probe.standardOutput = Pipe()
     do {

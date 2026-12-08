@@ -143,8 +143,9 @@ class UploadsUploadTest < Minitest::Test
     server
   end
 
-  def client(server, auth: nil, max_retries: 3, **options)
-    config = Fizzy::Config.new(base_url: server.origin, max_retries: max_retries, base_delay: 0.0, max_jitter: 0.0)
+  def client(server, auth: nil, max_retries: 3, development_http_hosts: nil, **options)
+    config = Fizzy::Config.new(base_url: server.origin, max_retries: max_retries, base_delay: 0.0, max_jitter: 0.0,
+      development_http_hosts: development_http_hosts)
     if options.key?(:executor)
       Fizzy::Client.new(config: config, **options)
     elsif auth
@@ -333,6 +334,36 @@ class UploadsUploadTest < Minitest::Test
       refute_includes error.full_message(highlight: false), "hunter2"
       assert_equal 1, server.requests.size, url
     end
+  end
+
+  # The storage hop's plain-http rule is the client's own base-URL rule: a
+  # listed development host may take the PUT over http, an unlisted one is
+  # refused before any PUT.
+  def test_plain_http_storage_follows_the_clients_development_http_hosts
+    stubs = Faraday::Adapter::Test::Stubs.new
+    seen = []
+    stubs.put(%r{/up}) do |env|
+      seen << env.url.to_s
+      [ 204, {}, "" ]
+    end
+    listed = "http://storage.dev.test:3006/up?#{SECRET}"
+    unlisted = "http://other.dev.test:3006/up?#{SECRET}"
+    url = listed
+    server = listen { |r| r.method == "POST" ? json(200, answer(url)) : status(500) }
+    dev_client = client(server, development_http_hosts: [ "Storage.Dev.Test" ],
+      storage_faraday: ->(f) { f.adapter :test, stubs })
+
+    uploaded = dev_client.uploads.upload(DATA, account_id: "999", filename: "a.png")
+    refute_nil uploaded
+    assert_equal [ listed ], seen
+
+    url = unlisted
+    error = assert_raises(Fizzy::UsageError) { dev_client.uploads.upload(DATA, account_id: "999", filename: "a.png") }
+    assert_includes error.message, "http://other.dev.test:3006"
+    refute_includes error.full_message(highlight: false), "SECRETSIG"
+    assert_equal [ listed ], seen
+    assert_empty server.of("PUT")
+    assert_equal 2, server.of("POST").size
   end
 
   def test_a_userinfo_url_on_the_api_origin_is_refused

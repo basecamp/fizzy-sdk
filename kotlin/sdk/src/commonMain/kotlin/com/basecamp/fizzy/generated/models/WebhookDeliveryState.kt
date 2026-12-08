@@ -11,8 +11,7 @@ import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
 
 /**
- * A webhook delivery's progress. Values from fizzy
- * app/models/webhook/delivery.rb (`enum :state`).
+ * A webhook delivery's progress.
  * Open: Fizzy can add a value. A value this SDK does not list still decodes,
  * keeps its exact string, and is sent back unchanged.
  *

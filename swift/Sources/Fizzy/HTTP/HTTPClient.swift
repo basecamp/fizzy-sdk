@@ -492,7 +492,8 @@ package final class HTTPClient: Sendable {
             throw FizzyError.usage(message: "Invalid URL: \(url)", hint: nil)
         }
 
-        try Self.requireSecureTransport(requestURL, allowInsecure: config.allowInsecure)
+        try Self.requireSecureTransport(
+            requestURL, allowInsecure: config.allowInsecure, developmentHosts: config.developmentHTTPHosts)
 
         var request = URLRequest(url: requestURL)
         request.httpMethod = method
@@ -797,7 +798,8 @@ package final class HTTPClient: Sendable {
             throw FizzyError.usage(message: "Invalid pagination URL: \(url)", hint: nil)
         }
 
-        try Self.requireSecureTransport(requestURL, allowInsecure: config.allowInsecure)
+        try Self.requireSecureTransport(
+            requestURL, allowInsecure: config.allowInsecure, developmentHosts: config.developmentHTTPHosts)
 
         var request = URLRequest(url: requestURL)
         request.httpMethod = "GET"
@@ -920,8 +922,10 @@ package final class HTTPClient: Sendable {
     /// authenticates whatever it sends. Loopback is the one exception, as in
     /// the other SDKs' default executors: the shipped conformance suite serves
     /// from 127.0.0.1 and runs against an executor configured for the real
-    /// API, so a local server on any port gets this stack's credential. The
-    /// refusal names only the origin, since the path and query can be signed.
+    /// API, so a local server on any port gets this stack's credential. That
+    /// waiver is loopback's alone: a `FizzyConfig.developmentHTTPHosts` host
+    /// is exempt from HTTPS only, so it must be the base URL's origin here.
+    /// The refusal names only the origin, since the path and query can be signed.
     private func refuseOffOrigin(_ url: URL) throws {
         // A URL naming a user or password is refused first, on any origin:
         // the transport can turn userinfo into credentials of its own. The
@@ -1105,20 +1109,32 @@ package final class HTTPClient: Sendable {
         invoke(hooks)
     }
 
-    /// Ensures the URL uses HTTPS (or localhost for development).
+    /// Ensures the URL uses HTTPS (or localhost, a `.localhost` name (RFC 6761),
+    /// or a listed development host, for development), as every other SDK does.
+    ///
+    /// A scheme check only. A listed development host passes it on any port,
+    /// but it still has to pass every same-origin check: `perform` runs
+    /// `refuseOffOrigin` before this, and a Link or redirect is held to the
+    /// request's or base URL's origin, so this never stands in for one.
     ///
     /// - Parameters:
     ///   - url: The URL to validate.
     ///   - allowInsecure: When `true`, skip enforcement (for self-hosted instances).
-    package static func requireSecureTransport(_ url: URL, allowInsecure: Bool = false) throws {
+    ///   - developmentHosts: `FizzyConfig.developmentHTTPHosts` (lowercased):
+    ///     hosts that may use plain HTTP, matched exactly on the host
+    ///     `URL` parses, any port.
+    package static func requireSecureTransport(
+        _ url: URL, allowInsecure: Bool = false, developmentHosts: Set<String> = []
+    ) throws {
         if allowInsecure { return }
         let scheme = url.scheme?.lowercased()
         if scheme == "https" { return }
         if scheme == "http", let host = url.host?.lowercased(),
-           host == "localhost" || host == "127.0.0.1" || host == "::1" { return }
+           host == "localhost" || host.hasSuffix(".localhost") || host == "127.0.0.1" || host == "::1"
+            || developmentHosts.contains(host) { return }
         throw FizzyError.usage(
             message: "Fizzy SDK requires HTTPS. Got: \(url.scheme ?? "nil")://\(url.host ?? "")",
-            hint: "Use https:// for the base URL. HTTP is only allowed for localhost."
+            hint: "Use https:// for the base URL. HTTP is only allowed for localhost (a .localhost name included) and FizzyConfig.developmentHTTPHosts."
         )
     }
 }

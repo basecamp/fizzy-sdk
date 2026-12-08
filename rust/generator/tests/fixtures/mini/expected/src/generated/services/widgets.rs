@@ -102,4 +102,22 @@ impl<'a> WidgetsService<'a> {
         operation.query_optional("sorted_by", params.sorted_by.as_ref());
         self.scope.client().read_page(operation, continuation).await
     }
+
+    /// `UpdateWidget` — `PATCH /{accountId}/widgets/{widgetNumber}`.
+    ///
+    /// Sent once and never resent.
+    ///
+    /// Returns no widget (`None`) when the update hides the widget from the caller: Fizzy answers 204 with no body then.
+    pub async fn update(
+        &self,
+        widget_number: i32,
+        body: &UpdateWidgetRequestContent,
+    ) -> Result<Option<Widget>, Error> {
+        let mut operation = self
+            .scope
+            .operation(&routes::UPDATE_WIDGET, &[&widget_number])?;
+        operation.resource_id(widget_number);
+        operation.json(body)?;
+        self.scope.client().send_optional(operation).await
+    }
 }

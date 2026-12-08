@@ -382,8 +382,11 @@ func evaluateAssertions(
             guard let body = recorded.bodyJSON?.objectValue else {
                 return .fail("requestBodyField \(field): request has no JSON object body")
             }
-            if body[field] == nil {
-                return .fail("Expected field \"\(field)\" in request body, got keys \(body.keys.sorted())")
+            // With `value`, the field's JSON must equal it: false is false,
+            // never absent, null or true. Without it, presence alone.
+            if let failure = requestBodyFieldMismatch(
+                field, expectedValue: assertion.value, actual: body[field], keys: Array(body.keys), display: \.display) {
+                return .fail(failure)
             }
 
         case "urlOrigin" where tc.operation.hasSuffix("Page"):
@@ -458,6 +461,17 @@ func evaluateAssertions(
                 return .fail("Expected meta.truncated = \(expected), got \(actual)")
             }
 
+        case "responseBody" where !assertion.hasPath:
+            // No path: the whole result. `expected: null` passes only when the
+            // SDK returned no value (.returnedNothing); an arm that captured
+            // nothing fails rather than reading as "no value".
+            let expected: JSON?? = assertion.expected.map { $0 == .null ? nil : $0 }
+            if let failure = wholeResultMismatch(
+                operation: tc.operation, expected: expected, result: dispatch.result,
+                compare: { compareResponseValue("responseBody", $0, $1) }, display: \.display) {
+                return .fail(failure)
+            }
+
         case "responseBody":
             // The field at `path` of the SDK's decoded result, re-serialized
             // (DispatchResult.body). Two RFC 3339 date-times compare as instants:
@@ -467,8 +481,14 @@ func evaluateAssertions(
             guard let segments = responseBodyPathSegments(path) else {
                 return .fail("responseBody: path \"\(path)\" names no field")
             }
-            guard let body = dispatch.body else {
+            let body: JSON
+            switch dispatch.result {
+            case .notCaptured:
                 return .fail("responseBody.\(path): no result captured from \(tc.operation)")
+            case .returnedNothing:
+                return .fail("responseBody.\(path): \(tc.operation) returned no value")
+            case .value(let value):
+                body = value
             }
             guard let actual = jsonValue(body, at: segments) else {
                 return .fail("responseBody.\(path): field not found in result \(body.display)")

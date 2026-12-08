@@ -4,6 +4,7 @@ package fizzy
 import (
 	"context"
 	"fmt"
+	"net/http"
 
 	"github.com/basecamp/fizzy-sdk/go/pkg/generated"
 )
@@ -227,13 +228,20 @@ func (s *BoardsService) ListStreamPage(ctx context.Context, boardID string, path
 }
 
 // Publish performs the Publish operation on a board.
-func (s *BoardsService) Publish(ctx context.Context, boardID string) (*Response, error) {
+func (s *BoardsService) Publish(ctx context.Context, boardID string) (*generated.Board, *Response, error) {
 	path, err := renderPath("PublishBoard", "/boards/%s/publication.json", boardID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	resp, err := s.client.Post(WithIdempotent(withOperation(ctx, "PublishBoard")), path, nil)
-	return resp, err
+	if err != nil {
+		return nil, nil, err
+	}
+	var result generated.Board
+	if err := resp.UnmarshalData(&result); err != nil {
+		return nil, resp, err
+	}
+	return &result, resp, nil
 }
 
 // Unpublish performs the Unpublish operation on a board.
@@ -246,6 +254,7 @@ func (s *BoardsService) Unpublish(ctx context.Context, boardID string) (*Respons
 }
 
 // Update updates a board.
+// Returns no board (nil) when the update removes the caller's own access to the board.
 func (s *BoardsService) Update(ctx context.Context, boardID string, req *generated.UpdateBoardRequest) (*generated.Board, *Response, error) {
 	path, err := renderPath("UpdateBoard", "/boards/%s", boardID)
 	if err != nil {
@@ -254,6 +263,9 @@ func (s *BoardsService) Update(ctx context.Context, boardID string, req *generat
 	resp, err := s.client.Patch(withOperation(ctx, "UpdateBoard"), path, req)
 	if err != nil {
 		return nil, nil, err
+	}
+	if resp.StatusCode == http.StatusNoContent {
+		return nil, resp, nil
 	}
 	var result generated.Board
 	if err := resp.UnmarshalData(&result); err != nil {

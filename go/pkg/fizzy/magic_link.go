@@ -43,6 +43,20 @@ type MagicLinkOption func(*magicLinkConfig)
 
 type magicLinkConfig struct {
 	executor Executor
+	devHosts []string
+}
+
+// WithMagicLinkDevelopmentHTTPHosts lets the flow's base URL use plain http on
+// these exact hosts, as WithDevelopmentHTTPHosts does a Client's: for a CLI
+// signing in to a Fizzy on the LAN or a self-hosted development box, e.g.
+// http://fizzy.10.0.1.1.nip.io:3006. Same rules: bare hosts, exact and
+// case-insensitive match with any port, an HTTPS exemption only and never an
+// origin one, set only in development builds. A malformed entry panics with a
+// usage *Error.
+func WithMagicLinkDevelopmentHTTPHosts(hosts ...string) MagicLinkOption {
+	return func(c *magicLinkConfig) {
+		c.devHosts = append(c.devHosts, hosts...)
+	}
 }
 
 // WithMagicLinkExecutor sends the flow's requests through e, as WithExecutor does
@@ -62,7 +76,8 @@ func WithMagicLinkExecutor(e Executor) MagicLinkOption {
 
 // NewMagicLinkFlow creates a flow against baseURL. A non-nil httpClient lends its
 // Transport and Timeout; the flow sends no credentials, since there are none yet. Like
-// NewClient, it panics on a base URL that is not HTTPS (localhost aside).
+// NewClient, it panics on a base URL that is not HTTPS (localhost, and the hosts
+// WithMagicLinkDevelopmentHTTPHosts lists, aside).
 func NewMagicLinkFlow(baseURL string, httpClient *http.Client, options ...MagicLinkOption) *MagicLinkFlow {
 	var cfg magicLinkConfig
 	for _, option := range options {
@@ -76,6 +91,9 @@ func NewMagicLinkFlow(baseURL string, httpClient *http.Client, options ...MagicL
 		if httpClient.Timeout > 0 {
 			opts = append(opts, WithTimeout(httpClient.Timeout))
 		}
+	}
+	if len(cfg.devHosts) > 0 {
+		opts = append(opts, WithDevelopmentHTTPHosts(cfg.devHosts...))
 	}
 	clientConfig := &Config{BaseURL: NormalizeBaseURL(baseURL)}
 	if cfg.executor == nil {

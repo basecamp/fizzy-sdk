@@ -79,6 +79,57 @@ case .unrecognized, .foreign, .invalid:
 such as a development Fizzy, as `origins: ["http://fizzy.localhost:3006"]`;
 a malformed origin throws `FizzyError.usage`.
 
+## Plain HTTP for a development host
+
+The client requires an HTTPS base URL, except for localhost (`localhost`,
+`127.0.0.1`, `::1`). To reach a development or self-hosted Fizzy over a LAN
+name, such as from a physical device or another machine, name that exact host
+in `developmentHTTPHosts`, behind your app's own development flag:
+
+```swift
+#if DEBUG
+let config = FizzyConfig(
+    baseURL: "http://fizzy.10.0.1.1.nip.io:3006",
+    developmentHTTPHosts: ["fizzy.10.0.1.1.nip.io"]
+)
+#else
+let config = FizzyConfig()
+#endif
+```
+
+Set it only in debug builds; the SDK never reads it from anywhere but code
+(no environment variable, no config file). Each entry is a bare host (no
+scheme, port, path, userinfo or `*`), matched exactly and case-insensitively
+against the host the URL parser reads, on any port: listing `fizzy.test`
+does not admit `storage.fizzy.test`. It exempts those hosts from HTTPS only,
+not from the same-origin checks: a request, pagination Link, continuation or
+redirect to a different listed host is still refused, credentials go only to
+the base URL's origin, and an https base never steps down to a listed http
+host. It is the SDK's counterpart of App Transport Security's
+`NSExceptionDomains` (and Android's `network_security_config`
+`cleartextTrafficPermitted`); your app still needs its own ATS exception for
+the same hosts.
+
+A malformed entry traps when the config is built. An HTTP base URL on a host
+not listed traps when the client is built, except through
+`init(executor:…)`, which throws `FizzyError.usage`. A `DefaultExecutor`
+checks its own configuration, so list the host in the config it is built
+with too.
+
+`allowInsecure: true` is the older, broad switch: it waives HTTPS for every
+host, and with it on the list changes nothing. Prefer `developmentHTTPHosts`,
+which waives it for the hosts you name alone.
+
+`MagicLinkFlow` takes the same list, so a CLI can sign in to that Fizzy:
+
+```swift
+#if DEBUG
+let flow = MagicLinkFlow(
+    baseURL: "http://fizzy.10.0.1.1.nip.io:3006", userAgent: "my-app/1.0",
+    developmentHTTPHosts: ["fizzy.10.0.1.1.nip.io"])
+#endif
+```
+
 ## Request options
 
 Every generated operation, page sibling (`listPage` and friends) and
@@ -400,7 +451,8 @@ let client = try FizzyClient(executor: AppExecutor(), userAgent: "my-app/1.0")
   request a wrapper points anywhere else is `FizzyError.usage` before a
   credential is fetched or anything is sent. Loopback (localhost, 127.0.0.1,
   ::1) is the exception, on any port, so the conformance suite below can run
-  against an executor configured for the real API. A same-origin redirect
+  against an executor configured for the real API; a `developmentHTTPHosts`
+  host gets no such waiver, only the HTTPS exemption on the base origin. A same-origin redirect
   its `URLSessionTransport` follows is rebuilt per hop as on a client with no
   executor, with the request's whole header set and then `configure`. Its ETag cache, like
   a client's, keys each entry by the URL and every credential the SDK sees on

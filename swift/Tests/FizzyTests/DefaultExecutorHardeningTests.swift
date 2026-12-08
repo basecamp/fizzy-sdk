@@ -38,7 +38,7 @@ struct DefaultExecutorHardeningTests {
 
     @Test(arguments: [
         "https://evil.example/999/boards/1",
-        "https://fizzy.do:8443/999/boards/1",
+        "https://app.fizzy.do:8443/999/boards/1",
         "https://sub.fizzy.do/999/boards/1",
         "https://evil.example/999/boards/1?signature=s3cr3t",
     ])
@@ -102,9 +102,9 @@ struct DefaultExecutorHardeningTests {
 
     // MARK: - The ETag cache steps aside for a credential or validator it did not set
 
-    static let listURL = "https://fizzy.do/999/boards.json"
+    static let listURL = "https://app.fizzy.do/999/boards.json"
     static let aBody = Data(#"[{"id": "A"}]"#.utf8)
-    static let aHeaders = ["ETag": "\"a\"", "Link": "<https://fizzy.do/999/boards.json?page=2>; rel=\"next\"", "X-Total-Count": "41"]
+    static let aHeaders = ["ETag": "\"a\"", "Link": "<https://app.fizzy.do/999/boards.json?page=2>; rel=\"next\"", "X-Total-Count": "41"]
 
     /// Each trigger alone, some spelled in lower case as a wrapper might.
     static let identityOrValidator: [[String: String]] = [
@@ -167,7 +167,7 @@ struct DefaultExecutorHardeningTests {
         let runs = RequestOptionsTests.Counter()
         let inner = DefaultExecutor(auth: RequestOptionsTests.APIKeyAuth(runs: runs), userAgent: "test-suite", transport: t)
         _ = try await inner.execute(Self.request(
-            "https://fizzy.do/999/boards/1", headers: ["X-API-Key": "wrapper-key"],
+            "https://app.fizzy.do/999/boards/1", headers: ["X-API-Key": "wrapper-key"],
             retryPolicy: RequestOptionsTests.fastRetry))
         #expect(t.sent.count == 2)
         #expect(t.sent.map { $0.request.value(forHTTPHeaderField: "X-API-Key") } == ["wrapper-key", "wrapper-key"])
@@ -191,7 +191,7 @@ struct DefaultExecutorHardeningTests {
         let t = Recorder { _, _ in RequestOptionsTests.ok(Data(), status: 503) }
         let inner = DefaultExecutor(accessToken: "secret", userAgent: "test-suite", hooks: hooks, transport: t)
         let request = Self.request(
-            "https://fizzy.do/999/boards/1",
+            "https://app.fizzy.do/999/boards/1",
             retryPolicy: RetryConfig(maxAttempts: 3, baseDelayMs: 60_000, backoff: .constant, retryOn: [503]))
         let task = Task { try await inner.execute(request) }
         let deadline = Date().addingTimeInterval(10)
@@ -230,7 +230,7 @@ struct DefaultExecutorHardeningTests {
         let t = Recorder { n, _ in n == 1 ? RequestOptionsTests.ok(Data(), status: 503) : RequestOptionsTests.ok() }
         let inner = DefaultExecutor(auth: auth, userAgent: "test-suite", hooks: hooks, transport: t)
         let request = Self.request(
-            "https://fizzy.do/999/boards/1",
+            "https://app.fizzy.do/999/boards/1",
             retryPolicy: RetryConfig(maxAttempts: 3, baseDelayMs: 1, backoff: .constant, retryOn: [503]))
         let task = Task { try await inner.execute(request) }
         let deadline = Date().addingTimeInterval(10)
@@ -332,7 +332,7 @@ struct DefaultExecutorHardeningTests {
     @Test func a304FromARedirectsTargetIsNotAnsweredFromTheFirstURLsEntry() async throws {
         let t = Following { n in
             n == 1 ? (200, Self.listURL, Self.aHeaders, Self.aBody)
-                   : (304, "https://fizzy.do/999/moved.json", ["ETag": "\"a\""], Data())
+                   : (304, "https://app.fizzy.do/999/moved.json", ["ETag": "\"a\""], Data())
         }
         let inner = DefaultExecutor(
             accessToken: "secret", userAgent: "test-suite", config: FizzyConfig(enableCache: true), transport: t)
@@ -345,7 +345,7 @@ struct DefaultExecutorHardeningTests {
 
     @Test func aRedirectsTargetsAnswerIsNotStoredForTheFirstURL() async throws {
         let t = Following { n in
-            n == 1 ? (200, "https://fizzy.do/999/moved.json", ["ETag": "\"b\""], Data(#"[{"id": "B"}]"#.utf8))
+            n == 1 ? (200, "https://app.fizzy.do/999/moved.json", ["ETag": "\"b\""], Data(#"[{"id": "B"}]"#.utf8))
                    : (200, Self.listURL, Self.aHeaders, Self.aBody)
         }
         let inner = DefaultExecutor(

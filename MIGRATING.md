@@ -124,6 +124,162 @@ of those but not `.` and `..`, which a server or proxy resolves as dot segments.
 - **Rust.** `for_account` now accepts an ID carrying `/`, `?`, `#`, `%` or whitespace
   and escapes it, where it refused one; it still refuses `""`, `.` and `..`.
 
+## Every typed SDK: card numbers are 64-bit
+
+**Go, Kotlin, Swift, Rust types (breaking where the width is spelled).** Fizzy stores a
+card's `number` as a bigint, numbered per account from the account's `cards_count`,
+which is a bigint too. The spec now gives both 64 bits, so a card past 2,147,483,647 no
+longer fails to decode, and its number can be passed back.
+
+| SDK | Member | Before | After |
+|---|---|---|---|
+| Go | `generated.Card.Number`, `generated.ActivityEventable.Number`, `generated.NotificationCard.Number` | `int32` | `int64` |
+| Go | `generated.AccountSettings.CardsCount` | `int32` | `int64` |
+| Kotlin | `Card.number`, `ActivityEventable.number`, `NotificationCard.number`, `AccountSettings.cardsCount` | `Int` | `Long` |
+| Swift | `Card.number`, `NotificationCard.number`, `AccountSettings.cardsCount` | `Int32` | `Int` (64-bit) |
+| Swift | `ActivityEventable.number` | `Int32?` | `Int?` |
+| Rust | `Card::number`, `NotificationCard::number`, `AccountSettings::cards_count` | `i32` | `i64` |
+| Rust | `ActivityEventable::number` | `Option<i32>` | `Option<i64>` |
+| Rust | every `card_number` parameter of the cards, comments, reactions and steps services | `i32` | `i64` |
+
+The service parameters already took 64 bits in Kotlin (`Long`) and Swift (`Int`), so a
+number read off a card now passes straight back there without a conversion; Go's take a
+string, as before (`strconv.FormatInt(card.Number, 10)`).
+Code storing one in a 32-bit variable needs widening (`int64(x)`, `x.toLong()`,
+`Int(x)`, `i64::from(x)`); a literal needs no change. Ruby's `Integer` was already wide
+enough, and TypeScript's `number` holds every card number below 2^53 exactly.
+
+## Every SDK: the default base URL is `https://app.fizzy.do`
+
+**Behaviour change for clients built without a base URL.** Fizzy serves its API at
+`https://app.fizzy.do`. The SDKs defaulted to `https://fizzy.do`, the marketing site,
+which answers every path with a redirect to `www.fizzy.do`. Every SDK refuses to carry
+credentials across that redirect, so a client on the default reached no API at all. The
+default is now `https://app.fizzy.do` in every SDK and in the magic-link flows, and the
+constants change with it: Go's `DefaultConfig().BaseURL`, Ruby's
+`Fizzy::Config::DEFAULT_BASE_URL`, Swift's `FizzyConfig.defaultBaseURL`, Kotlin's
+`FizzyConfig.DEFAULT_BASE_URL` and Rust's `DEFAULT_BASE_URL`. A client given a base URL
+is unaffected.
+
+## Every SDK: plain HTTP to listed development hosts
+
+**Additive.** A client can name development hosts that may use plain `http://` the way
+`localhost` may, so an app, the CLI or an MCP server can reach a Fizzy on the LAN or a
+self-hosted development box (`http://fizzy.10.0.1.1.nip.io:3006`) that no localhost form
+covers. Nothing changes until you set it, and it is read from code alone, never from the
+environment: set it only in development builds.
+
+| SDK | Client | Magic-link sign-in |
+|---|---|---|
+| Go | `fizzy.WithDevelopmentHTTPHosts("fizzy.10.0.1.1.nip.io")` | `fizzy.WithMagicLinkDevelopmentHTTPHosts(...)` |
+| TypeScript | `createFizzyClient({ developmentHttpHosts: ["fizzy.10.0.1.1.nip.io"], ... })`, and `defaultExecutor({ developmentHttpHosts })` | `developmentHttpHosts` in the flow's options |
+| Ruby | `Fizzy.client(development_http_hosts: [...])` or `Fizzy::Config.new(development_http_hosts: [...])` | `Fizzy::MagicLinkFlow.new(development_http_hosts: [...])` |
+| Swift | `FizzyConfig(developmentHTTPHosts: ["fizzy.10.0.1.1.nip.io"], ...)` | `developmentHTTPHosts:` on `MagicLinkFlow.init` and `resume` |
+| Kotlin | `FizzyClient { developmentHttpHosts = setOf("fizzy.10.0.1.1.nip.io") }` (`FizzyConfig.developmentHttpHosts`) | `MagicLinkFlow(developmentHttpHosts = ...)` |
+| Rust | `Client::builder(config).development_http_hosts(["fizzy.10.0.1.1.nip.io"])` | `MagicLinkFlow::from_builder(builder)` with that builder |
+
+Each entry is a bare host, matched exactly and case-insensitively, on any port; a listed
+host does not admit its subdomains, and a malformed entry fails construction as a usage
+error (Kotlin: `IllegalArgumentException`; Swift: a precondition failure; Go: a panic). It exempts those hosts from HTTPS only, never
+from a same-origin check. See [SECURITY.md](SECURITY.md#development-hosts).
+
+The new parameter is defaulted everywhere, so source that doesn't name it compiles
+unchanged, with two exceptions: Kotlin code compiled against the old `FizzyConfig` or
+`MagicLinkFlow` constructors must be recompiled, and Swift code that names an old full
+signature (a function value or selector-style reference to `FizzyConfig.init`, the
+`MagicLinkFlow` initializer, or `MagicLinkFlow.resume(pendingToken:baseURL:userAgent:transport:)`)
+names the new one, with `developmentHTTPHosts:` in it.
+
+Two behaviour changes come with it:
+
+- **Go.** An absolute `http://` URL passed where a path is accepted (a raw `Get`, a
+  `Page.Next`) was refused outright. One on the client's own origin is now accepted when
+  that origin is `localhost` or a listed host, as an `https://` one on the same origin
+  already was. Any other origin is still refused.
+- **TypeScript.** `client.forAccount(id)` rebuilt the client on `https://fizzy.do`
+  whatever `baseUrl` it was made with, so a client on a self-hosted or development
+  Fizzy sent its token to the hosted one. It now keeps the configured server, with the
+  new account in place of the old one: the `accountId` the client was made with, or,
+  for a client scoped by its base URL alone (`https://fizzy.example/123`), the base
+  URL's last path segment when it is a Fizzy account id (all digits).
+- **TypeScript.** `new MagicLinkFlow(options)` and `MagicLinkFlow.resume` now refuse an
+  `http` base URL that is neither localhost nor listed, and a malformed development host,
+  with `usage` when called, where the refusal used to come from the first step. The flow
+  keeps its own copy of the options, so changing the object afterwards changes nothing.
+
+## Every SDK: optional request booleans send `false`
+
+**Go (breaking).** Go typed every optional boolean of a request body as a plain `bool`
+tagged `omitempty`, so `false` never reached the wire: a board could not be closed to
+its members with `all_access: false`, nor a step reopened with `completed: false`. They
+are now `*bool`, omitted only when nil.
+
+| Field | Before | After |
+|---|---|---|
+| `generated.CreateBoardRequest.AllAccess`, `generated.UpdateBoardRequest.AllAccess` | `bool` | `*bool` |
+| `generated.CreateStepRequest.Completed`, `generated.UpdateStepRequest.Completed` | `bool` | `*bool` |
+
+Set one with a pointer (`v := false; req.AllAccess = &v`). Response models keep plain
+`bool`s. The other SDKs already sent `false` (optional `Bool?`/`Option<bool>`/an
+absent key), and a conformance case per field now holds all six to it, with the
+notification tray's `include_read=false` query flag.
+
+## Every SDK: publishing a board returns it
+
+**Breaking where the result was ignored by type.** Fizzy answers `POST
+/boards/{id}/publication.json` with 201 and the board, carrying its new
+`public_url`. The SDKs discarded it; they now return it.
+
+| SDK | Before | After |
+|---|---|---|
+| Go | `Boards().Publish(ctx, id) (*Response, error)` | `(*generated.Board, *Response, error)` |
+| TypeScript | `boards.publishBoard(id): Promise<void>` | `Promise<Board>` |
+| Ruby | `boards.publish_board` returned `nil` | returns the board hash |
+| Swift | `boards.publishBoard(...)` returned `Void` | returns `Board` (a call that ignores it warns: `_ = try await ...`) |
+| Kotlin | `boards.publishBoard(id): Unit` | `Board` |
+| Rust | `boards().publish(id) -> Result<(), Error>` | `Result<Board, Error>` |
+
+A fake of the generated Swift protocol or Kotlin interface must return a board too.
+
+## Every SDK: updating a board can return no board
+
+**Breaking in TypeScript, Swift, Kotlin and Rust types, and in Go, where the board can now be `nil`.** Fizzy answers `PATCH
+/boards/{id}.json` with 204 and no body when the update removes the caller's own access to
+the board (say, `all_access: false` with a `user_ids` list that leaves them out; turning
+off `all_access` alone keeps the existing memberships). That
+is a success. Ruby, Swift, Kotlin and Rust failed it as an empty or undecodable body, Go
+returned a zero-valued board, and TypeScript resolved `undefined` under a `Board` type. They now return no board for it, and the board
+as before on a 200.
+
+| SDK | Before | After |
+|---|---|---|
+| Go | `Boards().Update(...)` returned a zero-valued `*generated.Board` on the 204 | same signature; the board is `nil`, with a nil error. Check it before use |
+| TypeScript | `boards.update(...): Promise<Board>`, resolving `undefined` on the 204 and on an empty 200 | `Promise<Board \| undefined>`, `undefined` on the 204 only; an empty 200 is an `api_error` |
+| Ruby | `boards.update` raised on the empty body | returns `nil` |
+| Swift | `boards.update(...) -> Board` | `-> Board?` |
+| Kotlin | `boards.update(...): Board` | `Board?` |
+| Rust | `boards().update(...) -> Result<Board, Error>` | `Result<Option<Board>, Error>` |
+
+A fake of the generated Swift protocol or Kotlin interface returns `Board?` too. A 200
+with an empty body is an error everywhere. The spec marks the operation with
+`x-fizzy-no-content-success`, and a conformance case holds all six to it.
+
+## Every SDK: webhooks list pages
+
+**Breaking in Go, Swift, Kotlin and Rust signatures.** Fizzy pages `GET
+/boards/{id}/webhooks.json` (Link headers) like every other list, and the SDKs read only
+its first page. `ListWebhooks` is now paginated, with a single-page sibling, as
+`ListWebhookDeliveries` already was.
+
+| SDK | Before | After |
+|---|---|---|
+| Go | `Webhooks().List(ctx, boardID)` | `List(ctx, boardID, path)` (`""` for the first page; `GetAll`/`FollowPagination` walk the rest, as for every paged list) and `ListPage(ctx, boardID, path, continuation)` |
+| TypeScript | `webhooks.list(boardId, requestOptions?)` | `list(boardId, options?, requestOptions?)`: pass request options third (`list(boardId, undefined, requestOptions)`), or plain JavaScript drops them silently; `listPage(boardId, options?)` |
+| Ruby | `webhooks.list` returned an array | returns a lazy enumerator over every page; `list_page(continuation:)` |
+| Swift | `webhooks.list(accountId:boardId:) -> [Webhook]` | `-> ListResult<Webhook>`, with `options:`; `listPage(...)` |
+| Kotlin | `webhooks.list(boardId, requestOptions): List<Webhook>` | `ListResult<Webhook>`, with `options` before `requestOptions` (pass `requestOptions =` by name); a `WebhooksApi` fake overrides the new signature; `listPage(...)` |
+| Rust | `webhooks().list(id) -> Result<Vec<Webhook>, Error>` | `Result<Page<Vec<Webhook>>, Error>`; `list_page(...)` |
+
 ## Cancellation, construction and cookies (executor follow-ups)
 
 - **TypeScript.** A `client.raw` call's `signal` reaches an app executor as

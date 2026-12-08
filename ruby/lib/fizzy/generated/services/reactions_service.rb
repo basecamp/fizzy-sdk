@@ -9,7 +9,7 @@ module Fizzy
 
       # list_for_comment operation
       # @param account_id [String] account id ID
-      # @param card_number [Integer] card number ID
+      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy stores it as a 64-bit integer.
       # @param comment_id [String] comment id ID
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Hash] response data
@@ -21,7 +21,7 @@ module Fizzy
 
       # create_for_comment operation
       # @param account_id [String] account id ID
-      # @param card_number [Integer] card number ID
+      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy stores it as a 64-bit integer.
       # @param comment_id [String] comment id ID
       # @param content [String] content
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
@@ -34,7 +34,7 @@ module Fizzy
 
       # delete_for_comment operation
       # @param account_id [String] account id ID
-      # @param card_number [Integer] card number ID
+      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy stores it as a 64-bit integer.
       # @param comment_id [String] comment id ID
       # @param reaction_id [String] reaction id ID
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
@@ -48,7 +48,7 @@ module Fizzy
 
       # list_for_card operation
       # @param account_id [String] account id ID
-      # @param card_number [Integer] card number ID
+      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy stores it as a 64-bit integer.
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Hash] response data
       def list_for_card(account_id:, card_number:, request_options: nil)
@@ -59,7 +59,7 @@ module Fizzy
 
       # create_for_card operation
       # @param account_id [String] account id ID
-      # @param card_number [Integer] card number ID
+      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy stores it as a 64-bit integer.
       # @param content [String] content
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Hash] response data
@@ -71,7 +71,7 @@ module Fizzy
 
       # delete_for_card operation
       # @param account_id [String] account id ID
-      # @param card_number [Integer] card number ID
+      # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy stores it as a 64-bit integer.
       # @param reaction_id [String] reaction id ID
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]

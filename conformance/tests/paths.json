@@ -582,9 +582,9 @@
     "pathParams": { "accountId": "999", "boardId": 42 },
     "mockResponses": [
       {
-        "status": 200,
+        "status": 201,
         "headers": { "Content-Type": "application/json" },
-        "body": null
+        "body": { "id": "42", "name": "Board", "all_access": true, "created_at": "2026-01-01T00:00:00Z", "url": "https://fizzy.do/999/boards/42", "public_url": "https://fizzy.do/public/boards/abc123" }
       }
     ],
     "assertions": [

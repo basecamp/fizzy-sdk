@@ -14,7 +14,7 @@ import type { FizzyHooks, OperationInfo, RequestInfo, RequestResult } from "./ho
 import { Errors, FizzyError, isOnlyIfCachedMiss, noteCacheDirective } from "./errors.js";
 import { retryConfigFor, retryDelay, sleepUnlessAborted, type RetryConfig } from "./retry.js";
 import { assertSendable, authenticate } from "./credentials.js";
-import { isLocalhost } from "./security.js";
+import { assertCredentialBaseUrl, normalizeDevelopmentHttpHosts, permitsCleartext } from "./security.js";
 import { resolveFizzyUrl, resolverBinding, type ResolvedUrl, type ResolveUrlOptions } from "./resolve-url.js";
 import { fetchOnOrigin, hasStoreValidator, markStoreValidator, refuseOffApiOrigin, wasRedirected } from "./redirect.js";
 import { parseNextLink, resolveURL, isSameOrigin, resolveNextLink } from "./pagination-utils.js";
@@ -105,7 +105,7 @@ export interface FizzyClient extends RawClient {
    * offline: the kind, the generated operation and its params, or why it
    * addresses nothing this client can read. Bound to the origin and account
    * this client sends its requests to, which is the base URL's origin and its
-   * account path segment (`https://fizzy.do/123`). Throws a `usage`
+   * account path segment (`https://app.fizzy.do/123`). Throws a `usage`
    * FizzyError only for a malformed `origins` entry.
    */
   resolveUrl(url: string, options?: ResolveUrlOptions): ResolvedUrl;
@@ -196,7 +196,7 @@ export interface FizzyClientOptions {
   accessToken?: TokenProvider;
   /** Authentication strategy (alternative to accessToken for custom auth schemes) */
   auth?: AuthStrategy;
-  /** Base URL override (defaults to https://fizzy.do) */
+  /** Base URL override (defaults to https://app.fizzy.do) */
   baseUrl?: string;
   /** User-Agent header (defaults to fizzy-sdk-ts/VERSION (api:API_VERSION)) */
   userAgent?: string;
@@ -208,6 +208,25 @@ export interface FizzyClientOptions {
   requestTimeoutMs?: number;
   /** Hooks for observability (logging, metrics, tracing) */
   hooks?: FizzyHooks;
+  /**
+   * Hosts that may use plain `http://` as localhost may, so an app, CLI or
+   * MCP server can reach a LAN or self-hosted development Fizzy that no
+   * localhost form covers (for example `["fizzy.10.0.1.1.nip.io"]` for a
+   * `baseUrl` of `http://fizzy.10.0.1.1.nip.io:3006/123`). Set it only in
+   * development builds; it is read from code alone, never from the
+   * environment or a config file.
+   *
+   * Each entry is a bare host, matched exactly and case-insensitively, on any
+   * port: no scheme, port, path, userinfo or wildcard, and a listed host does
+   * not admit its subdomains. A malformed entry is refused with `usage` at
+   * construction. It exempts these hosts from HTTPS only, never from the
+   * same-origin rule: a pagination Link, page continuation, absolute URL or
+   * redirect to another host, listed or not, is refused as before, and an
+   * https base never follows one down to http. Like Apple's ATS
+   * `NSExceptionDomains` or Android's `network_security_config`
+   * `cleartextTrafficPermitted`. Defaults to none.
+   */
+  developmentHttpHosts?: readonly string[];
   /**
    * The transport every service-method request to the API origin is handed
    * to: each attempt of each call, each redirect hop, each page a walk
@@ -238,17 +257,8 @@ export interface FizzyClientOptions {
 
 export const VERSION = "0.3.0";
 export const API_VERSION = "2026-03-01";
-const DEFAULT_BASE_URL = "https://fizzy.do";
+const DEFAULT_BASE_URL = "https://app.fizzy.do";
 const DEFAULT_USER_AGENT = `fizzy-sdk-ts/${VERSION} (api:${API_VERSION})`;
-
-/**
- * The client's plain-HTTP policy: whether an `http:` URL to this host may be
- * used. The base URL is checked with it, and so is the URL uploads.upload
- * PUTs a file to (direct_upload.url).
- */
-function allowsPlainHttp(url: URL): boolean {
-  return isLocalhost(url.hostname);
-}
 
 /**
  * Creates a type-safe Fizzy API client with built-in middleware for:
@@ -267,6 +277,38 @@ function allowsPlainHttp(url: URL): boolean {
  * const { data, error } = await client.GET("/boards.json");
  * ```
  */
+/**
+ * The server root a client's accounts hang off: the configured base URL less
+ * its trailing slashes and its account segment, or the default base URL when
+ * none was configured. The account segment is the path's only segment when it
+ * is all digits (a Fizzy account id, as in `https://app.fizzy.do/123`), which
+ * is the account every request goes to whatever `accountId` says, or else the
+ * last segment when the client was given an `accountId` it spells. A base URL with no account (the server root, for identity
+ * reads) keeps its path.
+ */
+function accountRoot(baseUrl: string | undefined, accountId: string | undefined): string {
+  if (baseUrl === undefined) return DEFAULT_BASE_URL;
+  // Only the path is ever trimmed, so the origin the client was built on is
+  // the origin the scoped client keeps.
+  const url = new URL(baseUrl);
+  let path = url.pathname;
+  while (path.endsWith("/")) path = path.slice(0, -1);
+  const last = path.slice(path.lastIndexOf("/") + 1);
+  // The segment as written may be escaped (forAccount escapes the id it
+  // appends), so it is compared decoded and removed as written.
+  let segment = last;
+  try { segment = decodeURIComponent(last); } catch { /* not an escaped id */ }
+  // A base URL that is an origin and one all-digit segment names its account,
+  // as resolveUrl reads it, and that account wins over accountId for every
+  // request the client sends. A longer path (a server mounted at /fizzy/123)
+  // names none, so it keeps its path unless the segment spells accountId.
+  const ownAccount = /^\/[0-9]+$/.test(path);
+  if (ownAccount || (accountId !== undefined && segment === accountId)) {
+    path = path.slice(0, -(last.length + 1));
+  }
+  return `${url.origin}${path}`;
+}
+
 export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
   const {
     accountId,
@@ -280,6 +322,7 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
     hooks,
     fetch: customFetch,
     executor,
+    developmentHttpHosts,
   } = options;
 
   if (customFetch !== undefined && typeof customFetch !== "function") {
@@ -316,17 +359,14 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
     throw new FizzyError("usage", "Either 'auth' or 'accessToken' is required");
   }
 
-  // Validate HTTPS (skip for localhost). An empty base URL is invalid too: every
-  // request's redirects are checked against its origin.
-  try {
-    const parsed = new URL(baseUrl);
-    if (parsed.protocol !== "https:" && !allowsPlainHttp(parsed)) {
-      throw new FizzyError("usage", `Base URL must use HTTPS: ${baseUrl}`);
-    }
-  } catch (err) {
-    if (err instanceof FizzyError) throw err;
-    throw new FizzyError("usage", `Invalid base URL: ${baseUrl}`);
-  }
+  // Validate HTTPS (skip for localhost and listed development hosts). An empty
+  // base URL is invalid too: every request's redirects are checked against its
+  // origin. A malformed development host is refused here, never ignored.
+  // The validated list, copied: a scoped client (forAccount) is built from this
+  // copy, never from the caller's array, which it may change after construction.
+  const developmentHosts = normalizeDevelopmentHttpHosts(developmentHttpHosts);
+  assertCredentialBaseUrl(baseUrl, developmentHosts);
+  const developmentHostList: readonly string[] = Object.freeze([...developmentHosts]);
 
   const hooksMiddleware = hooks ? createHooksMiddleware(hooks, executor !== undefined) : undefined;
   let client: RawClient;
@@ -472,14 +512,17 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
     enumerable: false,
   });
 
-  // forAccount: creates a new client scoped to a different account
+  // forAccount: creates a new client scoped to a different account, on the
+  // same server. The root is the configured base URL (less the account it was
+  // scoped to), so a client on a development or self-hosted Fizzy never sends
+  // its credential to the default host.
   Object.defineProperty(enhancedClient, "forAccount", {
     value: (newAccountId: string) => {
       return createFizzyClient({
         ...options,
+        developmentHttpHosts: developmentHostList,
         accountId: newAccountId,
-        // The same deployment: a self-hosted or staging client stays on its origin.
-        baseUrl: `${baseUrlOption ? new URL(baseUrl).origin : DEFAULT_BASE_URL}/${pathParam("accountId", newAccountId)}`,
+        baseUrl: `${accountRoot(baseUrlOption, accountId)}/${pathParam("accountId", newAccountId)}`,
       });
     },
     writable: false,
@@ -533,8 +576,13 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
   (enhancedClient as unknown as Record<string, unknown>).__hooks = hooks;
   // What uploads.upload's storage PUT needs: it goes on no transport of this
   // client's, so it takes the User-Agent, the retry setting and the plain-HTTP
-  // policy from here.
-  const storageHop: StorageHopSettings = { userAgent, enableRetry, allowsPlainHttp };
+  // policy from here: the cleartext predicate the base URL was checked with
+  // (assertCredentialBaseUrl), over this client's development hosts.
+  const storageHop: StorageHopSettings = {
+    userAgent,
+    enableRetry,
+    allowsPlainHttp: (url) => permitsCleartext(url, developmentHosts),
+  };
   Object.defineProperty(enhancedClient, STORAGE_HOP, { value: storageHop, writable: false, enumerable: false });
 
   // Register all generated services as lazy accessors

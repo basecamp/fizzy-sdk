@@ -220,12 +220,12 @@ func (s *UploadsService) Upload(ctx context.Context, source *RequestBody, opts *
 		}
 		return nil, err
 	}
-	target, headers, err := validateDirectUpload(created)
+	c := s.client.parent
+	target, headers, err := validateDirectUpload(created, c.devHosts)
 	if err != nil {
 		return nil, err
 	}
 
-	c := s.client.parent
 	firstPut := first
 	first = nil // putToStorage owns it now
 	if err := c.putToStorage(ctx, target, headers, &body, firstPut, size, onProgress); err != nil {
@@ -350,10 +350,11 @@ var skippedStorageHeaders = map[string]bool{
 
 // validateDirectUpload checks the create's answer before any PUT: the ids and
 // URL are present (else an api_error), the URL is absolute https, or plain http
-// only where the client's base-URL policy allows it (localhost), and carries no
+// only where the client's base-URL policy allows it (localhost, or a host
+// WithDevelopmentHTTPHosts listed: permitsCleartext), and carries no
 // userinfo (else a usage error naming at most its origin), and the headers are
 // ones net/http can send (else an api_error).
-func validateDirectUpload(d *generated.DirectUpload) (*url.URL, http.Header, error) {
+func validateDirectUpload(d *generated.DirectUpload, devHosts *devHostSet) (*url.URL, http.Header, error) {
 	if d == nil {
 		return nil, nil, ErrAPI(http.StatusOK, "direct upload response is empty")
 	}
@@ -379,7 +380,7 @@ func validateDirectUpload(d *generated.DirectUpload) (*url.URL, http.Header, err
 	}
 	switch {
 	case u.Scheme == "https":
-	case u.Scheme == "http" && isLocalhost(raw):
+	case u.Scheme == "http" && permitsCleartext(raw, devHosts):
 		// The client's own plain-HTTP policy for its base URL (NewClient).
 	default:
 		return nil, nil, ErrUsage("direct_upload.url must use HTTPS; refusing to send the file to " + describeOrigin(raw))

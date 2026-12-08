@@ -13,7 +13,7 @@
 # trait's declared paths in the order written.
 #
 # A label is "integer" (an OpenAPI integer, bounded by its format: int32 to
-# 2^31 - 1, otherwise 2^53 - 1) or "id" (a string: Fizzy's base36 UUID).
+# 2^31 - 1, int64 to 2^63 - 1, otherwise 2^53 - 1) or "id" (a string: Fizzy's base36 UUID).
 #
 # Validation lives in scripts/check-resource-routes.rb. This script refuses only
 # what it cannot represent: a trait on something that is not a GET, or a label
@@ -33,6 +33,7 @@ module ResourceRoutes
 
   MAX_INT32 = (2**31) - 1
   MAX_SAFE = (2**53) - 1
+  MAX_INT64 = (2**63) - 1
 
   module_function
 
@@ -40,7 +41,7 @@ module ResourceRoutes
     schema = param.fetch("schema", {})
     case schema["type"]
     when "integer"
-      { "name" => param["name"], "type" => "integer", "max" => schema["format"] == "int32" ? MAX_INT32 : MAX_SAFE }
+      { "name" => param["name"], "type" => "integer", "max" => { "int32" => MAX_INT32, "int64" => MAX_INT64 }.fetch(schema["format"], MAX_SAFE) }
     when "string"
       abort "ERROR: #{operation_id}: path label #{param['name']} has a format (#{schema['format']}); " \
             "the resolver reads a string label only as a Fizzy id" if schema["format"]

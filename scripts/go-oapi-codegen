@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Runs oapi-codegen over openapi.json, after two steps:
+# Runs oapi-codegen over openapi.json, after three steps:
 #
 # 1. Refuse a wire format Go has no mapping for. format: date-time is an
 #    instant, which oapi-codegen types time.Time itself. format: date (a
@@ -11,10 +11,16 @@
 #    types.Date (CalendarDate) or types.FlexibleTime and lift the refusal.
 # 2. Read the document through scripts/collapse-open-enums, so each open enum
 #    is a named string type with constants rather than a union type.
+# 3. Keep every optional boolean of a request body a pointer. The config's
+#    prefer-skip-optional-pointer makes an optional bool a plain bool tagged
+#    omitempty, which can never send false: all_access: false and
+#    completed: false were dropped from the body. A *bool sends false and
+#    omits only nil. Response models keep plain bools.
 #
 # Run from go/ (the config's paths are relative to it).
 # Usage: ../scripts/go-oapi-codegen <config.yaml> <openapi.json>
 #        ../scripts/go-oapi-codegen --check-formats <openapi.json>   # step 1 alone, for the test
+#        ../scripts/go-oapi-codegen --pointer-request-bools <openapi.json>   # step 3 alone, for the test
 set -euo pipefail
 
 # Prints the dot path of every schema object in $1 matching the jq condition $2.
@@ -37,6 +43,25 @@ check_formats() {
   [[ -z "$dates" && -z "$either" ]]
 }
 
+# Step 3 over $1, to stdout: x-go-type-skip-optional-pointer: false on every
+# optional boolean property of a *RequestContent schema.
+pointer_request_bools() {
+  jq '.components.schemas |= with_entries(
+        if (.key | endswith("RequestContent")) and (.value.properties | type) == "object" then
+          (.value.required // []) as $req
+          | .value.properties |= with_entries(
+              if .value.type == "boolean" and ((.key | IN($req[])) | not)
+              then .value["x-go-type-skip-optional-pointer"] = false
+              else . end)
+        else . end)' "$1"
+}
+
+if [[ "${1:-}" == "--pointer-request-bools" ]]; then
+  [[ $# -eq 2 ]] || { echo "usage: $0 --pointer-request-bools <openapi.json>" >&2; exit 2; }
+  pointer_request_bools "$2"
+  exit
+fi
+
 if [[ "${1:-}" == "--check-formats" ]]; then
   [[ $# -eq 2 ]] || { echo "usage: $0 --check-formats <openapi.json>" >&2; exit 2; }
   check_formats "$2"
@@ -47,5 +72,6 @@ fi
 check_formats "$2"
 work="$(mktemp -d)"
 trap 'rm -rf "${work:?}"' EXIT
-"$(dirname "${BASH_SOURCE[0]}")/collapse-open-enums" "$2" "$work/openapi.json"
+"$(dirname "${BASH_SOURCE[0]}")/collapse-open-enums" "$2" "$work/collapsed.json"
+pointer_request_bools "$work/collapsed.json" > "$work/openapi.json"
 go tool oapi-codegen -config "$1" "$work/openapi.json"

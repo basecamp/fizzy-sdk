@@ -39,7 +39,7 @@ module Fizzy
 
       # Marks every unread notification of the caller read. It takes no selection.
       # @param account_id [String] account id ID
-      # @param notification_ids [Array, nil] Ignored: Notifications::BulkReadingsController reads no ids and marks every unread notification read whatever this holds.
+      # @param notification_ids [Array, nil] Ignored: Fizzy reads no ids and marks every unread notification read whatever this holds.
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
       def bulk_read(account_id:, notification_ids: nil, request_options: nil)

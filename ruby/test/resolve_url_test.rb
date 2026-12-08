@@ -31,7 +31,7 @@ class ResolveUrlTest < Minitest::Test
 
   def test_the_vectors_are_all_here
     refute_empty VECTORS["cases"]
-    assert_equal 215, VECTORS["cases"].size
+    assert_equal 218, VECTORS["cases"].size
     assert VECTORS["cases"].any? { |c| c["expect"]["outcome"] == "origins_error" }
     assert VECTORS["cases"].any? { |c| c["expect"]["anchor"] }
   end
@@ -145,7 +145,9 @@ class ResolveUrlTest < Minitest::Test
     card = ->(n) { account.resolve_url("https://app.fizzy.do/1234567/cards/#{n}") }
 
     assert_equal 2_147_483_647, card.("2147483647").resource[:card_number]
-    %w[2147483648 99999999999999999999 1_000 12abc 0x1F 012 0 +1 -1].each do |n|
+    assert_equal 2_147_483_648, card.("2147483648").resource[:card_number]
+    assert_equal 9_223_372_036_854_775_807, card.("9223372036854775807").resource[:card_number]
+    %w[9223372036854775808 99999999999999999999 1_000 12abc 0x1F 012 0 +1 -1].each do |n|
       assert_predicate card.(n), :unrecognized?, n
     end
   end

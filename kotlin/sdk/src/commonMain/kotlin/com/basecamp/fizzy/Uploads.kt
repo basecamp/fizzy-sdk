@@ -67,7 +67,8 @@ typealias UploadProgress = (sent: Long, total: Long) -> Unit
  * deployment configures).
  *
  * @throws FizzyException.Usage for a blank [filename], before any request; for
- *   a `direct_upload.url` that is not https (plain http only on localhost) or
+ *   a `direct_upload.url` that is not https (plain http only on localhost and
+ *   the client's [FizzyClientBuilder.developmentHttpHosts]) or
  *   carries userinfo, before the PUT.
  * @throws FizzyException.Api for a create answer without a signed_id,
  *   attachable_sgid or `direct_upload.url`, before the PUT; for a redirect
@@ -157,7 +158,7 @@ suspend fun UploadsService.prepareUpload(
     val type = uploadTypeOr(contentType, name)
     val md5 = hashForUpload(RequestBody.file(path, type), size)
     val created = createDirect(CreateDirectUploadBody(DirectUploadBlob(name, type, size, md5)), requestOptions)
-    val target = storageTarget(created)
+    val target = storageTarget(created, accountClient.parent.config.normalizedDevelopmentHttpHosts)
     val file = uploadedFile(created, name, type, size)
     return PreparedUpload(
         url = target.url,
@@ -186,7 +187,7 @@ suspend fun UploadsService.sendPreparedUpload(
 ): UploadedFile {
     val client = accountClient.parent
     client.requireStorageTransport()
-    requireStorageUrl(prepared.url)
+    requireStorageUrl(prepared.url, client.config.normalizedDevelopmentHttpHosts)
     val headers = storageHeaders(prepared.headers.toList()) { FizzyException.Usage(it) }
     val size = requireReadableFile(prepared.filePath)
     if (size != prepared.byteSize) {
@@ -315,7 +316,7 @@ private suspend fun UploadsService.uploadBody(
     client.requireStorageTransport()
     val md5 = hashForUpload(body, size)
     val created = createDirect(CreateDirectUploadBody(DirectUploadBlob(filename, type, size, md5)), requestOptions)
-    val target = storageTarget(created)
+    val target = storageTarget(created, client.config.normalizedDevelopmentHttpHosts)
     client.putToStorage(target.url, target.headers, body, size, onProgress)
     return uploadedFile(created, filename, type, size)
 }
@@ -397,14 +398,15 @@ internal class StorageTarget(val url: String, val headers: List<Pair<String, Str
 /**
  * The create's answer checked before any PUT: a non-empty signed_id,
  * attachable_sgid and `direct_upload.url` (else `api_error`), a URL the SDK
- * will send to (else `usage`), and headers it can send (else `api_error`).
+ * will send to under [devHosts] (else `usage`, [requireStorageUrl]), and
+ * headers it can send (else `api_error`).
  */
-internal fun storageTarget(created: DirectUpload): StorageTarget {
+internal fun storageTarget(created: DirectUpload, devHosts: Set<String>): StorageTarget {
     if (created.signedId.isEmpty()) throw malformedCreate("signed_id")
     if (created.attachableSgid.isEmpty()) throw malformedCreate("attachable_sgid")
     val url = created.directUpload.url
     if (url.isEmpty()) throw malformedCreate("direct_upload.url")
-    requireStorageUrl(url)
+    requireStorageUrl(url, devHosts)
     val given = created.directUpload.headers.map { (name, value) ->
         val text = (value as? JsonPrimitive)?.takeIf { it.isString }?.content
             ?: throw malformedCreate("string value for direct_upload.headers ${printableName(name)}")
@@ -424,9 +426,11 @@ private fun malformedCreate(what: String): FizzyException = FizzyException.Api(
  * Refuses a storage URL the SDK will not send the bytes to, naming
  * `direct_upload.url` and at most its origin: not absolute, carrying userinfo,
  * or neither https nor plain http on a host the client's plain-HTTP policy
- * allows for a base URL (localhost and the like).
+ * allows for a base URL: [permitsCleartext] over [devHosts], the client's
+ * [FizzyConfig.normalizedDevelopmentHttpHosts] (localhost, and the listed
+ * development hosts on any port).
  */
-internal fun requireStorageUrl(url: String) {
+internal fun requireStorageUrl(url: String, devHosts: Set<String>) {
     val parsed = parseAbsoluteUrl(url)
         ?: throw FizzyException.Usage("direct_upload.url is not an absolute URL; the upload was not sent")
     val authority = url.substringAfter("://").let { rest ->
@@ -439,9 +443,10 @@ internal fun requireStorageUrl(url: String) {
     when (parsed.protocol.name.lowercase()) {
         "https" -> {}
         // The origin rebuilt from the parse, so what the policy judges is the host the PUT dials.
-        "http" -> if (!isLocalhost(origin)) {
+        "http" -> if (!permitsCleartext(origin, devHosts)) {
             throw FizzyException.Usage(
-                "direct_upload.url on $origin is plain HTTP off localhost; the upload was not sent, " +
+                "direct_upload.url on $origin is plain HTTP off localhost and the client's development hosts; " +
+                    "the upload was not sent, " +
                     "since the bytes and the URL's signature would cross the network in the clear"
             )
         }

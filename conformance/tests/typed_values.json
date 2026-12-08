@@ -340,5 +340,114 @@
     "tags": [
       "typed-values"
     ]
+  },
+  {
+    "name": "typed values: PublishBoard answers the published board",
+    "description": "Publishing a board answers 201 with the board, carrying the public URL it now has. The SDK returns it decoded, not discarded.",
+    "operation": "PublishBoard",
+    "method": "POST",
+    "path": "/{accountId}/boards/{boardId}/publication.json",
+    "pathParams": { "accountId": "999", "boardId": 42 },
+    "mockResponses": [
+      {
+        "status": 201,
+        "headers": { "Content-Type": "application/json" },
+        "body": { "id": "42", "name": "Board", "all_access": true, "created_at": "2026-01-01T00:00:00Z", "url": "https://fizzy.do/999/boards/42", "public_url": "https://fizzy.do/public/boards/abc123" }
+      }
+    ],
+    "assertions": [
+      { "type": "noError" },
+      { "type": "requestCount", "expected": 1 },
+      { "type": "responseBody", "path": "public_url", "expected": "https://fizzy.do/public/boards/abc123" },
+      { "type": "responseBody", "path": "id", "expected": "42" }
+    ],
+    "tags": ["typed-values"]
+  },
+  {
+    "name": "typed values: UpdateBoard answers the updated board",
+    "description": "An update the caller keeps access through answers 200 with the board, which the SDK returns decoded.",
+    "operation": "UpdateBoard",
+    "method": "PATCH",
+    "path": "/{accountId}/boards/{boardId}",
+    "pathParams": {
+      "accountId": "999",
+      "boardId": 42
+    },
+    "requestBody": {
+      "name": "Renamed"
+    },
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "id": "42",
+          "name": "Renamed",
+          "all_access": false,
+          "created_at": "2026-01-01T00:00:00Z",
+          "url": "https://fizzy.do/999/boards/42"
+        }
+      }
+    ],
+    "assertions": [
+      {
+        "type": "noError"
+      },
+      {
+        "type": "requestCount",
+        "expected": 1
+      },
+      {
+        "type": "responseBody",
+        "path": "name",
+        "expected": "Renamed"
+      }
+    ],
+    "tags": [
+      "typed-values",
+      "no-content-success"
+    ]
+  },
+  {
+    "name": "typed values: UpdateBoard answers nothing when the caller removed their own access",
+    "description": "Fizzy answers 204 with no body when the update removes the caller's own access to the board (all_access false and user_ids leaving the caller out). That is a success: the SDK returns no board, rather than failing to decode the empty body or handing back an empty board.",
+    "operation": "UpdateBoard",
+    "method": "PATCH",
+    "path": "/{accountId}/boards/{boardId}",
+    "pathParams": {
+      "accountId": "999",
+      "boardId": 42
+    },
+    "requestBody": {
+      "all_access": false,
+      "user_ids": [
+        "7"
+      ]
+    },
+    "mockResponses": [
+      {
+        "status": 204,
+        "headers": {}
+      }
+    ],
+    "assertions": [
+      {
+        "type": "noError"
+      },
+      {
+        "type": "requestCount",
+        "expected": 1
+      },
+      {
+        "type": "responseBody",
+        "expected": null
+      }
+    ],
+    "tags": [
+      "typed-values",
+      "no-content-success"
+    ]
   }
 ]

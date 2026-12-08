@@ -40,7 +40,7 @@ use crate::generated::types::{CreateDirectUploadRequestContent, DirectUpload, Di
 use crate::http::header::{CONTENT_LENGTH, USER_AGENT};
 use crate::http::{Body, HeaderMap, HeaderName, HeaderValue, Method, Request, StatusCode};
 use crate::request_options::RequestOptions;
-use crate::security::require_secure_endpoint;
+use crate::security::require_secure_endpoint_allowing;
 
 /// The hint a 403 from the storage PUT carries.
 pub const UPLOAD_REFUSED_HINT: &str = "The storage service refused the upload: its URL has expired, or the request didn't match the size, type or checksum it was made for. Start a new upload.";
@@ -435,9 +435,14 @@ impl fmt::Debug for StorageTarget {
 /// `attachable_sgid` or `direct_upload.url` is an `api_error`. A URL that isn't absolute,
 /// carries userinfo, or would carry the bytes and its signature in the clear is a `usage`
 /// error naming `direct_upload.url` and at most its origin: plain HTTP passes only where
-/// the client's own rule for its base URL ([`require_secure_endpoint`]) lets it, so the
-/// development hosts that rule admits extend to this too.
-fn storage_target(created: &DirectUpload) -> Result<StorageTarget, Error> {
+/// the client's own rule for its base URL lets it — this machine, or one of
+/// `development_hosts`, the client's normalized
+/// [`ClientBuilder::development_http_hosts`](crate::ClientBuilder::development_http_hosts),
+/// checked by the same function its base URL was.
+fn storage_target(
+    created: &DirectUpload,
+    development_hosts: &[String],
+) -> Result<StorageTarget, Error> {
     let missing = |field: &str| {
         Error::new(
             ErrorCode::ApiError,
@@ -463,7 +468,7 @@ fn storage_target(created: &DirectUpload) -> Result<StorageTarget, Error> {
             "direct_upload.url carries userinfo; refusing to send the file to {origin}"
         )));
     }
-    if require_secure_endpoint(&url).is_err() {
+    if require_secure_endpoint_allowing(&url, development_hosts).is_err() {
         return Err(Error::usage(format!(
             "direct_upload.url must use HTTPS; refusing to send the file to {origin}"
         )));
@@ -913,7 +918,10 @@ impl UploadsService<'_> {
             })
             .await
             .map_err(create_failed)?;
-        let target = storage_target(&created)?;
+        let target = storage_target(
+            &created,
+            &self.scope().client().shared.development_http_hosts,
+        )?;
         put(
             self.scope().client(),
             &target,
@@ -1000,7 +1008,7 @@ mod tests {
             (format!("/k?{signed}"), true),
             (format!("s3.example.com/k?{signed}"), true),
         ] {
-            match storage_target(&answer(&url)) {
+            match storage_target(&answer(&url), &[]) {
                 Ok(target) => {
                     assert!(!refused, "{url} was accepted");
                     assert!(!format!("{target:?}").contains("SIGNED"));
@@ -1035,7 +1043,7 @@ mod tests {
                 .headers
                 .insert(name.to_string(), value.to_string());
         }
-        let target = storage_target(&created).unwrap();
+        let target = storage_target(&created, &[]).unwrap();
         assert_eq!(target.url.as_str(), "https://s3.example.com/k?sig=1");
         let mut names: Vec<&str> = target
             .headers
@@ -1055,7 +1063,7 @@ mod tests {
                 "attachable_sgid" => created.attachable_sgid.clear(),
                 _ => created.direct_upload.url.clear(),
             }
-            let error = storage_target(&created).unwrap_err();
+            let error = storage_target(&created, &[]).unwrap_err();
             assert_eq!(error.code(), ErrorCode::ApiError, "{missing}");
             assert!(error.to_string().contains(missing), "{error}");
         }
@@ -1064,7 +1072,7 @@ mod tests {
             .direct_upload
             .headers
             .insert("x-bad".into(), "line\nbreak SECRET".into());
-        let error = storage_target(&created).unwrap_err();
+        let error = storage_target(&created, &[]).unwrap_err();
         assert_eq!(error.code(), ErrorCode::ApiError);
         assert!(!format!("{error:?}").contains("SECRET"));
     }

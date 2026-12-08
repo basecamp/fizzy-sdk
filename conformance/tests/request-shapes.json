@@ -557,5 +557,110 @@
       { "type": "noError" }
     ],
     "tags": ["request-shapes"]
+  },
+  {
+    "name": "CreateBoard sends all_access false",
+    "description": "false is a value the caller chose, not an unset field: it reaches the wire as \"all_access\": false rather than being dropped.",
+    "operation": "CreateBoard",
+    "method": "POST",
+    "path": "/{accountId}/boards.json",
+    "pathParams": { "accountId": "999" },
+    "requestBody": { "name": "Board", "all_access": false },
+    "mockResponses": [
+      {
+        "status": 201,
+        "headers": { "Content-Type": "application/json" },
+        "body": { "id": "1", "name": "Board", "all_access": false, "created_at": "2026-01-01T00:00:00Z", "url": "https://fizzy.do/999/boards/1" }
+      }
+    ],
+    "assertions": [
+      { "type": "requestBodyField", "expected": "all_access", "value": false },
+      { "type": "noError" }
+    ],
+    "tags": ["request-shapes", "omit-false"]
+  },
+  {
+    "name": "UpdateBoard sends all_access false",
+    "description": "false is a value the caller chose, not an unset field: it reaches the wire as \"all_access\": false rather than being dropped. It is how a board is closed to the users it lists.",
+    "operation": "UpdateBoard",
+    "method": "PATCH",
+    "path": "/{accountId}/boards/{boardId}.json",
+    "pathParams": { "accountId": "999", "boardId": 1 },
+    "requestBody": { "all_access": false },
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": { "Content-Type": "application/json" },
+        "body": { "id": "1", "name": "Board", "all_access": false, "created_at": "2026-01-01T00:00:00Z", "url": "https://fizzy.do/999/boards/1", "user_ids": [] }
+      }
+    ],
+    "assertions": [
+      { "type": "requestBodyField", "expected": "all_access", "value": false },
+      { "type": "noError" }
+    ],
+    "tags": ["request-shapes", "omit-false"]
+  },
+  {
+    "name": "CreateStep sends completed false",
+    "description": "false is a value the caller chose, not an unset field: it reaches the wire as \"completed\": false rather than being dropped.",
+    "operation": "CreateStep",
+    "method": "POST",
+    "path": "/{accountId}/cards/{cardNumber}/steps.json",
+    "pathParams": { "accountId": "999", "cardNumber": 123 },
+    "requestBody": { "content": "Step", "completed": false },
+    "mockResponses": [
+      {
+        "status": 201,
+        "headers": { "Content-Type": "application/json" },
+        "body": { "id": "1", "content": "Step", "completed": false, "position": 1, "created_at": "2026-01-01T00:00:00Z" }
+      }
+    ],
+    "assertions": [
+      { "type": "requestBodyField", "expected": "completed", "value": false },
+      { "type": "noError" }
+    ],
+    "tags": ["request-shapes", "omit-false"]
+  },
+  {
+    "name": "UpdateStep sends completed false",
+    "description": "false is a value the caller chose, not an unset field: it reaches the wire as \"completed\": false rather than being dropped. It is how a completed step is reopened.",
+    "operation": "UpdateStep",
+    "method": "PATCH",
+    "path": "/{accountId}/cards/{cardNumber}/steps/{stepId}",
+    "pathParams": { "accountId": "999", "cardNumber": 123, "stepId": 1 },
+    "requestBody": { "completed": false },
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": { "Content-Type": "application/json" },
+        "body": { "id": "1", "content": "Step", "completed": false, "position": 1, "created_at": "2026-01-01T00:00:00Z" }
+      }
+    ],
+    "assertions": [
+      { "type": "requestBodyField", "expected": "completed", "value": false },
+      { "type": "noError" }
+    ],
+    "tags": ["request-shapes", "omit-false"]
+  },
+  {
+    "name": "GetNotificationTray sends include_read=false",
+    "description": "A false query flag is sent as include_read=false, not dropped. Fizzy's default is false today, but the flag is the caller's to state.",
+    "operation": "GetNotificationTray",
+    "method": "GET",
+    "path": "/{accountId}/notifications/tray.json",
+    "pathParams": { "accountId": "999" },
+    "queryParams": { "include_read": "false" },
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": { "Content-Type": "application/json" },
+        "body": []
+      }
+    ],
+    "assertions": [
+      { "type": "requestQueryParam", "path": "include_read", "expected": "false" },
+      { "type": "noError" }
+    ],
+    "tags": ["request-shapes", "omit-false"]
   }
 ]

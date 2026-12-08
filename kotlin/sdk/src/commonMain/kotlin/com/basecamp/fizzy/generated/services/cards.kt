@@ -186,15 +186,17 @@ interface CardsApi {
 
     /**
      * get operation
-     * @param cardNumber The card number
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
     suspend fun get(cardNumber: Long, requestOptions: RequestOptions = RequestOptions.Default): Card =
         throw NotImplementedError("CardsApi.get is not faked: override it in your fake")
 
     /**
-     * Updates a card. Send at least one of title, description, image or created_at: the controller expects a `card` object, so an empty body is a 400. Moving a card between columns is TriageCard, and between boards MoveCard.
-     * @param cardNumber The card number
+     * Updates a card. Send at least one of title, description, image or created_at: an empty body is a 400. Moving a card between columns is TriageCard, and between boards MoveCard.
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param body Request body
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
@@ -203,7 +205,8 @@ interface CardsApi {
 
     /**
      * delete operation
-     * @param cardNumber The card number
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
     suspend fun delete(cardNumber: Long, requestOptions: RequestOptions = RequestOptions.Default): Unit =
@@ -211,7 +214,8 @@ interface CardsApi {
 
     /**
      * Assigns the user to the card, or unassigns them if they are already assigned. This is a toggle: calling it again undoes it, and both outcomes return 204, so a retry or a repeat reverses the first call. Check the card first when the outcome matters.
-     * @param cardNumber The card number
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param body Request body
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
@@ -220,7 +224,8 @@ interface CardsApi {
 
     /**
      * move operation
-     * @param cardNumber The card number
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param body Request body
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
@@ -229,7 +234,8 @@ interface CardsApi {
 
     /**
      * close operation
-     * @param cardNumber The card number
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
     suspend fun close(cardNumber: Long, requestOptions: RequestOptions = RequestOptions.Default): Unit =
@@ -237,7 +243,8 @@ interface CardsApi {
 
     /**
      * reopen operation
-     * @param cardNumber The card number
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
     suspend fun reopen(cardNumber: Long, requestOptions: RequestOptions = RequestOptions.Default): Unit =
@@ -245,7 +252,8 @@ interface CardsApi {
 
     /**
      * gold operation
-     * @param cardNumber The card number
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
     suspend fun gold(cardNumber: Long, requestOptions: RequestOptions = RequestOptions.Default): Unit =
@@ -253,7 +261,8 @@ interface CardsApi {
 
     /**
      * ungold operation
-     * @param cardNumber The card number
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
     suspend fun ungold(cardNumber: Long, requestOptions: RequestOptions = RequestOptions.Default): Unit =
@@ -261,7 +270,8 @@ interface CardsApi {
 
     /**
      * deleteImage operation
-     * @param cardNumber The card number
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
     suspend fun deleteImage(cardNumber: Long, requestOptions: RequestOptions = RequestOptions.Default): Unit =
@@ -269,7 +279,8 @@ interface CardsApi {
 
     /**
      * Moves the card to Not Now. Each call records an event, which notifies webhooks and adds a system comment to the card, even when the card's state doesn't change, so it is not safe to retry.
-     * @param cardNumber The card number
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
     suspend fun postpone(cardNumber: Long, requestOptions: RequestOptions = RequestOptions.Default): Unit =
@@ -277,15 +288,17 @@ interface CardsApi {
 
     /**
      * pin operation
-     * @param cardNumber The card number
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
     suspend fun pin(cardNumber: Long, requestOptions: RequestOptions = RequestOptions.Default): Unit =
         throw NotImplementedError("CardsApi.pin is not faked: override it in your fake")
 
     /**
-     * Unpins the card for the caller. Unpinning a card the caller hasn't pinned currently fails with a 500 (Card::Pinnable#unpin_by destroys a pin it didn't find), so a retry after a success fails: not idempotent.
-     * @param cardNumber The card number
+     * Unpins the card for the caller. Unpinning a card the caller hasn't pinned currently fails with a 500, so a retry after a success fails: not idempotent.
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
     suspend fun unpin(cardNumber: Long, requestOptions: RequestOptions = RequestOptions.Default): Unit =
@@ -293,7 +306,8 @@ interface CardsApi {
 
     /**
      * publishCard operation
-     * @param cardNumber The card number
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
     suspend fun publishCard(cardNumber: Long, requestOptions: RequestOptions = RequestOptions.Default): Unit =
@@ -301,7 +315,8 @@ interface CardsApi {
 
     /**
      * Assigns the caller to the card, or unassigns them if they are already assigned. This is a toggle: calling it again undoes it, and both outcomes return 204, so a retry or a repeat reverses the first call. Check the card first when the outcome matters.
-     * @param cardNumber The card number
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
     suspend fun selfAssign(cardNumber: Long, requestOptions: RequestOptions = RequestOptions.Default): Unit =
@@ -309,7 +324,8 @@ interface CardsApi {
 
     /**
      * Tags the card, or untags it if it already has the tag. The tag is created when the account has none with that title. This is a toggle: calling it again undoes it, and both outcomes return 204, so a retry or a repeat reverses the first call. Check the card first when the outcome matters.
-     * @param cardNumber The card number
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param body Request body
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
@@ -318,7 +334,8 @@ interface CardsApi {
 
     /**
      * Triages the card into a column of its board. Each call records an event, which notifies webhooks and adds a system comment to the card, even when the card's state doesn't change, so it is not safe to retry.
-     * @param cardNumber The card number
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param body Request body
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
@@ -327,7 +344,8 @@ interface CardsApi {
 
     /**
      * Sends the card back to triage (Maybe?). Each call records an event, which notifies webhooks and adds a system comment to the card, even when the card's state doesn't change, so it is not safe to retry.
-     * @param cardNumber The card number
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
     suspend fun untriage(cardNumber: Long, requestOptions: RequestOptions = RequestOptions.Default): Unit =
@@ -335,7 +353,8 @@ interface CardsApi {
 
     /**
      * watch operation
-     * @param cardNumber The card number
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
     suspend fun watch(cardNumber: Long, requestOptions: RequestOptions = RequestOptions.Default): Unit =
@@ -343,7 +362,8 @@ interface CardsApi {
 
     /**
      * unwatch operation
-     * @param cardNumber The card number
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
     suspend fun unwatch(cardNumber: Long, requestOptions: RequestOptions = RequestOptions.Default): Unit =
@@ -770,7 +790,8 @@ class CardsService(client: AccountClient) : BaseService(client), CardsApi {
 
     /**
      * get operation
-     * @param cardNumber The card number
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
     override suspend fun get(cardNumber: Long, requestOptions: RequestOptions): Card {
@@ -790,8 +811,9 @@ class CardsService(client: AccountClient) : BaseService(client), CardsApi {
     }
 
     /**
-     * Updates a card. Send at least one of title, description, image or created_at: the controller expects a `card` object, so an empty body is a 400. Moving a card between columns is TriageCard, and between boards MoveCard.
-     * @param cardNumber The card number
+     * Updates a card. Send at least one of title, description, image or created_at: an empty body is a 400. Moving a card between columns is TriageCard, and between boards MoveCard.
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param body Request body
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
@@ -818,7 +840,8 @@ class CardsService(client: AccountClient) : BaseService(client), CardsApi {
 
     /**
      * delete operation
-     * @param cardNumber The card number
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
     override suspend fun delete(cardNumber: Long, requestOptions: RequestOptions): Unit {
@@ -837,7 +860,8 @@ class CardsService(client: AccountClient) : BaseService(client), CardsApi {
 
     /**
      * Assigns the user to the card, or unassigns them if they are already assigned. This is a toggle: calling it again undoes it, and both outcomes return 204, so a retry or a repeat reverses the first call. Check the card first when the outcome matters.
-     * @param cardNumber The card number
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param body Request body
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
@@ -859,7 +883,8 @@ class CardsService(client: AccountClient) : BaseService(client), CardsApi {
 
     /**
      * move operation
-     * @param cardNumber The card number
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param body Request body
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
@@ -883,7 +908,8 @@ class CardsService(client: AccountClient) : BaseService(client), CardsApi {
 
     /**
      * close operation
-     * @param cardNumber The card number
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
     override suspend fun close(cardNumber: Long, requestOptions: RequestOptions): Unit {
@@ -902,7 +928,8 @@ class CardsService(client: AccountClient) : BaseService(client), CardsApi {
 
     /**
      * reopen operation
-     * @param cardNumber The card number
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
     override suspend fun reopen(cardNumber: Long, requestOptions: RequestOptions): Unit {
@@ -921,7 +948,8 @@ class CardsService(client: AccountClient) : BaseService(client), CardsApi {
 
     /**
      * gold operation
-     * @param cardNumber The card number
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
     override suspend fun gold(cardNumber: Long, requestOptions: RequestOptions): Unit {
@@ -940,7 +968,8 @@ class CardsService(client: AccountClient) : BaseService(client), CardsApi {
 
     /**
      * ungold operation
-     * @param cardNumber The card number
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
     override suspend fun ungold(cardNumber: Long, requestOptions: RequestOptions): Unit {
@@ -959,7 +988,8 @@ class CardsService(client: AccountClient) : BaseService(client), CardsApi {
 
     /**
      * deleteImage operation
-     * @param cardNumber The card number
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
     override suspend fun deleteImage(cardNumber: Long, requestOptions: RequestOptions): Unit {
@@ -978,7 +1008,8 @@ class CardsService(client: AccountClient) : BaseService(client), CardsApi {
 
     /**
      * Moves the card to Not Now. Each call records an event, which notifies webhooks and adds a system comment to the card, even when the card's state doesn't change, so it is not safe to retry.
-     * @param cardNumber The card number
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
     override suspend fun postpone(cardNumber: Long, requestOptions: RequestOptions): Unit {
@@ -997,7 +1028,8 @@ class CardsService(client: AccountClient) : BaseService(client), CardsApi {
 
     /**
      * pin operation
-     * @param cardNumber The card number
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
     override suspend fun pin(cardNumber: Long, requestOptions: RequestOptions): Unit {
@@ -1015,8 +1047,9 @@ class CardsService(client: AccountClient) : BaseService(client), CardsApi {
     }
 
     /**
-     * Unpins the card for the caller. Unpinning a card the caller hasn't pinned currently fails with a 500 (Card::Pinnable#unpin_by destroys a pin it didn't find), so a retry after a success fails: not idempotent.
-     * @param cardNumber The card number
+     * Unpins the card for the caller. Unpinning a card the caller hasn't pinned currently fails with a 500, so a retry after a success fails: not idempotent.
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
     override suspend fun unpin(cardNumber: Long, requestOptions: RequestOptions): Unit {
@@ -1035,7 +1068,8 @@ class CardsService(client: AccountClient) : BaseService(client), CardsApi {
 
     /**
      * publishCard operation
-     * @param cardNumber The card number
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
     override suspend fun publishCard(cardNumber: Long, requestOptions: RequestOptions): Unit {
@@ -1054,7 +1088,8 @@ class CardsService(client: AccountClient) : BaseService(client), CardsApi {
 
     /**
      * Assigns the caller to the card, or unassigns them if they are already assigned. This is a toggle: calling it again undoes it, and both outcomes return 204, so a retry or a repeat reverses the first call. Check the card first when the outcome matters.
-     * @param cardNumber The card number
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
     override suspend fun selfAssign(cardNumber: Long, requestOptions: RequestOptions): Unit {
@@ -1073,7 +1108,8 @@ class CardsService(client: AccountClient) : BaseService(client), CardsApi {
 
     /**
      * Tags the card, or untags it if it already has the tag. The tag is created when the account has none with that title. This is a toggle: calling it again undoes it, and both outcomes return 204, so a retry or a repeat reverses the first call. Check the card first when the outcome matters.
-     * @param cardNumber The card number
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param body Request body
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
@@ -1095,7 +1131,8 @@ class CardsService(client: AccountClient) : BaseService(client), CardsApi {
 
     /**
      * Triages the card into a column of its board. Each call records an event, which notifies webhooks and adds a system comment to the card, even when the card's state doesn't change, so it is not safe to retry.
-     * @param cardNumber The card number
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param body Request body
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
@@ -1117,7 +1154,8 @@ class CardsService(client: AccountClient) : BaseService(client), CardsApi {
 
     /**
      * Sends the card back to triage (Maybe?). Each call records an event, which notifies webhooks and adds a system comment to the card, even when the card's state doesn't change, so it is not safe to retry.
-     * @param cardNumber The card number
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
     override suspend fun untriage(cardNumber: Long, requestOptions: RequestOptions): Unit {
@@ -1136,7 +1174,8 @@ class CardsService(client: AccountClient) : BaseService(client), CardsApi {
 
     /**
      * watch operation
-     * @param cardNumber The card number
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
     override suspend fun watch(cardNumber: Long, requestOptions: RequestOptions): Unit {
@@ -1155,7 +1194,8 @@ class CardsService(client: AccountClient) : BaseService(client), CardsApi {
 
     /**
      * unwatch operation
-     * @param cardNumber The card number
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
     override suspend fun unwatch(cardNumber: Long, requestOptions: RequestOptions): Unit {

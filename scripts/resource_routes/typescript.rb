@@ -39,7 +39,12 @@ module ResourceRoutes::Emitters::TypeScript
     end
     lines << "}"
     lines << ""
-    lines << "/** A path label: an integer from 1 to max, or a Fizzy id. */"
+    lines << "/**"
+    lines << " * A path label: an integer from 1 to max, or a Fizzy id. An integer's max is"
+    lines << " * at most Number.MAX_SAFE_INTEGER (2^53 - 1): a JavaScript number holds no"
+    lines << " * larger integer exactly, so a card number past it is unrecognized, never"
+    lines << " * rounded, where the other SDKs read the parameter's whole int64 range."
+    lines << " */"
     lines << "export type ResourceRouteLabel ="
     lines << "  | { readonly name: string; readonly type: \"integer\"; readonly max: number }"
     lines << "  | { readonly name: string; readonly type: \"id\" };"
@@ -55,7 +60,7 @@ module ResourceRoutes::Emitters::TypeScript
     lines << "export const RESOURCE_ROUTES: readonly ResourceRoute[] = ["
     kinds.each do |k|
       labels = k["labels"].map do |l|
-        l["type"] == "integer" ? "{ name: #{l['name'].to_json}, type: \"integer\", max: #{l['max']} }" : "{ name: #{l['name'].to_json}, type: \"id\" }"
+        l["type"] == "integer" ? "{ name: #{l['name'].to_json}, type: \"integer\", max: #{[ l['max'], ResourceRoutes::MAX_SAFE ].min} }" : "{ name: #{l['name'].to_json}, type: \"id\" }"
       end.join(", ")
       lines << "  {"
       lines << "    kind: #{k['kind'].to_json},"

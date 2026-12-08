@@ -84,6 +84,11 @@ pub struct ConfigOverrides {
     /// The auth strategy the client is built with over the test token: `bearer` (the
     /// default) or `cookie`, the SDK's own `CookieAuth`. Anything else is rejected.
     pub auth: Option<String>,
+    /// Hosts the client lets use plain HTTP, passed through
+    /// `ClientBuilder::development_http_hosts`. A case that sets them is run against its
+    /// configured base URL rather than the mock server's, and the transport routes its
+    /// requests to the mock (see [`TestCase::routes_development_hosts`]).
+    pub development_http_hosts: Vec<String>,
 }
 
 #[derive(Debug, Default, Clone, Deserialize)]
@@ -107,6 +112,16 @@ pub struct Assertion {
     pub max: Option<Value>,
     /// Which recorded request a `requestPath` reads; the first when absent.
     pub index: Option<usize>,
+    /// The JSON value a `requestBodyField` must carry. `Some(Value::Null)` when the fixture
+    /// writes `"value": null`, `None` only when it writes no `value` at all.
+    #[serde(deserialize_with = "present")]
+    pub value: Option<Value>,
+}
+
+/// A key that is there, whatever it holds: `null` included, so a `value: null` fixture is
+/// checked for null rather than read as asking only for presence.
+fn present<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(deserializer).map(Some)
 }
 
 impl TestCase {
@@ -129,6 +144,16 @@ impl TestCase {
     /// endpoint it should refuse; the case never reaches a server.
     pub fn expects_client_construction_failure(&self) -> bool {
         self.config_overrides.base_url.is_some() && self.mock_responses.is_empty()
+    }
+
+    /// Whether the client is built on the configured base URL, with the listed development
+    /// hosts, and its requests routed to the mock server: a case that lists development hosts
+    /// and serves responses. Building it on the mock's loopback URL instead would pass the
+    /// case on localhost's exemption, never exercising the listed host's.
+    pub fn routes_development_hosts(&self) -> bool {
+        !self.config_overrides.development_http_hosts.is_empty()
+            && self.config_overrides.base_url.is_some()
+            && !self.mock_responses.is_empty()
     }
 
     /// The account the case is scoped to, as it appears in the path.

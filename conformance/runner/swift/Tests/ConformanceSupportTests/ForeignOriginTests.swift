@@ -36,6 +36,17 @@ struct ForeignOriginTests {
         #expect(!sameOrigin(api, URL(string: "https://foreign-origin.test/x")!))
     }
 
+    @Test("Only the base host on another scheme or port goes unanswered")
+    func baseHostOffOrigin() {
+        let base = URL(string: "http://fizzy.10.0.1.1.nip.io:3006")!
+        #expect(!isBaseHostOffOrigin(URL(string: "http://FIZZY.10.0.1.1.nip.io:3006/999/boards.json")!, base: base))
+        #expect(isBaseHostOffOrigin(URL(string: "http://fizzy.10.0.1.1.nip.io/999/boards.json")!, base: base))
+        #expect(isBaseHostOffOrigin(URL(string: "https://fizzy.10.0.1.1.nip.io:3006/999/boards.json")!, base: base))
+        // Another listed host is answered (and counted), never left unanswered.
+        #expect(!isBaseHostOffOrigin(URL(string: "http://storage.fizzy.10.0.1.1.nip.io:3006/x")!, base: base))
+        #expect(!isBaseHostOffOrigin(URL(string: "https://foreign-origin.test/x")!, base: base))
+    }
+
     @Test("Exact and upper-bound counts")
     func counts() {
         #expect(checkForeignRequestCount(0, .exactly(0)) == nil)

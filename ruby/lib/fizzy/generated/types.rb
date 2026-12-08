@@ -87,8 +87,7 @@ module Fizzy
       end
     end
 
-    # What an access token may do. Values from fizzy
-    # app/models/identity/access_token.rb (`enum :permission`).
+    # What an access token may do.
     # Open: Fizzy can add a value. A value this SDK does not list still decodes,
     # keeps its exact string, and is sent back unchanged.
     #
@@ -529,8 +528,7 @@ module Fizzy
       end
     end
 
-    # How a user follows a board they can access. Values from fizzy
-    # app/models/access.rb (`enum :involvement`).
+    # How a user follows a board they can access.
     # Open: Fizzy can add a value. A value this SDK does not list still decodes,
     # keeps its exact string, and is sent back unchanged.
     #
@@ -571,8 +569,7 @@ module Fizzy
       end
     end
 
-    # How often notification emails are bundled. Values from fizzy
-    # app/models/user/settings.rb (`enum :bundle_email_frequency`).
+    # How often notification emails are bundled.
     # Open: Fizzy can add a value. A value this SDK does not list still decodes,
     # keeps its exact string, and is sent back unchanged.
     #
@@ -692,9 +689,8 @@ module Fizzy
       end
     end
 
-    # A card's publication state. Values from fizzy app/models/card/statuses.rb
-    # (`enum :status`). Whether a card is closed or postponed is its `closed` and
-    # `postponed` flags, not this field.
+    # A card's publication state. Whether a card is closed or postponed is its
+    # `closed` and `postponed` flags, not this field.
     # Open: Fizzy can add a value. A value this SDK does not list still decodes,
     # keeps its exact string, and is sent back unchanged.
     #
@@ -1337,8 +1333,7 @@ module Fizzy
       end
     end
 
-    # An export's progress. Values from fizzy app/models/export.rb
-    # (`enum :status`), shared by Account::Export and User::DataExport.
+    # An export's progress, for an account export and a user's data export alike.
     # Open: Fizzy can add a value. A value this SDK does not list still decodes,
     # keeps its exact string, and is sent back unchanged.
     #
@@ -1752,6 +1747,9 @@ module Fizzy
         to_wire.to_json(*args)
       end
     end
+
+    # @generated
+    PublishBoardResponseContent = Data.define
 
     # @generated
     RateLimitErrorResponseContent = Data.define(:message) do
@@ -2499,8 +2497,7 @@ module Fizzy
       end
     end
 
-    # A user's role in the account. Values from fizzy app/models/user/role.rb
-    # (`enum :role`).
+    # A user's role in the account.
     # Open: Fizzy can add a value. A value this SDK does not list still decodes,
     # keeps its exact string, and is sent back unchanged.
     #
@@ -2743,8 +2740,7 @@ module Fizzy
       end
     end
 
-    # A webhook delivery's progress. Values from fizzy
-    # app/models/webhook/delivery.rb (`enum :state`).
+    # A webhook delivery's progress.
     # Open: Fizzy can add a value. A value this SDK does not list still decodes,
     # keeps its exact string, and is sent back unchanged.
     #

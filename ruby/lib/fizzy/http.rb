@@ -117,6 +117,16 @@ module Fizzy
       @config.base_url
     end
 
+    # Whether +url+ may use plain http under this client's policy, the one its
+    # base URL was admitted by: a localhost-class host, or one of the config's
+    # development_http_hosts ({Security.permits_cleartext?}). The HTTPS
+    # exemption only; it says nothing about origin.
+    # @param url [String]
+    # @return [Boolean]
+    def permits_cleartext?(url)
+      Security.permits_cleartext?(url, @config.development_http_hosts)
+    end
+
     # Performs a GET request.
     # @param path [String] URL path
     # @param params [Hash] query parameters
@@ -272,7 +282,9 @@ module Fizzy
     # except that a localhost URL (without userinfo) is taken as it is, as
     # basecamp-sdk's credential-origin check takes one: the shipped executor
     # conformance suite serves its cases from 127.0.0.1 and runs against an
-    # app's DefaultExecutor configured for the real API.
+    # app's DefaultExecutor configured for the real API. That latitude is
+    # localhost's alone: a listed development host goes through {#build_url},
+    # which excuses it from HTTPS but holds it to the base URL's origin.
     # @raise [UsageError] for a URL off the API origin
     def default_executor_url!(url)
       Security.localhost?(url) && !Security.userinfo?(url) ? url : build_url(url)
@@ -465,7 +477,7 @@ module Fizzy
     end
 
     # A continuation is caller-held input, so it is checked before any request:
-    # an absolute https URL (or http on localhost, as {#build_url} allows) on the
+    # an absolute https URL (or http where {#build_url} allows it) on the
     # configured base URL's origin. The scheme is matched case-sensitively in
     # its canonical lowercase form, so the URL that
     # passes here is the URL sent. Its path must also be +first_url+'s, the
@@ -1538,12 +1550,13 @@ module Fizzy
     # is taken only on the configured base URL's origin; anything else is
     # refused as a usage error before a request is built, as Rust's client
     # refuses it. Nor may it carry userinfo. Plain http stays refused off
-    # localhost. No message echoes the URL, whose path or query may be signed:
-    # only its origin.
+    # localhost and the config's development_http_hosts; neither is excused
+    # from the origin check. No message echoes the URL, whose path or query
+    # may be signed: only its origin.
     # @raise [UsageError] for an absolute URL off the base URL's origin
     def build_url(path)
       if path.match?(%r{\Ahttps?://}i)
-        if !path.match?(%r{\Ahttps://}i) && !Security.localhost?(path)
+        if !path.match?(%r{\Ahttps://}i) && !permits_cleartext?(path)
           raise Fizzy::UsageError.new("URL must use HTTPS: #{Security.origin(path)}")
         elsif !Security.same_origin?(path, @config.base_url)
           raise Fizzy::UsageError.new("URL is not on the configured base URL's origin; " \

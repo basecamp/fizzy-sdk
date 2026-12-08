@@ -1126,3 +1126,85 @@ async fn a_named_storage_client_carries_the_put_and_nothing_else() {
     assert_eq!(count.load(Ordering::SeqCst), 1);
     assert_bare(&requests(&server, "PUT").await[0]);
 }
+
+/// A storage client standing in for a LAN host: it records the URL each PUT was addressed
+/// to, then sends it to the mock server, since `storage.dev.test` resolves nowhere.
+struct Routed {
+    seen: Arc<Mutex<Vec<String>>>,
+    to: String,
+    inner: fizzy_sdk::http::ReqwestClient,
+}
+
+impl Routed {
+    fn rerouted<B>(&self, mut request: fizzy_sdk::http::Request<B>) -> fizzy_sdk::http::Request<B> {
+        let addressed = request.uri().to_string();
+        self.seen.lock().unwrap().push(addressed.clone());
+        let routed = addressed.replacen("http://storage.dev.test", &self.to, 1);
+        *request.uri_mut() = routed.parse().unwrap();
+        request
+    }
+}
+
+#[async_trait]
+impl fizzy_sdk::HttpClient for Routed {
+    async fn send(
+        &self,
+        request: fizzy_sdk::http::Request<Bytes>,
+    ) -> Result<fizzy_sdk::http::Response<fizzy_sdk::http::Body>, fizzy_sdk::Error> {
+        self.inner.send(self.rerouted(request)).await
+    }
+
+    async fn send_stream(
+        &self,
+        request: fizzy_sdk::http::Request<fizzy_sdk::http::Body>,
+        options: &RequestOptions,
+    ) -> Result<fizzy_sdk::http::Response<fizzy_sdk::http::Body>, fizzy_sdk::Error> {
+        self.inner
+            .send_stream(self.rerouted(request), options)
+            .await
+    }
+}
+
+#[tokio::test]
+async fn a_development_host_may_take_the_put_over_plain_http_and_no_other_host_may() {
+    for (host, accepted) in [("storage.dev.test", true), ("other.dev.test", false)] {
+        let server = MockServer::start().await;
+        let url = format!("http://{host}{STORAGE}?{SIGNATURE}");
+        mount_create(&server, created(&url, 3, ABC_MD5)).await;
+        mount_put(&server, ResponseTemplate::new(200)).await;
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let storage = Routed {
+            seen: seen.clone(),
+            to: server.uri(),
+            inner: fizzy_sdk::http::ReqwestClient::default(),
+        };
+        let client = builder(&server)
+            .development_http_hosts(["Storage.Dev.Test"])
+            .storage_http_client(storage)
+            .build()
+            .unwrap();
+        let (source, options) = png(b"abc");
+        let result = client
+            .for_account(ACCOUNT)
+            .unwrap()
+            .uploads()
+            .upload(source, options)
+            .await;
+        if accepted {
+            assert_eq!(result.unwrap().signed_id, "signed-123");
+            assert_eq!(*seen.lock().unwrap(), vec![url]);
+            assert_eq!(requests(&server, "PUT").await.len(), 1);
+        } else {
+            let error = result.unwrap_err();
+            assert_eq!(error.code(), ErrorCode::Usage);
+            assert!(error.to_string().contains("direct_upload.url"), "{error}");
+            assert!(
+                error.to_string().contains("http://other.dev.test"),
+                "{error}"
+            );
+            assert!(!error.to_string().contains("SECRETSIG"), "{error}");
+            assert!(seen.lock().unwrap().is_empty());
+            assert!(requests(&server, "PUT").await.is_empty());
+        }
+    }
+}

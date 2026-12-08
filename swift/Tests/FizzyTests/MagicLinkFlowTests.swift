@@ -57,7 +57,7 @@ struct MagicLinkFlowTests {
 
         let request = transport.request(0)
         #expect(request.httpMethod == "POST")
-        #expect(request.url?.absoluteString == "https://fizzy.do/session.json")
+        #expect(request.url?.absoluteString == "https://app.fizzy.do/session.json")
         #expect(try transport.json(0) as NSDictionary == ["email_address": "jane@example.com"])
         #expect(request.value(forHTTPHeaderField: "Cookie") == nil)
         #expect(request.value(forHTTPHeaderField: "Authorization") == nil)
@@ -88,7 +88,7 @@ struct MagicLinkFlowTests {
 
         let request = transport.request(1)
         #expect(request.httpMethod == "POST")
-        #expect(request.url?.absoluteString == "https://fizzy.do/session/magic_link.json")
+        #expect(request.url?.absoluteString == "https://app.fizzy.do/session/magic_link.json")
         #expect(try transport.json(1) as NSDictionary == ["code": "ABC123"])
         #expect(request.value(forHTTPHeaderField: "Cookie") == "pending_authentication_token=pend%3B1")
         #expect(request.value(forHTTPHeaderField: "Authorization") == nil)
@@ -143,7 +143,7 @@ struct MagicLinkFlowTests {
         try await flow.completeSignup(fullName: "Jane Doe", sessionToken: "sess=1")
 
         let request = transport.request(0)
-        #expect(request.url?.absoluteString == "https://fizzy.do/signup/completion.json")
+        #expect(request.url?.absoluteString == "https://app.fizzy.do/signup/completion.json")
         #expect(try transport.json(0) as NSDictionary == ["full_name": "Jane Doe"])
         #expect(request.value(forHTTPHeaderField: "Cookie") == "session_token=sess%3D1")
     }

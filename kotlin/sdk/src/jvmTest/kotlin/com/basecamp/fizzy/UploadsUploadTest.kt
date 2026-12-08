@@ -280,6 +280,26 @@ class UploadsUploadTest {
     }
 
     @Test
+    fun plainHttpIsAllowedOnTheClientsDevelopmentHostsOnly() = runTest {
+        val dev = "fizzy.10.0.1.1.nip.io"
+        val listed: FizzyClientBuilder.() -> Unit = { accessToken("api-token"); developmentHttpHosts = setOf(dev.uppercase()) }
+
+        val onDev = "http://$dev:3006/rails/active_storage/disk/$token/x"
+        val (client, sent) = scripted(create = created(url = onDev), block = listed)
+        client.forAccount("9").uploads.upload(data, "hello.txt")
+        assertEquals(2, sent.size)
+        assertEquals("PUT", sent[1].method)
+        assertEquals(onDev, sent[1].url)
+
+        val elsewhere = "http://storage.example.test/$token?X-Amz-Signature=$secret"
+        val (refusing, refusedSent) = scripted(create = created(url = elsewhere), block = listed)
+        val e = assertFailsWith<FizzyException.Usage> { refusing.forAccount("9").uploads.upload(data, "hello.txt") }
+        assertEquals(1, refusedSent.size, "only the create was sent")
+        assertTrue("direct_upload.url" in e.message!!, e.message)
+        assertNoSecret(renderings(e))
+    }
+
+    @Test
     fun aCreateAnswerMissingWhatThePutNeedsIsAnApiError() = runTest {
         for (answer in listOf(created(url = ""), created(signedId = ""), created(sgid = ""))) {
             val (client, sent) = scripted(create = answer)

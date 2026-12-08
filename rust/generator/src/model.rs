@@ -175,6 +175,9 @@ pub struct Operation {
     pub page_param: Option<String>,
     /// The retry budget, or `None` when the operation is sent once and never resent.
     pub retry: Option<Retry>,
+    /// `x-fizzy-no-content-success`: the operation may also succeed with 204 and no body,
+    /// in the case this says, so its result is optional.
+    pub no_content_when: Option<String>,
 }
 
 /// One `{param}` in a path.
@@ -624,7 +627,28 @@ fn build_services(
                 readonly: semantics["readonly"].as_bool().unwrap_or(false),
                 page_param: pagination(semantics, id)?,
                 retry: retry(semantics, id)?,
+                no_content_when: no_content_when(operation, id)?,
             };
+            if operation.no_content_when.is_some() {
+                if operation.page_param.is_some() {
+                    return Err(format!(
+                        "{id}: {NO_CONTENT_SUCCESS} on a paginated read is not supported"
+                    ));
+                }
+                match &operation.response {
+                    Response::Empty => {
+                        return Err(format!(
+                            "{id}: {NO_CONTENT_SUCCESS} on an operation that answers no body already"
+                        ));
+                    }
+                    Response::Json(answer) if answer.rust_type.starts_with("Vec<") => {
+                        return Err(format!(
+                            "{id}: {NO_CONTENT_SUCCESS} on a list is not supported"
+                        ));
+                    }
+                    Response::Json(_) => {}
+                }
+            }
             services.entry(service).or_default().push(operation);
         }
     }
@@ -802,6 +826,20 @@ fn response_of(operation: &Value, naming: &Naming, schemas: &[Schema]) -> Result
         }
     }
     Err(format!("{} has no 2xx response", operation["operationId"]))
+}
+
+const NO_CONTENT_SUCCESS: &str = "x-fizzy-no-content-success";
+
+/// The case `x-fizzy-no-content-success` names, when the operation carries it. The
+/// extension without a `when` to put in the docs is refused, not read as absent.
+fn no_content_when(operation: &Value, id: &str) -> Result<Option<String>, String> {
+    let Some(extension) = operation.get(NO_CONTENT_SUCCESS) else {
+        return Ok(None);
+    };
+    match extension["when"].as_str().map(str::trim) {
+        Some(when) if !when.is_empty() => Ok(Some(when.to_string())),
+        _ => Err(format!("{id}: {NO_CONTENT_SUCCESS} without a `when`")),
+    }
 }
 
 /// Whether the operation may be resent: `x-fizzy-idempotent` when the model says, the

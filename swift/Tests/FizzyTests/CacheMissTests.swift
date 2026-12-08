@@ -94,7 +94,7 @@ struct CacheMissTests {
         let t = Recorder { n, _ in
             n == 1
                 ? RequestOptionsTests.ok(RequestOptionsTests.boardList,
-                    headers: ["Link": "<https://fizzy.do/999/boards.json?page=2>; rel=\"next\""])
+                    headers: ["Link": "<https://app.fizzy.do/999/boards.json?page=2>; rel=\"next\""])
                 : RequestOptionsTests.ok(Data(), status: 504)
         }
         do {

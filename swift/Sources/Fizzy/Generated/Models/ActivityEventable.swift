@@ -28,7 +28,7 @@ public struct ActivityEventable: Codable, Sendable {
     public var hasMoreAssignees: Bool?
     public var imageUrl: String?
     public var lastActiveAt: Date?
-    public var number: Int32?
+    public var number: Int?
     public var postponed: Bool?
     public var reactionsUrl: String?
     public var status: CardStatus?
@@ -56,7 +56,7 @@ public struct ActivityEventable: Codable, Sendable {
         hasMoreAssignees: Bool? = nil,
         imageUrl: String? = nil,
         lastActiveAt: Date? = nil,
-        number: Int32? = nil,
+        number: Int? = nil,
         postponed: Bool? = nil,
         reactionsUrl: String? = nil,
         status: CardStatus? = nil,
@@ -113,7 +113,7 @@ public struct ActivityEventable: Codable, Sendable {
         self.hasMoreAssignees = try container.decodeIfPresent(Bool.self, forKey: "hasMoreAssignees")
         self.imageUrl = try container.decodeIfPresent(String.self, forKey: "imageUrl")
         self.lastActiveAt = try container.decodeWireInstantIfPresent(forKey: "lastActiveAt")
-        self.number = try container.decodeIfPresent(Int32.self, forKey: "number")
+        self.number = try container.decodeIfPresent(Int.self, forKey: "number")
         self.postponed = try container.decodeIfPresent(Bool.self, forKey: "postponed")
         self.reactionsUrl = try container.decodeIfPresent(String.self, forKey: "reactionsUrl")
         self.status = try container.decodeIfPresent(CardStatus.self, forKey: "status")

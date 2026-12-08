@@ -194,9 +194,9 @@ struct ServiceFakeTests {
                 if signature.contains("Page(") { pages += 1 }
             }
         }
-        // 112 operations and their 13 page siblings.
+        // 112 operations and their 14 page siblings.
         #expect(checked >= 125, "checked only \(checked) methods")
-        #expect(pages >= 13, "checked only \(pages) page siblings")
+        #expect(pages >= 14, "checked only \(pages) page siblings")
     }
 
     /// The conformance is what the protocol is for, and it is emitted per

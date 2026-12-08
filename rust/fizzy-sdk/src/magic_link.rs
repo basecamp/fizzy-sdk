@@ -65,7 +65,8 @@ impl MagicLinkFlow {
     }
 
     /// A flow over a builder of the caller's own — a custom HTTP client, hooks, a request
-    /// executor — whose credentials are replaced with none. Every request the flow makes sets
+    /// executor, [development HTTP hosts](ClientBuilder::development_http_hosts) for a Fizzy
+    /// on the LAN — whose credentials are replaced with none. Every request the flow makes sets
     /// [`crate::ExecutorRequest::skip_auth`], so an executor wrapping a signed-in client's
     /// [`crate::DefaultExecutor`] adds none of that client's credentials either.
     pub fn from_builder(builder: ClientBuilder) -> Result<MagicLinkFlow, Error> {

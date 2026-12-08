@@ -73,6 +73,9 @@ struct Queue {
 
 /// One origin: its own address and its own record of requests, over the shared queue.
 struct Mocks {
+    /// The origin a previous response's `Link` is resolved against to name the page the
+    /// next request must ask for: this listener's own address, or a routed case's
+    /// configured base URL.
     base_url: String,
     queue: Arc<Queue>,
     records: Arc<Mutex<Vec<RequestRecord>>>,
@@ -89,9 +92,14 @@ impl MockServer {
     ///
     /// The error is the case's failure message: a listener that would not bind, or a fixture
     /// header carrying a token the runner does not define.
+    ///
+    /// `routed` is for a development-host case, whose client is on `link_origin` itself and
+    /// whose transport routes that origin here: its links are served as written, and a
+    /// follow-on page is checked against the link resolved on `link_origin`.
     pub async fn start(
         responses: &[MockResponse],
         link_origin: &str,
+        routed: bool,
     ) -> Result<MockServer, String> {
         let unbound = |error: io::Error| format!("Failed to start the mock server: {error}");
         let listener = TcpListener::bind("127.0.0.1:0").await.map_err(unbound)?;
@@ -102,8 +110,13 @@ impl MockServer {
         let responses = responses
             .iter()
             .map(|mock| {
-                resolve_tokens(mock, &base_url, &foreign_url)
-                    .map(|mock| rewrite_link(&mock, link_origin, &base_url))
+                resolve_tokens(mock, &base_url, &foreign_url).map(|mock| {
+                    if routed {
+                        mock
+                    } else {
+                        rewrite_link(&mock, link_origin, &base_url)
+                    }
+                })
             })
             .collect::<Result<Vec<_>, _>>()?;
         let wrong_pages = Arc::new(Mutex::new(0));
@@ -115,8 +128,9 @@ impl MockServer {
         });
         let records = Arc::new(Mutex::new(Vec::new()));
         let foreign_records = Arc::new(Mutex::new(Vec::new()));
+        let page_origin = if routed { link_origin } else { &base_url };
         let servers = [
-            serve_origin(listener, &base_url, &queue, &records),
+            serve_origin(listener, page_origin, &queue, &records),
             serve_origin(foreign_listener, &foreign_url, &queue, &foreign_records),
         ];
         Ok(MockServer {
@@ -461,7 +475,7 @@ mod tests {
             status: 200,
             ..MockResponse::default()
         };
-        let server = MockServer::start(&[redirect, landed], "https://fizzy.do")
+        let server = MockServer::start(&[redirect, landed], "https://fizzy.do", false)
             .await
             .unwrap();
         let (transport, refused) =

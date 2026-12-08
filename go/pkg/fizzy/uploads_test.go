@@ -491,6 +491,51 @@ func TestUploadAllowsAPlainHTTPLocalhostURLOffTheAPIOrigin(t *testing.T) {
 	}
 }
 
+// A development host (WithDevelopmentHTTPHosts) is let through over plain http
+// exactly as the base URL is, and an unlisted host is still refused before any
+// PUT.
+func TestUploadHonoursDevelopmentHTTPHosts(t *testing.T) {
+	for _, c := range []struct {
+		host string
+		ok   bool
+	}{{"storage.dev.test", true}, {"STORAGE.dev.test", true}, {"other.dev.test", false}, {"sub.storage.dev.test", false}} {
+		t.Run(c.host, func(t *testing.T) {
+			s := newUpServer(t)
+			s.putURL = func(string) string { return "http://" + c.host + ":3006/bucket/key?X-Amz-Signature=" + uploadSecret }
+			client := NewClient(&Config{BaseURL: s.srv.URL}, &StaticTokenProvider{Token: "t"},
+				WithDevelopmentHTTPHosts("storage.dev.test"))
+			var puts []*http.Request
+			client.storageTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if r.Body != nil {
+					_, _ = io.Copy(io.Discard, r.Body)
+					_ = r.Body.Close()
+				}
+				puts = append(puts, r)
+				return &http.Response{StatusCode: http.StatusNoContent, Body: http.NoBody, Request: r}, nil
+			})
+			_, err := client.ForAccount("999").Uploads().Upload(context.Background(), hello(), pngOpts())
+			if c.ok {
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(puts) != 1 || puts[0].Method != http.MethodPut || puts[0].URL.Scheme != "http" || puts[0].URL.Host != c.host+":3006" {
+					t.Errorf("puts = %v", puts)
+				}
+				return
+			}
+			if e := asError(t, err); e.Code != CodeUsage || !strings.Contains(e.Error(), "direct_upload.url") {
+				t.Errorf("error = %v (%s)", e, e.Code)
+			}
+			if strings.Contains(rendered(err), uploadSecret) {
+				t.Errorf("error renders the URL: %s", rendered(err))
+			}
+			if len(puts) != 0 || len(s.requests()) != 1 {
+				t.Errorf("%d PUTs, %d API requests; want the create alone", len(puts), len(s.requests()))
+			}
+		})
+	}
+}
+
 func TestUploadOverHTTPS(t *testing.T) {
 	var put upRecord
 	storage := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

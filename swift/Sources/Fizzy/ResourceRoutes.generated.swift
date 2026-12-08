@@ -27,10 +27,10 @@ public enum ResourceKind: String, CaseIterable, Sendable {
 let resourceRoutes: [ResourceRoute] = [
     ResourceRoute(kind: .accountExport, operation: "GetAccountExport", labels: [ResourceLabel(name: "exportId", type: .id)], paths: ["account/exports/{exportId}"]),
     ResourceRoute(kind: .board, operation: "GetBoard", labels: [ResourceLabel(name: "boardId", type: .id)], paths: ["boards/{boardId}"]),
-    ResourceRoute(kind: .card, operation: "GetCard", labels: [ResourceLabel(name: "cardNumber", type: .integer(max: 2147483647))], paths: ["cards/{cardNumber}"]),
+    ResourceRoute(kind: .card, operation: "GetCard", labels: [ResourceLabel(name: "cardNumber", type: .integer(max: 9223372036854775807))], paths: ["cards/{cardNumber}"]),
     ResourceRoute(kind: .column, operation: "GetColumn", labels: [ResourceLabel(name: "boardId", type: .id), ResourceLabel(name: "columnId", type: .id)], paths: ["boards/{boardId}/columns/{columnId}"]),
-    ResourceRoute(kind: .comment, operation: "GetComment", labels: [ResourceLabel(name: "cardNumber", type: .integer(max: 2147483647)), ResourceLabel(name: "commentId", type: .id)], paths: ["cards/{cardNumber}/comments/{commentId}"]),
-    ResourceRoute(kind: .step, operation: "GetStep", labels: [ResourceLabel(name: "cardNumber", type: .integer(max: 2147483647)), ResourceLabel(name: "stepId", type: .id)], paths: ["cards/{cardNumber}/steps/{stepId}"]),
+    ResourceRoute(kind: .comment, operation: "GetComment", labels: [ResourceLabel(name: "cardNumber", type: .integer(max: 9223372036854775807)), ResourceLabel(name: "commentId", type: .id)], paths: ["cards/{cardNumber}/comments/{commentId}"]),
+    ResourceRoute(kind: .step, operation: "GetStep", labels: [ResourceLabel(name: "cardNumber", type: .integer(max: 9223372036854775807)), ResourceLabel(name: "stepId", type: .id)], paths: ["cards/{cardNumber}/steps/{stepId}"]),
     ResourceRoute(kind: .user, operation: "GetUser", labels: [ResourceLabel(name: "userId", type: .id)], paths: ["users/{userId}"]),
     ResourceRoute(kind: .userDataExport, operation: "GetUserDataExport", labels: [ResourceLabel(name: "userId", type: .id), ResourceLabel(name: "exportId", type: .id)], paths: ["users/{userId}/data_exports/{exportId}"]),
     ResourceRoute(kind: .webhook, operation: "GetWebhook", labels: [ResourceLabel(name: "boardId", type: .id), ResourceLabel(name: "webhookId", type: .id)], paths: ["boards/{boardId}/webhooks/{webhookId}"]),
