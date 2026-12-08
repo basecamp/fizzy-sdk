@@ -185,26 +185,67 @@ export async function contentMD5(bytes: Uint8Array): Promise<string> {
 const BLOB_SLICE = 64 * 1024;
 
 /**
+ * A promise given up when the signal aborts: it rejects with the signal's
+ * reason, after `onAbort` (which cancels whatever the promise waits on).
+ */
+function untilAborted<T>(promise: Promise<T>, signal: AbortSignal | undefined, onAbort?: () => void): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    onAbort?.();
+    void promise.catch(() => {});
+    return Promise.reject(signal.reason);
+  }
+  return new Promise<T>((resolve, reject) => {
+    const aborted = () => {
+      onAbort?.();
+      reject(signal.reason);
+    };
+    signal.addEventListener("abort", aborted, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", aborted);
+        resolve(value);
+      },
+      (error: unknown) => {
+        signal.removeEventListener("abort", aborted);
+        reject(error);
+      },
+    );
+  });
+}
+
+/**
+ * One read, given up when the signal aborts: the reader is cancelled and the
+ * signal's reason raised, so a stalled stream doesn't hold the call open.
+ */
+export function readUnlessAborted(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  signal: AbortSignal | undefined,
+): Promise<Awaited<ReturnType<ReadableStreamDefaultReader<Uint8Array>["read"]>>> {
+  return untilAborted(reader.read(), signal, () => void reader.cancel(signal?.reason).catch(() => {}));
+}
+
+/**
  * A Blob's `Content-MD5`, read as a stream, or in bounded slices where the
  * platform gives Blob no `stream()`: either way a large file is never held
- * whole.
+ * whole. The signal stops the read, raising its reason.
  */
-export async function blobContentMD5(blob: Blob): Promise<string> {
-  if (typeof blob.stream === "function") return streamContentMD5(blob.stream());
+export async function blobContentMD5(blob: Blob, signal?: AbortSignal): Promise<string> {
+  if (typeof blob.stream === "function") return streamContentMD5(blob.stream(), signal);
   const hash = await createMd5();
   for (let at = 0; at < blob.size; at += BLOB_SLICE) {
-    hash.update(new Uint8Array(await blob.slice(at, at + BLOB_SLICE).arrayBuffer()));
+    hash.update(new Uint8Array(await untilAborted(blob.slice(at, at + BLOB_SLICE).arrayBuffer(), signal)));
   }
   return base64(hash.digest());
 }
 
-/** The `Content-MD5` of a stream, read to its end in whatever chunks it yields. */
-export async function streamContentMD5(stream: ReadableStream<Uint8Array>): Promise<string> {
+/** The `Content-MD5` of a stream, read to its end in whatever chunks it yields; the signal stops it, cancelling the stream. */
+export async function streamContentMD5(stream: ReadableStream<Uint8Array>, signal?: AbortSignal): Promise<string> {
   const hash = await createMd5();
   const reader = stream.getReader();
   try {
     for (;;) {
-      const { done, value } = await reader.read();
+      const { done, value } = await readUnlessAborted(reader, signal);
       if (done) break;
       hash.update(value);
     }

@@ -654,6 +654,48 @@ describe("uploads.upload", () => {
     expect(api.seen).toHaveLength(0);
   });
 
+  describe("is cancelled by the caller's signal while hashing a Blob", () => {
+    const stalled = (onCancel: () => void, abort: () => void) => {
+      const blob = new Blob([TEXT]);
+      Object.defineProperty(blob, "stream", {
+        value: () =>
+          new ReadableStream<Uint8Array>({
+            start: () => void setTimeout(abort, 10),
+            pull: () => new Promise<void>(() => {}),
+            cancel: onCancel,
+          }),
+      });
+      return blob;
+    };
+
+    it("read as a stream, cancelling it", async () => {
+      const controller = new AbortController();
+      let cancelled = false;
+      const blob = stalled(() => void (cancelled = true), () => controller.abort(new Error("stop")));
+      const err = await client(api)
+        .uploads.upload(blob, { filename: "logo.png" }, { signal: controller.signal })
+        .catch((e: unknown) => e);
+      expect(err).toBe(controller.signal.reason);
+      expect(cancelled).toBe(true);
+      expect(api.seen).toHaveLength(0);
+    });
+
+    it("read in slices where Blob has no stream()", async () => {
+      const controller = new AbortController();
+      const blob = new Blob([TEXT]);
+      Object.defineProperty(blob, "stream", { value: undefined });
+      Object.defineProperty(blob, "slice", {
+        value: () => ({ arrayBuffer: () => new Promise<ArrayBuffer>(() => {}) }),
+      });
+      setTimeout(() => controller.abort(new Error("stop")), 10);
+      const err = await client(api)
+        .uploads.upload(blob, { filename: "logo.png" }, { signal: controller.signal })
+        .catch((e: unknown) => e);
+      expect(err).toBe(controller.signal.reason);
+      expect(api.seen).toHaveLength(0);
+    });
+  });
+
   describe("in a browser", () => {
     const browser = (host: Host) => new UploadsService(client(host).raw, undefined, undefined, `${host.origin}/999`, { serverRuntime: false });
 

@@ -33,7 +33,7 @@ import type { FizzyHooks } from "../hooks.js";
 import type { OperationInfo } from "../hooks.js";
 import type { RawClient } from "./base.js";
 import { snapshotRequestOptions, type RequestOptions } from "../request-options.js";
-import { base64, blobContentMD5, contentMD5, createMd5 } from "../md5.js";
+import { base64, blobContentMD5, contentMD5, createMd5, readUnlessAborted } from "../md5.js";
 import { isLocalhost } from "../security.js";
 import { DEFAULT_RETRY_CONFIG, calculateBackoffDelay, sleepUnlessAborted } from "../retry.js";
 
@@ -262,7 +262,7 @@ function resolveSource(source: UploadSource, serverRuntime: boolean): ResolvedSo
     const name = (source as Partial<File>).name;
     return {
       byteSize: source.size,
-      digest: () => blobContentMD5(source),
+      digest: (signal?: AbortSignal) => blobContentMD5(source, signal),
       whole: source,
       ...(typeof name === "string" && name !== "" ? { name } : {}),
       ...(source.type ? { type: source.type } : {}),
@@ -375,38 +375,6 @@ async function primed(stream: ReadableStream<Uint8Array>, signal?: AbortSignal):
       return reader.cancel(reason);
     },
   }, { highWaterMark: 0 });
-}
-
-/**
- * One read, given up when the signal aborts: the reader is cancelled and the
- * signal's reason raised, so a stalled stream doesn't hold the call open.
- */
-function readUnlessAborted(
-  reader: ReadableStreamDefaultReader<Uint8Array>,
-  signal: AbortSignal | undefined,
-): Promise<Awaited<ReturnType<ReadableStreamDefaultReader<Uint8Array>["read"]>>> {
-  if (!signal) return reader.read();
-  if (signal.aborted) {
-    void reader.cancel(signal.reason).catch(() => {});
-    return Promise.reject(signal.reason);
-  }
-  return new Promise((resolve, reject) => {
-    const onAbort = () => {
-      void reader.cancel(signal.reason).catch(() => {});
-      reject(signal.reason);
-    };
-    signal.addEventListener("abort", onAbort, { once: true });
-    reader.read().then(
-      (result) => {
-        signal.removeEventListener("abort", onAbort);
-        resolve(result);
-      },
-      (error: unknown) => {
-        signal.removeEventListener("abort", onAbort);
-        reject(error);
-      },
-    );
-  });
 }
 
 /**
