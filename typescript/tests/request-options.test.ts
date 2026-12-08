@@ -1026,3 +1026,27 @@ describe("a relative next link on a response with no url, after the path moved",
   }
 });
 
+describe("a configure that changes the method's case", () => {
+  it("is refused when it turns PATCH into patch, with nothing sent", async () => {
+    const h = harness([json(board(1))]);
+    const client = createFizzyClient({ accessToken: "t", baseUrl: BASE_URL, fetch: h.fetch, enableRetry: false });
+    const err = await refusal(client.boards.update("1", { name: "x" }, {
+      configure: (request) => new Request(request.url, {
+        method: "patch", headers: request.headers, body: request.body, duplex: "half",
+      } as RequestInit),
+    }));
+    expect(err.code).toBe("usage");
+    expect(h.transport).toHaveLength(0);
+    expect(h.wire).toHaveLength(0);
+  });
+
+  it("is sent when fetch normalizes it back (get on a GET)", async () => {
+    const h = harness([json(board(1))]);
+    const client = createFizzyClient({ accessToken: "t", baseUrl: BASE_URL, fetch: h.fetch, enableRetry: false });
+    const found = await client.boards.get("1", {
+      configure: (request) => new Request(request.url, { method: "get", headers: request.headers }),
+    });
+    expect(found.id).toBe("1");
+    expect(h.wire.map((w) => w.method)).toEqual(["GET"]);
+  });
+});

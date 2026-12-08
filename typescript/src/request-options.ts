@@ -398,7 +398,10 @@ export function retainSignalSources(derived: Request, ...sources: Request[]): Re
 /** Runs `configure` and returns the request to send, refusing a bad return. */
 function runConfigure(request: Request, configure: (request: Request) => Request | void): Request {
   const origin = new URL(request.url).origin;
-  const method = request.method.toUpperCase();
+  // Exactly as the SDK built it: HTTP methods are case-sensitive, and fetch
+  // uppercases only DELETE, GET, HEAD, OPTIONS, POST and PUT, so a
+  // replacement built with "patch" goes out as "patch".
+  const method = request.method;
   const replaced: unknown = configure(request);
   if (replaced !== undefined && !(replaced instanceof Request)) {
     throw new FizzyError(
@@ -413,7 +416,7 @@ function runConfigure(request: Request, configure: (request: Request) => Request
   }
   // Retry eligibility and the cache were decided for this method: a GET's
   // retries applied to a write would repeat it when a response is lost.
-  if (final.method.toUpperCase() !== method) {
+  if (final.method !== method) {
     throw new FizzyError("usage", "Request option configure may not change the request's method");
   }
   // A replacement built afresh (new Request(url, { headers })) has a signal of
