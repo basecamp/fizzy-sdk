@@ -109,7 +109,8 @@
               ]
             },
             "expected": {},
-            "path": { "type": "string", "description": "errorField: the error's requestId, httpStatus, retryable, or message (the SDK error's own message, compared exactly, where errorMessage only checks that the rendered error contains its text). responseBody: the field of the SDK's decoded result, re-serialized to JSON, to compare with expected; dot-separated keys (creator.role), a number for an array index. Runners whose SDK has a native instant type compare an RFC 3339 expected string with the field as instants. headerAbsent: the header name, matched case-insensitively; it passes when that request carried no such header." },
+            "path": { "type": "string", "description": "errorField: the error's requestId, httpStatus, retryable, or message (the SDK error's own message, compared exactly, where errorMessage only checks that the rendered error contains its text). responseBody: the field of the SDK's decoded result, re-serialized to JSON, to compare with expected; dot-separated keys (creator.role), a number for an array index. With no path, the whole result: expected null asserts the SDK returned no value (nil, null, None, undefined), as an operation that may answer 204 does then. Runners whose SDK has a native instant type compare an RFC 3339 expected string with the field as instants. headerAbsent: the header name, matched case-insensitively; it passes when that request carried no such header." },
+            "value": { "description": "requestBodyField: when present, the named field's JSON value must equal this, compared as JSON (false is false, not absent or null). Absent: only the field's presence is checked." },
             "min": { "type": "integer" },
             "max": { "type": "integer", "description": "foreignRequestCount's upper bound, read when expected is absent." },
             "index": {

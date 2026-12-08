@@ -574,7 +574,7 @@
       }
     ],
     "assertions": [
-      { "type": "requestBodyField", "expected": "all_access" },
+      { "type": "requestBodyField", "expected": "all_access", "value": false },
       { "type": "noError" }
     ],
     "tags": ["request-shapes", "omit-false"]
@@ -595,7 +595,7 @@
       }
     ],
     "assertions": [
-      { "type": "requestBodyField", "expected": "all_access" },
+      { "type": "requestBodyField", "expected": "all_access", "value": false },
       { "type": "noError" }
     ],
     "tags": ["request-shapes", "omit-false"]
@@ -616,7 +616,7 @@
       }
     ],
     "assertions": [
-      { "type": "requestBodyField", "expected": "completed" },
+      { "type": "requestBodyField", "expected": "completed", "value": false },
       { "type": "noError" }
     ],
     "tags": ["request-shapes", "omit-false"]
@@ -637,7 +637,7 @@
       }
     ],
     "assertions": [
-      { "type": "requestBodyField", "expected": "completed" },
+      { "type": "requestBodyField", "expected": "completed", "value": false },
       { "type": "noError" }
     ],
     "tags": ["request-shapes", "omit-false"]

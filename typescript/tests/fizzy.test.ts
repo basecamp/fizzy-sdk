@@ -1023,10 +1023,21 @@ describe("client integration", () => {
       fetch,
     });
     await hostLike.forAccount("789").boards.list();
+    // Scoped by the base URL alone: its account segment is replaced, not kept.
+    const byBaseUrl = createFizzyClient({
+      accessToken: "token",
+      baseUrl: "http://fizzy.10.0.1.1.nip.io:3006/123/",
+      developmentHttpHosts: ["fizzy.10.0.1.1.nip.io"],
+      fetch,
+    });
+    await byBaseUrl.forAccount("456").boards.list();
+    await byBaseUrl.forAccount("456").forAccount("789").boards.list();
     expect(seen).toEqual([
       "http://fizzy.10.0.1.1.nip.io:3006/123/boards.json",
       "http://fizzy.10.0.1.1.nip.io:3006/456/boards.json",
       "http://localhost/789/boards.json",
+      "http://fizzy.10.0.1.1.nip.io:3006/456/boards.json",
+      "http://fizzy.10.0.1.1.nip.io:3006/789/boards.json",
     ]);
   });
 

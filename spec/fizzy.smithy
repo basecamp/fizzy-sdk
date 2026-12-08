@@ -6,6 +6,7 @@ use aws.protocols#restJson1
 use fizzy.traits#fizzyRetry
 use fizzy.traits#fizzyPagination
 use fizzy.traits#fizzyIdempotent
+use fizzy.traits#fizzyNoContentSuccess
 use fizzy.traits#fizzySensitive
 use fizzy.traits#fizzyResourceRoute
 use fizzy.traits#wireFormat
@@ -1309,6 +1310,7 @@ structure GetBoardOutput {
 @tags(["Boards"])
 @fizzyIdempotent(natural: true)
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
+@fizzyNoContentSuccess(when: "the update removes the caller's own access to the board")
 operation UpdateBoard {
     input: UpdateBoardInput
     output: UpdateBoardOutput
@@ -1747,7 +1749,7 @@ structure ListCardsInput {
     @httpQuery("column_ids[]")
     column_ids: StringList
 
-    /// Which cards to list. Only published cards are ever listed. Every index but "not_now" leaves out cards postponed to Not Now, and closed cards are left out unless "closed", closure or closer_ids asks for them. Naming cards in card_ids lifts both of those exclusions, though the index's own selection still applies. "all" (default): open cards. "maybe": open cards awaiting triage (in no column). "closed": closed cards. "not_now": open cards postponed to Not Now, always most recently active first (sorted_by has no effect). "stalled", "postponing_soon" and "golden": those open cards. "draft" lists nothing, since drafts are never listed. Any other value lists the same cards as "all".
+    /// Which cards to list. Only published cards are ever listed. By default closed cards and cards postponed to Not Now are left out: "closed", closure or closer_ids brings closed cards in, "not_now" lists postponed ones, and naming cards in card_ids lifts both exclusions for those cards. Each index then selects among what remains. "all" (default): no further selection. "maybe": open, not-postponed cards awaiting triage (in no column). "stalled" and "postponing_soon": open, not-postponed cards of that kind, whatever the other filters say. "golden": golden cards. "closed": closed cards. "not_now": open cards postponed to Not Now, always most recently active first (sorted_by has no effect). "draft" lists nothing, since drafts are never listed. Any other value lists the same cards as "all".
     @httpQuery("indexed_by")
     indexed_by: String
 
@@ -2090,7 +2092,7 @@ structure MoveCardInput {
     @httpLabel
     cardNumber: CardNumber
 
-    /// The destination board. No column can be named: a card moved to another board arrives there in no column, awaiting triage. Naming the board the card is already on changes nothing.
+    /// The destination board. No column can be named: a card moved to another board arrives there in no column. An open card that isn't postponed then awaits triage; a closed or postponed card keeps its state. Naming the board the card is already on changes nothing.
     @required
     board_id: BoardId
 }
@@ -2904,7 +2906,7 @@ structure UpdateUserInput {
     @httpLabel
     userId: UserId
 
-    /// The user's display name. Required: it is the one field this operation sends, and a body without it is a 400; a blank name is rejected with 422.
+    /// The user's display name. Required by this operation, which sends JSON and carries only this field: a JSON body without it is a 400, and a blank name is rejected with 422. (The endpoint also takes an avatar-only multipart form, which this operation doesn't model.)
     @required
     name: String
 }

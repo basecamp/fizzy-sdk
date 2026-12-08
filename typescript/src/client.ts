@@ -277,9 +277,14 @@ const DEFAULT_USER_AGENT = `fizzy-sdk-ts/${VERSION} (api:${API_VERSION})`;
  * ```
  */
 /**
- * The server root a client's accounts hang off: the configured base URL with a
- * trailing slash and, when the client was scoped by `accountId`, that account's
- * segment removed; the default base URL when none was configured.
+ * The server root a client's accounts hang off: the configured base URL less
+ * its trailing slashes and its account segment, or the default base URL when
+ * none was configured. The account segment is `accountId` when the client was
+ * given one; a client scoped by its base URL alone (`https://fizzy.do/123`)
+ * names its account in the last path segment, which is a Fizzy account id
+ * (all digits) exactly when the base URL is an account's, so that segment is
+ * removed too. A base URL with no account (the server root, for identity
+ * reads) keeps its path.
  */
 function accountRoot(baseUrl: string | undefined, accountId: string | undefined): string {
   if (baseUrl === undefined) return DEFAULT_BASE_URL;
@@ -288,8 +293,9 @@ function accountRoot(baseUrl: string | undefined, accountId: string | undefined)
   const url = new URL(baseUrl);
   let path = url.pathname;
   while (path.endsWith("/")) path = path.slice(0, -1);
-  const suffix = accountId ? `/${accountId}` : undefined;
-  if (suffix !== undefined && path.endsWith(suffix)) path = path.slice(0, -suffix.length);
+  const last = path.slice(path.lastIndexOf("/") + 1);
+  const scopedTo = accountId ?? (/^[0-9]+$/.test(last) ? last : undefined);
+  if (scopedTo !== undefined && last === scopedTo) path = path.slice(0, -(scopedTo.length + 1));
   return `${url.origin}${path}`;
 }
 
