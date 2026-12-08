@@ -148,7 +148,7 @@ suspend fun UploadsService.prepareUpload(
     val size = requireReadableFile(path)
     val type = uploadTypeOr(contentType, name)
     val md5 = hashForUpload(RequestBody.file(path, type), size)
-    val created = createDirectUpload(CreateDirectUploadBody(DirectUploadBlob(name, type, size, md5)), requestOptions)
+    val created = createDirect(CreateDirectUploadBody(DirectUploadBlob(name, type, size, md5)), requestOptions)
     val target = storageTarget(created)
     val file = uploadedFile(created, name, type, size)
     return PreparedUpload(
@@ -306,7 +306,7 @@ private suspend fun UploadsService.uploadBody(
     // A PUT that cannot be sent is refused before a blob is staged for it.
     client.requireStorageTransport()
     val md5 = hashForUpload(body, size)
-    val created = createDirectUpload(CreateDirectUploadBody(DirectUploadBlob(filename, type, size, md5)), requestOptions)
+    val created = createDirect(CreateDirectUploadBody(DirectUploadBlob(filename, type, size, md5)), requestOptions)
     val target = storageTarget(created)
     client.putToStorage(target.url, target.headers, body, size, md5, onProgress)
     return uploadedFile(created, filename, type, size)
@@ -379,25 +379,6 @@ private suspend fun requireReopenable(body: RequestBody, first: ByteReadChannel)
 private fun sourceName(body: RequestBody): String = when (body.source) {
     is RequestBody.Source.File -> "file"
     else -> "stream"
-}
-
-/**
- * The generated create, with a bodyless answer (a 204, which the generated
- * call cannot cast to its model) failing as the fixed-text `api_error` a
- * malformed answer does, before any PUT.
- */
-private suspend fun UploadsService.createDirectUpload(
-    body: CreateDirectUploadBody,
-    requestOptions: RequestOptions,
-): DirectUpload = try {
-    createDirect(body, requestOptions)
-} catch (e: ClassCastException) {
-    throw FizzyException.Api(
-        "CreateDirectUpload answered without a body; nothing was sent to storage",
-        204,
-        hint = "Start a new upload",
-        retryable = false,
-    )
 }
 
 /** Where the PUT goes and what it carries besides the body. */
