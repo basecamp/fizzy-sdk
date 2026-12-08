@@ -353,10 +353,16 @@ class FizzyClient internal constructor(
      * The returned client shares this parent's HTTP transport, token provider,
      * and hooks. Creating multiple AccountClients is lightweight.
      *
-     * @param accountId Account ID (found in your Fizzy URL).
+     * @param accountId Account ID (found in your Fizzy URL), escaped as one
+     *   path segment in every request path.
+     * @throws IllegalArgumentException when [accountId] is blank, "." or "..",
+     *   none of which can be one path segment.
      */
     fun forAccount(accountId: String): AccountClient {
         require(accountId.isNotBlank()) { "Account ID must not be blank" }
+        // Escaped as one path segment in every request; "." and ".." cannot be one,
+        // nor can a string with a lone surrogate, which has no UTF-8 spelling.
+        require(isPathSegmentValue(accountId)) { "Account ID must be one path segment: not \".\" or \"..\", in well-formed Unicode" }
         return AccountClient(this, accountId)
     }
 

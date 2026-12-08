@@ -13,7 +13,7 @@ module Fizzy
       # @return [Enumerator<Hash>] paginated results
       def list(account_id:, request_options: nil)
         wrap_paginated(service: "notifications", operation: "ListNotifications", is_mutation: false, resource_id: account_id) do |operation|
-          paginate("/#{account_id}/notifications.json", operation: operation, request_options: request_options)
+          paginate("/#{path_param(account_id)}/notifications.json", operation: operation, request_options: request_options)
         end
       end
 
@@ -33,7 +33,7 @@ module Fizzy
       # @return [Fizzy::Page] this page's items and the continuation for the next one
       def list_page(account_id:, continuation: nil, request_options: nil)
         with_operation(service: "notifications", operation: "ListNotifications", is_mutation: false, resource_id: account_id) do |operation|
-          read_page("/#{account_id}/notifications.json", continuation: continuation, operation: operation, request_options: request_options)
+          read_page("/#{path_param(account_id)}/notifications.json", continuation: continuation, operation: operation, request_options: request_options)
         end
       end
 
@@ -44,7 +44,7 @@ module Fizzy
       # @return [void]
       def bulk_read(account_id:, notification_ids: nil, request_options: nil)
         with_operation(service: "notifications", operation: "BulkReadNotifications", is_mutation: true, resource_id: account_id) do |operation|
-          http_post("/#{account_id}/notifications/bulk_reading.json", body: compact_params(notification_ids: notification_ids), operation: operation, request_options: request_options)
+          http_post("/#{path_param(account_id)}/notifications/bulk_reading.json", body: compact_params(notification_ids: notification_ids), operation: operation, request_options: request_options)
           nil
         end
       end
@@ -56,7 +56,7 @@ module Fizzy
       # @return [Hash] response data
       def tray(account_id:, include_read: nil, request_options: nil)
         with_operation(service: "notifications", operation: "GetNotificationTray", is_mutation: false, resource_id: account_id) do |operation|
-          http_get("/#{account_id}/notifications/tray.json", params: compact_params(include_read: include_read), operation: operation, request_options: request_options).json
+          http_get("/#{path_param(account_id)}/notifications/tray.json", params: compact_params(include_read: include_read), operation: operation, request_options: request_options).json
         end
       end
 
@@ -67,7 +67,7 @@ module Fizzy
       # @return [void]
       def read(account_id:, notification_id:, request_options: nil)
         with_operation(service: "notifications", operation: "ReadNotification", is_mutation: true, resource_id: notification_id) do |operation|
-          http_post("/#{account_id}/notifications/#{notification_id}/reading.json", retryable: true, operation: operation, request_options: request_options)
+          http_post("/#{path_param(account_id)}/notifications/#{path_param(notification_id)}/reading.json", retryable: true, operation: operation, request_options: request_options)
           nil
         end
       end
@@ -79,7 +79,7 @@ module Fizzy
       # @return [void]
       def unread(account_id:, notification_id:, request_options: nil)
         with_operation(service: "notifications", operation: "UnreadNotification", is_mutation: true, resource_id: notification_id) do |operation|
-          http_delete("/#{account_id}/notifications/#{notification_id}/reading.json", operation: operation, request_options: request_options)
+          http_delete("/#{path_param(account_id)}/notifications/#{path_param(notification_id)}/reading.json", operation: operation, request_options: request_options)
           nil
         end
       end

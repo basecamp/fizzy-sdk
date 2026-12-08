@@ -138,7 +138,9 @@ func pathToSwiftInterpolation(_ path: String) -> String {
         let range = Range(match.range, in: stripped)!
         let paramRange = Range(match.range(at: 1), in: stripped)!
         let paramName = toCamelCase(String(stripped[paramRange]))
-        result.replaceSubrange(range, with: "\\(\(paramName))")
+        // Each argument escaped as exactly one path segment, and refused when
+        // it cannot be one (PathParams.swift).
+        result.replaceSubrange(range, with: "\\(pathParam(\(paramName)))")
     }
     return result
 }

@@ -526,15 +526,7 @@ func generateServiceFile(svc ServiceDef) string {
 		if op.HasResponseData && op.ResponseGoType == "" && op.HTTPMethod != "DELETE" {
 			needsJSON = true
 		}
-		// Check if we need fmt for path formatting
-		path := op.Path
-		if isAccountScoped(svc.Name) {
-			path = stripAccountPrefix(path)
-		}
-		if strings.Contains(path, "{") && !routeRenderedPathOperations[op.OperationID] {
-			needsFmt = true
-		}
-		// Query params need fmt for Sprintf
+		// Path arguments render through renderPath; only query params need fmt.
 		isPaginatedList := op.HasPagination && strings.HasPrefix(
 			deriveMethodName(op.OperationID, svc.Name), "List")
 		if !isPaginatedList && len(op.QueryParams) > 0 {
@@ -950,9 +942,10 @@ func generatePaginatedListBody(op ParsedOp, fmtStr string, goParams []string) st
 	var buf strings.Builder
 
 	if len(goParams) > 0 {
-		// Paginated list with path params: construct default path with fmt.Sprintf
-		fmt.Fprintf(&buf, "\tif path == \"\" {\n\t\tpath = fmt.Sprintf(%q, %s)\n\t}\n",
-			fmtStr, strings.Join(goParams, ", "))
+		// Paginated list with path params: render the default path, each
+		// argument escaped as one segment.
+		fmt.Fprintf(&buf, "\tif path == \"\" {\n\t\tvar err error\n\t\tif path, err = renderPath(%q, %q, %s); err != nil {\n\t\t\treturn nil, nil, err\n\t\t}\n\t}\n",
+			op.OperationID, fmtStr, strings.Join(goParams, ", "))
 	} else {
 		fmt.Fprintf(&buf, "\tif path == \"\" {\n\t\tpath = %q\n\t}\n", fmtStr)
 	}
@@ -1024,6 +1017,14 @@ func routeParamsLiteral(pathParamNames []string, goParams []string) string {
 	return "map[string]string{" + strings.Join(pairs, ", ") + "}"
 }
 
+// errReturn is the return statement handing err back from a generated method.
+func errReturn(returnsData bool) string {
+	if returnsData {
+		return "return nil, nil, err"
+	}
+	return "return nil, err"
+}
+
 func routeErrorReturn(op ParsedOp, returnsData bool) string {
 	errExpr := fmt.Sprintf("ErrUsage(%q)", "missing generated route for "+op.OperationID)
 	if returnsData {
@@ -1040,24 +1041,27 @@ func generateMethodBody(op ParsedOp, fmtStr string, hasFormatParams bool, pathPa
 	// Build path expression
 	var pathExpr string
 	if routeRenderedPathOperations[op.OperationID] {
+		if len(goParams) > 0 {
+			fmt.Fprintf(&buf, "\tif err := checkPathParams(%q, %s); err != nil {\n\t\t%s\n\t}\n",
+				op.OperationID, strings.Join(goParams, ", "), errReturn(returnsData))
+		}
 		fmt.Fprintf(&buf, "\tpath, ok := URLPathByOperation(%q, %s)\n", op.OperationID, routeParamsLiteral(pathParamNames, goParams))
 		fmt.Fprintf(&buf, "\tif !ok {\n\t\t%s\n\t}\n", routeErrorReturn(op, returnsData))
 		pathExpr = "path"
+	} else if hasFormatParams {
+		// Each path argument is escaped as one segment, and a value that
+		// cannot be one is refused before anything is sent.
+		fmt.Fprintf(&buf, "\tpath, err := renderPath(%q, %q, %s)\n", op.OperationID, fmtStr, strings.Join(goParams, ", "))
+		fmt.Fprintf(&buf, "\tif err != nil {\n\t\t%s\n\t}\n", errReturn(returnsData))
+		if hasQueryParams {
+			buf.WriteString(generateQueryStringBlock(op.QueryParams))
+		}
+		pathExpr = "path"
 	} else if hasQueryParams {
 		// When query params exist, we need a mutable path variable
-		if hasFormatParams {
-			args := make([]string, len(goParams))
-			copy(args, goParams)
-			fmt.Fprintf(&buf, "\tpath := fmt.Sprintf(%q, %s)\n", fmtStr, strings.Join(args, ", "))
-		} else {
-			fmt.Fprintf(&buf, "\tpath := %q\n", fmtStr)
-		}
+		fmt.Fprintf(&buf, "\tpath := %q\n", fmtStr)
 		buf.WriteString(generateQueryStringBlock(op.QueryParams))
 		pathExpr = "path"
-	} else if hasFormatParams {
-		args := make([]string, len(goParams))
-		copy(args, goParams)
-		pathExpr = fmt.Sprintf("fmt.Sprintf(%q, %s)", fmtStr, strings.Join(args, ", "))
 	} else {
 		pathExpr = fmt.Sprintf("%q", fmtStr)
 	}

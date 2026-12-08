@@ -3,14 +3,17 @@ package fizzy
 
 import (
 	"context"
-	"fmt"
 
 	"github.com/basecamp/fizzy-sdk/go/pkg/generated"
 )
 
 // Create creates a step.
 func (s *StepsService) Create(ctx context.Context, cardNumber string, req *generated.CreateStepRequest) (*generated.Step, *Response, error) {
-	resp, err := s.client.Post(withOperation(ctx, "CreateStep"), fmt.Sprintf("/cards/%s/steps.json", cardNumber), req)
+	path, err := renderPath("CreateStep", "/cards/%s/steps.json", cardNumber)
+	if err != nil {
+		return nil, nil, err
+	}
+	resp, err := s.client.Post(withOperation(ctx, "CreateStep"), path, req)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -23,12 +26,20 @@ func (s *StepsService) Create(ctx context.Context, cardNumber string, req *gener
 
 // Delete deletes a step.
 func (s *StepsService) Delete(ctx context.Context, cardNumber string, stepID string) (*Response, error) {
-	return s.client.Delete(withOperation(ctx, "DeleteStep"), fmt.Sprintf("/cards/%s/steps/%s", cardNumber, stepID))
+	path, err := renderPath("DeleteStep", "/cards/%s/steps/%s", cardNumber, stepID)
+	if err != nil {
+		return nil, err
+	}
+	return s.client.Delete(withOperation(ctx, "DeleteStep"), path)
 }
 
 // Get returns a step.
 func (s *StepsService) Get(ctx context.Context, cardNumber string, stepID string) (*generated.Step, *Response, error) {
-	resp, err := s.client.Get(withOperation(ctx, "GetStep"), fmt.Sprintf("/cards/%s/steps/%s", cardNumber, stepID))
+	path, err := renderPath("GetStep", "/cards/%s/steps/%s", cardNumber, stepID)
+	if err != nil {
+		return nil, nil, err
+	}
+	resp, err := s.client.Get(withOperation(ctx, "GetStep"), path)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -41,7 +52,11 @@ func (s *StepsService) Get(ctx context.Context, cardNumber string, stepID string
 
 // List returns steps.
 func (s *StepsService) List(ctx context.Context, cardNumber string) ([]generated.Step, *Response, error) {
-	resp, err := s.client.Get(withOperation(ctx, "ListSteps"), fmt.Sprintf("/cards/%s/steps.json", cardNumber))
+	path, err := renderPath("ListSteps", "/cards/%s/steps.json", cardNumber)
+	if err != nil {
+		return nil, nil, err
+	}
+	resp, err := s.client.Get(withOperation(ctx, "ListSteps"), path)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -54,7 +69,11 @@ func (s *StepsService) List(ctx context.Context, cardNumber string) ([]generated
 
 // Update updates a step.
 func (s *StepsService) Update(ctx context.Context, cardNumber string, stepID string, req *generated.UpdateStepRequest) (*generated.Step, *Response, error) {
-	resp, err := s.client.Patch(withOperation(ctx, "UpdateStep"), fmt.Sprintf("/cards/%s/steps/%s", cardNumber, stepID), req)
+	path, err := renderPath("UpdateStep", "/cards/%s/steps/%s", cardNumber, stepID)
+	if err != nil {
+		return nil, nil, err
+	}
+	resp, err := s.client.Patch(withOperation(ctx, "UpdateStep"), path, req)
 	if err != nil {
 		return nil, nil, err
 	}

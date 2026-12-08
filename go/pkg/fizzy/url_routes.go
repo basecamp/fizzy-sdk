@@ -63,6 +63,8 @@ func URLRouteByOperation(operationID string) (URLRoute, bool) {
 
 // URLPathByOperation returns the API path for an operation with path parameters applied.
 // The path comes from the generated route table and uses URL-escaped parameter values.
+// It reports false for a missing parameter, and for an empty, "." or ".." value,
+// which cannot be one path segment.
 func URLPathByOperation(operationID string, params map[string]string) (string, bool) {
 	route, ok := URLRouteByOperation(operationID)
 	if !ok {
@@ -75,7 +77,7 @@ func URLPathByOperation(operationID string, params map[string]string) (string, b
 	}
 	for name := range route.Params {
 		value, ok := params[name]
-		if !ok {
+		if !ok || value == "" || value == "." || value == ".." {
 			return "", false
 		}
 		path = strings.ReplaceAll(path, "{"+name+"}", url.PathEscape(value))

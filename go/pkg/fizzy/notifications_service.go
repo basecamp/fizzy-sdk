@@ -85,13 +85,21 @@ func (s *NotificationsService) ListPage(ctx context.Context, path string, contin
 
 // Read performs the Read operation on a notification.
 func (s *NotificationsService) Read(ctx context.Context, notificationID string) (*Response, error) {
-	resp, err := s.client.Post(WithIdempotent(withOperation(ctx, "ReadNotification")), fmt.Sprintf("/notifications/%s/reading.json", notificationID), nil)
+	path, err := renderPath("ReadNotification", "/notifications/%s/reading.json", notificationID)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := s.client.Post(WithIdempotent(withOperation(ctx, "ReadNotification")), path, nil)
 	return resp, err
 }
 
 // Unread performs the Unread operation on a notification.
 func (s *NotificationsService) Unread(ctx context.Context, notificationID string) (*Response, error) {
-	return s.client.Delete(withOperation(ctx, "UnreadNotification"), fmt.Sprintf("/notifications/%s/reading.json", notificationID))
+	path, err := renderPath("UnreadNotification", "/notifications/%s/reading.json", notificationID)
+	if err != nil {
+		return nil, err
+	}
+	return s.client.Delete(withOperation(ctx, "UnreadNotification"), path)
 }
 
 // UpdateSettings updates settings.

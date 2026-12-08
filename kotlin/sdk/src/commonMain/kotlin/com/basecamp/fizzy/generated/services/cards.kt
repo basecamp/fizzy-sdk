@@ -463,7 +463,7 @@ class CardsService(client: AccountClient) : BaseService(client), CardsApi {
             resourceId = null,
         )
         return requestPaginated(info, options, requestOptions, {
-            httpGet("/boards/${boardId}/columns/closed.json", operationName = info.operation)
+            httpGet("/boards/${pathParam(boardId)}/columns/closed.json", operationName = info.operation)
         }) { body ->
             json.decodeFromString<List<Card>>(body)
         }
@@ -492,8 +492,8 @@ class CardsService(client: AccountClient) : BaseService(client), CardsApi {
             boardId = boardId,
             resourceId = null,
         )
-        return requestPage(info, continuation, accountUrl("/boards/${boardId}/columns/closed.json"), requestOptions, {
-            httpGet("/boards/${boardId}/columns/closed.json", operationName = info.operation)
+        return requestPage(info, continuation, accountUrl("/boards/${pathParam(boardId)}/columns/closed.json"), requestOptions, {
+            httpGet("/boards/${pathParam(boardId)}/columns/closed.json", operationName = info.operation)
         }) { body ->
             json.decodeFromString<List<Card>>(body)
         }
@@ -515,7 +515,7 @@ class CardsService(client: AccountClient) : BaseService(client), CardsApi {
             resourceId = null,
         )
         return requestPaginated(info, options, requestOptions, {
-            httpGet("/boards/${boardId}/columns/not_now.json", operationName = info.operation)
+            httpGet("/boards/${pathParam(boardId)}/columns/not_now.json", operationName = info.operation)
         }) { body ->
             json.decodeFromString<List<Card>>(body)
         }
@@ -544,8 +544,8 @@ class CardsService(client: AccountClient) : BaseService(client), CardsApi {
             boardId = boardId,
             resourceId = null,
         )
-        return requestPage(info, continuation, accountUrl("/boards/${boardId}/columns/not_now.json"), requestOptions, {
-            httpGet("/boards/${boardId}/columns/not_now.json", operationName = info.operation)
+        return requestPage(info, continuation, accountUrl("/boards/${pathParam(boardId)}/columns/not_now.json"), requestOptions, {
+            httpGet("/boards/${pathParam(boardId)}/columns/not_now.json", operationName = info.operation)
         }) { body ->
             json.decodeFromString<List<Card>>(body)
         }
@@ -567,7 +567,7 @@ class CardsService(client: AccountClient) : BaseService(client), CardsApi {
             resourceId = null,
         )
         return requestPaginated(info, options, requestOptions, {
-            httpGet("/boards/${boardId}/columns/stream.json", operationName = info.operation)
+            httpGet("/boards/${pathParam(boardId)}/columns/stream.json", operationName = info.operation)
         }) { body ->
             json.decodeFromString<List<Card>>(body)
         }
@@ -596,8 +596,8 @@ class CardsService(client: AccountClient) : BaseService(client), CardsApi {
             boardId = boardId,
             resourceId = null,
         )
-        return requestPage(info, continuation, accountUrl("/boards/${boardId}/columns/stream.json"), requestOptions, {
-            httpGet("/boards/${boardId}/columns/stream.json", operationName = info.operation)
+        return requestPage(info, continuation, accountUrl("/boards/${pathParam(boardId)}/columns/stream.json"), requestOptions, {
+            httpGet("/boards/${pathParam(boardId)}/columns/stream.json", operationName = info.operation)
         }) { body ->
             json.decodeFromString<List<Card>>(body)
         }
@@ -620,7 +620,7 @@ class CardsService(client: AccountClient) : BaseService(client), CardsApi {
             resourceId = columnId,
         )
         return requestPaginated(info, options, requestOptions, {
-            httpGet("/boards/${boardId}/columns/${columnId}/cards.json", operationName = info.operation)
+            httpGet("/boards/${pathParam(boardId)}/columns/${pathParam(columnId)}/cards.json", operationName = info.operation)
         }) { body ->
             json.decodeFromString<List<Card>>(body)
         }
@@ -650,8 +650,8 @@ class CardsService(client: AccountClient) : BaseService(client), CardsApi {
             boardId = boardId,
             resourceId = columnId,
         )
-        return requestPage(info, continuation, accountUrl("/boards/${boardId}/columns/${columnId}/cards.json"), requestOptions, {
-            httpGet("/boards/${boardId}/columns/${columnId}/cards.json", operationName = info.operation)
+        return requestPage(info, continuation, accountUrl("/boards/${pathParam(boardId)}/columns/${pathParam(columnId)}/cards.json"), requestOptions, {
+            httpGet("/boards/${pathParam(boardId)}/columns/${pathParam(columnId)}/cards.json", operationName = info.operation)
         }) { body ->
             json.decodeFromString<List<Card>>(body)
         }
@@ -783,7 +783,7 @@ class CardsService(client: AccountClient) : BaseService(client), CardsApi {
             resourceId = cardNumber,
         )
         return request(info, requestOptions, {
-            httpGet("/cards/${cardNumber}", operationName = info.operation)
+            httpGet("/cards/${pathParam(cardNumber)}", operationName = info.operation)
         }) { body ->
             json.decodeFromString<Card>(body)
         }
@@ -805,7 +805,7 @@ class CardsService(client: AccountClient) : BaseService(client), CardsApi {
             resourceId = cardNumber,
         )
         return request(info, requestOptions, {
-            httpPatch("/cards/${cardNumber}", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
+            httpPatch("/cards/${pathParam(cardNumber)}", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
                 body.title?.let { put("title", kotlinx.serialization.json.JsonPrimitive(it)) }
                 body.description?.let { put("description", kotlinx.serialization.json.JsonPrimitive(it)) }
                 body.image?.let { put("image", kotlinx.serialization.json.JsonPrimitive(it)) }
@@ -831,7 +831,7 @@ class CardsService(client: AccountClient) : BaseService(client), CardsApi {
             resourceId = cardNumber,
         )
         request(info, requestOptions, {
-            httpDelete("/cards/${cardNumber}", operationName = info.operation)
+            httpDelete("/cards/${pathParam(cardNumber)}", operationName = info.operation)
         }) { Unit }
     }
 
@@ -851,7 +851,7 @@ class CardsService(client: AccountClient) : BaseService(client), CardsApi {
             resourceId = cardNumber,
         )
         request(info, requestOptions, {
-            httpPost("/cards/${cardNumber}/assignments.json", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
+            httpPost("/cards/${pathParam(cardNumber)}/assignments.json", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
                 put("assignee_id", kotlinx.serialization.json.JsonPrimitive(body.assigneeId))
             }), operationName = info.operation)
         }) { Unit }
@@ -873,7 +873,7 @@ class CardsService(client: AccountClient) : BaseService(client), CardsApi {
             resourceId = cardNumber,
         )
         return request(info, requestOptions, {
-            httpPatch("/cards/${cardNumber}/board.json", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
+            httpPatch("/cards/${pathParam(cardNumber)}/board.json", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
                 put("board_id", kotlinx.serialization.json.JsonPrimitive(body.boardId))
             }), operationName = info.operation)
         }) { body ->
@@ -896,7 +896,7 @@ class CardsService(client: AccountClient) : BaseService(client), CardsApi {
             resourceId = cardNumber,
         )
         request(info, requestOptions, {
-            httpPost("/cards/${cardNumber}/closure.json", operationName = info.operation)
+            httpPost("/cards/${pathParam(cardNumber)}/closure.json", operationName = info.operation)
         }) { Unit }
     }
 
@@ -915,7 +915,7 @@ class CardsService(client: AccountClient) : BaseService(client), CardsApi {
             resourceId = cardNumber,
         )
         request(info, requestOptions, {
-            httpDelete("/cards/${cardNumber}/closure.json", operationName = info.operation)
+            httpDelete("/cards/${pathParam(cardNumber)}/closure.json", operationName = info.operation)
         }) { Unit }
     }
 
@@ -934,7 +934,7 @@ class CardsService(client: AccountClient) : BaseService(client), CardsApi {
             resourceId = cardNumber,
         )
         request(info, requestOptions, {
-            httpPost("/cards/${cardNumber}/goldness.json", operationName = info.operation)
+            httpPost("/cards/${pathParam(cardNumber)}/goldness.json", operationName = info.operation)
         }) { Unit }
     }
 
@@ -953,7 +953,7 @@ class CardsService(client: AccountClient) : BaseService(client), CardsApi {
             resourceId = cardNumber,
         )
         request(info, requestOptions, {
-            httpDelete("/cards/${cardNumber}/goldness.json", operationName = info.operation)
+            httpDelete("/cards/${pathParam(cardNumber)}/goldness.json", operationName = info.operation)
         }) { Unit }
     }
 
@@ -972,7 +972,7 @@ class CardsService(client: AccountClient) : BaseService(client), CardsApi {
             resourceId = cardNumber,
         )
         request(info, requestOptions, {
-            httpDelete("/cards/${cardNumber}/image.json", operationName = info.operation)
+            httpDelete("/cards/${pathParam(cardNumber)}/image.json", operationName = info.operation)
         }) { Unit }
     }
 
@@ -991,7 +991,7 @@ class CardsService(client: AccountClient) : BaseService(client), CardsApi {
             resourceId = cardNumber,
         )
         request(info, requestOptions, {
-            httpPost("/cards/${cardNumber}/not_now.json", operationName = info.operation)
+            httpPost("/cards/${pathParam(cardNumber)}/not_now.json", operationName = info.operation)
         }) { Unit }
     }
 
@@ -1010,7 +1010,7 @@ class CardsService(client: AccountClient) : BaseService(client), CardsApi {
             resourceId = cardNumber,
         )
         request(info, requestOptions, {
-            httpPost("/cards/${cardNumber}/pin.json", operationName = info.operation)
+            httpPost("/cards/${pathParam(cardNumber)}/pin.json", operationName = info.operation)
         }) { Unit }
     }
 
@@ -1029,7 +1029,7 @@ class CardsService(client: AccountClient) : BaseService(client), CardsApi {
             resourceId = cardNumber,
         )
         request(info, requestOptions, {
-            httpDelete("/cards/${cardNumber}/pin.json", operationName = info.operation)
+            httpDelete("/cards/${pathParam(cardNumber)}/pin.json", operationName = info.operation)
         }) { Unit }
     }
 
@@ -1048,7 +1048,7 @@ class CardsService(client: AccountClient) : BaseService(client), CardsApi {
             resourceId = cardNumber,
         )
         request(info, requestOptions, {
-            httpPost("/cards/${cardNumber}/publish.json", operationName = info.operation)
+            httpPost("/cards/${pathParam(cardNumber)}/publish.json", operationName = info.operation)
         }) { Unit }
     }
 
@@ -1067,7 +1067,7 @@ class CardsService(client: AccountClient) : BaseService(client), CardsApi {
             resourceId = cardNumber,
         )
         request(info, requestOptions, {
-            httpPost("/cards/${cardNumber}/self_assignment.json", operationName = info.operation)
+            httpPost("/cards/${pathParam(cardNumber)}/self_assignment.json", operationName = info.operation)
         }) { Unit }
     }
 
@@ -1087,7 +1087,7 @@ class CardsService(client: AccountClient) : BaseService(client), CardsApi {
             resourceId = cardNumber,
         )
         request(info, requestOptions, {
-            httpPost("/cards/${cardNumber}/taggings.json", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
+            httpPost("/cards/${pathParam(cardNumber)}/taggings.json", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
                 put("tag_title", kotlinx.serialization.json.JsonPrimitive(body.tagTitle))
             }), operationName = info.operation)
         }) { Unit }
@@ -1109,7 +1109,7 @@ class CardsService(client: AccountClient) : BaseService(client), CardsApi {
             resourceId = cardNumber,
         )
         request(info, requestOptions, {
-            httpPost("/cards/${cardNumber}/triage.json", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
+            httpPost("/cards/${pathParam(cardNumber)}/triage.json", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
                 put("column_id", kotlinx.serialization.json.JsonPrimitive(body.columnId))
             }), operationName = info.operation)
         }) { Unit }
@@ -1130,7 +1130,7 @@ class CardsService(client: AccountClient) : BaseService(client), CardsApi {
             resourceId = cardNumber,
         )
         request(info, requestOptions, {
-            httpDelete("/cards/${cardNumber}/triage.json", operationName = info.operation)
+            httpDelete("/cards/${pathParam(cardNumber)}/triage.json", operationName = info.operation)
         }) { Unit }
     }
 
@@ -1149,7 +1149,7 @@ class CardsService(client: AccountClient) : BaseService(client), CardsApi {
             resourceId = cardNumber,
         )
         request(info, requestOptions, {
-            httpPost("/cards/${cardNumber}/watch.json", operationName = info.operation)
+            httpPost("/cards/${pathParam(cardNumber)}/watch.json", operationName = info.operation)
         }) { Unit }
     }
 
@@ -1168,7 +1168,7 @@ class CardsService(client: AccountClient) : BaseService(client), CardsApi {
             resourceId = cardNumber,
         )
         request(info, requestOptions, {
-            httpDelete("/cards/${cardNumber}/watch.json", operationName = info.operation)
+            httpDelete("/cards/${pathParam(cardNumber)}/watch.json", operationName = info.operation)
         }) { Unit }
     }
 

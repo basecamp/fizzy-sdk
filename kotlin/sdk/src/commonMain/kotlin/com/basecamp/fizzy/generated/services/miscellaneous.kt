@@ -266,7 +266,7 @@ class MiscellaneousService(client: AccountClient) : BaseService(client), Miscell
             resourceId = accessTokenId,
         )
         request(info, requestOptions, {
-            httpDeleteRoot("/my/access_tokens/${accessTokenId}", operationName = info.operation)
+            httpDeleteRoot("/my/access_tokens/${pathParam(accessTokenId)}", operationName = info.operation)
         }) { Unit }
     }
 
@@ -328,7 +328,7 @@ class MiscellaneousService(client: AccountClient) : BaseService(client), Miscell
             resourceId = exportId,
         )
         return request(info, requestOptions, {
-            httpGet("/account/exports/${exportId}", operationName = info.operation)
+            httpGet("/account/exports/${pathParam(exportId)}", operationName = info.operation)
         }) { body ->
             json.decodeFromString<AccountExport>(body)
         }
@@ -450,7 +450,7 @@ class MiscellaneousService(client: AccountClient) : BaseService(client), Miscell
             resourceId = null,
         )
         return request(info, requestOptions, {
-            httpPut("/boards/${boardId}/entropy.json", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
+            httpPut("/boards/${pathParam(boardId)}/entropy.json", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
                 put("auto_postpone_period_in_days", kotlinx.serialization.json.JsonPrimitive(body.autoPostponePeriodInDays))
             }), operationName = info.operation)
         }) { body ->
@@ -474,7 +474,7 @@ class MiscellaneousService(client: AccountClient) : BaseService(client), Miscell
             resourceId = null,
         )
         request(info, requestOptions, {
-            httpPatch("/boards/${boardId}/involvement.json", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
+            httpPatch("/boards/${pathParam(boardId)}/involvement.json", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
                 put("involvement", kotlinx.serialization.json.JsonPrimitive(body.involvement))
             }), operationName = info.operation)
         }) { Unit }
@@ -495,7 +495,7 @@ class MiscellaneousService(client: AccountClient) : BaseService(client), Miscell
             resourceId = cardNumber,
         )
         request(info, requestOptions, {
-            httpPost("/cards/${cardNumber}/reading.json", operationName = info.operation)
+            httpPost("/cards/${pathParam(cardNumber)}/reading.json", operationName = info.operation)
         }) { Unit }
     }
 
@@ -514,7 +514,7 @@ class MiscellaneousService(client: AccountClient) : BaseService(client), Miscell
             resourceId = cardNumber,
         )
         request(info, requestOptions, {
-            httpDelete("/cards/${cardNumber}/reading.json", operationName = info.operation)
+            httpDelete("/cards/${pathParam(cardNumber)}/reading.json", operationName = info.operation)
         }) { Unit }
     }
 
@@ -533,7 +533,7 @@ class MiscellaneousService(client: AccountClient) : BaseService(client), Miscell
             resourceId = columnId,
         )
         request(info, requestOptions, {
-            httpPost("/columns/${columnId}/left_position.json", operationName = info.operation)
+            httpPost("/columns/${pathParam(columnId)}/left_position.json", operationName = info.operation)
         }) { Unit }
     }
 
@@ -552,7 +552,7 @@ class MiscellaneousService(client: AccountClient) : BaseService(client), Miscell
             resourceId = columnId,
         )
         request(info, requestOptions, {
-            httpPost("/columns/${columnId}/right_position.json", operationName = info.operation)
+            httpPost("/columns/${pathParam(columnId)}/right_position.json", operationName = info.operation)
         }) { Unit }
     }
 
@@ -612,7 +612,7 @@ class MiscellaneousService(client: AccountClient) : BaseService(client), Miscell
             resourceId = userId,
         )
         request(info, requestOptions, {
-            httpDelete("/users/${userId}/avatar", operationName = info.operation)
+            httpDelete("/users/${pathParam(userId)}/avatar", operationName = info.operation)
         }) { Unit }
     }
 
@@ -632,7 +632,7 @@ class MiscellaneousService(client: AccountClient) : BaseService(client), Miscell
             resourceId = userId,
         )
         request(info, requestOptions, {
-            httpPost("/users/${userId}/push_subscriptions.json", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
+            httpPost("/users/${pathParam(userId)}/push_subscriptions.json", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
                 put("endpoint", kotlinx.serialization.json.JsonPrimitive(body.endpoint))
                 put("p256dh_key", kotlinx.serialization.json.JsonPrimitive(body.p256dhKey))
                 put("auth_key", kotlinx.serialization.json.JsonPrimitive(body.authKey))
@@ -656,7 +656,7 @@ class MiscellaneousService(client: AccountClient) : BaseService(client), Miscell
             resourceId = userId,
         )
         request(info, requestOptions, {
-            httpDelete("/users/${userId}/push_subscriptions/${pushSubscriptionId}", operationName = info.operation)
+            httpDelete("/users/${pathParam(userId)}/push_subscriptions/${pathParam(pushSubscriptionId)}", operationName = info.operation)
         }) { Unit }
     }
 
@@ -676,7 +676,7 @@ class MiscellaneousService(client: AccountClient) : BaseService(client), Miscell
             resourceId = userId,
         )
         request(info, requestOptions, {
-            httpPatch("/users/${userId}/role.json", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
+            httpPatch("/users/${pathParam(userId)}/role.json", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
                 put("role", kotlinx.serialization.json.JsonPrimitive(body.role))
             }), operationName = info.operation)
         }) { Unit }

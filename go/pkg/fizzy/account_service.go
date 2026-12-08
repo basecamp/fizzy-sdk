@@ -3,7 +3,6 @@ package fizzy
 
 import (
 	"context"
-	"fmt"
 
 	"github.com/basecamp/fizzy-sdk/go/pkg/generated"
 )
@@ -23,7 +22,11 @@ func (s *AccountService) CreateExport(ctx context.Context) (*generated.AccountEx
 
 // GetExport returns an export.
 func (s *AccountService) GetExport(ctx context.Context, exportID string) (*generated.AccountExport, *Response, error) {
-	resp, err := s.client.Get(withOperation(ctx, "GetAccountExport"), fmt.Sprintf("/account/exports/%s", exportID))
+	path, err := renderPath("GetAccountExport", "/account/exports/%s", exportID)
+	if err != nil {
+		return nil, nil, err
+	}
+	resp, err := s.client.Get(withOperation(ctx, "GetAccountExport"), path)
 	if err != nil {
 		return nil, nil, err
 	}

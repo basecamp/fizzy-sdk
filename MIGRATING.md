@@ -74,6 +74,30 @@ The 422's response body is kept on the error for a caller that wants the fields 
   carries no hint, and `to_string()` reads `Name can't be blank`. A 422 body with both
   strings used to take `message` over `error`; `error` now wins.
 
+## Path arguments are escaped as one segment each
+
+Every SDK now percent-escapes each path argument, the account ID among them, as exactly
+one path segment, and refuses an argument that cannot be one before anything is sent.
+Before, Ruby, Swift and Kotlin interpolated arguments raw, so a value carrying `/`, `?`,
+`#`, `%` or a space changed the request's path or query; Go and TypeScript escaped some
+of those but not `.` and `..`, which a server or proxy resolves as dot segments.
+
+- **All SDKs.** An empty, `.` or `..` path argument is a usage error (Go: an `*Error` with code `usage`;
+  TypeScript: `FizzyError` code `usage`; Ruby: `Fizzy::UsageError`; Swift:
+  `FizzyError.usage`; Kotlin: `FizzyException.Usage`; Rust: `Error::usage`), raised
+  before any request. Each other value is escaped: Ruby, Swift, Kotlin, TypeScript and Rust
+  keep only RFC 3986's unreserved characters (`A-Z a-z 0-9 - . _ ~`) raw; Go uses
+  `url.PathEscape`, which also keeps sub-delimiters such as `!` and `*` raw. An ID that
+  is already one segment (every ID Fizzy issues) is sent as before.
+- **Go.** `Client.ForAccount` panics on `.` and `..` as it did on an empty ID.
+- **TypeScript.** `createFizzyClient({ accountId })` and `forAccount` escape the account
+  ID, and throw `FizzyError` (`usage`) for `""`, `.` or `..`. `accountId: ""` used
+  to mean no account; omit the option instead. A `baseUrl` you pass is used as written.
+- **Kotlin.** `forAccount` also refuses `.` and `..` with `IllegalArgumentException`,
+  as it refuses a blank ID.
+- **Rust.** `for_account` now accepts an ID carrying `/`, `?`, `#`, `%` or whitespace
+  and escapes it, where it refused one; it still refuses `""`, `.` and `..`.
+
 ## Cancellation, construction and cookies (executor follow-ups)
 
 - **TypeScript.** A `client.raw` call's `signal` reaches an app executor as
