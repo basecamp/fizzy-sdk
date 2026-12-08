@@ -515,5 +515,42 @@
     "tags": [
       "uploads"
     ]
+  },
+  {
+    "name": "UploadsUpload fails without a PUT when the create answers 204",
+    "description": "A create with no body names no storage URL, so nothing is sent to storage and the call fails.",
+    "operation": "UploadsUpload",
+    "method": "POST",
+    "path": "/{accountId}/rails/active_storage/direct_uploads",
+    "pathParams": {
+      "accountId": "999"
+    },
+    "requestBody": {
+      "filename": "logo.png",
+      "contentType": "image/png",
+      "data": "hello upload"
+    },
+    "mockResponses": [
+      {
+        "status": 204
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 1
+      },
+      {
+        "type": "foreignRequestCount",
+        "expected": 0
+      },
+      {
+        "type": "errorMessageAbsent",
+        "expected": "active_storage/disk"
+      }
+    ],
+    "tags": [
+      "uploads"
+    ]
   }
 ]
