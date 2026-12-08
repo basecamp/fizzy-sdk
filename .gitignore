@@ -46,7 +46,9 @@ conformance/runner/rust/target/
 
 # Kotlin
 .gradle/
+kotlin/.kotlin/
 kotlin/sdk/build/
+kotlin/cio/build/
 kotlin/generator/build/
 kotlin/conformance/build/
 build/

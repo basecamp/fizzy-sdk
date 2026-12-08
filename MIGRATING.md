@@ -8,6 +8,34 @@ you upgrade, not after.
 
 # Unreleased
 
+## Kotlin: the CIO engine is a separate artifact
+
+`com.basecamp:fizzy-sdk` no longer depends on Ktor's CIO engine. It depends on the Ktor
+client API only, so an Android app that uses OkHttp no longer gets a second engine beside
+its own. The engine moved to a new artifact, `com.basecamp:fizzy-sdk-cio`, published with
+every release at the same version.
+
+Code that builds a `FizzyClient`, a `DefaultExecutor` or a `MagicLinkFlow` without
+`engine`, `httpClient` or `executor` now needs an engine on the classpath. Without one it
+fails when the client is built, with an `IllegalStateException` naming the fix, where
+before it worked. Pick one:
+
+| You have | Change |
+|---|---|
+| A JVM app relying on the bundled engine | `implementation("com.basecamp:fizzy-sdk-cio:VERSION")` in place of `fizzy-sdk` (Maven: `fizzy-sdk-cio-jvm`) |
+| An app with its own Ktor engine | nothing, or set `engine = OkHttp.create { ... }` to say which one |
+| An app passing `engine`, `httpClient` or `executor` | nothing |
+
+The SDK also no longer depends on `ktor-client-content-negotiation` or
+`ktor-serialization-kotlinx-json`, which it never used. Code of yours that used them
+through the SDK must declare them itself.
+
+The SDK now asks for kotlinx.serialization 1.12.0 (it asked for 1.13.0) and Ktor 3.6.1,
+its tested floors, and depends on the `io.ktor:ktor-bom` platform at that floor. An app's
+own versions at or above those win; an app upgrading Ktor past the floor declares
+`platform("io.ktor:ktor-bom:<version>")` at its own version so the modules move together.
+Its classes are Java 17 bytecode whatever JDK builds them.
+
 ## Request executor
 
 A client can now send every request through an app's **request executor**

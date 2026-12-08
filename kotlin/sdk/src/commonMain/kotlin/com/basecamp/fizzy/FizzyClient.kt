@@ -1,6 +1,7 @@
 package com.basecamp.fizzy
 
 import com.basecamp.fizzy.http.FizzyHttpClient
+import com.basecamp.fizzy.http.defaultHttpClient
 import com.basecamp.fizzy.http.materializerClient
 import io.ktor.client.*
 import io.ktor.client.engine.*
@@ -207,7 +208,7 @@ class FizzyClient internal constructor(
         httpClient = if (executor != null) materializerClient() else externalHttpClient?.let(::wrapCallersClient) ?: if (engine != null) {
             HttpClient(engine) { configureClient() }
         } else {
-            HttpClient { configureClient() }
+            defaultHttpClient { configureClient() }
         },
         authStrategy = authStrategy,
         config = config,

@@ -1,3 +1,6 @@
+import java.util.zip.ZipFile
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
 plugins {
     alias(libs.plugins.kotlin.multiplatform)
     alias(libs.plugins.kotlin.serialization)
@@ -8,18 +11,32 @@ group = "com.basecamp"
 version = "0.3.0"
 
 kotlin {
-    jvm()
+    jvm {
+        // Java 17 bytecode whatever JDK runs the build: a consumer cannot
+        // inline code compiled for a newer target than its own, and Android
+        // builds commonly target 17.
+        compilerOptions {
+            jvmTarget.set(JvmTarget.JVM_17)
+        }
+    }
 
     sourceSets {
         commonMain.dependencies {
+            // The Ktor client API only, and no engine (see checkNoBundledEngine
+            // below): an Android app brings OkHttp, a JVM app brings CIO through
+            // fizzy-sdk-cio (kotlin/cio) or any other Ktor engine.
             api(libs.ktor.client.core)
-            implementation(libs.ktor.client.content.negotiation)
-            implementation(libs.ktor.serialization.kotlinx.json)
+            // Ktor's modules don't align with each other: without this, an app
+            // on an older Ktor resolves ktor-client-core to ours and keeps its
+            // own engine (ktor-client-okhttp) at its older version, a mixed
+            // Ktor. The BOM's constraints raise every io.ktor module in the
+            // app's graph to at least our version: a shared floor, not an
+            // alignment above it (an app upgrading Ktor brings its own BOM,
+            // as the README says). kotlinx.serialization and
+            // coroutines align through their own BOMs already.
+            api(project.dependencies.platform(libs.ktor.bom))
             api(libs.kotlinx.serialization.json)
             implementation(libs.kotlinx.coroutines.core)
-        }
-        jvmMain.dependencies {
-            implementation(libs.ktor.client.cio)
         }
         commonTest.dependencies {
             implementation(kotlin("test"))
@@ -28,12 +45,69 @@ kotlin {
         }
         jvmTest.dependencies {
             implementation(libs.junit.jupiter)
+            // A real engine for the tests that need a socket
+            // (TransportErrorProjectionJvmTest, the executor conformance
+            // suite's loopback). Test-only: the published artifact carries
+            // none, and jvmTestNoEngine below runs without it.
+            implementation(libs.ktor.client.cio)
         }
     }
 }
 
 tasks.withType<Test> {
     useJUnitPlatform()
+}
+
+tasks.withType<JavaCompile>().configureEach {
+    options.release.set(17)
+}
+
+// The tests that need a classpath with no Ktor engine on it, which jvmTest
+// cannot give them: it carries CIO for the socket tests.
+val noEngineTests = "com.basecamp.fizzy.NoBundledEngineTest"
+
+tasks.named<Test>("jvmTest") {
+    filter { excludeTestsMatching(noEngineTests) }
+}
+
+// Runs NoBundledEngineTest on jvmTest's classpath less the CIO engine, which is
+// what a consumer of fizzy-sdk alone has. The test first asserts Ktor's own
+// engine lookup finds nothing, so an engine reaching this classpath some other
+// way fails it rather than letting it pass for the wrong reason.
+val jvmTestNoEngine = tasks.register<Test>("jvmTestNoEngine") {
+    description = "Runs the no-engine tests on a classpath without a Ktor engine."
+    group = "verification"
+    val jvmTest = tasks.named<Test>("jvmTest").get()
+    testClassesDirs = jvmTest.testClassesDirs
+    classpath = jvmTest.classpath.filter { !it.name.startsWith("ktor-client-cio") }
+    filter { includeTestsMatching(noEngineTests) }
+}
+
+// fizzy-sdk must reach its consumers without a Ktor engine, so an Android app
+// on OkHttp doesn't carry CIO as a second HTTP stack beside it. This reads what
+// the published JVM variant would put on a consumer's runtime classpath and
+// fails if any jar on it registers an engine, by the same service entry Ktor
+// looks up, so it holds for an engine of any name, arriving by any path.
+val checkNoBundledEngine = tasks.register("checkNoBundledEngine") {
+    description = "Fails if the SDK's JVM runtime classpath carries a Ktor engine."
+    group = "verification"
+    val runtime = configurations.named("jvmRuntimeClasspath")
+    inputs.files(runtime)
+    doLast {
+        val engines = runtime.get().files.filter { jar ->
+            jar.isFile && ZipFile(jar).use {
+                it.getEntry("META-INF/services/io.ktor.client.HttpClientEngineContainer") != null
+            }
+        }
+        check(engines.isEmpty()) {
+            "fizzy-sdk's runtime classpath carries a Ktor engine: ${engines.map { it.name }}. " +
+                "Engines belong in fizzy-sdk-cio (kotlin/cio) or the application."
+        }
+    }
+}
+
+tasks.named("check") {
+    dependsOn(jvmTestNoEngine, checkNoBundledEngine)
 }
 
 publishing {
