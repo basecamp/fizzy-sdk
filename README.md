@@ -9,7 +9,7 @@ Official multi-language SDK for the [Fizzy](https://fizzy.do) API.
 ```go
 import "github.com/basecamp/fizzy-sdk/go/pkg/fizzy"
 
-client := fizzy.NewClient(cfg, fizzy.NewStaticTokenProvider(token))
+client := fizzy.NewClient(cfg, &fizzy.StaticTokenProvider{Token: token})
 account := client.ForAccount("12345")
 
 boards, _, err := account.Boards().List(ctx, "")
@@ -42,9 +42,8 @@ const more = page.next ? await account.boards.listPage({ continuation: page.next
 require "fizzy"
 
 client = Fizzy.client(access_token: "tok_...")
-account = client.for_account("12345")
 
-boards = account.boards.list
+boards = client.boards.list(account_id: "12345")
 ```
 
 One page at a time (`Fizzy::Page`; an empty `continuation:` reads the first page):
@@ -61,9 +60,8 @@ later = client.boards.list_page(account_id: "12345", continuation: page.next) if
 import Fizzy
 
 let client = FizzyClient(accessToken: "tok_...", userAgent: "MyApp/1.0")
-let account = client.forAccount("12345")
 
-let boards = try await account.boards.list()
+let boards = try await client.boards.list(accountId: "12345")
 
 // One page at a time: `next` is a plain String? to persist and pass back
 // (nil or "" reads the first page).
@@ -76,6 +74,9 @@ if let next = page.next {
 ### Kotlin
 
 ```kotlin
+import com.basecamp.fizzy.FizzyClient
+import com.basecamp.fizzy.generated.boards
+
 val client = FizzyClient {
     accessToken("tok_...")
 }
@@ -672,7 +673,7 @@ END
 | Ruby | `Fizzy::Client.new(config:, executor:)` | any object with `call(request)` | `Fizzy::DefaultExecutor` | `Fizzy::ExecutorConformance.run(executor)` |
 | Swift | `FizzyClient(..., executor:)` | `RequestExecutor` | `DefaultExecutor` | `ExecutorConformance.run(executor)` (product `FizzyExecutorConformance`) |
 | Kotlin | `FizzyClient { executor = ... }` | `fun interface RequestExecutor` | `DefaultExecutor { }` | `com.basecamp.fizzy.testing.ExecutorConformance.check { baseUrl -> executor }` |
-| Rust | `Client::builder(config).executor(e).build()` | `RequestExecutor` | `DefaultExecutor` | `fizzy_sdk::executor_conformance::run(executor)` |
+| Rust | `Client::builder(config).executor(e).build()` | `RequestExecutor` | `DefaultExecutor` | `fizzy_sdk::executor_conformance::run(executor)` (feature `executor-conformance`) |
 
 **The conformance suite** is shipped in each SDK so an app can check its own executor
 against the contract. Its cases: a request is sent as given; statuses pass through;
