@@ -814,6 +814,31 @@ func TestUploadRefusesABadSourceBeforeAnyRequest(t *testing.T) {
 	}
 }
 
+// A source that yields a different length on the PUT than it hashed is a
+// usage error after one attempt, never a network error each retry repeats.
+// (Same-length drift is caught by the storage service's Content-MD5 check.)
+func TestUploadSourceChangedLengthAfterTheHash(t *testing.T) {
+	for name, later := range map[string]string{"shorter": "hello", "longer": "hello upload and more"} {
+		t.Run(name, func(t *testing.T) {
+			s := newUpServer(t)
+			var opens atomic.Int32
+			source := StreamBody("", 12, func() (io.ReadCloser, error) {
+				if opens.Add(1) == 1 {
+					return io.NopCloser(strings.NewReader("hello upload")), nil
+				}
+				return io.NopCloser(strings.NewReader(later)), nil
+			})
+			_, err := upAccount(s, WithMaxRetries(4)).Uploads().Upload(context.Background(), source, pngOpts())
+			if e := asError(t, err); e.Code != CodeUsage || e.Retryable || !strings.Contains(e.Error(), "changed length") {
+				t.Errorf("error = %+v", e)
+			}
+			if n := opens.Load(); n != 2 {
+				t.Errorf("Open called %d times, want 2 (the hash and one PUT)", n)
+			}
+		})
+	}
+}
+
 func TestUploadedFileRichTextTag(t *testing.T) {
 	f := &UploadedFile{AttachableSGID: `a"b<c>&'`}
 	if got := f.RichTextTag(""); got != `<action-text-attachment sgid="a&quot;b&lt;c&gt;&amp;&#39;"></action-text-attachment>` {

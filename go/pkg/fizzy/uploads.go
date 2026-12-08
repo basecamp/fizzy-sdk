@@ -420,15 +420,19 @@ func (c *Client) putOnce(ctx context.Context, rt http.RoundTripper, target *url.
 	// early answer, a failure); progress from this attempt stops when it
 	// does, so a resend's reports start from zero and nothing reports after
 	// Upload returns.
-	var active atomic.Bool
+	var active, changed atomic.Bool
 	var last atomic.Int64
 	last.Store(-1)
 	active.Store(true)
 	defer active.Store(false)
 	open := func() (io.ReadCloser, error) {
 		rc, err := body.Reader()
-		if err != nil || onProgress == nil {
+		if err != nil {
 			return rc, err
+		}
+		rc = &sizeGuard{rc: rc, size: size, changed: &changed}
+		if onProgress == nil {
+			return rc, nil
 		}
 		return &progressReader{rc: rc, total: size, report: func(sent, total int64) {
 			if active.Load() {
@@ -469,6 +473,10 @@ func (c *Client) putOnce(ctx context.Context, rt http.RoundTripper, target *url.
 		if ctx.Err() != nil {
 			return 0, 0, lastSent, ctx.Err()
 		}
+		if changed.Load() {
+			// Not the network's doing, and a resend would read it again.
+			return 0, 0, lastSent, ErrUsage("the upload's source changed length after it was hashed; its bytes must stay the same until Upload returns")
+		}
 		// The transport's text can carry the URL; only its classification
 		// survives.
 		stand, _ := classifyFailure(err)
@@ -490,6 +498,31 @@ func (c *Client) putOnce(ctx context.Context, rt http.RoundTripper, target *url.
 	}
 	return resp.StatusCode, parseRetryAfter(resp.Header.Get("Retry-After")), lastSent, storageStatusError(resp.StatusCode, resp.Header.Get("X-Request-Id"))
 }
+
+// errSourceChanged is a sizeGuard's read error.
+var errSourceChanged = errors.New("fizzy: upload source changed length after it was hashed")
+
+// sizeGuard fails a read once its source yields more or fewer bytes than were
+// hashed, and records that it did, so a source that changed is reported as
+// such, not as a network error that every retry repeats.
+type sizeGuard struct {
+	rc      io.ReadCloser
+	size    int64
+	n       int64
+	changed *atomic.Bool
+}
+
+func (g *sizeGuard) Read(p []byte) (int, error) {
+	n, err := g.rc.Read(p)
+	g.n += int64(n)
+	if g.n > g.size || (errors.Is(err, io.EOF) && g.n != g.size) {
+		g.changed.Store(true)
+		return n, errSourceChanged
+	}
+	return n, err
+}
+
+func (g *sizeGuard) Close() error { return g.rc.Close() }
 
 // storageStatusError maps a refused storage PUT with the SDK's status-to-code
 // mapping, a message that names no URL, and the upload hints.
