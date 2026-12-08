@@ -14,8 +14,19 @@ extension TestCase {
     /// The SDK request options a case asks for; empty when it declares none.
     var sdkRequestOptions: RequestOptions {
         guard let fixture = requestOptions else { return RequestOptions() }
-        let options = RequestOptions(headers: fixture.headers ?? [:])
-        return fixture.probe.map { options.with(ProbeKey.self, $0) } ?? options
+        var options = RequestOptions(headers: fixture.headers ?? [:])
+        if let probe = fixture.probe { options = options.with(ProbeKey.self, probe) }
+        // The SDK-owned cache policy, under the SDK's own key. The schema's
+        // enum names three values; anything else is the default policy.
+        if let policy = fixture.cachePolicy {
+            let value: CachePolicy = switch policy {
+            case "cache-only": .cacheOnly
+            case "network-only": .networkOnly
+            default: .default
+            }
+            options = options.with(CachePolicy.Key.self, value)
+        }
+        return options
     }
 }
 

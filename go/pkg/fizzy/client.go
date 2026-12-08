@@ -46,6 +46,11 @@ type Client struct {
 	// a MagicLinkFlow's client, which signs in before there is a session.
 	skipAuth bool
 
+	// credentials records every header the auth strategy has set, so the
+	// ETag cache's key covers each credential a request carries
+	// (basecamp-sdk SPEC §17 "Cache Key").
+	credentials *credentialNames
+
 	// Account-independent services
 	accessTokensMu sync.Mutex
 	accessTokens   *AccessTokensService
@@ -163,6 +168,7 @@ func NewClient(cfg *Config, tokenProvider TokenProvider, opts ...ClientOption) *
 		logger:        slog.New(discardHandler{}),
 		hooks:         NoopHooks{},
 		httpOpts:      DefaultHTTPOptions(),
+		credentials:   &credentialNames{},
 	}
 
 	for _, opt := range opts {
@@ -204,6 +210,7 @@ func NewClient(cfg *Config, tokenProvider TokenProvider, opts ...ClientOption) *
 			if len(via) >= 10 {
 				return fmt.Errorf("stopped after 10 redirects")
 			}
+			noteRedirect(req)
 			dropStoreValidator(req, via)
 			return nil
 		},
@@ -563,38 +570,52 @@ func (c *Client) singleRequest(ctx context.Context, method, url string, body any
 		return c.mapResponse(method, url, req, resp, "", nil)
 	}
 
-	if err := c.authStrategy.Authenticate(ctx, req); err != nil {
+	if err := c.authenticate(ctx, req); err != nil {
 		return nil, err
 	}
 	c.setDescriptiveHeaders(req)
 
-	// The caller's headers go after the SDK's own (the request is on the API
-	// origin: requireAPIOrigin above).
+	// The cache policy's directive (basecamp-sdk SPEC §13 "Cache Policy and
+	// Reactive Reads"), then the caller's headers after the SDK's own (the
+	// request is on the API origin: requireAPIOrigin above), so a caller's
+	// Cache-Control replaces the directive.
+	setCachePolicyHeader(req)
 	if callerHdr != nil {
 		setCallerHeaders(req, callerHdr)
 	}
 
-	// Add ETag for cached GET requests
-	// The entry is read once, as one snapshot: the ETag sent and the body and
-	// page headers a 304 restores all come from the same cached response.
-	// A call carrying caller headers turns the cache aside entirely (no
-	// lookup, no validator, nothing stored): a caller If-None-Match and its
-	// 304 are the caller's.
-	var cacheKey string
-	var cached *CacheEntry
-	if method == "GET" && c.cache != nil && callerHdr == nil {
-		cacheKey = c.cache.Key(url, "", requestCredential(req))
-		cached = c.cache.Get(cacheKey)
-		if cached != nil && cached.ETag != "" {
-			req = withStoreValidator(req, cached.ETag)
-			c.logger.Debug("cache conditional request", "etag", cached.ETag)
+	// Make a cached GET conditional (conditionalGET). A cache-only read is
+	// answered from the store, or is a miss, without sending anything.
+	cacheKey, cached := c.conditionalGET(req, callerHdr != nil, nil)
+	if cacheKey != "" && cached != nil && cachePolicyOf(req) != CachePolicyCacheOnly {
+		req = withStoreValidator(req, cached.ETag)
+		c.logger.Debug("cache conditional request", "etag", cached.ETag)
+	}
+	if c.cache != nil && cachePolicyOf(req) == CachePolicyCacheOnly {
+		// A call already cancelled is answered with that, not the store's
+		// entry or its miss.
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
+		if !cached.answerable() {
+			return nil, errCacheMiss()
+		}
+		c.logger.Debug("cache-only hit")
+		return &Response{
+			Data:        cached.Body,
+			StatusCode:  http.StatusOK,
+			Headers:     cached.header(),
+			FromCache:   true,
+			requestURL:  url,
+			answeredURL: cached.URL,
+		}, nil
 	}
 
 	// The log line never carries the query: a continuation's can hold a token.
 	logURL := projectURL(url, !isProjectedRequest(ctx))
 	c.logger.Debug("http request", "method", method, "url", logURL, "attempt", attempt)
 
+	req = watchRedirects(req)
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		var refused *crossOriginRedirectError
@@ -629,6 +650,12 @@ func (c *Client) mapResponse(method, url string, req *http.Request, resp *http.R
 
 	requestID := resp.Header.Get("X-Request-Id")
 
+	// The credential no longer reads the entry, or the resource is gone
+	// (basecamp-sdk SPEC §17).
+	if cacheKey != "" && evictingStatus(resp.StatusCode) {
+		_ = c.cache.remove(cacheKey)
+	}
+
 	switch resp.StatusCode {
 	case http.StatusNotModified: // 304
 		// Only a 304 for the URL the entry was stored under answers from it:
@@ -639,7 +666,7 @@ func (c *Client) mapResponse(method, url string, req *http.Request, resp *http.R
 			// entry the request revalidated (the 304's own win), and store the
 			// merge back over that entry only, so a later 304 restores the latest
 			// continuation without rolling back a newer response stored meanwhile.
-			headers, entry := revalidated(cached, resp.Header)
+			headers, entry := revalidated(cached, resp.Header, url)
 			_ = c.cache.revalidate(cacheKey, cached, entry)
 			return &Response{
 				Data:        cached.Body,
@@ -665,7 +692,7 @@ func (c *Client) mapResponse(method, url string, req *http.Request, resp *http.R
 		// Cache GET responses with ETag
 		if method == "GET" && cacheKey != "" && answeredAtRequestURL(req, resp) {
 			if etag := resp.Header.Get("ETag"); etag != "" {
-				_ = c.cache.Put(cacheKey, newCacheEntry(etag, respBody, resp.Header))
+				_ = c.cache.Put(cacheKey, newCacheEntry(etag, respBody, resp.Header, url))
 				c.logger.Debug("cache stored", "etag", etag)
 			}
 		}
@@ -756,14 +783,51 @@ func (c *Client) mapResponse(method, url string, req *http.Request, resp *http.R
 	}
 }
 
-// requestCredential is the credential header the outgoing request carries, so
-// a cache entry is keyed to whoever it was fetched for: Authorization when set
-// (BearerAuth), else Cookie (CookieAuth's session_token).
-func requestCredential(req *http.Request) string {
-	if auth := req.Header.Get("Authorization"); auth != "" {
-		return auth
+// authenticate runs the client's AuthStrategy on req and records the headers
+// it set, so the ETag cache keys on them beside Authorization and Cookie.
+func (c *Client) authenticate(ctx context.Context, req *http.Request) error {
+	before := req.Header.Clone()
+	if err := c.authStrategy.Authenticate(ctx, req); err != nil {
+		return err
 	}
-	return strings.Join(req.Header.Values("Cookie"), "; ")
+	c.credentials.record(before, req.Header)
+	return nil
+}
+
+// conditionalGET is the ETag cache's part in a request (basecamp-sdk SPEC §13
+// "Cache Policy and Reactive Reads", §17 "Cache Algorithm"). It returns the
+// cache key, empty when the cache steps aside, and the stored entry, read once
+// as one snapshot (nil when there is none), so the validator sent and the
+// body and page headers a 304 restores come from the same response. The
+// caller sends the entry's validator, unless the policy is cache-only.
+//
+//   - Only GETs, and only with a cache configured.
+//   - Not a call carrying any caller header (callerSet), conditional headers
+//     included: a caller If-None-Match and its 304 are the caller's. The
+//     cache policy's directive is the SDK's, not the caller's.
+//   - The key is the URL and the credentials the SDK sees on the request
+//     when it builds it: Authorization, Cookie, and any other header the
+//     auth strategy has set, each by name and value (basecamp-sdk SPEC §17;
+//     a header added below the SDK, by a RoundTripper, is not among them).
+//     Under the default executor, handed is the header set it was handed,
+//     and every name in it is keyed too (credentialNames.identity); nil on
+//     the default stack. A request carrying no credential gives the cache
+//     nothing to tell callers apart by, and is not stored.
+func (c *Client) conditionalGET(req *http.Request, callerSet bool, handed http.Header) (string, *CacheEntry) {
+	if c.cache == nil || req.Method != http.MethodGet || callerSet ||
+		req.Header.Get("If-None-Match") != "" || req.Header.Get("If-Modified-Since") != "" {
+		return "", nil
+	}
+	if c.credentials.identity(req.Header, nil) == "" {
+		return "", nil
+	}
+	identity := c.credentials.identity(req.Header, handed)
+	key := c.cache.Key(req.URL.String(), "", identity) // the URL already includes the account
+	cached := c.cache.Get(key)
+	if cached != nil && cached.ETag == "" {
+		cached = nil
+	}
+	return key, cached
 }
 
 func (c *Client) buildURL(path string) (string, error) {

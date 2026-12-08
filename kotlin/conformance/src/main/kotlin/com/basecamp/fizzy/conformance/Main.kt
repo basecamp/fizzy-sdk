@@ -53,6 +53,12 @@ data class TestCase(
 data class RequestOptionsFixture(
     val headers: Map<String, String> = emptyMap(),
     val probe: String? = null,
+    /**
+     * The SDK-owned cache policy (basecamp-sdk SPEC §13 "Cache Policy and
+     * Reactive Reads"): "default", "cache-only" or "network-only", set under
+     * [CachePolicy.Key].
+     */
+    val cachePolicy: String? = null,
 )
 
 /**
@@ -85,7 +91,15 @@ private var requestOptionsForwarded = false
 private fun requestOptionsOf(tc: TestCase): RequestOptions {
     requestOptionsForwarded = true
     val fixture = tc.requestOptions ?: return RequestOptions.Default
-    val options = RequestOptions(headers = fixture.headers)
+    val options = RequestOptions(headers = fixture.headers).let { options ->
+        when (val policy = fixture.cachePolicy) {
+            null -> options
+            "default" -> options.with(CachePolicy.Key, CachePolicy.Default)
+            "cache-only" -> options.with(CachePolicy.Key, CachePolicy.CacheOnly)
+            "network-only" -> options.with(CachePolicy.Key, CachePolicy.NetworkOnly)
+            else -> throw FixtureError("unknown requestOptions.cachePolicy \"$policy\"")
+        }
+    }
     return fixture.probe?.let { options.with(PROBE_KEY, it) } ?: options
 }
 
@@ -1047,6 +1061,29 @@ fun checkAssertion(
             }
             if (!matches) {
                 println("    ASSERT FAIL [headerInjected]: request $requestIndex header \"$headerName\" expected \"$expected\", got \"$actual\"")
+                return AssertResult.FAIL
+            }
+            return AssertResult.PASS
+        }
+
+        "headerAbsent" -> {
+            // Trimmed, so "Cache-Control " cannot pass by naming no header the request carries.
+            val headerName = a.path?.trim()
+            if (headerName.isNullOrEmpty()) {
+                println("    ASSERT FAIL [headerAbsent]: no header named in path")
+                return AssertResult.FAIL
+            }
+            val requestIndex = a.index ?: 0
+            val record = records.getOrNull(requestIndex)
+            if (record == null) {
+                println("    ASSERT FAIL [headerAbsent]: no request recorded at index $requestIndex (${records.size} requests)")
+                return AssertResult.FAIL
+            }
+            // Ktor's Headers match names case-insensitively; Content-Type rides the body.
+            val isContentType = headerName.equals(HttpHeaders.ContentType, ignoreCase = true)
+            val actual = record.headers[headerName] ?: if (isContentType) record.contentType else null
+            if (actual != null) {
+                println("    ASSERT FAIL [headerAbsent]: request $requestIndex carried header \"$headerName\": \"$actual\"")
                 return AssertResult.FAIL
             }
             return AssertResult.PASS

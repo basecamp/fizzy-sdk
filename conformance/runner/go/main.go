@@ -50,13 +50,23 @@ type TestCase struct {
 }
 
 // RequestOptionsCase is a fixture's per-call request options (README,
-// "Request options"). Headers ride fizzy.WithRequestOptions; Probe rides the
+// "Request options"). Headers and CachePolicy ride fizzy.WithRequestOptions,
+// the policy under the SDK's own key (RequestOptions.CachePolicy); Probe rides the
 // call's context under a key this runner owns, and probeTransport (standing in
 // for an app's RoundTripper) reflects it into X-Conformance-Probe so the mock
 // server can see that it reached the transport.
 type RequestOptionsCase struct {
-	Headers map[string]string `json:"headers"`
-	Probe   string            `json:"probe"`
+	Headers     map[string]string `json:"headers"`
+	Probe       string            `json:"probe"`
+	CachePolicy string            `json:"cachePolicy"`
+}
+
+// cachePolicies maps a fixture's cachePolicy onto the SDK's values (basecamp-sdk
+// SPEC §13 "Cache Policy and Reactive Reads").
+var cachePolicies = map[string]fizzy.CachePolicy{
+	"default":      fizzy.CachePolicyDefault,
+	"cache-only":   fizzy.CachePolicyCacheOnly,
+	"network-only": fizzy.CachePolicyNetworkOnly,
 }
 
 type conformanceProbeKey struct{}
@@ -71,22 +81,34 @@ func (p probeTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return p.inner.RoundTrip(req)
 }
 
-// requestOptionsContext attaches a case's request options to ctx.
-func requestOptionsContext(ctx context.Context, ro *RequestOptionsCase) context.Context {
+// requestOptionsContext attaches a case's request options to ctx, refusing a
+// cachePolicy the SDK has no value for.
+func requestOptionsContext(ctx context.Context, ro *RequestOptionsCase) (context.Context, error) {
 	if ro == nil {
-		return ctx
+		return ctx, nil
 	}
 	if ro.Probe != "" {
 		ctx = context.WithValue(ctx, conformanceProbeKey{}, ro.Probe)
 	}
-	if len(ro.Headers) > 0 {
-		h := http.Header{}
-		for k, v := range ro.Headers {
-			h[k] = []string{v} // as written: the SDK, not the runner, canonicalizes
+	var opts fizzy.RequestOptions
+	if ro.CachePolicy != "" {
+		policy, ok := cachePolicies[ro.CachePolicy]
+		if !ok {
+			return ctx, fmt.Errorf("requestOptions.cachePolicy %q is not one the Go runner maps", ro.CachePolicy)
 		}
-		ctx = fizzy.WithRequestOptions(ctx, fizzy.RequestOptions{Header: h})
+		opts.CachePolicy = policy
 	}
-	return ctx
+	if len(ro.Headers) > 0 {
+		opts.Header = http.Header{}
+		for k, v := range ro.Headers {
+			opts.Header[k] = []string{v} // as written: the SDK, not the runner, canonicalizes
+		}
+	}
+	// One RequestOptions: a second WithRequestOptions would replace the first.
+	if opts.Header != nil || ro.CachePolicy != "" {
+		ctx = fizzy.WithRequestOptions(ctx, opts)
+	}
+	return ctx, nil
 }
 
 // ConfigOverrides allows test cases to override client configuration.
@@ -610,7 +632,10 @@ func executeOperation(tc TestCase, serverURL string) *ExecResult {
 
 	client := fizzy.NewClient(cfg, tokenProvider, opts...)
 
-	ctx := requestOptionsContext(context.Background(), tc.RequestOptions)
+	ctx, err := requestOptionsContext(context.Background(), tc.RequestOptions)
+	if err != nil {
+		return &ExecResult{err: err}
+	}
 	path := expandPath(tc.Path, tc.PathParams)
 
 	// Append query params from fixture to path
@@ -1394,6 +1419,24 @@ func checkAssertion(tc TestCase, a Assertion, result *ExecResult, records []Requ
 		}
 		if actual := records[a.Index].Header.Get(a.Path); actual != expected {
 			fmt.Printf("    ASSERT FAIL [headerInjected]: expected %s=%q on request index %d, got %q\n", a.Path, expected, a.Index, actual)
+			return assertFail
+		}
+		return assertPass
+
+	case "headerAbsent":
+		// a.Path is the header name; http.Header canonicalizes it, so the
+		// match is case-insensitive. An empty name names no header, and its
+		// absence would pass whatever was sent: the fixture is malformed.
+		if strings.TrimSpace(a.Path) == "" {
+			fmt.Printf("    ASSERT FAIL [headerAbsent]: path must name a header\n")
+			return assertFail
+		}
+		if a.Index < 0 || a.Index >= len(records) {
+			fmt.Printf("    ASSERT FAIL [headerAbsent]: expected no %s on request index %d, but %d requests were recorded\n", a.Path, a.Index, len(records))
+			return assertFail
+		}
+		if values := records[a.Index].Header.Values(strings.TrimSpace(a.Path)); len(values) > 0 {
+			fmt.Printf("    ASSERT FAIL [headerAbsent]: expected no %s on request index %d, got %q\n", a.Path, a.Index, values)
 			return assertFail
 		}
 		return assertPass

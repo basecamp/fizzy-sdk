@@ -10,12 +10,12 @@ use fizzy_sdk::http::Method;
 use fizzy_sdk::models::{CreateBoardRequestContent, CreateDirectUploadRequestContent};
 use fizzy_sdk::routes::{Pagination, Route};
 use fizzy_sdk::{
-    AccountClient, Client, ClientBuilder, Config, Error, Page, RequestOptions, Response,
-    RetryOptions, StaticTokenProvider, routes,
+    AccountClient, CachePolicy, Client, ClientBuilder, Config, Error, Page, RequestOptions,
+    Response, RetryOptions, StaticTokenProvider, routes,
 };
 use serde_json::Value;
 
-use crate::fixtures::TestCase;
+use crate::fixtures::{CachePolicyCase, TestCase};
 use crate::transport::{Intercept, Probe};
 
 pub type SdkError = Error;
@@ -293,8 +293,9 @@ async fn dispatch(client: &Client, case: &TestCase) -> Result<Outcome, Error> {
     Ok(outcome(&response))
 }
 
-/// The case's `requestOptions` as the SDK's: its headers, and the probe as an opaque value
-/// under the runner's own key. `None` when the case carries none.
+/// The case's `requestOptions` as the SDK's: its headers, the probe as an opaque value
+/// under the runner's own key, and the cache policy under the SDK's. `None` when the case
+/// carries none.
 fn request_options(case: &TestCase) -> Option<RequestOptions> {
     let given = case.request_options.as_ref()?;
     let mut options = RequestOptions::new();
@@ -303,6 +304,13 @@ fn request_options(case: &TestCase) -> Option<RequestOptions> {
     }
     if let Some(probe) = &given.probe {
         options = options.value(Probe(probe.clone()));
+    }
+    if let Some(policy) = given.cache_policy {
+        options = options.value(match policy {
+            CachePolicyCase::Default => CachePolicy::Default,
+            CachePolicyCase::CacheOnly => CachePolicy::CacheOnly,
+            CachePolicyCase::NetworkOnly => CachePolicy::NetworkOnly,
+        });
     }
     Some(options)
 }

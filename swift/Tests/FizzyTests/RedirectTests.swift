@@ -852,6 +852,94 @@ struct RedirectTests {
         #expect(second.body.isEmpty)
     }
 
+    /// /999/boards.json answers its first `hits` requests as the script says,
+    /// /999/away.json always redirects back to it: A -> B -> A.
+    static func roundTrip(_ answers: [Int: String], otherwise: String) throws -> Listener {
+        let hits = Hits()
+        return try Listener { head in
+            if head.hasPrefix("GET /999/away.json ") { return found("/999/boards.json") }
+            return answers[hits.next()] ?? otherwise
+        }
+    }
+
+    /// A cache miss from a client call or straight from the default executor.
+    static func expectCacheMiss(_ body: () async throws -> Void) async {
+        do {
+            try await body()
+            Issue.record("expected a cache miss")
+        } catch let error as FizzyError {
+            guard case .cacheMiss = error else { Issue.record("expected a cache miss, got \(error)"); return }
+        } catch let error as ExecutorError {
+            guard case .cacheMiss = error else { Issue.record("expected a cache miss, got \(error)"); return }
+        } catch {
+            Issue.record("expected a cache miss, got \(error)")
+        }
+    }
+
+    @Test("A chain back to the URL requested is a redirect: its ETagged 200 is not stored")
+    func aRoundTripRedirectIsNotStored() async throws {
+        let api = try Self.roundTrip([1: Self.found("/999/away.json")],
+                                     otherwise: Self.etagged(#"[{"id":"A"}]"#, link: "</999/boards.json?page=2>; rel=\"next\""))
+        defer { api.stop() }
+        let executor = DefaultExecutor(
+            accessToken: "secret", userAgent: "redirect-tests/1.0",
+            config: FizzyConfig(baseURL: api.origin, enableCache: true), transport: Self.uncachedTransport())
+
+        let first = try await executor.execute(Self.listRequest(api.origin))
+        #expect(first.status == 200)
+        #expect(api.requests.count == 3)
+
+        var cacheOnly = RequestOptions()
+        cacheOnly[CachePolicy.Key.self] = .cacheOnly
+        await Self.expectCacheMiss { _ = try await executor.execute(Self.listRequest(api.origin, options: cacheOnly)) }
+        #expect(api.requests.count == 3, "a cache-only read sends nothing")
+    }
+
+    @Test("A 304 at the end of a chain back to the URL requested is not answered from the store")
+    func aRoundTripRedirectsNotModifiedIsNotAnswered() async throws {
+        let api = try Self.roundTrip([
+            1: Self.etagged(#"[{"id":"A"}]"#, link: "</999/boards.json?page=2>; rel=\"next\""),
+            2: Self.found("/999/away.json"),
+        ], otherwise: "HTTP/1.1 304 Not Modified\r\nETag: \"1\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        defer { api.stop() }
+        let executor = DefaultExecutor(
+            accessToken: "secret", userAgent: "redirect-tests/1.0",
+            config: FizzyConfig(baseURL: api.origin, enableCache: true), transport: Self.uncachedTransport())
+        _ = try await executor.execute(Self.listRequest(api.origin))
+
+        let second = try await executor.execute(Self.listRequest(api.origin))
+        let requests = api.requests
+        try #require(requests.count == 4, "\(requests)")
+        #expect(Self.header("If-None-Match", in: requests[3]) == nil, "the hop back carries no SDK validator")
+        #expect(second.status == 304, "the 304 is passed on, not answered with the stored body")
+        #expect(second.body.isEmpty)
+    }
+
+    @Test("A walk's next page reached through a chain back to its own URL is not stored")
+    func aRoundTripRedirectOnANextPageIsNotStored() async throws {
+        let hits = Hits()
+        let api = try Listener { head in
+            if head.hasPrefix("GET /999/away.json ") { return Self.found("/999/boards.json?page=2") }
+            if head.hasPrefix("GET /999/boards.json?page=2 ") {
+                return hits.next() == 1 ? Self.found("/999/away.json") : Self.etagged("[\(Self.board)]", link: "</999/end>; rel=\"prev\"")
+            }
+            return Self.etagged("[\(Self.board)]", link: "</999/boards.json?page=2>; rel=\"next\"")
+        }
+        defer { api.stop() }
+        let client = FizzyClient(
+            tokenProvider: StaticTokenProvider("secret"), userAgent: "redirect-tests/1.0",
+            config: FizzyConfig(baseURL: api.origin, enableCache: true), transport: Self.uncachedTransport())
+        let boards = try await client.boards.list(accountId: "999")
+        #expect(boards.count == 2)
+        let sent = api.requests.count
+        #expect(sent == 4)
+
+        var cacheOnly = RequestOptions()
+        cacheOnly[CachePolicy.Key.self] = .cacheOnly
+        await Self.expectCacheMiss { _ = try await client.boards.list(accountId: "999", requestOptions: cacheOnly) }
+        #expect(api.requests.count == sent, "a cache-only walk sends nothing")
+    }
+
     @Test("Every hop after a 303 is a GET without the body's framing, through the default executor")
     func aRedirectChainAfterA303KeepsTheBodysFramingOff() async throws {
         let api = try Listener { head in

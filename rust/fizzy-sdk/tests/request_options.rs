@@ -26,7 +26,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 /// The application's own key: its transport reads it back.
 #[derive(Debug, Clone, PartialEq)]
-enum CachePolicy {
+enum AppPolicy {
     CacheThenNetwork,
 }
 
@@ -34,10 +34,10 @@ enum CachePolicy {
 #[derive(Debug, Clone, PartialEq)]
 enum Entry {
     Send,
-    WithOptions(Option<CachePolicy>),
+    WithOptions(Option<AppPolicy>),
 }
 
-const CARRIED: Entry = Entry::WithOptions(Some(CachePolicy::CacheThenNetwork));
+const CARRIED: Entry = Entry::WithOptions(Some(AppPolicy::CacheThenNetwork));
 
 /// An application transport over the shipped one: records each request's entry point and
 /// the value it carried, and can fail the first few requests as a network error would.
@@ -93,7 +93,7 @@ impl HttpClient for Shared {
             .seen
             .lock()
             .unwrap()
-            .push(Entry::WithOptions(options.get::<CachePolicy>().cloned()));
+            .push(Entry::WithOptions(options.get::<AppPolicy>().cloned()));
         self.forward(request).await
     }
 }
@@ -112,7 +112,7 @@ fn account(server: &MockServer, transport: &Shared) -> AccountClient {
 
 fn tagged() -> RequestOptions {
     RequestOptions::new()
-        .value(CachePolicy::CacheThenNetwork)
+        .value(AppPolicy::CacheThenNetwork)
         .header("X-Request-Tag", "tag-1")
 }
 
@@ -805,7 +805,7 @@ async fn the_caches_validator_stays_behind_on_a_redirect() {
     account.boards().get("1").await.unwrap();
     // A value alone leaves the cache in use: its validator goes to the URL it is for only.
     account
-        .with_request_options(RequestOptions::new().value(CachePolicy::CacheThenNetwork))
+        .with_request_options(RequestOptions::new().value(AppPolicy::CacheThenNetwork))
         .boards()
         .get("1")
         .await
@@ -903,7 +903,7 @@ async fn a_caller_conditional_get_is_its_own_and_the_cache_steps_aside() {
         .unwrap();
     // A value alone leaves the cache in use: the 304 is answered from the store.
     let cached = account
-        .with_request_options(RequestOptions::new().value(CachePolicy::CacheThenNetwork))
+        .with_request_options(RequestOptions::new().value(AppPolicy::CacheThenNetwork))
         .get("/boards/1")
         .await
         .unwrap();

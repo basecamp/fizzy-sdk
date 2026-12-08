@@ -9,13 +9,16 @@
  * retry attempt, each redirect hop, each page a walk follows, each page read)
  * reaches the transport bound to them, readable with {@link requestOptionsFor}.
  *
- * Only `headers`, `configure` and `signal` are interpreted. `values` is
- * never read, copied onto the request, logged or serialized.
+ * Only `headers`, `configure` and `signal` are interpreted, and of `values`
+ * only the SDK's own key, {@link CACHE_POLICY} (basecamp-sdk SPEC §13 "Cache
+ * Policy and Reactive Reads"). Every other value is never read, copied onto
+ * the request, logged or serialized.
  */
 
 import type { Middleware } from "openapi-fetch";
 import { FizzyError } from "./errors.js";
 import type { OperationInfo } from "./hooks.js";
+import { applyCachePolicyHeader } from "./cache/cache-policy.js";
 
 /**
  * Options attached to one SDK call and carried to the transport on every
@@ -36,7 +39,8 @@ export interface RequestOptions {
   /**
    * Opaque caller-keyed values the SDK never reads. Key them by a symbol (or
    * string) your own code owns, and read them back inside your `fetch` with
-   * {@link requestOptionsFor}.
+   * {@link requestOptionsFor}. The one exception is the SDK's own key,
+   * {@link CACHE_POLICY}, which sets the call's cache policy.
    */
   readonly values?: Readonly<Record<string | symbol, unknown>>;
   /**
@@ -121,6 +125,24 @@ const snapshots = new WeakSet<RequestOptions>();
  * call's headers.
  */
 const callSnapshots = new WeakMap<RequestOptions, Readonly<Record<string, string>>>();
+
+/**
+ * A call's snapshot with the value under `key` replaced: a new frozen
+ * snapshot carrying everything else the call's did (its headers as
+ * validated). Used to hand an executor the default cache policy on a
+ * request that is not a GET (basecamp-sdk SPEC §13).
+ */
+export function withCachePolicyValue(options: RequestOptions, key: symbol | string, policy: unknown): RequestOptions {
+  const base = snapshotRequestOptions(options)!;
+  const call: RequestOptions = Object.freeze({
+    ...base,
+    values: Object.freeze({ ...base.values, [key]: policy }),
+  });
+  snapshots.add(call);
+  const headers = callSnapshots.get(base);
+  if (headers) callSnapshots.set(call, headers);
+  return call;
+}
 
 /**
  * Validates a call's options and returns the one frozen per-call snapshot the
@@ -284,35 +306,6 @@ function changesRequest(options: RequestOptions | undefined): boolean {
 }
 
 /**
- * Decisions a client middleware defers until the call's options are known.
- * The client's own middleware (auth, hooks, cache) runs before the per-call
- * binder, so it cannot read the options it is deciding for; it registers
- * here, and the binder runs the decision once it has bound them, on the
- * request the binder was handed. A call no binder sees (a raw client call, a
- * call without options) never runs it, so the middleware's default must be
- * today's behaviour.
- *
- * Keyed by the call, not by a Request: a middleware added with
- * `client.use()` runs between the SDK's own and the binder and may hand on a
- * replacement (a clone, even), and the decision must still reach the request
- * actually sent. The key is the per-call `options` object openapi-fetch hands
- * every middleware of one call, which no middleware can replace.
- */
-const deferred = new WeakMap<object, (options: RequestOptions | undefined, request: Request) => void>();
-
-/**
- * Registers `decide` to run once the call's options are bound. `call` is the
- * `options` openapi-fetch passed the middleware; `decide` gets the request
- * the binder was handed, which is the one sent.
- */
-export function deferUntilOptions(
-  call: object,
-  decide: (options: RequestOptions | undefined, request: Request) => void,
-): void {
-  deferred.set(call, decide);
-}
-
-/**
  * The init a base entry point passes to a generated call closure: a
  * per-request middleware that runs after the client's own (auth, hooks,
  * cache, retry) and binds the final Request to the call's options, plus the
@@ -327,13 +320,10 @@ export function requestCallInit(
   // snapshotted (and validated) now, once, for every request the call makes.
   const call = snapshotRequestOptions(options);
   const binder: Middleware = {
-    onRequest({ request, options: fetchCall }) {
+    onRequest({ request }) {
       if (operation) operations.set(request, operation);
       if (!call) return undefined;
       bound.set(request, call);
-      const decide = deferred.get(fetchCall);
-      deferred.delete(fetchCall);
-      decide?.(call, request);
       return undefined;
     },
   };
@@ -412,6 +402,9 @@ export function applyRequestOptions(request: Request, options: RequestOptions | 
     );
   }
   const copy = retainSignalSources(new Request(request, { headers: new Headers(request.headers) }), request);
+  // The cache policy's Cache-Control, before the caller's headers so that a
+  // caller Cache-Control replaces it (basecamp-sdk SPEC §13 "No SDK store").
+  applyCachePolicyHeader(copy, call);
   const headers = callerHeaders(call);
   if (headers) {
     for (const [name, value] of Object.entries(headers)) copy.headers.set(name, value);

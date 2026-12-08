@@ -70,18 +70,32 @@ package final class HTTPClient: Sendable {
         }
         var headers: [String: String] = ["User-Agent": config.userAgent, "Accept": "application/json"]
         if let body { headers["Content-Type"] = body.contentType }
+        // The cache policy's directive (basecamp-sdk SPEC §13 "Order on each
+        // request"): after the SDK's descriptive headers, before the caller's,
+        // so a caller Cache-Control replaces it.
+        if method.uppercased() == "GET", let directive = requestOptions[CachePolicy.Key.self]?.directive {
+            headers["Cache-Control"] = directive
+        }
         for (name, value) in requestOptions.headers {
-            // Owned names were refused above, so nothing here collides with
-            // the SDK's; the loop keeps the set to one entry per name anyway.
+            // Owned names were refused above, so only Cache-Control can
+            // collide with the SDK's; one entry per name, whatever its case.
             if let existing = headers.keys.first(where: { $0.caseInsensitiveCompare(name) == .orderedSame }) {
                 headers[existing] = nil
             }
             headers[name] = value
         }
+        // The cache policy is a GET's (basecamp-sdk SPEC §13 "Cache Policy and
+        // Reactive Reads"): on any other method it reaches the executor as
+        // default, so a write called with cacheOnly is sent, not refused as a
+        // miss.
+        var options = requestOptions
+        if method.uppercased() != "GET", let policy = options[CachePolicy.Key.self], policy != .default {
+            options = options.with(CachePolicy.Key.self, .default)
+        }
         var request = ExecutorRequest(
             operation: operation, method: method, url: requestURL, headers: headers, body: body,
             idempotent: Self.idempotentMethods.contains(method.uppercased()) || idempotent,
-            requestOptions: requestOptions, kind: kind)
+            requestOptions: options, kind: kind)
         // The client's retry switch: with retries off, the policy handed to an
         // executor allows one attempt.
         if !config.enableRetry {
@@ -159,7 +173,12 @@ package final class HTTPClient: Sendable {
         } catch {
             let durationMs = Int((CFAbsoluteTimeGetCurrent() - startTime) * 1000)
             safeInvokeHooks { $0.onRequestEnd(info, result: RequestResult(statusCode: 0, durationMs: durationMs)) }
-            throw Self.mapExecutorError(error, onlyIfCached: FizzyError.carriesOnlyIfCached(request.headers))
+            // A cache-only GET whose directive a caller Cache-Control
+            // replaced still asked for a cache-only read.
+            throw Self.mapExecutorError(
+                error,
+                onlyIfCached: FizzyError.carriesOnlyIfCached(request.headers)
+                    || (request.method.uppercased() == "GET" && request.requestOptions[CachePolicy.Key.self] == .cacheOnly))
         }
         let durationMs = Int((CFAbsoluteTimeGetCurrent() - startTime) * 1000)
         safeInvokeHooks {
@@ -214,10 +233,14 @@ package final class HTTPClient: Sendable {
         headers?.keys.contains { identityAndValidatorHeaders.contains($0.lowercased()) } ?? false
     }
 
-    /// Whether a response came from the URL requested, not a redirect's
-    /// target: same origin, path and query. A response naming no URL (a
+    /// Whether a response came from the URL requested without any redirect:
+    /// no hop followed (`witness`, marked by `URLSessionTransport`), so a
+    /// chain that ends back at the URL requested (A -> B -> A) still counts as
+    /// redirected; and, for a transport that marks nothing, a final URL with
+    /// the request's origin, path and query. A response naming no URL (a
     /// custom transport's) is taken as unredirected.
-    static func isUnredirected(_ response: HTTPURLResponse, requestURL: URL) -> Bool {
+    static func isUnredirected(_ response: HTTPURLResponse, requestURL: URL, witness: RequestOptions.RedirectWitness?) -> Bool {
+        if witness?.followed == true { return false }
         guard let final = response.url else { return true }
         guard let a = URLComponents(url: final, resolvingAgainstBaseURL: true),
               let b = URLComponents(url: requestURL, resolvingAgainstBaseURL: true) else { return false }
@@ -226,18 +249,106 @@ package final class HTTPClient: Sendable {
             && a.percentEncodedQuery == b.percentEncodedQuery
     }
 
-    /// The ETag cache's key for a read: the URL and a hash of the credential
-    /// the auth strategy put on the request, `Authorization`, else `Cookie`
-    /// (CookieAuth's session), as Go's `Cache.Key` hashes the request's
-    /// credential. Two identities reading one URL never share an entry, so one
-    /// never sends the other's validator or is answered with its body. The
+    /// The ETag cache's key for a read (basecamp-sdk SPEC §17 "Cache Key"):
+    /// the URL and a hash of every credential the SDK sees on the request when
+    /// it builds it, each by name and value: `Authorization`, `Cookie`
+    /// (CookieAuth's session) and any other header the client's auth strategy
+    /// set (`authHeaderNames`, recorded by `authenticate`). A credential
+    /// added below the SDK (a URLSession or transport layer, or an executor
+    /// wrapper setting a header the strategy never set) is outside the key. Two
+    /// identities reading one URL never share an entry, so one never sends
+    /// the other's validator or is answered with its body, and a bearer
+    /// identity and a cookie identity never collide even on equal values. The
     /// URL already names the account. No credential leaves the key as the URL.
-    static func cacheKey(url: String, credentialOf request: URLRequest) -> String {
-        let credential = [request.value(forHTTPHeaderField: "Authorization"), request.value(forHTTPHeaderField: "Cookie")]
-            .compactMap { $0 }.first { !$0.isEmpty }
-        guard let credential else { return url }
-        let digest = SHA256.hash(data: Data(credential.utf8))
-        return url + " " + digest.prefix(8).map { String(format: "%02x", $0) }.joined()
+    static func cacheKey(url: String, credentialsOf request: URLRequest, authHeaderNames: Set<String>) -> String {
+        let names = authHeaderNames.union(["authorization", "cookie"]).sorted()
+        let credentials = names.compactMap { name in
+            request.value(forHTTPHeaderField: name).map { name + ":" + $0 }
+        }
+        guard !credentials.isEmpty else { return url }
+        let digest = SHA256.hash(data: Data(credentials.joined(separator: "\n").utf8))
+        return url + " " + digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Statuses that remove an entry (basecamp-sdk SPEC §13 "Stale on
+    /// error"): the server refused the resource, so a later cache-only read
+    /// must miss rather than resurrect it. A retryable failure (a 503) keeps it.
+    static let evictingStatuses: Set<Int> = [401, 403, 404, 410]
+
+    /// The cache policy in HTTP's terms (basecamp-sdk SPEC §13 "Cache Policy
+    /// and Reactive Reads"): on a GET, `cacheOnly` is `Cache-Control:
+    /// only-if-cached` and `networkOnly` is `no-cache`, set before the
+    /// caller's headers so a caller `Cache-Control` replaces it.
+    static func applyCachePolicy(method: String, requestOptions: RequestOptions, to request: inout URLRequest) {
+        guard method.uppercased() == "GET",
+              let directive = requestOptions[CachePolicy.Key.self]?.directive else { return }
+        request.setValue(directive, forHTTPHeaderField: "Cache-Control")
+    }
+
+    /// A cache-only GET under a client with a store (basecamp-sdk SPEC §13):
+    /// the entry as a 200, or a cache miss, nothing sent and no hook fired.
+    /// When the store steps aside for the call (`storeKey` nil) it is a miss,
+    /// after `configure` has run and been checked as it would be before a send.
+    private func cacheOnlyAnswer(
+        storeKey: String?, request: URLRequest, requestOptions: RequestOptions
+    ) throws -> (Data, HTTPURLResponse) {
+        // Nothing is sent, so nothing else would notice a cancellation that
+        // already happened: it wins over the stored answer and the miss.
+        try Task.checkCancellation()
+        guard let storeKey else {
+            _ = try requestOptions.configured(request)
+            throw FizzyError.cacheMiss(message: FizzyError.cacheMissMessage(httpStatus: nil), httpStatus: nil)
+        }
+        guard let entry = cache?.entry(for: storeKey), let url = request.url else {
+            throw FizzyError.cacheMiss(message: FizzyError.cacheMissMessage(httpStatus: nil), httpStatus: nil)
+        }
+        var headers = ["Content-Type": "application/json"]
+        for (name, value) in entry.headers { headers[name] = value }
+        let response = HTTPURLResponse(
+            url: entry.url ?? url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: headers)!
+        return (entry.data, response)
+    }
+
+    /// Stores a GET's 200 that carries an ETag, with its body headers and the
+    /// URL it came from; removes the entry on a refusal. Only an answer from
+    /// the URL requested is stored: a redirect's target is another resource.
+    private func storeOrEvict(
+        _ response: HTTPURLResponse, _ data: Data, key: String, unredirected: Bool
+    ) {
+        guard let cache else { return }
+        if response.statusCode == 200, unredirected, let etag = response.value(forHTTPHeaderField: "ETag") {
+            var bodyHeaders: [String: String] = [:]
+            for name in Self.cachedBodyHeaders {
+                if let value = response.value(forHTTPHeaderField: name) {
+                    bodyHeaders[name] = value
+                }
+            }
+            cache.store(key: key, data: data, etag: etag, headers: bodyHeaders, responseURL: response.url)
+        } else if Self.evictingStatuses.contains(response.statusCode) {
+            cache.remove(key)
+        }
+    }
+
+    /// A 304 answered from `entry`, the snapshot whose validator was sent:
+    /// the 304's headers win, a body header it omits comes from the entry, and
+    /// the merge is stored back over that entry only.
+    private func notModifiedAnswer(
+        _ response: HTTPURLResponse, entry: ETagCache.Entry, key: String, cache: ETagCache, requestURL: URL
+    ) -> (Data, HTTPURLResponse) {
+        let cached = cache.revalidate(
+            key: key, snapshot: entry,
+            etag: response.value(forHTTPHeaderField: "ETag"),
+            headerNames: Self.cachedBodyHeaders, responseURL: response.url,
+            notModifiedValue: { response.value(forHTTPHeaderField: $0) })
+        var headerFields = response.allHeaderFields as? [String: String] ?? [:]
+        for (name, value) in cached.headers
+        where response.value(forHTTPHeaderField: name) == nil {
+            headerFields[name] = value
+        }
+        let synthetic = HTTPURLResponse(
+            url: response.url ?? cached.url ?? requestURL, statusCode: 200,
+            httpVersion: "HTTP/1.1", headerFields: headerFields)!
+        return (cached.data, synthetic)
     }
 
     /// Sets each header on the request, replacing any same-named value.
@@ -290,8 +401,9 @@ package final class HTTPClient: Sendable {
 
         // Set auth and standard headers. An ExecutorRequest's headers are the
         // complete set (the SDK's and the caller's), set below, after the
-        // ETag validator, so each goes out once.
-        try await authenticate(&request, skipAuth: skipAuth)
+        // ETag validator, so each goes out once. The names the auth strategy
+        // set are recorded for the ETag cache's key, across re-authentications.
+        var authHeaderNames = try await authenticate(&request, skipAuth: skipAuth)
         if headers == nil {
             request.setValue(config.userAgent, forHTTPHeaderField: "User-Agent")
             request.setValue("application/json", forHTTPHeaderField: "Accept")
@@ -318,8 +430,15 @@ package final class HTTPClient: Sendable {
         // its token may be another identity's.
         // Nor for a request sent without the client's auth: its entries
         // would be keyed by no credential, shared with any other such read.
-        let cache = !skipAuth && requestOptions.allowsETagCache && !Self.carriesIdentityOrValidator(headers)
+        let isGET = method.uppercased() == "GET"
+        let cache = isGET && !skipAuth && requestOptions.allowsETagCache && !Self.carriesIdentityOrValidator(headers)
             ? self.cache : nil
+
+        // The cache policy's directive goes on before the caller's headers
+        // (and an ExecutorRequest's set, which may carry it already), so a
+        // caller Cache-Control replaces it (basecamp-sdk SPEC §13 "Order on
+        // each request").
+        Self.applyCachePolicy(method: method, requestOptions: requestOptions, to: &request)
 
         // An ExecutorRequest's headers are the complete set, the SDK's and
         // the caller's, as built or as a wrapping executor left them: set
@@ -337,6 +456,18 @@ package final class HTTPClient: Sendable {
         // on the first, not only the names the caller's options carry.
         let callerHeaders = headers ?? requestOptions.headers
 
+        // With a store, a cache-only GET never reaches the network
+        // (basecamp-sdk SPEC §13 "Cache Policy and Reactive Reads"): it is
+        // answered from the store, or is a cache miss, never retried, and
+        // always a miss when the store steps aside for this call.
+        if isGET, self.cache != nil, requestOptions[CachePolicy.Key.self] == .cacheOnly {
+            var keyed = request
+            Self.setHeaders(callerHeaders, on: &keyed)
+            let storeKey = cache != nil
+                ? Self.cacheKey(url: url, credentialsOf: keyed, authHeaderNames: authHeaderNames) : nil
+            return try cacheOnlyAnswer(storeKey: storeKey, request: keyed, requestOptions: requestOptions)
+        }
+
         // Retry loop
         let maxAttempts = max(config.enableRetry ? effectiveConfig.maxAttempts : 1, 1)
 
@@ -347,9 +478,15 @@ package final class HTTPClient: Sendable {
             // snapshot a 304 is answered from. Its validator goes on `request`
             // itself, the redirect base too, and is taken off again when this
             // identity has no entry, so an earlier attempt's never rides along.
-            let cacheKey = method == "GET" && cache != nil ? Self.cacheKey(url: url, credentialOf: request) : nil
+            // Keyed by the credentials the SDK built this attempt with.
+            var keyed = request
+            Self.setHeaders(callerHeaders, on: &keyed)
+            let cacheKey = cache != nil
+                ? Self.cacheKey(url: url, credentialsOf: keyed, authHeaderNames: authHeaderNames) : nil
             let revalidating = cacheKey.flatMap { cache?.entry(for: $0) }
             var transportOptions = requestOptions
+            let witness = RequestOptions.RedirectWitness()
+            transportOptions.redirectWitness = witness
             if cacheKey != nil {
                 if let revalidating, !revalidating.etag.isEmpty {
                     request.setValue(revalidating.etag, forHTTPHeaderField: "If-None-Match")
@@ -407,42 +544,20 @@ package final class HTTPClient: Sendable {
                 // without rolling back a newer response stored meanwhile.
                 // Only a 304 from the URL the entry is for answers from it: a
                 // redirect's target is another resource, whatever its ETag.
-                let unredirected = Self.isUnredirected(httpResponse, requestURL: requestURL)
+                let unredirected = Self.isUnredirected(httpResponse, requestURL: requestURL, witness: witness)
                 if httpResponse.statusCode == 304, let cache, let cacheKey, let revalidating,
                    !revalidating.etag.isEmpty, unredirected {
-                    let cached = cache.revalidate(
-                        key: cacheKey, snapshot: revalidating,
-                        etag: httpResponse.value(forHTTPHeaderField: "ETag"),
-                        headerNames: Self.cachedBodyHeaders,
-                        notModifiedValue: { httpResponse.value(forHTTPHeaderField: $0) })
                     safeInvokeHooks {
                         $0.onRequestEnd(info, result: RequestResult(
                             statusCode: 200, durationMs: durationMs, fromCache: true))
                     }
-                    var headerFields = httpResponse.allHeaderFields as? [String: String] ?? [:]
-                    for (name, value) in cached.headers
-                    where httpResponse.value(forHTTPHeaderField: name) == nil {
-                        headerFields[name] = value
-                    }
-                    let syntheticResponse = HTTPURLResponse(
-                        url: httpResponse.url ?? requestURL,
-                        statusCode: 200,
-                        httpVersion: "HTTP/1.1",
-                        headerFields: headerFields
-                    )!
-                    return (cached.data, syntheticResponse)
+                    return notModifiedAnswer(
+                        httpResponse, entry: revalidating, key: cacheKey, cache: cache, requestURL: requestURL)
                 }
 
-                // Cache successful GET responses with ETag
-                if method == "GET", httpResponse.statusCode == 200, unredirected,
-                   let cache, let cacheKey, let etag = httpResponse.value(forHTTPHeaderField: "ETag") {
-                    var bodyHeaders: [String: String] = [:]
-                    for name in Self.cachedBodyHeaders {
-                        if let value = httpResponse.value(forHTTPHeaderField: name) {
-                            bodyHeaders[name] = value
-                        }
-                    }
-                    cache.store(key: cacheKey, data: data, etag: etag, headers: bodyHeaders)
+                // Store a GET's 200 with an ETag; a refusal removes the entry.
+                if let cacheKey {
+                    storeOrEvict(httpResponse, data, key: cacheKey, unredirected: unredirected)
                 }
 
                 ended = true
@@ -542,7 +657,7 @@ package final class HTTPClient: Sendable {
             if let delaySeconds = statusRetryDelay {
                 try await Task.sleep(nanoseconds: UInt64(delaySeconds * 1_000_000_000))
                 // Re-authenticate for retry (e.g. refresh expired token)
-                try await authenticate(&request, skipAuth: skipAuth)
+                authHeaderNames.formUnion(try await authenticate(&request, skipAuth: skipAuth))
                 // A token provider that ignores cancellation must not let a
                 // new attempt start after it.
                 try Task.checkCancellation()
@@ -572,13 +687,41 @@ package final class HTTPClient: Sendable {
         request.httpMethod = "GET"
         request.timeoutInterval = config.timeoutInterval
 
-        try await authenticate(&request, skipAuth: skipAuth)
-        if let headers {
-            Self.setHeaders(headers, on: &request)
-        } else {
-            request.setValue(config.userAgent, forHTTPHeaderField: "User-Agent")
-            request.setValue("application/json", forHTTPHeaderField: "Accept")
-            requestOptions.applyHeaders(to: &request)
+        let authHeaderNames = try await authenticate(&request, skipAuth: skipAuth)
+        // The SDK's request, before the caller's headers: what a redirect hop
+        // is rebuilt from.
+        var sdkRequest = request
+        if headers == nil {
+            sdkRequest.setValue(config.userAgent, forHTTPHeaderField: "User-Agent")
+            sdkRequest.setValue("application/json", forHTTPHeaderField: "Accept")
+        }
+        // The call's cache policy rides every page (basecamp-sdk SPEC §13),
+        // before the caller's headers so a caller Cache-Control replaces it.
+        Self.applyCachePolicy(method: "GET", requestOptions: requestOptions, to: &sdkRequest)
+        let callerHeaders = headers ?? requestOptions.headers
+        request = sdkRequest
+        Self.setHeaders(callerHeaders, on: &request)
+
+        // A follow-up page goes through the store as the first page does,
+        // under the same rule (basecamp-sdk SPEC §13 "Cache Policy and
+        // Reactive Reads"): keyed by its URL and the credentials the SDK built it with,
+        // revalidated, stored, evicted on a refusal; a cache-only walk is
+        // answered page by page from it, or misses, sending nothing.
+        let usesStore = cache != nil && !skipAuth && requestOptions.allowsETagCache
+            && !Self.carriesIdentityOrValidator(headers)
+        let storeKey = usesStore
+            ? Self.cacheKey(url: url, credentialsOf: request, authHeaderNames: authHeaderNames) : nil
+        if cache != nil, requestOptions[CachePolicy.Key.self] == .cacheOnly {
+            return try cacheOnlyAnswer(storeKey: storeKey, request: request, requestOptions: requestOptions)
+        }
+        let revalidating = storeKey.flatMap { cache?.entry(for: $0) }
+        var transportOptions = requestOptions
+        let witness = RequestOptions.RedirectWitness()
+        transportOptions.redirectWitness = witness
+        if let revalidating, !revalidating.etag.isEmpty {
+            sdkRequest.setValue(revalidating.etag, forHTTPHeaderField: "If-None-Match")
+            request.setValue(revalidating.etag, forHTTPHeaderField: "If-None-Match")
+            transportOptions.dropsSDKValidatorOnRedirect = true
         }
 
         // Outside the do/catch: a configure that moved the origin is a usage
@@ -591,7 +734,7 @@ package final class HTTPClient: Sendable {
         do {
             (data, response) = try await transport.data(
                 for: outgoing,
-                requestOptions: requestOptions.redirecting(from: request, callerHeaders: headers ?? requestOptions.headers))
+                requestOptions: transportOptions.redirecting(from: sdkRequest, callerHeaders: callerHeaders))
         } catch {
             // A follow-up page's URL carries the server's query; the failure
             // propagates as the caller has always seen it, projected.
@@ -613,6 +756,15 @@ package final class HTTPClient: Sendable {
             throw FizzyError.cacheMiss(message: FizzyError.cacheMissMessage(httpStatus: 504), httpStatus: 504)
         }
 
+        if let storeKey, let cache {
+            let unredirected = Self.isUnredirected(httpResponse, requestURL: requestURL, witness: witness)
+            if httpResponse.statusCode == 304, let revalidating, !revalidating.etag.isEmpty, unredirected {
+                return notModifiedAnswer(
+                    httpResponse, entry: revalidating, key: storeKey, cache: cache, requestURL: requestURL)
+            }
+            storeOrEvict(httpResponse, data, key: storeKey, unredirected: unredirected)
+        }
+
         return (data, httpResponse)
     }
 
@@ -621,12 +773,23 @@ package final class HTTPClient: Sendable {
     /// call, so no token fetched or refreshed, and the cookie store kept out, so
     /// the request's own `Cookie` is the only one sent and a `Set-Cookie` in
     /// its answer is not stored for the app's later requests.
-    private func authenticate(_ request: inout URLRequest, skipAuth: Bool) async throws {
+    ///
+    /// Returns the lowercased names of the headers the strategy set or
+    /// changed: the credentials the ETag cache keys an entry by.
+    @discardableResult
+    private func authenticate(_ request: inout URLRequest, skipAuth: Bool) async throws -> Set<String> {
         if skipAuth {
             request.httpShouldHandleCookies = false
-        } else {
-            try await authStrategy.authenticate(&request)
+            return []
         }
+        let before = Self.lowercasedHeaders(request)
+        try await authStrategy.authenticate(&request)
+        let after = Self.lowercasedHeaders(request)
+        return Set(after.filter { before[$0.key] != $0.value }.keys)
+    }
+
+    private static func lowercasedHeaders(_ request: URLRequest) -> [String: String] {
+        Dictionary((request.allHTTPHeaderFields ?? [:]).map { ($0.key.lowercased(), $0.value) }) { _, last in last }
     }
 
     /// Credentials go only to the API origin, and never to a URL carrying

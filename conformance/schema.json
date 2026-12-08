@@ -30,6 +30,11 @@
             "type": "string",
             "minLength": 1,
             "description": "Opaque value the runner's probe transport reflects into X-Conformance-Probe."
+          },
+          "cachePolicy": {
+            "type": "string",
+            "enum": ["default", "cache-only", "network-only"],
+            "description": "The SDK-owned cache policy (basecamp-sdk SPEC §13 \"Cache Policy and Reactive Reads\"), set under each SDK's own key: Go RequestOptions.CachePolicy, TypeScript CACHE_POLICY, Ruby Fizzy::CachePolicy::KEY, Swift CachePolicy.Key, Kotlin CachePolicy.Key, Rust the CachePolicy value. Runners build the client without the ETag store, so a GET under cache-only or network-only carries Cache-Control: only-if-cached or no-cache, set before the caller's headers, and any other request carries neither."
           }
         },
         "$comment": "additionalProperties is false for the reason configOverrides gives: a stray key is silently ignored by every runner.",
@@ -94,17 +99,17 @@
                 "responseMeta",
                 "responseBody", "errorMessage", "headerInjected",
                 "requestScheme", "requestBodyField", "requestQueryParam",
-                "foreignRequestCount"
+                "foreignRequestCount", "headerAbsent"
               ]
             },
             "expected": {},
-            "path": { "type": "string", "description": "responseBody: the field of the SDK's decoded result, re-serialized to JSON, to compare with expected; dot-separated keys (creator.role), a number for an array index. Runners whose SDK has a native instant type compare an RFC 3339 expected string with the field as instants." },
+            "path": { "type": "string", "description": "responseBody: the field of the SDK's decoded result, re-serialized to JSON, to compare with expected; dot-separated keys (creator.role), a number for an array index. Runners whose SDK has a native instant type compare an RFC 3339 expected string with the field as instants. headerAbsent: the header name, matched case-insensitively; it passes when that request carried no such header." },
             "min": { "type": "integer" },
             "max": { "type": "integer", "description": "foreignRequestCount's upper bound, read when expected is absent." },
             "index": {
               "type": "integer",
               "minimum": 0,
-              "description": "requestPath and requestQueryParam: which recorded request to read, zero-based. Absent means the first."
+              "description": "requestPath, requestQueryParam, headerInjected and headerAbsent: which recorded request to read, zero-based. Absent means the first."
             }
           }
         }

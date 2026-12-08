@@ -5,11 +5,13 @@ import { fileURLToPath } from "url";
 import { setupServer } from "msw/node";
 import { http, HttpResponse } from "msw";
 import {
+  CACHE_POLICY,
   createFizzyClient,
   CookieAuth,
   FizzyError,
   requestOptionsFor,
   type FizzyClient,
+  type CachePolicy,
   type Page,
   type RequestOptions,
 } from "@37signals/fizzy";
@@ -63,11 +65,13 @@ interface TestCase {
   followNext?: number;
   /**
    * Per-call request options for this case's call: headers become caller
-   * headers, and probe travels as an opaque value under the runner's PROBE key.
+   * headers, probe travels as an opaque value under the runner's PROBE key,
+   * and cachePolicy under the SDK's own CACHE_POLICY key.
    */
   requestOptions?: {
     headers?: Record<string, string>;
     probe?: string;
+    cachePolicy?: CachePolicy;
   };
 }
 
@@ -95,9 +99,13 @@ function requestOptionsOf(tc: TestCase): RequestOptions | undefined {
   const ro = tc.requestOptions;
   if (!ro) return undefined;
   forwardedOptions.add(tc);
+  const values = {
+    ...(ro.probe !== undefined ? { [PROBE]: ro.probe } : {}),
+    ...(ro.cachePolicy !== undefined ? { [CACHE_POLICY]: ro.cachePolicy } : {}),
+  };
   return {
     ...(ro.headers ? { headers: ro.headers } : {}),
-    ...(ro.probe !== undefined ? { values: { [PROBE]: ro.probe } } : {}),
+    ...(Reflect.ownKeys(values).length > 0 ? { values } : {}),
   };
 }
 
@@ -168,8 +176,9 @@ function resolveHeaders(headers: Record<string, string> | undefined): Record<str
 // ---------------------------------------------------------------------------
 
 // request_options.json pins that options reach every retry attempt, so the
-// SDK must retry there.
-const RETRY_ENABLED_FILES = new Set(["retry.json", "idempotency.json", "error-mapping.json", "status-codes.json", "request_options.json", "executor.json"]);
+// SDK must retry there; cache_policy.json pins that the policy's directive
+// does, and that a cache-only 504 is not retried.
+const RETRY_ENABLED_FILES = new Set(["retry.json", "idempotency.json", "error-mapping.json", "status-codes.json", "request_options.json", "executor.json", "cache_policy.json"]);
 
 /**
  * A case carrying configOverrides.maxRetries decides for itself and wins over
@@ -1038,6 +1047,16 @@ function checkAssertion(
       expect(log.headers.length, `headerInjected: no request at index ${index} (${log.headers.length} recorded)`).toBeGreaterThan(index);
       const actual = log.headers[index]![headerName.toLowerCase()];
       expect(actual, `headerInjected: expected ${headerName}="${expected}" on request ${index}`).toBe(expected);
+      break;
+    }
+
+    case "headerAbsent": {
+      const headerName = (assertion.path ?? "").trim();
+      expect(headerName, "headerAbsent needs a header name in path").not.toBe("");
+      const index = assertion.index ?? 0;
+      expect(log.headers.length, `headerAbsent: no request at index ${index} (${log.headers.length} recorded)`).toBeGreaterThan(index);
+      const actual = log.headers[index]![headerName.toLowerCase()];
+      expect(actual, `headerAbsent: expected no ${headerName} on request ${index}, got "${actual}"`).toBeUndefined();
       break;
     }
 

@@ -260,6 +260,15 @@ func evaluateAssertions(
                 return .fail("Expected header \(headerName)=\"\(expected)\" on the request, got \(actual.map { "\"\($0)\"" } ?? "nil")")
             }
 
+        case "headerAbsent":
+            // The request at `index` (default 0) carried no such header,
+            // its name matched case-insensitively; a nameless check fails.
+            if let failure = headerAbsentFailure(
+                name: assertion.fieldPath, index: assertion.index, requestCount: captured.count,
+                header: { captured[$0].header($1) }) {
+                return .fail(failure)
+            }
+
         case "requestPath":
             // The request at `index` (default 0, the initial request — not a
             // retry or a followed link). Exact, .json and all — the implicit

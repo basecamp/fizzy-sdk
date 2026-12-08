@@ -44,8 +44,9 @@ fun interface RequestExecutor {
 /**
  * One request, as the SDK built it (basecamp-sdk SPEC.md §13 "ExecutorRequest").
  *
- * [headers] carries User-Agent, Accept, Content-Type (when there is a body)
- * and the caller's validated headers. Never Authorization or the session
+ * [headers] carries User-Agent, Accept, Content-Type (when there is a body),
+ * the `Cache-Control` a GET's [CachePolicy] implies, and the caller's
+ * validated headers (a caller `Cache-Control` replacing the policy's). Never Authorization or the session
  * Cookie: the executor authenticates. The one exception is a request marked
  * [skipAuth] (a MagicLinkFlow's), whose Cookie, when present, is the flow's own
  * credential and is sent as given, with no other.
@@ -67,7 +68,12 @@ class ExecutorRequest(
     val body: RequestBody?,
     /** Whether resending after a lost answer is safe (an idempotent method, or the operation's idempotent trait). */
     val idempotent: Boolean,
-    /** The call's options, values untouched. */
+    /**
+     * The call's options, values untouched — save that a cache policy is a
+     * GET's: on any other method [CachePolicy.Key] carries
+     * [CachePolicy.Default]. Read [CachePolicy.Key] here for the call's cache
+     * policy (basecamp-sdk SPEC §13 "Cache Policy and Reactive Reads").
+     */
     val requestOptions: RequestOptions,
     /**
      * The operation's own retry policy, read-only: what the default stack

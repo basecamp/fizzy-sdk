@@ -11,12 +11,22 @@ import Foundation
 package final class ETagCache: Sendable {
     package static let defaultMaxEntries = 1000
 
-    /// One cached response: its ETag, body and the body-describing headers
-    /// (`Link`, `X-Total-Count`), always read and written together.
+    /// One cached response: its ETag, body, the body-describing headers
+    /// (`Link`, `X-Total-Count`) and the URL it finally came from, which a
+    /// stored relative `Link` resolves against (basecamp-sdk SPEC §13 "Cache
+    /// Policy and Reactive Reads"). Always read and written together.
     package struct Entry: Sendable, Equatable {
         package let etag: String
         package let data: Data
         package let headers: [String: String]
+        package let url: URL?
+
+        package init(etag: String, data: Data, headers: [String: String] = [:], url: URL? = nil) {
+            self.etag = etag
+            self.data = data
+            self.headers = headers
+            self.url = url
+        }
     }
 
     private let lock = NSLock()
@@ -51,9 +61,20 @@ package final class ETagCache: Sendable {
         }
     }
 
+    /// Removes the entry for a key, if any: the origin refused the resource
+    /// (basecamp-sdk SPEC §13 "Stale on error").
+    package func remove(_ key: String) {
+        lock.withLock {
+            if entries.removeValue(forKey: key) != nil {
+                insertionOrder.removeAll { $0 == key }
+            }
+        }
+    }
+
     /// Revalidates `snapshot`, the entry a conditional GET sent the ETag of,
     /// on its 304: each of `headerNames` takes the 304's value when it sent
-    /// one, else keeps the snapshot's; a non-empty ETag likewise. Returns the
+    /// one, else keeps the snapshot's; a non-empty ETag likewise, and the URL
+    /// the 304 answered from. Returns the
     /// merge, which answers the request. A merge that changed anything is
     /// stored back, so a later 304 restores the latest continuation rather
     /// than the first 200's, but only over the snapshot itself: an entry a
@@ -64,7 +85,7 @@ package final class ETagCache: Sendable {
     ///   (looked up case-insensitively by the caller), or nil.
     package func revalidate(
         key: String, snapshot: Entry, etag: String?, headerNames: [String],
-        notModifiedValue: (String) -> String?
+        responseURL: URL? = nil, notModifiedValue: (String) -> String?
     ) -> Entry {
         var headers: [String: String] = [:]
         for name in headerNames {
@@ -73,7 +94,8 @@ package final class ETagCache: Sendable {
             }
         }
         let freshETag = etag.flatMap { $0.isEmpty ? nil : $0 }
-        let merged = Entry(etag: freshETag ?? snapshot.etag, data: snapshot.data, headers: headers)
+        let merged = Entry(
+            etag: freshETag ?? snapshot.etag, data: snapshot.data, headers: headers, url: responseURL ?? snapshot.url)
         if merged != snapshot {
             lock.withLock {
                 if entries[key] == snapshot {
@@ -86,8 +108,11 @@ package final class ETagCache: Sendable {
 
     /// Stores a response with its ETag under a key, plus any headers that
     /// describe the body (`Link`, `X-Total-Count`) so a 304 that omits them
-    /// can still be read as the page it stands for.
-    package func store(key: String, data: Data, etag: String, headers: [String: String] = [:]) {
+    /// can still be read as the page it stands for, and the URL the response
+    /// finally came from.
+    package func store(
+        key: String, data: Data, etag: String, headers: [String: String] = [:], responseURL: URL? = nil
+    ) {
         lock.withLock {
             let isUpdate = entries[key] != nil
 
@@ -102,7 +127,7 @@ package final class ETagCache: Sendable {
                 insertionOrder.removeFirst()
             }
 
-            entries[key] = Entry(etag: etag, data: data, headers: headers)
+            entries[key] = Entry(etag: etag, data: data, headers: headers, url: responseURL)
             insertionOrder.append(key)
         }
     }

@@ -15,7 +15,40 @@
  */
 
 import { FizzyError } from "./errors.js";
-import { bindRequestOptions, requestOptionsFor, retainSignalSources } from "./request-options.js";
+import { bindRequestOptions, requestOptionsFor, retainSignalSources, withCachePolicyValue } from "./request-options.js";
+import { CACHE_POLICY, policyOf } from "./cache/cache-policy.js";
+
+/** Responses answering a request the SDK followed at least one redirect for. */
+const redirectedResponses = new WeakSet<Response>();
+
+/**
+ * Whether `response` answers a request the SDK followed a redirect for. The
+ * ETag store neither stores nor answers from such a response: it answers
+ * another URL than the one the entry is keyed on.
+ */
+export function wasRedirected(response: Response): boolean {
+  return redirectedResponses.has(response);
+}
+
+/** Requests carrying a validator the ETag store set (not one the caller sent). */
+const storeValidated = new WeakSet<Request>();
+
+/**
+ * Marks `request`'s If-None-Match as the ETag store's: it names the URL the
+ * entry was stored for, so a redirect drops it from the next hop. A caller's
+ * own validator is never marked, and follows the redirect.
+ */
+export function markStoreValidator(request: Request): void {
+  storeValidated.add(request);
+}
+
+/**
+ * Whether `request`'s If-None-Match is the ETag store's (see
+ * {@link markStoreValidator}). An unmarked one is the caller's own.
+ */
+export function hasStoreValidator(request: Request): boolean {
+  return storeValidated.has(request);
+}
 
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
@@ -50,7 +83,7 @@ export async function fetchOnOrigin(
 ): Promise<Response> {
   // Every request handed to the transport, each hop's included, carries the
   // call's options (requestOptionsFor), as the one the SDK built did.
-  const options = requestOptionsFor(input);
+  let options = requestOptionsFor(input);
   let request = input;
   for (let hops = 0; ; hops++) {
     // A 307 or 308 sends the body again, so keep a copy before this hop spends it,
@@ -64,7 +97,10 @@ export async function fetchOnOrigin(
       // done, and a fetch that failed may never read the outgoing one.
       if (replay && !replay.bodyUsed) void replay.body?.cancel().catch(() => {});
     }
-    if (outcome instanceof Response) return outcome;
+    if (outcome instanceof Response) {
+      if (hops > 0) redirectedResponses.add(outcome);
+      return outcome;
+    }
     request = outcome;
   }
 
@@ -118,6 +154,16 @@ export async function fetchOnOrigin(
     const toGet = status === 303 ? method !== "GET" && method !== "HEAD" : (status === 301 || status === 302) && method === "POST";
     const headers = new Headers(request.headers);
     if (toGet) for (const name of BODY_HEADERS) headers.delete(name);
+    // The ETag store's validator names the URL it was stored for, not this
+    // one: only that one is dropped. A caller's own If-None-Match (a raw
+    // call's, or one an executor request carries) follows the redirect.
+    if (storeValidated.has(request)) headers.delete("If-None-Match");
+    // The cache policy belongs to the call's method: a write turned into a GET
+    // by the redirect stays under default, so it asks for no cache directive
+    // (basecamp-sdk SPEC §13 "Cache Policy and Reactive Reads").
+    if (toGet && options && policyOf(options) !== "default") {
+      options = withCachePolicyValue(options, CACHE_POLICY, "default");
+    }
     const nextRequest = new Request(next, {
       method: toGet ? "GET" : request.method,
       headers,

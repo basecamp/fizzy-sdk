@@ -67,6 +67,7 @@ fn check(run: &Run, assertion: &Assertion) -> Result<(), String> {
         "responseBody" => check_response_body(run, assertion),
         "errorMessage" => check_error_message(run, assertion),
         "headerInjected" => check_header_injected(run, assertion),
+        "headerAbsent" => check_header_absent(run.recorded, assertion),
         "requestScheme" => check_request_scheme(run, assertion),
         "requestBodyField" => check_request_body_field(run, assertion),
         "requestQueryParam" => check_request_query_param(run, assertion),
@@ -480,6 +481,29 @@ fn check_header_injected(run: &Run, assertion: &Assertion) -> Result<(), String>
     }
 }
 
+/// A header the request at `index` (the first when absent) did not carry, its name matched
+/// in any case. A request that was never sent fails it: absence is only shown on one that
+/// went out.
+fn check_header_absent(recorded: &[RequestRecord], assertion: &Assertion) -> Result<(), String> {
+    if assertion.path.trim().is_empty() {
+        return Err("headerAbsent needs a header name in path".to_string());
+    }
+    let index = assertion.index.unwrap_or(0);
+    let record = recorded.get(index).ok_or_else(|| {
+        format!(
+            "expected a request at index {index}, got {} request(s)",
+            recorded.len()
+        )
+    })?;
+    match record.headers.get_all(assertion.path.trim()).iter().next() {
+        None => Ok(()),
+        Some(value) => Err(format!(
+            "header {:?} expected absent on request {index}, got {value:?}",
+            assertion.path
+        )),
+    }
+}
+
 /// The scheme of the origin the case configured, which is where the request logically
 /// went; the loopback mock only ever speaks plain HTTP, so the server's own scheme would
 /// fail every honest `https` assertion.
@@ -790,6 +814,49 @@ mod tests {
             json!({"type": "foreignRequestCount"}),
         ] {
             assert!(check_foreign_request_count(0, &assertion(bad)).is_err());
+        }
+    }
+
+    #[test]
+    fn header_absent_reads_the_indexed_request_in_any_case() {
+        let record = |headers: &[(&str, &str)]| {
+            let mut map = HeaderMap::new();
+            for (name, value) in headers {
+                map.insert(
+                    axum::http::HeaderName::from_bytes(name.as_bytes()).unwrap(),
+                    value.parse().unwrap(),
+                );
+            }
+            RequestRecord {
+                time: std::time::Instant::now(),
+                served_at: std::time::Instant::now(),
+                method: "GET".into(),
+                path: "/999/boards.json".into(),
+                query: Vec::new(),
+                body: bytes::Bytes::default(),
+                headers: map,
+            }
+        };
+        let assertion = |value: Value| -> Assertion { serde_json::from_value(value).unwrap() };
+        let recorded = [record(&[]), record(&[("cache-control", "no-cache")])];
+        let first = assertion(json!({"type": "headerAbsent", "path": "Cache-Control"}));
+        assert!(check_header_absent(&recorded, &first).is_ok());
+        for spelling in ["Cache-Control", "CACHE-CONTROL", "cache-control"] {
+            let second = assertion(json!({"type": "headerAbsent", "path": spelling, "index": 1}));
+            assert!(
+                check_header_absent(&recorded, &second).is_err(),
+                "{spelling}"
+            );
+        }
+        let missing =
+            assertion(json!({"type": "headerAbsent", "path": "Cache-Control", "index": 2}));
+        assert!(check_header_absent(&recorded, &missing).is_err());
+        for blank in ["", "  "] {
+            let nameless = assertion(json!({"type": "headerAbsent", "path": blank, "index": 1}));
+            assert!(
+                check_header_absent(&recorded, &nameless).is_err(),
+                "{blank:?}"
+            );
         }
     }
 

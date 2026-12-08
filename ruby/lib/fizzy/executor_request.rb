@@ -28,7 +28,10 @@ module Fizzy
   #   {RetryPolicy.once}. The default executor retries only a request marked
   #   +idempotent+ (false by default), whatever policy it carries.
   # - +request_options+: the call's {RequestOptions}, values untouched (an
-  #   empty RequestOptions when the call gave none).
+  #   empty RequestOptions when the call gave none), but for the cache
+  #   policy: on a request that is not a GET, a {CachePolicy::KEY} value
+  #   other than default is handed over as {CachePolicy::DEFAULT}
+  #   (basecamp-sdk SPEC §13 "Cache Policy and Reactive Reads").
   # - +skip_auth+: send without the client's auth strategy. Set by
   #   {MagicLinkFlow} on every request it builds: a sign-in is
   #   pre-authentication bootstrap, so the only credential it sends is its

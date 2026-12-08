@@ -60,7 +60,7 @@ class FizzyRequestOptionsTest < Minitest::Test
   end
 
   # A key the app owns: nothing else can collide with it.
-  CACHE_POLICY = Object.new.freeze
+  APP_KEY = Object.new.freeze
   SECRET_VALUE = "value-that-must-never-reach-the-wire"
   JSON_HEADERS = { "Content-Type" => "application/json" }.freeze
   BOARD = { "id" => "1", "name" => "B" }.freeze
@@ -90,7 +90,7 @@ class FizzyRequestOptionsTest < Minitest::Test
   end
 
   def options(**kwargs)
-    Fizzy::RequestOptions.new(values: { CACHE_POLICY => SECRET_VALUE }, headers: { "X-Request-Tag" => "tag" }, **kwargs)
+    Fizzy::RequestOptions.new(values: { APP_KEY => SECRET_VALUE }, headers: { "X-Request-Tag" => "tag" }, **kwargs)
   end
 
   def url(path) = "#{BASE}#{path}"
@@ -337,33 +337,33 @@ class FizzyRequestOptionsTest < Minitest::Test
 
   # An app middleware installed through the seam reads the values on every
   # retry attempt and every page, with the stock adapter left in place.
-  class CachePolicyMiddleware < Faraday::Middleware
+  class AppValuesMiddleware < Faraday::Middleware
     class << self
       attr_accessor :policies
     end
 
     def on_request(env)
       options = env.request.context&.[](Fizzy::RequestOptions::CONTEXT_KEY)
-      self.class.policies << [ env.url.to_s, options&.values&.[](CACHE_POLICY), env.request_headers["Authorization"] ]
+      self.class.policies << [ env.url.to_s, options&.values&.[](APP_KEY), env.request_headers["Authorization"] ]
     end
   end
 
   def test_a_middleware_installed_through_the_seam_reads_values_on_each_retry_and_page
-    CachePolicyMiddleware.policies = []
-    c = Fizzy::Client.new(config: @config, token_provider: provider, faraday: ->(conn) { conn.use CachePolicyMiddleware })
+    AppValuesMiddleware.policies = []
+    c = Fizzy::Client.new(config: @config, token_provider: provider, faraday: ->(conn) { conn.use AppValuesMiddleware })
     stub_request(:get, url("/1/boards.json"))
       .to_return({ status: 503 },
         { status: 200, body: [ BOARD ].to_json,
           headers: JSON_HEADERS.merge("Link" => "<#{BASE}/1/boards.json?page=2>; rel=\"next\"") })
     stub_request(:get, url("/1/boards.json?page=2")).to_return(status: 200, body: [ BOARD ].to_json, headers: JSON_HEADERS)
-    opts = Fizzy::RequestOptions.new(values: { CACHE_POLICY => :cache_then_network })
+    opts = Fizzy::RequestOptions.new(values: { APP_KEY => :tagged })
 
     c.boards.list(account_id: "1", request_options: opts).to_a
     c.boards.list(account_id: "1").first
 
-    seen = CachePolicyMiddleware.policies
+    seen = AppValuesMiddleware.policies
     assert_equal 4, seen.size
-    assert_equal [ :cache_then_network ] * 3, seen.first(3).map { |_, policy, _| policy }
+    assert_equal [ :tagged ] * 3, seen.first(3).map { |_, policy, _| policy }
     assert_equal url("/1/boards.json?page=2"), seen[2][0]
     assert_nil seen[3][1]
     seen.each { |_, _, auth| assert_equal "Bearer #{TOKEN}", auth }
