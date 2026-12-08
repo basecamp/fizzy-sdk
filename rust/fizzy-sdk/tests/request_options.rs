@@ -609,6 +609,132 @@ async fn a_callers_validator_and_configure_go_along_every_same_origin_redirect_h
 }
 
 #[tokio::test]
+async fn configure_transforms_each_redirect_hop_once_from_the_sdks_request() {
+    // A POST through a 307, a 308 and a 303: each hop is rebuilt from the SDK's own
+    // request and dressed afresh, so a configure that wraps the body and derives a
+    // header from the one it finds transforms each hop exactly once, never its own
+    // output from the hop before.
+    let server = MockServer::start().await;
+    for (from, status, to) in [
+        ("/999/boards.json", 307, "/999/a"),
+        ("/999/a", 308, "/999/b"),
+        ("/999/b", 303, "/999/c"),
+    ] {
+        Mock::given(method("POST"))
+            .and(path(from))
+            .respond_with(ResponseTemplate::new(status).insert_header("Location", to))
+            .mount(&server)
+            .await;
+    }
+    Mock::given(method("GET"))
+        .and(path("/999/c"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(board(1)))
+        .mount(&server)
+        .await;
+    let transport = Shared::new();
+    let entered = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&entered);
+    let options = RequestOptions::new()
+        .header("X-Hop-Mark", "m")
+        .configure(move |request| {
+            let mark = request
+                .headers()
+                .get("x-hop-mark")
+                .map(|value| value.to_str().unwrap().to_string());
+            let body = String::from_utf8(request.body().to_vec()).unwrap();
+            seen.lock()
+                .unwrap()
+                .push((request.method().to_string(), mark.clone(), body.clone()));
+            let derived = format!("{}+1", mark.unwrap_or_default());
+            request
+                .headers_mut()
+                .insert("x-hop-mark", derived.parse().unwrap());
+            if !body.is_empty() {
+                *request.body_mut() = Bytes::from(format!("<{body}>"));
+            }
+        });
+    let created = account(&server, &transport)
+        .with_request_options(options)
+        .boards()
+        .create(&CreateBoardRequestContent {
+            name: "B".to_string(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(created.id, "1");
+
+    let sdk_body = r#"{"name":"B"}"#;
+    let entered = entered.lock().unwrap().clone();
+    let expected_entered: Vec<_> = ["POST", "POST", "POST", "GET"]
+        .iter()
+        .map(|verb| {
+            let body = if *verb == "POST" { sdk_body } else { "" };
+            (verb.to_string(), Some("m".to_string()), body.to_string())
+        })
+        .collect();
+    assert_eq!(
+        entered, expected_entered,
+        "configure sees the SDK's request on every hop, never its own output"
+    );
+
+    let received = server.received_requests().await.unwrap();
+    let wire: Vec<_> = received
+        .iter()
+        .map(|request| {
+            let marks: Vec<_> = request
+                .headers
+                .get_all("x-hop-mark")
+                .iter()
+                .map(|value| value.to_str().unwrap().to_string())
+                .collect();
+            (
+                request.method.to_string(),
+                request.url.path().to_string(),
+                marks,
+                String::from_utf8(request.body.clone()).unwrap(),
+                request.headers.get("content-type").is_some(),
+            )
+        })
+        .collect();
+    let wrapped = format!("<{sdk_body}>");
+    assert_eq!(
+        wire,
+        vec![
+            (
+                "POST".into(),
+                "/999/boards.json".into(),
+                vec!["m+1".to_string()],
+                wrapped.clone(),
+                true
+            ),
+            (
+                "POST".into(),
+                "/999/a".into(),
+                vec!["m+1".to_string()],
+                wrapped.clone(),
+                true
+            ),
+            (
+                "POST".into(),
+                "/999/b".into(),
+                vec!["m+1".to_string()],
+                wrapped,
+                true
+            ),
+            (
+                "GET".into(),
+                "/999/c".into(),
+                vec!["m+1".to_string()],
+                String::new(),
+                false
+            ),
+        ],
+        "each hop transformed exactly once; the 303 hop a GET without body or Content-Type"
+    );
+}
+
+#[tokio::test]
 async fn configure_moves_a_redirect_hop_and_its_location_resolves_from_where_it_went() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
