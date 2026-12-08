@@ -24,12 +24,15 @@ struct RedirectTests {
         private let fd: Int32
         private let lock = NSLock()
         private var heads: [String] = []
+        private var payloads: [String] = []
         private var stopped = false
         private let finished = DispatchSemaphore(value: 0)
         private let respond: @Sendable (String) -> String
         let origin: String
 
         var requests: [String] { lock.withLock { heads } }
+        /// Each request's body, read to its Content-Length, in the order of `requests`.
+        var bodies: [String] { lock.withLock { payloads } }
         private var isStopped: Bool { lock.withLock { stopped } }
 
         init(respond: @escaping @Sendable (String) -> String) throws {
@@ -94,15 +97,28 @@ struct RedirectTests {
             #endif
             var received = Data()
             var buffer = [UInt8](repeating: 0, count: 65536)
-            var head: String?
-            while head == nil {
+            let separator = Data("\r\n\r\n".utf8)
+            var headEnd: Range<Data.Index>?
+            while headEnd == nil {
                 let count = recv(connection, &buffer, buffer.count, 0)
                 if count <= 0 { break }
                 received.append(contentsOf: buffer[0..<count])
-                if let text = String(data: received, encoding: .utf8), text.contains("\r\n\r\n") { head = text }
+                headEnd = received.range(of: separator)
             }
-            if let head {
-                lock.withLock { heads.append(head) }
+            if let headEnd, let head = String(data: received[..<headEnd.upperBound], encoding: .utf8) {
+                // The body is read to its Content-Length before the reply, so a
+                // request with one is answered, not reset.
+                let length = RedirectTests.header("Content-Length", in: head).flatMap { Int($0) } ?? 0
+                var body = Data(received[headEnd.upperBound...])
+                while body.count < length {
+                    let count = recv(connection, &buffer, buffer.count, 0)
+                    if count <= 0 { break }
+                    body.append(contentsOf: buffer[0..<count])
+                }
+                lock.withLock {
+                    heads.append(head)
+                    payloads.append(String(decoding: body, as: UTF8.self))
+                }
                 let reply = Array(respond(head).utf8)
                 var sent = 0
                 while sent < reply.count {
@@ -458,6 +474,204 @@ struct RedirectTests {
         #expect(requests.map { Self.header("X-Configured", in: $0) } == ["configured", "configured"])
     }
 
+    /// What a `configure` hook was handed, before it changed anything.
+    struct Handed: Equatable {
+        let method: String?
+        let body: String?
+        let hasBodyStream: Bool
+        let timeout: TimeInterval
+        let cachePolicy: URLRequest.CachePolicy
+        let headers: [String: String]
+
+        init(_ request: URLRequest) {
+            method = request.httpMethod
+            body = request.httpBody.map { String(decoding: $0, as: UTF8.self) }
+            hasBodyStream = request.httpBodyStream != nil
+            timeout = request.timeoutInterval
+            cachePolicy = request.cachePolicy
+            headers = request.allHTTPHeaderFields ?? [:]
+        }
+    }
+
+    final class HandedLog: @unchecked Sendable {
+        private let lock = NSLock()
+        private var entries: [Handed] = []
+        func record(_ request: URLRequest) { lock.withLock { entries.append(Handed(request)) } }
+        var all: [Handed] { lock.withLock { entries } }
+    }
+
+    /// A `configure` that rewrites the body and other request properties, as a
+    /// signing hook may: it appends to `httpBody`, so a hop that started from
+    /// the request as sent would carry the suffix twice.
+    static func bodyRewriting(_ log: HandedLog) -> RequestOptions {
+        RequestOptions { request in
+            log.record(request)
+            // Signed over the hop's own path, so the body on the wire names the hop it was built for.
+            if let body = request.httpBody { request.httpBody = body + Data("#signed \(request.url?.path ?? "")".utf8) }
+            request.timeoutInterval += 7
+            request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        }
+    }
+
+    static func redirect(_ status: Int, _ location: String) -> String {
+        "HTTP/1.1 \(status) Redirect\r\nLocation: \(location)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    }
+
+    /// A 307 or 308 keeps the method and the body. The hop is rebuilt from the
+    /// SDK's request, body included, so a `configure` that rewrites the body is
+    /// handed on the hop exactly what it was handed on the first request, and
+    /// the server receives the body rewritten once on each.
+    @Test("A 307 or 308 hop is rebuilt from the SDK's request, body and all", arguments: [307, 308])
+    func rebuildsABodyPreservingHop(status: Int) async throws {
+        let api = try Listener { head in
+            head.hasPrefix("POST /999/boards.json ") ? Self.redirect(status, "/999/boards/moved.json") : Self.ok(Self.board)
+        }
+        defer { api.stop() }
+
+        let log = HandedLog()
+        let client = FizzyClient(
+            auth: CookieAuth(sessionToken: "session-secret"),
+            userAgent: "redirect-tests/1.0",
+            config: FizzyConfig(baseURL: api.origin)
+        )
+        _ = try await client.boards.create(
+            accountId: "999", req: CreateBoardRequest(name: "Board"), requestOptions: Self.bodyRewriting(log))
+
+        let requests = api.requests
+        try #require(requests.count == 2, "\(requests)")
+        #expect(requests[1].hasPrefix("POST /999/boards/moved.json "))
+        let handed = log.all
+        try #require(handed.count == 2)
+        #expect(handed[0].body == #"{"name":"Board"}"#)
+        #expect(handed[1] == handed[0], "configure was handed \(handed[1]) on the hop, \(handed[0]) first")
+        #expect(api.bodies == [
+            #"{"name":"Board"}#signed /999/boards.json"#, #"{"name":"Board"}#signed /999/boards/moved.json"#,
+        ])
+        for (request, body) in zip(requests, api.bodies) {
+            #expect(Self.header("Content-Length", in: request) == String(body.utf8.count))
+            #expect(Self.header("Content-Type", in: request) == "application/json")
+            #expect(Self.header("Cookie", in: request) == "session_token=session-secret")
+        }
+    }
+
+    /// A 303 turns the hop to a GET with no body. The hop is still rebuilt from
+    /// the SDK's request, so the body and its `Content-Type` are dropped with the
+    /// method, and `configure` is handed the SDK's GET.
+    @Test("A 303 hop is a GET without the body or its Content-Type")
+    func dropsTheBodyOnASeeOtherHop() async throws {
+        let api = try Listener { head in
+            head.hasPrefix("POST /999/boards.json ") ? Self.redirect(303, "/999/boards/abc123") : Self.ok(Self.board)
+        }
+        defer { api.stop() }
+
+        let log = HandedLog()
+        let client = FizzyClient(
+            auth: CookieAuth(sessionToken: "session-secret"),
+            userAgent: "redirect-tests/1.0",
+            config: FizzyConfig(baseURL: api.origin)
+        )
+        _ = try await client.boards.create(
+            accountId: "999", req: CreateBoardRequest(name: "Board"), requestOptions: Self.bodyRewriting(log))
+
+        let requests = api.requests
+        try #require(requests.count == 2, "\(requests)")
+        #expect(requests[1].hasPrefix("GET /999/boards/abc123 "))
+        #expect(api.bodies == [#"{"name":"Board"}#signed /999/boards.json"#, ""])
+        #expect(Self.header("Content-Type", in: requests[1]) == nil)
+        #expect(Self.header("Content-Length", in: requests[1]).map { $0 == "0" } ?? true)
+        #expect(Self.header("Cookie", in: requests[1]) == "session_token=session-secret")
+        let handed = log.all
+        try #require(handed.count == 2)
+        #expect(handed[1].method == "GET")
+        #expect(handed[1].body == nil)
+        #expect(!handed[1].hasBodyStream)
+        #expect(handed[1].headers["Content-Type"] == nil)
+        // Everything else is the SDK's, as on the first request.
+        #expect(handed[1].timeout == handed[0].timeout)
+        #expect(handed[1].cachePolicy == handed[0].cachePolicy)
+    }
+
+    /// URLSession drops `Authorization` from the request it builds for a
+    /// redirect, even on the same origin. The hop is rebuilt from the SDK's
+    /// request, so a bearer client's credential rides a followed same-origin
+    /// hop as a cookie client's does, with request options or without.
+    @Test("A same-origin hop carries the bearer token", arguments: [false, true])
+    func carriesTheBearerTokenOnASameOriginHop(withOptions: Bool) async throws {
+        let api = try Listener { head in
+            head.hasPrefix("GET /999/boards/abc123 ") ? Self.found("/999/boards/moved") : Self.ok(Self.board)
+        }
+        defer { api.stop() }
+
+        let client = FizzyClient(
+            auth: BearerAuth(tokenProvider: StaticTokenProvider("bearer-secret")),
+            userAgent: "redirect-tests/1.0",
+            config: FizzyConfig(baseURL: api.origin)
+        )
+        let options = withOptions ? RequestOptions(headers: ["X-Trace": "caller-trace"]) : RequestOptions()
+        _ = try await client.boards.get(accountId: "999", boardId: "abc123", requestOptions: options)
+
+        let requests = api.requests
+        try #require(requests.count == 2, "\(requests)")
+        #expect(requests.map { Self.header("Authorization", in: $0) } == ["Bearer bearer-secret", "Bearer bearer-secret"])
+    }
+
+    /// A `configure` hook that puts `user:pass@` into the URL on paths ending `suffix`.
+    static func userinfoAdding(onPathEnding suffix: String) -> RequestOptions {
+        RequestOptions { request in
+            guard let url = request.url, url.path.hasSuffix(suffix),
+                  var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return }
+            components.user = "user"
+            components.password = "hunter2"
+            request.url = components.url
+        }
+    }
+
+    /// Same origin, but a user or password in the URL is a credential: refused
+    /// before the first request is sent, named by origin only.
+    @Test("A configure that puts userinfo in the URL is refused with nothing sent")
+    func refusesAConfigureAddingUserinfo() async throws {
+        let api = try Listener { _ in Self.ok(Self.board) }
+        defer { api.stop() }
+
+        let client = FizzyClient(
+            auth: CookieAuth(sessionToken: "session-secret"),
+            userAgent: "redirect-tests/1.0",
+            config: FizzyConfig(baseURL: api.origin)
+        )
+        let message = await Self.usageMessage {
+            _ = try await client.boards.get(
+                accountId: "999", boardId: "abc123", requestOptions: Self.userinfoAdding(onPathEnding: "/abc123"))
+        }
+
+        #expect(api.requests.isEmpty, "sent: \(api.requests)")
+        #expect(message == "RequestOptions.configure put credentials in the request's URL for \(api.origin)")
+        #expect(message?.contains("user") == false)
+        #expect(message?.contains("hunter2") == false)
+    }
+
+    /// The same guard on a redirect hop: the hop is not sent.
+    @Test("A configure that puts userinfo in a hop's URL is refused with the hop unsent")
+    func refusesAConfigureAddingUserinfoOnAHop() async throws {
+        let api = try Listener { head in
+            head.hasPrefix("GET /999/boards/abc123 ") ? Self.found("/999/boards/moved") : Self.ok(Self.board)
+        }
+        defer { api.stop() }
+
+        let client = FizzyClient(
+            auth: CookieAuth(sessionToken: "session-secret"),
+            userAgent: "redirect-tests/1.0",
+            config: FizzyConfig(baseURL: api.origin)
+        )
+        let message = await Self.usageMessage {
+            _ = try await client.boards.get(
+                accountId: "999", boardId: "abc123", requestOptions: Self.userinfoAdding(onPathEnding: "/moved"))
+        }
+
+        #expect(api.requests.count == 1, "followed: \(api.requests)")
+        #expect(message == "RequestOptions.configure put credentials in the request's URL for \(api.origin)")
+        #expect(message?.contains("hunter2") == false)
+    }
+
     @Test("A same-origin redirect carrying userinfo is refused, the userinfo unnamed")
     func refusesASameOriginRedirectCarryingCredentials() async throws {
         let api = try Listener { head in
@@ -545,5 +759,124 @@ struct RedirectTests {
         )
         let message = await Self.usageMessage { _ = try await client.boards.get(accountId: "999", boardId: "abc123") }
         #expect(message == "Redirect off the Fizzy origin to http://fizzy.do refused")
+    }
+
+    // MARK: - The ETag cache never answers a redirect's target with the first URL's entry
+
+    final class Hits: @unchecked Sendable {
+        private let lock = NSLock()
+        private var n = 0
+        func next() -> Int { lock.withLock { n += 1; return n } }
+    }
+
+    /// /999/boards.json answers once with A (ETag "1"), then redirects to
+    /// /999/moved.json, which also uses ETag "1" for its own body B and
+    /// answers that validator with 304.
+    static func cachedThenRedirected() throws -> Listener {
+        let hits = Hits()
+        return try Listener { head in
+            if head.hasPrefix("GET /999/moved.json ") {
+                if header("If-None-Match", in: head) == "\"1\"" {
+                    return "HTTP/1.1 304 Not Modified\r\nETag: \"1\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                }
+                return etagged(#"[{"id":"B"}]"#, link: "</999/moved.json?page=2>; rel=\"next\"")
+            }
+            return hits.next() == 1
+                ? etagged(#"[{"id":"A"}]"#, link: "</999/boards.json?page=2>; rel=\"next\"")
+                : found("/999/moved.json")
+        }
+    }
+
+    static func etagged(_ body: String, link: String) -> String {
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nETag: \"1\"\r\nCache-Control: no-store\r\nLink: \(link)\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
+    }
+
+    /// A session with no URLCache of its own, so only the SDK's ETag cache is
+    /// in play.
+    static func uncachedTransport() -> URLSessionTransport {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.urlCache = nil
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        return URLSessionTransport(session: URLSession(configuration: configuration))
+    }
+
+    static let listBoards = OperationInfo(service: "Boards", operation: "ListBoards", resourceType: "board", isMutation: false)
+
+    static func listRequest(_ origin: String, headers: [String: String] = [:], options: RequestOptions = .init()) -> ExecutorRequest {
+        ExecutorRequest(
+            operation: listBoards, method: "GET", url: URL(string: "\(origin)/999/boards.json")!,
+            headers: ["User-Agent": "redirect-tests/1.0", "Accept": "application/json"].merging(headers) { $1 },
+            idempotent: true, requestOptions: options,
+            retryPolicy: RetryConfig(maxAttempts: 1, baseDelayMs: 1, backoff: .constant, retryOn: []))
+    }
+
+    @Test("A redirected read sends no SDK validator for the first URL, and gets the target's body and Link")
+    func aRedirectedReadIsNotAnsweredFromTheFirstURLsEntry() async throws {
+        let api = try Self.cachedThenRedirected()
+        defer { api.stop() }
+        let executor = DefaultExecutor(
+            accessToken: "secret", userAgent: "redirect-tests/1.0",
+            config: FizzyConfig(baseURL: api.origin, enableCache: true), transport: Self.uncachedTransport())
+
+        let first = try await executor.execute(Self.listRequest(api.origin))
+        #expect(first.body == Data(#"[{"id":"A"}]"#.utf8))
+
+        let second = try await executor.execute(Self.listRequest(api.origin))
+        let requests = api.requests
+        #expect(requests.count == 3)
+        #expect(Self.header("If-None-Match", in: requests[1]) == "\"1\"", "the first URL is revalidated")
+        let hop = requests.last ?? ""
+        #expect(hop.hasPrefix("GET /999/moved.json "))
+        #expect(Self.header("If-None-Match", in: hop) == nil, "the hop carries no validator for the first URL's entry")
+        #expect(second.status == 200)
+        #expect(second.body == Data(#"[{"id":"B"}]"#.utf8), "the target's body, not the first URL's")
+        #expect(second.headers["Link"]?.contains("/999/moved.json?page=2") == true, "the target's Link")
+    }
+
+    @Test("A caller's validator still reaches a redirect's target", arguments: [false, true])
+    func aCallersValidatorStillReachesTheTarget(viaOptions: Bool) async throws {
+        let api = try Self.cachedThenRedirected()
+        defer { api.stop() }
+        let executor = DefaultExecutor(
+            accessToken: "secret", userAgent: "redirect-tests/1.0",
+            config: FizzyConfig(baseURL: api.origin, enableCache: true), transport: Self.uncachedTransport())
+        _ = try await executor.execute(Self.listRequest(api.origin))
+
+        let validator = ["If-None-Match": "\"1\""]
+        let second = try await executor.execute(Self.listRequest(
+            api.origin, headers: validator, options: viaOptions ? RequestOptions(headers: validator) : .init()))
+        let hop = api.requests.last ?? ""
+        #expect(hop.hasPrefix("GET /999/moved.json "))
+        #expect(Self.header("If-None-Match", in: hop) == "\"1\"", "the caller's validator goes to the target")
+        #expect(second.status == 304, "the target's 304 is the caller's answer")
+        #expect(second.body.isEmpty)
+    }
+
+    @Test("Every hop after a 303 is a GET without the body's framing, through the default executor")
+    func aRedirectChainAfterA303KeepsTheBodysFramingOff() async throws {
+        let api = try Listener { head in
+            if head.hasPrefix("POST /999/boards.json ") { return "HTTP/1.1 303 See Other\r\nLocation: /999/step\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" }
+            if head.hasPrefix("GET /999/step ") { return Self.found("/999/final") }
+            return Self.ok(Self.board)
+        }
+        defer { api.stop() }
+        let executor = DefaultExecutor(
+            accessToken: "secret", userAgent: "redirect-tests/1.0",
+            config: FizzyConfig(baseURL: api.origin), transport: Self.uncachedTransport())
+        let body = Data(#"{"board":{"name":"New"}}"#.utf8)
+        let response = try await executor.execute(ExecutorRequest(
+            operation: OperationInfo(service: "Boards", operation: "CreateBoard", resourceType: "board", isMutation: true),
+            method: "POST", url: URL(string: "\(api.origin)/999/boards.json")!,
+            headers: ["User-Agent": "redirect-tests/1.0", "Accept": "application/json", "Content-Type": "application/json"],
+            body: .data(body, contentType: "application/json"), idempotent: false))
+        #expect(response.status == 200)
+        let requests = api.requests
+        try #require(requests.count == 3, "\(requests)")
+        #expect(requests[1].hasPrefix("GET /999/step ") && requests[2].hasPrefix("GET /999/final "))
+        for hop in requests.dropFirst() {
+            #expect(Self.header("Content-Type", in: hop) == nil, "\(hop)")
+            #expect(Self.header("Content-Length", in: hop) == nil || Self.header("Content-Length", in: hop) == "0", "\(hop)")
+            #expect(Self.header("Authorization", in: hop) == "Bearer secret", "the SDK's credential rides each hop")
+        }
     }
 }

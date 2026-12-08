@@ -61,7 +61,9 @@ public struct ExecutorRequest: Sendable {
     /// a walk's follow-up page, which the default stack sends once, and when
     /// the client's `enableRetry` is off). The SDK never retries under an app
     /// executor; an executor that wants the SDK's retry behaviour honours this.
-    /// `DefaultExecutor` honours the whole of it.
+    /// `DefaultExecutor` honours the whole of it, except that it never sends a
+    /// request that is not `idempotent` more than once, whatever policy a
+    /// wrapper set here.
     public var retryPolicy: RetryConfig
 
     /// Which of the default stack's entry points this request is, so a

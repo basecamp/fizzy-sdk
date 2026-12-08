@@ -114,9 +114,15 @@ package final class HTTPClient: Sendable {
             if let body = request.body {
                 if case .data(let data) = body.source { bodyData = data } else { streamBody = body }
             }
+            // `retryPolicy` is public and mutable: a wrapper may hand over any
+            // policy. A request that is not safe to resend is sent once
+            // whatever it says, as the initializer's cap would have it.
+            let policy = request.idempotent ? request.retryPolicy : RetryConfig(
+                maxAttempts: 1, baseDelayMs: request.retryPolicy.baseDelayMs,
+                backoff: request.retryPolicy.backoff, retryOn: request.retryPolicy.retryOn)
             return try await performRequest(
                 method: request.method, url: url, body: bodyData, contentType: request.body?.contentType,
-                retryConfig: request.retryPolicy, requestOptions: request.requestOptions,
+                retryConfig: policy, requestOptions: request.requestOptions,
                 headers: request.headers, streamBody: streamBody)
         }
     }
@@ -197,6 +203,18 @@ package final class HTTPClient: Sendable {
         headers?.keys.contains { identityAndValidatorHeaders.contains($0.lowercased()) } ?? false
     }
 
+    /// Whether a response came from the URL requested, not a redirect's
+    /// target: same origin, path and query. A response naming no URL (a
+    /// custom transport's) is taken as unredirected.
+    static func isUnredirected(_ response: HTTPURLResponse, requestURL: URL) -> Bool {
+        guard let final = response.url else { return true }
+        guard let a = URLComponents(url: final, resolvingAgainstBaseURL: true),
+              let b = URLComponents(url: requestURL, resolvingAgainstBaseURL: true) else { return false }
+        return isSameOrigin(final.absoluteString, requestURL.absoluteString)
+            && a.percentEncodedPath == b.percentEncodedPath
+            && a.percentEncodedQuery == b.percentEncodedQuery
+    }
+
     /// Sets each header on the request, replacing any same-named value.
     private static func setHeaders(_ headers: [String: String], on request: inout URLRequest) {
         for (name, value) in headers {
@@ -266,8 +284,10 @@ package final class HTTPClient: Sendable {
         // store their answer for this client's next read.
         let cache = requestOptions.allowsETagCache && !Self.carriesIdentityOrValidator(headers) ? self.cache : nil
         let revalidating = method == "GET" ? cache?.entry(for: url) : nil
+        var transportOptions = requestOptions
         if let revalidating, !revalidating.etag.isEmpty {
             request.setValue(revalidating.etag, forHTTPHeaderField: "If-None-Match")
+            transportOptions.dropsSDKValidatorOnRedirect = true
         }
 
         // An ExecutorRequest's headers are the complete set, the SDK's and
@@ -323,7 +343,7 @@ package final class HTTPClient: Sendable {
             do {
                 let (data, response) = try await transport.data(
                     for: outgoing,
-                    requestOptions: requestOptions.redirecting(from: request, sent: outgoing, callerHeaders: callerHeaders))
+                    requestOptions: transportOptions.redirecting(from: request, callerHeaders: callerHeaders))
 
                 guard let httpResponse = response as? HTTPURLResponse else {
                     throw FizzyError.network(message: "Invalid response type", cause: nil)
@@ -338,8 +358,11 @@ package final class HTTPClient: Sendable {
                 // from the entry the request revalidated, and the merge is stored back
                 // only over that entry, so a later 304 restores the latest continuation
                 // without rolling back a newer response stored meanwhile.
+                // Only a 304 from the URL the entry is for answers from it: a
+                // redirect's target is another resource, whatever its ETag.
+                let unredirected = Self.isUnredirected(httpResponse, requestURL: requestURL)
                 if httpResponse.statusCode == 304, let cache, let revalidating,
-                   !revalidating.etag.isEmpty {
+                   !revalidating.etag.isEmpty, unredirected {
                     let cached = cache.revalidate(
                         url: url, snapshot: revalidating,
                         etag: httpResponse.value(forHTTPHeaderField: "ETag"),
@@ -364,7 +387,7 @@ package final class HTTPClient: Sendable {
                 }
 
                 // Cache successful GET responses with ETag
-                if method == "GET", httpResponse.statusCode == 200,
+                if method == "GET", httpResponse.statusCode == 200, unredirected,
                    let cache, let etag = httpResponse.value(forHTTPHeaderField: "ETag") {
                     var bodyHeaders: [String: String] = [:]
                     for name in Self.cachedBodyHeaders {
@@ -518,8 +541,7 @@ package final class HTTPClient: Sendable {
         do {
             (data, response) = try await transport.data(
                 for: outgoing,
-                requestOptions: requestOptions.redirecting(
-                    from: request, sent: outgoing, callerHeaders: headers ?? requestOptions.headers))
+                requestOptions: requestOptions.redirecting(from: request, callerHeaders: headers ?? requestOptions.headers))
         } catch {
             // A follow-up page's URL carries the server's query; the failure
             // propagates as the caller has always seen it, projected.
@@ -544,7 +566,8 @@ package final class HTTPClient: Sendable {
         return (data, httpResponse)
     }
 
-    /// Credentials go only to the API origin: an `ExecutorRequest` for any
+    /// Credentials go only to the API origin, and never to a URL carrying
+    /// userinfo: an `ExecutorRequest` for one, or for any
     /// other is refused as `usage` before the auth strategy runs or anything
     /// is sent. A wrapper can hand the default stack any URL, and this stack
     /// authenticates whatever it sends. Loopback is the one exception, as in
@@ -553,6 +576,14 @@ package final class HTTPClient: Sendable {
     /// API, so a local server on any port gets this stack's credential. The
     /// refusal names only the origin, since the path and query can be signed.
     private func refuseOffOrigin(_ url: URL) throws {
+        // A URL naming a user or password is refused first, on any origin:
+        // the transport can turn userinfo into credentials of its own. The
+        // refusal names neither, nor the path or query.
+        if carriesUserinfo(url.absoluteString) {
+            throw FizzyError.usage(
+                message: "The default executor refuses a URL carrying credentials (userinfo)",
+                hint: "Authenticate through the client's auth strategy, never the URL")
+        }
         if Self.isLoopback(url) || isSameOrigin(url.absoluteString, config.baseURL) { return }
         throw FizzyError.usage(
             message: "The default executor sends only API requests; \(Self.origin(of: url)) is not the configured base URL's origin",

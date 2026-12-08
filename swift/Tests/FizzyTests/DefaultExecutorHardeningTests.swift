@@ -242,4 +242,115 @@ struct DefaultExecutorHardeningTests {
         #expect(hooks.events == ["start 1", "end 1", "retry 1"])
         #expect(t.sent.count == 1)
     }
+
+    // MARK: - A wrapper's retry policy never resends a non-idempotent request
+
+    /// Sets one retry policy on every request it forwards, as an app might
+    /// to apply a house policy across calls.
+    struct HousePolicy: RequestExecutor {
+        let inner: DefaultExecutor
+        func execute(_ request: ExecutorRequest) async throws -> ExecutorResponse {
+            var request = request
+            request.retryPolicy = RetryConfig(maxAttempts: 3, baseDelayMs: 1, backoff: .constant, retryOn: [503])
+            return try await inner.execute(request)
+        }
+    }
+
+    @Test func aWrappersRetryPolicyNeverResendsANonIdempotentCreate() async throws {
+        let t = Recorder { _, _ in RequestOptionsTests.ok(Data(), status: 503) }
+        let inner = DefaultExecutor(accessToken: "secret", userAgent: "test-suite", transport: t)
+        let client = try FizzyClient(executor: HousePolicy(inner: inner), userAgent: "test-suite")
+        await #expect(throws: FizzyError.self) {
+            _ = try await client.boards.create(accountId: "999", req: CreateBoardRequest(name: "New"))
+        }
+        #expect(t.sent.count == 1, "a create is sent once, whatever policy the wrapper set")
+        #expect(t.sent.first?.request.httpMethod == "POST")
+    }
+
+    @Test func aWrappersRetryPolicyStillRetriesAnIdempotentRead() async throws {
+        let t = Recorder { _, _ in RequestOptionsTests.ok(Data(), status: 503) }
+        let inner = DefaultExecutor(accessToken: "secret", userAgent: "test-suite", transport: t)
+        let client = try FizzyClient(executor: HousePolicy(inner: inner), userAgent: "test-suite")
+        await #expect(throws: FizzyError.self) {
+            _ = try await client.boards.get(accountId: "999", boardId: "1")
+        }
+        #expect(t.sent.count == 3, "a read follows the wrapper's three-attempt policy")
+    }
+
+    // MARK: - A URL carrying userinfo is refused before auth and the wire
+
+    @Test(arguments: [
+        "https://synthetic-user:synthetic-pass@fizzy.do/999/boards/1?marker=q-marker",
+        "https://:synthetic-pass@fizzy.do/999/boards/1?marker=q-marker",
+        "https://synthetic-user@fizzy.do/999/boards/1?marker=q-marker",
+        "http://synthetic-user:synthetic-pass@127.0.0.1:4321/999/boards/1?marker=q-marker",
+    ])
+    func theDefaultExecutorRefusesAURLCarryingUserinfo(url: String) async {
+        let tokens = CountingTokens()
+        let hooks = Lifecycle()
+        let t = Recorder { _, _ in RequestOptionsTests.ok() }
+        let inner = DefaultExecutor(tokenProvider: tokens, userAgent: "test-suite", hooks: hooks, transport: t)
+        do {
+            _ = try await inner.execute(Self.request(url))
+            Issue.record("expected usage for \(url)")
+        } catch {
+            guard case FizzyError.usage = error else {
+                Issue.record("expected usage for \(url), got \(error)")
+                return
+            }
+            let rendered = String(describing: error) + String(reflecting: error) + error.localizedDescription
+            for marker in ["synthetic-user", "synthetic-pass", "q-marker"] {
+                #expect(!rendered.contains(marker), "the refusal never names \(marker)")
+            }
+        }
+        #expect(tokens.calls == 0, "no credential fetched for \(url)")
+        #expect(t.sent.isEmpty, "nothing sent for \(url)")
+        #expect(hooks.events.isEmpty, "no attempt started for \(url)")
+    }
+
+    // MARK: - The ETag cache answers and stores only for the URL requested
+
+    /// Answers from a handler given the call number, with the response URL
+    /// the handler names: a custom transport that followed a redirect.
+    final class Following: Transport, @unchecked Sendable {
+        private let lock = NSLock()
+        private var _sent: [URLRequest] = []
+        let handler: @Sendable (Int) -> (status: Int, url: String, headers: [String: String], body: Data)
+        init(_ handler: @escaping @Sendable (Int) -> (status: Int, url: String, headers: [String: String], body: Data)) {
+            self.handler = handler
+        }
+        var sent: [URLRequest] { lock.withLock { _sent } }
+        func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+            let n = lock.withLock { _sent.append(request); return _sent.count }
+            let answer = handler(n)
+            return (answer.body, HTTPURLResponse(
+                url: URL(string: answer.url)!, statusCode: answer.status, httpVersion: "HTTP/1.1", headerFields: answer.headers)!)
+        }
+    }
+
+    @Test func a304FromARedirectsTargetIsNotAnsweredFromTheFirstURLsEntry() async throws {
+        let t = Following { n in
+            n == 1 ? (200, Self.listURL, Self.aHeaders, Self.aBody)
+                   : (304, "https://fizzy.do/999/moved.json", ["ETag": "\"a\""], Data())
+        }
+        let inner = DefaultExecutor(
+            accessToken: "secret", userAgent: "test-suite", config: FizzyConfig(enableCache: true), transport: t)
+        _ = try await inner.execute(Self.request(Self.listURL, operation: Self.listBoards))
+        let second = try await inner.execute(Self.request(Self.listURL, operation: Self.listBoards))
+        #expect(second.status == 304, "the target's 304 is not the first URL's cached 200")
+        #expect(second.body != Self.aBody)
+        #expect(second.headers["Link"] == nil && second.headers["X-Total-Count"] == nil)
+    }
+
+    @Test func aRedirectsTargetsAnswerIsNotStoredForTheFirstURL() async throws {
+        let t = Following { n in
+            n == 1 ? (200, "https://fizzy.do/999/moved.json", ["ETag": "\"b\""], Data(#"[{"id": "B"}]"#.utf8))
+                   : (200, Self.listURL, Self.aHeaders, Self.aBody)
+        }
+        let inner = DefaultExecutor(
+            accessToken: "secret", userAgent: "test-suite", config: FizzyConfig(enableCache: true), transport: t)
+        _ = try await inner.execute(Self.request(Self.listURL, operation: Self.listBoards))
+        _ = try await inner.execute(Self.request(Self.listURL, operation: Self.listBoards))
+        #expect(t.sent[1].value(forHTTPHeaderField: "If-None-Match") == nil, "the target's ETag was not stored for the first URL")
+    }
 }
