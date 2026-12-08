@@ -50,10 +50,20 @@ abstract class BaseService(
      */
     protected fun accountUrl(path: String): String {
         val base = accountClient.parent.config.baseUrl.trimEnd('/')
-        val accountId = accountClient.accountId
+        // The account ID is a path argument too: one escaped segment.
+        val accountId = encodePathSegment(accountClient.accountId)
         val normalizedPath = if (path.startsWith("/")) path else "/$path"
         return "$base/$accountId$normalizedPath"
     }
+
+    /**
+     * One path argument of a generated operation, escaped as exactly one path
+     * segment: a value carrying "/", "?", "#", "%" or a space stays inside its
+     * own segment instead of changing the request target.
+     *
+     * @throws FizzyException.Usage for an empty, "." or ".." value, before anything is sent
+     */
+    protected fun pathParam(value: Any): String = escapePathParam(value)
 
     /**
      * Builds the full API URL for account-independent paths.

@@ -3,7 +3,6 @@ package fizzy
 
 import (
 	"context"
-	"fmt"
 
 	"github.com/basecamp/fizzy-sdk/go/pkg/generated"
 )
@@ -23,7 +22,11 @@ func (s *AccessTokensService) Create(ctx context.Context, req *generated.CreateA
 
 // Delete deletes an access token.
 func (s *AccessTokensService) Delete(ctx context.Context, accessTokenID string) (*Response, error) {
-	return s.client.Delete(withOperation(ctx, "DeleteAccessToken"), fmt.Sprintf("/my/access_tokens/%s", accessTokenID))
+	path, err := renderPath("DeleteAccessToken", "/my/access_tokens/%s", accessTokenID)
+	if err != nil {
+		return nil, err
+	}
+	return s.client.Delete(withOperation(ctx, "DeleteAccessToken"), path)
 }
 
 // List returns access tokens.

@@ -89,6 +89,12 @@ fn a_route_filled_by_hand_answers_usage_errors_rather_than_panicking() {
     assert!(routes::GET_MY_IDENTITY.try_fill(Some("999"), &[]).is_err());
     assert!(routes::GET_BOARD.try_fill(Some("999"), &[&".."]).is_err());
     assert!(routes::GET_BOARD.try_fill(Some("999"), &[&""]).is_err());
+    for account in ["", ".", ".."] {
+        assert!(
+            routes::GET_BOARD.try_fill(Some(account), &[&"42"]).is_err(),
+            "{account:?}"
+        );
+    }
     assert_eq!(
         routes::GET_BOARD.try_fill(Some("999"), &[&"b1"]).unwrap(),
         "/999/boards/b1"

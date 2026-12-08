@@ -91,6 +91,7 @@
           "properties": {
             "type": {
               "type": "string",
+              "description": "requestPath compares the request's path as sent on the wire: percent-escapes intact, never decoded, and without the query string.",
               "enum": [
                 "requestCount", "delayBetweenRequests", "statusCode",
                 "noError", "errorCode", "errorField",

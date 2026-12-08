@@ -3,20 +3,27 @@ package fizzy
 
 import (
 	"context"
-	"fmt"
 
 	"github.com/basecamp/fizzy-sdk/go/pkg/generated"
 )
 
 // Activate performs the Activate operation on a webhook.
 func (s *WebhooksService) Activate(ctx context.Context, boardID string, webhookID string) (*Response, error) {
-	resp, err := s.client.Post(WithIdempotent(withOperation(ctx, "ActivateWebhook")), fmt.Sprintf("/boards/%s/webhooks/%s/activation.json", boardID, webhookID), nil)
+	path, err := renderPath("ActivateWebhook", "/boards/%s/webhooks/%s/activation.json", boardID, webhookID)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := s.client.Post(WithIdempotent(withOperation(ctx, "ActivateWebhook")), path, nil)
 	return resp, err
 }
 
 // Create creates a webhook.
 func (s *WebhooksService) Create(ctx context.Context, boardID string, req *generated.CreateWebhookRequest) (*generated.Webhook, *Response, error) {
-	resp, err := s.client.Post(withOperation(ctx, "CreateWebhook"), fmt.Sprintf("/boards/%s/webhooks.json", boardID), req)
+	path, err := renderPath("CreateWebhook", "/boards/%s/webhooks.json", boardID)
+	if err != nil {
+		return nil, nil, err
+	}
+	resp, err := s.client.Post(withOperation(ctx, "CreateWebhook"), path, req)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -29,12 +36,20 @@ func (s *WebhooksService) Create(ctx context.Context, boardID string, req *gener
 
 // Delete deletes a webhook.
 func (s *WebhooksService) Delete(ctx context.Context, boardID string, webhookID string) (*Response, error) {
-	return s.client.Delete(withOperation(ctx, "DeleteWebhook"), fmt.Sprintf("/boards/%s/webhooks/%s", boardID, webhookID))
+	path, err := renderPath("DeleteWebhook", "/boards/%s/webhooks/%s", boardID, webhookID)
+	if err != nil {
+		return nil, err
+	}
+	return s.client.Delete(withOperation(ctx, "DeleteWebhook"), path)
 }
 
 // Get returns a webhook.
 func (s *WebhooksService) Get(ctx context.Context, boardID string, webhookID string) (*generated.Webhook, *Response, error) {
-	resp, err := s.client.Get(withOperation(ctx, "GetWebhook"), fmt.Sprintf("/boards/%s/webhooks/%s", boardID, webhookID))
+	path, err := renderPath("GetWebhook", "/boards/%s/webhooks/%s", boardID, webhookID)
+	if err != nil {
+		return nil, nil, err
+	}
+	resp, err := s.client.Get(withOperation(ctx, "GetWebhook"), path)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -48,7 +63,10 @@ func (s *WebhooksService) Get(ctx context.Context, boardID string, webhookID str
 // ListWebhookDeliveries returns webhook deliveries.
 func (s *WebhooksService) ListWebhookDeliveries(ctx context.Context, boardID string, webhookID string, path string) ([]generated.WebhookDelivery, *Response, error) {
 	if path == "" {
-		path = fmt.Sprintf("/boards/%s/webhooks/%s/deliveries.json", boardID, webhookID)
+		var err error
+		if path, err = renderPath("ListWebhookDeliveries", "/boards/%s/webhooks/%s/deliveries.json", boardID, webhookID); err != nil {
+			return nil, nil, err
+		}
 	}
 	resp, err := s.client.Get(withOperation(ctx, "ListWebhookDeliveries"), path)
 	if err != nil {
@@ -84,7 +102,11 @@ func (s *WebhooksService) ListWebhookDeliveriesPage(ctx context.Context, boardID
 
 // List returns webhooks.
 func (s *WebhooksService) List(ctx context.Context, boardID string) ([]generated.Webhook, *Response, error) {
-	resp, err := s.client.Get(withOperation(ctx, "ListWebhooks"), fmt.Sprintf("/boards/%s/webhooks.json", boardID))
+	path, err := renderPath("ListWebhooks", "/boards/%s/webhooks.json", boardID)
+	if err != nil {
+		return nil, nil, err
+	}
+	resp, err := s.client.Get(withOperation(ctx, "ListWebhooks"), path)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -97,7 +119,11 @@ func (s *WebhooksService) List(ctx context.Context, boardID string) ([]generated
 
 // Update updates a webhook.
 func (s *WebhooksService) Update(ctx context.Context, boardID string, webhookID string, req *generated.UpdateWebhookRequest) (*generated.Webhook, *Response, error) {
-	resp, err := s.client.Patch(withOperation(ctx, "UpdateWebhook"), fmt.Sprintf("/boards/%s/webhooks/%s", boardID, webhookID), req)
+	path, err := renderPath("UpdateWebhook", "/boards/%s/webhooks/%s", boardID, webhookID)
+	if err != nil {
+		return nil, nil, err
+	}
+	resp, err := s.client.Patch(withOperation(ctx, "UpdateWebhook"), path, req)
 	if err != nil {
 		return nil, nil, err
 	}

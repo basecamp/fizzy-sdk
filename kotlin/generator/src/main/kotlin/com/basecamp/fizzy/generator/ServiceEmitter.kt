@@ -367,10 +367,12 @@ class ServiceEmitter(private val api: OpenApiParser) {
     }
 
     private fun buildPathExpression(op: ParsedOperation): String {
-        // Replace path params like {projectId} with $projectId
+        // Replace path params like {projectId} with ${pathParam(projectId)}: each
+        // argument escaped as exactly one path segment, and refused when it
+        // cannot be one (BaseService.pathParam).
         var path = op.path
         for (p in op.pathParams) {
-            path = path.replace("{${p.name}}", "\${${p.name.snakeToCamelCase()}}")
+            path = path.replace("{${p.name}}", "\${pathParam(${p.name.snakeToCamelCase()})}")
         }
         return "\"$path\""
     }

@@ -119,6 +119,38 @@ module Fizzy
         @client.read_page(...)
       end
 
+      # Escapes one path parameter as exactly one path segment, so a value
+      # carrying "/", "?", "#", "%" or a space stays inside its own segment
+      # instead of changing the request target: everything but RFC 3986's
+      # unreserved characters is percent-encoded, as UTF-8. A value that cannot
+      # be one segment at all is refused before anything is sent: an empty one
+      # (nil included) collapses its segment, and "." and ".." are dot segments
+      # a server or proxy resolves against the rest of the path. Every Fizzy SDK
+      # refuses the same three.
+      # @param value [Object] the argument, as its to_s
+      # @return [String] the escaped segment
+      # @raise [UsageError] for an empty, "." or ".." value
+      def path_param(value)
+        text = path_param_text(value)
+        if text.empty? || text == "." || text == ".."
+          raise Fizzy::UsageError.new("#{text.inspect} is not a path parameter value",
+                                      hint: 'A path parameter must be one non-empty path segment other than "." or "..".')
+        end
+        text.b.gsub(/[^A-Za-z0-9\-._~]/n) { |byte| format("%%%02X", byte.ord) }.force_encoding(Encoding::UTF_8)
+      end
+
+      # A path argument as UTF-8 text, whatever encoding it came in, so every
+      # SDK escapes the same character to the same bytes and a UTF-16 "." is
+      # still a dot segment.
+      # @raise [UsageError] for a value with no UTF-8 spelling, or not valid in its own encoding
+      def path_param_text(value)
+        text = value.to_s.encode(Encoding::UTF_8)
+        text.valid_encoding? ? text : raise(EncodingError)
+      rescue EncodingError
+        raise Fizzy::UsageError.new("A path parameter is not valid text in its encoding",
+                                    hint: "Pass the ID as the API returned it.")
+      end
+
       # A page sibling's check of the query parameters its walk requires
       # (README, "Single-page reads", step 1): without a continuation (nil or
       # empty, as read_page reads it) the first request needs each of them, so

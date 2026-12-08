@@ -105,7 +105,7 @@ public final class UsersService: BaseService, @unchecked Sendable {
         try await requestVoid(
             OperationInfo(service: "Users", operation: "ConfirmEmailAddressChange", resourceType: "resource", isMutation: true),
             method: "POST",
-            path: "/\(accountId)/users/\(userId)/email_addresses/\(emailAddressToken)/confirmation.json",
+            path: "/\(pathParam(accountId))/users/\(pathParam(userId))/email_addresses/\(pathParam(emailAddressToken))/confirmation.json",
             retryConfig: Metadata.retryConfig(for: "ConfirmEmailAddressChange"),
             requestOptions: requestOptions
         )
@@ -115,7 +115,7 @@ public final class UsersService: BaseService, @unchecked Sendable {
         return try await request(
             OperationInfo(service: "Users", operation: "CreateUserDataExport", resourceType: "user_data_export", isMutation: true),
             method: "POST",
-            path: "/\(accountId)/users/\(userId)/data_exports.json",
+            path: "/\(pathParam(accountId))/users/\(pathParam(userId))/data_exports.json",
             retryConfig: Metadata.retryConfig(for: "CreateUserDataExport"),
             requestOptions: requestOptions
         )
@@ -125,7 +125,7 @@ public final class UsersService: BaseService, @unchecked Sendable {
         try await requestVoid(
             OperationInfo(service: "Users", operation: "DeactivateUser", resourceType: "user", isMutation: true),
             method: "DELETE",
-            path: "/\(accountId)/users/\(userId)",
+            path: "/\(pathParam(accountId))/users/\(pathParam(userId))",
             retryConfig: Metadata.retryConfig(for: "DeactivateUser"),
             requestOptions: requestOptions
         )
@@ -135,7 +135,7 @@ public final class UsersService: BaseService, @unchecked Sendable {
         return try await request(
             OperationInfo(service: "Users", operation: "GetUser", resourceType: "user", isMutation: false),
             method: "GET",
-            path: "/\(accountId)/users/\(userId)",
+            path: "/\(pathParam(accountId))/users/\(pathParam(userId))",
             retryConfig: Metadata.retryConfig(for: "GetUser"),
             requestOptions: requestOptions
         )
@@ -145,7 +145,7 @@ public final class UsersService: BaseService, @unchecked Sendable {
         return try await request(
             OperationInfo(service: "Users", operation: "GetUserDataExport", resourceType: "user_data_export", isMutation: false),
             method: "GET",
-            path: "/\(accountId)/users/\(userId)/data_exports/\(exportId)",
+            path: "/\(pathParam(accountId))/users/\(pathParam(userId))/data_exports/\(pathParam(exportId))",
             retryConfig: Metadata.retryConfig(for: "GetUserDataExport"),
             requestOptions: requestOptions
         )
@@ -154,7 +154,7 @@ public final class UsersService: BaseService, @unchecked Sendable {
     public func list(accountId: String, options: ListUserOptions? = nil, requestOptions: RequestOptions = .init()) async throws -> ListResult<User> {
         return try await requestPaginated(
             OperationInfo(service: "Users", operation: "ListUsers", resourceType: "user", isMutation: false),
-            path: "/\(accountId)/users.json",
+            path: "/\(pathParam(accountId))/users.json",
             paginationOpts: options.flatMap { PaginationOptions(maxItems: $0.maxItems) },
             retryConfig: Metadata.retryConfig(for: "ListUsers"),
             requestOptions: requestOptions
@@ -174,7 +174,7 @@ public final class UsersService: BaseService, @unchecked Sendable {
     public func listPage(accountId: String, continuation: String? = nil, requestOptions: RequestOptions = .init()) async throws -> Page<User> {
         return try await requestPage(
             OperationInfo(service: "Users", operation: "ListUsers", resourceType: "user", isMutation: false),
-            path: "/\(accountId)/users.json",
+            path: "/\(pathParam(accountId))/users.json",
             continuation: continuation,
             retryConfig: Metadata.retryConfig(for: "ListUsers"),
             requestOptions: requestOptions
@@ -185,7 +185,7 @@ public final class UsersService: BaseService, @unchecked Sendable {
         try await requestVoid(
             OperationInfo(service: "Users", operation: "RequestEmailAddressChange", resourceType: "resource", isMutation: true),
             method: "POST",
-            path: "/\(accountId)/users/\(userId)/email_addresses.json",
+            path: "/\(pathParam(accountId))/users/\(pathParam(userId))/email_addresses.json",
             body: req,
             retryConfig: Metadata.retryConfig(for: "RequestEmailAddressChange"),
             requestOptions: requestOptions
@@ -196,7 +196,7 @@ public final class UsersService: BaseService, @unchecked Sendable {
         return try await request(
             OperationInfo(service: "Users", operation: "UpdateUser", resourceType: "user", isMutation: true),
             method: "PATCH",
-            path: "/\(accountId)/users/\(userId)",
+            path: "/\(pathParam(accountId))/users/\(pathParam(userId))",
             body: req,
             retryConfig: Metadata.retryConfig(for: "UpdateUser"),
             requestOptions: requestOptions

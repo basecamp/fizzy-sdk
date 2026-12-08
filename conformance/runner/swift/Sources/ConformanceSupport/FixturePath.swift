@@ -13,7 +13,8 @@ public enum RenderedPath: Equatable, Sendable {
     case unsubstituted(String)
 }
 
-/// Substitutes `{name}` placeholders in a fixture path template.
+/// Substitutes `{name}` placeholders in a fixture path template, each value
+/// percent-encoded as one path segment, as the SDK sends it.
 ///
 /// Values arrive already stringified by the caller, because a path parameter
 /// that is neither a string nor an integer is a fixture bug the dispatch
@@ -21,7 +22,7 @@ public enum RenderedPath: Equatable, Sendable {
 public func renderFixturePath(_ template: String, _ params: [String: String]) -> RenderedPath {
     var out = template
     for (name, value) in params {
-        out = out.replacingOccurrences(of: "{\(name)}", with: value)
+        out = out.replacingOccurrences(of: "{\(name)}", with: encodeFixtureSegment(value))
     }
     if let leftover = firstPlaceholder(in: out) {
         return .unsubstituted(leftover)
@@ -87,4 +88,12 @@ public func nextLinkTarget(_ headerValue: String) -> String? {
         }
     }
     return nil
+}
+
+/// Percent-encodes a value as one path segment: everything but RFC 3986's
+/// unreserved characters, the same set the SDK escapes.
+public func encodeFixtureSegment(_ value: String) -> String {
+    var unreserved = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
+    unreserved.insert(charactersIn: "-._~")
+    return value.addingPercentEncoding(withAllowedCharacters: unreserved) ?? value
 }
