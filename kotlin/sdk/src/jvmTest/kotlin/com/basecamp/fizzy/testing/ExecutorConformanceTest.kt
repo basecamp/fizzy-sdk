@@ -136,7 +136,7 @@ class ExecutorConformanceTest {
         val report = run { default(it) }
         assertTrue(report.passed, report.toString())
         assertEquals(ExecutorConformance.cases, report.results.map { it.name })
-        // The probe saw its write fail, not merely run out its deadline.
+        // The server saw the connection close, not merely its wait run out.
         assertTrue(detail(report, "cancellation").contains("the server saw the request closed"), report.toString())
     }
 

@@ -25,7 +25,11 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
+import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.SocketTimeoutException
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
@@ -125,7 +129,7 @@ object ExecutorConformance {
         """"created_at":"2026-01-01T00:00:00Z","url":"https://fizzy.do/1/boards/7"}"""
     private const val CACHE_ONLY = "only-if-cached"
 
-    /** How long the server probes a cancelled exchange for its close. */
+    /** How long the case waits, once cancelled, for the server to see the held connection close. */
     private const val PROBE_MILLIS = 3_000L
 
     /**
@@ -168,11 +172,15 @@ object ExecutorConformance {
         }
     }
 
-    /** Runs every case, blocking the calling thread. */
+    /** Runs every case, blocking the calling thread; see [run]. */
     @JvmStatic
     fun check(executorFor: (baseUrl: String) -> RequestExecutor): Report = runBlocking { run(executorFor) }
 
-    /** Runs every case. */
+    /**
+     * Runs every case. [executorFor] is called twice: once for the suite's
+     * server, and once for the cancellation case's stall listener, an origin
+     * of its own (127.0.0.1 on another port).
+     */
     suspend fun run(executorFor: (baseUrl: String) -> RequestExecutor): Report {
         val server = Loopback()
         try {
@@ -183,7 +191,9 @@ object ExecutorConformance {
                 "non-idempotent-once" to { nonIdempotentOnce(executor, server) },
                 "cache-miss" to { cacheMiss(executor, server) },
                 "streaming-body" to { streamingBody(executor, server) },
-                "cancellation" to { cancellation(executor, server) },
+                // Its stall is served on an origin of its own (see Loopback),
+                // so it gets an executor built for that origin.
+                "cancellation" to { cancellation(executorFor(server.stallUrl), server) },
                 "errors-pass-through" to { errorsPassThrough(server) },
                 "revalidation" to { revalidation(executor, server) },
             )
@@ -232,7 +242,7 @@ object ExecutorConformance {
     ) = ExecutorRequest(
         operation = OperationInfo("Conformance", "Conformance", "conformance", !idempotent),
         method = method,
-        url = server.baseUrl + path,
+        url = (if (path == "/stall") server.stallUrl else server.baseUrl) + path,
         headers = headers,
         body = body,
         idempotent = idempotent,
@@ -511,9 +521,9 @@ object ExecutorConformance {
             }
             // Ending the caller is not enough: a send left running detached
             // still holds a connection and still reaches the app's handlers.
-            // The server can only see the close by writing, so it trickles
-            // the held reply until a write fails.
-            val closed = withTimeoutOrNull(PROBE_MILLIS + 1_000) { server.probeStall().await() } == true
+            // The stall server watches the held connection by reading it, and
+            // has written nothing, so only the client can have closed it.
+            val closed = withTimeoutOrNull(PROBE_MILLIS) { server.stallClosed.await() } == true
             expect(closed) { "cancelling the call left the request open at the server" }
         } finally {
             server.releaseStall()
@@ -589,16 +599,24 @@ object ExecutorConformance {
         // Every request in arrival order, for checks that span paths.
         private val arrived = Collections.synchronizedList(mutableListOf<Pair<String, Seen>>())
         private val release = CountDownLatch(1)
-        private val probe = CountDownLatch(1)
-        private val stallClosed = CompletableDeferred<Boolean>()
+
+        // The cancellation case's /stall is served over a raw socket of its
+        // own: com.sun.net.httpserver gives no disconnect signal, and a
+        // connection the server only reads (having written nothing) can be
+        // closed by nobody but the client.
+        private val stallListener = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
+        val stallClosed = CompletableDeferred<Boolean>()
         val stallReached = CompletableDeferred<Unit>()
         val baseUrl: String
+        val stallUrl: String
 
         init {
             server.createContext("/") { exchange -> handle(exchange) }
             server.executor = pool
             server.start()
             baseUrl = "http://127.0.0.1:${server.address.port}"
+            stallUrl = "http://127.0.0.1:${stallListener.localPort}"
+            pool.execute { acceptStalls() }
         }
 
         fun last(path: String): Seen? = seen[path]?.lastOrNull()
@@ -616,17 +634,9 @@ object ExecutorConformance {
 
         fun releaseStall() = release.countDown()
 
-        /**
-         * Asks the /stall handler to probe its held exchange: true once a
-         * write fails (the client closed it), false at the probe's deadline.
-         */
-        fun probeStall(): CompletableDeferred<Boolean> {
-            probe.countDown()
-            return stallClosed
-        }
-
         fun stop() {
             release.countDown()
+            runCatching { stallListener.close() }
             server.stop(0)
             pool.shutdownNow()
         }
@@ -659,47 +669,59 @@ object ExecutorConformance {
                         reply(exchange, 200, SENDS_REPLY)
                     }
                     path == "/unavailable" -> reply(exchange, 503, "unavailable")
-                    path == "/stall" -> stall(exchange)
                     else -> reply(exchange, 200, "{}")
                 }
             }
         }
 
+        private fun acceptStalls() {
+            while (!stallListener.isClosed) {
+                val socket = try {
+                    stallListener.accept()
+                } catch (e: IOException) {
+                    return
+                }
+                pool.execute { socket.use { stall(it) } }
+            }
+        }
+
         /**
-         * Holds the reply until released. Asked to probe, it starts a chunked
-         * 200 and writes a byte at a time: com.sun.net.httpserver gives no
-         * disconnect signal, but a write to a connection the client closed
-         * fails, and a held exchange the client still reads never does.
+         * Reads a request head, then holds the reply until released, reading
+         * the connection meanwhile: end of stream or a reset is the client
+         * closing it, which completes [stallClosed]. Released, it answers 200.
          */
-        private fun stall(exchange: HttpExchange) {
+        private fun stall(socket: Socket) {
+            val input = socket.getInputStream()
+            var tail = 0
+            while (tail != 0x0D0A0D0A) {
+                val byte = input.read()
+                if (byte < 0) return
+                tail = (tail shl 8) or byte
+            }
             stallReached.complete(Unit)
+            socket.soTimeout = 50
             val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(CASE_TIMEOUT_MILLIS)
-            while (System.nanoTime() < deadline) {
-                if (release.await(50, TimeUnit.MILLISECONDS)) break
-                if (probe.count == 0L) {
-                    probeHeld(exchange)
+            while (System.nanoTime() < deadline && release.count > 0) {
+                try {
+                    // A GET carries no body, so nothing more is due: end of
+                    // stream is the close, and stray bytes are only skipped.
+                    if (input.read() < 0) {
+                        stallClosed.complete(true)
+                        return
+                    }
+                } catch (e: SocketTimeoutException) {
+                    continue
+                } catch (e: IOException) {
+                    stallClosed.complete(true)
                     return
                 }
             }
-            reply(exchange, 200, "late")
-        }
-
-        private fun probeHeld(exchange: HttpExchange) {
-            val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(PROBE_MILLIS)
-            try {
-                exchange.responseHeaders.add("Content-Type", "application/json")
-                exchange.sendResponseHeaders(200, 0)
-                while (System.nanoTime() < deadline && release.count > 0) {
-                    exchange.responseBody.write(' '.code)
-                    exchange.responseBody.flush()
-                    release.await(50, TimeUnit.MILLISECONDS)
+            runCatching {
+                socket.getOutputStream().apply {
+                    write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 4\r\nConnection: close\r\n\r\nlate".encodeToByteArray())
+                    flush()
                 }
-                stallClosed.complete(false)
-            } catch (e: IOException) {
-                stallClosed.complete(true)
             }
-            // Returning closes the exchange, which ends the chunked reply, so
-            // a send still reading it (released after the verdict) finishes.
         }
 
         /** 200 with [etag] and [body], or 304 to a GET carrying [etag] as If-None-Match. */
