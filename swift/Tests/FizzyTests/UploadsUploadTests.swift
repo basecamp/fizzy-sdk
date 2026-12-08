@@ -655,6 +655,18 @@ struct UploadsHardeningTests {
         #expect(wire.puts.first?.body == Data("hello".utf8), "the one read got the 5 bytes")
     }
 
+    @Test("a whole source longer than one read, answered 503 after one read, is resent and succeeds")
+    func partialReadThen503Resends() async throws {
+        let bytes = Data((0..<10_000).map { UInt8(truncatingIfNeeded: $0) })
+        let source = UploadsService.UploadSource.stream(length: Int64(bytes.count), open: { InputStream(data: bytes) })
+        let wire = UploadWire(createBody: directUploadAnswer(url: secretURL)) { attempt in
+            attempt == 1 ? .readOnce(503, headers: ["Retry-After": "0"]) : .status(204)
+        }
+        _ = try await UploadsUploadTests.client(wire, retry: true).uploads.upload(accountId: "999", source, filename: "a.bin")
+        #expect(wire.puts.count == 2, "resent after the 503")
+        #expect(wire.puts.last?.body == bytes, "the resend carried the whole source")
+    }
+
     @Test("on the wire, storage refusing a changed stream (422) is the error, sent once; a failing read is not resent")
     func changedBytesOnTheWire() async throws {
         // A storage host that checks the body against its Content-MD5, as S3
