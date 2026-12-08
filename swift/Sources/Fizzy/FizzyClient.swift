@@ -166,6 +166,13 @@ public final class FizzyClient: Sendable {
         )
     }
 
+    /// The account-level client that hosts `FizzyClient`'s service accessors
+    /// (`client.boards` is `serviceHost.boards`), so both spellings share one
+    /// cached service. Each service target's generated accessors use it.
+    package var serviceHost: AccountClient {
+        service("__account") { AccountClient(client: self) }
+    }
+
     // MARK: - Service Cache
 
     private let lock = NSLock()

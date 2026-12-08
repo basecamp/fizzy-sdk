@@ -1,5 +1,6 @@
 // @generated from OpenAPI spec — do not edit directly
 import Foundation
+import FizzySDKCore
 
 public struct User: Codable, Sendable {
     public let active: Bool

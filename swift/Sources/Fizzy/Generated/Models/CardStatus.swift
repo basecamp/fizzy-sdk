@@ -1,5 +1,6 @@
 // @generated from OpenAPI spec — do not edit directly
 import Foundation
+import FizzySDKCore
 
 /// A card's publication state. Values from fizzy app/models/card/statuses.rb
 /// (`enum :status`). Whether a card is closed or postponed is its `closed` and

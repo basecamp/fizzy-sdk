@@ -1,5 +1,6 @@
 // @generated from OpenAPI spec — do not edit directly
 import Foundation
+import FizzySDKCore
 
 /// An export's progress. Values from fizzy app/models/export.rb
 /// (`enum :status`), shared by Account::Export and User::DataExport.

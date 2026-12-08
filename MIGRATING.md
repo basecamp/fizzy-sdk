@@ -8,6 +8,32 @@ you upgrade, not after.
 
 # Unreleased
 
+## Swift: one product per service, a `FizzySDKCore` module, and `FizzyNotification`
+
+The Swift package is split so an app links only the services it uses (a one-call app
+that imports `FizzyPins` is about a third of what it was through `Fizzy`).
+
+- **`import Fizzy` and the `Fizzy` product are unchanged**, apart from the rename
+  below. Every service, model and helper is still reachable through them.
+- **New products.** `FizzySDKCore` (client, auth, transport, errors, pagination),
+  one `Fizzy<Service>` per service (`FizzyBoards`, `FizzyCards`, `FizzyPins`, ...),
+  each re-exporting what its API is spelled in. `MagicLinkFlow` lives in
+  `FizzySessions`. Depend on those instead of `Fizzy` to link less.
+- **`Notification` is now `FizzyNotification`** (Swift only; the spec and the other
+  SDKs keep `Notification`). Beside `import Foundation`, a bare `Notification` was
+  ambiguous with Foundation's. `Fizzy.Notification`, or a bare `Notification` in a file
+  without Foundation, now fails with a fix-it to `FizzyNotification`; in a file with
+  Foundation the bare name means Foundation's type, so code that meant Fizzy's fails
+  as a type mismatch. Rename it to `FizzyNotification`.
+- **Never name a `FizzyShared…` module.** Models two or more services return live in
+  internal modules that are not products and can move as the API changes; reach them
+  through a service product or `Fizzy`.
+- **`@testable import Fizzy` no longer reaches internals**, which now live in other
+  modules: `@testable import FizzySDKCore` (or the service module) instead. Code that
+  uses only the public API is unaffected.
+- **`FizzyExecutorConformance`** now depends on `FizzySDKCore` and `FizzyBoards`
+  rather than the whole SDK.
+
 ## CreateDirectUpload: the file goes under `blob`, and upload headers are a string map
 
 The old request shape never succeeded against Fizzy (Rails reads `params.expect(blob: …)`

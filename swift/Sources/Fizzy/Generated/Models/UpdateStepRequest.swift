@@ -1,5 +1,7 @@
 // @generated from OpenAPI spec — do not edit directly
 import Foundation
+import FizzySDKCore
+import FizzySharedStep
 
 public struct UpdateStepRequest: Codable, Sendable {
     public var completed: Bool?

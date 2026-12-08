@@ -1,5 +1,6 @@
 // @generated from OpenAPI spec — do not edit directly
 import Foundation
+import FizzySDKCore
 
 public struct RegisterDeviceRequest: Codable, Sendable {
     public var name: String?

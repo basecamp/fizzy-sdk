@@ -1,5 +1,7 @@
 // @generated from OpenAPI spec — do not edit directly
 import Foundation
+import FizzySDKCore
+import FizzySharedUser
 
 public struct Identity: Codable, Sendable {
     public let accounts: [Account]

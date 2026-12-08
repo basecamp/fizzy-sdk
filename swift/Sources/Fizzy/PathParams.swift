@@ -25,7 +25,7 @@ func encodePathSegment(_ value: String) -> String {
 /// Fizzy SDK refuses the same three.
 ///
 /// - Throws: ``FizzyError/usage(message:hint:)`` for an empty, "." or ".." value.
-func pathParam(_ value: some CustomStringConvertible) throws -> String {
+package func pathParam(_ value: some CustomStringConvertible) throws -> String {
     let text = value.description
     if text.isEmpty || text == "." || text == ".." {
         throw FizzyError.usage(

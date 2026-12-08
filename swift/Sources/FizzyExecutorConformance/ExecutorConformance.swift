@@ -1,4 +1,4 @@
-import Fizzy
+import FizzyBoards
 import Foundation
 #if canImport(FoundationNetworking)
 import FoundationNetworking

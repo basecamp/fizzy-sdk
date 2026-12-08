@@ -1,5 +1,9 @@
 // @generated from OpenAPI spec — do not edit directly
 import Foundation
+import FizzySDKCore
+import FizzySharedBoard
+import FizzySharedStringMap
+import FizzySharedUser
 
 /// A webhook delivery's progress. Values from fizzy
 /// app/models/webhook/delivery.rb (`enum :state`).
