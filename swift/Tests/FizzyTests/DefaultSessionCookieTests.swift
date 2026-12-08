@@ -56,9 +56,13 @@ struct DefaultSessionCookieTests {
         let heads = api.requests
         try #require(heads.count == 2)
         // Header presence only: a failure names no cookie or credential value.
+        // Computed first: #expect would otherwise capture the head itself
+        // into its failure diagnostics.
         for (index, head) in heads.enumerated() {
-            #expect(!head.lowercased().contains("\r\ncookie:"), "request \(index + 1) carried a Cookie header")
-            #expect(head.contains("Bearer bearer-secret"), "request \(index + 1) lacked the strategy's credential")
+            let carriesCookie = head.lowercased().contains("\r\ncookie:")
+            let carriesBearer = head.contains("Bearer bearer-secret")
+            #expect(!carriesCookie, "request \(index + 1) carried a Cookie header")
+            #expect(carriesBearer, "request \(index + 1) lacked the strategy's credential")
         }
         #expect(HTTPCookieStorage.shared.cookies(for: origin)?.contains { $0.name == serverName } != true,
                 "the server's Set-Cookie reached the shared store")

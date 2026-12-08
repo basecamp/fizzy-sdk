@@ -66,7 +66,7 @@ func (h *SlogHooks) OnOperationEnd(ctx context.Context, op OperationInfo, err er
 	}
 
 	if err != nil {
-		attrs = append(attrs, slog.Any("error", err))
+		attrs = append(attrs, slog.Any("error", logError(err)))
 		h.logger.LogAttrs(ctx, h.level, "fizzy operation failed", attrs...)
 	} else {
 		h.logger.LogAttrs(ctx, h.level, "fizzy operation complete", attrs...)

@@ -15,9 +15,11 @@ you upgrade, not after.
   operation at all, so `WithResilience`'s circuit breaker, bulkhead and rate limiter never
   engaged. Each call is one operation: a page sibling (`ListPage`, first page or
   continuation) reports its list operation once, as basecamp-sdk's do. A refusing gate ends the call with its
-  error and nothing sent. Now that the gates run, `WithResilience` (and `WithCircuitBreaker`,
-  `WithBulkhead`, `WithRateLimit`) also runs the gate of the hooks it wraps, which it used to
-  skip, and a `cache_miss` no longer counts toward opening the circuit. Generated methods name their error result (`err error`); their
+  error and nothing sent. A `cache_miss` (wrapped or not) no longer counts
+  toward opening the circuit. The resilience options run their own gate in place of the
+  `OnOperationGate` of the hooks they wrap, which they don't call (as basecamp-sdk's don't). A 404's error message, and a refused next link's, no longer
+  carry the URL's query (the refused link names only its origin), so `SlogHooks` logs
+  neither. Generated methods name their error result (`err error`); their
   types are unchanged.
 - **TypeScript.** A `client.raw` call's `signal` reaches an app executor as
   `ExecutorRequest.signal`, so aborting it cancels as a generated call's does.

@@ -1,9 +1,13 @@
 package fizzy
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -201,30 +205,16 @@ func TestOperationHooks_GateRefusalSendsNothing(t *testing.T) {
 	}
 }
 
-func TestOperationHooks_ResilienceKeepsTheWrappedGate(t *testing.T) {
-	ps := newPageServer(t, pageReply{body: "[]"})
-	refusal := errors.New("refused by the app's gate")
-	h := &operationRecordingHooks{gateErr: refusal}
-	cfg := &ResilienceConfig{Bulkhead: &BulkheadConfig{MaxConcurrent: 1}}
-	account := NewClient(&Config{BaseURL: ps.URL}, &StaticTokenProvider{Token: "test"},
-		WithHooks(h), WithResilience(cfg)).ForAccount("999")
-
-	if _, _, err := account.Boards().List(context.Background(), ""); !errors.Is(err, refusal) {
-		t.Fatalf("error %v, want the wrapped hooks' refusal", err)
-	}
-	if got := len(ps.recorded()); got != 0 {
-		t.Fatalf("%d requests sent past the wrapped gate's refusal", got)
-	}
-	// The refusal gave back the bulkhead's only slot.
-	h.gateErr = nil
-	if _, _, err := account.Boards().List(context.Background(), ""); err != nil {
-		t.Fatalf("after a refusal: %v (the bulkhead slot was kept)", err)
-	}
-}
-
 func TestOperationHooks_CacheMissDoesNotTripTheCircuit(t *testing.T) {
 	if shouldTripCircuit(&Error{Code: CodeCacheMiss, HTTPStatus: http.StatusGatewayTimeout}) {
 		t.Fatal("a cache-only miss (a 504) counts as a circuit failure")
+	}
+	// Wrapped, as the executor seam and the GET path return them.
+	if shouldTripCircuit(fmt.Errorf("executor: %w", &Error{Code: CodeCacheMiss, HTTPStatus: http.StatusGatewayTimeout})) {
+		t.Fatal("a wrapped cache-only miss counts as a circuit failure")
+	}
+	if shouldTripCircuit(fmt.Errorf("get: %w", &Error{Code: CodeRateLimit, HTTPStatus: http.StatusTooManyRequests})) {
+		t.Fatal("a wrapped 429 counts as a circuit failure")
 	}
 	if !shouldTripCircuit(&Error{Code: CodeAPI, HTTPStatus: http.StatusGatewayTimeout}) {
 		t.Fatal("a server's 504 no longer counts as a circuit failure")
@@ -249,5 +239,33 @@ func TestOperationHooks_ResilienceGateIsLive(t *testing.T) {
 	}
 	if got := len(ps.recorded()); got != 1 {
 		t.Fatalf("%d requests, want 1: the open circuit sends nothing", got)
+	}
+}
+
+func TestOperationHooks_SlogOperationEndLogsNoContinuationQuery(t *testing.T) {
+	ps := newPageServer(t,
+		pageReply{status: http.StatusNotFound, body: `{"error":"not found"}`},
+		pageReply{body: "[]", headers: map[string]string{"Link": `<https://elsewhere.example/999/boards.json?token=LINKMARK>; rel="next"`}},
+	)
+	var logs bytes.Buffer
+	hooks := NewSlogHooks(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	account := operationHooksClient(t, ps.URL, hooks)
+
+	_, err := account.Boards().ListPage(context.Background(), "", ps.URL+"/999/boards.json?token=QUERYMARK")
+	if err == nil {
+		t.Fatal("a continuation answered 404 succeeded")
+	}
+	_, err = account.Boards().ListPage(context.Background(), "", "")
+	if err == nil {
+		t.Fatal("a next link off the origin was handed out")
+	}
+	out := logs.String()
+	if !strings.Contains(out, "fizzy operation failed") {
+		t.Fatalf("no operation failure logged:\n%s", out)
+	}
+	for _, marker := range []string{"QUERYMARK", "LINKMARK"} {
+		if strings.Contains(out, marker) {
+			t.Fatalf("the log carries a continuation's query (%s)", marker)
+		}
 	}
 }

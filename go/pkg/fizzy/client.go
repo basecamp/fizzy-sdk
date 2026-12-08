@@ -701,7 +701,7 @@ func (c *Client) mapResponse(method, url string, req *http.Request, resp *http.R
 		return nil, &Error{Code: CodeForbidden, Message: "Access denied", HTTPStatus: 403, RequestID: requestID}
 
 	case http.StatusNotFound: // 404
-		return nil, &Error{Code: CodeNotFound, Message: fmt.Sprintf("Resource not found: %s", url), HTTPStatus: 404, RequestID: requestID}
+		return nil, &Error{Code: CodeNotFound, Message: fmt.Sprintf("Resource not found: %s", projectURL(url, true)), HTTPStatus: 404, RequestID: requestID}
 
 	case http.StatusUnprocessableEntity: // 422
 		respBody, _ := limitedReadAll(resp.Body, MaxErrorBodyBytes)

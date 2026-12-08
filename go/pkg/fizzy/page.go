@@ -59,10 +59,10 @@ func nextPageURL(answeredURL, originURL, linkHeader string) (string, error) {
 	}
 	next := resolveURL(answeredURL, raw)
 	if u, err := url.Parse(next); err != nil || !u.IsAbs() {
-		return "", fmt.Errorf("failed to resolve Link header URL %q against %q", raw, answeredURL)
+		return "", fmt.Errorf("failed to resolve a Link header URL against %s", projectURL(answeredURL, true))
 	}
 	if !isSameOrigin(originURL, next) {
-		return "", fmt.Errorf("pagination Link header points to different origin: %s", next)
+		return "", fmt.Errorf("pagination Link header points to different origin: %s", projectURL(next, false))
 	}
 	return next, nil
 }
