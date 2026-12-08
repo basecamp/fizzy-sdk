@@ -24,7 +24,8 @@ module Fizzy
   #   read-only. The SDK never retries under an app executor; one that wants
   #   the SDK's behaviour honours this. Left nil on a request built by hand,
   #   the default executor derives one from +idempotent+; to send once, give
-  #   {RetryPolicy.once}.
+  #   {RetryPolicy.once}. The default executor retries only a request marked
+  #   +idempotent+ (false by default), whatever policy it carries.
   # - +request_options+: the call's {RequestOptions}, values untouched (an
   #   empty RequestOptions when the call gave none).
   ExecutorRequest = Data.define(:operation, :operation_id, :method, :url, :headers, :body, :idempotent,

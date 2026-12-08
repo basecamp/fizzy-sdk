@@ -11,9 +11,11 @@ module Fizzy
   # - +headers+: a Hash (or nil) of header names to values; looked up
   #   case-insensitively. Anything else is a UsageError.
   # - +body+: the response body as a String (binary is fine).
-  # - +url+: where the final response came from when the executor followed a
-  #   redirect, or nil. A walk resolves its next link against it, and still
-  #   follows only a link on the API origin. A blank url is no url.
+  # - +url+: where the final response came from, when it is not the request's
+  #   URL (the executor followed a redirect, or its stack moved the send), or
+  #   nil. {DefaultExecutor} reports the URL it sent. A walk resolves its next
+  #   link against it, and still follows only a link on the API origin. A
+  #   blank url is no url.
   ExecutorResponse = Data.define(:status, :headers, :body, :url) do
     def initialize(status:, headers: {}, body: "", url: nil)
       super(status: status, headers: headers, body: body, url: ExecutorResponse.url_or_nil(url))

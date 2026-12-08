@@ -313,6 +313,25 @@ class FizzyExecutorTest < Minitest::Test
     assert_same cancelled, hooks.events.last.last
   end
 
+  # Thread#kill runs ensure blocks but no rescue: the request still ends.
+  def test_killing_the_thread_inside_the_executor_still_ends_the_request
+    hooks = RecordingHooks.new
+    entered = Queue.new
+    executor = ScriptedExecutor.new do
+      entered << true
+      Queue.new.pop
+    end
+    c = client(executor, hooks: hooks)
+
+    thread = Thread.new { c.get("/1/x.json") }
+    entered.pop
+    thread.kill
+    thread.join
+
+    assert_equal [ :start, :end ], hooks.events.map(&:first)
+    assert_nil hooks.events.last.last
+  end
+
   def test_an_invalid_reply_is_a_usage_error_and_ends_the_request
     [ nil, "200", Fizzy::ExecutorResponse.new(status: 100), Fizzy::ExecutorResponse.new(status: 600),
       Fizzy::ExecutorResponse.new(status: "200"), Fizzy::ExecutorResponse.new(status: 200, headers: [ %w[a b] ]) ].each do |reply|
@@ -826,6 +845,113 @@ class FizzyExecutorTest < Minitest::Test
 
       assert_requested(:post, "#{BASE}/1/up", body: "abcdef", headers: { "Content-Type" => "text/plain", "Content-Length" => "6" })
       assert_equal [ 6, 6 ], reports.last
+    end
+  end
+
+  # An auth strategy that also sets a header a caller may set.
+  class TenantAuth
+    include Fizzy::AuthStrategy
+
+    def authenticate(headers)
+      headers["Authorization"] = "Bearer secret-token"
+      headers["X-Tenant"] = "auth"
+    end
+  end
+
+  # SPEC §13 "Order on each request": the caller's header replaces a
+  # same-named one the SDK does not own, auth's included, on every attempt.
+  def test_the_default_executor_keeps_the_callers_header_over_auths_on_every_attempt
+    with_webmock do
+      sent = []
+      stub_request(:get, "#{BASE}/1/x.json").to_return do |req|
+        sent << req.headers.select { |name, _| name.casecmp?("X-Tenant") || name.casecmp?("Authorization") }
+        sent.size == 1 ? { status: 503, headers: { "Retry-After" => "0" } } : { status: 200, body: "{}" }
+      end
+      default = Fizzy::DefaultExecutor.new(config: @config, auth_strategy: TenantAuth.new)
+      options = Fizzy::RequestOptions.new(headers: { "x-tenant" => "caller" })
+
+      client(default).get("/1/x.json", request_options: options)
+
+      assert_equal [ { "Authorization" => "Bearer secret-token", "X-Tenant" => "caller" } ] * 2, sent
+    end
+  end
+
+  # The default executor reports the URL it sent, so a relative Link resolves
+  # against where configure moved the request, not where the SDK asked.
+  def test_a_wrapped_default_executor_reports_the_url_configure_moved_the_send_to
+    with_webmock do
+      stub_request(:get, "#{BASE}/moved/boards.json")
+        .to_return(status: 200, body: [ BOARD ].to_json,
+          headers: JSON_HEADERS.merge("Link" => "<boards.json?page=2>; rel=\"next\""))
+      stub_request(:get, %r{\A#{BASE}/(1|moved)/boards\.json\?page=2\z}).to_return(status: 200, body: "[]", headers: JSON_HEADERS)
+      # Moves the first page only (Faraday holds a later page's query in params).
+      mover = ->(req) { req.path = req.path.to_s.sub(%r{/1/boards\.json\z}, "/moved/boards.json") if req.params.empty? }
+      default = default_executor
+      wrapper = ->(request) { default.call(request.with(request_options: Fizzy::RequestOptions.new(configure: mover))) }
+
+      client(wrapper).boards.list(account_id: "1").to_a
+
+      assert_requested(:get, "#{BASE}/moved/boards.json", times: 1)
+      assert_requested(:get, "#{BASE}/moved/boards.json?page=2", times: 1)
+      assert_not_requested(:get, "#{BASE}/1/boards.json?page=2")
+    end
+  end
+
+  # A non-idempotent request is sent once, whatever policy it carries: a
+  # lost answer to a write must not repeat the write.
+  def test_the_default_executor_sends_a_non_idempotent_request_once_whatever_its_policy
+    with_webmock do
+      stub_request(:post, "#{BASE}/1/x.json").to_return({ status: 503, headers: { "Retry-After" => "0" } }, { status: 200, body: "{}" })
+      policy = Fizzy::RetryPolicy.for(retried: true, cap: 3)
+      request = Fizzy::ExecutorRequest.new(method: "POST", url: "#{BASE}/1/x.json", idempotent: false,
+        retry_policy: policy, body: Fizzy::RequestBody.bytes("{}", content_type: "application/json"))
+
+      assert_equal 503, default_executor.call(request).status
+      assert_requested(:post, "#{BASE}/1/x.json", times: 1)
+    end
+  end
+
+  # A streamed body is retried as any idempotent request is when it can be
+  # opened again; one that cannot (an IO that cannot seek back) is sent once.
+  def test_the_default_executor_retries_an_idempotent_reopenable_stream
+    with_webmock do
+      bodies = []
+      stub_request(:put, "#{BASE}/1/up").to_return do |req|
+        bodies << req.body
+        bodies.size == 1 ? { status: 503, headers: { "Retry-After" => "0" } } : { status: 200, body: "{}" }
+      end
+      opens = 0
+      body = Fizzy::RequestBody.stream(length: 6) { opens += 1; StringIO.new("abcdef") }
+      request = Fizzy::ExecutorRequest.new(method: "PUT", url: "#{BASE}/1/up", idempotent: true, body: body,
+        headers: { "Content-Type" => "text/plain" })
+
+      assert_equal 200, default_executor.call(request).status
+      assert_equal %w[abcdef abcdef], bodies
+      assert_equal 2, opens
+
+      bodies.clear
+      reader, writer = IO.pipe
+      writer.write("abcdef")
+      writer.close
+      once = request.with(body: Fizzy::RequestBody.coerce(reader))
+      assert_equal 503, default_executor.call(once).status
+      assert_equal 1, bodies.size
+    ensure
+      reader&.close
+    end
+  end
+
+  # A retried stream still answers an only-if-cached 504 once: that is the
+  # cache's "nothing stored", never retried.
+  def test_the_default_executor_answers_a_streamed_only_if_cached_504_once
+    with_webmock do
+      stub_request(:put, "#{BASE}/1/up").to_return(status: 504, body: "{}")
+      body = Fizzy::RequestBody.stream(length: 6) { StringIO.new("abcdef") }
+      request = Fizzy::ExecutorRequest.new(method: "PUT", url: "#{BASE}/1/up", idempotent: true, body: body,
+        headers: { "Cache-Control" => "only-if-cached" })
+
+      assert_equal 504, default_executor.call(request).status
+      assert_requested(:put, "#{BASE}/1/up", times: 1)
     end
   end
 

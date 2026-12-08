@@ -189,7 +189,8 @@ module Fizzy
     # the request's URL (refused off the API origin, as {#build_url} refuses
     # any), method, headers and body as given, authenticated
     # here, retried as its {RetryPolicy} says (derived from +idempotent+ when
-    # it carries none), its values in the Faraday context and its configure
+    # it carries none) when it is idempotent, and sent once when it is not,
+    # whatever its policy; its values in the Faraday context and its configure
     # run. Returns the final response whatever its status; a transport
     # failure that outlives the retries, or a refusal, raises its
     # {Fizzy::Error}.
@@ -203,13 +204,24 @@ module Fizzy
       options = nil if options.nil? || options.empty?
       policy = request.retry_policy || \
         RetryPolicy.for(retried: request.idempotent?, cap: @config.max_retries, base_delay: @config.base_delay)
+      # Resent only when idempotent, as the ordinary stack resends: a policy
+      # granting a write more attempts does not make a lost answer safe to
+      # repeat.
+      retried = request.idempotent? && policy.max_attempts > 1
       body = request.body
       response = begin
         if body.is_a?(RequestBody) && !(body.bytes? && body.on_progress.nil?)
-          # A stream, a file, or bytes whose progress is reported as they go out.
-          single_request_raw(method, url, body: body, content_type: nil, attempt: 1, \
-            request_options: options, base_headers: request.headers)
-        elsif policy.max_attempts > 1
+          # A stream, a file, or bytes whose progress is reported as they go
+          # out: opened afresh for each attempt, so retried like any request
+          # when it can be opened again (not an IO that cannot seek back).
+          if retried && body.rereadable?
+            request_with_retry(method, url, raw_body: body, request_options: options, \
+              base_headers: request.headers, policy: policy)
+          else
+            single_request_raw(method, url, body: body, content_type: nil, attempt: 1, \
+              request_options: options, base_headers: request.headers)
+          end
+        elsif retried
           request_with_retry(method, url, body: body&.data, request_options: options, \
             base_headers: request.headers, policy: policy)
         else
@@ -222,8 +234,11 @@ module Fizzy
         e.instance_variable_get(:@executor_response) || raise
       end
 
+      # The URL Faraday sent (configure or a middleware may have moved it
+      # within the origin), so a walk resolves a relative Link against it.
       response.is_a?(ExecutorResponse) ? response : \
-        ExecutorResponse.new(status: response.status, headers: response.headers, body: response.body.to_s)
+        ExecutorResponse.new(status: response.status, headers: response.headers, body: response.body.to_s,
+          url: response.url)
     end
 
     # The URL a default-executor request may go to. It is the one entry that
@@ -528,9 +543,15 @@ module Fizzy
       raise error if error
 
       response
-    rescue Exception => e # rubocop:disable Lint/RescueException -- ends the request, then re-raised
-      pair&.abandon(e)
+    rescue Exception => e # rubocop:disable Lint/RescueException -- kept for the end below, then re-raised
+      failure = e
       raise
+    ensure
+      # Ends a started request that has not ended, whatever stopped it. In
+      # ensure, not rescue: Thread#kill raises nothing, so only ensure runs
+      # (the end then carries no status and no error). Not $!, which inside a
+      # caller's own rescue is the caller's exception, not this request's.
+      pair&.abandon(failure)
     end
 
     # The executor's outcome as [reply, error] (SPEC §13 "Responses are
@@ -611,7 +632,10 @@ module Fizzy
       @faraday.build_exclusive_url(request.path, request.params, request.options.params_encoder).to_s
     end
 
-    def request_with_retry(method, url, params: {}, body: nil, request_options: nil, base_headers: nil, policy: nil)
+    # raw_body: the default executor's streamed RequestBody, sent through
+    # single_request_raw, which opens it afresh on each attempt.
+    def request_with_retry(method, url, params: {}, body: nil, raw_body: nil, request_options: nil, base_headers: nil,
+      policy: nil)
       # max_retries counts total attempts and is floored at one: whether a
       # request reaches the wire at all must not depend on the retry budget.
       max_attempts = [ policy ? policy.max_attempts : @config.max_retries, 1 ].max
@@ -623,8 +647,11 @@ module Fizzy
         break if attempt > max_attempts
 
         begin
-          return single_request(method, url, params: params, body: body, attempt: attempt, request_options: request_options,
-            base_headers: base_headers)
+          return raw_body ? \
+            single_request_raw(method, url, body: raw_body, content_type: nil, attempt: attempt, \
+              request_options: request_options, base_headers: base_headers) : \
+            single_request(method, url, params: params, body: body, attempt: attempt, request_options: request_options,
+              base_headers: base_headers)
         rescue Fizzy::RateLimitError, Fizzy::NetworkError, Fizzy::APIError => e
           raise e unless retry_eligible?(e, policy)
 
@@ -716,13 +743,32 @@ module Fizzy
     # caller's rescue, which maps, scrubs and reports it as it maps any
     # transport failure of the request.
     def authenticated_headers(info, start_time, json_body: false, base_headers: nil)
-      base_headers ? authenticate(base_headers.to_h.dup) : request_headers(json_body: json_body)
+      base_headers ? callers_over_auth(base_headers.to_h) : request_headers(json_body: json_body)
     rescue Faraday::Error
       raise
     rescue StandardError => e
       duration = Process.clock_gettime(Process::CLOCK_MONOTONIC) - start_time
       @hooks.on_request_end(info, RequestResult.new(duration: duration, error: e))
       raise
+    end
+
+    # The default executor's request headers, authenticated, with each header
+    # the SDK does not own set back to the request's value afterwards (SPEC
+    # §13 "Order on each request": the caller's headers replace a same-named
+    # header the SDK did not own, the auth strategy's included). Names are
+    # matched case-insensitively and the strategy's spelling dropped, so one
+    # value is sent. Run per attempt, so every retry and the replay after a
+    # refreshed 401 carry it. An owned header (Authorization, Cookie) stays
+    # the strategy's.
+    def callers_over_auth(base_headers)
+      headers = authenticate(base_headers.dup)
+      base_headers.each do |name, value|
+        unless RequestOptions::OWNED_HEADERS.include?(name.to_s.downcase)
+          headers.delete_if { |key, _| key.to_s.casecmp?(name.to_s) }
+          headers[name] = value
+        end
+      end
+      headers
     end
 
     # json_body: a JSON request body's Content-Type is named here rather than
@@ -780,6 +826,7 @@ module Fizzy
 
       failure = nil
       stream = nil
+      cache_only = false
       result = begin
         headers = authenticated_headers(info, start_time, base_headers: base_headers)
         headers["Content-Type"] = content_type || (body.content_type if body.is_a?(RequestBody)) if base_headers.nil?
@@ -787,6 +834,7 @@ module Fizzy
         payload, stream = streamed_payload(body, headers) if body.is_a?(RequestBody)
         response = @faraday.run_request(method, url, payload, headers) do |req|
           apply_request_options(req, request_options, merge_headers: base_headers.nil?)
+          cache_only = Http.only_if_cached?(req.headers["Cache-Control"])
         end
 
         duration = Process.clock_gettime(Process::CLOCK_MONOTONIC) - start_time
@@ -814,7 +862,7 @@ module Fizzy
       if failure.nil?
         result
       else
-        error = faraday_failure(failure, info: info, start_time: start_time)
+        error = faraday_failure(failure, info: info, start_time: start_time, cache_only: cache_only)
         raise error, cause: error.cause
       end
     end
