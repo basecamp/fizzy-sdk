@@ -851,7 +851,16 @@ final class ChangedProbe: @unchecked Sendable {
     private let lock = NSLock()
     // Guarded by lock.
     private var version = "a"
-    private var statuses: [Int] = []
+    private var answered: [Answer] = []
+
+    /// One request this resource answered: its path, the validator it
+    /// carried, its Cache-Control, and the status it was answered with.
+    struct Answer {
+        let path: String
+        let ifNoneMatch: String?
+        let cacheControl: String?
+        let status: Int
+    }
 
     /// Moves the representation from version a to version b.
     func change() { lock.withLock { version = "b" } }
@@ -865,8 +874,9 @@ final class ChangedProbe: @unchecked Sendable {
         """
     }
 
-    /// The statuses this resource has answered, in order.
-    var replies: [Int] { lock.withLock { statuses } }
+    /// The requests for `path` this resource has answered, in order. Every
+    /// account's board 10 lands here, so a probe reads only its own path's.
+    func answers(path: String) -> [Answer] { lock.withLock { answered.filter { $0.path == path } } }
 
     /// The current version: 200 with its ETag, or 304 to a request carrying
     /// that ETag as If-None-Match. An only-if-cached request is a 504, as on
@@ -888,7 +898,11 @@ final class ChangedProbe: @unchecked Sendable {
                     status: 200, headers: [("Content-Type", "application/json"), ("ETag", etag)],
                     body: Data(Self.body(version).utf8))
             }
-            if case .respond(let status, _, _) = reply { statuses.append(status) }
+            if case .respond(let status, _, _) = reply {
+                answered.append(Answer(
+                    path: request.path, ifNoneMatch: request.header("If-None-Match"),
+                    cacheControl: request.combined("Cache-Control"), status: status))
+            }
             return reply
         }
     }
@@ -898,9 +912,11 @@ extension Suite {
     /// Part of the revalidation case: the changed probe board read plainly
     /// (version a, which an executor may store with its ETag), then changed to
     /// version b, then read under `.networkOnly` (`no-cache`). The server
-    /// answers that read 200 with b, whether or not it carried a's ETag as
-    /// If-None-Match, so a flag on it fails unless the server's last reply
-    /// during that execute was a 304. An executor that sends its stored
+    /// answers a read carrying a's ETag as If-None-Match 200 with b, so a flag
+    /// on it fails unless the server's last reply to this path during that
+    /// execute was a 304 and the response is b's 200 with b's body (an
+    /// executor that fetches b and revalidates it within the execute passes).
+    /// An executor that sends its stored
     /// validator and flags every network-only success passes the policy
     /// probe, whose resource never changes; it fails here. A throw or an
     /// unflagged answer passes: the flag is never required.
@@ -919,7 +935,7 @@ extension Suite {
             operation: operation("GetBoard"), method: "GET", url: url,
             headers: base.merging(["Cache-Control": "no-cache"]) { $1 }, idempotent: true,
             requestOptions: RequestOptions().with(CachePolicy.Key.self, .networkOnly))
-        let before = changed.replies.count
+        let before = changed.answers(path: ChangedProbe.path).count
         let response: ExecutorResponse
         do {
             response = try await executor.execute(request)
@@ -929,14 +945,15 @@ extension Suite {
             return failures
         }
         guard response.notModified else { return failures }
-        let replies = changed.replies.dropFirst(before)
-        let sent = server.requests.filter { $0.path == ChangedProbe.path }
-        guard let last = replies.last else {
-            failures.append("changed probe, the network-only read: notModified set, but the server received no request during that execute; an answer from the executor's own cache is not a revalidation")
+        guard let last = changed.answers(path: ChangedProbe.path).dropFirst(before).last else {
+            failures.append("changed probe, the network-only read: notModified set, but the server received no request for \(ChangedProbe.path) during that execute; an answer from the executor's own cache is not a revalidation")
             return failures
         }
-        if last != 304 {
-            failures.append("changed probe, the network-only read: notModified set, but the representation had changed and the server answered the last request \(last), not 304 (it carried If-None-Match \(sent.last?.header("If-None-Match") ?? "none") and Cache-Control \(sent.last?.combined("Cache-Control") ?? "none"))")
+        if last.status != 304 {
+            failures.append("changed probe, the network-only read: notModified set, but the representation had changed and the server answered the last request \(last.status), not 304 (it carried If-None-Match \(last.ifNoneMatch ?? "none") and Cache-Control \(last.cacheControl ?? "none"))")
+        }
+        if response.status != 200 || response.body != Data(ChangedProbe.body("b").utf8) {
+            failures.append("changed probe, the network-only read: notModified set on HTTP \(response.status) without version b's body; a revalidation returns the stored 200 of the representation the server confirmed")
         }
         return failures
     }

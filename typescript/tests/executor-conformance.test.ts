@@ -187,6 +187,33 @@ describe("runExecutorConformance", () => {
       expect(report.failed).toEqual(["not-modified"]);
       expect(report.cases[0]?.detail).toMatch(/second probe.*If-None-Match/);
     });
+
+    it("an executor that sends its validator with only-if-cached and flags the stored body fails", async () => {
+      // Revalidates offline: the server answers only-if-cached 504, so
+      // nothing confirmed the stored body, whatever validator went with it.
+      const store = new Map<string, { etag: string; body: string }>();
+      const offline: RequestExecutor = async (r) => {
+        const entry = r.method === "GET" ? store.get(r.url) : undefined;
+        if (entry) {
+          const headers = new Headers(r.headers);
+          headers.set("If-None-Match", entry.etag);
+          headers.set("Cache-Control", "only-if-cached");
+          await (await base({ ...r, headers })).arrayBuffer();
+          return markNotModified(new Response(entry.body, { status: 200, headers: { "Content-Type": "application/json", ETag: entry.etag } }));
+        }
+        const response = await base(r);
+        const etag = response.headers.get("ETag");
+        if (r.method === "GET" && response.ok && etag) {
+          const body = await response.text();
+          store.set(r.url, { etag, body });
+          return new Response(body, { status: response.status, headers: response.headers });
+        }
+        return response;
+      };
+      const report = await runExecutorConformance(offline, { only: ["not-modified"] });
+      expect(report.failed).toEqual(["not-modified"]);
+      expect(report.cases[0]?.detail).toMatch(/second probe.*answered its last request 504/);
+    });
   });
 
   const broken: Array<[ExecutorConformanceCaseName, RequestExecutor]> = [

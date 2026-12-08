@@ -468,6 +468,51 @@ class ExecutorConformanceTest {
         assertTrue(detail(report, "not-modified-cache-only").contains("changed resource"), report.toString())
     }
 
+    /**
+     * Revalidates as [revalidating] does, flagging; on a network-only GET
+     * answered with a fresh 200, revalidates the new representation at once,
+     * within the same execute. [stale] returns the representation stored
+     * before that execute, flagged, instead of the one just confirmed.
+     */
+    private fun fetchThenRevalidate(inner: RequestExecutor, stale: Boolean): RequestExecutor {
+        val honest = revalidating(inner, resolve304 = true, flag = true)
+        val previous = java.util.concurrent.ConcurrentHashMap<String, ExecutorResponse>()
+        return RequestExecutor { request ->
+            val before = previous[request.url]
+            val first = honest.execute(request)
+            val response = if (
+                request.requestOptions[CachePolicy.Key] == CachePolicy.NetworkOnly &&
+                first.status == 200 && !first.notModified
+            ) {
+                val again = honest.execute(request)
+                if (stale && again.notModified && before != null) {
+                    ExecutorResponse(before.status, before.headers, before.body, before.url, notModified = true)
+                } else {
+                    again
+                }
+            } else {
+                first
+            }
+            if (request.method == HttpMethod.Get && response.status == 200) previous[request.url] = response
+            response
+        }
+    }
+
+    @Test
+    fun anExecutorThatFetchesAChangedResourceAndRevalidatesItPasses() {
+        val report = run { baseUrl -> fetchThenRevalidate(default(baseUrl), stale = false) }
+        assertTrue(report.passed, report.toString())
+        assertTrue(detail(report, "not-modified-cache-only").contains("304-confirmed 200 of its new body"), report.toString())
+    }
+
+    @Test
+    fun anExecutorThatRevalidatesAChangedResourceButReturnsTheOldBodyIsCaught() {
+        val report = run { baseUrl -> fetchThenRevalidate(default(baseUrl), stale = true) }
+        assertEquals(setOf("not-modified-cache-only"), failed(report), report.toString())
+        assertTrue(detail(report, "not-modified-cache-only").contains("changed resource"), report.toString())
+        assertTrue(detail(report, "not-modified-cache-only").contains("not the stored 200"), report.toString())
+    }
+
     @Test
     fun theDefaultExecutorNeverFlagsTheProbe() {
         // DefaultExecutor's execute sends on the stack without the ETag store,

@@ -564,18 +564,29 @@ const CASES: Record<ExecutorConformanceCaseName, CaseFn> = {
    * never required: a resource (ETag "v8") is executed twice directly, and a
    * response carrying `markNotModified` must be a revalidation. During that
    * execute the server received a request for the resource, the last of them
-   * carried its ETag as If-None-Match (so it was answered 304), and the
-   * response is the 200 with the stored body. An executor that never marks a
+   * carried its ETag as If-None-Match and was answered 304 (an only-if-cached
+   * request is answered 504, validator or not), and the response is the 200
+   * with the stored body. An executor that never marks a
    * response passes.
    */
   async "not-modified"(executor, loopback) {
     const probed = { id: "8", name: "Probed", all_access: true, created_at: "2025-01-01T00:00:00Z", url: loopback.url("/999/boards/8") };
     const PROBE_PATH = "/999/boards/8.json";
+    // The status the server answered each request with, by arrival. Like the
+    // policy probes' fixtures (and the other SDKs' suites), an only-if-cached
+    // request is a 504 whatever validator it carries: no 304 confirmed it.
+    const answered: number[] = [];
     loopback.reset((received, res) => {
-      if (received.headers["if-none-match"] === '"v8"') {
+      if (carriesOnlyIfCached(received)) {
+        answered.push(504);
+        res.writeHead(504);
+        res.end();
+      } else if (received.headers["if-none-match"] === '"v8"') {
+        answered.push(304);
         res.writeHead(304, { ETag: '"v8"' });
         res.end();
       } else {
+        answered.push(200);
         res.writeHead(200, { "Content-Type": "application/json", ETag: '"v8"' });
         res.end(JSON.stringify(probed));
       }
@@ -586,12 +597,20 @@ const CASES: Record<ExecutorConformanceCaseName, CaseFn> = {
       if (!isNotModified(response)) continue;
       // A flag hides a change from observe, so it must mean the origin answered this execute 304.
       // Only the probe's own GETs: a validator sent to another resource proves nothing about this one.
-      const during = loopback.received.slice(before).filter((r) => r.method === "GET" && r.path === PROBE_PATH);
+      const during = loopback.received
+        .map((received, i) => ({ received, status: answered[i] }))
+        .slice(before)
+        .filter(({ received }) => received.method === "GET" && received.path === PROBE_PATH);
       check(during.length > 0, `the ${probe} probe was flagged notModified, but no request reached the server during it`);
-      const validator = during.at(-1)!.headers["if-none-match"];
+      const last = during.at(-1)!;
+      const validator = last.received.headers["if-none-match"];
       check(
         validator === '"v8"',
         `the ${probe} probe was flagged notModified, but the server's last request carried If-None-Match ${JSON.stringify(validator ?? null)}, not the resource's ETag "v8"`,
+      );
+      check(
+        last.status === 304,
+        `the ${probe} probe was flagged notModified, but the server answered its last request ${last.status}, not 304`,
       );
       check(response.status === 200, `the ${probe} probe was flagged notModified with status ${response.status}, not the stored 200`);
       const text = await response.text();

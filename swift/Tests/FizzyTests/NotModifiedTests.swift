@@ -209,6 +209,9 @@ struct NotModifiedTests {
 
     // a validator sent with only-if-cached is answered 504, not 304: the
     // ordinary probe judges the reply the route gave, as the policy probe does.
+    // Darwin only: the executor writes that request to a socket with
+    // URLSessionStreamTask, which swift-corelibs-foundation lacks.
+    #if canImport(Darwin)
     @Test func anExecutorThatFlagsItsStoredBodyAfterA504FailsTheOrdinaryProbe() async throws {
         let report = await ExecutorConformance.run(OnlyIfCachedRevalidator())
         #expect(report["revalidation"]?.passed == false, "\(report)")
@@ -216,6 +219,7 @@ struct NotModifiedTests {
             report["revalidation"]?.failures.contains { $0.hasPrefix("probe 2") && $0.contains("504") } ?? false,
             "\(report)")
     }
+    #endif
 
     // A probe whose resource never changes answers the stored validator 304,
     // so flagging every network-only success passes it; the changed probe's
@@ -231,6 +235,32 @@ struct NotModifiedTests {
                     && $0.contains("If-None-Match \(ChangedProbe.etag("a"))")
             },
             "it sent version a's ETag and got b's 200: \(failures)")
+    }
+
+    // The changed probe judges a flag by the server's last reply to this
+    // path during the execute and by the body, as the other probes do: an
+    // executor that fetches b and revalidates it at once may flag b.
+    @Test func anExecutorThatFetchesAChangedResourceAndRevalidatesItPassesRevalidation() async throws {
+        let report = await ExecutorConformance.run(RevalidatesAChange(mode: .honest))
+        #expect(report["revalidation"]?.passed == true, "\(report)")
+    }
+
+    @Test func anExecutorThatRevalidatesAChangedResourceButReturnsTheOldBodyFailsRevalidation() async throws {
+        let report = await ExecutorConformance.run(RevalidatesAChange(mode: .returnsOld))
+        let failures = report["revalidation"]?.failures ?? []
+        #expect(failures.count == 1, "only the changed probe catches it: \(failures)")
+        #expect(
+            failures.contains { $0.hasPrefix("changed probe") && $0.contains("without version b's body") },
+            "it flagged version a after b's 304: \(failures)")
+    }
+
+    @Test func anExecutorThatFlagsAFresh200AfterAnotherAccounts304FailsRevalidation() async throws {
+        let report = await ExecutorConformance.run(RevalidatesAChange(mode: .otherAccount))
+        let failures = report["revalidation"]?.failures ?? []
+        #expect(failures.count == 1, "only the changed probe catches it: \(failures)")
+        #expect(
+            failures.contains { $0.hasPrefix("changed probe") && $0.contains("answered the last request 200") },
+            "the 304 was another path's: \(failures)")
     }
 
     @Test func aCachingExecutorThatSaysItRevalidatedPassesRevalidation() async throws {
@@ -309,6 +339,7 @@ final class ETagExecutor: RequestExecutor, @unchecked Sendable {
     }
 }
 
+#if canImport(Darwin)
 /// Sends a stored GET again with its validator and `Cache-Control:
 /// only-if-cached`, which the conformance server answers 504, and returns
 /// the stored body flagged notModified whatever came back. URLSession never
@@ -355,6 +386,55 @@ final class OnlyIfCachedRevalidator: RequestExecutor, @unchecked Sendable {
             if atEOF { break }
         }
         return String(decoding: reply, as: UTF8.self)
+    }
+}
+
+#endif
+
+/// Over an `ETagExecutor(.resolves304AndSaysSo)`: a network-only GET
+/// answered with a fresh 200 is followed by more within the same execute.
+/// `.honest` revalidates the new representation and returns what that
+/// yields; `.returnsOld` revalidates it but returns the representation it
+/// held before, flagged; `.otherAccount` sends the new validator for
+/// another account's copy of the path, which the server answers 304, and
+/// flags the fresh 200.
+final class RevalidatesAChange: RequestExecutor, @unchecked Sendable {
+    enum Mode { case honest, returnsOld, otherAccount }
+    let mode: Mode
+    let inner = ETagExecutor(mode: .resolves304AndSaysSo)
+    private let lock = NSLock()
+    private var previous: [URL: ExecutorResponse] = [:]
+
+    init(mode: Mode) { self.mode = mode }
+
+    func execute(_ request: ExecutorRequest) async throws -> ExecutorResponse {
+        let before = lock.withLock { previous[request.url] }
+        var response = try await inner.execute(request)
+        if request.requestOptions[CachePolicy.Key.self] == .networkOnly, response.status == 200, !response.notModified {
+            switch mode {
+            case .honest:
+                response = try await inner.execute(request)
+            case .returnsOld:
+                let again = try await inner.execute(request)
+                response = again.notModified ? (before.map(Self.flagged) ?? again) : again
+            case .otherAccount:
+                let etag = response.headers.first { $0.key.lowercased() == "etag" }?.value ?? ""
+                var components = URLComponents(url: request.url, resolvingAgainstBaseURL: false)!
+                components.path = "/2/" + request.url.path.split(separator: "/").dropFirst().joined(separator: "/")
+                _ = try await inner.execute(ExecutorRequest(
+                    operation: request.operation, method: "GET", url: components.url!,
+                    headers: request.headers.merging(["If-None-Match": etag]) { $1 }, idempotent: true))
+                response = Self.flagged(response)
+            }
+        }
+        if request.method == "GET", response.status == 200 { lock.withLock { previous[request.url] = response } }
+        return response
+    }
+
+    private static func flagged(_ response: ExecutorResponse) -> ExecutorResponse {
+        ExecutorResponse(
+            status: response.status, headers: response.headers, body: response.body, url: response.url,
+            notModified: true)
     }
 }
 
