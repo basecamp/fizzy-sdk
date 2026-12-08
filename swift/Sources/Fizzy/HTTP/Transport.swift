@@ -70,7 +70,7 @@ public struct URLSessionTransport: Transport, Sendable {
     /// The storage hop's transport derived from `session`, built on first
     /// use; nil for `init()`, whose storage hop rides the SDK's shared bare
     /// session. A reference, so copies of this transport share one.
-    private let derivedStorage: DerivedStorageTransport?
+    let derivedStorage: DerivedStorageTransport?
 
     /// Sends over the SDK's own session (`defaultSession`).
     public init() {
