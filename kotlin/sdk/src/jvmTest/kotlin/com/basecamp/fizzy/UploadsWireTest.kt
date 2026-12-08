@@ -4,6 +4,7 @@ import com.basecamp.fizzy.generated.uploads
 import io.ktor.client.engine.cio.CIO
 import io.ktor.http.Headers
 import io.ktor.http.HttpHeaders
+import io.ktor.client.engine.mock.respond
 import io.ktor.http.headersOf
 import kotlinx.coroutines.runBlocking
 import java.io.ByteArrayOutputStream
@@ -211,6 +212,59 @@ class UploadsWireTest {
         client.close()
         assertTrue(e is Stop, "got $e")
         assertTrue(api.received.size <= 2, "resent after the caller's own failure: ${api.received.size}")
+    }
+
+    @Test
+    fun byDefaultThePutNeverRunsOnTheCallersClientOrEngine() = runBlocking {
+        val storage = server({ status(204) })
+        var apiRequests = 0
+        val appClient = io.ktor.client.HttpClient(
+            io.ktor.client.engine.mock.MockEngine { _ ->
+                apiRequests++
+                respond(
+                    created("${storage.origin}/rails/active_storage/disk/TOKEN/hello.txt"),
+                    io.ktor.http.HttpStatusCode.OK,
+                    headersOf(HttpHeaders.ContentType, "application/json"),
+                )
+            },
+        ) {
+            install(io.ktor.client.plugins.DefaultRequest) { headers.append("X-App-Session", "app-secret") }
+        }
+        val client = FizzyClient { accessToken("api-token"); baseUrl = "https://fizzy.do"; httpClient = appClient }
+        try {
+            client.forAccount("9").uploads.upload(data, "hello.txt", contentType = type)
+        } finally {
+            client.close()
+            appClient.close()
+        }
+        assertEquals(1, apiRequests, "the app's engine saw the create alone")
+        assertEquals(1, storage.received.size)
+        val put = storage.received[0]
+        assertNull(put.header("X-App-Session"))
+        assertNull(put.header("Authorization"))
+        assertContentEquals(data, put.body)
+    }
+
+    /**
+     * A stream whose factory gives other bytes of the same length when the PUT
+     * opens it fails as usage, and the storage service never receives a whole
+     * body: each attempt is bound to the Content-MD5 hashed before the create.
+     */
+    @Test
+    fun aResendCannotSendOtherBytesThanWereHashed() = runBlocking {
+        lateinit var api: Server
+        api = server({ json(created("${api.origin}/storage/TOKEN?sig=SECRET")) }, { status(204) }, { status(204) })
+        var opens = 0
+        val body = RequestBody.stream(type, 12) {
+            opens++
+            io.ktor.utils.io.ByteReadChannel(if (opens <= 2) data else "HELLO UPLOAD".encodeToByteArray())
+        }
+        val client = FizzyClient { accessToken("api-token"); baseUrl = api.origin; engine = CIO.create() }
+        val e = runCatching { client.forAccount("9").uploads.upload(body, "hello.txt") }.exceptionOrNull()
+        client.close()
+        assertTrue(e is FizzyException.Usage, "got $e")
+        assertEquals(3, opens, "hashed, probed, then one send, not resent")
+        assertTrue(api.received.drop(1).none { it.body.size == 12 }, "a whole body reached storage")
     }
 
     @Test

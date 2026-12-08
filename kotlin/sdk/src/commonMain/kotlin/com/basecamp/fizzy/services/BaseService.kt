@@ -34,6 +34,14 @@ import kotlinx.serialization.json.jsonPrimitive
  * }
  * ```
  */
+/**
+ * Operations whose successful response body is itself a credential:
+ * CreateDirectUpload answers the storage service's signed upload URL. A body
+ * the models cannot read fails without the decoder's error as its cause, since
+ * that error quotes the body, and the failure reaches hooks as well as the caller.
+ */
+internal val CREDENTIAL_RESPONSES: Set<String> = setOf("CreateDirectUpload")
+
 abstract class BaseService(
     /** The client this service calls through; internal, for the hand-written composites on generated services (Uploads.kt). */
     internal val accountClient: AccountClient,
@@ -243,7 +251,7 @@ abstract class BaseService(
             }
 
             val bodyText = response.bodyAsText()
-            val result = decoding(response) { parse(bodyText) }
+            val result = decoding(response, keepCause = info.operation !in CREDENTIAL_RESPONSES) { parse(bodyText) }
             hooks.safeOnOperationEnd(info, OperationResult(duration))
             return result
         } catch (e: FizzyException) {
@@ -590,9 +598,11 @@ abstract class BaseService(
      * every generated decoder, WireInstantSerializer included, fails that way,
      * and mapping its supertype IllegalArgumentException would swallow every
      * `require()` in reach. The message is fixed, so no body text lands in it;
-     * the decoder's own failure is the cause.
+     * the decoder's own failure is the cause, unless [keepCause] is false: the
+     * decoder's message quotes the body it read, and some bodies are a
+     * credential ([CREDENTIAL_RESPONSES]).
      */
-    private inline fun <R> decoding(response: HttpResponse, decode: () -> R): R =
+    private inline fun <R> decoding(response: HttpResponse, keepCause: Boolean = true, decode: () -> R): R =
         try {
             decode()
         } catch (e: SerializationException) {
@@ -602,7 +612,7 @@ abstract class BaseService(
                 hint = "The response did not match the SDK's models",
                 retryable = false,
                 requestId = response.headers["X-Request-Id"],
-                cause = e,
+                cause = if (keepCause) e else null,
             )
         }
 
