@@ -415,7 +415,7 @@
   },
   {
     "name": "UploadsUpload maps a refused PUT to an error that never renders the signed URL",
-    "description": "S3 answers 403 once the presigned URL has expired (five minutes after the create, Active Storage's default) or when a signed header doesn't match. The error carries the status and a hint, and names at most the URL's origin.",
+    "description": "S3 answers 403 once the presigned URL has expired (Fizzy's default lifetime is 48 hours) or when a signed header doesn't match. The error carries the status and a hint, and names at most the URL's origin.",
     "operation": "UploadsUpload",
     "method": "POST",
     "path": "/{accountId}/rails/active_storage/direct_uploads",
