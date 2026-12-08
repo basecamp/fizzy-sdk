@@ -60,7 +60,8 @@ export function pathSerializerFor(
   baseUrl: string,
 ): (url: string, params: Record<string, unknown> | undefined) => string {
   // openapi-fetch joins the base URL without its trailing slashes.
-  const base = baseUrl.replace(/\/+$/, "");
+  let base = baseUrl;
+  while (base.endsWith("/")) base = base.slice(0, -1);
   return (url, params) => {
     const prefix = url.startsWith(base) ? base : "";
     return prefix + serializePath(url.slice(prefix.length), params);
@@ -69,7 +70,8 @@ export function pathSerializerFor(
 
 /**
  * Fills each {name} in an operation's path template through {@link pathParam};
- * a name the call passes no value for is refused, as an empty value is.
+ * a name the call passes no value for is refused, as an empty value is, so no
+ * literal "{name}" is ever sent.
  */
 export function serializePath(template: string, params: Record<string, unknown> | undefined): string {
   return template.replace(/\{([^{}]+)\}/g, (_match, name: string) => pathParam(name, params?.[name]));

@@ -8,7 +8,7 @@ import { describe, it, expect, beforeAll, afterAll, afterEach } from "vitest";
 import { setupServer } from "msw/node";
 import { http, HttpResponse } from "msw";
 import { createFizzyClient, FizzyError } from "../src/index.js";
-import { encodePathSegment } from "../src/path-params.js";
+import { encodePathSegment, serializePath } from "../src/path-params.js";
 
 const ORIGIN = "https://fizzy.example.test";
 
@@ -50,6 +50,19 @@ describe("path parameters", () => {
       "/999/boards/1%2Fclosure%3Fx%23y%25z%20w",
       "/999/boards/b%2F1/columns/c%201%3F/cards.json",
     ]);
+  });
+
+  it("refuses a placeholder the call passes no value for", () => {
+    expect(serializePath("/boards/{boardId}", { boardId: "a/b" })).toBe("/boards/a%2Fb");
+    expect(() => serializePath("/boards/{boardId}", { boardId: undefined })).toThrow(FizzyError);
+    expect(() => serializePath("/boards/{boardId}", {})).toThrow(FizzyError);
+  });
+
+  it("refuses a generated call made without its path argument, sending nothing", async () => {
+    const paths = record();
+    const error = await refusal(client().boards.get(undefined as unknown as string));
+    expect(error.code).toBe("usage");
+    expect(paths).toEqual([]);
   });
 
   it("escapes the sub-delimiters encodeURIComponent leaves raw", () => {
