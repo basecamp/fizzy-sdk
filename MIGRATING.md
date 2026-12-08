@@ -36,8 +36,6 @@ own versions at or above those win; an app upgrading Ktor past the floor declare
 `platform("io.ktor:ktor-bom:<version>")` at its own version so the modules move together.
 Its classes are Java 17 bytecode whatever JDK builds them.
 
-||||||| parent of 663c1e1 (Type every Kotlin response the way Swift does)
-
 ## Kotlin: every response is typed
 
 **Kotlin (breaking).** `miscellaneous.joinCode()` (GetJoinCode) returns the generated
