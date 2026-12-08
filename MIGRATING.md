@@ -224,7 +224,7 @@ its first page. `ListWebhooks` is now paginated, with a single-page sibling, as
 
 | SDK | Before | After |
 |---|---|---|
-| Go | `Webhooks().List(ctx, boardID)` | `List(ctx, boardID, path)` (`""` for the first page, following every page) and `ListPage(ctx, boardID, path, continuation)` |
+| Go | `Webhooks().List(ctx, boardID)` | `List(ctx, boardID, path)` (`""` for the first page; `GetAll`/`FollowPagination` walk the rest, as for every paged list) and `ListPage(ctx, boardID, path, continuation)` |
 | TypeScript | `webhooks.list(boardId)` | `list(boardId, options?)` returns a `ListResult`; `listPage(boardId, options?)` |
 | Ruby | `webhooks.list` returned an array | returns a lazy enumerator over every page; `list_page(continuation:)` |
 | Swift | `webhooks.list(accountId:boardId:) -> [Webhook]` | `-> ListResult<Webhook>`, with `options:`; `listPage(...)` |
