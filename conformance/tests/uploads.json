@@ -468,6 +468,74 @@
     ]
   },
   {
+    "name": "UploadsUpload surfaces storage's refusal of bytes that don't match the create (422) and never resends them",
+    "description": "Storage, not the SDK, checks the bytes: the Disk service answers 422 when the body's length or MD5 differs from what the create was made for (S3 answers BadDigest). The SDK surfaces that refusal with its status, sends the PUT once (a third answer of 204 would turn a resend into a false success), and never renders the signed URL.",
+    "operation": "UploadsUpload",
+    "method": "POST",
+    "path": "/{accountId}/rails/active_storage/direct_uploads",
+    "pathParams": {
+      "accountId": "999"
+    },
+    "requestBody": {
+      "filename": "logo.png",
+      "contentType": "image/png",
+      "data": "hello upload"
+    },
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "id": "blob-1",
+          "key": "k1",
+          "filename": "logo.png",
+          "content_type": "image/png",
+          "byte_size": 12,
+          "checksum": "u5DT3gEmPtJ7lZyy7/An+Q==",
+          "direct_upload": {
+            "url": "{{origin}}/rails/active_storage/disk/SECRETTOKEN/logo.png",
+            "headers": {
+              "Content-Type": "image/png"
+            }
+          },
+          "signed_id": "signed-123",
+          "attachable_sgid": "sgid-456"
+        }
+      },
+      {
+        "status": 422
+      },
+      {
+        "status": 204
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 2
+      },
+      {
+        "type": "errorCode",
+        "expected": "validation"
+      },
+      {
+        "type": "errorField",
+        "path": "httpStatus",
+        "expected": 422
+      },
+      {
+        "type": "errorMessageAbsent",
+        "expected": "SECRETTOKEN"
+      }
+    ],
+    "tags": [
+      "uploads",
+      "security"
+    ]
+  },
+  {
     "name": "UploadsUpload refuses a create answer without a direct_upload.url before any PUT",
     "operation": "UploadsUpload",
     "method": "POST",
