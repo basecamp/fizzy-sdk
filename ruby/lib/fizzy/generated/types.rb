@@ -1071,14 +1071,11 @@ module Fizzy
     CreateCommentResponseContent = Data.define
 
     # @generated
-    CreateDirectUploadRequestContent = Data.define(:filename, :content_type, :byte_size, :checksum) do
+    CreateDirectUploadRequestContent = Data.define(:blob) do
       # @param data [Hash] raw JSON response
       def self.from_json(data)
         new(
-          filename: data["filename"],
-          content_type: data["content_type"],
-          byte_size: data["byte_size"],
-          checksum: data["checksum"]
+          blob: data["blob"] && DirectUploadBlob.from_json(data["blob"])
         )
       end
 
@@ -1087,10 +1084,7 @@ module Fizzy
       # @return [Hash]
       def to_wire
         {
-          "filename" => TypeHelpers.wire(filename),
-          "content_type" => TypeHelpers.wire(content_type),
-          "byte_size" => TypeHelpers.wire(byte_size),
-          "checksum" => TypeHelpers.wire(checksum)
+          "blob" => TypeHelpers.wire(blob)
         }.compact
       end
 
@@ -1250,7 +1244,7 @@ module Fizzy
     end
 
     # @generated
-    DirectUpload = Data.define(:id, :key, :filename, :content_type, :byte_size, :checksum, :direct_upload) do
+    DirectUpload = Data.define(:id, :key, :filename, :content_type, :byte_size, :checksum, :direct_upload, :signed_id, :attachable_sgid) do
       # @param data [Hash] raw JSON response
       def self.from_json(data)
         new(
@@ -1260,7 +1254,9 @@ module Fizzy
           content_type: data["content_type"],
           byte_size: data["byte_size"],
           checksum: data["checksum"],
-          direct_upload: data["direct_upload"] && DirectUploadMetadata.from_json(data["direct_upload"])
+          direct_upload: data["direct_upload"] && DirectUploadMetadata.from_json(data["direct_upload"]),
+          signed_id: data["signed_id"],
+          attachable_sgid: data["attachable_sgid"]
         )
       end
 
@@ -1275,7 +1271,9 @@ module Fizzy
           "content_type" => TypeHelpers.wire(content_type),
           "byte_size" => TypeHelpers.wire(byte_size),
           "checksum" => TypeHelpers.wire(checksum),
-          "direct_upload" => TypeHelpers.wire(direct_upload)
+          "direct_upload" => TypeHelpers.wire(direct_upload),
+          "signed_id" => TypeHelpers.wire(signed_id),
+          "attachable_sgid" => TypeHelpers.wire(attachable_sgid)
         }.compact
       end
 
@@ -1284,13 +1282,16 @@ module Fizzy
       end
     end
 
+    # A file's metadata, sent to CreateDirectUpload before its bytes go to storage.
     # @generated
-    DirectUploadHeaders = Data.define(:content_type, :content_md5) do
+    DirectUploadBlob = Data.define(:filename, :content_type, :byte_size, :checksum) do
       # @param data [Hash] raw JSON response
       def self.from_json(data)
         new(
-          content_type: data["Content_Type"],
-          content_md5: data["Content_MD5"]
+          filename: data["filename"],
+          content_type: data["content_type"],
+          byte_size: data["byte_size"],
+          checksum: data["checksum"]
         )
       end
 
@@ -1299,8 +1300,10 @@ module Fizzy
       # @return [Hash]
       def to_wire
         {
-          "Content_Type" => TypeHelpers.wire(content_type),
-          "Content_MD5" => TypeHelpers.wire(content_md5)
+          "filename" => TypeHelpers.wire(filename),
+          "content_type" => TypeHelpers.wire(content_type),
+          "byte_size" => TypeHelpers.wire(byte_size),
+          "checksum" => TypeHelpers.wire(checksum)
         }.compact
       end
 
@@ -1315,7 +1318,7 @@ module Fizzy
       def self.from_json(data)
         new(
           url: data["url"],
-          headers: data["headers"] && DirectUploadHeaders.from_json(data["headers"])
+          headers: data["headers"]
         )
       end
 

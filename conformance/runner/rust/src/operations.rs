@@ -7,15 +7,15 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use fizzy_sdk::http::Method;
-use fizzy_sdk::models::CreateBoardRequestContent;
+use fizzy_sdk::models::{CreateBoardRequestContent, CreateDirectUploadRequestContent};
 use fizzy_sdk::routes::{Pagination, Route};
 use fizzy_sdk::{
-    AccountClient, Client, ClientBuilder, Config, Error, Page, RequestOptions, Response,
-    RetryOptions, StaticTokenProvider, routes,
+    AccountClient, CachePolicy, Client, ClientBuilder, Config, Error, Page, RequestOptions,
+    Response, RetryOptions, StaticTokenProvider, routes,
 };
 use serde_json::Value;
 
-use crate::fixtures::TestCase;
+use crate::fixtures::{CachePolicyCase, TestCase};
 use crate::transport::{Intercept, Probe};
 
 pub type SdkError = Error;
@@ -101,7 +101,8 @@ fn page_read_route(case: &TestCase) -> Option<&'static Route> {
 /// method in [`typed_read`]. A `responseBody` case naming any other is refused at
 /// validation, by name: the raw verbs answer the wire body, which would pass a case the
 /// SDK's decoder fails.
-const TYPED_READS: [&str; 5] = [
+const TYPED_READS: [&str; 6] = [
+    "CreateDirectUpload",
     "GetAccountExport",
     "GetCard",
     "GetJoinCode",
@@ -292,8 +293,9 @@ async fn dispatch(client: &Client, case: &TestCase) -> Result<Outcome, Error> {
     Ok(outcome(&response))
 }
 
-/// The case's `requestOptions` as the SDK's: its headers, and the probe as an opaque value
-/// under the runner's own key. `None` when the case carries none.
+/// The case's `requestOptions` as the SDK's: its headers, the probe as an opaque value
+/// under the runner's own key, and the cache policy under the SDK's. `None` when the case
+/// carries none.
 fn request_options(case: &TestCase) -> Option<RequestOptions> {
     let given = case.request_options.as_ref()?;
     let mut options = RequestOptions::new();
@@ -302,6 +304,13 @@ fn request_options(case: &TestCase) -> Option<RequestOptions> {
     }
     if let Some(probe) = &given.probe {
         options = options.value(Probe(probe.clone()));
+    }
+    if let Some(policy) = given.cache_policy {
+        options = options.value(match policy {
+            CachePolicyCase::Default => CachePolicy::Default,
+            CachePolicyCase::CacheOnly => CachePolicy::CacheOnly,
+            CachePolicyCase::NetworkOnly => CachePolicy::NetworkOnly,
+        });
     }
     Some(options)
 }
@@ -513,6 +522,12 @@ async fn typed_read(client: &Client, case: &TestCase) -> Result<Outcome, Error> 
             serde_json::to_value(account.notifications().get_settings().await?)
         }
         "GetJoinCode" => serde_json::to_value(account.account().get_join_code().await?),
+        "CreateDirectUpload" => {
+            let body: CreateDirectUploadRequestContent =
+                serde_json::from_value(case.request_body.clone().unwrap_or(Value::Null))
+                    .map_err(|error| Error::usage(format!("requestBody: {error}")))?;
+            serde_json::to_value(account.uploads().create_direct_upload(&body).await?)
+        }
         other => return Err(Error::usage(format!("no typed dispatch for {other}"))),
     };
     decoded.map(Outcome::Decoded).map_err(|error| {
@@ -583,7 +598,9 @@ mod tests {
             "{refused}"
         );
         for operation in TYPED_READS {
-            assert!(validate(&case(operation)).is_ok(), "{operation}");
+            let mut typed = case(operation);
+            typed.method = route(&typed).unwrap().method.as_str().to_string();
+            assert!(validate(&typed).is_ok(), "{operation}");
         }
     }
 

@@ -16,10 +16,11 @@ import { retryConfigFor, retryDelay, sleepUnlessAborted, type RetryConfig } from
 import { assertSendable, authenticate } from "./credentials.js";
 import { isLocalhost } from "./security.js";
 import { resolveFizzyUrl, resolverBinding, type ResolvedUrl, type ResolveUrlOptions } from "./resolve-url.js";
-import { fetchOnOrigin, refuseOffApiOrigin } from "./redirect.js";
+import { fetchOnOrigin, hasStoreValidator, markStoreValidator, refuseOffApiOrigin, wasRedirected } from "./redirect.js";
 import { parseNextLink, resolveURL, isSameOrigin, resolveNextLink } from "./pagination-utils.js";
 import { type AuthStrategy, bearerAuth } from "./auth-strategy.js";
 import { ETagCache, type CacheEntry, type CachedPageHeaders } from "./cache/etag-cache.js";
+import { CACHE_POLICY, policyOf } from "./cache/cache-policy.js";
 import { CONTINUED_OPERATION } from "./services/base.js";
 import {
   applyRequestOptions,
@@ -27,11 +28,11 @@ import {
   markSdkClient,
   cacheStepsAside,
   callerHeaderNames,
-  deferUntilOptions,
   operationFor,
   refuseConfigureUnderExecutor,
   requestOptionsFor,
   retainSignalSources,
+  withCachePolicyValue,
   type RequestOptions,
 } from "./request-options.js";
 import {
@@ -312,41 +313,55 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
       });
       return noteCacheDirective(sent, response);
     };
-    const sendWithOptions = (request: Request): Promise<Response> => sendApplied(request, requestOptionsFor(request));
+    // Every header the auth strategy writes, recorded so the ETag store keys
+    // its entries on each of them, beside Authorization and Cookie
+    // (basecamp-sdk SPEC §17 "Cache Key").
+    const credentialNames = new Set<string>();
+    const store = enableCache ? createETagStore(new ETagCache(), credentialNames) : undefined;
+    // Every GET goes through the store at the point it is sent: after every
+    // client middleware, so the key is derived from the request's
+    // Authorization, Cookie and strategy headers as the SDK hands it on, and
+    // for each retry attempt (the retry middleware sends through
+    // here too). A cache-only answer is handed back unsent, so every
+    // middleware's onResponse still sees it.
+    const sendThroughStore = (request: Request, requestOptions: RequestOptions | undefined): Promise<Response> =>
+      store
+        ? store.send(request, requestOptions, (sent) => sendApplied(sent, requestOptions))
+        : sendApplied(request, requestOptions);
+    const sendWithOptions = (request: Request): Promise<Response> => sendThroughStore(request, requestOptionsFor(request));
     client = createClient<WirePaths>({ baseUrl, fetch: sendWithOptions });
+    if (store) markRawCallerHeaders(client);
 
-    // Apply middleware in order: auth first, then hooks, then cache, then retry
-    client.use(createAuthMiddleware(authStrategy, userAgent, requestTimeoutMs, apiOrigin));
+    // Apply middleware in order: auth first, then hooks, then retry (the ETag
+    // store sits beneath them all, in the client's fetch)
+    client.use(createAuthMiddleware(authStrategy, userAgent, requestTimeoutMs, apiOrigin, credentialNames));
 
     if (hooksMiddleware) {
       client.use(hooksMiddleware);
-    }
-
-    const etagCache = enableCache ? new ETagCache() : undefined;
-    if (etagCache) {
-      client.use(createCacheMiddleware(etagCache));
     }
 
     if (enableRetry) {
       // A retry that throws (a refused redirect) skips the later middlewares'
       // onResponse, and openapi-fetch's onError covers only the first fetch, so the
       // hooks middleware hears of it from here.
-      client.use(createRetryMiddleware(sendApplied, hooks, authStrategy, hooksMiddleware?.reportFailure));
+      client.use(createRetryMiddleware(sendThroughStore, hooks, authStrategy, hooksMiddleware?.reportFailure, credentialNames));
     }
 
 
     // Authenticated fetchPage closure for a walk's follow-up pages: the call's
-    // options (headers, configure, values, signal) reach every page.
+    // options (headers, configure, values, signal) reach every page, and with
+    // the ETag store on, each page goes through it under the call's cache
+    // policy, as the first page did.
     fetchPage = async (url: string, requestOptions?: RequestOptions): Promise<Response> => {
       refuseOffApiOrigin(url, apiOrigin);
       const headers = new Headers();
-      await authenticate(authStrategy, headers);
+      await authenticate(authStrategy, headers, credentialNames);
       // The SDK's own headers go on after the strategy's, whose are the
       // credentials.
       headers.set("User-Agent", userAgent);
       headers.set("Accept", "application/json");
       const request = new Request(url, { headers, signal: requestOptions?.signal });
-      return sendApplied(request, requestOptions);
+      return sendThroughStore(request, requestOptions);
     };
   }
 
@@ -421,6 +436,7 @@ function createAuthMiddleware(
   userAgent: string,
   requestTimeoutMs: number,
   apiOrigin: string,
+  credentialNames?: Set<string>,
 ): Middleware {
   return {
     async onRequest({ request }) {
@@ -431,7 +447,7 @@ function createAuthMiddleware(
       // one: the strategy's are the credentials, and the SDK's headers go on
       // after it.
       const contentType = request.headers.get("Content-Type");
-      await authenticate(authStrategy, request.headers);
+      await authenticate(authStrategy, request.headers, credentialNames);
       request.headers.set("User-Agent", userAgent);
       request.headers.set("Content-Type", contentType ?? "application/json");
       request.headers.set("Accept", "application/json");
@@ -505,6 +521,45 @@ function unboxed(error: unknown): unknown {
   return error instanceof FalsyRejection ? error.value : error;
 }
 
+/** Requests a raw call set per-call headers on: caller headers, for the ETag store. */
+const rawCallerHeaders = new WeakSet<Request>();
+
+/** Marks the request it sees as carrying a raw call's caller headers. */
+const CALLER_HEADERS_MARKER: Middleware = {
+  onRequest({ request }) {
+    rawCallerHeaders.add(request);
+    return undefined;
+  },
+};
+
+/**
+ * Makes the raw client's GET (and `request`), in place, mark a call that sets
+ * per-call headers, so the ETag store steps aside for it as for any caller
+ * header (basecamp-sdk SPEC §17, step 2). The marker runs last of the call's
+ * middleware, on the request handed to the transport. Service calls pass no
+ * headers here (theirs ride in RequestOptions), so they are never marked.
+ */
+function markRawCallerHeaders(client: RawClient): void {
+  const methods = client as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+  const marked = (init: unknown): unknown => {
+    const call = init as { headers?: Headers | unknown[] | Record<string, unknown>; middleware?: Middleware[] } | undefined;
+    if (!call?.headers || !hasHeaders(call.headers)) return init;
+    return { ...call, middleware: [...(call.middleware ?? []), CALLER_HEADERS_MARKER] };
+  };
+  const get = methods.GET!;
+  methods.GET = (path, init) => get.call(client, path, marked(init));
+  const request = methods.request!;
+  methods.request = (method, path, init) =>
+    request.call(client, method, path, String(method).toUpperCase() === "GET" ? marked(init) : init);
+}
+
+/** Whether per-call headers name any header openapi-fetch would send (it skips null and undefined values). */
+function hasHeaders(headers: Headers | unknown[] | Record<string, unknown>): boolean {
+  if (headers instanceof Headers) return [...headers.keys()].length > 0;
+  if (Array.isArray(headers)) return headers.length > 0;
+  return Object.values(headers).some((value) => value !== undefined && value !== null);
+}
+
 /** Makes each of the raw client's request methods, in place, reject with the executor's value unboxed. */
 function unboxFalsyRejections(client: RawClient): void {
   const methods = client as unknown as Record<string, unknown>;
@@ -542,7 +597,8 @@ function operationFromUrl(method: string, url: string): OperationInfo {
 
 /**
  * Hands one SDK-built request to the app executor, exactly once: refuses
- * `configure` as `usage` before execute, applies the caller's headers, maps
+ * `configure` as `usage` before execute, applies the caller's headers (and
+ * the cache policy's Cache-Control, on a GET), maps
  * a throw (only the seam's typed outcomes; anything else reaches the caller as
  * the same instance), checks the status, and marks an only-if-cached 504.
  */
@@ -587,8 +643,15 @@ async function executeOnce(
     // What the default stack would run under this client's settings: with
     // retry disabled, a single attempt.
     retryPolicy: enableRetry ? policy : Object.freeze({ ...policy, maxAttempts: 1 }),
-    // The call's frozen snapshot, never the caller's object.
-    requestOptions: options ?? EMPTY_OPTIONS,
+    // The call's frozen snapshot, never the caller's object. The cache policy
+    // applies to GETs only: on any other method the executor gets default in
+    // place of the caller's, so a mutation is always sent (basecamp-sdk SPEC
+    // §13 "Cache Policy and Reactive Reads").
+    requestOptions:
+      method !== "GET" && options?.values !== undefined && CACHE_POLICY in options.values
+        && options.values[CACHE_POLICY] !== "default"
+        ? withCachePolicyValue(options, CACHE_POLICY, "default")
+        : options ?? EMPTY_OPTIONS,
     signal,
   };
 
@@ -732,100 +795,168 @@ function pageHeadersOf(headers: Headers): CachedPageHeaders {
   };
 }
 
-function createCacheMiddleware(cache: ETagCache): Middleware {
-  const cacheKeyStore = new WeakMap<Request, { cacheKey: string; entry: CacheEntry | undefined }>();
+/** Statuses that say a stored entry is no longer the caller's to read (basecamp-sdk SPEC §17). */
+const EVICTING_STATUSES = new Set([401, 403, 404, 410]);
 
-  // The cache steps aside for a call carrying caller headers or configure
-  // (request-options.ts, cacheStepsAside): no validator, no 304 answered from
-  // the store, nothing stored. Both halves are decided on the request sent,
-  // which a client.use() middleware may have replaced since this one ran.
-  return {
-    async onRequest({ request, options: fetchCall }) {
-      if (request.method !== "GET") return request;
+/**
+ * Whether `response` reports a final URL other than `requestUrl` (fragments
+ * aside, which a response URL never carries). An empty url says nothing.
+ */
+function answeredElsewhere(response: Response, requestUrl: string): boolean {
+  if (!response.url) return false;
+  const strip = (url: string) => url.split("#")[0];
+  return strip(response.url) !== strip(requestUrl);
+}
 
-      const cacheKey = await cache.getCacheKey(
-        request.url,
-        request.headers.get("Authorization") ?? request.headers.get("Cookie"),
-      );
-      // The entry is read once: the ETag sent and the body and page headers a
-      // 304 is answered with all come from it.
-      const entry = cache.get(cacheKey);
+/**
+ * Throws the cancellation a local answer would otherwise hide: the call's
+ * signal, then the request's own (the SDK's timeout, or a signal a client
+ * middleware put on it), as fetch would have rejected with either.
+ */
+function throwIfCancelled(request: Request, options: RequestOptions | undefined): void {
+  options?.signal?.throwIfAborted();
+  request.signal.throwIfAborted();
+}
 
-      if (entry?.etag) {
-        request.headers.set("If-None-Match", entry.etag);
-      }
+/** The SDK's ETag store, at the one point every GET is sent from. */
+interface ETagStore {
+  /**
+   * Sends one GET through the store: the first request of a call, each
+   * retry attempt, each page of a walk and each page read. `request` is the
+   * request as it goes to the transport (auth, every client middleware and
+   * any retry's re-authentication applied), so the key and the validator are
+   * derived per attempt from its Authorization, Cookie and strategy headers. Answers a
+   * cache-only read from the store (or as a miss) without sending, else
+   * revalidates and records. `send` applies the call's options and sends.
+   */
+  send(request: Request, options: RequestOptions | undefined, send: (request: Request) => Promise<Response>): Promise<Response>;
+}
 
-      // Decided once the call's options are bound, on the request the binder
-      // was handed: a middleware's replacement carries a copy of this
-      // validator, and it is withdrawn there. Only the validator set here: a
-      // caller's own If-None-Match is set after this, on the copy sent. A call
-      // no binder sees (no options, the raw client) keeps today's behaviour.
-      deferUntilOptions(fetchCall, (options, sent) => {
-        if (!cacheStepsAside(options)) return;
-        if (entry?.etag && sent.headers.get("If-None-Match") === entry.etag) {
-          sent.headers.delete("If-None-Match");
-        }
-      });
+/**
+ * The ETag store (basecamp-sdk SPEC §17, §13 "Cache Policy and Reactive
+ * Reads"). Entries are keyed by URL plus a hash of the credentials the SDK
+ * sees on the request: `Authorization`, `Cookie`, and any other header the
+ * client's auth strategy has set, each by name and value, so two identities,
+ * a bearer token and a cookie session among them, never share an entry. A
+ * header added below the SDK (by the transport, say) that the strategy never
+ * set is not part of the key.
+ */
+function createETagStore(cache: ETagCache, credentialNames: ReadonlySet<string>): ETagStore {
+  /** Authorization, Cookie and the strategy's headers on the request, name and value, in a fixed order. */
+  const identityOf = (headers: Headers): string | null => {
+    const names = [...new Set(["authorization", "cookie", ...credentialNames])].sort();
+    const identity = names
+      .filter((name) => headers.has(name))
+      .map((name) => `${name}:${headers.get(name)}`)
+      .join("\n");
+    return identity || null;
+  };
 
-      cacheKeyStore.set(request, { cacheKey, entry });
-      return request;
-    },
+  const keyFor = (request: Request): Promise<string> => cache.getCacheKey(request.url, identityOf(request.headers));
 
-    async onResponse({ request, response }) {
-      // The request here is the one sent, which the binder bound to the
-      // call's options, whatever a middleware replaced on the way.
-      if (request.method !== "GET" || cacheStepsAside(requestOptionsFor(request))) return response;
+  /**
+   * A stored entry as a 200, with the headers a walk reads. `revalidated` is
+   * the 304 it answers, if any: its own Link and X-Total-Count win over the
+   * stored ones, and its URL (the one that answered) over the stored final URL.
+   */
+  const stored = (entry: CacheEntry, revalidated?: Response): Response => {
+    const headers = new Headers(revalidated?.headers);
+    headers.set("X-From-Cache", "1");
+    // A 304's Content-Length (often 0) describes no body; openapi-fetch reads
+    // a "0" as no data, which would turn the stored page empty.
+    headers.delete("Content-Length");
+    if (!headers.has("Content-Type")) headers.set("Content-Type", "application/json");
+    if (entry.headers.link !== undefined && !headers.has("Link")) headers.set("Link", entry.headers.link);
+    if (entry.headers.totalCount !== undefined && !headers.has("X-Total-Count")) {
+      headers.set("X-Total-Count", entry.headers.totalCount);
+    }
+    const response = new Response(entry.body, { status: 200, headers });
+    // A constructed Response has an empty url. Keep the one that answered (or
+    // the stored final URL), which a relative Link target resolves against.
+    const url = revalidated?.url || entry.url;
+    if (url) Object.defineProperty(response, "url", { value: url });
+    return response;
+  };
 
-      // A cloned Request loses the stored key and entry; recompute the key.
-      const stored = cacheKeyStore.get(request);
-      const cacheKey =
-        stored?.cacheKey ??
-        await cache.getCacheKey(
-          request.url,
-          request.headers.get("Authorization") ?? request.headers.get("Cookie"),
-        );
+  /** A cache-only read the store cannot answer: a 504, as only-if-cached gets, so it maps to cache_miss. */
+  const miss = (): Response =>
+    noteCacheDirective(new Headers({ "Cache-Control": "only-if-cached" }), new Response(null, { status: 504 }));
 
-      if (response.status === 304) {
-        // The entry the request revalidated. Without the stored one (a cloned
-        // Request), take the current entry only while it still carries the
-        // ETag the request sent.
-        const current = cache.get(cacheKey);
-        const entry = stored
-          ? stored.entry
-          : current && current.etag === request.headers.get("If-None-Match") ? current : undefined;
-        if (entry) {
-          // A 304 may omit Link and X-Total-Count: its own value wins, else
-          // the cached one. The merge is stored back so a later 304 restores
-          // the latest continuation rather than an older one, but only over
-          // the entry revalidated: a 200 or 304 stored since is newer than
-          // this one and keeps its place, even under the same ETag.
-          const pageHeaders = {
-            ...entry.headers,
-            ...pageHeadersOf(response.headers),
-          };
-          cache.revalidate(cacheKey, entry, response.headers.get("ETag") || entry.etag, pageHeaders);
-
-          const headers = new Headers(response.headers);
-          if (pageHeaders.link !== undefined) headers.set("Link", pageHeaders.link);
-          if (pageHeaders.totalCount !== undefined) headers.set("X-Total-Count", pageHeaders.totalCount);
-          headers.set("X-From-Cache", "1");
-          const cached = new Response(entry.body, { status: 200, headers });
-          // A constructed Response has an empty url. Keep the one the server
-          // answered, which a relative Link target resolves against.
-          Object.defineProperty(cached, "url", { value: response.url });
-          return cached;
-        }
-      }
-
-      if (response.ok) {
-        const etag = response.headers.get("ETag");
-        if (etag) {
-          const body = await response.clone().text();
-          cache.set(cacheKey, etag, body, pageHeadersOf(response.headers));
-        }
-      }
-
+  /**
+   * Settles a revalidated GET's answer against the store. `entry` is the one
+   * whose validator the request carried, or undefined when it carried none: a
+   * 304 to a request sent without the store's validator is not the store's to
+   * answer, even if an entry was stored meanwhile. A response the SDK followed
+   * a redirect for, or one a custom fetch followed a redirect for itself (it
+   * says so with `redirected`, or its final URL is not the requested one),
+   * answers another URL than the key's: it is neither stored nor answered from the store, and it removes
+   * the requested URL's entry.
+   */
+  const settle = async (cacheKey: string, entry: CacheEntry | undefined, response: Response, requestUrl: string): Promise<Response> => {
+    // The requested URL no longer serves its entry once it redirects, so the
+    // entry is removed (whatever the target answered, an evicting status
+    // included), and the target's answer is not stored under its key.
+    if (wasRedirected(response) || response.redirected || answeredElsewhere(response, requestUrl)) {
+      cache.delete(cacheKey);
       return response;
+    }
+    if (response.status === 304 && entry) {
+      // A 304 may omit Link and X-Total-Count: its own value wins, else the
+      // stored one. The merge (with the answering URL) is stored back so a
+      // later 304 restores the latest continuation rather than an older one,
+      // but only over the entry revalidated: a 200 or 304 stored since is
+      // newer than this one and keeps its place, even under the same ETag.
+      const pageHeaders = { ...entry.headers, ...pageHeadersOf(response.headers) };
+      cache.revalidate(cacheKey, entry, response.headers.get("ETag") || entry.etag, pageHeaders, response.url || entry.url);
+      return stored({ ...entry, headers: pageHeaders }, response);
+    }
+    if (EVICTING_STATUSES.has(response.status)) {
+      cache.delete(cacheKey);
+      return response;
+    }
+    const etag = response.ok ? response.headers.get("ETag") : null;
+    if (etag) {
+      const body = await response.clone().text();
+      cache.set(cacheKey, etag, body, pageHeadersOf(response.headers), response.url || requestUrl);
+    }
+    return response;
+  };
+
+  return {
+    async send(request, options, send) {
+      if (request.method.toUpperCase() !== "GET") return send(request);
+      // The store steps aside for a call carrying caller headers or configure
+      // (cacheStepsAside), or a request bringing its own conditional header
+      // (a raw call's): no lookup, no validator, nothing stored, and a
+      // cache-only call is a miss, unsent, since nothing local answers it
+      // (basecamp-sdk SPEC §17, step 2). An If-None-Match the store set on an
+      // earlier attempt is marked, and is not the caller's.
+      const callerConditional = request.headers.has("If-Modified-Since") ||
+        (request.headers.has("If-None-Match") && !hasStoreValidator(request));
+      if (cacheStepsAside(options) || callerConditional || rawCallerHeaders.has(request)) {
+        if (policyOf(options) !== "cache-only") return send(request);
+        throwIfCancelled(request, options);
+        return miss();
+      }
+      const cacheKey = await keyFor(request);
+      // The entry is read once: the validator sent and the body and page
+      // headers a 304 is answered with all come from it.
+      const entry = cache.get(cacheKey);
+      if (policyOf(options) === "cache-only") {
+        // Answered locally, so nothing else notices a cancellation the caller
+        // already made.
+        throwIfCancelled(request, options);
+        return entry ? stored(entry) : miss();
+      }
+      // Set or withdrawn per attempt: a retry is built from the first
+      // attempt's headers, and its re-authentication may change the key.
+      if (entry) {
+        request.headers.set("If-None-Match", entry.etag);
+        markStoreValidator(request);
+      } else if (hasStoreValidator(request)) {
+        request.headers.delete("If-None-Match");
+      }
+      return settle(cacheKey, entry, await send(request), request.url);
     },
   };
 }
@@ -917,6 +1048,7 @@ function createRetryMiddleware(
   hooks?: FizzyHooks,
   authStrategy?: AuthStrategy,
   onFailure?: FailureReporter,
+  credentialNames?: Set<string>,
 ): Middleware {
   const bodyCache = new Map<string, ArrayBuffer | null>();
 
@@ -982,7 +1114,7 @@ function createRetryMiddleware(
           retryHeaders.set("X-Retry-Attempt", String(attempt));
 
           if (authStrategy) {
-            await authenticate(authStrategy, retryHeaders);
+            await authenticate(authStrategy, retryHeaders, credentialNames);
             // The re-authentication refreshes the credentials only: the
             // SDK's Accept, User-Agent and Content-Type go back on as the
             // first attempt sent them.
@@ -1001,6 +1133,11 @@ function createRetryMiddleware(
             body,
             signal: request.signal,
           });
+          // The store's validator stays recognisable as the store's, so the
+          // store can replace or withdraw it for this attempt.
+          if (hasStoreValidator(request)) markStoreValidator(retryRequest);
+          // A raw call's caller headers stay the caller's on every attempt.
+          if (rawCallerHeaders.has(request)) rawCallerHeaders.add(retryRequest);
           currentResponse = await sendApplied(retryRequest, requestOptionsFor(request));
         }
 

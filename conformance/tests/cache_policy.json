@@ -1,0 +1,344 @@
+[
+  {
+    "name": "A cache-only read without a store asks only-if-cached, and its 504 is cache_miss, sent once",
+    "description": "SDK-owned cache policy (basecamp-sdk SPEC §13 \"Cache Policy and Reactive Reads\"; README, Request options). The runner builds the client without the SDK's ETag store, so the SDK acts on the policy in HTTP's terms only. On a GET under cache-only the SDK sets Cache-Control: only-if-cached; the 504 RFC 9111 prescribes for nothing stored maps to cache_miss, not retryable, and is not resent.",
+    "operation": "ListBoards",
+    "method": "GET",
+    "path": "/{accountId}/boards.json",
+    "pathParams": {
+      "accountId": "999"
+    },
+    "requestOptions": {
+      "cachePolicy": "cache-only"
+    },
+    "mockResponses": [
+      {
+        "status": 504,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "error": "Gateway Timeout"
+        }
+      },
+      {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": []
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 1
+      },
+      {
+        "type": "headerInjected",
+        "path": "Cache-Control",
+        "expected": "only-if-cached",
+        "index": 0
+      },
+      {
+        "type": "errorCode",
+        "expected": "cache_miss"
+      },
+      {
+        "type": "errorField",
+        "path": "retryable",
+        "expected": false
+      }
+    ],
+    "tags": [
+      "request-options",
+      "cache-policy",
+      "cache-miss"
+    ]
+  },
+  {
+    "name": "A network-only read without a store asks no-cache on every retry attempt",
+    "description": "SDK-owned cache policy (basecamp-sdk SPEC §13 \"Cache Policy and Reactive Reads\"; README, Request options). The runner builds the client without the SDK's ETag store, so the SDK acts on the policy in HTTP's terms only. On a GET under network-only the SDK sets Cache-Control: no-cache, and a retried attempt is the same request, so it carries the directive too.",
+    "operation": "ListBoards",
+    "method": "GET",
+    "path": "/{accountId}/boards.json",
+    "pathParams": {
+      "accountId": "999"
+    },
+    "requestOptions": {
+      "cachePolicy": "network-only"
+    },
+    "mockResponses": [
+      {
+        "status": 503,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "error": "Service unavailable"
+        }
+      },
+      {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": [
+          {
+            "id": "1",
+            "name": "Board 1",
+            "all_access": true,
+            "created_at": "2026-01-01T00:00:00Z",
+            "url": "https://fizzy.do/999/boards/1"
+          }
+        ]
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 2
+      },
+      {
+        "type": "headerInjected",
+        "path": "Cache-Control",
+        "expected": "no-cache",
+        "index": 0
+      },
+      {
+        "type": "headerInjected",
+        "path": "Cache-Control",
+        "expected": "no-cache",
+        "index": 1
+      },
+      {
+        "type": "noError"
+      }
+    ],
+    "tags": [
+      "request-options",
+      "cache-policy",
+      "retry"
+    ]
+  },
+  {
+    "name": "A network-only walk asks no-cache on every page",
+    "description": "SDK-owned cache policy (basecamp-sdk SPEC §13 \"Cache Policy and Reactive Reads\"; README, Request options). The runner builds the client without the SDK's ETag store, so the SDK acts on the policy in HTTP's terms only. The next page of a walk is the SDK's request, made for the same call, so it carries the call's policy. Rust's list() answers one page, so its runner walks with the page's own next-page call under the scope's options.",
+    "operation": "ListBoards",
+    "method": "GET",
+    "path": "/{accountId}/boards.json",
+    "pathParams": {
+      "accountId": "999"
+    },
+    "requestOptions": {
+      "cachePolicy": "network-only"
+    },
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json",
+          "Link": "</999/boards.json?page=2>; rel=\"next\""
+        },
+        "body": [
+          {
+            "id": "1",
+            "name": "Board 1",
+            "all_access": true,
+            "created_at": "2026-01-01T00:00:00Z",
+            "url": "https://fizzy.do/999/boards/1"
+          }
+        ]
+      },
+      {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": [
+          {
+            "id": "2",
+            "name": "Board 2",
+            "all_access": true,
+            "created_at": "2026-01-01T00:00:00Z",
+            "url": "https://fizzy.do/999/boards/2"
+          }
+        ]
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 2
+      },
+      {
+        "type": "headerInjected",
+        "path": "Cache-Control",
+        "expected": "no-cache",
+        "index": 0
+      },
+      {
+        "type": "headerInjected",
+        "path": "Cache-Control",
+        "expected": "no-cache",
+        "index": 1
+      },
+      {
+        "type": "noError"
+      }
+    ],
+    "tags": [
+      "request-options",
+      "cache-policy",
+      "pagination"
+    ]
+  },
+  {
+    "name": "A caller Cache-Control header replaces the policy's directive",
+    "description": "SDK-owned cache policy (basecamp-sdk SPEC §13 \"Cache Policy and Reactive Reads\"; README, Request options). The runner builds the client without the SDK's ETag store, so the SDK acts on the policy in HTTP's terms only. The policy's directive is set before the caller's headers, so a caller Cache-Control replaces it rather than joining it.",
+    "operation": "ListBoards",
+    "method": "GET",
+    "path": "/{accountId}/boards.json",
+    "pathParams": {
+      "accountId": "999"
+    },
+    "requestOptions": {
+      "cachePolicy": "cache-only",
+      "headers": {
+        "Cache-Control": "max-age=0"
+      }
+    },
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": [
+          {
+            "id": "1",
+            "name": "Board 1",
+            "all_access": true,
+            "created_at": "2026-01-01T00:00:00Z",
+            "url": "https://fizzy.do/999/boards/1"
+          }
+        ]
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 1
+      },
+      {
+        "type": "headerInjected",
+        "path": "Cache-Control",
+        "expected": "max-age=0",
+        "index": 0
+      },
+      {
+        "type": "noError"
+      }
+    ],
+    "tags": [
+      "request-options",
+      "cache-policy"
+    ]
+  },
+  {
+    "name": "A write under cache-only is sent, without a cache directive",
+    "description": "SDK-owned cache policy (basecamp-sdk SPEC §13 \"Cache Policy and Reactive Reads\"; README, Request options). The runner builds the client without the SDK's ETag store, so the SDK acts on the policy in HTTP's terms only. The policy has no effect on a request that is not a GET: a mutation called with cache-only is sent once and carries no Cache-Control, rather than being refused as a miss.",
+    "operation": "CreateBoard",
+    "method": "POST",
+    "path": "/{accountId}/boards.json",
+    "pathParams": {
+      "accountId": "999"
+    },
+    "requestBody": {
+      "name": "New Board"
+    },
+    "requestOptions": {
+      "cachePolicy": "cache-only"
+    },
+    "mockResponses": [
+      {
+        "status": 201,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "id": "1",
+          "name": "Board 1",
+          "all_access": true,
+          "created_at": "2026-01-01T00:00:00Z",
+          "url": "https://fizzy.do/999/boards/1"
+        }
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 1
+      },
+      {
+        "type": "headerAbsent",
+        "path": "Cache-Control",
+        "index": 0
+      },
+      {
+        "type": "noError"
+      }
+    ],
+    "tags": [
+      "request-options",
+      "cache-policy"
+    ]
+  },
+  {
+    "name": "A read under the default policy carries no cache directive",
+    "description": "SDK-owned cache policy (basecamp-sdk SPEC §13 \"Cache Policy and Reactive Reads\"; README, Request options). The runner builds the client without the SDK's ETag store, so the SDK acts on the policy in HTTP's terms only. default sets nothing: the request is the one a call without the key sends.",
+    "operation": "GetBoard",
+    "method": "GET",
+    "path": "/{accountId}/boards/{boardId}.json",
+    "pathParams": {
+      "accountId": "999",
+      "boardId": 1
+    },
+    "requestOptions": {
+      "cachePolicy": "default"
+    },
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "id": "1",
+          "name": "Board 1",
+          "all_access": true,
+          "created_at": "2026-01-01T00:00:00Z",
+          "url": "https://fizzy.do/999/boards/1"
+        }
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 1
+      },
+      {
+        "type": "headerAbsent",
+        "path": "Cache-Control",
+        "index": 0
+      },
+      {
+        "type": "noError"
+      }
+    ],
+    "tags": [
+      "request-options",
+      "cache-policy"
+    ]
+  }
+]

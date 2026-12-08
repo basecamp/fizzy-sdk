@@ -2,8 +2,10 @@
  * In-memory ETag cache for the Fizzy SDK.
  *
  * Provides HTTP conditional request support using ETag/If-None-Match headers.
- * Entries are isolated by auth token hash to prevent cache poisoning across
- * different auth contexts.
+ * Entries are isolated by a hash of the request's credentials (Authorization,
+ * Cookie and any header the client's auth strategy has set) to prevent
+ * cache poisoning across different auth contexts (basecamp-sdk SPEC §17
+ * "Cache Key").
  */
 
 /**
@@ -24,6 +26,12 @@ export interface CacheEntry {
   readonly etag: string;
   readonly body: string;
   readonly headers: Readonly<CachedPageHeaders>;
+  /**
+   * The response's final URL (after redirects), which a stored page's
+   * relative Link resolves against, so a walk answered from the store
+   * resolves its pages as the network walk would.
+   */
+  readonly url?: string;
 }
 
 export interface ETagCacheOptions {
@@ -75,32 +83,53 @@ export class ETagCache {
   /**
    * Store an ETag, response body and page headers as one entry.
    */
-  set(cacheKey: string, etag: string, body: string, headers: CachedPageHeaders = {}): void {
+  set(cacheKey: string, etag: string, body: string, headers: CachedPageHeaders = {}, url?: string): void {
     if (!this.cache.has(cacheKey)) this.evictOldest();
     this.cache.delete(cacheKey);
-    this.cache.set(cacheKey, Object.freeze({ etag, body, headers: Object.freeze({ ...headers }) }));
+    this.cache.set(
+      cacheKey,
+      Object.freeze({ etag, body, headers: Object.freeze({ ...headers }), ...(url ? { url } : {}) }),
+    );
+  }
+
+  /**
+   * Remove the entry for a key: the response said the stored one is no
+   * longer the caller's to read (401, 403, 404, 410).
+   */
+  delete(cacheKey: string): void {
+    this.cache.delete(cacheKey);
   }
 
   /**
    * Store a 304's merge of `snapshot`, the entry its request revalidated:
-   * the same body under `etag` and `headers`. Stored only when the merge
+   * the same body under `etag`, `headers` and `url` (the final URL of the
+   * response that answered; the snapshot's when omitted). Stored only when the merge
    * changed something, and only while `snapshot` is still the entry held
    * for the key, compared by identity (every {@link set} stores a new
    * object): an entry stored since is newer than this 304 and keeps its
    * place, even under the same ETag. Returns whether it stored.
    */
-  revalidate(cacheKey: string, snapshot: CacheEntry, etag: string, headers: CachedPageHeaders): boolean {
+  revalidate(
+    cacheKey: string,
+    snapshot: CacheEntry,
+    etag: string,
+    headers: CachedPageHeaders,
+    url: string | undefined = snapshot.url,
+  ): boolean {
     const unchanged =
       etag === snapshot.etag &&
       headers.link === snapshot.headers.link &&
-      headers.totalCount === snapshot.headers.totalCount;
+      headers.totalCount === snapshot.headers.totalCount &&
+      url === snapshot.url;
     if (unchanged || this.cache.get(cacheKey) !== snapshot) return false;
-    this.set(cacheKey, etag, snapshot.body, headers);
+    this.set(cacheKey, etag, snapshot.body, headers, url);
     return true;
   }
 
   /**
-   * Derive a cache key from URL and auth header.
+   * Derive a cache key from URL and the request's identity: the client passes
+   * Authorization, Cookie and every header its auth strategy has set, name and
+   * value (basecamp-sdk SPEC §17 "Cache Key"). Hashed, never stored as given.
    */
   async getCacheKey(url: string, authHeader: string | null): Promise<string> {
     const tokenHash = await this.getTokenHash(authHeader);

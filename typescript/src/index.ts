@@ -252,6 +252,7 @@ export { verifyWebhookSignature, signWebhookPayload } from "./webhooks/verify.js
 // =============================================================================
 
 export { ETagCache, type ETagCacheOptions } from "./cache/etag-cache.js";
+export { CACHE_POLICY, type CachePolicy } from "./cache/cache-policy.js";
 
 // =============================================================================
 // Resilience

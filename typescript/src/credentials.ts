@@ -32,7 +32,7 @@ export function assertSendable(name: string, value: string): void {
  * are this object too), every write the strategy makes is judged.
  */
 class CredentialHeaders extends Headers {
-  constructor(init: Headers) {
+  constructor(init: Headers, written?: Set<string>) {
     super(init);
     const { set, append } = Headers.prototype;
     Object.defineProperties(this, {
@@ -40,12 +40,14 @@ class CredentialHeaders extends Headers {
         value: (name: string, value: string) => {
           assertSendable(name, value);
           set.call(this, name, value);
+          written?.add(name.toLowerCase());
         },
       },
       append: {
         value: (name: string, value: string) => {
           assertSendable(name, value);
           append.call(this, name, value);
+          written?.add(name.toLowerCase());
         },
       },
     });
@@ -57,9 +59,17 @@ class CredentialHeaders extends Headers {
  * CredentialHeaders copy, and what it leaves there is copied back. Only its header
  * writes are judged: anything else the strategy throws, such as a token provider's
  * failed fetch, reaches the caller as it was.
+ *
+ * `credentialNames`, when given, collects the (lower-cased) name of every
+ * header the strategy writes: the ETag store keys its entries on each of them
+ * (basecamp-sdk SPEC §17 "Cache Key"), whatever the strategy authenticates with.
  */
-export async function authenticate(authStrategy: AuthStrategy, headers: Headers): Promise<void> {
-  const written = new CredentialHeaders(headers);
+export async function authenticate(
+  authStrategy: AuthStrategy,
+  headers: Headers,
+  credentialNames?: Set<string>,
+): Promise<void> {
+  const written = new CredentialHeaders(headers, credentialNames);
   await authStrategy.authenticate(written);
   // Collected first: deleting while iterating a Headers skips entries.
   for (const name of Array.from(headers.keys())) {

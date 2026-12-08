@@ -8,7 +8,8 @@ import FoundationNetworking
 /// Declare one type per value your transport understands; its `Value` is the
 /// type that value has. The SDK never reads, copies, logs or serializes a value
 /// — it only hands the whole ``RequestOptions`` to
-/// ``Transport/data(for:requestOptions:)``.
+/// ``Transport/data(for:requestOptions:)`` — except under its own key,
+/// ``CachePolicy/Key``.
 ///
 /// ```swift
 /// enum CachePolicyKey: RequestOptionKey {
@@ -29,7 +30,9 @@ public protocol RequestOptionKey {
 ///
 /// - Values (set with ``with(_:_:)``, read with the subscript): opaque,
 ///   keyed by ``RequestOptionKey`` types the caller defines. Never read by the
-///   SDK and never put on the wire by it.
+///   SDK and never put on the wire by it. The one exception is the SDK's own
+///   ``CachePolicy/Key`` (basecamp-sdk SPEC §13 "Cache Policy and Reactive
+///   Reads").
 /// - ``headers``: extra request headers sent on every request the call makes.
 ///   `Authorization`, `Cookie`, `User-Agent`, `Accept` and `Content-Type`
 ///   are the SDK's (compared case-insensitively; `Cookie` because
@@ -81,6 +84,7 @@ public struct RequestOptions: Sendable {
         self.values = [:]
         self.redirectBase = nil
         self.dropsSDKValidatorOnRedirect = false
+        self.redirectWitness = nil
         self.headers = headers
         self.configure = configure
     }
@@ -190,6 +194,20 @@ public struct RequestOptions: Sendable {
     struct RedirectBase: Sendable {
         let sdkRequest: URLRequest
         let callerHeaders: [String: String]
+    }
+
+    /// Set by the SDK on one send: `URLSessionTransport` marks it when it
+    /// follows a redirect hop, so the ETag cache knows a response came through
+    /// a redirect even when the chain ended back at the URL requested
+    /// (A -> B -> A). A transport that never marks it leaves the cache to judge
+    /// from the response's final URL alone.
+    var redirectWitness: RedirectWitness?
+
+    final class RedirectWitness: @unchecked Sendable {
+        private let lock = NSLock()
+        private var didFollow = false
+        var followed: Bool { lock.withLock { didFollow } }
+        func markFollowed() { lock.withLock { didFollow = true } }
     }
 
     /// These options carrying the SDK's request for one attempt or page, before

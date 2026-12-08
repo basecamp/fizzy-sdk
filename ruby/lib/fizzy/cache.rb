@@ -3,88 +3,155 @@
 require "digest"
 require "json"
 require "fileutils"
+require "securerandom"
 
 module Fizzy
-  # ETag-based HTTP cache for GET requests (file-based, opt-in).
+  # ETag-based HTTP cache for GET requests (file-based, opt-in): the SDK
+  # store of basecamp-sdk SPEC §17 "ETag Caching". Give one to
+  # {Client#initialize} as +cache:+.
   #
-  # Stores responses keyed by URL with ETag validation. On cache hit with
-  # matching ETag, returns 304 Not Modified without re-downloading the body.
+  # An entry is keyed on the URL and +identity+: the headers the SDK builds
+  # the request with, every credential the client's auth strategy sets
+  # (Authorization, Cookie, any other) among them, each by name and value, so
+  # two identities the strategy tells apart, a token and a cookie session
+  # among them, never share one (SPEC §17 "Cache Key"). A credential a
+  # Faraday middleware adds below the SDK is not part of it.
+  # It keeps the response's ETag and body with its Link, X-Total-Count and
+  # final URL, so a walk answered from the store resolves its pages as the
+  # network walk would. The files hold response bodies: keep +dir+ private
+  # to the app.
+  #
+  # Thread-safe within one object: {#store}'s compare-and-set, {#invalidate}
+  # and {#clear} share its lock. Share one object per directory within a
+  # process; two objects, or two processes, over one directory each hold
+  # their own lock and are not guarded against each other.
   #
   # @example
   #   cache = Fizzy::Cache.new(dir: "/tmp/fizzy-cache")
-  #   # Used internally by Http when cache is configured
+  #   client = Fizzy::Client.new(config: config, token_provider: provider, cache: cache)
   class Cache
     # @param dir [String] directory for cache files
     # @param max_entries [Integer] maximum cache entries before eviction
     def initialize(dir:, max_entries: 1000)
       @dir = dir
       @max_entries = max_entries
+      @lock = Mutex.new
       FileUtils.mkdir_p(@dir)
     end
 
     # Returns cached response headers for conditional request.
     # @param url [String] the request URL
+    # @param identity [Hash{String => String}] the request's credential headers
     # @return [Hash, nil] headers with If-None-Match if cached
-    def conditional_headers(url)
-      entry = read_entry(url)
+    def conditional_headers(url, identity: {})
+      entry = entry(url, identity: identity)
       return nil unless entry
 
       { "If-None-Match" => entry["etag"] }
+    end
+
+    # The stored entry: "etag", "body", "link", "total_count" and "url" (the
+    # final URL that answered), or nil.
+    # @param url [String] the request URL
+    # @param identity [Hash{String => String}] the request's credential headers
+    # @return [Hash, nil]
+    def entry(url, identity: {})
+      read_entry(url, identity)
     end
 
     # Stores a response in the cache.
     # @param url [String] the request URL
     # @param etag [String] the ETag header value
     # @param body [String] the response body
-    def store(url, etag:, body:)
-      return if etag.nil? || etag.empty?
+    # @param identity [Hash{String => String}] the request's credential headers
+    # @param link [String, nil] the response's Link header
+    # @param total_count [String, nil] the response's X-Total-Count header
+    # @param final_url [String, nil] the URL that answered, after any redirect
+    # @param over [Hash, nil] compare-and-set: write only while the stored
+    #   entry is still this one ({#entry}'s earlier answer), so a 304's merge
+    #   never brings back an entry removed or replaced since it was read
+    # @return [Boolean] whether it was written
+    def store(url, etag:, body:, identity: {}, link: nil, total_count: nil, final_url: nil, over: nil)
+      return false if etag.nil? || etag.empty?
 
-      evict_if_full
+      @lock.synchronize do
+        return false if over && read_entry(url, identity) != over
 
+        # Only a write that adds an entry makes room: replacing one (a 304's
+        # merge, a newer 200 for the same key) leaves the count as it was.
+        evict_if_full unless File.exist?(entry_path(url, identity))
+        write_entry(url, identity, etag: etag, body: body, link: link, total_count: total_count, final_url: final_url)
+      end
+    end
+
+    # Writes to a temporary file in the same directory, then renames it over
+    # the entry, so a concurrent reader sees the old entry or the new one,
+    # never a partial file it would discard as corrupt.
+    def write_entry(url, identity, etag:, body:, link:, total_count:, final_url:)
       entry = {
         "etag" => etag,
         "body" => body,
+        "link" => link,
+        "total_count" => total_count,
+        "url" => final_url,
         "cached_at" => Time.now.to_i
       }
 
-      path = entry_path(url)
-      File.write(path, JSON.generate(entry))
+      path = entry_path(url, identity)
+      tmp = "#{path}.#{SecureRandom.hex(8)}.tmp"
+      begin
+        File.write(tmp, JSON.generate(entry))
+        File.rename(tmp, path)
+      ensure
+        FileUtils.rm_f(tmp)
+      end
+      true
     end
+    private :write_entry
 
     # Returns cached body if available.
     # @param url [String] the request URL
+    # @param identity [Hash{String => String}] the request's credential headers
     # @return [String, nil] the cached body
-    def get(url)
-      entry = read_entry(url)
-      entry&.dig("body")
+    def get(url, identity: {})
+      entry(url, identity: identity)&.dig("body")
     end
 
     # Invalidates a cache entry.
     # @param url [String] the request URL
-    def invalidate(url)
-      path = entry_path(url)
-      File.delete(path) if File.exist?(path)
+    # @param identity [Hash{String => String}] the request's credential headers
+    def invalidate(url, identity: {})
+      @lock.synchronize { FileUtils.rm_f(entry_path(url, identity)) }
     end
 
     # Clears the entire cache.
+    # Under the lock {#store} holds across its compare and rename, so a 304's
+    # merge cannot pass its compare, wait out a clear, then write the old
+    # entry back.
     def clear
-      Dir.glob(File.join(@dir, "*.json")).each { |f| File.delete(f) }
+      @lock.synchronize { Dir.glob(File.join(@dir, "*.json")).each { |f| FileUtils.rm_f(f) } }
     end
 
     private
 
-    def entry_path(url)
-      key = Digest::SHA256.hexdigest(url)
+    # The URL, then one "name:value" line per credential header (names
+    # lower-cased, sorted), hashed. With no credential, the URL alone. Never
+    # logged: the file name is the hash.
+    def entry_path(url, identity)
+      lines = identity.map { |name, value| "#{name.to_s.downcase}:#{value}" }.sort
+      key = Digest::SHA256.hexdigest(([ url ] + lines).join("\n"))
       File.join(@dir, "#{key}.json")
     end
 
-    def read_entry(url)
-      path = entry_path(url)
+    def read_entry(url, identity)
+      path = entry_path(url, identity)
       return nil unless File.exist?(path)
 
       JSON.parse(File.read(path))
     rescue JSON::ParserError
       File.delete(path)
+      nil
+    rescue SystemCallError, IOError
       nil
     end
 

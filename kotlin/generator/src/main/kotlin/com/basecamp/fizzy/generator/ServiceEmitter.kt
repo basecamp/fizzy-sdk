@@ -379,23 +379,30 @@ class ServiceEmitter(private val api: OpenApiParser) {
         val props = op.bodyProperties
         if (props.isEmpty()) return "kotlinx.serialization.json.JsonObject(emptyMap())"
 
+        return buildObjectExpression(props, "body", "            ")
+    }
+
+    /** A buildJsonObject over [props] read from [owner], nesting one level of indent per object member. */
+    private fun buildObjectExpression(props: List<BodyProperty>, owner: String, indent: String): String {
         val sb = StringBuilder()
         sb.appendLine("kotlinx.serialization.json.buildJsonObject {")
         for (p in props) {
-            val camelName = p.name.snakeToCamelCase()
-            val accessor = "body.$camelName"
+            val accessor = "$owner.${p.name.snakeToCamelCase()}"
             when {
                 !p.required -> {
-                    sb.appendLine("                $accessor?.let { put(\"${p.name}\", ${jsonPutExpression(p.type, "it")}) }")
+                    sb.appendLine("$indent    $accessor?.let { put(\"${p.name}\", ${putExpression(p, "it", "$indent    ")}) }")
                 }
                 else -> {
-                    sb.appendLine("                put(\"${p.name}\", ${jsonPutExpression(p.type, accessor)})")
+                    sb.appendLine("$indent    put(\"${p.name}\", ${putExpression(p, accessor, "$indent    ")})")
                 }
             }
         }
-        sb.append("            }")
+        sb.append("$indent}")
         return sb.toString()
     }
+
+    private fun putExpression(p: BodyProperty, accessor: String, indent: String): String =
+        if (p.nested != null) buildObjectExpression(p.nested, accessor, indent) else jsonPutExpression(p.type, accessor)
 
     private fun jsonPutExpression(type: String, accessor: String): String = when (type) {
         "String" -> "kotlinx.serialization.json.JsonPrimitive($accessor)"

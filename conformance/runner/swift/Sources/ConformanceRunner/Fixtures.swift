@@ -169,12 +169,14 @@ struct TestCase: Decodable, Sendable {
     }
 }
 
-/// A case's `requestOptions`: `headers` become the call's caller headers and
+/// A case's `requestOptions`: `headers` become the call's caller headers,
 /// `probe` rides as an opaque value under `ProbeKey`, which only the runner's
-/// probe transport reads.
+/// probe transport reads, and `cachePolicy` is set under the SDK's own
+/// `CachePolicy.Key`.
 struct RequestOptionsFixture: Decodable, Sendable {
     let headers: [String: String]?
     let probe: String?
+    let cachePolicy: String?
 }
 
 struct ConfigOverrides: Decodable, Sendable {

@@ -278,12 +278,14 @@ the read that fetched its first page, whichever client reads the pages after it.
   that are not HTTP tokens, values with CR, LF or NUL, and two names that differ only in case.
   Each refusal is a `usage` error raised before any request is sent.
 - `value(T)` carries an opaque value for your `HttpClient` to read in `send_with_options`. It
-  is never sent unless your transport sends it.
+  is never sent unless your transport sends it. One type is the SDK's own: `CachePolicy`
+  (below).
 - `configure(f)` runs last on each request, after the SDK's own headers and yours. It may
   change the path, query or headers. If it changes the origin or the method, the request is
   refused with `usage` and nothing is sent.
 
-A call carrying a caller header or a `configure` hook bypasses the `ETag` cache. Its conditional
+A call carrying a caller header (a request option's, or one added with `Operation::header`) or a
+`configure` hook bypasses the `ETag` cache. Its conditional
 headers are its own, and a 304 it gets is an error like any other non-2xx. Values alone leave
 the cache in use.
 
@@ -310,6 +312,36 @@ reads the variable; without it the platform default directory is used, or
 `If-None-Match` or `If-Modified-Since` request option header, or one in the headers handed to the
 default executor) leaves the cache out: the 304 is the caller's, and the validator goes along
 every same-origin redirect hop, where the cache's own is left behind.
+
+An entry is keyed on the URL and every credential the SDK sees on the request when it builds
+it (`Authorization`, `Cookie` and any other header the client's auth strategy sets, by name
+and value), so a token and a cookie session never share one. A request handed to
+`Client::default_executor()` is keyed on every header it was handed as well (all but
+`If-None-Match`, `If-Modified-Since`, `Cache-Control` and `Content-Length`), so a wrapper
+that hands a per-call header, a trace id say, never hits the cache. A header your
+`HttpClient` adds is not part of the key. A 401, 403, 404 or 410
+removes the entry, and an answer that came through a redirect is neither stored nor answered
+from it.
+
+A read chooses how it uses the cache with the request option `CachePolicy`, a value under the
+SDK's own key: `Default` revalidates as above; `CacheOnly` answers from the cache without
+sending anything, and is `cache_miss` when nothing is stored or the cache steps aside for the
+call (a caller header or `configure`); `NetworkOnly` goes to Fizzy (`Cache-Control: no-cache`
+with the stored validator) and stores what comes back. A walk's later pages carry the first
+page's policy. Without a cache, a GET under `CacheOnly` or `NetworkOnly` carries
+`Cache-Control: only-if-cached` or `no-cache` instead, set before your own headers so a
+`Cache-Control` you send wins, and your `HttpClient` or executor gets the value too. The policy
+has no effect on anything but a GET.
+
+```rust,no_run
+use fizzy_sdk::{CachePolicy, RequestOptions};
+
+# async fn run(account: fizzy_sdk::AccountClient) -> Result<(), fizzy_sdk::Error> {
+let offline = account.with_request_options(RequestOptions::new().value(CachePolicy::CacheOnly));
+let boards = offline.boards().list().await?;
+# Ok(())
+# }
+```
 
 ## Bring your own HTTP client
 

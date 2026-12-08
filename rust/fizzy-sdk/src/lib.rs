@@ -64,7 +64,7 @@ pub use http::HttpClient;
 pub use magic_link::MagicLinkFlow;
 pub use operation::Operation;
 pub use pagination::Page;
-pub use request_options::RequestOptions;
+pub use request_options::{CachePolicy, RequestOptions};
 pub use resolve::{ParamValue, ResolvedUrl, ResourceKind, ResourceParam, ResourceRef};
 pub use types::{DateTime, SensitiveString};
 pub use version::{API_VERSION, VERSION};

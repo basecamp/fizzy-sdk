@@ -264,6 +264,8 @@ class TypeGenerator
 
     if WireFormats.enum_ref_name(schema, @schemas)
       accessor
+    elsif map_ref?(schema)
+      accessor
     elsif (ref_name = schema_ref_name(schema))
       "#{accessor} && #{ref_name}.from_json(#{accessor})"
     elsif schema["type"] == "array" && WireFormats.enum_ref_name(schema["items"], @schemas)
@@ -292,6 +294,15 @@ class TypeGenerator
     elsif WireFormats.wire_format(schema) == :date_time
       "@return [Time, nil] instant (format: date-time, RFC 3339 on the wire)"
     end
+  end
+
+  # A ref to a string-keyed map (additionalProperties, no properties), such as
+  # StringMap: its value is the Hash as sent, keys and all, with no type to
+  # decode it into.
+  def map_ref?(schema)
+    ref_name = schema_ref_name(schema)
+    target = ref_name && @schemas[ref_name]
+    !!(target && target["additionalProperties"] && !target["properties"])
   end
 
   def schema_ref_name(schema)

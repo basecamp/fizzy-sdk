@@ -48,8 +48,38 @@ module Fizzy
     #   request options carry +configure+ is refused. Hooks still fire, once
     #   per execute. Cannot be combined with +faraday:+, which belongs to the
     #   default stack ({DefaultExecutor}).
-    # @raise [UsageError] when executor does not respond to #call, or is given with faraday:
-    def initialize(config:, token_provider: nil, auth_strategy: nil, hooks: nil, faraday: nil, executor: nil)
+    # @param cache [Cache, nil] the SDK's ETag store (basecamp-sdk SPEC §17
+    #   "ETag Caching"), off by default. With one, every GET this client sends
+    #   sends the stored ETag as If-None-Match, a 304 is answered from the
+    #   store as a 200 (the hooks see +from_cache+), and a 2xx with an ETag is
+    #   stored with its Link, X-Total-Count and final URL, so a walk or page
+    #   read answered from the store resolves its next page as the network
+    #   would. Entries are keyed on the URL and every header the SDK builds
+    #   the request with (its User-Agent and Accept, and everything the auth
+    #   strategy sets: Authorization, Cookie, any other), so two identities
+    #   the auth strategy tells apart never share one. A credential added
+    #   below the SDK, by a Faraday middleware or adapter installed through
+    #   +faraday:+, is not part of the key: an app whose transport switches
+    #   sessions itself gives each session its own {Cache}. Entries are
+    #   removed on 401, 403, 404 and 410. A
+    #   call carrying request-option headers or +configure+ bypasses the store.
+    #   Each call's {CachePolicy} decides how a read uses it: default
+    #   revalidates, {CachePolicy::CACHE_ONLY} answers from the store without
+    #   sending (nothing stored is {CacheMissError}),
+    #   {CachePolicy::NETWORK_ONLY} goes to the origin with
+    #   +Cache-Control: no-cache+. A failed store write never fails the GET.
+    #   One {Cache} object may be shared by clients and threads; within a
+    #   process, share one object per directory, since the lock that keeps a
+    #   304's merge from undoing a concurrent removal is the object's. Two
+    #   objects or two processes over one directory are not guarded against
+    #   each other. Cannot be combined
+    #   with +executor:+, whose cache is its own.
+    # @example A client with the ETag store
+    #   client = Fizzy::Client.new(config: config, token_provider: provider,
+    #     cache: Fizzy::Cache.new(dir: File.join(Dir.home, ".cache", "fizzy")))
+    # @raise [UsageError] when executor does not respond to #call, or is given with faraday: or cache:
+    def initialize(config:, token_provider: nil, auth_strategy: nil, hooks: nil, faraday: nil, executor: nil,
+      cache: nil)
       raise ArgumentError, "provide either token_provider or auth_strategy, not both" if token_provider && auth_strategy
       if executor
         Executor.check!(executor, faraday: faraday)
@@ -57,11 +87,15 @@ module Fizzy
         raise ArgumentError, "provide token_provider or auth_strategy"
       end
 
+      raise UsageError.new("executor: and cache: cannot be combined", \
+        hint: "cache: is the default stack's ETag store; a client with an app executor leaves caching to the " \
+              "executor, which reads each call's Fizzy::CachePolicy.") if executor && cache
+
       @config = config
       @hooks = hooks || NoopHooks.new
       @executor = executor
       @http = Http.new(config: config, token_provider: token_provider, auth_strategy: auth_strategy, hooks: @hooks,
-        faraday: faraday, executor: executor)
+        faraday: faraday, executor: executor, cache: cache)
       @services = {}
       @mutex = Mutex.new
     end

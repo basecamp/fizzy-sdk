@@ -12887,25 +12887,12 @@
       "CreateDirectUploadRequestContent": {
         "type": "object",
         "properties": {
-          "filename": {
-            "type": "string"
-          },
-          "content_type": {
-            "type": "string"
-          },
-          "byte_size": {
-            "type": "integer",
-            "format": "int64"
-          },
-          "checksum": {
-            "type": "string"
+          "blob": {
+            "$ref": "#/components/schemas/DirectUploadBlob"
           }
         },
         "required": [
-          "byte_size",
-          "checksum",
-          "content_type",
-          "filename"
+          "blob"
         ]
       },
       "CreateDirectUploadResponseContent": {
@@ -13041,40 +13028,63 @@
           },
           "direct_upload": {
             "$ref": "#/components/schemas/DirectUploadMetadata"
+          },
+          "signed_id": {
+            "type": "string",
+            "description": "The blob's signed id. A card's `image` takes it, to set the card's header image from this upload."
+          },
+          "attachable_sgid": {
+            "type": "string",
+            "description": "The sgid to embed this upload in rich text, as `<action-text-attachment sgid=\"...\">`. The `signed_id` doesn't work there."
           }
         },
         "required": [
+          "attachable_sgid",
           "byte_size",
           "checksum",
           "content_type",
           "direct_upload",
           "filename",
           "id",
-          "key"
+          "key",
+          "signed_id"
         ]
       },
-      "DirectUploadHeaders": {
+      "DirectUploadBlob": {
         "type": "object",
+        "description": "A file's metadata, sent to CreateDirectUpload before its bytes go to storage.",
         "properties": {
-          "Content_Type": {
+          "filename": {
             "type": "string"
           },
-          "Content_MD5": {
+          "content_type": {
             "type": "string"
+          },
+          "byte_size": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "checksum": {
+            "type": "string",
+            "description": "The Base64-encoded MD5 digest of the file's bytes."
           }
         },
         "required": [
-          "Content_Type"
+          "byte_size",
+          "checksum",
+          "content_type",
+          "filename"
         ]
       },
       "DirectUploadMetadata": {
         "type": "object",
         "properties": {
           "url": {
-            "type": "string"
+            "type": "string",
+            "description": "Where to PUT the file's bytes."
           },
           "headers": {
-            "$ref": "#/components/schemas/DirectUploadHeaders"
+            "$ref": "#/components/schemas/StringMap"
           }
         },
         "required": [

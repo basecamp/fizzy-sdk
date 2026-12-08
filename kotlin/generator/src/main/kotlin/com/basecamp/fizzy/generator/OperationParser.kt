@@ -28,7 +28,22 @@ data class ParsedOperation(
 
 data class PathParam(val name: String, val type: String, val description: String?)
 data class QueryParam(val name: String, val type: String, val required: Boolean, val description: String?)
-data class BodyProperty(val name: String, val type: String, val required: Boolean, val description: String?, val formatHint: String?)
+/** The member types a nested request object's serializer writes correctly. */
+private val NESTED_SCALARS = setOf("String", "Long", "Int", "Boolean", "Double", "List<String>", "List<Long>", "List<Int>")
+
+/** Every object member of a body, at any depth, each needing its own class in the services package. */
+internal fun nestedBodyClasses(props: List<BodyProperty>): List<BodyProperty> =
+    props.filter { it.nested != null }.flatMap { listOf(it) + nestedBodyClasses(it.nested!!) }
+
+data class BodyProperty(
+    val name: String,
+    val type: String,
+    val required: Boolean,
+    val description: String?,
+    val formatHint: String?,
+    /** For a member that is itself an object (a `$ref` to an object model), its own members; [type] is then that model's name. */
+    val nested: List<BodyProperty>? = null,
+)
 
 data class ServiceDefinition(
     val name: String,
@@ -190,14 +205,22 @@ class OperationParser(private val api: OpenApiParser) {
         )
     }
 
-    private fun parseBodyProperties(schemaRef: String): List<BodyProperty> {
+    private fun parseBodyProperties(schemaRef: String, expanding: Set<String> = emptySet()): List<BodyProperty> {
+        require(schemaRef !in expanding) {
+            "request body $schemaRef refers to itself; a recursive body has no Kotlin class here yet"
+        }
         val schema = api.getSchema(schemaRef) ?: return emptyList()
         val properties = schema["properties"]?.jsonObject ?: return emptyList()
         val required = schema["required"]?.jsonArray?.map { it.jsonPrimitive.content } ?: emptyList()
 
         return properties.entries.map { (name, prop) ->
             val propObj = prop.jsonObject
-            val type = api.schemaToKotlinType(propObj)
+            val nestedRef = propObj["\$ref"]?.jsonPrimitive?.content?.let(api::resolveRef)
+            val nested = nestedRef?.takeIf { api.isObjectModel(api.getSchema(it)) }?.let { parseBodyProperties(it, expanding + schemaRef) }
+            val type = if (nested != null) nestedRef else api.schemaToKotlinType(propObj)
+            require(expanding.isEmpty() || nested != null || type in NESTED_SCALARS) {
+                "$schemaRef.$name is $type; a nested request member is serialized only as a scalar, a list of scalars or an object"
+            }
             val desc = propObj["description"]?.jsonPrimitive?.content
             val fizzyType = api.getFizzyType(propObj)
             val formatHint = when {
@@ -207,7 +230,7 @@ class OperationParser(private val api: OpenApiParser) {
                 propObj["format"]?.jsonPrimitive?.content == "date-time" -> "ISO 8601"
                 else -> null
             }
-            BodyProperty(name, type, name in required, desc, formatHint)
+            BodyProperty(name, type, name in required, desc, formatHint, nested)
         }
     }
 

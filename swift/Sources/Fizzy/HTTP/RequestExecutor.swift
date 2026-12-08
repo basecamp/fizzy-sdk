@@ -44,7 +44,8 @@ public struct ExecutorRequest: Sendable {
     /// Absolute, on the API origin (a walk's next page is same-origin).
     public let url: URL
     /// The complete header set: `User-Agent`, `Accept`, `Content-Type`
-    /// when there is a body, and the caller's validated headers; for a
+    /// when there is a body, on a GET the cache policy's `Cache-Control`
+    /// (`CachePolicy`), and the caller's validated headers; for a
     /// `MagicLinkFlow` step, the flow's own `Cookie` (see `skipAuth`).
     /// Never `Authorization`: the executor authenticates. Set each one; never
     /// append to what your own stack adds.
@@ -54,7 +55,9 @@ public struct ExecutorRequest: Sendable {
     /// Whether resending after a lost answer is safe: the method is GET, HEAD,
     /// PUT or DELETE, or the behavior model marks the operation idempotent.
     public let idempotent: Bool
-    /// The call's options, values untouched.
+    /// The call's options, values untouched, save that on any method but GET
+    /// the `CachePolicy/Key` value is `.default`. That key is how a caller
+    /// asks for a cache-only or network-only read.
     public let requestOptions: RequestOptions
     /// Send this request without the client's authentication: no session
     /// credential, no token, no cookie but the one in `headers`.
@@ -328,7 +331,9 @@ public struct RequestBody: Sendable {
 /// without the cookie store and the ETag cache: its own `Cookie`, if any,
 /// is the only credential sent.
 ///
-/// A cache-only read (`Cache-Control: only-if-cached`) the origin answers
+/// With its ETag cache on, a GET under `CachePolicy.cacheOnly` is answered
+/// from the cache, or throws `ExecutorError.cacheMiss`, sending nothing.
+/// Without it, a cache-only read (`Cache-Control: only-if-cached`) the origin answers
 /// with a 504 comes back as that response, status, headers, body and final
 /// URL, never retried; a client maps it to `FizzyError/cacheMiss(message:httpStatus:)`.
 ///
@@ -385,8 +390,9 @@ public final class DefaultExecutor: RequestExecutor {
         let (data, response): (Data, HTTPURLResponse)
         do {
             // The origin's own answer to only-if-cached (a 504) comes back as
-            // the response it was, status, headers, body and final URL, for
-            // the caller to map to cacheMiss as it would any executor's 504.
+            // the response it was, status, headers, body and final URL. The
+            // client that built the request classifies it from that request;
+            // a wrapper that rewrote Cache-Control owns the classification.
             (data, response) = try await httpClient.perform(request, cacheMissResponse: true)
         } catch let failure as AppAuthStrategy.Failure {
             // The app's auth strategy is the app's code: what it threw leaves

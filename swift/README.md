@@ -41,12 +41,12 @@ Every generated operation, page sibling (`listPage` and friends) and
 The empty default changes nothing: same requests, same headers.
 
 ```swift
-enum Policy: RequestOptionKey { typealias Value = MyCachePolicy }
+enum Priority: RequestOptionKey { typealias Value = MyPriority }
 
 let boards = try await client.boards.list(
     accountId: "12345",
     requestOptions: RequestOptions(headers: ["X-Request-Tag": "sync"])
-        .with(Policy.self, .cacheFirst))
+        .with(Priority.self, .background))
 ```
 
 The options reach your `Transport` on every request the call makes: each retry
@@ -57,7 +57,7 @@ final class MyTransport: Transport {
     func data(for request: URLRequest) async throws -> (Data, URLResponse) { … }
 
     func data(for request: URLRequest, requestOptions: RequestOptions) async throws -> (Data, URLResponse) {
-        let policy = requestOptions[Policy.self]   // nil when the call set none
+        let priority = requestOptions[Priority.self]   // nil when the call set none
         …
     }
 }
@@ -68,7 +68,8 @@ an existing `Transport` keeps compiling and ignores the values.
 
 - **Values** (`with(_:_:)`, the subscript, `value(for:)`) are keyed by
   `RequestOptionKey` types you declare. The SDK never reads them and never
-  puts them on the wire; only your transport sees them.
+  puts them on the wire; only your transport sees them. The one key the SDK
+  reads is its own, `CachePolicy.Key` (below).
 - **`headers`** are sent on every request of the call. `Authorization`,
   `Cookie`, `User-Agent`, `Accept` and `Content-Type` are the SDK's
   (compared case-insensitively; `Cookie` because `CookieAuth` carries the
@@ -85,6 +86,20 @@ an existing `Transport` keeps compiling and ignores the values.
 - A call with `headers` or `configure` bypasses the ETag cache: your
   `If-None-Match` gets your 304, not the SDK's stored body. Values alone
   leave the cache in play.
+- **`CachePolicy.Key`** sets how a GET uses the cache: `.default`
+  (revalidate), `.cacheOnly` (HTTP's `only-if-cached`) or `.networkOnly`
+  (`no-cache`), as in `.init().with(CachePolicy.Key.self, .cacheOnly)`. It
+  has no effect on any other method. With `enableCache` on, the ETag cache
+  is the store: `.cacheOnly` is answered from it without sending anything,
+  or is `FizzyError.cacheMiss` (not retryable), and `.networkOnly` goes to
+  the origin with the stored validator, a 304 confirming the entry. A call
+  with `headers` or `configure` steps the store aside, so under
+  `.cacheOnly` it is a cache miss, nothing sent. An entry is removed on a
+  401, 403, 404 or 410. With no store (the cache off, or an app executor),
+  the policy goes out as `Cache-Control` on every request and page of the
+  call, before your headers, so a `Cache-Control` of yours replaces it; your
+  transport or executor still gets the key, and a 504 to `only-if-cached`
+  is `FizzyError.cacheMiss`, never retried.
 - Neither headers nor `configure` cross an origin: `URLSessionTransport`
   never follows a redirect off the API origin, and the SDK refuses one a custom
   transport hands back.
@@ -155,8 +170,10 @@ let client = try FizzyClient(executor: AppExecutor(), userAgent: "my-app/1.0")
   against an executor configured for the real API. A same-origin redirect
   its `URLSessionTransport` follows is rebuilt per hop as on a client with no
   executor, with the request's whole header set and then `configure`. Its ETag cache, like
-  a client's, keys each entry by the URL and the credential its auth strategy
-  put on the request (`Authorization`, else `Cookie`), so one executor reused
+  a client's, keys each entry by the URL and every credential the SDK sees on
+  the request when it builds it (`Authorization`, `Cookie` and any other header
+  the client's auth strategy set, each by name and value; a credential a layer
+  below the SDK adds is outside the key), so one executor reused
   across tokens never sends one identity's validator for another or answers
   it with another's body. The cache steps aside for a request whose headers
   carry `Authorization`, `Cookie`, `If-None-Match` or `If-Modified-Since`:

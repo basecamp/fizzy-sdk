@@ -8,6 +8,29 @@ you upgrade, not after.
 
 # Unreleased
 
+## CreateDirectUpload: the file goes under `blob`, and upload headers are a string map
+
+The old request shape never succeeded against Fizzy (Rails reads `params.expect(blob: …)`
+and answered 400), so no working caller breaks; code that built the request still has to
+change to compile.
+
+- **Request.** The four fields move under one `blob` member: Go
+  `generated.CreateDirectUploadRequest{Blob: generated.DirectUploadBlob{...}}`, TypeScript
+  `uploads.createDirect({ blob: { filename, content_type, byte_size, checksum } })`, Ruby
+  `uploads.create_direct(account_id:, blob: { filename:, content_type:, byte_size:, checksum: })`,
+  Swift `CreateDirectUploadRequest(blob: DirectUploadBlob(...))`, Kotlin
+  `CreateDirectUploadBody(blob = DirectUploadBlob(...))`, Rust
+  `CreateDirectUploadRequestContent { blob: DirectUploadBlob { .. } }`.
+- **Response.** `DirectUpload` gains `signed_id` (what a card's `image` takes) and
+  `attachable_sgid` (what an `<action-text-attachment sgid=…>` takes).
+- **Headers.** `direct_upload.headers` is keyed by HTTP header name and carries every
+  header the storage service signs (`Content-Type`, `Content-MD5`,
+  `Content-Disposition`, `x-amz-meta-*`, …). The `DirectUploadHeaders` type with its
+  `Content_Type`/`Content_MD5` members is gone; the field is now the string map each SDK
+  already uses for `StringMap` (Go `map[string]string`, TypeScript
+  `Record<string, string>`, Ruby `Hash`, Swift `[String: String]`, Kotlin `JsonObject`,
+  Rust `BTreeMap<String, String>`). Send every entry on the PUT to `direct_upload.url`.
+
 ## Cancellation, construction and cookies (executor follow-ups)
 
 - **TypeScript.** A `client.raw` call's `signal` reaches an app executor as
@@ -102,6 +125,32 @@ Code passing an `Int32`/`Int`/`i32` value needs a widening conversion (`Int(x)`,
 `x.toLong()`, `i64::from(x)`, `int64(x)`); a literal needs no change. Ruby's `Integer`
 was already wide enough. TypeScript's `number` holds any `usage_limit` Fizzy accepts exactly;
 like every integer the TypeScript SDK decodes, a count past 2^53 loses precision.
+
+## Cache policy
+
+One request-options value is now the SDK's own: the **cache policy** (README, "Cache
+policy"). Calls without it behave as before, with the ETag cache changes below.
+
+- **Every SDK: ETag cache keys changed.** An entry is keyed on the URL and every
+  credential header the auth strategy sets, each by name and value, where it used to
+  take one of `Authorization` or `Cookie`. Existing entries miss once. Go's and Rust's
+  file caches leave the old files on disk; delete the cache directory to reclaim them.
+- **Every SDK with a store: a walk's later pages use it too**, as the first page did, and
+  an entry is dropped on 401, 403, 404 and 410.
+- **Go.** `RequestOptions` gains `CachePolicy` and `CacheEntry` gains `URL`, so an
+  unkeyed composite literal of either needs the new field. `Cache.Key`'s third argument
+  is now the request's credential identity, so a key built from a bare token no longer
+  matches the SDK's. A cache-only read still runs the auth strategy, to find its key.
+- **Ruby.** `Fizzy::Client.new(cache: Fizzy::Cache.new(...))` turns the ETag store on.
+  `Fizzy::Cache` existed before but nothing used it. It is refused beside `executor:`.
+- **Kotlin.** `FizzyClient { enableCache = true }` now turns the ETag store on; it used to
+  do nothing.
+- **Rust and Ruby: the key includes the SDK's own `User-Agent` and `Accept`**, along with any
+  header on the request before the auth strategy runs (in Go and Rust, every header an app
+  executor hands the default executor). An SDK upgrade, or a changed `User-Agent`, starts
+  from a cold cache.
+- **Rust.** The crate root exports `CachePolicy`, which a glob import of `fizzy_sdk::*`
+  brings in beside any `CachePolicy` of your own.
 
 ## Request executor
 

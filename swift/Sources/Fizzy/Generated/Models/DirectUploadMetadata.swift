@@ -2,10 +2,10 @@
 import Foundation
 
 public struct DirectUploadMetadata: Codable, Sendable {
-    public let headers: DirectUploadHeaders
+    public let headers: StringMap
     public let url: String
 
-    public init(headers: DirectUploadHeaders, url: String) {
+    public init(headers: StringMap, url: String) {
         self.headers = headers
         self.url = url
     }

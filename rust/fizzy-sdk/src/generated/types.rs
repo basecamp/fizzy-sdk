@@ -1127,30 +1127,9 @@ pub type CreateCommentResponseContent = Comment;
 /// `CreateDirectUploadRequestContent`. Built by hand, so it derives `Default` and takes `..Default::default()`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct CreateDirectUploadRequestContent {
-    /// `filename`.
-    #[serde(
-        default,
-        deserialize_with = "crate::types::null_as_default::deserialize"
-    )]
-    pub filename: String,
-    /// `content_type`.
-    #[serde(
-        default,
-        deserialize_with = "crate::types::null_as_default::deserialize"
-    )]
-    pub content_type: String,
-    /// `byte_size`.
-    #[serde(
-        default,
-        deserialize_with = "crate::types::null_as_default::deserialize"
-    )]
-    pub byte_size: i64,
-    /// `checksum`.
-    #[serde(
-        default,
-        deserialize_with = "crate::types::null_as_default::deserialize"
-    )]
-    pub checksum: String,
+    /// `blob`.
+    #[serde(default)]
+    pub blob: DirectUploadBlob,
 }
 
 /// `CreateDirectUploadResponseContent`, as the model names it.
@@ -1302,23 +1281,47 @@ pub struct DirectUpload {
     /// `direct_upload`.
     #[serde(default)]
     pub direct_upload: DirectUploadMetadata,
+    /// `signed_id`.
+    #[serde(
+        default,
+        deserialize_with = "crate::types::null_as_default::deserialize"
+    )]
+    pub signed_id: String,
+    /// `attachable_sgid`.
+    #[serde(
+        default,
+        deserialize_with = "crate::types::null_as_default::deserialize"
+    )]
+    pub attachable_sgid: String,
 }
 
-/// `DirectUploadHeaders`, as Fizzy sends it. Read-only, so a field added later is not a breaking change.
+/// `DirectUploadBlob`. Built by hand, so it derives `Default` and takes `..Default::default()`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub struct DirectUploadHeaders {
-    /// `Content_Type`.
-    #[serde(rename = "Content_Type")]
+pub struct DirectUploadBlob {
+    /// `filename`.
+    #[serde(
+        default,
+        deserialize_with = "crate::types::null_as_default::deserialize"
+    )]
+    pub filename: String,
+    /// `content_type`.
     #[serde(
         default,
         deserialize_with = "crate::types::null_as_default::deserialize"
     )]
     pub content_type: String,
-    /// `Content_MD5`.
-    #[serde(rename = "Content_MD5")]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub content_md5: Option<String>,
+    /// `byte_size`.
+    #[serde(
+        default,
+        deserialize_with = "crate::types::null_as_default::deserialize"
+    )]
+    pub byte_size: i64,
+    /// `checksum`.
+    #[serde(
+        default,
+        deserialize_with = "crate::types::null_as_default::deserialize"
+    )]
+    pub checksum: String,
 }
 
 /// `DirectUploadMetadata`, as Fizzy sends it. Read-only, so a field added later is not a breaking change.
@@ -1333,7 +1336,7 @@ pub struct DirectUploadMetadata {
     pub url: String,
     /// `headers`.
     #[serde(default)]
-    pub headers: DirectUploadHeaders,
+    pub headers: StringMap,
 }
 
 /// `ExportStatus`: the values Fizzy declares, and `Unknown` for one it adds later. Open, so a

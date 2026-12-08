@@ -2,13 +2,15 @@
 //! call carries, unread, to the transport.
 //!
 //! An application that brings its own [`HttpClient`](crate::http::HttpClient) often needs to
-//! tell it something about one call — a cache policy its repository layer chose, a tracing
-//! tag, an idempotency key it minted. The SDK cannot know what those mean and does not try:
-//! [`RequestOptions::values`] is a type-keyed map the SDK never reads, and the whole set
+//! tell it something about one call — a tracing tag, an idempotency key it minted, a hint
+//! its repository layer chose. The SDK cannot know what those mean and does not try:
+//! [`RequestOptions::values`] is a type-keyed map the SDK never reads but for one key of its
+//! own, [`CachePolicy`] (basecamp-sdk SPEC §13 "Cache Policy and Reactive Reads"), and the
+//! whole set
 //! reaches [`HttpClient::send_with_options`](crate::http::HttpClient::send_with_options) on
 //! every request the call makes — each retry attempt, each same-origin redirect hop, and
-//! every page a walk fetches. Headers and [`RequestOptions::configure`] are the only fields
-//! the SDK interprets.
+//! every page a walk fetches. Headers, [`RequestOptions::configure`] and a [`CachePolicy`]
+//! value are the only things in them the SDK interprets.
 //!
 //! Options attach to a client scope:
 //! [`AccountClient::with_request_options`](crate::AccountClient::with_request_options) and
@@ -45,8 +47,9 @@ impl RequestOptions {
     }
 
     /// Adds an opaque value for the transport, keyed by its own type: a value of a type
-    /// already present replaces it. The SDK never reads, logs or sends it; the transport
-    /// reads it back with [`RequestOptions::get`].
+    /// already present replaces it. The SDK never reads, logs or sends it, save a
+    /// [`CachePolicy`], which is the SDK's own key; the transport reads any of them back
+    /// with [`RequestOptions::get`].
     #[must_use]
     pub fn value<T: Clone + Send + Sync + 'static>(mut self, value: T) -> RequestOptions {
         self.values.insert(value);
@@ -206,6 +209,15 @@ impl std::panic::UnwindSafe for Carried {}
 impl std::panic::RefUnwindSafe for Carried {}
 
 impl Carried {
+    /// The cache policy the call carries: [`CachePolicy::Default`] when it carries none.
+    /// Not yet narrowed to GETs; [`CachePolicy::of`] does that.
+    pub(crate) fn cache_policy(&self) -> CachePolicy {
+        self.get()
+            .and_then(RequestOptions::get::<CachePolicy>)
+            .copied()
+            .unwrap_or_default()
+    }
+
     /// The options, when there are any.
     pub(crate) fn get(&self) -> Option<&RequestOptions> {
         self.0.as_deref()
@@ -226,10 +238,84 @@ impl Carried {
     /// conditional `If-None-Match` or `If-Modified-Since` above all, which is the caller's
     /// own revalidation) or a `configure` hook can change what the response is for, so such
     /// a call neither sends the cache's validator, answers a 304 from it, nor stores into it.
-    /// Opaque values alone leave the cache in use: the SDK never reads them.
+    /// Values alone leave the cache in use: the SDK reads none of them but a [`CachePolicy`],
+    /// which is its own and governs how the cache answers.
     pub(crate) fn steps_aside_cache(&self) -> bool {
         self.get()
             .is_some_and(|options| !options.headers.is_empty() || options.configure.is_some())
+    }
+}
+
+/// How a read uses what is stored, one request wide, with the meaning of the matching HTTP
+/// request directive (RFC 9111 §5.2.1): the SDK's own key in [`RequestOptions::values`]
+/// (basecamp-sdk SPEC §13 "Cache Policy and Reactive Reads"). It governs GETs only: on any
+/// other method it has no effect, and the options an app's
+/// [`RequestExecutor`](crate::RequestExecutor) is handed for one carry
+/// [`CachePolicy::Default`] in its place.
+///
+/// ```no_run
+/// # async fn run(account: fizzy_sdk::AccountClient) -> Result<(), fizzy_sdk::Error> {
+/// use fizzy_sdk::{CachePolicy, RequestOptions};
+///
+/// let cached = account.with_request_options(RequestOptions::new().value(CachePolicy::CacheOnly));
+/// let boards = cached.boards().list().await?;
+/// # let _ = boards;
+/// # Ok(())
+/// # }
+/// ```
+///
+/// With the client's response cache ([`ClientBuilder::cache`](crate::ClientBuilder::cache)),
+/// the cache acts on it itself. Without one, a GET under
+/// [`CacheOnly`](CachePolicy::CacheOnly) or [`NetworkOnly`](CachePolicy::NetworkOnly)
+/// carries `Cache-Control: only-if-cached` or `Cache-Control: no-cache`, set before the
+/// caller's headers so a caller `Cache-Control` replaces it, and the transport receives the
+/// value with the rest of the options; an app executor gets both too. A 504 answering
+/// `only-if-cached` is `cache_miss`, not retryable.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum CachePolicy {
+    /// Revalidate: the response cache sends its stored validator and answers a 304 from
+    /// what it holds. No directive is sent.
+    #[default]
+    Default,
+    /// Answer from the response cache without sending anything: `cache_miss` when it holds
+    /// nothing for the request, or steps aside for it (a caller header or a `configure`
+    /// hook). Without a cache, the request asks `Cache-Control: only-if-cached`.
+    CacheOnly,
+    /// Go to the origin before using anything stored (`Cache-Control: no-cache`): the
+    /// cache's validator goes along and a 304 confirms what it holds; what comes back is
+    /// stored.
+    NetworkOnly,
+}
+
+impl CachePolicy {
+    /// The policy a request is sent under: the call's on a GET, and
+    /// [`CachePolicy::Default`] on any other method.
+    pub(crate) fn of(method: &http::Method, carried: &Carried) -> CachePolicy {
+        if *method == http::Method::GET {
+            carried.cache_policy()
+        } else {
+            CachePolicy::Default
+        }
+    }
+
+    /// The `Cache-Control` directive the policy asks for, if any.
+    pub(crate) fn directive(self) -> Option<&'static str> {
+        match self {
+            CachePolicy::Default => None,
+            CachePolicy::CacheOnly => Some("only-if-cached"),
+            CachePolicy::NetworkOnly => Some("no-cache"),
+        }
+    }
+
+    /// Sets the directive on `headers`, replacing any `Cache-Control` already there. Runs
+    /// before the caller's headers go on, so a caller's own `Cache-Control` wins.
+    pub(crate) fn set_directive(self, headers: &mut http::HeaderMap) {
+        if let Some(directive) = self.directive() {
+            headers.insert(
+                http::header::CACHE_CONTROL,
+                HeaderValue::from_static(directive),
+            );
+        }
     }
 }
 
@@ -459,22 +545,45 @@ mod tests {
     }
 
     #[derive(Clone, Debug, PartialEq)]
-    struct CachePolicy(&'static str);
+    struct AppHint(&'static str);
 
     #[test]
     fn values_are_keyed_by_type_and_never_in_debug() {
         let options = RequestOptions::new()
-            .value(CachePolicy("secret-policy"))
+            .value(AppHint("secret-policy"))
             .header("X-Tag", "secret-value");
-        assert_eq!(
-            options.get::<CachePolicy>(),
-            Some(&CachePolicy("secret-policy"))
-        );
+        assert_eq!(options.get::<AppHint>(), Some(&AppHint("secret-policy")));
         assert_eq!(options.get::<String>(), None);
         let shown = format!("{options:?}");
         assert!(!shown.contains("secret"), "{shown}");
         assert!(shown.contains("X-Tag"), "{shown}");
         assert!(RequestOptions::new().is_empty());
         assert!(!options.is_empty());
+    }
+
+    #[test]
+    fn the_cache_policy_governs_gets_only_and_defaults_to_default() {
+        let carried = |options: RequestOptions| Carried(Some(Arc::new(options)));
+        let cache_only = carried(RequestOptions::new().value(CachePolicy::CacheOnly));
+        assert_eq!(
+            CachePolicy::of(&http::Method::GET, &cache_only),
+            CachePolicy::CacheOnly
+        );
+        for method in [http::Method::POST, http::Method::PUT, http::Method::DELETE] {
+            assert_eq!(CachePolicy::of(&method, &cache_only), CachePolicy::Default);
+        }
+        assert_eq!(
+            CachePolicy::of(&http::Method::GET, &Carried::default()),
+            CachePolicy::Default
+        );
+        assert_eq!(
+            CachePolicy::of(&http::Method::GET, &carried(RequestOptions::new())),
+            CachePolicy::Default
+        );
+        // The policy is the SDK's own key, not a caller header: it leaves the cache in use.
+        assert!(!cache_only.steps_aside_cache());
+        assert_eq!(CachePolicy::CacheOnly.directive(), Some("only-if-cached"));
+        assert_eq!(CachePolicy::NetworkOnly.directive(), Some("no-cache"));
+        assert_eq!(CachePolicy::Default.directive(), None);
     }
 }

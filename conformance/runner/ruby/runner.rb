@@ -42,11 +42,25 @@ module ConformanceProbe
     enabled ? ->(conn) { conn.use Middleware } : nil
   end
 
+  # The fixture's cachePolicy names, as the SDK's own values under
+  # Fizzy::CachePolicy::KEY.
+  CACHE_POLICIES = {
+    "default" => Fizzy::CachePolicy::DEFAULT,
+    "cache-only" => Fizzy::CachePolicy::CACHE_ONLY,
+    "network-only" => Fizzy::CachePolicy::NETWORK_ONLY
+  }.freeze
+
   # The fixture's requestOptions as the SDK's RequestOptions, or nil when the
-  # case has none.
+  # case has none. A cachePolicy goes under the SDK's own key; an unknown name
+  # fails the case rather than running it under default.
   def self.request_options(spec)
     if spec
       values = spec.key?("probe") ? { KEY => spec["probe"] } : {}
+      if spec.key?("cachePolicy")
+        values[Fizzy::CachePolicy::KEY] = CACHE_POLICIES.fetch(spec["cachePolicy"]) do |name|
+          raise "unknown cachePolicy #{name.inspect}"
+        end
+      end
       Fizzy::RequestOptions.new(values: values, headers: spec["headers"] || {})
     end
   end
@@ -65,6 +79,21 @@ class ConformanceRunner
     else
       actual = record[:headers].find { |k, _| k.to_s.casecmp?(name) }&.last
       actual == expected ? nil : "request ##{index} header #{name.inspect} expected #{expected.inspect}, got #{actual.inspect}"
+    end
+  end
+
+  # Why a headerAbsent assertion fails on the recorded requests, or nil when
+  # request +index+ was recorded and carried no +name+ (compared
+  # case-insensitively).
+  def self.header_absent_failure(records, name, index)
+    record = records[index]
+    if name.to_s.strip.empty?
+      "headerAbsent needs a header name in path"
+    elsif record.nil?
+      "no request ##{index} recorded (#{records.length} recorded)"
+    else
+      actual = record[:headers].find { |k, _| k.to_s.casecmp?(name.strip) }
+      actual.nil? ? nil : "request ##{index} carried #{name.inspect}: #{actual.last.inspect}"
     end
   end
 
@@ -707,6 +736,13 @@ class ConformanceRunner
       failure = header_injected_failure(records, name, expected, index)
       abort "runner self-check: headerInjected(#{name}, #{expected}, #{index}) #{failure.inspect}" unless failure.nil? != fails
     end
+    # headerAbsent must fail on a present header, in any case, and on a missing
+    # request, or a case asserting no directive passes whatever was sent.
+    [ [ "X-Probe", 0, true ], [ "x-probe", 0, true ], [ "X-Other", 0, false ], [ "X-Probe", 1, false ],
+      [ "X-Probe", 2, true ], [ "", 0, true ], [ nil, 0, true ], [ "X-Probe ", 0, true ] ].each do |name, index, fails|
+      failure = header_absent_failure(records, name, index)
+      abort "runner self-check: headerAbsent(#{name}, #{index}) #{failure.inspect}" unless failure.nil? != fails
+    end
   end
 
   def symbolize_body(body)
@@ -994,6 +1030,12 @@ class ConformanceRunner
       when "headerInjected"
         self.class.header_injected_failure(log[:records], path, expected, assertion["index"] || 0).then do |failure|
           puts "    ASSERT FAIL [headerInjected]: #{failure}" if failure
+          failure.nil?
+        end
+
+      when "headerAbsent"
+        self.class.header_absent_failure(log[:records], path, assertion["index"] || 0).then do |failure|
+          puts "    ASSERT FAIL [headerAbsent]: #{failure}" if failure
           failure.nil?
         end
 

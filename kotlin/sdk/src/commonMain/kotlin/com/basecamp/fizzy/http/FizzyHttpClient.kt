@@ -3,18 +3,21 @@ package com.basecamp.fizzy.http
 import com.basecamp.fizzy.*
 import com.basecamp.fizzy.generated.Metadata
 import io.ktor.client.*
+import io.ktor.client.call.save
 import io.ktor.client.request.*
 import io.ktor.client.statement.*
 import io.ktor.http.*
 import io.ktor.client.plugins.ResponseException
 import io.ktor.client.plugins.onUpload
 import io.ktor.http.content.ByteArrayContent
+import io.ktor.util.AttributeKey
 import io.ktor.http.content.OutgoingContent
 import io.ktor.utils.io.ByteWriteChannel
 import io.ktor.utils.io.copyTo
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.serialization.json.Json
 
@@ -43,7 +46,34 @@ internal class FizzyHttpClient(
      * every request goes to [executor] exactly once, through [executeOnce].
      */
     internal val executor: RequestExecutor? = null,
+    /**
+     * The ETag store (basecamp-sdk SPEC §17), when the client was built with
+     * `enableCache`; null otherwise, and always null under an app executor.
+     * Only the SDK's own GETs use it.
+     */
+    private val etagCache: ETagCache? = null,
 ) {
+    /** Answers a read from the store as the [HttpResponse] the service layer reads; sends nothing. */
+    private val storeAnswers: Lazy<HttpClient> = lazy { materializerClient() }
+
+    /** Releases what the store's answers were built with, if any were. */
+    internal fun closeStore() {
+        if (storeAnswers.isInitialized()) storeAnswers.value.close()
+    }
+
+    /**
+     * One GET's part in the ETag store, set as its first hop is built on each
+     * attempt: the key (from the credentials the auth strategy just set) and
+     * the entry whose validator the request carries, if any.
+     */
+    internal class StoreRead(val cache: ETagCache) {
+        var key: ETagCache.Key? = null
+        var entry: ETagCache.Entry? = null
+
+        /** Whether the hop built last, the one the final response answers, was a redirect's. */
+        var redirected = false
+    }
+
     /**
      * Runs the auth strategy on [request]. Ktor refuses a header value carrying a control
      * character with an IllegalHeaderValueException that keeps the value and quotes it in its
@@ -72,23 +102,60 @@ internal class FizzyHttpClient(
         url: String,
         body: String? = null,
         requestOptions: RequestOptions = RequestOptions.Default,
-    ): HttpResponse = followOnOrigin(method, url) { target ->
-        try {
-            httpClient.request(target) {
-                this.method = method
-                authenticate(this)
-                header(HttpHeaders.UserAgent, config.userAgent)
-                header(HttpHeaders.Accept, "application/json")
-                if (body != null) {
-                    header(HttpHeaders.ContentType, "application/json")
-                    setBody(body)
+        store: StoreRead? = null,
+    ): HttpResponse {
+        // Hops of this attempt so far: a chain is redirected from its second
+        // hop on, even one that comes back to the requested URL (A -> B -> A).
+        var hop = 0
+        return followOnOrigin(method, url) { target ->
+            val firstHop = hop++ == 0
+            try {
+                // Streamed, so the status is seen before the body is read: a
+                // refusal evicts the entry even when its body then fails to
+                // arrive and settle never runs (basecamp-sdk SPEC §17). The
+                // body is then buffered as request() buffers it.
+                httpClient.prepareRequest(target) {
+                    this.method = method
+                    authenticate(this)
+                    // Keyed on what the strategy set, so the store's validator is
+                    // only ever sent for the identity that stored it. The first
+                    // hop only: the entry is the requested URL's.
+                    // A redirect hop is another resource, authenticated afresh: its
+                    // answer is never stored or answered from the store (fizzy's rule
+                    // in every SDK), so only the first hop is keyed, and once a
+                    // chain has redirected it stays redirected.
+                    if (store != null) store.redirected = !firstHop
+                    if (store != null && firstHop) {
+                        val key = ETagCache.Key(url, credentialsOf(headers.build()))
+                        val entry = store.cache.get(key)
+                        store.key = key
+                        store.entry = entry
+                        entry?.let { header(HttpHeaders.IfNoneMatch, it.etag) }
+                    }
+                    header(HttpHeaders.UserAgent, config.userAgent)
+                    header(HttpHeaders.Accept, "application/json")
+                    if (body != null) {
+                        header(HttpHeaders.ContentType, "application/json")
+                        setBody(body)
+                    }
+                    // basecamp-sdk SPEC §13 "Cache Policy": the policy in HTTP's
+                    // terms, set before the caller's headers so a caller
+                    // Cache-Control replaces it.
+                    if (method == HttpMethod.Get) {
+                        cacheControlFor(requestOptions.cachePolicy)?.let { header(HttpHeaders.CacheControl, it) }
+                    }
+                    applyRequestOptions(this, requestOptions)
+                }.execute { response ->
+                    if (store != null && response.status.value in ETagCache.EVICTING_STATUSES) {
+                        store.key?.let { store.cache.remove(it) }
+                    }
+                    response.call.save().response
                 }
-                applyRequestOptions(this, requestOptions)
+            } catch (e: ResponseException) {
+                // External HttpClient with expectSuccess=true throws on non-2xx.
+                // Return the response so the SDK's error classification runs.
+                e.response
             }
-        } catch (e: ResponseException) {
-            // External HttpClient with expectSuccess=true throws on non-2xx.
-            // Return the response so the SDK's error classification runs.
-            e.response
         }
     }
 
@@ -166,15 +233,133 @@ internal class FizzyHttpClient(
         operationName: String? = null,
         requestOptions: RequestOptions = RequestOptions.Default,
         operation: OperationInfo? = null,
-    ): HttpResponse = if (executor != null) {
-        executeOnce(buildExecutorRequest(
-            operation, operationName, method, url,
-            body?.let { RequestBody.bytes(it.encodeToByteArray(), "application/json") },
-            requestOptions,
-        ))
-    } else {
-        requestRetrying(method, url, attempt, operationName) { request(method, url, body, requestOptions) }
+    ): HttpResponse {
+        if (executor != null) {
+            return executeOnce(buildExecutorRequest(
+                operation, operationName, method, url,
+                body?.let { RequestBody.bytes(it.encodeToByteArray(), "application/json") },
+                requestOptions,
+            ))
+        }
+        val cache = etagCache?.takeIf { method == HttpMethod.Get }
+            ?: return requestRetrying(method, url, attempt, operationName) { request(method, url, body, requestOptions) }
+        val policy = requestOptions.cachePolicyFor(method)
+        // A cache-only read answered here suspends on nothing that checks
+        // cancellation: a caller already cancelled gets its cancellation, not
+        // the stored answer or cache_miss.
+        if (policy == CachePolicy.CacheOnly) currentCoroutineContext().ensureActive()
+        // basecamp-sdk SPEC §13, §17: a call carrying configure or a caller
+        // header is not the store's. Nothing local answers it, so cache-only
+        // is a miss, sent nowhere.
+        if (requestOptions.stepsAsideFromStore) {
+            if (policy == CachePolicy.CacheOnly) throw cacheMissUnsent()
+            return requestRetrying(method, url, attempt, operationName) { request(method, url, body, requestOptions) }
+        }
+        if (policy == CachePolicy.CacheOnly) return answerFromStore(cache, url)
+        val read = StoreRead(cache)
+        // Settled inside the attempt, so its request-end hook reports what the
+        // caller receives: a revalidated 304 as the stored 200, fromCache.
+        return requestRetrying(method, url, attempt, operationName) {
+            settle(read, request(method, url, body, requestOptions, read))
+        }
     }
+
+    /**
+     * A cache-only GET under the store (basecamp-sdk SPEC §13): answered from
+     * the entry for this identity, or [FizzyException.CacheMiss], without
+     * sending anything. The auth strategy runs on a request that is never
+     * sent, to name the identity the entry is keyed by. No request hooks fire:
+     * there is no request.
+     */
+    private suspend fun answerFromStore(cache: ETagCache, url: String): HttpResponse {
+        val probe = HttpRequestBuilder().apply {
+            this.method = HttpMethod.Get
+            this.url.takeFrom(url)
+            authenticate(this)
+        }
+        val entry = cache.get(ETagCache.Key(url, credentialsOf(probe.headers.build())))
+            ?: throw cacheMissUnsent()
+        return stored(entry, Headers.Empty, entry.url)
+    }
+
+    /**
+     * Settles a GET's final response against the store (basecamp-sdk SPEC §17
+     * "Cache Algorithm"): a 304 to the request that carried the entry's
+     * validator is the entry, as a 200, with the 304's headers and its own
+     * Link and X-Total-Count winning over the entry's, at the 304's final URL;
+     * a change to the ETag, Link, X-Total-Count or final URL is stored back
+     * over that entry only. A 2xx with an ETag is stored with its Link,
+     * X-Total-Count and final URL. 401, 403, 404 and 410 remove the entry.
+     */
+    private suspend fun settle(read: StoreRead, response: HttpResponse): HttpResponse {
+        val key = read.key ?: return response
+        val cache = read.cache
+        // A redirected answer is not the requested URL's: nothing stored, no
+        // 304 answered, and the entry, which the URL no longer serves, removed.
+        // So is one whose request reports another URL: a transport beneath
+        // the SDK (an app's Ktor plugin, say) moved or redirected it.
+        if (read.redirected || response.request.url.toString() != Url(key.url).toString()) {
+            cache.remove(key)
+            return response
+        }
+        val status = response.status.value
+        val entry = read.entry
+        val finalUrl = response.request.url.toString()
+        when {
+            status == 304 && entry != null && response.request.headers[HttpHeaders.IfNoneMatch] == entry.etag -> {
+                val merged = ETagCache.Entry(
+                    etag = response.headers[HttpHeaders.ETag]?.takeIf { it.isNotEmpty() } ?: entry.etag,
+                    body = entry.body,
+                    link = linkHeaderValue(response.headers) ?: entry.link,
+                    totalCount = response.headers[TOTAL_COUNT] ?: entry.totalCount,
+                    url = finalUrl,
+                )
+                if (merged.etag != entry.etag || merged.link != entry.link ||
+                    merged.totalCount != entry.totalCount || merged.url != entry.url
+                ) {
+                    cache.revalidate(key, entry, merged)
+                }
+                return stored(merged, response.headers, finalUrl)
+            }
+            status in ETagCache.EVICTING_STATUSES -> cache.remove(key)
+            status in 200..299 -> response.headers[HttpHeaders.ETag]?.takeIf { it.isNotEmpty() }?.let { etag ->
+                cache.put(key, ETagCache.Entry(
+                    etag = etag,
+                    body = response.readRawBytes(),
+                    link = linkHeaderValue(response.headers),
+                    totalCount = response.headers[TOTAL_COUNT],
+                    url = finalUrl,
+                ))
+            }
+        }
+        return response
+    }
+
+    /**
+     * A stored entry as a 200 at [url]: [headers] (a 304's, or none) with
+     * the entry's Link and X-Total-Count where they carry none, and no
+     * Content-Length, which described the 304's empty body.
+     */
+    private suspend fun stored(entry: ETagCache.Entry, headers: Headers, url: String): HttpResponse {
+        val answer = HeadersBuilder().apply {
+            headers.forEach { name, values ->
+                if (!name.equals(HttpHeaders.ContentLength, ignoreCase = true)) appendAll(name, values)
+            }
+            if (!contains(HttpHeaders.ContentType)) set(HttpHeaders.ContentType, "application/json")
+            if (!contains(HttpHeaders.Link)) entry.link?.let { set(HttpHeaders.Link, it) }
+            if (!contains(TOTAL_COUNT)) entry.totalCount?.let { set(TOTAL_COUNT, it) }
+        }.build()
+        return storeAnswers.value.request(url) {
+            method = HttpMethod.Get
+            attributes.put(MaterializedResponseKey, ExecutorResponse(200, answer, entry.body, url))
+            attributes.put(StoredAnswerKey, true)
+        }
+    }
+
+    private fun cacheMissUnsent(): FizzyException.CacheMiss = FizzyException.CacheMiss(
+        "The request asked cache-only and nothing was stored",
+        "Read it with CachePolicy.Default or NetworkOnly to fetch it",
+    )
 
     /**
      * One attempt of [send] and the retry decision on its response, shared by
@@ -246,6 +431,7 @@ internal class FizzyHttpClient(
         hooks.safeOnRequestEnd(info, RequestResult(
             statusCode = response.status.value,
             duration = duration.millisToDuration(),
+            fromCache = response.request.attributes.contains(StoredAnswerKey),
         ))
 
         val status = response.status.value
@@ -452,6 +638,12 @@ internal class FizzyHttpClient(
             set(HttpHeaders.UserAgent, config.userAgent)
             set(HttpHeaders.Accept, "application/json")
             if (body != null) set(HttpHeaders.ContentType, body.contentType)
+            // basecamp-sdk SPEC §13 "Cache Policy": the directive rides the
+            // request too, before the caller's headers, so an executor that
+            // keys on either sees it.
+            if (method == HttpMethod.Get) {
+                cacheControlFor(requestOptions.cachePolicy)?.let { set(HttpHeaders.CacheControl, it) }
+            }
             for ((name, value) in requestOptions.headers) {
                 names().filter { it.equals(name, ignoreCase = true) }.forEach { remove(it) }
                 set(name, value)
@@ -465,7 +657,8 @@ internal class FizzyHttpClient(
             headers = headers,
             body = body,
             idempotent = idempotent,
-            requestOptions = requestOptions,
+            // A cache policy is a GET's: a write's executor sees default.
+            requestOptions = requestOptions.forMethod(method),
             retryPolicy = retryPolicyFor(opConfig?.retry, idempotent),
         )
     }
@@ -613,9 +806,19 @@ internal class FizzyHttpClient(
         } else {
             request.retryPolicy
         }
+        // A GET whose options carry a cache policy and whose headers carry no
+        // Cache-Control (hand-built, or a wrapper that changed the policy and
+        // dropped the directive) is sent with the policy's directive; one the
+        // request carries wins (basecamp-sdk SPEC §13).
+        val directive = cacheControlFor(request.requestOptions.cachePolicyFor(request.method))
+            ?.takeIf { request.headers.names().none { it.equals(HttpHeaders.CacheControl, ignoreCase = true) } }
         val response = requestRetrying(
             request.method, request.url, 1, request.operation.operation, request.idempotent, policy,
-        ) { sendOnStack(request) }
+        ) { sendOnStack(request, directive) }
+        // A 504 is returned as it came, whatever directive went out: the
+        // client that built the request classifies it from the request it
+        // built, and a wrapper that rewrites Cache-Control owns the
+        // classification of what it sent.
         return ExecutorResponse(
             status = response.status.value,
             headers = response.headers,
@@ -629,7 +832,7 @@ internal class FizzyHttpClient(
      * authentication, the request's headers, the body, then the caller's
      * values and configure. Each same-origin redirect hop is built afresh.
      */
-    private suspend fun sendOnStack(request: ExecutorRequest): HttpResponse =
+    private suspend fun sendOnStack(request: ExecutorRequest, directive: String?): HttpResponse =
         followOnOrigin(request.method, request.url) { target ->
             try {
                 httpClient.request(target) {
@@ -663,6 +866,7 @@ internal class FizzyHttpClient(
                             headers.appendAll(name, values)
                         }
                     }
+                    directive?.let { headers[HttpHeaders.CacheControl] = it }
                     request.body?.let { setRequestBody(this, it) }
                     // The caller's headers already sit in request.headers, as the
                     // executor (or a wrapper of it) left them: applying them again
@@ -722,6 +926,20 @@ internal class FizzyHttpClient(
 
     companion object {
         private const val EXECUTOR_TIMED_OUT = "Network error: the request executor timed out"
+
+        private const val TOTAL_COUNT = "X-Total-Count"
+
+        /**
+         * Every header the auth strategy set on a fresh request, name and value:
+         * the identity half of the store's key (basecamp-sdk SPEC §17 "Cache Key").
+         * Headers added below the SDK (an app's plugin, its engine) are not
+         * seen here, so not keyed.
+         */
+        /** Marks a response the store answered (a revalidated 304's stored 200). */
+        private val StoredAnswerKey: AttributeKey<Boolean> = AttributeKey("com.basecamp.fizzy.StoredAnswer")
+
+        private fun credentialsOf(headers: Headers): List<Pair<String, String>> =
+            headers.entries().flatMap { (name, values) -> values.map { name to it } }
 
         /** Headers the materialized request leaves off: they describe a body it does not carry. */
         private val MATERIALIZER_DROPPED_HEADERS = listOf(

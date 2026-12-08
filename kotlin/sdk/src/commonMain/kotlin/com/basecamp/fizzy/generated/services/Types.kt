@@ -263,6 +263,11 @@ data class UpdateStepBody(
 
 /** Request body for CreateDirectUpload. */
 data class CreateDirectUploadBody(
+    val blob: DirectUploadBlob
+)
+
+/** The `blob` member of a request body. */
+data class DirectUploadBlob(
     val filename: String,
     val contentType: String,
     val byteSize: Long,

@@ -16,7 +16,8 @@ import io.ktor.util.Attributes
  * and every page of a walk.
  *
  * - **values** are opaque. Keys are Ktor [AttributeKey]s the caller defines;
- *   the SDK never reads, logs or serializes a value. On each request it copies
+ *   the SDK never reads, logs or serializes a value, save its own
+ *   [CachePolicy.Key] (basecamp-sdk SPEC §13 "Cache Policy and Reactive Reads"). On each request it copies
  *   every value into [HttpRequestBuilder.attributes] under its own key (and the
  *   whole options object under [Key]), so a plugin installed on the app's
  *   [io.ktor.client.HttpClient] reads `request.attributes[MyKey]`.
@@ -65,6 +66,43 @@ class RequestOptions private constructor(
 
     /** The keys of the values this carries. */
     val keys: Set<AttributeKey<*>> get() = values.keys
+
+    /**
+     * The call's [CachePolicy] (basecamp-sdk SPEC §13): the value under
+     * [CachePolicy.Key], or [CachePolicy.Default] when there is none or it is
+     * not a [CachePolicy] (an unchecked cast put it there).
+     */
+    internal val cachePolicy: CachePolicy
+        get() = values[CachePolicy.Key]?.value as? CachePolicy ?: CachePolicy.Default
+
+    /**
+     * The policy a request with [method] acts on: a cache policy is a GET's,
+     * so any other method's is [CachePolicy.Default].
+     */
+    internal fun cachePolicyFor(method: HttpMethod): CachePolicy =
+        if (method == HttpMethod.Get) cachePolicy else CachePolicy.Default
+
+    /**
+     * Whether the SDK's ETag store steps aside for this call (basecamp-sdk SPEC
+     * §13, §17): a configure, which can rewrite what the key names, or any
+     * caller header, which can change the answer (a conditional header
+     * included). No lookup, no validator, nothing stored; a cache-only call is
+     * a miss, unsent.
+     */
+    internal val stepsAsideFromStore: Boolean get() = configure != null || headers.isNotEmpty()
+
+    /**
+     * These options as a request with [method] sees them: a cache policy is a
+     * GET's (basecamp-sdk SPEC §13), so on any other method a non-default
+     * policy is replaced with [CachePolicy.Default], for an app executor and in
+     * the default stack's request attributes alike.
+     */
+    internal fun forMethod(method: HttpMethod): RequestOptions =
+        if (method != HttpMethod.Get && values.containsKey(CachePolicy.Key) && values[CachePolicy.Key]?.value != CachePolicy.Default) {
+            with(CachePolicy.Key, CachePolicy.Default)
+        } else {
+            this
+        }
 
     /** True when nothing is attached: the default, which changes nothing about a call. */
     val isEmpty: Boolean get() = headers.isEmpty() && configure == null && values.isEmpty()
@@ -148,9 +186,10 @@ class RequestOptions private constructor(
      */
     internal fun applyTo(builder: HttpRequestBuilder, applyHeaders: Boolean = true) {
         if (isEmpty) return
+        val sent = forMethod(builder.method)
         if (applyHeaders) for ((name, value) in headers) builder.headers[name] = value
-        builder.attributes.put(Key, this)
-        for (v in values.values) v.putInto(builder.attributes)
+        builder.attributes.put(Key, sent)
+        for (v in sent.values.values) v.putInto(builder.attributes)
         configure?.let { block ->
             val before = originOf(builder.url)
             val method = builder.method

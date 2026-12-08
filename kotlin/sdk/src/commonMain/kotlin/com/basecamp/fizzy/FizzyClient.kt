@@ -1,5 +1,6 @@
 package com.basecamp.fizzy
 
+import com.basecamp.fizzy.http.ETagCache
 import com.basecamp.fizzy.http.FizzyHttpClient
 import com.basecamp.fizzy.http.defaultHttpClient
 import com.basecamp.fizzy.http.materializerClient
@@ -218,6 +219,9 @@ class FizzyClient internal constructor(
         json = json,
         requestTimeoutMillis = if (externalHttpClient == null && executor == null) config.timeout.inWholeMilliseconds else null,
         executor = executor,
+        // The SDK's ETag store (basecamp-sdk SPEC §17), for its own stack only:
+        // enableCache beside an executor is refused by the builder.
+        etagCache = if (config.enableCache && executor == null) ETagCache() else null,
     )
 
     /**
@@ -287,6 +291,7 @@ class FizzyClient internal constructor(
      * FizzyClient's own hold on it, so this FizzyClient cannot be used after.
      */
     fun close() {
+        httpClient.closeStore()
         // Not close() on the wrapper around a caller's client: Ktor's config{}
         // carries the original's engine ownership and plugin configuration.
         if (ownsHttpClient) {

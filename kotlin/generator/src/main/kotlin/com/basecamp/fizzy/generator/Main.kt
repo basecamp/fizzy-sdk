@@ -198,7 +198,8 @@ internal fun findSupportingModels(api: OpenApiParser, roots: Collection<String>)
  */
 internal fun checkModelClassNames(services: Collection<ServiceDefinition>, modelNames: Set<String>) {
     for (op in services.flatMap { it.operations }.distinctBy { it.operationId }) {
-        val names = listOf("${op.operationId}Options", "${op.operationId}Body", "${op.operationId}PageOptions")
+        val names = listOf("${op.operationId}Options", "${op.operationId}Body", "${op.operationId}PageOptions") +
+            nestedBodyClasses(op.bodyProperties).map { it.type }
         for (name in names) {
             require(name !in modelNames) { "model $name collides with a services-package class of ${op.operationId}" }
         }

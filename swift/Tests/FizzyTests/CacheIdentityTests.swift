@@ -6,8 +6,10 @@ import FoundationNetworking
 #endif
 
 /// The ETag cache answers each identity from its own entries: an entry is
-/// keyed by the URL and the credential the auth strategy put on the request
-/// (Authorization, else Cookie), as Go's cache keys by URL and token hash. One
+/// keyed by the URL and every credential the SDK sees on the request when
+/// it builds it (Authorization, Cookie and any other header the client's auth
+/// strategy set), as Go's cache keys by URL and
+/// credential hash. One
 /// cache-enabled client or default executor reused across two credentials
 /// never sends one identity's validator for the other, and never answers one
 /// identity's 304 with the other's body.

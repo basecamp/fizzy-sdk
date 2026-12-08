@@ -828,19 +828,24 @@ structure DirectUpload {
     checksum: String
     @required
     direct_upload: DirectUploadMetadata
+
+    /// The blob's signed id. A card's `image` takes it, to set the card's header image from this upload.
+    @required
+    signed_id: String
+
+    /// The sgid to embed this upload in rich text, as `<action-text-attachment sgid="...">`. The `signed_id` doesn't work there.
+    @required
+    attachable_sgid: String
 }
 
 structure DirectUploadMetadata {
+    /// Where to PUT the file's bytes.
     @required
     url: URL
-    @required
-    headers: DirectUploadHeaders
-}
 
-structure DirectUploadHeaders {
+    /// The headers the PUT to `url` must send, every one of them, keyed by HTTP header name ("Content-Type", "Content-MD5", and on some storage services "Content-Disposition" and x-amz-meta-* headers too). The storage service may sign them, so send each as given.
     @required
-    Content_Type: String
-    Content_MD5: String
+    headers: StringMap
 }
 
 structure AccessToken {
@@ -3151,6 +3156,13 @@ structure CreateDirectUploadInput {
     @httpLabel
     accountId: AccountId
 
+    /// The file to upload. Rails' DirectUploadsController reads its fields from under `blob`.
+    @required
+    blob: DirectUploadBlob
+}
+
+/// A file's metadata, sent to CreateDirectUpload before its bytes go to storage.
+structure DirectUploadBlob {
     @required
     filename: String
 
@@ -3160,6 +3172,7 @@ structure CreateDirectUploadInput {
     @required
     byte_size: Long
 
+    /// The Base64-encoded MD5 digest of the file's bytes.
     @required
     checksum: String
 }
