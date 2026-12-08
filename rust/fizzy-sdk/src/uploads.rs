@@ -978,29 +978,29 @@ mod tests {
 
     #[test]
     fn a_target_is_https_or_this_machine_without_userinfo_and_names_its_origin_alone() {
-        let secret = "X-Amz-Signature=SECRET";
+        let signed = "X-Amz-Signature=SIGNED";
         for (url, refused) in [
-            (format!("https://s3.example.com/k?{secret}"), false),
-            (format!("http://localhost:3000/k?{secret}"), false),
-            (format!("http://127.0.0.1:3000/k?{secret}"), false),
-            (format!("http://s3.example.com/k?{secret}"), true),
-            (format!("https://u:p@s3.example.com/k?{secret}"), true),
-            (format!("https://u@s3.example.com/k?{secret}"), true),
-            (format!("ftp://s3.example.com/k?{secret}"), true),
-            (format!("/k?{secret}"), true),
-            (format!("s3.example.com/k?{secret}"), true),
+            (format!("https://s3.example.com/k?{signed}"), false),
+            (format!("http://localhost:3000/k?{signed}"), false),
+            (format!("http://127.0.0.1:3000/k?{signed}"), false),
+            (format!("http://s3.example.com/k?{signed}"), true),
+            (format!("https://u:p@s3.example.com/k?{signed}"), true),
+            (format!("https://u@s3.example.com/k?{signed}"), true),
+            (format!("ftp://s3.example.com/k?{signed}"), true),
+            (format!("/k?{signed}"), true),
+            (format!("s3.example.com/k?{signed}"), true),
         ] {
             match storage_target(&answer(&url)) {
                 Ok(target) => {
                     assert!(!refused, "{url} was accepted");
-                    assert!(!format!("{target:?}").contains("SECRET"));
+                    assert!(!format!("{target:?}").contains("SIGNED"));
                 }
                 Err(error) => {
                     assert!(refused, "{url}: {error}");
                     assert_eq!(error.code(), ErrorCode::Usage, "{url}");
                     assert!(error.to_string().contains("direct_upload.url"), "{error}");
                     for rendered in [error.to_string(), format!("{error:?}")] {
-                        assert!(!rendered.contains("SECRET"), "{rendered}");
+                        assert!(!rendered.contains("SIGNED"), "{rendered}");
                         assert!(!rendered.contains("/k"), "{rendered}");
                         assert!(!rendered.contains("u:p"), "{rendered}");
                     }
