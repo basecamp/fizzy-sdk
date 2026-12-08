@@ -196,6 +196,28 @@ describe("what a client hands its executor", () => {
     expect(seen.map((r) => r.requestOptions.values?.[KEY])).toEqual(["p", "p"]);
   });
 
+  it("the same whole operation record on a continuation read and on every page of a walk as on the first", async () => {
+    const listBoards = { service: "Boards", operation: "ListBoards", resourceType: "boards", isMutation: false };
+
+    const pages = recording((_r, n) =>
+      n === 1 ? json([board(1)], { headers: { Link: `</999/boards.json?page=2>; rel="next"` } }) : json([board(2)]));
+    const pageClient = createFizzyClient({ baseUrl: BASE_URL, executor: pages.executor });
+    const first = await pageClient.boards.listPage();
+    await pageClient.boards.listPage({ continuation: first.next! });
+    expect(pages.seen).toHaveLength(2);
+    expect(pages.seen[0]!.operation).toStrictEqual(listBoards);
+    expect(pages.seen[1]!.operation).toStrictEqual(pages.seen[0]!.operation);
+
+    const walk = recording((_r, n) =>
+      n < 3 ? json([board(n)], { headers: { Link: `<${BASE_URL}/boards.json?page=${n + 1}>; rel="next"` } }) : json([board(n)]));
+    const boards = await createFizzyClient({ baseUrl: BASE_URL, executor: walk.executor }).boards.list();
+    expect(boards.map((b) => b.id)).toEqual(["1", "2", "3"]);
+    expect(walk.seen).toHaveLength(3);
+    expect(walk.seen[0]!.operation).toStrictEqual(listBoards);
+    expect(walk.seen[1]!.operation).toStrictEqual(walk.seen[0]!.operation);
+    expect(walk.seen[2]!.operation).toStrictEqual(walk.seen[0]!.operation);
+  });
+
   it("refuses configure as usage before the executor runs", async () => {
     const { seen, executor } = recording();
     const client = createFizzyClient({ baseUrl: BASE_URL, executor });
