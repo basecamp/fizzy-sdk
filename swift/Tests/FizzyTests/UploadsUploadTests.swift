@@ -42,6 +42,8 @@ final class UploadWire: Transport, @unchecked Sendable {
 
     enum StorageReply {
         case status(Int, headers: [String: String] = [:], answeredAt: URL? = nil)
+        /// Answered on the request head: the body stream is never read.
+        case early(Int)
         case fail(any Error)
     }
 
@@ -60,9 +62,9 @@ final class UploadWire: Transport, @unchecked Sendable {
     var sent: [Sent] { lock.withLock { sentRequests } }
     var puts: [Sent] { sent.filter { $0.request.httpMethod == "PUT" } }
 
-    func record(_ via: String, _ request: URLRequest) -> Int {
+    func record(_ via: String, _ request: URLRequest, readBody: Bool = true) -> Int {
         var body = request.httpBody ?? Data()
-        if let stream = request.httpBodyStream {
+        if readBody, let stream = request.httpBodyStream {
             stream.open()
             var buffer = [UInt8](repeating: 0, count: 4096)
             while true {
@@ -91,8 +93,13 @@ final class UploadWire: Transport, @unchecked Sendable {
     struct StorageSide: Transport {
         let wire: UploadWire
         func data(for request: URLRequest) async throws -> (Data, URLResponse) {
-            let attempt = wire.record("storage", request)
-            switch wire.storageReplies(attempt) {
+            let attempt = wire.lock.withLock { wire.sentRequests.filter { $0.via == "storage" }.count } + 1
+            let reply = wire.storageReplies(attempt)
+            if case .early = reply {} else { _ = wire.record("storage", request) }
+            switch reply {
+            case .early(let status):
+                _ = wire.record("storage", request, readBody: false)
+                return (Data(), HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: [:])!)
             case .fail(let error):
                 throw error
             case .status(let status, let headers, let answeredAt):
@@ -545,6 +552,67 @@ struct UploadsHardeningTests {
             }
             #expect(wire.puts.count == 1, "\(name): not resent")
             #expect((wire.puts.first?.body.count ?? 0) < 12, "\(name): the last bytes were withheld")
+        }
+    }
+
+    @Test("a 2xx answered before the body was sent is not success, and is not resent")
+    func earlyAnswerIsNotSuccess() async throws {
+        let calls = ProgressLog()
+        let source = UploadsService.UploadSource.stream(length: 12, open: {
+            calls.add(1, 1)
+            return InputStream(data: calls.values.count == 1 ? UploadsHardeningTests.hello : Data("hello UPLOAD".utf8))
+        })
+        let wire = UploadWire(createBody: directUploadAnswer(url: secretURL)) { _ in .early(204) }
+        do {
+            _ = try await UploadsUploadTests.client(wire, retry: true).uploads.upload(accountId: "999", source, filename: "a.txt")
+            Issue.record("an answer before the body must not count as the upload")
+        } catch let error as FizzyError {
+            guard case .api(_, let status, _, _) = error else { Issue.record("\(error)"); return }
+            #expect(status == 204)
+            #expect(!error.isRetryable)
+            #expect(error.message.contains("before its body was sent"))
+            #expect(!rendered(error).contains("SECRET"))
+        }
+        #expect(wire.puts.count == 1, "not resent")
+    }
+
+    @Test("on the wire, a storage host answering 204 on the request head can't pass off a changed resend")
+    func earlyAnswerOnTheWire() async throws {
+        // A small body URLSession sends with its head, and one large enough
+        // that the answer arrives while it is still being sent.
+        let large = Data(repeating: 0x61, count: 2_000_000)
+        var largeChanged = large
+        largeChanged[large.count - 1] = 0x62
+        let bodies = [(UploadsHardeningTests.hello, Data("hello UPLOAD".utf8)), (large, largeChanged)]
+        for round in 1...20 {
+            let (hashed, resent) = bodies[round % 2]
+            let storage = try EarlyAnswerServer()
+            defer { storage.stop() }
+            let calls = ProgressLog()
+            let source = UploadsService.UploadSource.stream(length: Int64(hashed.count), open: {
+                calls.add(1, 1)
+                return InputStream(data: calls.values.count == 1 ? hashed : resent)
+            })
+            let wire = CreateOnly(answer: directUploadAnswer(url: "http://127.0.0.1:\(storage.port)/storage/TOKEN?sig=SECRET"))
+            let client = FizzyClient(
+                tokenProvider: StaticTokenProvider("t"), userAgent: "wire/1.0",
+                config: FizzyConfig(baseURL: "https://fizzy.do", enableRetry: true), transport: wire)
+            do {
+                _ = try await client.uploads.upload(accountId: "999", source, filename: "a.txt")
+                Issue.record("round \(round): a changed resend was accepted")
+            } catch let error as FizzyError {
+                switch error {
+                case .usage:
+                    #expect(error.message.contains("changed after it was hashed"), "round \(round)")
+                case .api(_, let status, _, _):
+                    #expect(status == 204 && !error.isRetryable, "round \(round): \(error)")
+                default:
+                    Issue.record("round \(round): expected the refusal or the early-answer error, got \(error)")
+                }
+            }
+            #expect(calls.values.count == 3, "round \(round) opens: hashed, probed, then one send, not resent")
+            #expect(storage.puts == 1, "round \(round): one PUT")
+            #expect(storage.longestBody < hashed.count, "round \(round): storage received a whole body")
         }
     }
 
@@ -1058,5 +1126,99 @@ struct UploadsWireTests {
         let put = try #require(server.requests.last)
         Self.check(put, length: 12)
         #expect(put.header("X-App") == nil)
+    }
+}
+
+/// The API side of an upload alone: every request is the create, answered with
+/// `answer`. Its storage hop is the SDK's own (`Transport/storageTransport`).
+struct CreateOnly: Transport {
+    let answer: String
+    func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+        (Data(answer.utf8), HTTPURLResponse(
+            url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!)
+    }
+}
+
+/// A storage host that answers every request `204` as soon as its head has
+/// arrived, then reads whatever body follows until the client closes, keeping
+/// the longest body it was given.
+final class EarlyAnswerServer: @unchecked Sendable {
+    let port: UInt16
+    private let listener: Int32
+    private let lock = NSLock()
+    private var putCount = 0
+    private var longest = 0
+    private var stopped = false
+
+    var puts: Int { lock.withLock { putCount } }
+    var longestBody: Int { lock.withLock { longest } }
+
+    init() throws {
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { throw URLError(.cannotConnectToHost) }
+        var yes: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
+        var address = sockaddr_in()
+        #if canImport(Darwin)
+        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        #endif
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        address.sin_port = 0
+        let bound = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        guard bound == 0, listen(fd, 8) == 0 else { close(fd); throw URLError(.cannotConnectToHost) }
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        _ = withUnsafeMutablePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &length) }
+        }
+        port = UInt16(bigEndian: address.sin_port)
+        listener = fd
+        let thread = Thread { [self] in acceptLoop() }
+        thread.start()
+    }
+
+    func stop() {
+        lock.withLock { stopped = true }
+        shutdown(listener, Int32(SHUT_RDWR))
+        close(listener)
+    }
+
+    private func acceptLoop() {
+        while true {
+            let connection = accept(listener, nil, nil)
+            if connection < 0 { return }
+            if lock.withLock({ stopped }) { close(connection); return }
+            Thread { [self] in serve(connection) }.start()
+        }
+    }
+
+    private func serve(_ connection: Int32) {
+        defer { close(connection) }
+        var timeout = timeval(tv_sec: 5, tv_usec: 0)
+        setsockopt(connection, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+        var received = Data()
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        let separator = Data("\r\n\r\n".utf8)
+        var headEnd: Range<Data.Index>?
+        while headEnd == nil {
+            let count = recv(connection, &buffer, buffer.count, 0)
+            if count <= 0 { return }
+            received.append(contentsOf: buffer[0..<count])
+            headEnd = received.range(of: separator)
+        }
+        if String(decoding: received.prefix(4), as: UTF8.self) == "PUT " { lock.withLock { putCount += 1 } }
+        let answer = Data("HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8)
+        _ = answer.withUnsafeBytes { send(connection, $0.baseAddress, answer.count, 0) }
+        var body = received.count - headEnd!.upperBound
+        while true {
+            let count = recv(connection, &buffer, buffer.count, 0)
+            if count <= 0 { break }
+            body += count
+        }
+        lock.withLock { longest = max(longest, body) }
     }
 }

@@ -770,10 +770,22 @@ extension UploadsService {
                     cause: Self.projectedStorageError(error))
             }
             _ = data  // The storage host's body is never read: it can echo the URL.
+            // The body's verdict decides the PUT, answered or thrown, and is
+            // never retried: a refusal is the error whatever the answer.
             if let refusal = guardian.refusal { throw refusal }
 
             guard let http = response as? HTTPURLResponse else {
                 throw FizzyError.network(message: "Invalid response type", cause: nil)
+            }
+            // A 2xx counts only once the body passed its length and MD5 check,
+            // which is marked before its last bytes go: a storage service (or
+            // a transport) that answers before the body was sent has not been
+            // given the bytes hashed at create. Not retried: the answer, not
+            // the network, is wrong.
+            if (200..<300).contains(http.statusCode), !guardian.passed {
+                throw FizzyError.api(
+                    message: "The storage service on \(Self.displayOrigin(hop.url)) answered the upload (HTTP \(http.statusCode)) before its body was sent",
+                    httpStatus: http.statusCode, hint: "Start a new upload", requestId: nil)
             }
             if Self.storageRetryStatuses.contains(http.statusCode), attempt < maxAttempts,
                http.url.map({ Self.isSameResource($0, hop.url) }) ?? true {
@@ -986,13 +998,25 @@ struct ContentMD5 {
     }
 }
 
-/// The verdict of a send's verifying body streams: set once a stream found the
-/// bytes aren't the ones the create was made for, and read after the send.
+/// The verdict of a send's verifying body streams, read after the send: a
+/// refusal once a stream found the bytes aren't the ones the create was made
+/// for, and whether the latest stream passed its check (so its last bytes
+/// went). True while no verifying stream exists: an in-memory body is the
+/// bytes hashed.
 final class BodyGuard: @unchecked Sendable {
     private let lock = NSLock()
     private var stored: FizzyError?
+    private var verified = true
 
     var refusal: FizzyError? { lock.withLock { stored } }
+    var passed: Bool { lock.withLock { verified && stored == nil } }
+
+    /// A verifying stream was made: its bytes are unchecked until it passes.
+    func began() { lock.withLock { verified = false } }
+
+    /// The stream's whole is the length and Content-MD5 hashed at create;
+    /// marked before its last bytes are handed out.
+    func pass() { lock.withLock { verified = true } }
 
     func refuse(_ why: String) {
         lock.withLock {
@@ -1027,6 +1051,7 @@ final class VerifyingInputStream: InputStream, @unchecked Sendable {
         self.contentMD5 = contentMD5
         self.guardian = guardian
         super.init(data: Data())
+        guardian.began()
     }
 
     override func open() {
@@ -1084,6 +1109,7 @@ final class VerifyingInputStream: InputStream, @unchecked Sendable {
             var extra: UInt8 = 0
             if source.read(&extra, maxLength: 1) > 0 { return fail("it is longer than \(length) bytes") }
             if let contentMD5, hasher.finalize() != contentMD5 { return fail("its Content-MD5 differs") }
+            guardian.pass()
         }
         delivered += Int64(got)
         return got
