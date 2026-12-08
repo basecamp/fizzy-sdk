@@ -1,7 +1,7 @@
 {
   "$schema": "https://fizzy.do/schemas/sdk-metadata.json",
   "version": "1.0.0",
-  "generated": "2026-12-08T10:43:06.279Z",
+  "generated": "2026-12-08T11:18:42.197Z",
   "operations": {
     "ListAccessTokens": {
       "retry": {

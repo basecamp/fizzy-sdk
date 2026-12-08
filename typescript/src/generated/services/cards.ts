@@ -32,7 +32,7 @@ export interface ListCardsOptions extends PaginationOptions {
   closerIds?: string[];
   cardIds?: string[];
   columnIds?: string[];
-  /** Which cards to list. Only published cards are ever listed, and every index but "not_now" leaves out cards postponed to Not Now (unless card_ids names them). "all" (default): open cards. "maybe": open cards awaiting triage (in no column). "closed": closed cards. "not_now": open cards postponed to Not Now, always most recently active first (sorted_by only breaks ties). "stalled", "postponing_soon" and "golden": those open cards. "draft" lists nothing, since drafts are never listed. Any other value lists the same cards as "all". */
+  /** Which cards to list. Only published cards are ever listed, and every index but "not_now" leaves out cards postponed to Not Now (unless card_ids names them). "all" (default): open cards. "maybe": open cards awaiting triage (in no column). "closed": closed cards. "not_now": open cards postponed to Not Now, always most recently active first (sorted_by has no effect). "stalled", "postponing_soon" and "golden": those open cards. "draft" lists nothing, since drafts are never listed. Any other value lists the same cards as "all". */
   indexedBy?: string;
   /** "latest" (default, most recently active first), "newest" or "oldest" (by creation). Any other value sorts as "latest". */
   sortedBy?: string;
