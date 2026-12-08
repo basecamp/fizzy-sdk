@@ -199,6 +199,24 @@ describe("uploads.upload", () => {
     expect(file.richTextTag()).toBe('<action-text-attachment sgid="sgid-456"></action-text-attachment>');
   });
 
+  it("builds the PUT with credentials omitted and redirects manual, for a browser's sake too", async () => {
+    const platform = globalThis.fetch;
+    const built: Request[] = [];
+    globalThis.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
+      if (input instanceof Request) built.push(input);
+      return platform(input, init);
+    };
+    try {
+      await client(api).uploads.upload(bytes(), { filename: "logo.png" });
+    } finally {
+      globalThis.fetch = platform;
+    }
+    const put = built.find((r) => r.method === "PUT")!;
+    expect(put.credentials).toBe("omit");
+    expect(put.redirect).toBe("manual");
+    expect(puts(api)).toHaveLength(1);
+  });
+
   it.each<[string, () => UploadSource]>([
     ["a Uint8Array", () => bytes()],
     ["an ArrayBuffer", () => bytes().buffer],

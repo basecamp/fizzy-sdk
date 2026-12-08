@@ -394,6 +394,11 @@ function storageTarget(raw: string, allowsPlainHttp: (url: URL) => boolean): URL
   return url;
 }
 
+/** Whether the runtime is a server one (Node, Bun, Deno), where the PUT carries the SDK's User-Agent. */
+function sendsUserAgent(): boolean {
+  return typeof (globalThis as { process?: { versions?: { node?: string } } }).process?.versions?.node === "string";
+}
+
 /** A fresh abort-shaped cause (fixed text, no URL), or undefined when the failure was no abort. */
 function abortSentinel(err: unknown): Error | undefined {
   if (err instanceof DOMException && (err.name === "AbortError" || err.name === "TimeoutError")) {
@@ -633,7 +638,11 @@ export class UploadsService extends GeneratedUploadsService {
       throw Errors.apiError("CreateDirectUpload answered a direct_upload header that can't be sent");
     }
     headers.set("Content-Length", String(total));
-    headers.set("User-Agent", userAgent);
+    // Outside a browser only: a browser that honours a script's User-Agent
+    // would make it a CORS preflight header, which a storage bucket's CORS
+    // rules (Active Storage's guide allows Content-Type, Content-MD5 and
+    // Content-Disposition) refuse.
+    if (sendsUserAgent()) headers.set("User-Agent", userAgent);
 
     const policy = { ...DEFAULT_RETRY_CONFIG, ...(retryBaseDelayMs !== undefined ? { baseDelayMs: retryBaseDelayMs } : {}) };
     const maxAttempts = enableRetry ? policy.maxAttempts : 1;

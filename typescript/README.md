@@ -35,7 +35,8 @@ That PUT is not an API request. It goes on the platform `fetch`, never the clien
 `fetch` option or executor, with no credential, no cookie and none of the
 call's request-option headers (only its `signal`), follows no redirect, and fires
 no request hooks. It carries exactly the headers the create answered plus
-Content-Length and User-Agent. A network error or a 429, 502, 503 or 504 resends it
+Content-Length and, outside a browser, the SDK's User-Agent (in a browser it would
+need the bucket's CORS rules to allow it). A network error or a 429, 502, 503 or 504 resends it
 from the first byte under the client's `enableRetry`. It has no timeout of its own;
 cancel it with the call's `signal`.
 

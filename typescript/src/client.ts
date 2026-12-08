@@ -230,6 +230,15 @@ const DEFAULT_BASE_URL = "https://fizzy.do";
 const DEFAULT_USER_AGENT = `fizzy-sdk-ts/${VERSION} (api:${API_VERSION})`;
 
 /**
+ * The client's plain-HTTP policy: whether an `http:` URL to this host may be
+ * used. The base URL is checked with it, and so is the URL uploads.upload
+ * PUTs a file to (direct_upload.url).
+ */
+function allowsPlainHttp(url: URL): boolean {
+  return isLocalhost(url.hostname);
+}
+
+/**
  * Creates a type-safe Fizzy API client with built-in middleware for:
  * - Authentication (Bearer token or Cookie session)
  * - Retry with exponential backoff (respects Retry-After header)
@@ -246,15 +255,6 @@ const DEFAULT_USER_AGENT = `fizzy-sdk-ts/${VERSION} (api:${API_VERSION})`;
  * const { data, error } = await client.GET("/boards.json");
  * ```
  */
-/**
- * The client's plain-HTTP policy: whether an `http:` URL to this host may be
- * used. The base URL is checked with it, and so is the URL uploads.upload
- * PUTs a file to (direct_upload.url).
- */
-function allowsPlainHttp(url: URL): boolean {
-  return isLocalhost(url.hostname);
-}
-
 export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
   const {
     accountId,
