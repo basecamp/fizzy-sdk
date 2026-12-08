@@ -179,7 +179,8 @@ _ = try await client.comments.create(
 The source is `.data`, `.file` (streamed, never read whole), or
 `.stream(length:open:)`, whose `open` must return a fresh stream over the same
 bytes on every call: a one-shot stream is refused before any request, since the
-SDK reads the source once for its `Content-MD5` and again for each send. The
+SDK reads the source once for its `Content-MD5`, opens it once more to check it
+can, and again for each send. The
 content type defaults by the filename's extension.
 
 The call hashes the file, creates a direct upload (the generated

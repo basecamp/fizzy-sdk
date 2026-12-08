@@ -280,10 +280,11 @@ extension UploadsService {
         case data(Data)
         /// A local file, streamed from disk as it is hashed and as it is sent.
         case file(URL)
-        /// A stream of a known length. `open` is called once to hash it, then
-        /// once per send, and must return a fresh, unopened stream over the
-        /// same bytes each time. A closure that hands back a stream it already
-        /// returned (a one-shot stream) is refused before any request.
+        /// A stream of a known length. `open` is called once to hash it, once
+        /// more before the create to check it can be read again, then once per
+        /// send, and must return a fresh, unopened stream over the same bytes
+        /// each time. A closure that hands back a stream it already returned (a
+        /// one-shot stream) is refused before any request.
         case stream(length: Int64, open: @Sendable () throws -> InputStream)
     }
 

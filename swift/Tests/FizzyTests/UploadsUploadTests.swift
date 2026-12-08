@@ -735,6 +735,47 @@ struct UploadsWireTests {
         #expect(server.requests.filter { $0.method == "PUT" }.count == 1)
     }
 
+    @Test("progress on the SDK's own transport rises within a send, restarts at 0 on a resend, and ends at the total")
+    func progressOnTheWire() async throws {
+        let attempts = ProgressLog()
+        let server = try LoopbackServer { request in
+            let host = request.header("Host") ?? "127.0.0.1"
+            if request.method == "POST" {
+                let body = directUploadAnswer(url: "http://\(host)/rails/active_storage/disk/TOKEN/big.bin")
+                return .respond(status: 200, headers: [("Content-Type", "application/json")], body: Data(body.utf8))
+            }
+            attempts.add(1, 1)
+            return attempts.values.count == 1
+                ? .respond(status: 503, headers: [("Retry-After", "0")], body: Data())
+                : .respond(status: 204, headers: [], body: Data())
+        }
+        defer { server.stop() }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let path = dir.appendingPathComponent("big.bin")
+        let big = Data((0..<300_000).map { UInt8(truncatingIfNeeded: $0 &* 7) })
+        try big.write(to: path)
+        let client = FizzyClient(
+            tokenProvider: StaticTokenProvider("t"), userAgent: "wire/1.0",
+            config: FizzyConfig(baseURL: server.baseURL, enableRetry: true))
+        let progress = ProgressLog()
+        _ = try await client.uploads.upload(accountId: "999", file: path, progress: { progress.add($0, $1) })
+
+        let puts = server.requests.filter { $0.method == "PUT" }
+        #expect(puts.count == 2)
+        #expect(puts.allSatisfy { $0.body == big })
+        let values = progress.values
+        #expect(values.last == Int64(big.count))
+        let restart = try #require(values.firstIndex(of: 0), "a resend restarts at 0: \(values)")
+        let first = values[..<restart]
+        let second = values[restart...]
+        #expect(!first.isEmpty, "the transport reported the first send: \(values)")
+        #expect(second.count > 1, "the transport reported the resend: \(values)")
+        #expect(zip(first, first.dropFirst()).allSatisfy { $0 <= $1 })
+        #expect(zip(second, second.dropFirst()).allSatisfy { $0 <= $1 })
+    }
+
     @Test("a session's default headers and cookies don't reach the PUT through URLSessionTransport(session:)")
     func derivedSession() async throws {
         let server = try Self.server()
