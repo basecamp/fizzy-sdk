@@ -495,6 +495,7 @@ func (d *DefaultExecutor) Execute(ctx context.Context, req *ExecutorRequest) (*h
 			}
 			return nil, err
 		}
+		restoreRequestHeaders(hr, req.Header)
 		cacheKey, cached := d.conditionalGET(req, hr)
 
 		resp, err := c.httpClient.Do(hr)
@@ -506,7 +507,11 @@ func (d *DefaultExecutor) Execute(ctx context.Context, req *ExecutorRequest) (*h
 				return nil, ErrUsage(refused.Error())
 			}
 			if ctx.Err() != nil || errors.Is(err, context.Canceled) {
-				return nil, err
+				// The cancellation, projected as any other transport failure
+				// is: http.Client.Do's *url.Error carries the whole URL, a
+				// signed query included. The context sentinel survives the
+				// projection, so errors.Is still finds it.
+				return nil, redactTransportError(err, c.trustedOrigin(ctx))
 			}
 			// Beneath a projected URL (a caller's absolute URL, which may be
 			// signed) only the failure's classification survives, as on the
@@ -559,6 +564,22 @@ func (d *DefaultExecutor) Execute(ctx context.Context, req *ExecutorRequest) (*h
 			return nil, ctx.Err()
 		case <-time.After(delay):
 		}
+	}
+}
+
+// restoreRequestHeaders puts the executor request's headers back over whatever
+// the auth strategy set under the same names, credentials aside: on the
+// default stack the caller's headers go on after auth, so a caller's (or a
+// wrapper's replacement) X-Tenant or If-None-Match wins on every attempt
+// there, and must here too. Authorization and Cookie stay the strategy's.
+func restoreRequestHeaders(hr *http.Request, h http.Header) {
+	for name, values := range h {
+		canonical := http.CanonicalHeaderKey(name)
+		if canonical == "Authorization" || canonical == "Cookie" {
+			continue
+		}
+		delete(hr.Header, name)
+		hr.Header[canonical] = append([]string(nil), values...)
 	}
 }
 
