@@ -19,10 +19,12 @@ so one `Fizzy` module cost every app every service and model whatever it called.
 | `FizzySDKCore` | The client, auth strategies, transport, executor, errors, pagination, hooks, the webhook verifier. |
 | `FizzyExecutorConformance` | The request executor conformance suite (below). |
 
-Depend on the services you call to link only those:
+Depend on the services you call to link only those, naming the SDK package the
+way your manifest's `.package(...)` entry does (the conformance runner's
+`.package(name: "Fizzy", path: …)`, say):
 
 ```swift
-.product(name: "FizzyPins", package: "fizzy-sdk"),
+.product(name: "FizzyPins", package: "Fizzy"),
 ```
 
 A one-call iOS app (Release, stripped) that imports `FizzyPins` adds about
@@ -39,7 +41,11 @@ and writes the table at the top of `Package.swift`. A new hand-written file
 under `Sources/Fizzy` lands in `FizzySDKCore` unless `TargetPlan.swift` lists
 it: under its service in `serviceHandWrittenSources` when it calls one
 service, in `compositeTargets` when it calls several. `make swift-generate`
-refuses a core file that names a service class and says which to use.
+refuses a core file that names a service class and says which to use. That
+check sees only `<Name>Service` class names: a core file that reaches a
+service through its accessor (`client.uploads`) fails to compile instead, and
+one that names a model only a service returns pulls that model into core,
+which `make swift-size-check` reports as growth.
 
 Fizzy's `Notification` model is `FizzyNotification` in Swift, so a bare
 `Notification` beside `import Foundation` means Foundation's.
