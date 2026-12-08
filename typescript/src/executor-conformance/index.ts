@@ -15,11 +15,13 @@
  * the loopback origin, and through a client built on it for the mapping halves. One that adds credentials, a cache or retries of its
  * own still passes, so long as it keeps the seven promises below. The eighth
  * case, `errors-pass-through`, checks the SDK's side of the seam instead: it
- * runs on an executor of its own and never calls the one given.
+ * runs on an executor of its own and never calls the one given. The ninth,
+ * `not-modified`, holds an executor that marks a response revalidated to
+ * what the mark means; one that never marks passes it.
  */
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { CacheMissError, retryPolicyFor, type ExecutorRequest, type ExecutorRequestBody, type RequestExecutor } from "../executor.js";
+import { CacheMissError, isNotModified, retryPolicyFor, type ExecutorRequest, type ExecutorRequestBody, type RequestExecutor } from "../executor.js";
 import { createFizzyClient } from "../client.js";
 import { FizzyError } from "../errors.js";
 import type { RequestOptions } from "../request-options.js";
@@ -34,6 +36,7 @@ export const EXECUTOR_CONFORMANCE_CASES = [
   "streaming-body",
   "cancellation",
   "errors-pass-through",
+  "not-modified",
 ] as const;
 
 export type ExecutorConformanceCaseName = (typeof EXECUTOR_CONFORMANCE_CASES)[number];
@@ -548,6 +551,49 @@ const CASES: Record<ExecutorConformanceCaseName, CaseFn> = {
         error instanceof FizzyError && error.cause === thrown ? " (it was wrapped)" : ""
       }`,
     );
+  },
+
+  /**
+   * The notModified flag (basecamp-sdk SPEC §13 "Revalidated responses"),
+   * never required: a resource (ETag "v8") is executed twice directly, and a
+   * response carrying `markNotModified` must be a revalidation. During that
+   * execute the server received a request for the resource, the last of them
+   * carried its ETag as If-None-Match (so it was answered 304), and the
+   * response is the 200 with the stored body. An executor that never marks a
+   * response passes.
+   */
+  async "not-modified"(executor, loopback) {
+    const probed = { id: "8", name: "Probed", all_access: true, created_at: "2025-01-01T00:00:00Z", url: loopback.url("/999/boards/8") };
+    const PROBE_PATH = "/999/boards/8.json";
+    loopback.reset((received, res) => {
+      if (received.headers["if-none-match"] === '"v8"') {
+        res.writeHead(304, { ETag: '"v8"' });
+        res.end();
+      } else {
+        res.writeHead(200, { "Content-Type": "application/json", ETag: '"v8"' });
+        res.end(JSON.stringify(probed));
+      }
+    });
+    for (const probe of ["first", "second"]) {
+      const before = loopback.received.length;
+      const response = await executor(request(loopback, { method: "GET", path: PROBE_PATH }));
+      if (!isNotModified(response)) continue;
+      // A flag hides a change from observe, so it must mean the origin answered this execute 304.
+      // Only the probe's own GETs: a validator sent to another resource proves nothing about this one.
+      const during = loopback.received.slice(before).filter((r) => r.method === "GET" && r.path === PROBE_PATH);
+      check(during.length > 0, `the ${probe} probe was flagged notModified, but no request reached the server during it`);
+      const validator = during.at(-1)!.headers["if-none-match"];
+      check(
+        validator === '"v8"',
+        `the ${probe} probe was flagged notModified, but the server's last request carried If-None-Match ${JSON.stringify(validator ?? null)}, not the resource's ETag "v8"`,
+      );
+      check(response.status === 200, `the ${probe} probe was flagged notModified with status ${response.status}, not the stored 200`);
+      const text = await response.text();
+      check(
+        text === JSON.stringify(probed),
+        `the ${probe} probe was flagged notModified, but came back with ${JSON.stringify(text.slice(0, 200))}, not the stored body`,
+      );
+    }
   },
 };
 

@@ -1,0 +1,308 @@
+import Foundation
+import Testing
+@testable import Fizzy
+@testable import FizzyExecutorConformance
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
+/// An executor's `ExecutorResponse/notModified` (basecamp-sdk SPEC §13
+/// "Revalidated responses"): read only on a GET answered 2xx, reported as
+/// `fromCache`, set by the default executor when its ETag cache answered a
+/// 304, and checked by the conformance suite's revalidation case. Ported from
+/// basecamp-sdk's ExecutorTests and DefaultExecutorHardeningTests, adapted to
+/// Fizzy's boards.
+@Suite("Executor notModified")
+struct NotModifiedTests {
+    typealias AppExecutor = ExecutorTests.AppExecutor
+    static let probePath = "/1/boards/\(ExecutorConformance.probeBoardId)"
+
+    final class CacheHookLog: FizzyHooks, @unchecked Sendable {
+        private let lock = NSLock()
+        private var _fromCache: [Bool] = []
+        /// Each onRequestEnd's fromCache, in order.
+        var fromCache: [Bool] { lock.withLock { _fromCache } }
+        func onRequestEnd(_ info: RequestInfo, result: RequestResult) { lock.withLock { _fromCache.append(result.fromCache) } }
+    }
+
+    // MARK: - What the client reads
+
+    @Test func onRequestEndReportsAFlaggedGetAnswered2xxAsFromCache() async throws {
+        let hooks = CacheHookLog()
+        let executor = AppExecutor { _, _ in
+            ExecutorResponse(status: 200, headers: ["Content-Type": "application/json"], body: ExecutorTests.boardList, notModified: true)
+        }
+        _ = try await ExecutorTests.client(executor, hooks: hooks).boards.list(accountId: "999")
+        #expect(hooks.fromCache == [true])
+    }
+
+    @Test func onRequestEndIgnoresTheFlagOffAGet() async throws {
+        let hooks = CacheHookLog()
+        let executor = AppExecutor { _, _ in
+            ExecutorResponse(status: 201, headers: ["Content-Type": "application/json"], body: ExecutorTests.boardJSON, notModified: true)
+        }
+        _ = try await ExecutorTests.client(executor, hooks: hooks).boards.create(
+            accountId: "999", req: CreateBoardRequest(name: "New"))
+        #expect(executor.requests.first?.method == "POST")
+        #expect(hooks.fromCache == [false])
+    }
+
+    @Test func aFlagged304IsStillAnAPIErrorAndNotFromCache() async throws {
+        let hooks = CacheHookLog()
+        let executor = AppExecutor { _, _ in ExecutorResponse(status: 304, notModified: true) }
+        do {
+            _ = try await ExecutorTests.client(executor, hooks: hooks).boards.list(accountId: "999")
+            Issue.record("expected api_error")
+        } catch let error as FizzyError {
+            #expect(conformanceCode(error) == "api_error")
+            #expect(error.httpStatusCode == 304)
+        }
+        #expect(hooks.fromCache == [false])
+    }
+
+    @Test func anUnflaggedGetIsNotFromCache() async throws {
+        let hooks = CacheHookLog()
+        let executor = AppExecutor { _, _ in ExecutorTests.ok(ExecutorTests.boardList) }
+        _ = try await ExecutorTests.client(executor, hooks: hooks).boards.list(accountId: "999")
+        #expect(hooks.fromCache == [false])
+    }
+
+    // MARK: - The default executor
+
+    // the default executor flags only an execute its store answered with a
+    // 304: not the first 200, and not a cache-only answer, which asked no one.
+    @Test func theDefaultExecutorFlagsOnlyAStoreAnswered304() async throws {
+        let t = CachePolicyTests.revalidating()
+        let executor = DefaultExecutor(
+            accessToken: "t", userAgent: "t", config: FizzyConfig(enableCache: true), transport: t)
+        let url = URL(string: "https://fizzy.do/999/boards/1")!
+        let get = ExecutorRequest(operation: CachePolicyTests.getBoard, method: "GET", url: url, idempotent: true)
+        let cached = ExecutorRequest(
+            operation: CachePolicyTests.getBoard, method: "GET", url: url, headers: ["Cache-Control": "only-if-cached"],
+            idempotent: true, requestOptions: CachePolicyTests.cacheOnly)
+
+        let first = try await executor.execute(get)
+        let second = try await executor.execute(get)
+        let third = try await executor.execute(cached)
+
+        #expect([first, second, third].map(\.status) == [200, 200, 200])
+        #expect([first, second, third].map(\.notModified) == [false, true, false])
+        #expect(second.body == first.body, "the stored 200")
+        #expect(t.sent.count == 2, "the cache-only answer sent nothing")
+    }
+
+    @Test func theDefaultExecutorWithoutItsCacheNeverFlags() async throws {
+        let t = CachePolicyTests.revalidating()
+        let executor = DefaultExecutor(accessToken: "t", userAgent: "t", transport: t)
+        let get = ExecutorRequest(
+            operation: CachePolicyTests.getBoard, method: "GET", url: URL(string: "https://fizzy.do/999/boards/1")!,
+            headers: ["If-None-Match": "\"v1\""], idempotent: true)
+        let response = try await executor.execute(get)
+        #expect(response.status == 304, "the caller's own conditional GET gets its 304")
+        #expect(!response.notModified)
+    }
+
+    /// Fizzy-only: a 304 at the end of a redirect chain is not answered from
+    /// the store (#280), so it is not a revalidation either.
+    @Test func aRedirected304FromTheDefaultExecutorIsNotFlagged() async throws {
+        let api = try RedirectTests.roundTrip([
+            1: RedirectTests.etagged(#"[{"id":"A"}]"#, link: "</999/boards.json?page=2>; rel=\"next\""),
+            2: RedirectTests.found("/999/away.json"),
+        ], otherwise: "HTTP/1.1 304 Not Modified\r\nETag: \"1\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        defer { api.stop() }
+        let executor = DefaultExecutor(
+            accessToken: "secret", userAgent: "redirect-tests/1.0",
+            config: FizzyConfig(baseURL: api.origin, enableCache: true), transport: RedirectTests.uncachedTransport())
+        _ = try await executor.execute(RedirectTests.listRequest(api.origin))
+
+        let second = try await executor.execute(RedirectTests.listRequest(api.origin))
+        #expect(second.status == 304)
+        #expect(!second.notModified, "a redirected 304 the store refused is no revalidation")
+    }
+
+    // a wrapped DefaultExecutor's 304 comes back flagged notModified, so a
+    // wrapper that returns its response unchanged reports the revalidation.
+    @Test func aWrappedDefaultExecutorsRevalidationSetsNotModified() async throws {
+        let hooks = CacheHookLog()
+        let client = try await Self.wrappedRevalidation(hooks: hooks) { $0 }
+
+        let (emissions, _) = await ObserveTests.collect(client.observe { try await ObserveTests.get(client, "1", $0) })
+
+        #expect(emissions.map(\.source) == [.cache, .network])
+        #expect(emissions.last?.notModified == true)
+        #expect(hooks.fromCache.last == true, "and onRequestEnd reports it as fromCache")
+    }
+
+    // a wrapper that builds a new response decides the flag: leaving it off
+    // leaves observe's notModified false, whatever the store beneath saw.
+    @Test func aWrapperThatRebuildsTheResponseWithoutTheFlagLeavesNotModifiedFalse() async throws {
+        let client = try await Self.wrappedRevalidation { response in
+            ExecutorResponse(status: response.status, headers: response.headers, body: response.body, url: response.url)
+        }
+
+        let (emissions, _) = await ObserveTests.collect(client.observe { try await ObserveTests.get(client, "1", $0) })
+
+        #expect(emissions.last?.source == .network)
+        #expect(emissions.last?.notModified == false)
+    }
+
+    /// A DefaultExecutor with its ETag cache, over a transport that answers a
+    /// request carrying the ETag with 304, behind a wrapper that hands each
+    /// response through `rewrite`; the board is already read once.
+    static func wrappedRevalidation(
+        hooks: (any FizzyHooks)? = nil,
+        _ rewrite: @escaping @Sendable (ExecutorResponse) -> ExecutorResponse
+    ) async throws -> FizzyClient {
+        let executor = Rewrapping(
+            inner: DefaultExecutor(
+                accessToken: "t", userAgent: "t", config: FizzyConfig(enableCache: true),
+                transport: CachePolicyTests.revalidating()),
+            rewrite: rewrite)
+        let client = try ExecutorTests.client(executor, hooks: hooks)
+        _ = try await ObserveTests.get(client, "1", .init())
+        return client
+    }
+
+    /// Hands every response the wrapped executor returns through `rewrite`.
+    struct Rewrapping: RequestExecutor {
+        let inner: DefaultExecutor
+        let rewrite: @Sendable (ExecutorResponse) -> ExecutorResponse
+
+        func execute(_ request: ExecutorRequest) async throws -> ExecutorResponse {
+            rewrite(try await inner.execute(request))
+        }
+    }
+
+    // MARK: - The conformance suite's probe
+
+    @Test func theDefaultExecutorWithItsETagCachePassesRevalidationAndFlagsTheSecondProbe() async throws {
+        let executor = FlagRecorder(DefaultExecutor(
+            accessToken: "conformance-token", userAgent: "conformance", config: FizzyConfig(enableCache: true)))
+        let report = await ExecutorConformance.run(executor)
+        #expect(report["revalidation"]?.passed == true, "\(report)")
+        #expect(executor.flags(path: Self.probePath) == [false, true], "the second probe was its store's 304")
+    }
+
+    @Test func theDefaultExecutorWithoutItsCacheNeverSetsNotModified() async throws {
+        let executor = FlagRecorder(DefaultExecutor(accessToken: "conformance-token", userAgent: "conformance"))
+        let report = await ExecutorConformance.run(executor)
+        #expect(report["revalidation"]?.passed == true, "\(report)")
+        #expect(executor.flags(path: Self.probePath) == [false, false])
+    }
+
+    @Test func anExecutorThatFlagsAFresh200FailsRevalidation() async throws {
+        let report = await ExecutorConformance.run(FlagsEveryGet())
+        #expect(report["revalidation"]?.passed == false, "\(report)")
+        #expect(
+            report["revalidation"]?.failures.contains { $0.contains("probe 1") && $0.contains("If-None-Match") } ?? false,
+            "\(report)")
+    }
+
+    @Test func anExecutorThatFlagsAStoredAnswerItNeverSentFailsRevalidation() async throws {
+        let report = await ExecutorConformance.run(ETagExecutor(mode: .servesStoredAndSaysSo))
+        #expect(report["revalidation"]?.passed == false, "\(report)")
+        #expect(
+            report["revalidation"]?.failures.contains { $0.contains("probe 2") && $0.contains("no request") } ?? false,
+            "\(report)")
+    }
+
+    @Test func aCachingExecutorThatSaysItRevalidatedPassesRevalidation() async throws {
+        let executor = ETagExecutor(mode: .resolves304AndSaysSo)
+        let report = await ExecutorConformance.run(executor)
+        #expect(report["revalidation"]?.passed == true, "\(report)")
+        #expect(executor.notModifiedSeen == 2, "the second read and the second probe were real 304s")
+    }
+}
+
+/// A plain executor over an uncached session that adds If-None-Match from
+/// its store: `.resolves304AndSaysSo` answers a 304 with the stored 200 and
+/// sets notModified; `.servesStoredAndSaysSo` answers a stored GET without
+/// sending it and sets notModified anyway.
+final class ETagExecutor: RequestExecutor, @unchecked Sendable {
+    enum Mode { case resolves304AndSaysSo, servesStoredAndSaysSo }
+    let mode: Mode
+    private let session: URLSession
+    private let lock = NSLock()
+    private var stored: [URL: (etag: String, response: ExecutorResponse)] = [:]
+    private var notModified = 0
+
+    init(mode: Mode) {
+        self.mode = mode
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.urlCache = nil
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        session = URLSession(configuration: configuration)
+    }
+
+    var notModifiedSeen: Int { lock.withLock { notModified } }
+
+    func execute(_ request: ExecutorRequest) async throws -> ExecutorResponse {
+        var urlRequest = URLRequest(url: request.url)
+        urlRequest.httpMethod = request.method
+        for (name, value) in request.headers { urlRequest.setValue(value, forHTTPHeaderField: name) }
+        let entry = lock.withLock { stored[request.url] }
+        if mode == .servesStoredAndSaysSo, request.method == "GET", let entry {
+            return Self.saysNotModified(entry.response)
+        }
+        if request.method == "GET", let entry {
+            urlRequest.setValue(entry.etag, forHTTPHeaderField: "If-None-Match")
+        }
+        if let body = request.body { urlRequest.httpBody = try body.readAll() }
+        let data: Data, response: URLResponse
+        do {
+            (data, response) = try await session.data(for: urlRequest)
+        } catch let error as URLError where error.code == .cannotLoadFromNetwork {
+            throw ExecutorError.cacheMiss
+        }
+        let http = response as! HTTPURLResponse
+        var headers: [String: String] = [:]
+        for (name, value) in http.allHeaderFields { headers[String(describing: name)] = String(describing: value) }
+        let result = ExecutorResponse(status: http.statusCode, headers: headers, body: data, url: http.url)
+        if http.statusCode == 304, urlRequest.value(forHTTPHeaderField: "If-None-Match") != nil {
+            lock.withLock { notModified += 1 }
+            if let entry { return Self.saysNotModified(entry.response) }
+            return result
+        }
+        if request.method == "GET", http.statusCode == 200, let etag = http.value(forHTTPHeaderField: "ETag") {
+            lock.withLock { stored[request.url] = (etag, result) }
+        }
+        return result
+    }
+
+    private static func saysNotModified(_ response: ExecutorResponse) -> ExecutorResponse {
+        ExecutorResponse(
+            status: response.status, headers: response.headers, body: response.body, url: response.url,
+            notModified: true)
+    }
+}
+
+/// Forwards to `inner` and keeps each response's notModified, by path.
+final class FlagRecorder: RequestExecutor, @unchecked Sendable {
+    let inner: any RequestExecutor
+    private let lock = NSLock()
+    private var recorded: [(path: String, notModified: Bool)] = []
+
+    init(_ inner: any RequestExecutor) { self.inner = inner }
+
+    func flags(path: String) -> [Bool] {
+        lock.withLock { recorded.filter { $0.path == path }.map(\.notModified) }
+    }
+
+    func execute(_ request: ExecutorRequest) async throws -> ExecutorResponse {
+        let response = try await inner.execute(request)
+        lock.withLock { recorded.append((request.url.path, response.notModified)) }
+        return response
+    }
+}
+
+/// Says every GET's 200 was revalidated, though nothing sent a validator.
+struct FlagsEveryGet: RequestExecutor {
+    let inner = DefaultExecutor(accessToken: "conformance-token", userAgent: "conformance")
+
+    func execute(_ request: ExecutorRequest) async throws -> ExecutorResponse {
+        let response = try await inner.execute(request)
+        return ExecutorResponse(
+            status: response.status, headers: response.headers, body: response.body, url: response.url,
+            notModified: request.method == "GET" && response.status == 200)
+    }
+}

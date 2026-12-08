@@ -563,6 +563,35 @@ class FizzyCachePolicyTest < Minitest::Test
   ensure
     FollowRedirect.to = nil
   end
+  # A 304 answered from another URL below the SDK is not a revalidation of
+  # the requested entry (#settle_stored refuses to answer it from the store),
+  # so the hooks must not report it from_cache (basecamp-sdk SPEC §13
+  # "Revalidated responses"); the same 304 at the requested URL is.
+  def test_a_redirected_304_is_not_reported_from_cache
+    hooks = RecordingHooks.new
+    FollowRedirect.to = nil
+    c = client(cache: store, hooks: hooks, faraday: ->(conn) { conn.use FollowRedirect })
+    stub_board
+    c.boards.get(account_id: "1", board_id: 7)
+    stub_request(:get, BOARD_URL).to_return(status: 304)
+    c.boards.get(account_id: "1", board_id: 7)
+
+    other = "#{BASE}/1/boards/8"
+    FollowRedirect.to = other
+    stub_request(:get, other).to_return(status: 304)
+    begin
+      c.get("/1/boards/7")
+    rescue Fizzy::Error
+      nil
+    end
+
+    ends = hooks.events.select { |event| event.first == :end }
+    assert_equal [ false, true, false ], ends.map(&:last)
+    assert_equal 304, ends.last[2]
+  ensure
+    FollowRedirect.to = nil
+  end
+
   # Review round 6 (finding 4): at capacity, a 304 that rewrites an entry's
   # metadata replaces it and evicts nothing.
   def test_revalidating_an_entry_at_capacity_evicts_no_other

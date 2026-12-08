@@ -70,7 +70,8 @@ an existing `Transport` keeps compiling and ignores the values.
   the policy goes out as `Cache-Control` on every request and page of the
   call, before your headers, so a `Cache-Control` of yours replaces it; your
   transport or executor still gets the key, and a 504 to `only-if-cached`
-  is `FizzyError.cacheMiss`, never retried.
+  is `FizzyError.cacheMiss`, never retried. Cached-then-fresh is two
+  reads, which `observe` composes (below).
 - Neither headers nor `configure` cross an origin: `URLSessionTransport`
   never follows a redirect off the API origin, and the SDK refuses one a custom
   transport hands back.
@@ -84,6 +85,60 @@ an existing `Transport` keeps compiling and ignores the values.
   nothing more sent. A custom `Transport` that
   follows redirects itself gets none of this: it is handed the first request
   only.
+
+## Cached-then-fresh reads
+
+`observe` reads twice and yields both: what the store holds, then what the
+server says. Hand it any read that passes on the options it is given:
+
+```swift
+for try await update in client.observe({ options in
+    try await client.boards.get(accountId: "12345", boardId: "1", requestOptions: options)
+}) {
+    if update.source == .network, update.notModified { continue }  // same as the cached value
+    render(update.value)                                            // .cache, then .network
+}
+```
+
+The first pass runs under `CachePolicy.cacheOnly` and yields only if it
+succeeds; the second runs under `.networkOnly` (replacing any policy in the
+options you pass) and always yields, or ends the stream with its error after
+any cache emission. The cache pass runs only when there is a store: the ETag
+cache (`enableCache`), or an app executor (below), which answers it from its
+own cache. With neither, `observe` yields once, from the network. Cancelling
+the iterating task, or dropping the stream, cancels the request in flight.
+
+A network emission's `notModified` says its value is the cached one, so a
+redraw can be skipped: every GET of the pass was a 304 the ETag cache
+answered, or, under an app executor, a 2xx it returned with
+`ExecutorResponse.notModified` set. One fresh answer, a GET that failed, or a
+read that sent nothing makes it false, and a cache emission is never
+`notModified`. Requests a client makes inside your executor's `execute`
+don't count: only the responses your executor returns do.
+
+`observePages` does the same for a list, a page at a time, over a page
+sibling:
+
+```swift
+for try await update in client.observePages({ continuation, options in
+    try await client.boards.listPage(accountId: "12345", continuation: continuation, requestOptions: options)
+}) {
+    boards = update.pages.flatMap(\.items)
+}
+```
+
+The cache pass yields the stored prefix of the walk (it stops at the first
+miss, so a stored page 1 and a missing page 2 yield page 1); the network pass
+yields the whole walk. Both stop after `maxPages`, and `complete` says
+whether the last page read had no `next`, so a walk cut short is not
+complete. The network emission's `notModified` counts every page's request.
+
+The ETag cache is the only cache on the default transport: `URLSessionTransport()`
+sends over a session with no `URLCache`, where `URLSession.shared`'s would keep
+the first 200 itself and answer the origin's 304 with it, so the ETag cache (and
+`observe`'s `notModified`) never saw a 304. A request the ETag cache validates
+skips the URLCache of a session you pass to `URLSessionTransport(session:)` too;
+any other request is that session's to cache.
 
 ## Request executor
 
@@ -126,6 +181,60 @@ let client = try FizzyClient(executor: AppExecutor(), userAgent: "my-app/1.0")
   `headers` and values reach the executor on the request. A client on an
   executor refuses `enableCache` at construction: the ETag cache belongs to
   the default stack.
+- **Say when you revalidated.** When your cache sent validators, the origin
+  answered that request 304, and you return the stored 200, pass
+  `notModified: true` to `ExecutorResponse`. `observe` and `observePages`
+  count it as the ETag cache's 304, so a network emission can say its value
+  is the cached one and the app skips a redraw, and `onRequestEnd` reports
+  it as `fromCache`. It is read only on a GET answered 2xx (a returned 304
+  is still an `api` error). Leaving it false costs only that redraw; setting
+  it wrongly hides a change, so never set it for an answer your cache served
+  without asking the origin.
+- **A URLCache hides the 304.** A session with a `URLCache` (`URLSession.shared`
+  has one) revalidates on its own and hands you its stored 200 in place of the
+  origin's 304, so the response alone can't tell you. Either take SDK traffic
+  out of the URLCache and keep your own cache:
+
+  ```swift
+  let uncached: URLSession = {
+      let configuration = URLSessionConfiguration.default
+      configuration.urlCache = nil
+      configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+      return URLSession(configuration: configuration)
+  }()
+  ```
+
+  or let the URLCache be your cache and read its revalidations from the task's
+  metrics: the load was revalidated when its last transaction went to the
+  network and the origin answered it 304.
+
+  ```swift
+  final class RevalidationProbe: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+      private let lock = NSLock()
+      private var _revalidated = false
+      var revalidated: Bool { lock.withLock { _revalidated } }
+
+      func urlSession(_ session: URLSession, task: URLSessionTask,
+                      didFinishCollecting metrics: URLSessionTaskMetrics) {
+          let last = metrics.transactionMetrics.last
+          let revalidated = last?.resourceFetchType == .networkLoad
+              && (last?.response as? HTTPURLResponse)?.statusCode == 304
+          lock.withLock { _revalidated = revalidated }
+      }
+  }
+
+  // In execute(_:):
+  let probe = RevalidationProbe()
+  let (data, response) = try await session.data(for: urlRequest, delegate: probe)
+  let http = response as! HTTPURLResponse
+  return ExecutorResponse(
+      status: http.statusCode, headers: http.allHeaderFields as? [String: String] ?? [:],
+      body: data, url: http.url, notModified: http.statusCode == 200 && probe.revalidated)
+  ```
+
+  An answer the URLCache served without asking the origin has no network
+  transaction, and a fresh 200 has no 304, so neither is flagged. Missing a
+  revalidation costs only a redraw.
 - `DefaultExecutor` is the SDK's own stack (auth, retry, ETag cache) as an
   executor, to wrap rather than replace:
 
@@ -152,7 +261,11 @@ let client = try FizzyClient(executor: AppExecutor(), userAgent: "my-app/1.0")
   the auth strategy's credential must not answer. A cache-only read the
   origin answers with a 504 comes back from it as that response (status,
   headers, body, final URL), never retried; a client maps it to
-  `FizzyError.cacheMiss`.
+  `FizzyError.cacheMiss`. Its responses carry `notModified` when its ETag
+  cache answered a 304 (never for a redirected 304, which the cache does not
+  answer, nor a cache-only answer), so a wrapper that returns them unchanged
+  reports the revalidation; one that builds its own response sets the flag
+  itself.
 
 - `MagicLinkFlow(userAgent:executor:)` sends the sign-in through an
   executor too. Signing in comes before authentication, so each of its
@@ -179,4 +292,9 @@ let report = await ExecutorConformance.run(AppExecutor())
 
 Its cases: sends-as-given, statuses-pass-through, non-idempotent-once,
 cache-miss, revalidation, streaming-body, cancellation and
-errors-pass-through.
+errors-pass-through. Revalidation reads one board twice through a client
+(an executor that sends `If-None-Match` must answer the 304 from its own
+stored 200, since a raw 304 reaches the caller as an `api` error), then
+executes a second board twice directly: a response carrying `notModified`
+fails unless that execute sent the board's ETag and got the 304, and
+returned the stored 200. The flag is never required.

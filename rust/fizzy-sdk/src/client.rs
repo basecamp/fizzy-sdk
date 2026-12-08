@@ -982,6 +982,7 @@ impl Client {
         };
         let status = response.status;
         let retry_after = retry_after_asked(status, &response.headers);
+        let revalidated = revalidation(&operation.method, &response);
         let limit = self.shared.max_response_body_bytes;
         let finished = match final_status(status) {
             Err(error) => Err(error),
@@ -1010,7 +1011,7 @@ impl Client {
             status: Some(status),
             duration,
             error: finished.as_ref().err(),
-            from_cache: false,
+            from_cache: revalidated && finished.is_ok(),
             retryable: finished.as_ref().is_err_and(Error::is_retryable),
             retry_after,
         });
@@ -1076,6 +1077,10 @@ impl Client {
             Carried((!request_options.is_empty()).then(|| Arc::new(request_options)));
 
         let answered = self.attempt(&operation, &url, &[]).await?;
+        // A cache-only read the store answered went nowhere: its fabricated 304 is answered
+        // from the entry like any other, but the origin was never asked, so it is not a
+        // revalidation (basecamp-sdk SPEC §13 "Revalidated responses").
+        let sent = answered.sent;
         let revalidated = answered.status == StatusCode::NOT_MODIFIED
             && answered.url == url
             && answered
@@ -1100,6 +1105,9 @@ impl Client {
                 headers: response.headers,
                 body: response.body,
                 url: moved,
+                // The store answered the origin's 304. A redirected answer never gets here as
+                // one: `attempt` drops the entry for it, so its 304 goes back raw below.
+                not_modified: revalidated && sent,
             })
         } else {
             let moved = (answered.url != url).then_some(answered.url);
@@ -1108,6 +1116,7 @@ impl Client {
                 headers: answered.headers,
                 body: answered.body,
                 url: moved,
+                not_modified: false,
             })
         }
     }
@@ -1834,6 +1843,13 @@ struct Answered {
     only_if_cached: bool,
     /// Whether a request went out for it: not for a cache-only read the store answered.
     sent: bool,
+}
+
+/// Whether an app executor's answer is its cache's revalidation (basecamp-sdk SPEC §13
+/// "Revalidated responses"): its flag, read only on a GET answered 2xx. A 304 handed back is
+/// `api_error` whatever the flag says.
+fn revalidation(method: &Method, response: &ExecutorResponse) -> bool {
+    response.not_modified && *method == Method::GET && response.status.is_success()
 }
 
 /// The policy's directive (basecamp-sdk SPEC §13 "Cache Policy and Reactive Reads"), unless

@@ -19,6 +19,7 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 
 /**
@@ -53,6 +54,9 @@ internal class FizzyHttpClient(
      */
     private val etagCache: ETagCache? = null,
 ) {
+    /** Whether the client has the SDK's ETag store: an observe's cache pass has something to read. */
+    internal val hasStore: Boolean get() = etagCache != null
+
     /** Answers a read from the store as the [HttpResponse] the service layer reads; sends nothing. */
     private val storeAnswers: Lazy<HttpClient> = lazy { materializerClient() }
 
@@ -241,7 +245,35 @@ internal class FizzyHttpClient(
                 requestOptions,
             ))
         }
-        val cache = etagCache?.takeIf { method == HttpMethod.Get }
+        if (method != HttpMethod.Get) {
+            return requestRetrying(method, url, attempt, operationName) { request(method, url, body, requestOptions) }
+        }
+        // An observe network pass counts every GET once, on its final outcome
+        // (basecamp-sdk SPEC §13 "Reactive reads"): a revalidation only when
+        // the store answered the origin's 304; anything else, a failure or a
+        // cancellation included, leaves the emission fresh.
+        val recorder = currentCoroutineContext()[ObserveRecorder]
+            ?: return storeGet(url, body, attempt, operationName, requestOptions)
+        val response = try {
+            storeGet(url, body, attempt, operationName, requestOptions)
+        } catch (e: Throwable) {
+            recorder.record(revalidated = false)
+            throw e
+        }
+        recorder.record(revalidated = response.request.attributes.contains(RevalidatedKey))
+        return response
+    }
+
+    /** A GET on the SDK's own stack, through the ETag store when the client has one. */
+    private suspend fun storeGet(
+        url: String,
+        body: String?,
+        attempt: Int,
+        operationName: String?,
+        requestOptions: RequestOptions,
+    ): HttpResponse {
+        val method = HttpMethod.Get
+        val cache = etagCache
             ?: return requestRetrying(method, url, attempt, operationName) { request(method, url, body, requestOptions) }
         val policy = requestOptions.cachePolicyFor(method)
         // A cache-only read answered here suspends on nothing that checks
@@ -319,7 +351,7 @@ internal class FizzyHttpClient(
                 ) {
                     cache.revalidate(key, entry, merged)
                 }
-                return stored(merged, response.headers, finalUrl)
+                return stored(merged, response.headers, finalUrl, revalidated = true)
             }
             status in ETagCache.EVICTING_STATUSES -> cache.remove(key)
             status in 200..299 -> response.headers[HttpHeaders.ETag]?.takeIf { it.isNotEmpty() }?.let { etag ->
@@ -340,7 +372,7 @@ internal class FizzyHttpClient(
      * the entry's Link and X-Total-Count where they carry none, and no
      * Content-Length, which described the 304's empty body.
      */
-    private suspend fun stored(entry: ETagCache.Entry, headers: Headers, url: String): HttpResponse {
+    private suspend fun stored(entry: ETagCache.Entry, headers: Headers, url: String, revalidated: Boolean = false): HttpResponse {
         val answer = HeadersBuilder().apply {
             headers.forEach { name, values ->
                 if (!name.equals(HttpHeaders.ContentLength, ignoreCase = true)) appendAll(name, values)
@@ -353,6 +385,9 @@ internal class FizzyHttpClient(
             method = HttpMethod.Get
             attributes.put(MaterializedResponseKey, ExecutorResponse(200, answer, entry.body, url))
             attributes.put(StoredAnswerKey, true)
+            // The origin confirmed this entry with a 304 just now: not a
+            // cache-only answer, which asked nothing of the origin.
+            if (revalidated) attributes.put(RevalidatedKey, true)
         }
     }
 
@@ -707,8 +742,13 @@ internal class FizzyHttpClient(
         val info = RequestInfo(method = request.method.value, url = request.url, attempt = 1)
         hooks.safeOnRequestStart(info)
         val startTime = currentTimeMillis()
+        // An observe network pass counts every GET execute (basecamp-sdk SPEC
+        // §13 "Reactive reads"), so a failed or cancelled one leaves its
+        // emission fresh: a read may catch either and fall back to something else.
+        val recorder = if (request.method == HttpMethod.Get) currentCoroutineContext()[ObserveRecorder] else null
         // Cancellation ends the request too: start and end pair once.
         fun cancelled(e: CancellationException): Nothing {
+            recorder?.record(revalidated = false)
             hooks.safeOnRequestEnd(
                 info,
                 RequestResult(statusCode = 0, duration = (currentTimeMillis() - startTime).millisToDuration(), error = e),
@@ -717,7 +757,11 @@ internal class FizzyHttpClient(
         }
 
         val outcome: Any = try {
-            executor.execute(request).let { response ->
+            // Detached: a client the executor uses inside execute records
+            // nothing into this pass. runCatching inside: an exception crossing
+            // withContext's boundary can be replaced by a stack-trace-recovered
+            // copy, and the mapping below must see the executor's own instance.
+            withContext(ObserveRecorder.Detached) { runCatching { executor.execute(request) } }.getOrThrow().let { response ->
                 // A 1xx is an interim answer the executor's stack should have
                 // consumed, and a number outside 100 to 599 is no HTTP status:
                 // either is the executor's defect, refused before any mapping.
@@ -764,11 +808,17 @@ internal class FizzyHttpClient(
         }
         val duration = (currentTimeMillis() - startTime).millisToDuration()
         if (outcome is Throwable) {
+            recorder?.record(revalidated = false)
             hooks.safeOnRequestEnd(info, RequestResult(statusCode = 0, duration = duration, error = outcome))
             throw outcome
         }
         val response = outcome as ExecutorResponse
-        hooks.safeOnRequestEnd(info, RequestResult(statusCode = response.status, duration = duration))
+        // basecamp-sdk SPEC §13 "Revalidated responses": the executor's
+        // notModified counts on a GET answered 2xx only; a 304 returned as the
+        // status is still api_error, whatever the flag says.
+        val revalidated = request.method == HttpMethod.Get && response.status in 200..299 && response.notModified
+        recorder?.record(revalidated)
+        hooks.safeOnRequestEnd(info, RequestResult(statusCode = response.status, duration = duration, fromCache = revalidated))
         return materialize(request, response)
     }
 
@@ -937,6 +987,13 @@ internal class FizzyHttpClient(
          */
         /** Marks a response the store answered (a revalidated 304's stored 200). */
         private val StoredAnswerKey: AttributeKey<Boolean> = AttributeKey("com.basecamp.fizzy.StoredAnswer")
+
+        /**
+         * Marks a stored answer the origin's 304 confirmed (basecamp-sdk SPEC
+         * §13 "Revalidated responses"), what an observe pass counts as not
+         * modified. Never set on a redirected answer: [settle] refuses those.
+         */
+        private val RevalidatedKey: AttributeKey<Boolean> = AttributeKey("com.basecamp.fizzy.Revalidated")
 
         private fun credentialsOf(headers: Headers): List<Pair<String, String>> =
             headers.entries().flatMap { (name, values) -> values.map { name to it } }

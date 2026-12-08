@@ -48,6 +48,11 @@ what a Rust consumer needs to know before upgrading.
   (`Cache-Control: only-if-cached`) that nothing stored could answer. The SDK's own stack sends
   such a request once, and its 504 is `cache_miss` with the status kept and not retryable.
   `ErrorCode` is `#[non_exhaustive]`, so a match with a `_` arm keeps compiling.
+- `ExecutorResponse::not_modified` (`with_not_modified()`): an app executor whose cache
+  revalidated a stored response and was answered 304 marks the stored 200 it returns, and the
+  hooks report it as `RequestResult::from_cache`. Read only on a GET answered 2xx. The
+  `DefaultExecutor` sets it when its `ETag` cache answered the origin's 304, never for a
+  cache-only read or a redirected 304. The conformance suite gains a `not-modified` case.
 - `Error::is_timeout()` tells a transport timeout from other network errors, and
   `Error::executor_error()` returns an app executor's own error. `HttpClient` gains
   `send_stream`, defaulting to reading the body whole and calling `send`. The shipped

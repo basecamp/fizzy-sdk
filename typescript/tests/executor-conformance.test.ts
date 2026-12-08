@@ -1,11 +1,12 @@
 /**
  * runExecutorConformance: the default executor passes every case, and an
  * executor that breaks one promise fails that case by name. Ported from
- * basecamp-sdk's tests of the same suite, without the notModified half of
- * revalidation (not part of this SDK yet).
+ * basecamp-sdk's tests of the same suite. basecamp-sdk checks the notModified
+ * flag inside its revalidation case; here it is a case of its own,
+ * `not-modified`, appended after the others.
  */
 import { describe, it, expect } from "vitest";
-import { CacheMissError, FizzyError, defaultExecutor, type RequestExecutor } from "../src/index.js";
+import { CacheMissError, FizzyError, defaultExecutor, isNotModified, markNotModified, type RequestExecutor } from "../src/index.js";
 import {
   runExecutorConformance,
   EXECUTOR_CONFORMANCE_CASES,
@@ -17,15 +18,15 @@ const base = defaultExecutor({ accessToken: "tok" });
 const board = JSON.stringify({ id: "1", name: "B", all_access: true, created_at: "2025-01-01T00:00:00Z", url: "x" });
 
 describe("runExecutorConformance", () => {
-  it("the default executor passes all eight cases", async () => {
+  it("the default executor passes all nine cases", async () => {
     const report = await runExecutorConformance(base);
     expect(report.cases.map((c) => c.name)).toEqual([...EXECUTOR_CONFORMANCE_CASES]);
     expect(report.cases.filter((c) => !c.passed)).toEqual([]);
-    expect(report.passed).toHaveLength(8);
+    expect(report.passed).toHaveLength(9);
   }, 60_000);
 
   it("errors-pass-through comes after cancellation and checks the SDK, never calling the given executor", async () => {
-    expect(EXECUTOR_CONFORMANCE_CASES.slice(-2)).toEqual(["cancellation", "errors-pass-through"]);
+    expect(EXECUTOR_CONFORMANCE_CASES.slice(-3, -1)).toEqual(["cancellation", "errors-pass-through"]);
     let calls = 0;
     const counted: RequestExecutor = (r) => { calls++; return base(r); };
     const report = await runExecutorConformance(counted, { only: ["errors-pass-through"] });
@@ -68,6 +69,122 @@ describe("runExecutorConformance", () => {
       const report = await runExecutorConformance(caching(true), { only: ["revalidation"] });
       expect(report.failed).toEqual(["revalidation"]);
       expect(report.cases[0]?.detail).toMatch(/second read failed with api_error \(http 304\)/);
+    });
+  });
+
+  describe("not-modified (an executor's markNotModified must mean a revalidation)", () => {
+    /** Sends If-None-Match from its own store and resolves the 304 to the stored 200, marked when `flag`. */
+    const caching = (flag: boolean) => {
+      let revalidated = 0;
+      const store = new Map<string, { etag: string; body: string }>();
+      const executor: RequestExecutor = async (r) => {
+        const entry = r.method === "GET" ? store.get(r.url) : undefined;
+        const headers = new Headers(r.headers);
+        if (entry) headers.set("If-None-Match", entry.etag);
+        const response = await base({ ...r, headers });
+        if (response.status === 304 && entry) {
+          revalidated++;
+          const stored = new Response(entry.body, { status: 200, headers: { "Content-Type": "application/json", ETag: entry.etag } });
+          return flag ? markNotModified(stored) : stored;
+        }
+        const etag = response.headers.get("ETag");
+        if (r.method === "GET" && response.ok && etag) {
+          const body = await response.text();
+          store.set(r.url, { etag, body });
+          return new Response(body, { status: response.status, headers: response.headers });
+        }
+        return response;
+      };
+      return { executor, revalidated: () => revalidated };
+    };
+
+    /** An executor's flag on each execute, as the case saw it. */
+    const flagged = (inner: RequestExecutor) => {
+      const flags: boolean[] = [];
+      const executor: RequestExecutor = async (r) => {
+        const response = await inner(r);
+        flags.push(isNotModified(response));
+        return response;
+      };
+      return { flags, executor };
+    };
+
+    it("is last, after errors-pass-through", () => {
+      expect(EXECUTOR_CONFORMANCE_CASES.at(-1)).toBe("not-modified");
+    });
+
+    it("the default executor passes and flags nothing: it holds no cache", async () => {
+      const t = flagged(base);
+      expect((await runExecutorConformance(t.executor, { only: ["not-modified"] })).failed).toEqual([]);
+      expect(t.flags).toEqual([false, false]);
+    });
+
+    it("a caching executor that flags its revalidated 200 passes, and its second probe is flagged", async () => {
+      const c = caching(true);
+      const t = flagged(c.executor);
+      expect((await runExecutorConformance(t.executor, { only: ["not-modified"] })).failed).toEqual([]);
+      expect(t.flags).toEqual([false, true]);
+      expect(c.revalidated()).toBe(1);
+    });
+
+    it("a caching executor that never flags passes", async () => {
+      const t = flagged(caching(false).executor);
+      expect((await runExecutorConformance(t.executor, { only: ["not-modified"] })).failed).toEqual([]);
+      expect(t.flags).toEqual([false, false]);
+    });
+
+    it("an executor that flags a fresh 200 fails", async () => {
+      const lying: RequestExecutor = async (r) => markNotModified(await base(r));
+      const report = await runExecutorConformance(lying, { only: ["not-modified"] });
+      expect(report.failed).toEqual(["not-modified"]);
+      expect(report.cases[0]?.detail).toMatch(/first probe.*If-None-Match/);
+    });
+
+    it("an executor that flags a stored 200 it never revalidated fails", async () => {
+      // Serves its second GET of a URL from the store, without asking the origin.
+      const stored = new Map<string, ArrayBuffer>();
+      const fresh: RequestExecutor = async (r) => {
+        const hit = r.method === "GET" ? stored.get(r.url) : undefined;
+        if (hit) return markNotModified(new Response(hit.slice(0), { status: 200, headers: { "Content-Type": "application/json" } }));
+        const response = await base(r);
+        if (r.method === "GET" && response.status === 200) stored.set(r.url, await response.clone().arrayBuffer());
+        return response;
+      };
+      const report = await runExecutorConformance(fresh, { only: ["not-modified"] });
+      expect(report.failed).toEqual(["not-modified"]);
+      expect(report.cases[0]?.detail).toMatch(/second probe.*no request reached the server/);
+    });
+
+    it("an executor that flags a revalidation but returns another body fails", async () => {
+      const inner = caching(true).executor;
+      const altered: RequestExecutor = async (r) => {
+        const response = await inner(r);
+        return isNotModified(response)
+          ? markNotModified(new Response(JSON.stringify({ id: "0" }), { status: 200, headers: response.headers }))
+          : response;
+      };
+      const report = await runExecutorConformance(altered, { only: ["not-modified"] });
+      expect(report.failed).toEqual(["not-modified"]);
+      expect(report.cases[0]?.detail).toMatch(/second probe.*stored body/);
+    });
+
+    it("an executor whose last request sent the probe's ETag to another resource fails", async () => {
+      // Answers the probe with its stored body, flagged, after a validator
+      // that reached some other URL: the probe itself was never answered 304.
+      let probes = 0;
+      const elsewhere: RequestExecutor = async (r) => {
+        if (++probes === 1) return base(r);
+        const stored = await (await base(r)).arrayBuffer();
+        const other = new URL(r.url);
+        other.pathname = other.pathname.replace("/boards/8", "/boards/7");
+        const headers = new Headers(r.headers);
+        headers.set("If-None-Match", '"v8"');
+        await base({ ...r, url: other.toString(), headers });
+        return markNotModified(new Response(stored, { status: 200, headers: { "Content-Type": "application/json" } }));
+      };
+      const report = await runExecutorConformance(elsewhere, { only: ["not-modified"] });
+      expect(report.failed).toEqual(["not-modified"]);
+      expect(report.cases[0]?.detail).toMatch(/second probe.*If-None-Match/);
     });
   });
 

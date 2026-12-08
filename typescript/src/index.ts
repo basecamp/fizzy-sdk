@@ -53,6 +53,8 @@ export { requestOptionsFor, type RequestOptions } from "./request-options.js";
 // Request executor (the seam above the SDK's auth, retry and cache loop)
 export {
   defaultExecutor,
+  isNotModified,
+  markNotModified,
   retryPolicyFor,
   CacheMissError,
   TimeoutError,
@@ -238,7 +240,7 @@ export { verifyWebhookSignature, signWebhookPayload } from "./webhooks/verify.js
 // =============================================================================
 
 export { ETagCache, type ETagCacheOptions } from "./cache/etag-cache.js";
-export { CACHE_POLICY, type CachePolicy } from "./cache/cache-policy.js";
+export { CACHE_POLICY, type CachePolicy, type Observed, type ObservedPages } from "./cache/cache-policy.js";
 
 // =============================================================================
 // Resilience

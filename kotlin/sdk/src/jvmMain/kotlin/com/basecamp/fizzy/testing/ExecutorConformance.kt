@@ -95,6 +95,11 @@ import java.util.concurrent.atomic.AtomicReference
  *   validator reads twice through a client on the executor, both with the
  *   body: an executor that sends validators resolves the 304 itself, and one
  *   that hands the raw 304 back fails.
+ * - **not-modified**: a second such resource is executed twice directly: a
+ *   response carrying [ExecutorResponse.notModified] fails unless the server
+ *   saw a request during that execute, the last one carried the ETag as
+ *   If-None-Match, and the response is the 200 with the stored body. The flag
+ *   is never required.
  */
 object ExecutorConformance {
 
@@ -120,6 +125,7 @@ object ExecutorConformance {
         "cancellation",
         "errors-pass-through",
         "revalidation",
+        "not-modified",
     )
 
     private const val CASE_TIMEOUT_MILLIS = 15_000L
@@ -131,6 +137,10 @@ object ExecutorConformance {
     private const val REVALIDATED_BOARD = """{"id":"7","name":"Revalidated","all_access":true,""" +
         """"created_at":"2026-01-01T00:00:00Z","url":"https://fizzy.do/1/boards/7"}"""
     private const val CACHE_ONLY = "only-if-cached"
+    private const val PROBED_PATH = "/1/boards/8.json"
+    private const val PROBED_ETAG = "\"v8\""
+    private const val PROBED_BOARD = """{"id":"8","name":"Probed","all_access":true,""" +
+        """"created_at":"2026-01-01T00:00:00Z","url":"https://fizzy.do/1/boards/8"}"""
 
     /** How long the case waits, once cancelled, for the server to see the held connection close. */
     private const val PROBE_MILLIS = 3_000L
@@ -199,6 +209,7 @@ object ExecutorConformance {
                 "cancellation" to { cancellation(executorFor(server.stallUrl), server) },
                 "errors-pass-through" to { errorsPassThrough(server) },
                 "revalidation" to { revalidation(executor, server) },
+                "not-modified" to { notModified(executor, server) },
             )
             return Report(steps.map { (name, case) -> runCase(name, case) })
         } finally {
@@ -454,6 +465,43 @@ object ExecutorConformance {
         return "both reads returned the body" + if (validated) " (the executor revalidated)" else ""
     }
 
+    /**
+     * A resource answered 200 with an ETag and 304 to that validator, executed
+     * twice directly (basecamp-sdk SPEC §13 "Revalidated responses"): a
+     * response carrying [ExecutorResponse.notModified] must be the stored 200
+     * the origin confirmed with a 304 during that very execute. The flag is
+     * never required; set on a fresh or cache-only answer, it would hide a
+     * change from [FizzyClient.observe].
+     */
+    private suspend fun notModified(executor: RequestExecutor, server: Loopback): String {
+        var flagged = 0
+        for (execute in 1..2) {
+            val before = server.count(PROBED_PATH)
+            val response = executor.execute(
+                request(server, HttpMethod.Get, PROBED_PATH, Headers.build { append("Accept", "application/json") }),
+            )
+            if (!response.notModified) continue
+            val sent = server.count(PROBED_PATH) - before
+            expect(sent >= 1) {
+                "probe $execute: notModified was set, but the server saw no request during that execute"
+            }
+            val validator = server.last(PROBED_PATH)?.header("If-None-Match")
+            expect(validator != null && PROBED_ETAG in validator) {
+                "probe $execute: notModified was set, but the last request carried If-None-Match $validator, " +
+                    "not the resource's ETag $PROBED_ETAG"
+            }
+            expect(response.status == 200 && response.body.decodeToString() == PROBED_BOARD) {
+                "probe $execute: notModified was set on a ${response.status} that is not the stored 200 with its body"
+            }
+            flagged++
+        }
+        return if (flagged > 0) {
+            "$flagged direct probe(s) flagged notModified, each a 304-confirmed 200"
+        } else {
+            "no response flagged notModified (the flag is never required)"
+        }
+    }
+
     private suspend fun streamingBody(executor: RequestExecutor, server: Loopback): String {
         val bytes = ByteArray(STREAM_BYTES) { (it % 251).toByte() }
         val opens = AtomicInteger()
@@ -675,6 +723,7 @@ object ExecutorConformance {
                         reply(exchange, code, if (code == 304) "" else "status $code")
                     }
                     REVALIDATED_PATH.matches(path) -> revalidate(exchange, REVALIDATED_ETAG, REVALIDATED_BOARD)
+                    path == PROBED_PATH -> revalidate(exchange, PROBED_ETAG, PROBED_BOARD)
                     path == "/sends" -> {
                         exchange.responseHeaders.add("X-Conformance-Reply", "as-given")
                         reply(exchange, 200, SENDS_REPLY)

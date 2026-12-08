@@ -14,6 +14,12 @@ module Fizzy
   # unsendable credential) its {Fizzy::Error}, already mapped, so a client on
   # an app executor that wraps this one surfaces it as itself.
   #
+  # It keeps no ETag store ({Client}'s +cache:+ belongs to a client with no
+  # executor, and DefaultExecutor takes none), so it never marks a response +not_modified+
+  # (basecamp-sdk SPEC §13 "Revalidated responses"): a 304 it is answered
+  # comes back as the 304. A wrapper that answers that 304 from its own
+  # store returns the stored 200 marked +not_modified: true+.
+  #
   # Public so an app can wrap it rather than replace it: to log, or to send
   # some operations through its own runtime and the rest through this.
   #

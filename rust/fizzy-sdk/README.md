@@ -367,7 +367,7 @@ sends it.
 |------|------------|
 | `RequestExecutor` | The trait: `execute(ExecutorRequest) -> Result<ExecutorResponse, ExecutorError>`, and `supports_upload_progress()` (default `false`). |
 | `ExecutorRequest` | `operation`, `method`, `url`, `headers` (`User-Agent`, `Accept`, `Content-Type`, the caller's; no `Authorization`), `body`, `idempotent`, `request_options`, `skip_auth` (send without the client's auth strategy; set by `MagicLinkFlow`), and `retry_policy()` / `with_retry_policy()`. |
-| `ExecutorResponse` | `status`, `headers`, `body`, and `url` (`with_url`) when it followed a redirect. |
+| `ExecutorResponse` | `status`, `headers`, `body`, `url` (`with_url`) when it followed a redirect, and `not_modified` (`with_not_modified`) when it is a revalidation. |
 | `RequestBody` | `bytes`, `file` or `stream`, with `with_length` and `on_progress`; `open` / `open_with_progress` read it. |
 | `ExecutorError` | `CacheMiss` (`cache_miss`), `Timeout` (a retryable `network` error, `is_timeout()`), `Other(box)` (a `network` error, not retryable, whose `executor_error()` is that same box: the app's error gains no classification from the SDK; an SDK `Error` boxed here surfaces as itself). |
 | `DefaultExecutor` | The SDK's own stack, from `Client::default_executor()`, to wrap. |
@@ -383,10 +383,21 @@ request. Cancellation is dropping the future. `ClientBuilder::http_client` or
 `ClientBuilder::cache` beside an executor is refused at `build`, and so is
 `Config::cache_enabled` set to `true` (`FIZZY_CACHE_ENABLED` through `Config::with_env` too).
 
+An executor with a cache of its own that revalidated a stored response, and was answered 304,
+returns the stored 200 marked with `ExecutorResponse::with_not_modified`. The SDK reads the mark
+only on a GET answered 2xx and reports it to the hooks as `RequestResult::from_cache`; a 304
+handed back is still an `api_error`. Mark only a response the origin answered 304 for this
+request, never one the cache served as fresh or a cache-only answer: set wrongly, it hides a
+change. Leaving it unset costs only that report.
+
 `Client::default_executor()` hands out a client's own stack (credentials, retries, redirects,
 `ETag` cache, `HttpClient`), with none of its hooks, so an executor can wrap it. The resilience
 hooks (breaker, bulkhead, rate limiter) act on the client that carries them: install them on the
-client built on the executor.
+client built on the executor. Its answers carry `not_modified` when its `ETag` cache answered the
+origin's 304, so a wrapper that returns them unchanged reports the revalidation, and one that
+builds its own response sets the flag itself. A cache-only read its cache answered sends nothing
+and is not marked, and neither is a 304 that came through a redirect, which the cache never
+answers.
 
 ```rust,no_run
 use async_trait::async_trait;
@@ -416,7 +427,9 @@ let client = Client::builder(Config::default())
 
 Check an executor with `fizzy_sdk::executor_conformance::run(executor).await`, which reports
 each case: sends-as-given, statuses-pass-through, non-idempotent-once, cache-miss, revalidation,
-streaming-body, cancellation, errors-pass-through.
+streaming-body, cancellation, errors-pass-through, not-modified. The last executes one resource
+twice directly: a response marked `not_modified` fails unless that execute sent the resource's
+`ETag`, was answered 304, and returned the stored 200.
 
 ## Resilience
 

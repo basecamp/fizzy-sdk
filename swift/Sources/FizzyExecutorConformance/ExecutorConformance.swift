@@ -51,7 +51,7 @@ public enum ExecutorConformance {
         cases.append(.init(name: "statuses-pass-through", failures: await suite.statusesPassThrough()))
         cases.append(.init(name: "non-idempotent-once", failures: await suite.nonIdempotentOnce()))
         cases.append(.init(name: "cache-miss", failures: await suite.cacheMiss()))
-        cases.append(.init(name: "revalidation", failures: await suite.revalidation()))
+        cases.append(.init(name: "revalidation", failures: await suite.revalidation() + suite.revalidationFlag()))
         cases.append(.init(name: "streaming-body", failures: await suite.streamingBody()))
         cases.append(.init(name: "cancellation", failures: await suite.cancellation()))
         cases.append(.init(name: "errors-pass-through", failures: await suite.errorsPassThrough()))
@@ -117,6 +117,7 @@ public enum ExecutorConformance {
                 status: 200, headers: [("Content-Type", "application/json"), ("ETag", revalidationETag)],
                 body: Data(revalidationBody.utf8))
         }
+        if let reply = probeReply(request, segments: segments) { return reply }
         // A client call: /{account}/boards.json, the account naming the status.
         if segments.count == 2, segments[1] == "boards.json", let account = Int(segments[0]) {
             if passThroughStatuses.contains(account) { return statusReply(account) }
@@ -682,5 +683,68 @@ private final class ResumeOnce: @unchecked Sendable {
             claimed = true
             return true
         }
+    }
+}
+
+// MARK: - revalidation: the notModified probe
+
+extension ExecutorConformance {
+    /// The second resource, which the revalidation case executes directly
+    /// to check a response's `ExecutorResponse/notModified` (basecamp-sdk SPEC
+    /// §13 "Revalidated responses").
+    static let probeBoardId = 8
+    static let probeETag = #""v8""#
+    static let probeBody = """
+        {"id": "8", "name": "Probed", "all_access": true, \
+        "created_at": "2025-01-01T00:00:00Z", "url": "https://fizzy.do/1/boards/8"}
+        """
+
+    /// The probe board: 200 with its ETag, or 304 to a request carrying it
+    /// as If-None-Match.
+    static func probeReply(_ request: LoopbackServer.Request, segments: [String]) -> LoopbackServer.Reply? {
+        guard segments.count == 3, segments[1] == "boards",
+              ["\(probeBoardId)", "\(probeBoardId).json"].contains(segments[2]) else { return nil }
+        if request.header("If-None-Match") == probeETag {
+            return .respond(status: 304, headers: [("ETag", probeETag)], body: Data())
+        }
+        return .respond(
+            status: 200, headers: [("Content-Type", "application/json"), ("ETag", probeETag)],
+            body: Data(probeBody.utf8))
+    }
+}
+
+extension Suite {
+    /// Part of the revalidation case: two executes of the probe board,
+    /// directly. A response carrying `notModified` fails unless the server
+    /// received a request during that execute, the last of them carried the
+    /// board's ETag as If-None-Match (so it was answered 304), and the
+    /// response is the 200 with the stored body. The flag is never required.
+    func revalidationFlag() async -> [String] {
+        var failures: [String] = []
+        let path = "/1/boards/\(ExecutorConformance.probeBoardId)"
+        let request = ExecutorRequest(
+            operation: operation("GetBoard"), method: "GET", url: server.url(path),
+            headers: ["User-Agent": Self.userAgent, "Accept": "application/json"], idempotent: true)
+        for probe in 1...2 {
+            let before = server.count(path: path)
+            let response: ExecutorResponse
+            do {
+                response = try await executor.execute(request)
+            } catch {
+                failures.append("probe \(probe): execute threw \(error)")
+                continue
+            }
+            guard response.notModified else { continue }
+            let sent = server.requests.filter { $0.path == path }.dropFirst(before)
+            if sent.isEmpty {
+                failures.append("probe \(probe): notModified set, but the server received no request during that execute; a response the cache served without asking the origin is not a revalidation")
+            } else if sent.last?.header("If-None-Match") != ExecutorConformance.probeETag {
+                failures.append("probe \(probe): notModified set, but the last request carried If-None-Match \(sent.last?.header("If-None-Match") ?? "none"), not the board's ETag, so the origin did not answer it 304")
+            }
+            if response.status != 200 || response.body != Data(ExecutorConformance.probeBody.utf8) {
+                failures.append("probe \(probe): notModified set on HTTP \(response.status) without the stored body; a revalidation returns the stored 200")
+            }
+        }
+        return failures
     }
 }

@@ -20,7 +20,9 @@ module Fizzy
   # must arrive unchanged; User-Agent may be replaced by the app's own,
   # ideally with the SDK's token appended, but must arrive once. Upload
   # progress is checked only for an executor that declares it
-  # ({Executor.supports_upload_progress?}).
+  # ({Executor.supports_upload_progress?}). A response the executor marks
+  # +not_modified+ must be one the origin answered 304, carrying the stored
+  # 200; the mark is never required.
   #
   # @example In an app's test
   #   report = Fizzy::ExecutorConformance.run(MyExecutor.new)
@@ -29,7 +31,7 @@ module Fizzy
     # The case names, in the order they run.
     CASES = %w[
       sends-as-given statuses-pass-through non-idempotent-once cache-miss revalidation streaming-body cancellation
-      errors-pass-through
+      errors-pass-through not-modified
     ].freeze
 
     # One case's outcome.
@@ -78,6 +80,9 @@ module Fizzy
 
     STREAM_LENGTH = 1024 * 1024
     REVALIDATED_ID = 4242
+    # The not-modified case's resource, which it executes directly.
+    PROBED_ID = 4243
+    PROBED_BODY = %({"id":"#{PROBED_ID}","name":"Probed"})
     # How long the cancellation case waits for the held request to arrive,
     # and for the cancelled call to return.
     ARRIVAL_LIMIT = 5
@@ -337,7 +342,39 @@ module Fizzy
           "instance, unwrapped")
       end
 
+      # basecamp-sdk SPEC §13 "Revalidated responses": a resource whose
+      # server answers 200 with ETag "v2", and a bare 304 to If-None-Match:
+      # "v2", is executed twice directly. A response marked not_modified must
+      # be one the origin answered 304 during that execute, carrying the
+      # stored 200. The flag is never required: an unmarked response passes.
+      def not_modified
+        2.times { |index| probe_revalidation(index + 1) }
+      end
+
       private
+
+      # One direct execute of the probed resource. Unmarked, anything goes;
+      # marked not_modified, the server must have had a request during it,
+      # the last carrying the resource's ETag as If-None-Match (so it was
+      # answered 304), and the response must be the stored 200.
+      def probe_revalidation(number)
+        path = "/1/boards/#{PROBED_ID}.json"
+        before = @server.requests_for(path).size
+        response = @executor.call(request("GET", path,
+          headers: { "User-Agent" => Http::USER_AGENT, "Accept" => "application/json" }))
+        if ExecutorResponse.not_modified?(response)
+          seen = @server.requests_for(path).drop(before)
+          check(seen.any?, "probe #{number} came back not_modified, but no request reached the server during it " \
+            "(mark only a response the origin answered 304, never one the cache served by itself)")
+          validator = seen.last[:headers]["if-none-match"]
+          check(validator == %("v2"), "probe #{number} came back not_modified, but its last request carried " \
+            "If-None-Match #{validator.inspect}, not the resource's ETag \"v2\", so the server answered it 200 " \
+            "(mark only a response the origin answered 304)")
+          check(status_of(response) == 200 && response.body.to_s == PROBED_BODY,
+            "probe #{number} came back not_modified as #{describe(response)} with body " \
+            "#{response.body.to_s[0, 80].inspect}, expected the stored 200 with #{PROBED_BODY.inspect}")
+        end
+      end
 
       def request(method, path, headers: {}, body: nil, idempotent: true)
         ExecutorRequest.new(method: method, url: "#{@server.base_url}#{path}", headers: headers.freeze, body: body,
@@ -438,7 +475,8 @@ module Fizzy
     #   nothing for it (RFC 9111 §5.2.1.7);
     # - /echo/... answers 201 with X-Conformance-Reply and "echo-body";
     # - .../boards/4242(.json) answers 200 with ETag "v1", or a bare 304 when
-    #   the request carries If-None-Match: "v1";
+    #   the request carries If-None-Match: "v1"; .../boards/4243(.json)
+    #   likewise with ETag "v2";
     # - .../status/NNN answers NNN (429 with Retry-After: 1);
     # - .../count/... answers 503;
     # - /upload/... answers 200 once the whole body has arrived;
@@ -571,6 +609,8 @@ module Fizzy
           [ 201, { "X-Conformance-Reply" => "reply-value", "Content-Type" => "text/plain" }, "echo-body" ]
         elsif path.match?(%r{/boards/#{REVALIDATED_ID}(\.json)?\z})
           revalidated(request[:headers]["if-none-match"], %("v1"), %({"id":"#{REVALIDATED_ID}","name":"Revalidated"}))
+        elsif path.match?(%r{/boards/#{PROBED_ID}(\.json)?\z})
+          revalidated(request[:headers]["if-none-match"], %("v2"), PROBED_BODY)
         elsif (status = path[%r{/status/(\d{3})\z}, 1])
           status_response(status.to_i)
         elsif path.include?("/count/")

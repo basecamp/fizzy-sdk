@@ -120,6 +120,7 @@ pub async fn run(executor: impl RequestExecutor + 'static) -> Report {
         streaming_body(&server, &executor).await,
         cancellation(&server, &executor, &account).await,
         errors_pass_through(&server).await,
+        not_modified(&server, &executor).await,
     ];
     Report { cases }
 }
@@ -585,6 +586,62 @@ async fn revalidation(server: &Server, account: &Account) -> CaseReport {
         }
     }
     report("revalidation", failures)
+}
+
+/// What the not-modified case's probes read: a resource behind its own tag.
+const PROBED: &str = r#"{"id": "6001", "name": "Probed"}"#;
+
+/// The probed resource's entity tag.
+const PROBED_ETAG: &str = "\"v2\"";
+
+/// basecamp-sdk SPEC §13 "Revalidated responses": one resource, executed twice directly. The
+/// flag is never required; a response that carries it must be the stored 200 for a request
+/// the origin answered 304 during that execute, since a flag set on anything else hides a
+/// change.
+async fn not_modified(server: &Server, executor: &Arc<dyn RequestExecutor>) -> CaseReport {
+    let mut failures = Vec::new();
+    let path = "/999/boards/6001";
+    server.script(path, Reply::new(200).etag(PROBED_ETAG).body(PROBED));
+    for probe in ["first", "second"] {
+        let Some(sent) = request(server, "NotModified", Method::GET, path, true) else {
+            failures.push("the probe URL could not be built".into());
+            break;
+        };
+        let before = server.received(path).len();
+        match executor.execute(sent).await {
+            Err(error) => failures.push(format!("the {probe} probe failed: {error}")),
+            Ok(answer) if answer.not_modified => {
+                let during = server.received(path);
+                match during.get(before..).and_then(<[Received]>::last) {
+                    None => failures.push(format!(
+                        "the {probe} probe was marked not_modified, but no request reached the server during it"
+                    )),
+                    Some(last)
+                        if !last.header("if-none-match").is_some_and(|sent| {
+                            sent.split(',').any(|tag| tag.trim() == PROBED_ETAG)
+                        }) =>
+                    {
+                        failures.push(format!(
+                            "the {probe} probe was marked not_modified, but its last request went without If-None-Match: {PROBED_ETAG}, so the server did not answer 304"
+                        ));
+                    }
+                    Some(_) => {}
+                }
+                if answer.status != StatusCode::OK {
+                    failures.push(format!(
+                        "the {probe} probe was marked not_modified, but came back as {} rather than the stored 200",
+                        answer.status
+                    ));
+                } else if answer.body.as_ref() != PROBED.as_bytes() {
+                    failures.push(format!(
+                        "the {probe} probe was marked not_modified, but its body is not the stored 200's"
+                    ));
+                }
+            }
+            Ok(_) => {}
+        }
+    }
+    report("not-modified", failures)
 }
 
 /// One MiB, in a pattern a reordering or a dropped piece shows up in.

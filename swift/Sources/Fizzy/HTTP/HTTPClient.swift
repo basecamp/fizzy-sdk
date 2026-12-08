@@ -106,6 +106,11 @@ package final class HTTPClient: Sendable {
         return request
     }
 
+    /// Whether the client holds an ETag store: the cache is on and no app
+    /// executor owns caching. `observe` runs its cache pass only then, or
+    /// under an app executor.
+    var hasStore: Bool { cache != nil }
+
     /// Sends a request through the client's executor: the app's, when the
     /// client was built on one, and otherwise the default stack.
     package func send(_ request: ExecutorRequest) async throws -> (Data, HTTPURLResponse) {
@@ -169,10 +174,17 @@ package final class HTTPClient: Sendable {
 
         let response: ExecutorResponse
         do {
-            response = try await executor.execute(request)
+            // The log is not handed down into execute: what observe counts is
+            // the response the executor returns, flag and all (below), never
+            // what a nested client or a wrapped DefaultExecutor's store saw
+            // beneath it.
+            response = try await Revalidation.$current.withValue(nil) { try await executor.execute(request) }
         } catch {
             let durationMs = Int((CFAbsoluteTimeGetCurrent() - startTime) * 1000)
             safeInvokeHooks { $0.onRequestEnd(info, result: RequestResult(statusCode: 0, durationMs: durationMs)) }
+            // A failed GET counts too, so a read that catches it and returns
+            // something else is not reported as the cached value.
+            if request.method.uppercased() == "GET" { Revalidation.record(notModified: false) }
             // A cache-only GET whose directive a caller Cache-Control
             // replaced still asked for a cache-only read.
             throw Self.mapExecutorError(
@@ -181,9 +193,18 @@ package final class HTTPClient: Sendable {
                     || (request.method.uppercased() == "GET" && request.requestOptions[CachePolicy.Key.self] == .cacheOnly))
         }
         let durationMs = Int((CFAbsoluteTimeGetCurrent() - startTime) * 1000)
+        // basecamp-sdk SPEC §13 "Revalidated responses": the flag counts only
+        // on a GET answered 2xx. A returned 304 is still api_error whatever it
+        // says.
+        let isGET = request.method.uppercased() == "GET"
+        let revalidated = isGET && (200...299).contains(response.status) && response.notModified
         safeInvokeHooks {
-            $0.onRequestEnd(info, result: RequestResult(statusCode: response.status, durationMs: durationMs))
+            $0.onRequestEnd(info, result: RequestResult(
+                statusCode: response.status, durationMs: durationMs, fromCache: revalidated))
         }
+        // Every GET counts toward an observe pass: one fresh answer, or an
+        // executor that leaves the flag false, makes it not notModified.
+        if isGET { Revalidation.record(notModified: revalidated) }
         // A 1xx is an interim response the executor's HTTP stack should have
         // consumed, and a number outside 100 to 599 is no status at all.
         // Either is a defect in the executor, refused before anything maps it.
@@ -307,6 +328,16 @@ package final class HTTPClient: Sendable {
         let response = HTTPURLResponse(
             url: entry.url ?? url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: headers)!
         return (entry.data, response)
+    }
+
+    /// A request the store takes part in skips any URLCache under the
+    /// transport (basecamp-sdk SPEC §13 "Revalidated responses"). A URLCache
+    /// holding the same response answers the origin's 304 to the store's
+    /// `If-None-Match` with its own stored 200, so the store would never see
+    /// the 304 and `observe` could never say `notModified`. The store is the
+    /// cache here.
+    static func bypassURLCache(_ request: inout URLRequest) {
+        request.cachePolicy = .reloadIgnoringLocalCacheData
     }
 
     /// Stores a GET's 200 that carries an ETag, with its body headers and the
@@ -433,6 +464,8 @@ package final class HTTPClient: Sendable {
         let isGET = method.uppercased() == "GET"
         let cache = isGET && !skipAuth && requestOptions.allowsETagCache && !Self.carriesIdentityOrValidator(headers)
             ? self.cache : nil
+        // On `request` itself, the redirect base, so a followed hop skips it too.
+        if cache != nil { Self.bypassURLCache(&request) }
 
         // The cache policy's directive goes on before the caller's headers
         // (and an ExecutorRequest's set, which may carry it already), so a
@@ -551,6 +584,10 @@ package final class HTTPClient: Sendable {
                         $0.onRequestEnd(info, result: RequestResult(
                             statusCode: 200, durationMs: durationMs, fromCache: true))
                     }
+                    // A revalidation, for observe's notModified (basecamp-sdk
+                    // SPEC §13 "Reactive reads"). A redirected 304 never gets
+                    // here: it is not answered from the store, so not one.
+                    Revalidation.record(notModified: true)
                     return notModifiedAnswer(
                         httpResponse, entry: revalidating, key: cacheKey, cache: cache, requestURL: requestURL)
                 }
@@ -576,7 +613,10 @@ package final class HTTPClient: Sendable {
                 // back as it came, for its caller to map.
                 if statusCode == 504,
                    FizzyError.directivesIncludeOnlyIfCached(outgoing.value(forHTTPHeaderField: "Cache-Control")) {
-                    if cacheMissResponse { return (data, httpResponse) }
+                    if cacheMissResponse {
+                        if isGET { Revalidation.record(notModified: false) }
+                        return (data, httpResponse)
+                    }
                     throw FizzyError.cacheMiss(message: FizzyError.cacheMissMessage(httpStatus: 504), httpStatus: 504)
                 }
                 if effectiveConfig.retryOn.contains(statusCode), attempt < maxAttempts {
@@ -595,6 +635,9 @@ package final class HTTPClient: Sendable {
                     safeInvokeHooks { $0.onRetry(info, attempt: attempt, error: error, delaySeconds: delaySeconds) }
                     statusRetryDelay = delaySeconds
                 } else {
+                    // Every GET in an observe pass counts, the store's or
+                    // not: one fresh answer makes the pass not notModified.
+                    if isGET { Revalidation.record(notModified: false) }
                     return (data, httpResponse)
                 }
 
@@ -718,6 +761,10 @@ package final class HTTPClient: Sendable {
         var transportOptions = requestOptions
         let witness = RequestOptions.RedirectWitness()
         transportOptions.redirectWitness = witness
+        if storeKey != nil {
+            Self.bypassURLCache(&sdkRequest)
+            Self.bypassURLCache(&request)
+        }
         if let revalidating, !revalidating.etag.isEmpty {
             sdkRequest.setValue(revalidating.etag, forHTTPHeaderField: "If-None-Match")
             request.setValue(revalidating.etag, forHTTPHeaderField: "If-None-Match")
@@ -759,12 +806,14 @@ package final class HTTPClient: Sendable {
         if let storeKey, let cache {
             let unredirected = Self.isUnredirected(httpResponse, requestURL: requestURL, witness: witness)
             if httpResponse.statusCode == 304, let revalidating, !revalidating.etag.isEmpty, unredirected {
+                Revalidation.record(notModified: true)
                 return notModifiedAnswer(
                     httpResponse, entry: revalidating, key: storeKey, cache: cache, requestURL: requestURL)
             }
             storeOrEvict(httpResponse, data, key: storeKey, unredirected: unredirected)
         }
 
+        Revalidation.record(notModified: false)
         return (data, httpResponse)
     }
 

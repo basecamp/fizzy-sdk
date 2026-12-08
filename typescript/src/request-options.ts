@@ -145,6 +145,19 @@ export function withCachePolicyValue(options: RequestOptions, key: symbol | stri
 }
 
 /**
+ * The same call snapshot under another signal, keeping what the SDK recorded
+ * about it (its validated headers).
+ */
+export function withSignal(options: RequestOptions, signal: AbortSignal): RequestOptions {
+  const base = snapshotRequestOptions(options)!;
+  const call: RequestOptions = Object.freeze({ ...base, signal });
+  snapshots.add(call);
+  const headers = callSnapshots.get(base);
+  if (headers) callSnapshots.set(call, headers);
+  return call;
+}
+
+/**
  * Validates a call's options and returns the one frozen per-call snapshot the
  * call uses from its entry on: its headers as validated, its values (a
  * shallow copy; each value kept by reference, never read), its configure and
