@@ -309,7 +309,7 @@ function resolveSource(source: UploadSource, serverRuntime: boolean): ResolvedSo
       if (second === first || second.locked) {
         throw new FizzyError("usage", "uploads.upload's { stream } function handed back a stream already read", { hint: ONE_SHOT_HINT });
       }
-      probed = second;
+      probed = size === 0 ? second : await primed(second);
       return md5;
     };
     const openForPut = () => {
@@ -325,6 +325,50 @@ function resolveSource(source: UploadSource, serverRuntime: boolean): ResolvedSo
     return { byteSize: size, digest, open: openForPut, release };
   }
   throw usage("uploads.upload takes a Uint8Array, an ArrayBuffer, a Blob or File, or { stream, size }");
+}
+
+/**
+ * A second opening, proven to yield bytes before the create: its first
+ * nonempty chunk is read (and copied, since a producer may reuse its buffer)
+ * and handed back ahead of the rest. One already at its end, like a factory
+ * that returns a drained stream, is refused.
+ */
+async function primed(stream: ReadableStream<Uint8Array>): Promise<ReadableStream<Uint8Array>> {
+  const reader = stream.getReader();
+  let first: Uint8Array;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) {
+        throw new FizzyError("usage", "uploads.upload's { stream } function handed back a stream with nothing left to read", { hint: ONE_SHOT_HINT });
+      }
+      if (!(value instanceof Uint8Array)) throw usage("uploads.upload's stream yielded a chunk that is not a Uint8Array");
+      if (value.byteLength > 0) {
+        first = new Uint8Array(value);
+        break;
+      }
+    }
+  } catch (error) {
+    void reader.cancel().catch(() => {});
+    throw error instanceof FizzyError ? error : usage(STREAM_FAILED);
+  }
+  let pending: Uint8Array | undefined = first;
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      if (pending) {
+        controller.enqueue(pending);
+        pending = undefined;
+        return;
+      }
+      const { done, value } = await reader.read();
+      // Copied as read, before the producer is asked for more: it may reuse the buffer.
+      if (done) controller.close();
+      else controller.enqueue(value instanceof Uint8Array ? new Uint8Array(value) : value);
+    },
+    cancel(reason) {
+      return reader.cancel(reason);
+    },
+  }, { highWaterMark: 0 });
 }
 
 /**
@@ -565,7 +609,8 @@ function checkedStream(
           return fail(controller, usage(`uploads.upload's stream yielded more than the ${size} bytes its size says`));
         }
         // A copy, hashed as it is sent: the stream can't change a chunk after it is counted.
-        const copy = value.slice();
+        // new Uint8Array, not slice(): a Node Buffer's slice() shares the producer's memory.
+        const copy = new Uint8Array(value);
         hasher.update(copy);
         const out = held;
         held = copy;

@@ -577,6 +577,41 @@ describe("uploads.upload", () => {
     expect(renderings(sending)).not.toContain("CALLERTEXT");
   });
 
+  it("sends the bytes it hashed when the producer reuses its Buffer", async () => {
+    // Chunks are views of one Buffer the producer rewrites once it has handed
+    // them all over, as a pooled reader does; it pulls only when read.
+    const stream = () => {
+      const pool = Buffer.from("abcdef");
+      let next = 0;
+      return new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            if (next === 6) {
+              pool.write("XYZUVW");
+              controller.close();
+              return;
+            }
+            controller.enqueue(pool.subarray(next, next + 3));
+            next += 3;
+          },
+        },
+        { highWaterMark: 0 },
+      );
+    };
+    // Resent once, so a fresh opening (not the one probed before the create) goes too.
+    api.puts = [{ status: 503, headers: { "Retry-After": "0" } }];
+    await client(api).uploads.upload({ stream, size: 6 }, { filename: "a.txt" });
+    expect(puts(api).map((p) => p.body.toString())).toEqual(["abcdef", "abcdef"]);
+  });
+
+  it("refuses a second opening already at its end, before the create", async () => {
+    let opened = 0;
+    const stream = () => (opened++ === 0 ? chunkedStream(TEXT)() : new ReadableStream<Uint8Array>({ start: (c) => c.close() }));
+    const err = await caught(client(api).uploads.upload({ stream, size: 12 }, { filename: "logo.png" }));
+    expect(err.code).toBe("usage");
+    expect(api.seen).toHaveLength(0);
+  });
+
   describe("in a browser", () => {
     const browser = (host: Host) => new UploadsService(client(host).raw, undefined, undefined, `${host.origin}/999`, { serverRuntime: false });
 

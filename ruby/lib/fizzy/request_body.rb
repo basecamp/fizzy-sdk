@@ -226,6 +226,32 @@ module Fizzy
       end
     end
 
+    # An opened source whose first chunk was already read: yields that chunk,
+    # then the rest of the source.
+    class Prefixed
+      CHUNK = 64 * 1024
+
+      def initialize(head, io)
+        @head = head
+        @io = io
+      end
+
+      def read(length = nil, outbuf = nil)
+        chunk = if @head.empty?
+          @io.read(length)
+        elsif length.nil?
+          (@head + @io.read.to_s.b).tap { @head = "".b }
+        else
+          @head.byteslice(0, length).tap { @head = @head.byteslice(length..) || "".b }
+        end
+        outbuf && chunk ? outbuf.replace(chunk) : chunk
+      end
+
+      def close
+        @io.close if @io.respond_to?(:close)
+      end
+    end
+
     # A reader over an opened body that yields exactly +length+ bytes whose
     # MD5 is +checksum+, for the upload's storage PUT. Its Content-Length is
     # the size the create declared, and Net::HTTP copies a body_stream to its
