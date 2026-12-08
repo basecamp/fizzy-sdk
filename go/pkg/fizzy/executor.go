@@ -463,6 +463,13 @@ func (d *DefaultExecutor) Execute(ctx context.Context, req *ExecutorRequest) (*h
 	if req == nil || req.URL == nil {
 		return nil, ErrUsage("executor request has no URL")
 	}
+	// A URL carrying a username or password is refused on any origin, before
+	// the credential provider or the wire is touched, as the client refuses
+	// one (requireAPIOrigin): net/http would send it as Basic Authorization.
+	// The message names the origin only.
+	if req.URL.User != nil {
+		return nil, ErrUsage("fizzy: the default executor refuses a URL carrying a username or password; got one on " + describeOrigin(req.URL.String()))
+	}
 	// Credentials go only to the API origin (loopback aside, for local
 	// development and the conformance suite).
 	if target := req.URL.String(); !isLocalhost(target) && !isSameOrigin(target, c.cfg.BaseURL) {
@@ -496,7 +503,7 @@ func (d *DefaultExecutor) Execute(ctx context.Context, req *ExecutorRequest) (*h
 			return nil, err
 		}
 		restoreRequestHeaders(hr, req.Header)
-		cacheKey, cached := d.conditionalGET(req, hr)
+		hr, cacheKey, cached := d.conditionalGET(req, hr)
 
 		resp, err := c.httpClient.Do(hr)
 		var lastErr error
@@ -520,8 +527,9 @@ func (d *DefaultExecutor) Execute(ctx context.Context, req *ExecutorRequest) (*h
 			if !req.Idempotent || attempt >= policy.MaxAttempts {
 				return nil, lastErr
 			}
-		case resp.StatusCode == http.StatusNotModified && cached != nil:
-			// The store's own validator was answered: the stored 200.
+		case resp.StatusCode == http.StatusNotModified && cached != nil && answeredAtRequestURL(hr, resp):
+			// The store's own validator was answered, for the URL the entry
+			// was stored under: the stored 200.
 			drainAndClose(resp)
 			headers, entry := revalidated(cached, resp.Header)
 			_ = c.cache.revalidate(cacheKey, cached, entry)
@@ -529,7 +537,7 @@ func (d *DefaultExecutor) Execute(ctx context.Context, req *ExecutorRequest) (*h
 				Status: "200 OK", StatusCode: http.StatusOK, Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1,
 				Header: headers, Body: io.NopCloser(bytes.NewReader(cached.Body)), ContentLength: int64(len(cached.Body)), Request: resp.Request,
 			}, nil
-		case resp.StatusCode == http.StatusOK && cacheKey != "" && resp.Header.Get("ETag") != "":
+		case resp.StatusCode == http.StatusOK && cacheKey != "" && resp.Header.Get("ETag") != "" && answeredAtRequestURL(hr, resp):
 			b, err := limitedReadAll(resp.Body, MaxResponseBodyBytes)
 			_ = resp.Body.Close()
 			if err != nil {
@@ -585,19 +593,20 @@ func restoreRequestHeaders(hr *http.Request, h http.Header) {
 
 // conditionalGET makes a GET conditional on the ETag store, as the default
 // stack does: only when the store is on, and never for a call carrying caller
-// headers or a validator of its own (the caller's conditional GET).
-func (d *DefaultExecutor) conditionalGET(req *ExecutorRequest, hr *http.Request) (string, *CacheEntry) {
+// headers or a validator of its own (the caller's conditional GET). It returns
+// the request to send, marked when the store set its validator.
+func (d *DefaultExecutor) conditionalGET(req *ExecutorRequest, hr *http.Request) (*http.Request, string, *CacheEntry) {
 	c := d.c
 	if c.cache == nil || hr.Method != http.MethodGet || len(req.RequestOptions.Header) > 0 ||
 		hr.Header.Get("If-None-Match") != "" || hr.Header.Get("If-Modified-Since") != "" {
-		return "", nil
+		return hr, "", nil
 	}
 	key := c.cache.Key(hr.URL.String(), "", requestCredential(hr))
 	cached := c.cache.Get(key)
 	if cached != nil && cached.ETag != "" {
-		hr.Header.Set("If-None-Match", cached.ETag)
+		hr = withStoreValidator(hr, cached.ETag)
 	}
-	return key, cached
+	return hr, key, cached
 }
 
 // jitter is a random delay below MaxJitter.
