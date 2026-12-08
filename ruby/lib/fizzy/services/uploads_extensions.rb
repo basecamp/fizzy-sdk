@@ -117,8 +117,9 @@ module Fizzy
         RequestOptions.check!(request_options)
         size, checksum = measure(body, byte_size)
         # A second opening before the create, so a source that opens once
-        # and no more fails before anything is staged; the first PUT sends it.
-        first_io = body.bytes? ? nil : body.open
+        # and no more, or opens again empty, fails before anything is staged;
+        # the first PUT sends it, its first chunk included.
+        first_io = body.bytes? ? nil : probe(body, size)
         begin
           created = create(account_id, name, size, type, checksum, request_options)
           url, headers = direct_upload_target(created)
@@ -168,6 +169,25 @@ module Fizzy
       # The source as a RequestBody that can be read more than once, the
       # length the caller declared or the source states (nil when neither),
       # and the filename it implies.
+      # Opens the source again and reads its first chunk, which the returned
+      # reader yields first. A nonempty upload whose second opening reads
+      # nothing would send no bytes; it fails here, before the create.
+      def probe(body, size)
+        io = body.open
+        size.zero? ? io : RequestBody::Prefixed.new(first_chunk(body, io, size), io)
+      end
+
+      def first_chunk(body, io, size)
+        head = io.read([ size, RequestBody::Prefixed::CHUNK ].min).to_s.b
+        raise UsageError.new("The upload's source is empty when opened again, though it had #{size} bytes " \
+          "when hashed; nothing was sent", hint: "Start a new upload once the file stops changing.") if head.empty?
+
+        head
+      rescue StandardError
+        io.close if body.close_after_send? && io.respond_to?(:close)
+        raise
+      end
+
       def upload_body(source, byte_size)
         raise UsageError.new("upload byte_size must be a non-negative Integer") \
           unless byte_size.nil? || (byte_size.is_a?(Integer) && byte_size >= 0)
