@@ -1368,7 +1368,14 @@ structure DeleteBoardInput {
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
 operation PublishBoard {
     input: BoardIdInput
+    output: PublishBoardOutput
     errors: [UnauthorizedError, ForbiddenError, NotFoundError]
+}
+
+/// The published board (201), with its public_description, public_description_html and public_url.
+structure PublishBoardOutput {
+    @required
+    board: Board
 }
 
 @idempotent
@@ -3197,6 +3204,7 @@ structure CreateDirectUploadOutput {
 @http(method: "GET", uri: "/{accountId}/boards/{boardId}/webhooks.json")
 @tags(["Webhooks"])
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
+@fizzyPagination(style: "link", pageParam: "page")
 operation ListWebhooks {
     input: ListWebhooksInput
     output: ListWebhooksOutput
