@@ -170,6 +170,11 @@ class ResolveUrlTest < Minitest::Test
   end
 
   # A bad origin is refused before the URL is so much as looked at.
+  def test_a_malformed_configured_account_id_is_another_account
+    got = account(account_id: "\xFF".b.force_encoding("UTF-8")).resolve_url("https://app.fizzy.do/1234567/cards/1")
+    assert_predicate got, :other_account?
+  end
+
   def test_origins_are_validated_before_the_url_is_read
     untouchable = Class.new(String) do
       def b = raise("the url was read")

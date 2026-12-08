@@ -107,7 +107,9 @@ module ResourceRouteCheck
         path.split("/").each do |seg|
           next if seg.match?(/\A\{\w+\}\z/)
 
-          errs << "#{name}: path #{path} has a segment that is neither a literal nor a whole label: #{seg}" if seg.include?("{") || seg.empty?
+          unless seg.match?(/\A[a-z0-9_-]+\z/)
+            errs << "#{name}: path #{path} has a segment that is neither a whole label nor a literal of [a-z0-9_-]: #{seg}"
+          end
         end
       end
     end

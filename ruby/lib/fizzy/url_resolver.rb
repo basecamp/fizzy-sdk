@@ -173,7 +173,7 @@ module Fizzy
         ResolvedUrl.new(outcome: :invalid)
       elsif account.empty?
         ResolvedUrl.new(outcome: :unrecognized)
-      elsif !account_id.match?(/\A[0-9]+\z/) || account != account_id.sub(/\A0+/, "")
+      elsif !account_id.b.match?(/\A[0-9]+\z/) || account != account_id.b.sub(/\A0+/, "")
         ResolvedUrl.new(outcome: :other_account, account_id: account)
       else
         match(segments.drop(1), fragment, account)

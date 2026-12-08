@@ -100,6 +100,11 @@ describe("resolveUrl binding", () => {
     expect(other.resolveUrl(link)).toMatchObject({ outcome: "resource", accountId: "456", kind: "Card" });
   });
 
+  it("names no account for a base URL with a query, which builds no table path", () => {
+    const client = createFizzyClient({ accessToken: "t", baseUrl: "https://app.fizzy.do/123?view=1" });
+    expect(client.resolveUrl("https://app.fizzy.do/123/cards/42")).toStrictEqual({ outcome: "other_account", accountId: "123" });
+  });
+
   it("reads a non-string url as invalid and refuses non-array origins", () => {
     const client = createFizzyClient({ accessToken: "t", baseUrl: "https://app.fizzy.do/1234567" });
     expect(client.resolveUrl(null as unknown as string)).toStrictEqual({ outcome: "invalid" });
