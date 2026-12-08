@@ -46,7 +46,8 @@ public struct URLSessionTransport: Transport, Sendable {
 
     /// Loads an API request, following a redirect only while it stays on the
     /// request's origin, and sending each followed hop as the SDK sends the first:
-    /// rebuilt from the SDK's request, then the caller's
+    /// rebuilt from the SDK's request (its credential, body and every other
+    /// property; a 303's GET goes without the body), then the caller's
     /// ``RequestOptions/headers``, then ``RequestOptions/configure`` with its
     /// origin and method checks. A `configure` that signs or derives a header
     /// from the URL so signs each hop's own URL. A hop `configure` moves off its
@@ -130,10 +131,11 @@ private final class SameOriginRedirectDelegate: NSObject, URLSessionTaskDelegate
     private let lock = NSLock()
     // Guarded by `lock`: the callback runs on the session's delegate queue.
     private var storedRefusal: (any Error)?
-    // Guarded by `lock`: the request the next hop is rebuilt from, advanced on
-    // each hop followed, so a chain of redirects resets what `configure` set on
-    // the hop before, not only on the first request.
-    private var base: RequestOptions.RedirectBase?
+    // Guarded by `lock`: the SDK's request the next hop is rebuilt from,
+    // advanced on each hop followed, so every hop of a chain starts from the
+    // SDK's request, never from what the caller's headers or `configure` made
+    // of the hop before.
+    private var base: URLRequest?
 
     init(requestOptions: RequestOptions) {
         self.requestOptions = requestOptions
