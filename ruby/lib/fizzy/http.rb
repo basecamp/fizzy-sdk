@@ -103,6 +103,7 @@ module Fizzy
       @token_provider = token_provider || (@auth_strategy.is_a?(BearerAuth) ? @auth_strategy.token_provider : nil)
       @hooks = hooks || NoopHooks.new
       @faraday = build_faraday_client
+      @storage = build_storage_client
     end
 
     # @return [String] the configured base URL
@@ -351,6 +352,63 @@ module Fizzy
         total_count: parse_total_count(response.headers))
     end
 
+    # The statuses the storage hop resends (with network errors): rate
+    # limiting and the gateway failures. A 500 is not: unlike an API request,
+    # the storage service answers it for a request it judged and failed.
+    STORAGE_RETRY_STATUSES = [ 429, 502, 503, 504 ].freeze
+
+    # Names in direct_upload.headers the transport frames itself.
+    STORAGE_FRAMING_HEADERS = %w[host content-length transfer-encoding connection].freeze
+
+    # @api private
+    # The one-call upload's storage hop: a PUT of +body+ to the
+    # direct_upload.url a CreateDirectUpload answered (README "Uploads").
+    #
+    # Not an API request, so none of the API stack: never the app executor,
+    # never the auth strategy (no Authorization, no Cookie), no caller request
+    # options, no ETag store, no request hooks, and none of the +faraday:+
+    # seam's middleware. It runs on its own connection over the API
+    # connection's adapter, TLS and proxy alone ({#build_storage_client}),
+    # same origin or not: the URL authenticates itself (Active Storage's Disk
+    # token, or an S3 presigned query). basecamp-sdk never follows the URL
+    # (bc3 has an sgid route for the PUT); Fizzy has no API route for it, so
+    # this follows it, and nothing else.
+    #
+    # Sends +headers+ (direct_upload.headers, but for the framing ones) with
+    # the SDK's User-Agent and an exact Content-Length, never chunked. A 3xx
+    # is an error carrying its status; its Location is never dialled. A
+    # network failure and 429/502/503/504 are resent from the first byte with
+    # the same headers, under +Config#max_retries+ (total attempts, floored
+    # at one) and its backoff, a Retry-After winning. The URL is a
+    # credential: no error renders more than its origin, and none keeps the
+    # transport's exception, which can.
+    # @param url [String] the checked direct_upload.url
+    # @param headers [Hash{String => String}] direct_upload.headers, checked
+    # @param body [RequestBody] rereadable, opened afresh for each attempt
+    # @param length [Integer] the exact byte count the create declared
+    # @param on_progress [#call, nil] (sent, total) as bytes go out; a resend
+    #   starts again from (0, total)
+    # @return [void]
+    # @raise [Fizzy::Error] the mapped status, or a NetworkError
+    def put_direct_upload(url, headers:, body:, length:, on_progress: nil)
+      sent_headers = storage_headers(headers, length)
+      max_attempts = [ @config.max_retries.to_i, 1 ].max
+      attempt = 0
+      done = false
+      until done
+        attempt += 1
+        on_progress&.call(0, length) if attempt > 1
+        error, retry_after = storage_attempt(url, sent_headers, body, length, on_progress)
+        if error.nil?
+          done = true
+        elsif attempt < max_attempts && storage_resent?(error)
+          sleep(calculate_delay(attempt, retry_after))
+        else
+          raise error, cause: nil
+        end
+      end
+    end
+
     private
 
     # One page's GET (with the GET retry policy) and its parse, shared by the
@@ -478,6 +536,125 @@ module Fizzy
         # f.adapter call here replaces the default one set above.
         @configure_faraday&.call(f)
       end
+    end
+
+    # Stands in for the API connection's adapter class: Faraday's builder
+    # takes an adapter as a class plus its arguments, and the app's handler
+    # already holds both, so this builds theirs. Rebuilt, not shared: the
+    # storage hop gets its own adapter instance, configured as the app
+    # configured the API's. (basecamp-sdk's SignedDownloadAdapter.)
+    class StorageAdapter
+      def self.new(app, handler)
+        handler.build(app)
+      end
+    end
+    private_constant :StorageAdapter
+
+    # Keeps a presigned URL's query byte for byte. Faraday otherwise decodes a
+    # request's query into params and re-encodes it, which sorts keys, folds
+    # repeats and re-escapes: any of which breaks a signature over it.
+    module VerbatimQuery
+      KEY = "query"
+
+      def self.decode(query)
+        query.nil? || query.empty? ? {} : { KEY => query }
+      end
+
+      def self.encode(params)
+        params[KEY]
+      end
+    end
+    private_constant :VerbatimQuery
+
+    # The storage hop's connection, built up from nothing rather than copied
+    # and stripped, so a request-level layer could reach it only by being
+    # added here: the API connection's adapter (as the app's faraday:
+    # callable left it; Faraday's default under an app executor, which
+    # cannot be combined with faraday:) and its TLS options, and nothing
+    # else: no middleware (raise_error, the app's), no default headers
+    # (which can hold an app's credential), no params, and never a second run
+    # of the app's callable. Connection.new, not Faraday.new, so
+    # Faraday.default_connection_options stays out too. Its proxy is chosen
+    # per request. An adapter that follows redirects itself still follows
+    # them here: the SDK's own (Net::HTTP) never does.
+    def build_storage_client
+      adapter = @faraday.builder.adapter
+      Faraday::Connection.new(nil, ssl: @faraday.ssl.dup) do |f|
+        f.options.timeout = @config.timeout
+        f.options.open_timeout = 10
+        f.options.params_encoder = VerbatimQuery
+        f.adapter StorageAdapter, adapter
+      end
+    end
+
+    # The PUT's headers, built once and sent on every attempt: the SDK's
+    # User-Agent (unless the answer names one), every direct_upload header
+    # as given but the framing ones, and the exact Content-Length.
+    def storage_headers(given, length)
+      headers = given.any? { |name, _| name.casecmp?("user-agent") } ? {} : { "User-Agent" => USER_AGENT }
+      given.each do |name, value|
+        headers[name] = value unless STORAGE_FRAMING_HEADERS.include?(name.downcase)
+      end
+      headers["Content-Length"] = length.to_s
+      headers.freeze
+    end
+
+    # One storage PUT. Returns [nil, nil] on a 2xx, else [error, retry_after]:
+    # the status mapped as the API's are (no token refresh on a 401, and no
+    # message from the body, which a storage service can fill with the
+    # request it refused), or a NetworkError. Neither keeps the Faraday
+    # error, whose message and request can render the URL.
+    def storage_attempt(url, headers, body, length, on_progress)
+      io = nil
+      payload = if length.zero?
+        ""
+      elsif body.bytes? && on_progress.nil?
+        body.data
+      else
+        io = body.open
+        RequestBody::ExactReader.new(io, length: length, on_progress: on_progress)
+      end
+      response = @storage.run_request(:put, url, payload, headers) do |req|
+        # The proxy the API connection would use for this URL: one the app
+        # set on it, else the environment's for the storage host (its
+        # no_proxy included).
+        req.options.proxy = @faraday.proxy_for_request(url)
+      end
+      storage_outcome(response.status, response.headers || {})
+    rescue RequestBody::ExactReader::LengthMismatch => e
+      [ Fizzy::UsageError.new("The upload's source #{e.message} than the #{length} bytes it was hashed at; " \
+        "it changed while it was being uploaded", hint: "Start a new upload once the file stops changing."), nil ]
+    rescue Faraday::Error => e
+      message = e.is_a?(Faraday::TimeoutError) ? "Request timed out" : "Connection failed"
+      [ Fizzy::NetworkError.new("#{message} sending the upload to #{Security.origin(url)}"), nil ]
+    ensure
+      io.close if io && body.close_after_send? && io.respond_to?(:close)
+    end
+
+    # The words every SDK gives a storage refusal that carried no hint.
+    STORAGE_HINTS = {
+      403 => "The storage service refused the upload: its URL lasts five minutes from the create, and only for " \
+             "the size, type and checksum it was made for. Start a new upload.",
+      404 => "The upload's URL has expired or was never valid. Start a new upload.",
+      422 => "The file sent didn't match the size, type or checksum its upload was created with."
+    }.freeze
+
+    def storage_outcome(status, headers)
+      if status >= 200 && status < 300
+        [ nil, nil ]
+      else
+        error = map_status(status, nil, headers, refresh_on_401: false)
+        hint = STORAGE_HINTS[status]
+        # map_status built it with no body, so a hint it carries is its
+        # class's default (a 403's), which counts as none.
+        error.instance_variable_set(:@hint, hint) if hint
+        [ error, parse_retry_after(headers["Retry-After"] || headers["retry-after"]) ]
+      end
+    end
+
+    # A network failure, or one of the resent statuses.
+    def storage_resent?(error)
+      error.is_a?(Fizzy::NetworkError) || STORAGE_RETRY_STATUSES.include?(error.http_status)
     end
 
     def request(method, path, params: {}, body: nil, retryable: nil, operation: nil, request_options: nil)

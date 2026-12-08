@@ -1,0 +1,36 @@
+# Fizzy SDK for Ruby
+
+Installation, the client and the request options are in the repository's
+[README](../README.md#ruby). This file covers what is Ruby's alone.
+
+## Uploads
+
+`uploads.upload` uploads a file in one call and answers a `Fizzy::UploadedFile`:
+
+```ruby
+file = client.uploads.upload(Pathname.new("diagram.png"), account_id: "12345")
+client.cards.create(account_id: "12345", board_id: board_id, title: "Diagram",
+  description: "<p>See #{file.rich_text_tag("The diagram")}</p>")
+# A card's image takes file.signed_id.
+```
+
+- **Sources.** A `Pathname` or `File` is streamed from disk, and its name is the default filename. A
+  `String` holds the bytes and needs `filename:`. An IO that can seek, or a `Fizzy::RequestBody.stream`
+  factory, is read from where it stands. A stream of unknown length needs `byte_size:`. An IO that cannot seek (a pipe, `$stdin`) is refused before any
+  request, because the create needs the file's checksum first and the SDK never buffers a stream to take it.
+  `content_type:` defaults to the extension's type, or `application/octet-stream` when the extension is
+  unknown.
+- **What it sends.** The SDK reads the file once to hash it (Content-MD5), then calls CreateDirectUpload with
+  your `request_options:` and hooks. It then PUTs the bytes to the `direct_upload.url` the create answered,
+  with exactly the headers the create answered and an exact Content-Length.
+- **What the PUT leaves out.** The URL authenticates itself, so the PUT carries no Authorization, Cookie or
+  request-option header, even when it is on the API's own origin. It goes through no app executor, fires no
+  hooks, and follows no redirect: a 3xx is an `APIError` with its status. It runs on the API connection's
+  adapter, TLS and proxy. An adapter that follows redirects itself would still follow them here.
+- **Resends.** A network failure or a 429, 502, 503 or 504 resends the PUT from the first byte with the same
+  headers, under `Config#max_retries` and its backoff. `on_progress:` starts again from `(0, total)`
+  on each resend.
+- **The URL is a credential.** It is a five-minute write capability, so no error, log or hook names more
+  than its origin.
+- **Failures.** A 403, 404 or 422 from the storage service carries a hint. A failed PUT leaves the created
+  blob unattached, and Active Storage purges it. Start a new upload.
