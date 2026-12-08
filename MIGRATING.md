@@ -171,6 +171,12 @@ host does not admit its subdomains, and a malformed entry fails construction as 
 error (Kotlin: `IllegalArgumentException`; Swift: a precondition failure; Go: a panic). It exempts those hosts from HTTPS only, never
 from a same-origin check. See [SECURITY.md](SECURITY.md#development-hosts).
 
+The new parameter is defaulted everywhere, so source that doesn't name it compiles
+unchanged, with two exceptions: Kotlin code compiled against the old `FizzyConfig` or
+`MagicLinkFlow` constructors must be recompiled, and a Swift reference to an old full
+signature as a function value (`MagicLinkFlow.resume(pendingToken:baseURL:userAgent:transport:)`)
+names the new one.
+
 Two behaviour changes come with it:
 
 - **Go.** An absolute `http://` URL passed where a path is accepted (a raw `Get`, a
@@ -230,10 +236,10 @@ its first page. `ListWebhooks` is now paginated, with a single-page sibling, as
 | SDK | Before | After |
 |---|---|---|
 | Go | `Webhooks().List(ctx, boardID)` | `List(ctx, boardID, path)` (`""` for the first page; `GetAll`/`FollowPagination` walk the rest, as for every paged list) and `ListPage(ctx, boardID, path, continuation)` |
-| TypeScript | `webhooks.list(boardId)` | `list(boardId, options?)` returns a `ListResult`; `listPage(boardId, options?)` |
+| TypeScript | `webhooks.list(boardId, requestOptions?)` | `list(boardId, options?, requestOptions?)`: pass request options third (`list(boardId, undefined, requestOptions)`), or plain JavaScript drops them silently; `listPage(boardId, options?)` |
 | Ruby | `webhooks.list` returned an array | returns a lazy enumerator over every page; `list_page(continuation:)` |
 | Swift | `webhooks.list(accountId:boardId:) -> [Webhook]` | `-> ListResult<Webhook>`, with `options:`; `listPage(...)` |
-| Kotlin | `webhooks.list(boardId): List<Webhook>` | `ListResult<Webhook>`, with `options`; `listPage(...)` |
+| Kotlin | `webhooks.list(boardId, requestOptions): List<Webhook>` | `ListResult<Webhook>`, with `options` before `requestOptions` (pass `requestOptions =` by name); a `WebhooksApi` fake overrides the new signature; `listPage(...)` |
 | Rust | `webhooks().list(id) -> Result<Vec<Webhook>, Error>` | `Result<Page<Vec<Webhook>>, Error>`; `list_page(...)` |
 
 ## Cancellation, construction and cookies (executor follow-ups)
