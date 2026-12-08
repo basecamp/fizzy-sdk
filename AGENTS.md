@@ -6,6 +6,11 @@ generated from the Smithy spec in `spec/`.
 ## Hard Rules
 
 1. **Never hand-write API methods.** All operations are generated from the Smithy spec.
+   One sanctioned composite: each SDK's one-call upload (`uploads.upload`, README
+   "Uploads") calls the generated `CreateDirectUpload`, then PUTs the bytes to the
+   `direct_upload.url` it answered. That PUT is a storage hop, not an API request: it
+   constructs no path and goes through no executor. Its behaviour is pinned by
+   `conformance/tests/uploads.json`.
 2. **Never construct URL paths manually.** Use the generated route table -- no
    `fmt.Sprintf` or template literals for paths.
 3. **Every new operation needs tests.** Unit tests per language + conformance tests.
