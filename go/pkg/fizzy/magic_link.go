@@ -49,8 +49,11 @@ type magicLinkConfig struct {
 // a Client's. The SDK authenticates nothing under an app executor, and a caller
 // Cookie is refused, so the flow hands e the pending token itself: RedeemMagicLink's
 // ExecutorRequest carries Cookie: pending_authentication_token=<token>. It is the
-// flow's state, which e cannot know; CreateSession carries no Cookie. An httpClient
-// with a Transport given beside e is refused, as WithExecutor refuses WithTransport.
+// flow's state, which e cannot know; CreateSession carries no Cookie. Signing in
+// comes before any session, so every request the flow builds is marked SkipAuth:
+// e sends it without the app's credentials, and a DefaultExecutor e delegates to
+// runs no auth strategy on it. An httpClient with a Transport given beside e is
+// refused, as WithExecutor refuses WithTransport.
 func WithMagicLinkExecutor(e Executor) MagicLinkOption {
 	return func(c *magicLinkConfig) {
 		c.executor = e
@@ -81,7 +84,7 @@ func NewMagicLinkFlow(baseURL string, httpClient *http.Client, options ...MagicL
 	}
 	app := cfg.executor
 	clientWith := func(e Executor) *Client {
-		return NewClient(clientConfig, nil, append(opts[:len(opts):len(opts)], WithExecutor(e))...)
+		return NewClient(clientConfig, nil, append(opts[:len(opts):len(opts)], WithExecutor(e), withoutAmbientAuth())...)
 	}
 	return &MagicLinkFlow{
 		client: clientWith(app),
@@ -168,6 +171,14 @@ func (f *MagicLinkFlow) Login(ctx context.Context, authManager *AuthManager, cod
 }
 
 type pendingTokenKey struct{}
+
+// withoutAmbientAuth marks every request the client hands its executor
+// SkipAuth: the flow's, which carry no credential but the flow's own cookie.
+func withoutAmbientAuth() ClientOption {
+	return func(c *Client) {
+		c.skipAuth = true
+	}
+}
 
 // pendingCookieAuth sends no credentials, except the pending token as the
 // pending_authentication_token cookie on the redeem it is handed to.
