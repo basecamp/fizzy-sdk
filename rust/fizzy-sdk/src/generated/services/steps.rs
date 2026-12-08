@@ -25,7 +25,7 @@ impl<'a> StepsService<'a> {
     /// Sent once and never resent.
     pub async fn create(
         &self,
-        card_number: i32,
+        card_number: i64,
         body: &CreateStepRequestContent,
     ) -> Result<Step, Error> {
         let mut operation = self
@@ -39,7 +39,7 @@ impl<'a> StepsService<'a> {
     /// `DeleteStep` — `DELETE /{accountId}/cards/{cardNumber}/steps/{stepId}`.
     ///
     /// Sent up to 3 times, backing off from 1000 ms, when the answer is 429, 500 or 503.
-    pub async fn delete(&self, card_number: i32, step_id: &str) -> Result<(), Error> {
+    pub async fn delete(&self, card_number: i64, step_id: &str) -> Result<(), Error> {
         let mut operation = self
             .scope
             .operation(&routes::DELETE_STEP, &[&card_number, &step_id])?;
@@ -50,7 +50,7 @@ impl<'a> StepsService<'a> {
     /// `GetStep` — `GET /{accountId}/cards/{cardNumber}/steps/{stepId}`.
     ///
     /// Sent up to 3 times, backing off from 1000 ms, when the answer is 429, 500 or 503.
-    pub async fn get(&self, card_number: i32, step_id: &str) -> Result<Step, Error> {
+    pub async fn get(&self, card_number: i64, step_id: &str) -> Result<Step, Error> {
         let mut operation = self
             .scope
             .operation(&routes::GET_STEP, &[&card_number, &step_id])?;
@@ -61,7 +61,7 @@ impl<'a> StepsService<'a> {
     /// `ListSteps` — `GET /{accountId}/cards/{cardNumber}/steps.json`.
     ///
     /// Sent up to 3 times, backing off from 1000 ms, when the answer is 429, 500 or 503.
-    pub async fn list(&self, card_number: i32) -> Result<Vec<Step>, Error> {
+    pub async fn list(&self, card_number: i64) -> Result<Vec<Step>, Error> {
         let mut operation = self.scope.operation(&routes::LIST_STEPS, &[&card_number])?;
         operation.resource_id(card_number);
         self.scope.client().send(operation).await
@@ -72,7 +72,7 @@ impl<'a> StepsService<'a> {
     /// Sent up to 3 times, backing off from 1000 ms, when the answer is 429, 500 or 503.
     pub async fn update(
         &self,
-        card_number: i32,
+        card_number: i64,
         step_id: &str,
         body: &UpdateStepRequestContent,
     ) -> Result<Step, Error> {

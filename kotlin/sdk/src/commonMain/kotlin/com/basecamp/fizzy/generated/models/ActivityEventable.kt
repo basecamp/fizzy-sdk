@@ -15,7 +15,7 @@ import kotlin.time.Instant
 data class ActivityEventable(
     val id: String,
     val url: String,
-    val number: Int = 0,
+    val number: Long = 0L,
     val title: String? = null,
     val status: CardStatus? = null,
     val description: String? = null,

@@ -1,5 +1,5 @@
 {
-  "$comment": "URL resolution conformance cases (spec/url-resolution.md). Each expectation is written by hand. A case's base_url and account_id default to the values in defaults; origins is the caller's extra origins. A docs case is a url-family value from Fizzy's docs/api at the provenance pin, verbatim (make url-resolution-upstream-check). expect.outcome is resource, other_account, unrecognized, foreign, invalid, or origins_error when the call must refuse its origins with the SDK's usage error. params lists [label, value] in the operation's label order: an integer label's value is a JSON number, an id label's a string.",
+  "$comment": "URL resolution conformance cases (spec/url-resolution.md). Each expectation is written by hand. A case's base_url and account_id default to the values in defaults; origins is the caller's extra origins. A docs case is a url-family value from Fizzy's docs/api at the provenance pin, verbatim (make url-resolution-upstream-check). expect.outcome is resource, other_account, unrecognized, foreign, invalid, or origins_error when the call must refuse its origins with the SDK's usage error. params lists [label, value] in the operation's label order: an integer label's value is a JSON number, an id label's a string. expect_typescript, where present, replaces expect for TypeScript alone: a JavaScript number holds no integer past 2^53 - 1 exactly, so TypeScript reads such a label as unrecognized, never rounded.",
   "version": 1,
   "defaults": {
     "base_url": "https://app.fizzy.do",
@@ -2228,8 +2228,64 @@
       }
     },
     {
-      "name": "integer: past the int32 maximum",
+      "name": "integer: past the int32 maximum (2^31), a card number is int64",
       "url": "https://app.fizzy.do/1234567/cards/2147483648",
+      "expect": {
+        "outcome": "resource",
+        "account_id": "1234567",
+        "kind": "Card",
+        "operation": "GetCard",
+        "params": [
+          [
+            "cardNumber",
+            2147483648
+          ]
+        ]
+      }
+    },
+    {
+      "name": "integer: past JavaScript's safe integers (2^53)",
+      "url": "https://app.fizzy.do/1234567/cards/9007199254740992",
+      "expect": {
+        "outcome": "resource",
+        "account_id": "1234567",
+        "kind": "Card",
+        "operation": "GetCard",
+        "params": [
+          [
+            "cardNumber",
+            9007199254740992
+          ]
+        ]
+      },
+      "expect_typescript": {
+        "outcome": "unrecognized",
+        "account_id": "1234567"
+      }
+    },
+    {
+      "name": "integer: the int64 maximum (2^63 - 1)",
+      "url": "https://app.fizzy.do/1234567/cards/9223372036854775807",
+      "expect": {
+        "outcome": "resource",
+        "account_id": "1234567",
+        "kind": "Card",
+        "operation": "GetCard",
+        "params": [
+          [
+            "cardNumber",
+            9223372036854775807
+          ]
+        ]
+      },
+      "expect_typescript": {
+        "outcome": "unrecognized",
+        "account_id": "1234567"
+      }
+    },
+    {
+      "name": "integer: past the int64 maximum (2^63)",
+      "url": "https://app.fizzy.do/1234567/cards/9223372036854775808",
       "expect": {
         "outcome": "unrecognized",
         "account_id": "1234567"

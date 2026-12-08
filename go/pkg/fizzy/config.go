@@ -10,7 +10,7 @@ import (
 
 // Config holds the resolved configuration for API access.
 type Config struct {
-	// BaseURL is the API base URL (e.g., "https://fizzy.do").
+	// BaseURL is the API base URL (e.g., "https://app.fizzy.do").
 	BaseURL string `json:"base_url"`
 
 	// Account is the default account identifier.
@@ -32,7 +32,7 @@ func DefaultConfig() *Config {
 	}
 
 	return &Config{
-		BaseURL:      "https://fizzy.do",
+		BaseURL:      "https://app.fizzy.do",
 		CacheDir:     filepath.Join(cacheDir, "fizzy"),
 		CacheEnabled: false,
 	}

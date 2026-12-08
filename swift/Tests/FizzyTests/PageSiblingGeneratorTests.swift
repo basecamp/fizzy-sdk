@@ -203,7 +203,7 @@ struct PageSiblingGeneratorTests {
         #expect(problems.first?.contains("ListThingsWrapped") == true)
     }
 
-    @Test("The committed spec has thirteen siblings and no collisions")
+    @Test("The committed spec has fourteen siblings and no collisions")
     func committedSpec() throws {
         let root = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()
@@ -218,7 +218,7 @@ struct PageSiblingGeneratorTests {
         #expect(siblings == [
             "ListActivities", "ListBoards", "ListCards", "ListClosedCards", "ListColumnCards",
             "ListComments", "ListNotifications", "ListPostponedCards", "ListStreamCards", "ListTags",
-            "ListUsers", "ListWebhookDeliveries", "SearchCards",
+            "ListUsers", "ListWebhookDeliveries", "ListWebhooks", "SearchCards",
         ])
     }
 }

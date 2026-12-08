@@ -4,7 +4,17 @@ This document describes the security properties enforced across all Fizzy SDK la
 
 ## HTTPS Enforcement
 
-All SDK clients reject `http://` base URLs by default. Only `https://` URLs are accepted for API communication. The sole exception is `localhost` (and `127.0.0.1`), which is permitted for local development and testing.
+All SDK clients reject `http://` base URLs by default. Only `https://` URLs are accepted for API communication. The exceptions are `localhost` (and `127.0.0.1`), which is permitted for local development and testing, and the development hosts a client is configured with (below). Swift's `FizzyConfig(allowInsecure: true)` turns the check off for every host; prefer `developmentHTTPHosts`, which names them.
+
+### Development Hosts
+
+A client may name **development hosts** that may use plain `http://` the way localhost may: Go `WithDevelopmentHTTPHosts(...)`, TypeScript `developmentHttpHosts`, Ruby `development_http_hosts`, Swift `FizzyConfig(developmentHTTPHosts:)`, Kotlin `developmentHttpHosts`, Rust `ClientBuilder::development_http_hosts`. It is for reaching a Fizzy on the LAN or a self-hosted development box (`http://fizzy.10.0.1.1.nip.io:3006`) from a device, the CLI or an MCP server, which no localhost form covers. It is the SDK's counterpart of the platform's own opt-in (App Transport Security's `NSExceptionDomains`, Android's `network_security_config` `cleartextTrafficPermitted`), and an app sets both, in development builds only.
+
+- **Opt-in, code only.** Empty by default. Never read from an environment variable or a config file, so nothing outside the app's own code can open cleartext.
+- **Exact host match.** Case-insensitive, against the host the URL parser yields (userinfo and port excluded). No wildcards and no suffix rule: listing `fizzy.10.0.1.1.nip.io` admits neither `storage.fizzy.10.0.1.1.nip.io` nor any other host. An entry carries no scheme, port, path or userinfo, any port on a listed host is accepted, and a malformed entry fails construction: a usage error in TypeScript, Ruby and Rust, an `IllegalArgumentException` in Kotlin, a precondition failure (a trap) in Swift's `FizzyConfig.init`, and a panic in Go, as for every configuration failure there.
+- **HTTPS exemption only.** A listed host is excused from HTTPS wherever localhost is: the base URL, an absolute `http://` URL on the base URL's origin, a pagination link on that origin, the default executor's base URL, and the magic-link sign-in flow's base URL. It is never excused from an origin check: a pagination link, absolute URL, redirect or credential guard that requires the base origin still requires it, so a different listed host is cross-origin like any other and never receives the credential. Cross-origin redirects are still refused, and an `https` base never follows a link or redirect down to `http`. Where an SDK lets a localhost URL of any origin past an origin check, that latitude is localhost's alone.
+
+The conformance cases tagged `development-hosts` in `conformance/tests/security.json` pin that a listed `http` host constructs and is used, that an unlisted `http` host still fails with `usage` when another is listed, that a subdomain of a listed host is not admitted, that a same-origin link on a listed host is followed, and that a link to a second listed host is rejected as cross-origin.
 
 ## Credential Protection
 

@@ -84,9 +84,9 @@ class ServiceApiCoverageTest {
                 classMethods++
             }
         }
-        // 112 operations and their 13 page siblings.
+        // 112 operations and their 14 page siblings.
         assertTrue(checked >= 125, "checked only $checked members")
-        assertTrue(pages >= 13, "checked only $pages page siblings")
+        assertTrue(pages >= 14, "checked only $pages page siblings")
         assertTrue(classMethods >= checked, "checked only $classMethods class methods against $checked members")
     }
 }

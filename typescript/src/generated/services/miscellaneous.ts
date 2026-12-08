@@ -17,7 +17,7 @@ export interface CreateAccessTokenRequest {
 }
 
 export interface UpdateAccountEntropyRequest {
-  /** Days of inactivity before a card is auto-postponed. One of 3, 7, 11, 30, 90 or 365 (Entropy::AUTO_POSTPONE_PERIODS_IN_DAYS); any other value is rejected with 422. Required: an empty body is a 400. */
+  /** Days of inactivity before a card is auto-postponed. One of 3, 7, 11, 30, 90 or 365; any other value is rejected with 422. Required: an empty body is a 400. */
   autoPostponePeriodInDays: number;
 }
 
@@ -27,22 +27,22 @@ export interface UpdateJoinCodeRequest {
 }
 
 export interface UpdateAccountSettingsRequest {
-  /** The account name. Required: the controller expects an `account` object, so an empty body is a 400. */
+  /** The account name. Required: an empty body is a 400. */
   name: string;
 }
 
 export interface UpdateBoardEntropyRequest {
-  /** Days of inactivity before a card is auto-postponed. One of 3, 7, 11, 30, 90 or 365 (Entropy::AUTO_POSTPONE_PERIODS_IN_DAYS); any other value is rejected with 422. Required: an empty body is a 400. */
+  /** Days of inactivity before a card is auto-postponed. One of 3, 7, 11, 30, 90 or 365; any other value is rejected with 422. Required: an empty body is a 400. */
   autoPostponePeriodInDays: number;
 }
 
 export interface UpdateBoardInvolvementRequest {
-  /** The caller's involvement with the board: "access_only" or "watching" (Access#involvement). Required: the controller assigns it unconditionally. */
+  /** The caller's involvement with the board: "access_only" or "watching". Required. */
   involvement: string;
 }
 
 export interface UpdateNotificationSettingsRequest {
-  /** "never", "every_few_hours", "daily" or "weekly" (User::Settings#bundle_email_frequency). Required: an empty body is a 400. */
+  /** "never", "every_few_hours", "daily" or "weekly". Required: an empty body is a 400. */
   bundleEmailFrequency: string;
 }
 
@@ -53,7 +53,7 @@ export interface CreatePushSubscriptionRequest {
 }
 
 export interface UpdateUserRoleRequest {
-  /** "member" or "admin". Any other value, including "owner", sets the role to "member" (Users::RolesController#role_params), so a typo demotes. */
+  /** "member" or "admin". Any other value, including "owner", sets the role to "member", so a typo demotes. */
   role: string;
 }
 

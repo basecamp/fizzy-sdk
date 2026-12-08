@@ -13,7 +13,7 @@ public struct Card: Codable, Sendable {
     public let golden: Bool
     public let hasAttachments: Bool
     public let id: String
-    public let number: Int32
+    public let number: Int
     public let postponed: Bool
     public let status: CardStatus
     public let title: String
@@ -38,7 +38,7 @@ public struct Card: Codable, Sendable {
         golden: Bool,
         hasAttachments: Bool,
         id: String,
-        number: Int32,
+        number: Int,
         postponed: Bool,
         status: CardStatus,
         title: String,
@@ -89,7 +89,7 @@ public struct Card: Codable, Sendable {
         self.golden = try container.decode(Bool.self, forKey: "golden")
         self.hasAttachments = try container.decode(Bool.self, forKey: "hasAttachments")
         self.id = try container.decode(String.self, forKey: "id")
-        self.number = try container.decode(Int32.self, forKey: "number")
+        self.number = try container.decode(Int.self, forKey: "number")
         self.postponed = try container.decode(Bool.self, forKey: "postponed")
         self.status = try container.decode(CardStatus.self, forKey: "status")
         self.title = try container.decode(String.self, forKey: "title")

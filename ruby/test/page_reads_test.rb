@@ -424,7 +424,8 @@ class FizzyGeneratedPageSiblingTest < Minitest::Test
 
     assert_respond_to client.cards, :list_column_cards_page
     assert_respond_to client.webhooks, :list_webhook_deliveries_page
-    refute_respond_to client.webhooks, :list_page
+    assert_respond_to client.webhooks, :list_page
+    refute_respond_to client.webhooks, :get_page
     refute_respond_to client.boards, :list_board_accesses_page
     refute client.cards.method(:list_page).parameters.any? { |_, name| name == :max_items }
   end

@@ -19,7 +19,7 @@ struct PaginationUserinfoTests {
 
     static let user = "alice-synthetic"
     static let password = "hunter2-synthetic"
-    static let credentialed = "https://\(user):\(password)@fizzy.do/999/boards.json?page=2"
+    static let credentialed = "https://\(user):\(password)@app.fizzy.do/999/boards.json?page=2"
     static let nextLink = "<\(credentialed)>; rel=\"next\""
 
     /// Every request URL a hook saw, and every operation's error.
@@ -78,12 +78,12 @@ struct PaginationUserinfoTests {
         } catch {
             Issue.record("\(path) \(shape): expected usage, got \(error)")
         }
-        #expect(message.contains("https://fizzy.do"), "the refusal names the origin: \(message)")
+        #expect(message.contains("https://app.fizzy.do"), "the refusal names the origin: \(message)")
         let exposed = sent() + hooks.urls + hooks.errors + [message]
         let leaks = exposed.filter { $0.contains(Self.user) || $0.contains(Self.password) }
         #expect(leaks.isEmpty, "\(path) \(shape): the userinfo reached \(leaks)")
         // Only the first page went out; a continuation sends nothing.
-        #expect(sent() == (shape == .continuation ? [] : ["https://fizzy.do/999/boards.json"]))
+        #expect(sent() == (shape == .continuation ? [] : ["https://app.fizzy.do/999/boards.json"]))
         #expect(hooks.urls == sent())
     }
 }

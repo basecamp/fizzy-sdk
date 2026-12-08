@@ -46,7 +46,7 @@ fn routes_carry_the_behavior_models_facts() {
             .iter()
             .filter(|route| route.pagination != Pagination::None)
             .count(),
-        13
+        14
     );
 }
 

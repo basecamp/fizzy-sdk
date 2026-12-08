@@ -46,6 +46,9 @@ type Client struct {
 	// skipAuth marks every request this client hands its executor SkipAuth:
 	// a MagicLinkFlow's client, which signs in before there is a session.
 	skipAuth bool
+	// devHosts are the hosts WithDevelopmentHTTPHosts lets use plain http,
+	// nil for none. A pointer keeps Client comparable.
+	devHosts *devHostSet
 
 	// credentials records every header the auth strategy has set, so the
 	// ETag cache's key covers each credential a request carries
@@ -217,8 +220,9 @@ func NewClient(cfg *Config, tokenProvider TokenProvider, opts ...ClientOption) *
 		},
 	}
 
-	// Validate configuration
-	if c.cfg.BaseURL != "" && !isLocalhost(c.cfg.BaseURL) {
+	// Validate configuration. Localhost and the listed development hosts may
+	// use plain http.
+	if c.cfg.BaseURL != "" && !permitsCleartext(c.cfg.BaseURL, c.devHosts) {
 		if err := requireHTTPS(c.cfg.BaseURL); err != nil {
 			panic("fizzy: base URL must use HTTPS: " + c.cfg.BaseURL)
 		}
@@ -424,7 +428,7 @@ func (c *Client) doRequest(ctx context.Context, method, path string, body any) (
 // path: it can be a signed one (buildURL holds it to the API origin), and the hooks
 // and the network error see it projected.
 func markCallerURL(ctx context.Context, path string) context.Context {
-	if strings.HasPrefix(path, "https://") {
+	if strings.HasPrefix(path, "https://") || strings.HasPrefix(path, "http://") {
 		return markProjectedRequest(ctx)
 	}
 	return ctx
@@ -835,7 +839,17 @@ func (c *Client) buildURL(path string) (string, error) {
 		return path, nil
 	}
 	if strings.HasPrefix(path, "http://") {
-		return "", fmt.Errorf("URL must use HTTPS, got: %s", describeOrigin(path))
+		// Localhost and a listed development host are exempt from HTTPS here
+		// as they are for the base URL, and from nothing else: the URL must
+		// still be on the API origin (requireAPIOrigin), so a different listed
+		// host, or a localhost URL off the base origin, is refused.
+		if !permitsCleartext(path, c.devHosts) {
+			return "", fmt.Errorf("URL must use HTTPS, got: %s", describeOrigin(path))
+		}
+		if err := c.requireAPIOrigin(path); err != nil {
+			return "", err
+		}
+		return path, nil
 	}
 	if !strings.HasPrefix(path, "/") {
 		path = "/" + path

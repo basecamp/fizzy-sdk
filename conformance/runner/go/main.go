@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -125,6 +126,69 @@ type ConfigOverrides struct {
 	// "test-token": "bearer" (the default, also when empty) or "cookie", the
 	// SDK's CookieAuth. Anything else is a fixture error.
 	Auth string `json:"auth"`
+	// DevelopmentHTTPHosts are passed through fizzy.WithDevelopmentHTTPHosts.
+	// Such a case's base URL names a host that does not resolve, so the client
+	// is built on that base URL and its requests are dialed to the mock server
+	// (devHostTransport).
+	DevelopmentHTTPHosts []string `json:"developmentHttpHosts"`
+}
+
+// devHostTransport routes a development-host case's requests to the mock
+// server's listener: the base URL's exact origin (scheme, host and port), and
+// every OTHER listed host on any scheme and port, so a request the SDK wrongly
+// sends to one shares the mock queue and is counted rather than failing as an
+// unreachable host, which a refusal case would also accept. A request to the
+// base host on another scheme or port is not answered, so the positive case
+// pins the origin the SDK dialed. Any other host is dialed as usual.
+func devHostTransport(mockURL, baseURL string, hosts []string) http.RoundTripper {
+	mock, _ := url.Parse(mockURL)
+	base, _ := url.Parse(baseURL)
+	listed := make(map[string]bool, len(hosts))
+	for _, h := range hosts {
+		if !strings.EqualFold(h, base.Hostname()) {
+			listed[strings.ToLower(h)] = true
+		}
+	}
+	inner := &http.Transport{
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			host, _, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, err
+			}
+			if strings.EqualFold(host, base.Hostname()) || listed[strings.ToLower(host)] {
+				addr = mock.Host
+			}
+			var d net.Dialer
+			return d.DialContext(ctx, network, addr)
+		},
+	}
+	return devHostOriginGuard{inner: inner, base: base}
+}
+
+// devHostOriginGuard refuses a request to the base URL's host on any origin
+// but the base URL's own, before it is dialed.
+type devHostOriginGuard struct {
+	inner http.RoundTripper
+	base  *url.URL
+}
+
+func (g devHostOriginGuard) RoundTrip(req *http.Request) (*http.Response, error) {
+	if strings.EqualFold(req.URL.Hostname(), g.base.Hostname()) &&
+		(!strings.EqualFold(req.URL.Scheme, g.base.Scheme) || originPort(req.URL) != originPort(g.base)) {
+		return nil, fmt.Errorf("conformance runner: %s://%s is not the base URL's origin; not routed to the mock", req.URL.Scheme, req.URL.Host)
+	}
+	return g.inner.RoundTrip(req)
+}
+
+// originPort is u's port, or its scheme's default.
+func originPort(u *url.URL) string {
+	if p := u.Port(); p != "" {
+		return p
+	}
+	if strings.EqualFold(u.Scheme, "https") {
+		return "443"
+	}
+	return "80"
 }
 
 // MockResponse defines a mock HTTP response.
@@ -148,6 +212,9 @@ type Assertion struct {
 	// Index selects the recorded request a requestPath or requestQueryParam
 	// assertion reads (default 0, the first request).
 	Index int `json:"index"`
+	// Value is requestBodyField's expected JSON value for the field. Raw, so
+	// an absent value (presence check only) differs from false or null.
+	Value json.RawMessage `json:"value"`
 }
 
 // ExecResult captures the result of executing a test operation.
@@ -168,6 +235,10 @@ type ExecResult struct {
 	// decoded is the SDK's typed result, for responseBody assertions; nil
 	// when the case was not run through a typed read.
 	decoded any
+	// typed is set when a typed read ran and returned without error, so a
+	// responseBody that expects no value can tell an absent result from a
+	// case that never reached the SDK's typed method.
+	typed bool
 }
 
 // RequestRecord captures details about a request made to the mock server.
@@ -604,7 +675,11 @@ func executeOperation(tc TestCase, serverURL string) *ExecResult {
 	// (non-localhost HTTP), use it directly so the panic is triggered.
 	// Otherwise, always use the mock server URL.
 	baseURL := serverURL
-	if tc.ConfigOverrides != nil && tc.ConfigOverrides.BaseURL != "" {
+	devHosts := tc.ConfigOverrides != nil && len(tc.ConfigOverrides.DevelopmentHTTPHosts) > 0
+	if devHosts && tc.ConfigOverrides.BaseURL != "" {
+		// The listed host is the case's point: build on it, routed to the mock.
+		baseURL = tc.ConfigOverrides.BaseURL
+	} else if tc.ConfigOverrides != nil && tc.ConfigOverrides.BaseURL != "" {
 		overrideURL := tc.ConfigOverrides.BaseURL
 		// Only use the override URL when it should trigger HTTPS enforcement
 		// (no mock responses means the test expects client construction to fail)
@@ -635,8 +710,14 @@ func executeOperation(tc TestCase, serverURL string) *ExecResult {
 		opts = append(opts, fizzy.WithAuthStrategy(&fizzy.CookieAuth{TokenProvider: tokenProvider}))
 	}
 
+	inner := http.DefaultTransport
+	if devHosts {
+		opts = append(opts, fizzy.WithDevelopmentHTTPHosts(tc.ConfigOverrides.DevelopmentHTTPHosts...))
+		inner = devHostTransport(serverURL, baseURL, tc.ConfigOverrides.DevelopmentHTTPHosts)
+		opts = append(opts, fizzy.WithTransport(inner))
+	}
 	if tc.RequestOptions != nil {
-		opts = append(opts, fizzy.WithTransport(probeTransport{inner: http.DefaultTransport}))
+		opts = append(opts, fizzy.WithTransport(probeTransport{inner: inner}))
 	}
 
 	client := fizzy.NewClient(cfg, tokenProvider, opts...)
@@ -901,11 +982,15 @@ func executePage(ctx context.Context, client *fizzy.Client, tc TestCase, origin 
 // through the SDK's generated request type rather than as a raw map, so the
 // case sees what that type's json tags put on the wire. These are the request
 // types with list fields, where an empty list has to reach the server as []
-// and not be dropped as unset.
+// and not be dropped as unset, and those with optional booleans, where false
+// has to reach it and not be dropped as unset.
 var typedRequestBodies = map[string]func() any{
 	"BulkReadNotifications": func() any { return new(generated.BulkReadNotificationsRequest) },
+	"CreateBoard":           func() any { return new(generated.CreateBoardRequest) },
+	"CreateStep":            func() any { return new(generated.CreateStepRequest) },
 	"CreateWebhook":         func() any { return new(generated.CreateWebhookRequest) },
 	"UpdateBoard":           func() any { return new(generated.UpdateBoardRequest) },
+	"UpdateStep":            func() any { return new(generated.UpdateStepRequest) },
 	"UpdateWebhook":         func() any { return new(generated.UpdateWebhookRequest) },
 }
 
@@ -959,8 +1044,21 @@ var typedReads = map[string]func(ctx context.Context, account *fizzy.AccountClie
 		}
 		return account.Uploads().CreateDirectUpload(ctx, req.(*generated.CreateDirectUploadRequest))
 	},
+	"PublishBoard": func(ctx context.Context, account *fizzy.AccountClient, p map[string]any, _ map[string]any) (any, *fizzy.Response, error) {
+		return account.Boards().Publish(ctx, paramStr(p["boardId"]))
+	},
 	"GetJoinCode": func(ctx context.Context, account *fizzy.AccountClient, _ map[string]any, body map[string]any) (any, *fizzy.Response, error) {
 		return account.Account().GetJoinCode(ctx)
+	},
+	// UpdateBoard may answer 204 with no board (x-fizzy-no-content-success),
+	// so its typed method's result is optional: the nil *generated.Board is
+	// returned as is, for responseBody's no-value check to see.
+	"UpdateBoard": func(ctx context.Context, account *fizzy.AccountClient, p map[string]any, body map[string]any) (any, *fizzy.Response, error) {
+		req, err := typedBody(body, new(generated.UpdateBoardRequest))
+		if err != nil {
+			return nil, nil, err
+		}
+		return account.Boards().Update(ctx, paramStr(p["boardId"]), req.(*generated.UpdateBoardRequest))
 	},
 }
 
@@ -980,7 +1078,18 @@ func executeTyped(ctx context.Context, client *fizzy.Client, tc TestCase, accoun
 	if err != nil {
 		return &ExecResult{resp: resp, err: err}
 	}
-	return &ExecResult{resp: resp, decoded: decoded}
+	return &ExecResult{resp: resp, decoded: decoded, typed: true}
+}
+
+// isAbsent reports whether a typed result is the SDK's "no value": a nil
+// interface, or a nil pointer inside one (a typed method's *T result). A nil
+// slice or map is not absent here: no typed method returns one for "none".
+func isAbsent(v any) bool {
+	if v == nil {
+		return true
+	}
+	rv := reflect.ValueOf(v)
+	return rv.Kind() == reflect.Pointer && rv.IsNil()
 }
 
 // responseBodyAt re-serializes the decoded result to JSON and reads the
@@ -1400,8 +1509,21 @@ func checkAssertion(tc TestCase, a Assertion, result *ExecResult, records []Requ
 		return assertPass
 
 	case "responseBody":
-		if result.decoded == nil {
-			fmt.Printf("    ASSERT FAIL [responseBody]: no decoded result (err=%v)\n", result.err)
+		if !result.typed {
+			fmt.Printf("    ASSERT FAIL [responseBody]: no typed result (err=%v)\n", result.err)
+			return assertFail
+		}
+		// No path: the whole result. Expected null passes only when the SDK
+		// returned no value, not a zero-valued model that re-encodes as {}.
+		if a.Path == "" && a.Expected == nil {
+			if !isAbsent(result.decoded) {
+				fmt.Printf("    ASSERT FAIL [responseBody]: expected no value, got %T %+v\n", result.decoded, result.decoded)
+				return assertFail
+			}
+			return assertPass
+		}
+		if isAbsent(result.decoded) {
+			fmt.Printf("    ASSERT FAIL [responseBody]: %q expected %v, but the SDK returned no value\n", a.Path, a.Expected)
 			return assertFail
 		}
 		actual, err := responseBodyAt(result.decoded, a.Path)
@@ -1501,9 +1623,21 @@ func checkAssertion(tc TestCase, a Assertion, result *ExecResult, records []Requ
 			fmt.Printf("    ASSERT FAIL [requestBodyField]: could not parse request body: %v\n", err)
 			return assertFail
 		}
-		if _, ok := bodyMap[expected]; !ok {
+		got, ok := bodyMap[expected]
+		if !ok {
 			fmt.Printf("    ASSERT FAIL [requestBodyField]: field %q not found in request body (keys: %v)\n", expected, mapKeys(bodyMap))
 			return assertFail
+		}
+		if a.Value != nil {
+			var want any
+			if err := json.Unmarshal(a.Value, &want); err != nil {
+				fmt.Printf("    ASSERT FAIL [requestBodyField]: value %s is not JSON: %v\n", a.Value, err)
+				return assertFail
+			}
+			if !reflect.DeepEqual(normalizeNumbers(want), normalizeNumbers(got)) {
+				fmt.Printf("    ASSERT FAIL [requestBodyField]: field %q is %#v, expected %s\n", expected, got, a.Value)
+				return assertFail
+			}
 		}
 		return assertPass
 

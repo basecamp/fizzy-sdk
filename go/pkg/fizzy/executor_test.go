@@ -101,7 +101,7 @@ func TestExecutor_IdempotentWrites503_AreOneExecute(t *testing.T) {
 
 	_, _, err := account.Boards().Update(context.Background(), "7", &generated.UpdateBoardRequest{})
 	asError(t, err)
-	_, err = account.Boards().Publish(context.Background(), "7")
+	_, _, err = account.Boards().Publish(context.Background(), "7")
 	asError(t, err)
 	if n := f.count(); n != 2 {
 		t.Fatalf("PUT and idempotent POST answered 503: %d executes, want 2", n)

@@ -18,7 +18,8 @@ import kotlinx.serialization.json.JsonElement
 interface ReactionsApi {
     /**
      * listForComment operation
-     * @param cardNumber The card number
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param commentId The comment ID
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
@@ -27,7 +28,8 @@ interface ReactionsApi {
 
     /**
      * createForComment operation
-     * @param cardNumber The card number
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param commentId The comment ID
      * @param body Request body
      * @param requestOptions Per-call options carried to the transport on every request this call makes
@@ -37,7 +39,8 @@ interface ReactionsApi {
 
     /**
      * deleteForComment operation
-     * @param cardNumber The card number
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param commentId The comment ID
      * @param reactionId The reaction ID
      * @param requestOptions Per-call options carried to the transport on every request this call makes
@@ -47,7 +50,8 @@ interface ReactionsApi {
 
     /**
      * listForCard operation
-     * @param cardNumber The card number
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
     suspend fun listForCard(cardNumber: Long, requestOptions: RequestOptions = RequestOptions.Default): List<Reaction> =
@@ -55,7 +59,8 @@ interface ReactionsApi {
 
     /**
      * createForCard operation
-     * @param cardNumber The card number
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param body Request body
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
@@ -64,7 +69,8 @@ interface ReactionsApi {
 
     /**
      * deleteForCard operation
-     * @param cardNumber The card number
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param reactionId The reaction ID
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
@@ -81,7 +87,8 @@ class ReactionsService(client: AccountClient) : BaseService(client), ReactionsAp
 
     /**
      * listForComment operation
-     * @param cardNumber The card number
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param commentId The comment ID
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
@@ -103,7 +110,8 @@ class ReactionsService(client: AccountClient) : BaseService(client), ReactionsAp
 
     /**
      * createForComment operation
-     * @param cardNumber The card number
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param commentId The comment ID
      * @param body Request body
      * @param requestOptions Per-call options carried to the transport on every request this call makes
@@ -128,7 +136,8 @@ class ReactionsService(client: AccountClient) : BaseService(client), ReactionsAp
 
     /**
      * deleteForComment operation
-     * @param cardNumber The card number
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param commentId The comment ID
      * @param reactionId The reaction ID
      * @param requestOptions Per-call options carried to the transport on every request this call makes
@@ -149,7 +158,8 @@ class ReactionsService(client: AccountClient) : BaseService(client), ReactionsAp
 
     /**
      * listForCard operation
-     * @param cardNumber The card number
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
     override suspend fun listForCard(cardNumber: Long, requestOptions: RequestOptions): List<Reaction> {
@@ -170,7 +180,8 @@ class ReactionsService(client: AccountClient) : BaseService(client), ReactionsAp
 
     /**
      * createForCard operation
-     * @param cardNumber The card number
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param body Request body
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
@@ -194,7 +205,8 @@ class ReactionsService(client: AccountClient) : BaseService(client), ReactionsAp
 
     /**
      * deleteForCard operation
-     * @param cardNumber The card number
+     * @param cardNumber A card's number: the one shown on it, sequential within the account. Fizzy
+stores it as a 64-bit integer.
      * @param reactionId The reaction ID
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */

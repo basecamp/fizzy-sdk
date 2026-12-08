@@ -83,9 +83,9 @@ pub struct ResourceParam {
 /// A label's value, in the type the generated service method takes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ParamValue {
-    /// An `int32` label, such as a card number.
+    /// An `int32` label.
     Int32(i32),
-    /// Any other integer label.
+    /// Any other integer label, such as a card number.
     Int64(i64),
     /// A Fizzy record id: 25 characters of `[0-9a-z]`.
     Id(String),
@@ -123,10 +123,10 @@ impl ParamValue {
 pub(crate) enum Label {
     /// A Fizzy id.
     Id(&'static str),
-    /// An `int32` integer, 1 to 2^31 - 1.
-    Int32(&'static str),
-    /// Any other integer, 1 to the bound.
+    /// An `int32` integer, 1 to 2^31 - 1. No route has one today.
     #[allow(dead_code)]
+    Int32(&'static str),
+    /// Any other integer, 1 to the bound: a card number's is 2^63 - 1.
     Int64(&'static str, i64),
 }
 
@@ -183,7 +183,7 @@ impl AccountClient {
     /// let url = "https://app.fizzy.do/1234567/cards/42";
     /// if let ResolvedUrl::Resource(card) = account.resolve_url(url, &[])? {
     ///     assert_eq!(card.kind, ResourceKind::Card);
-    ///     assert_eq!(card.param("cardNumber").and_then(|v| v.as_i32()), Some(42));
+    ///     assert_eq!(card.param("cardNumber").and_then(|v| v.as_i64()), Some(42));
     /// }
     /// # Ok(())
     /// # }

@@ -122,11 +122,18 @@ async fn run_case(case: &TestCase) -> Result<(), String> {
             base_url: "",
         });
     }
-    let server = MockServer::start(&case.mock_responses, case.link_origin()).await?;
-    let base_url = server.base_url().to_string();
+    let routed = case.routes_development_hosts();
+    let server = MockServer::start(&case.mock_responses, case.link_origin(), routed).await?;
+    let mock_url = server.base_url().to_string();
     let (outcome, refused_requests) =
-        operations::execute(case, &base_url, server.foreign_url()).await;
+        operations::execute(case, &mock_url, server.foreign_url()).await;
     let recorded = server.shutdown();
+    // The base URL the client was built on: the configured one for a routed case.
+    let base_url = if routed {
+        case.link_origin().to_string()
+    } else {
+        mock_url
+    };
     assertions::check_all(&Run {
         case,
         outcome: &outcome,

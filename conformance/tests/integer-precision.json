@@ -38,5 +38,26 @@
       { "type": "requestPath", "expected": "/999/cards/2147483647" }
     ],
     "tags": ["integer-precision"]
+  },
+  {
+    "name": "Card number above int32 in path and body",
+    "description": "Card numbers are 64-bit (Fizzy stores them as bigint). A number past int32's range, still within 2^53-1 so JavaScript numbers carry it exactly, must reach the URL verbatim and decode from the response without overflow.",
+    "operation": "GetCard",
+    "method": "GET",
+    "path": "/{accountId}/cards/{cardNumber}",
+    "pathParams": { "accountId": "999", "cardNumber": 4294967297 },
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": { "Content-Type": "application/json" },
+        "body": { "id": "1", "number": 4294967297, "title": "Wide Card", "status": "published", "has_attachments": false, "closed": false, "postponed": false, "golden": false, "created_at": "2026-01-01T00:00:00Z", "url": "https://fizzy.do/999/cards/4294967297" }
+      }
+    ],
+    "assertions": [
+      { "type": "noError" },
+      { "type": "requestPath", "expected": "/999/cards/4294967297" },
+      { "type": "responseBody", "path": "number", "expected": 4294967297 }
+    ],
+    "tags": ["integer-precision"]
   }
 ]

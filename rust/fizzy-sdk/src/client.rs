@@ -35,7 +35,7 @@ use crate::operation::{DEFAULT_RETRY_ON, Operation, RetryPolicy};
 use crate::pagination::Page;
 use crate::request_options::{CachePolicy, Carried, RequestOptions};
 use crate::route::Route;
-use crate::security::{is_localhost, is_same_origin, require_secure_endpoint};
+use crate::security::{is_localhost, is_same_origin, require_secure_endpoint_allowing};
 use crate::version::default_user_agent;
 
 /// How long the shipped HTTP client gives an answer to arrive.
@@ -96,6 +96,10 @@ pub(crate) struct Shared {
     /// The app's request executor: every API request goes through it once, and none of
     /// the above but the hooks, the base URL, the user agent and the caps is used.
     pub(crate) executor: Option<Arc<dyn RequestExecutor>>,
+    /// The hosts that may use plain HTTP besides localhost, normalized
+    /// ([`ClientBuilder::development_http_hosts`]). An HTTPS exemption only: every
+    /// same-origin check applies to them unchanged.
+    pub(crate) development_http_hosts: Vec<String>,
 }
 
 /// A client scoped to one account: every path it sends starts with the account id. Made
@@ -346,6 +350,7 @@ pub struct ClientBuilder {
     cache: Option<Arc<dyn ResponseCache>>,
     pub(crate) hooks: Arc<dyn Hooks>,
     executor: Option<Arc<dyn RequestExecutor>>,
+    development_http_hosts: Vec<String>,
 }
 
 impl ClientBuilder {
@@ -367,6 +372,7 @@ impl ClientBuilder {
             cache: None,
             hooks: Arc::new(NoopHooks),
             executor: None,
+            development_http_hosts: Vec::new(),
         }
     }
 
@@ -489,13 +495,43 @@ impl ClientBuilder {
         self
     }
 
+    /// Hosts that may use plain `http`, as localhost may: for an app, CLI or MCP server
+    /// talking to a Fizzy on the LAN or a self-hosted development box that no localhost form
+    /// covers, say `http://fizzy.10.0.1.1.nip.io:3006`. **Set it only in debug builds**, the
+    /// way Apple's ATS `NSExceptionDomains` or Android's `network_security_config`
+    /// `cleartextTrafficPermitted` is.
+    ///
+    /// Each entry is a bare host — a name or an IPv4 address — with no scheme, port, path,
+    /// userinfo or wildcard; [`ClientBuilder::build`] refuses a malformed one with `usage`.
+    /// A host matches exactly, case-insensitively, at any port: listing `a.test` does not
+    /// admit `x.a.test`. A listed host may then be the base URL over plain `http`, and so
+    /// may an absolute URL, a redirect or a pagination `Link` on that base URL's own origin.
+    ///
+    /// It exempts those hosts from HTTPS only, never from the same-origin rule: an absolute
+    /// URL, a redirect, a pagination `Link` or a credential still goes only to the base URL's
+    /// origin, and listing a second host does not let a request reach it. An `https` base
+    /// never follows anything down to a listed `http` host. Each call replaces the list; the
+    /// default is empty. Code only: nothing reads it from the environment or a config file.
+    /// [`MagicLinkFlow::from_builder`](crate::MagicLinkFlow::from_builder) over this builder
+    /// signs in to such a host under the same rule.
+    pub fn development_http_hosts<I, S>(mut self, hosts: I) -> ClientBuilder
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.development_http_hosts = hosts.into_iter().map(Into::into).collect();
+        self
+    }
+
     /// Builds the client, refusing a base URL that would carry credentials over plain HTTP
-    /// anywhere but this machine.
+    /// anywhere but this machine or a listed development host, and a malformed development
+    /// host.
     pub fn build(mut self) -> Result<Client, Error> {
         if let Some(executor) = self.executor.take() {
             return self.build_on_executor(executor);
         }
-        let base_url = parse_base_url(&self.config.base_url)?;
+        let development_http_hosts = development_hosts(&self.development_http_hosts)?;
+        let base_url = parse_base_url(&self.config.base_url, &development_http_hosts)?;
         let auth = self
             .auth
             .ok_or_else(|| Error::usage("a token provider or auth strategy is required"))?;
@@ -536,6 +572,7 @@ impl ClientBuilder {
             cache,
             hooks: self.hooks,
             executor: None,
+            development_http_hosts,
         };
         Ok(Client {
             shared: Arc::new(shared),
@@ -559,7 +596,8 @@ impl ClientBuilder {
                 "a client with a request executor takes no response cache: config.cache_enabled turns on the default executor's cache; leave it off beside an executor",
             ));
         }
-        let base_url = parse_base_url(&self.config.base_url)?;
+        let development_http_hosts = development_hosts(&self.development_http_hosts)?;
+        let base_url = parse_base_url(&self.config.base_url, &development_http_hosts)?;
         if self.max_pages == 0 {
             return Err(Error::usage("max pages must be greater than zero"));
         }
@@ -585,6 +623,7 @@ impl ClientBuilder {
             cache: None,
             hooks: self.hooks,
             executor: Some(executor),
+            development_http_hosts,
         };
         Ok(Client {
             shared: Arc::new(shared),
@@ -700,6 +739,7 @@ impl Client {
             cache: shared.cache.clone(),
             hooks: Arc::new(NoopHooks),
             executor: None,
+            development_http_hosts: shared.development_http_hosts.clone(),
         };
         Some(DefaultExecutor {
             client: Client {
@@ -765,6 +805,22 @@ impl Client {
     /// Sends an operation and decodes its JSON body.
     pub async fn send<T: DeserializeOwned>(&self, operation: Operation) -> Result<T, Error> {
         self.execute(operation).await?.json()
+    }
+
+    /// Sends an operation that may also succeed with no content, and decodes its JSON body
+    /// when there is one: `Some` on a 2xx with a body, `None` on a 204. Anything else that
+    /// does not decode (a 200 with an empty body included) is the error [`Self::send`]
+    /// gives, never an empty value.
+    pub async fn send_optional<T: DeserializeOwned>(
+        &self,
+        operation: Operation,
+    ) -> Result<Option<T>, Error> {
+        let response = self.execute(operation).await?;
+        if response.status == StatusCode::NO_CONTENT {
+            Ok(None)
+        } else {
+            response.json().map(Some)
+        }
     }
 
     /// Sends an operation whose answer carries no body worth reading.
@@ -1031,7 +1087,7 @@ impl Client {
             skip_auth,
             retry_policy,
         } = request;
-        require_secure_endpoint(&url)?;
+        require_secure_endpoint_allowing(&url, &self.shared.development_http_hosts)?;
         if !url.username().is_empty() || url.password().is_some() {
             return Err(Error::usage(format!(
                 "{} names a URL carrying credentials; use an access token or a session token",
@@ -1040,7 +1096,9 @@ impl Client {
         }
         // The stack authenticates what it sends: a URL an executor moved off the API origin
         // is refused before any credential is read. A localhost target is exempt, as it is
-        // in basecamp-sdk, so a loopback test server is reachable.
+        // in basecamp-sdk, so a loopback test server is reachable. A listed development host
+        // gets no such waiver: it is exempt from HTTPS only, so a request to one reaches past
+        // here only when it is the base URL's own origin.
         if !is_localhost(&url) && !is_same_origin(&url, &self.shared.base_url) {
             return Err(Error::usage(format!(
                 "refusing to attach credentials to a different origin than the base URL: {}",
@@ -1379,7 +1437,7 @@ impl Client {
         if !operation.query.is_empty() {
             url.query_pairs_mut().extend_pairs(&operation.query);
         }
-        require_secure_endpoint(&url)?;
+        require_secure_endpoint_allowing(&url, &self.shared.development_http_hosts)?;
         if !url.username().is_empty() || url.password().is_some() {
             return Err(Error::usage(format!(
                 "{} names a URL carrying credentials; use an access token or a session token",
@@ -1570,7 +1628,10 @@ impl Client {
             match redirect_target(&url, &response) {
                 None => return Ok((url, response, cache_only, hops > 0)),
                 Some(next) => {
-                    require_secure_endpoint(&next)?;
+                    // A listed development host passes this, but only the same-origin
+                    // check below decides where a hop may go: an https base never follows
+                    // a redirect down to one.
+                    require_secure_endpoint_allowing(&next, &self.shared.development_http_hosts)?;
                     if !next.username().is_empty() || next.password().is_some() {
                         return Err(Error::usage(format!(
                             "{} redirected to a URL carrying credentials",
@@ -2151,10 +2212,18 @@ fn redirected(
     Ok(request)
 }
 
-fn parse_base_url(base_url: &str) -> Result<Url, Error> {
+/// The builder's development hosts, each normalized, or the first malformed one's `usage`.
+fn development_hosts(entries: &[String]) -> Result<Vec<String>, Error> {
+    entries
+        .iter()
+        .map(|entry| crate::security::development_host(entry))
+        .collect()
+}
+
+fn parse_base_url(base_url: &str, development_hosts: &[String]) -> Result<Url, Error> {
     let mut url = Url::parse(base_url)
         .map_err(|error| Error::usage(format!("base URL {base_url}: {error}")))?;
-    require_secure_endpoint(&url)?;
+    require_secure_endpoint_allowing(&url, development_hosts)?;
     if !url.username().is_empty() || url.password().is_some() {
         return Err(Error::usage(
             "base URL must not carry credentials; use an access token or a session token",
@@ -2591,16 +2660,19 @@ mod tests {
 
     #[test]
     fn base_url_must_be_https_or_local() {
-        assert!(parse_base_url("https://fizzy.do").is_ok());
-        assert!(parse_base_url("http://127.0.0.1:3000").is_ok());
+        assert!(parse_base_url("https://fizzy.do", &[]).is_ok());
+        assert!(parse_base_url("http://127.0.0.1:3000", &[]).is_ok());
         assert_eq!(
-            parse_base_url("http://evil.example.com")
+            parse_base_url("http://evil.example.com", &[])
                 .unwrap_err()
                 .code(),
             ErrorCode::Usage
         );
+        let listed = ["fizzy.10.0.1.1.nip.io".to_string()];
+        assert!(parse_base_url("http://fizzy.10.0.1.1.nip.io:3006", &listed).is_ok());
+        assert!(parse_base_url("http://evil.example.com", &listed).is_err());
         assert_eq!(
-            parse_base_url("https://user:secret@fizzy.do")
+            parse_base_url("https://user:secret@fizzy.do", &[])
                 .unwrap_err()
                 .code(),
             ErrorCode::Usage

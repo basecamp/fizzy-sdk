@@ -15,9 +15,9 @@ let fizzyTargets: [(name: String, sources: [String], dependencies: [String])] = 
             "HTTP/ETagCache.swift", "HTTP/HTTPClient.swift", "HTTP/RequestExecutor.swift",
             "HTTP/Transport.swift", "JSONValue.swift", "Pagination.swift", "PathParams.swift",
             "RequestOptions.swift", "Resilience/Bulkhead.swift", "Resilience/CircuitBreaker.swift",
-            "Resilience/RateLimiter.swift", "Resilience/ResilienceConfig.swift",
-            "Services/BaseService.swift", "TokenProvider.swift", "Webhooks/Verify.swift",
-            "WireInstant.swift", "WireKey.swift",
+            "Resilience/RateLimiter.swift", "Resilience/ResilienceConfig.swift", "ResolveURL.swift",
+            "ResourceRoutes.generated.swift", "Services/BaseService.swift", "TokenProvider.swift",
+            "Webhooks/Verify.swift", "WireInstant.swift", "WireKey.swift",
         ],
         []
     ),

@@ -74,6 +74,62 @@ open class BaseService: @unchecked Sendable {
         }
     }
 
+    /// Executes an API request whose success is either a decoded response or
+    /// 204 No Content with no body: the operations the spec marks
+    /// `x-fizzy-no-content-success` (UpdateBoard, when the update removes the
+    /// caller's own access to the board).
+    ///
+    /// Returns nil on a 204, and decodes every other success as `request`
+    /// does, so an empty 200 is still a decoding error rather than a silent
+    /// nil. Hooks and error mapping are `request`'s.
+    ///
+    /// - Parameters:
+    ///   - info: Operation metadata for hooks.
+    ///   - method: HTTP method.
+    ///   - path: URL path relative to the base.
+    ///   - body: Optional encodable request body.
+    ///   - retryConfig: Optional per-operation retry configuration.
+    ///   - requestOptions: The call's per-call options, carried to the
+    ///     transport on every request the call makes.
+    /// - Returns: The decoded response, or nil when the server answered 204.
+    public func requestOptional<T: Decodable & Sendable>(
+        _ info: OperationInfo,
+        method: String,
+        path: String,
+        body: (any Encodable & Sendable)? = nil,
+        contentType: String? = nil,
+        retryConfig: RetryConfig? = nil,
+        requestOptions: RequestOptions = .init()
+    ) async throws -> T? {
+        let startTime = CFAbsoluteTimeGetCurrent()
+
+        safeInvokeHooks { $0.onOperationStart(info) }
+
+        do {
+            let bodyData: Data?
+            if contentType != nil {
+                bodyData = body as? Data
+            } else {
+                bodyData = try body.map { try Self.encoder.encode($0) }
+            }
+            let url = accountClient.baseURL + path
+
+            let (data, response) = try await send(
+                info, method: method, url: url, body: bodyData, contentType: contentType,
+                retryConfig: retryConfig, requestOptions: requestOptions)
+
+            let durationMs = millisSince(startTime)
+
+            let decoded: T? = response.statusCode == 204 ? nil : try Self.decoder.decode(T.self, from: data)
+            safeInvokeHooks { $0.onOperationEnd(info, result: OperationResult(durationMs: durationMs)) }
+            return decoded
+        } catch {
+            let durationMs = millisSince(startTime)
+            safeInvokeHooks { $0.onOperationEnd(info, result: OperationResult(durationMs: durationMs, error: error)) }
+            throw error
+        }
+    }
+
     /// Executes an API request that returns no response body (e.g., DELETE, PUT status changes).
     ///
     /// - Parameters:

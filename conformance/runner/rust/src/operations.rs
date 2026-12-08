@@ -7,7 +7,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use fizzy_sdk::http::Method;
-use fizzy_sdk::models::{CreateBoardRequestContent, CreateDirectUploadRequestContent};
+use fizzy_sdk::models::{
+    CreateBoardRequestContent, CreateDirectUploadRequestContent, UpdateBoardRequestContent,
+};
 use fizzy_sdk::routes::{Pagination, Route};
 use fizzy_sdk::{
     AccountClient, CachePolicy, Client, ClientBuilder, Config, Error, Page, RequestOptions,
@@ -16,7 +18,7 @@ use fizzy_sdk::{
 use serde_json::Value;
 
 use crate::fixtures::{CachePolicyCase, TestCase};
-use crate::transport::{Intercept, Probe};
+use crate::transport::{Intercept, Probe, Routing};
 
 pub type SdkError = Error;
 
@@ -41,6 +43,10 @@ pub enum Outcome {
     /// The result a generated service method decoded, re-serialized to JSON: what a
     /// `responseBody` assertion reads, so a decoder that drops or rewrites a value fails.
     Decoded(Value),
+    /// A generated service method whose result is optional returned none (`Option::None`):
+    /// distinct from a decoded `null`, so only an SDK that really returned no value passes a
+    /// `responseBody` asking for none.
+    Absent,
     /// A client built without a request, for the construction-failure cases.
     Client,
 }
@@ -52,7 +58,7 @@ impl Outcome {
             | Outcome::Items(body)
             | Outcome::Page { items: body, .. }
             | Outcome::Decoded(body) => Some(body),
-            Outcome::Client => None,
+            Outcome::Absent | Outcome::Client => None,
         }
     }
 }
@@ -101,13 +107,15 @@ fn page_read_route(case: &TestCase) -> Option<&'static Route> {
 /// method in [`typed_read`]. A `responseBody` case naming any other is refused at
 /// validation, by name: the raw verbs answer the wire body, which would pass a case the
 /// SDK's decoder fails.
-const TYPED_READS: [&str; 6] = [
+const TYPED_READS: [&str; 8] = [
     "CreateDirectUpload",
     "GetAccountExport",
     "GetCard",
     "GetJoinCode",
     "GetNotificationSettings",
     "GetUser",
+    "PublishBoard",
+    "UpdateBoard",
 ];
 
 /// A case must agree with the generated route it names: same method, same path template
@@ -173,13 +181,29 @@ fn method(case: &TestCase) -> Result<Method, String> {
 /// The client and the count of requests its transport refused to send off the mock server.
 /// `configOverrides.auth` picks the strategy over the one test token: the SDK's
 /// `CookieAuth` (`Cookie: session_token=test-token`) for `cookie`, bearer otherwise.
+/// A development-host case's transport also routes its configured origin and its other listed
+/// hosts to `routed_to`, the mock's API origin.
 fn build_client(
     case: &TestCase,
     base_url: &str,
     reachable: &[&str],
+    routed_to: Option<&str>,
 ) -> Result<(Client, Arc<Mutex<usize>>), Error> {
-    let (transport, foreign) = Intercept::new(reachable)?;
-    let builder = ClientBuilder::new(Config::default().with_base_url(base_url));
+    let hosts = &case.config_overrides.development_http_hosts;
+    let (transport, foreign) = match routed_to {
+        Some(mock) => {
+            let parse = |url: &str| {
+                url::Url::parse(url).map_err(|error| Error::usage(format!("{url}: {error}")))
+            };
+            Intercept::routed(
+                reachable,
+                Routing::new(parse(base_url)?, hosts, parse(mock)?),
+            )?
+        }
+        None => Intercept::new(reachable)?,
+    };
+    let builder = ClientBuilder::new(Config::default().with_base_url(base_url))
+        .development_http_hosts(hosts.iter().cloned());
     let mut builder = match case.config_overrides.auth.as_deref() {
         Some("cookie") => builder.session_token(TOKEN),
         _ => builder.token_provider(StaticTokenProvider::new(TOKEN)),
@@ -200,7 +224,7 @@ fn build_client(
 /// Builds the client the case configures and reports whether that succeeded, for the
 /// cases that never reach a server.
 pub fn construct_client(case: &TestCase) -> Result<Outcome, Error> {
-    build_client(case, case.link_origin(), &[]).map(|_| Outcome::Client)
+    build_client(case, case.link_origin(), &[], None).map(|_| Outcome::Client)
 }
 
 /// Runs the case against the mock server through the raw verbs, the way the Go,
@@ -215,7 +239,19 @@ pub async fn execute(
     base_url: &str,
     foreign_url: &str,
 ) -> (Result<Outcome, Error>, usize) {
-    let (client, foreign) = match build_client(case, base_url, &[base_url, foreign_url]) {
+    // A development-host case runs on its configured base URL, routed to the mock; every
+    // other case on the mock's own loopback URL.
+    let built = if case.routes_development_hosts() {
+        build_client(
+            case,
+            case.link_origin(),
+            &[base_url, foreign_url],
+            Some(base_url),
+        )
+    } else {
+        build_client(case, base_url, &[base_url, foreign_url], None)
+    };
+    let (client, foreign) = match built {
         Ok(built) => built,
         Err(error) => return (Err(error), 0),
     };
@@ -525,8 +561,8 @@ async fn typed_read(client: &Client, case: &TestCase) -> Result<Outcome, Error> 
         "GetCard" => {
             let number = param("cardNumber")?;
             let number = number
-                .parse::<i32>()
-                .map_err(|_| Error::usage(format!("cardNumber {number:?} is not an i32")))?;
+                .parse::<i64>()
+                .map_err(|_| Error::usage(format!("cardNumber {number:?} is not an i64")))?;
             serde_json::to_value(account.cards().get(number).await?)
         }
         "GetUser" => serde_json::to_value(account.users().get(&param("userId")?).await?),
@@ -543,6 +579,15 @@ async fn typed_read(client: &Client, case: &TestCase) -> Result<Outcome, Error> 
                     .map_err(|error| Error::usage(format!("requestBody: {error}")))?;
             serde_json::to_value(account.uploads().create_direct_upload(&body).await?)
         }
+        "PublishBoard" => serde_json::to_value(account.boards().publish(&param("boardId")?).await?),
+        // The optional result: a 204 is `None`, which only `Outcome::Absent` stands for.
+        "UpdateBoard" => {
+            let body: UpdateBoardRequestContent = typed_body(case)?;
+            match account.boards().update(&param("boardId")?, &body).await? {
+                Some(board) => serde_json::to_value(board),
+                None => return Ok(Outcome::Absent),
+            }
+        }
         other => return Err(Error::usage(format!("no typed dispatch for {other}"))),
     };
     decoded.map(Outcome::Decoded).map_err(|error| {
@@ -550,6 +595,29 @@ async fn typed_read(client: &Client, case: &TestCase) -> Result<Outcome, Error> 
             "could not re-serialize the decoded result: {error}"
         ))
     })
+}
+
+/// The case's `requestBody` as the operation's typed request. It must survive the round
+/// trip whole: a key the typed request drops or rewrites (`false` read as unset, an unknown
+/// member) is refused here rather than sent as a different request than the fixture wrote.
+fn typed_body<T: serde::de::DeserializeOwned + serde::Serialize>(
+    case: &TestCase,
+) -> Result<T, Error> {
+    let given = case
+        .request_body
+        .clone()
+        .ok_or_else(|| Error::usage("a typed write needs a requestBody"))?;
+    let body: T = serde_json::from_value(given.clone())
+        .map_err(|error| Error::usage(format!("requestBody: {error}")))?;
+    let sent = serde_json::to_value(&body)
+        .map_err(|error| Error::usage(format!("requestBody: {error}")))?;
+    if sent == given {
+        Ok(body)
+    } else {
+        Err(Error::usage(format!(
+            "requestBody {given} does not map onto the typed request, which sends {sent}"
+        )))
+    }
 }
 
 /// A write with no body — `CloseCard`, `MarkCardRead` — sent as the raw verbs cannot:

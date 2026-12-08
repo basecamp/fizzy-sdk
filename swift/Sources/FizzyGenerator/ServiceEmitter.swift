@@ -145,6 +145,9 @@ private func appendProtocolMembers(
     }
     let signature = "func \(methodName)(\(required.joined(separator: ", "))) async throws\(returnClause)"
 
+    if !pageSibling {
+        requirements.append(contentsOf: noContentDoc(op))
+    }
     requirements.append("    \(signature)")
 
     // The error names the exact requirement, so a fake written against the
@@ -297,6 +300,10 @@ private func emitMethod(
         lines.append("    /// the one these path parameters build, or that is not an absolute URL on")
         lines.append("    /// the configured base URL's origin, fails with `FizzyError.usage` before")
         lines.append("    /// any request is sent.")
+    }
+
+    if !pageSibling {
+        lines.append(contentsOf: noContentDoc(op))
     }
 
     // Method signature
@@ -452,7 +459,9 @@ private func emitMethod(
         lines.append("            requestOptions: requestOptions")
         lines.append("        )")
     } else {
-        lines.append("        return try await request(")
+        // An operation that may answer 204 goes through requestOptional,
+        // which returns nil for it instead of decoding the empty body.
+        lines.append("        return try await \(op.noContentWhen != nil ? "requestOptional" : "request")(")
         lines.append("            OperationInfo(\(opInfoStr)),")
         lines.append("            method: \"\(op.httpMethod)\",")
         if hasQueryItems {
@@ -563,6 +572,46 @@ func requestTypeNameForSchema(_ schemaRef: String?) -> String {
 }
 
 private func buildReturnType(_ op: ParsedOperation, serviceName: String, schemas: [String: Any]) -> String {
+    let type = buildSuccessType(op, serviceName: serviceName, schemas: schemas)
+    // x-fizzy-no-content-success: present on a 200, absent on a 204.
+    // noContentSuccessProblems refuses the extension on a Void or list result.
+    return op.noContentWhen != nil && type != "Void" ? type + "?" : type
+}
+
+/// The doc comment of an operation carrying `x-fizzy-no-content-success`,
+/// naming when it returns nil; none for any other operation, so their output
+/// is unchanged.
+private func noContentDoc(_ op: ParsedOperation) -> [String] {
+    guard let when = op.noContentWhen else { return [] }
+    let noun = op.resourceType.replacingOccurrences(of: "_", with: " ")
+    return [
+        "    /// Returns no \(noun) (`nil`) when \(when).",
+        "    /// Fizzy answers that success with 204 No Content and no body.",
+    ]
+}
+
+/// Every reason the `x-fizzy-no-content-success` extension cannot be honored,
+/// as messages naming the operation. It makes a single decoded result
+/// optional, so it is refused on an operation with no result, a list, or a
+/// paginated walk, and when it carries no `when` for the doc comment. The
+/// generator runs this before it removes or renders anything.
+func noContentSuccessProblems(_ operations: [ParsedOperation]) -> [String] {
+    operations.sorted { $0.operationId < $1.operationId }.compactMap { op in
+        guard let when = op.noContentWhen else { return nil }
+        if when.isEmpty {
+            return "\(op.operationId): x-fizzy-no-content-success needs a non-empty string `when`"
+        }
+        if op.returnsVoid {
+            return "\(op.operationId): x-fizzy-no-content-success on an operation with no response body; it already returns nothing"
+        }
+        if op.returnsArray || op.hasPagination {
+            return "\(op.operationId): x-fizzy-no-content-success on a list or paginated operation; only a single result can be optional"
+        }
+        return nil
+    }
+}
+
+private func buildSuccessType(_ op: ParsedOperation, serviceName: String, schemas: [String: Any]) -> String {
     if op.returnsVoid { return "Void" }
 
     if let responseRef = op.responseSchemaRef {

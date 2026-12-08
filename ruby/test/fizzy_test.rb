@@ -352,7 +352,7 @@ end
 class FizzyConfigTest < Minitest::Test
   def test_default_config
     config = Fizzy::Config.new
-    assert_equal "https://fizzy.do", config.base_url
+    assert_equal "https://app.fizzy.do", config.base_url
     assert_equal 30, config.timeout
     assert_equal 3, config.max_retries
   end

@@ -19,11 +19,11 @@ struct CachePolicyTests {
 
     static let cacheOnly = RequestOptions().with(CachePolicy.Key.self, .cacheOnly)
     static let networkOnly = RequestOptions().with(CachePolicy.Key.self, .networkOnly)
-    static let listURL = "https://fizzy.do/999/boards.json"
+    static let listURL = "https://app.fizzy.do/999/boards.json"
     static let getBoard = OperationInfo(service: "Boards", operation: "GetBoard", resourceType: "board", isMutation: false)
 
     static func board(_ id: String, name: String = "B") -> String {
-        #"{"id": "\#(id)", "name": "\#(name)", "all_access": true, "created_at": "2026-01-01T00:00:00Z", "url": "https://fizzy.do/999/boards/\#(id)"}"#
+        #"{"id": "\#(id)", "name": "\#(name)", "all_access": true, "created_at": "2026-01-01T00:00:00Z", "url": "https://app.fizzy.do/999/boards/\#(id)"}"#
     }
 
     static func list(_ ids: [String]) -> Data { Data("[\(ids.map { board($0) }.joined(separator: ","))]".utf8) }
@@ -260,11 +260,11 @@ struct CachePolicyTests {
     func bearerAndCookieNeverShare() {
         // The key is over name and value, so the same credential string under
         // two names gives two keys.
-        var bearer = URLRequest(url: URL(string: "https://fizzy.do/999/boards/1")!)
+        var bearer = URLRequest(url: URL(string: "https://app.fizzy.do/999/boards/1")!)
         bearer.setValue("same", forHTTPHeaderField: "Authorization")
-        var cookie = URLRequest(url: URL(string: "https://fizzy.do/999/boards/1")!)
+        var cookie = URLRequest(url: URL(string: "https://app.fizzy.do/999/boards/1")!)
         cookie.setValue("same", forHTTPHeaderField: "Cookie")
-        let url = "https://fizzy.do/999/boards/1"
+        let url = "https://app.fizzy.do/999/boards/1"
         #expect(HTTPClient.cacheKey(url: url, credentialsOf: bearer, authHeaderNames: ["authorization"])
                 != HTTPClient.cacheKey(url: url, credentialsOf: cookie, authHeaderNames: ["cookie"]))
         // Both credentials on one request are both in the key.
@@ -460,7 +460,7 @@ struct CachePolicyTests {
 
     static func handed(_ options: RequestOptions, headers: [String: String] = [:]) -> ExecutorRequest {
         ExecutorRequest(
-            operation: getBoard, method: "GET", url: URL(string: "https://fizzy.do/999/boards/1")!,
+            operation: getBoard, method: "GET", url: URL(string: "https://app.fizzy.do/999/boards/1")!,
             headers: ["User-Agent": "test-suite", "Accept": "application/json"].merging(headers) { $1 },
             idempotent: true, requestOptions: options)
     }
@@ -492,7 +492,7 @@ struct CachePolicyTests {
     func aHitAnswersAtTheEntrysURL() async throws {
         let t = Self.revalidating()
         let client = RequestOptionsTests.client(t, enableCache: true)
-        let url = "https://fizzy.do/999/boards/1"
+        let url = "https://app.fizzy.do/999/boards/1"
         _ = try await client.httpClient.performRequest(method: "GET", url: url)
         let (_, hit) = try await client.httpClient.performRequest(method: "GET", url: url, requestOptions: Self.cacheOnly)
         #expect(hit.url?.absoluteString == url)

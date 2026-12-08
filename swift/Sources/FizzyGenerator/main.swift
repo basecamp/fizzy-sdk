@@ -133,6 +133,16 @@ func run() throws {
         exit(1)
     }
 
+    // x-fizzy-no-content-success on an operation whose result cannot be made
+    // optional, also refused before any file is removed.
+    let noContentProblems = noContentSuccessProblems(operations)
+    if !noContentProblems.isEmpty {
+        for problem in noContentProblems {
+            printError("Error: \(problem)\n")
+        }
+        exit(1)
+    }
+
     // Open-enum and nested-instant refusals, also before any file is removed.
     var modelProblems: [String] = []
     for schemaName in entitySchemaNames {

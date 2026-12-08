@@ -114,6 +114,11 @@ class ServiceEmitter(private val api: OpenApiParser) {
         val description = enrichDescription(op.description.lines().first())
         sb.appendLine("    /**")
         sb.appendLine("     * $description")
+        op.noContentSuccessWhen?.let { condition ->
+            val noun = (responseModelType(op) ?: "result").toHumanReadable()
+            sb.appendLine("     *")
+            sb.appendLine("     * Returns no $noun (null) when ${condition.trimEnd().removeSuffix(".")}.")
+        }
         for (p in op.pathParams) {
             sb.appendLine("     * @param ${p.name.snakeToCamelCase()} ${p.description ?: "The ${p.name.toHumanReadable()}"}")
         }
@@ -185,7 +190,9 @@ class ServiceEmitter(private val api: OpenApiParser) {
             val entityType = responseModelType(op) ?: "JsonElement"
             val decodeType = if (op.returnsArray) "List<$entityType>" else entityType
 
-            sb.appendLine("        return request(info, requestOptions, {")
+            // An operation with a second, bodiless success returns null on its 204.
+            val requestFn = if (op.noContentSuccessWhen != null) "requestOrNoContent" else "request"
+            sb.appendLine("        return $requestFn(info, requestOptions, {")
             sb.append(generateHttpCall(op, pathWithQuery))
             sb.appendLine("        }) { body ->")
             sb.appendLine("            json.decodeFromString<$decodeType>(body)")
@@ -427,6 +434,10 @@ class ServiceEmitter(private val api: OpenApiParser) {
         if (op.returnsVoid) return "Unit"
 
         val entityType = responseModelType(op)
+
+        // A second success with no body (x-fizzy-no-content-success): the
+        // model, or null on that 204. The parser admits it only on a single model.
+        if (op.noContentSuccessWhen != null) return "${entityType ?: "JsonElement"}?"
 
         return when {
             entityType != null && op.returnsArray && op.hasPagination -> "ListResult<$entityType>"

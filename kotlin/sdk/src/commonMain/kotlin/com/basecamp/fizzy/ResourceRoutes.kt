@@ -42,7 +42,7 @@ internal val resourceRoutes: List<ResourceRoute> = listOf(
     ),
     ResourceRoute(
         ResourceKind.Card,
-        listOf(ResourceLabel("cardNumber", max = 2147483647L)),
+        listOf(ResourceLabel("cardNumber", max = 9223372036854775807L)),
         listOf("cards/{cardNumber}"),
     ),
     ResourceRoute(
@@ -52,12 +52,12 @@ internal val resourceRoutes: List<ResourceRoute> = listOf(
     ),
     ResourceRoute(
         ResourceKind.Comment,
-        listOf(ResourceLabel("cardNumber", max = 2147483647L), ResourceLabel("commentId", id = true)),
+        listOf(ResourceLabel("cardNumber", max = 9223372036854775807L), ResourceLabel("commentId", id = true)),
         listOf("cards/{cardNumber}/comments/{commentId}"),
     ),
     ResourceRoute(
         ResourceKind.Step,
-        listOf(ResourceLabel("cardNumber", max = 2147483647L), ResourceLabel("stepId", id = true)),
+        listOf(ResourceLabel("cardNumber", max = 9223372036854775807L), ResourceLabel("stepId", id = true)),
         listOf("cards/{cardNumber}/steps/{stepId}"),
     ),
     ResourceRoute(

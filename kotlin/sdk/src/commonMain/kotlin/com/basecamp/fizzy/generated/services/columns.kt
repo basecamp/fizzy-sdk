@@ -43,7 +43,7 @@ interface ColumnsApi {
         throw NotImplementedError("ColumnsApi.get is not faked: override it in your fake")
 
     /**
-     * Updates a column. Send at least one of name or color: the controller expects a `column` object, so an empty body is a 400.
+     * Updates a column. Send at least one of name or color: an empty body is a 400.
      * @param boardId The board ID
      * @param columnId The column ID
      * @param body Request body
@@ -138,7 +138,7 @@ class ColumnsService(client: AccountClient) : BaseService(client), ColumnsApi {
     }
 
     /**
-     * Updates a column. Send at least one of name or color: the controller expects a `column` object, so an empty body is a 400.
+     * Updates a column. Send at least one of name or color: an empty body is a 400.
      * @param boardId The board ID
      * @param columnId The column ID
      * @param body Request body

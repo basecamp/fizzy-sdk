@@ -38,6 +38,16 @@ public func sameOrigin(_ a: URL, _ b: URL) -> Bool {
         && port(a) == port(b)
 }
 
+/// Whether `url` names the base URL's host on another scheme or port: a
+/// request the scripted transport must leave unanswered, so a case can only
+/// pass when the SDK dialed the base origin itself. Every other host is
+/// answered from the queue (a development host that does not resolve, or a
+/// second listed host a Link wrongly led to, which then counts as a request).
+public func isBaseHostOffOrigin(_ url: URL, base: URL) -> Bool {
+    guard let host = url.host?.lowercased(), host == base.host?.lowercased() else { return false }
+    return !sameOrigin(url, base)
+}
+
 /// What a `foreignRequestCount` assertion bounds the foreign origin's requests by.
 public enum ForeignRequestBound: Equatable, Sendable {
     /// `expected`: exactly this many.

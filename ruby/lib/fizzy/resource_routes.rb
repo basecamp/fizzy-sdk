@@ -53,7 +53,7 @@ module Fizzy
         name: "Card",
         operation: "GetCard",
         labels: [
-          { name: "cardNumber", key: :card_number, type: :integer, max: 2_147_483_647 }.freeze
+          { name: "cardNumber", key: :card_number, type: :integer, max: 9_223_372_036_854_775_807 }.freeze
         ].freeze,
         paths: [
           "cards/{cardNumber}"
@@ -76,7 +76,7 @@ module Fizzy
         name: "Comment",
         operation: "GetComment",
         labels: [
-          { name: "cardNumber", key: :card_number, type: :integer, max: 2_147_483_647 }.freeze,
+          { name: "cardNumber", key: :card_number, type: :integer, max: 9_223_372_036_854_775_807 }.freeze,
           { name: "commentId", key: :comment_id, type: :id }.freeze
         ].freeze,
         paths: [
@@ -88,7 +88,7 @@ module Fizzy
         name: "Step",
         operation: "GetStep",
         labels: [
-          { name: "cardNumber", key: :card_number, type: :integer, max: 2_147_483_647 }.freeze,
+          { name: "cardNumber", key: :card_number, type: :integer, max: 9_223_372_036_854_775_807 }.freeze,
           { name: "stepId", key: :step_id, type: :id }.freeze
         ].freeze,
         paths: [

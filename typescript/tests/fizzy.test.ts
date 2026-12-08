@@ -994,6 +994,92 @@ describe("client integration", () => {
     expect(scoped.forAccount).toBeDefined();
   });
 
+  it("sends to Fizzy's API origin, https://app.fizzy.do, when no base URL is given", async () => {
+    const seen: string[] = [];
+    const fetch = async (request: Request) => {
+      seen.push(request.url);
+      return new Response("[]", { status: 200, headers: { "Content-Type": "application/json" } });
+    };
+    await createFizzyClient({ accessToken: "token", accountId: "999", fetch }).boards.list();
+    await createFizzyClient({ accessToken: "token", fetch }).forAccount("456").boards.list();
+    expect(seen).toEqual(["https://app.fizzy.do/999/boards.json", "https://app.fizzy.do/456/boards.json"]);
+  });
+
+  it("forAccount replaces the base URL's account even when accountId names another", async () => {
+    const seen: string[] = [];
+    const fetch = async (request: Request) => {
+      seen.push(request.url);
+      return new Response("[]", { status: 200, headers: { "Content-Type": "application/json" } });
+    };
+    const client = createFizzyClient({ accessToken: "token", accountId: "1", baseUrl: "https://app.fizzy.do/1234567", fetch });
+    expect(client.resolveUrl("https://app.fizzy.do/1234567/cards/7")).toMatchObject({ outcome: "resource" });
+    const scoped = client.forAccount("456");
+    await scoped.boards.list();
+    expect(seen).toEqual(["https://app.fizzy.do/456/boards.json"]);
+    expect(scoped.resolveUrl("https://app.fizzy.do/456/cards/7")).toMatchObject({ outcome: "resource", accountId: "456" });
+  });
+
+  it("forAccount keeps an all-digit mount path that names no account", async () => {
+    const seen: string[] = [];
+    const fetch = async (request: Request) => {
+      seen.push(request.url);
+      return new Response("[]", { status: 200, headers: { "Content-Type": "application/json" } });
+    };
+    const client = createFizzyClient({ accessToken: "token", baseUrl: "https://fizzy.example.com/fizzy/123", fetch });
+    await client.forAccount("456").boards.list();
+    expect(seen).toEqual(["https://fizzy.example.com/fizzy/123/456/boards.json"]);
+  });
+
+  it("forAccount keeps the configured server, never the default host", async () => {
+    const seen: string[] = [];
+    const fetch = async (request: Request) => {
+      seen.push(request.url);
+      return new Response("[]", { status: 200, headers: { "Content-Type": "application/json" } });
+    };
+    const root = createFizzyClient({
+      accessToken: "token",
+      baseUrl: "http://fizzy.10.0.1.1.nip.io:3006/",
+      developmentHttpHosts: ["fizzy.10.0.1.1.nip.io"],
+      fetch,
+    });
+    await root.forAccount("123").boards.list();
+    const scoped = createFizzyClient({
+      accessToken: "token",
+      accountId: "999",
+      baseUrl: "http://fizzy.10.0.1.1.nip.io:3006/999",
+      developmentHttpHosts: ["fizzy.10.0.1.1.nip.io"],
+      fetch,
+    });
+    await scoped.forAccount("456").boards.list();
+    // An account id that spells the host is trimmed from the path alone.
+    const hostLike = createFizzyClient({
+      accessToken: "token",
+      accountId: "localhost",
+      baseUrl: "http://localhost",
+      fetch,
+    });
+    await hostLike.forAccount("789").boards.list();
+    // Scoped by the base URL alone: its account segment is replaced, not kept.
+    const byBaseUrl = createFizzyClient({
+      accessToken: "token",
+      baseUrl: "http://fizzy.10.0.1.1.nip.io:3006/123/",
+      developmentHttpHosts: ["fizzy.10.0.1.1.nip.io"],
+      fetch,
+    });
+    await byBaseUrl.forAccount("456").boards.list();
+    await byBaseUrl.forAccount("456").forAccount("789").boards.list();
+    // An escaped account segment is replaced too, not kept beside the new one.
+    await scoped.forAccount("a/b").forAccount("456").boards.list();
+    expect(seen).toEqual([
+      "http://fizzy.10.0.1.1.nip.io:3006/123/boards.json",
+      "http://fizzy.10.0.1.1.nip.io:3006/456/boards.json",
+      "http://localhost/789/boards.json",
+      "http://fizzy.10.0.1.1.nip.io:3006/456/boards.json",
+      "http://fizzy.10.0.1.1.nip.io:3006/789/boards.json",
+      "http://fizzy.10.0.1.1.nip.io:3006/456/boards.json",
+    ]);
+  });
+
   it("supports async token provider", async () => {
     let capturedAuth: string | null = null;
     server.use(

@@ -41,6 +41,20 @@ structure fizzyPagination {
     maxPageSize: Integer
 }
 
+// ─── No-content success ─────────────────────────────────────────────────
+/// The operation may also succeed with 204 No Content and no body, in place of
+/// its declared output. Smithy names one success code per operation, so this
+/// carries the second: generators make the operation's result optional, present
+/// on a 200 and absent (nil, null, None, undefined) on a 204. `when` says in
+/// which case the server answers 204, for the generated docs.
+
+@trait(selector: "operation")
+@specificationExtension(as: "x-fizzy-no-content-success")
+structure fizzyNoContentSuccess {
+    @required
+    when: String
+}
+
 // ─── Idempotency ─────────────────────────────────────────────────────────
 // Marks operations as naturally idempotent (same input → same state).
 // Used by generators to decide retry behavior.

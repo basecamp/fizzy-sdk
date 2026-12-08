@@ -66,7 +66,7 @@ impl<'a> CardsService<'a> {
     /// Sent once and never resent.
     pub async fn assign(
         &self,
-        card_number: i32,
+        card_number: i64,
         body: &AssignCardRequestContent,
     ) -> Result<(), Error> {
         let mut operation = self
@@ -80,7 +80,7 @@ impl<'a> CardsService<'a> {
     /// `CloseCard` — `POST /{accountId}/cards/{cardNumber}/closure.json`.
     ///
     /// Sent up to 3 times, backing off from 1000 ms, when the answer is 429, 500 or 503. Idempotent, so a resend is safe.
-    pub async fn close(&self, card_number: i32) -> Result<(), Error> {
+    pub async fn close(&self, card_number: i64) -> Result<(), Error> {
         let mut operation = self.scope.operation(&routes::CLOSE_CARD, &[&card_number])?;
         operation.resource_id(card_number);
         self.scope.client().send_unit(operation).await
@@ -98,7 +98,7 @@ impl<'a> CardsService<'a> {
     /// `DeleteCard` — `DELETE /{accountId}/cards/{cardNumber}`.
     ///
     /// Sent up to 3 times, backing off from 1000 ms, when the answer is 429, 500 or 503.
-    pub async fn delete(&self, card_number: i32) -> Result<(), Error> {
+    pub async fn delete(&self, card_number: i64) -> Result<(), Error> {
         let mut operation = self
             .scope
             .operation(&routes::DELETE_CARD, &[&card_number])?;
@@ -109,7 +109,7 @@ impl<'a> CardsService<'a> {
     /// `DeleteCardImage` — `DELETE /{accountId}/cards/{cardNumber}/image.json`.
     ///
     /// Sent up to 3 times, backing off from 1000 ms, when the answer is 429, 500 or 503.
-    pub async fn delete_image(&self, card_number: i32) -> Result<(), Error> {
+    pub async fn delete_image(&self, card_number: i64) -> Result<(), Error> {
         let mut operation = self
             .scope
             .operation(&routes::DELETE_CARD_IMAGE, &[&card_number])?;
@@ -120,7 +120,7 @@ impl<'a> CardsService<'a> {
     /// `GetCard` — `GET /{accountId}/cards/{cardNumber}`.
     ///
     /// Sent up to 3 times, backing off from 1000 ms, when the answer is 429, 500 or 503.
-    pub async fn get(&self, card_number: i32) -> Result<Card, Error> {
+    pub async fn get(&self, card_number: i64) -> Result<Card, Error> {
         let mut operation = self.scope.operation(&routes::GET_CARD, &[&card_number])?;
         operation.resource_id(card_number);
         self.scope.client().send(operation).await
@@ -129,7 +129,7 @@ impl<'a> CardsService<'a> {
     /// `GoldCard` — `POST /{accountId}/cards/{cardNumber}/goldness.json`.
     ///
     /// Sent up to 3 times, backing off from 1000 ms, when the answer is 429, 500 or 503. Idempotent, so a resend is safe.
-    pub async fn gold(&self, card_number: i32) -> Result<(), Error> {
+    pub async fn gold(&self, card_number: i64) -> Result<(), Error> {
         let mut operation = self.scope.operation(&routes::GOLD_CARD, &[&card_number])?;
         operation.resource_id(card_number);
         self.scope.client().send_unit(operation).await
@@ -276,7 +276,7 @@ impl<'a> CardsService<'a> {
     /// `MarkCardRead` — `POST /{accountId}/cards/{cardNumber}/reading.json`.
     ///
     /// Sent up to 3 times, backing off from 1000 ms, when the answer is 429, 500 or 503. Idempotent, so a resend is safe.
-    pub async fn mark_read(&self, card_number: i32) -> Result<(), Error> {
+    pub async fn mark_read(&self, card_number: i64) -> Result<(), Error> {
         let mut operation = self
             .scope
             .operation(&routes::MARK_CARD_READ, &[&card_number])?;
@@ -287,7 +287,7 @@ impl<'a> CardsService<'a> {
     /// `MarkCardUnread` — `DELETE /{accountId}/cards/{cardNumber}/reading.json`.
     ///
     /// Sent up to 3 times, backing off from 1000 ms, when the answer is 429, 500 or 503.
-    pub async fn mark_unread(&self, card_number: i32) -> Result<(), Error> {
+    pub async fn mark_unread(&self, card_number: i64) -> Result<(), Error> {
         let mut operation = self
             .scope
             .operation(&routes::MARK_CARD_UNREAD, &[&card_number])?;
@@ -300,7 +300,7 @@ impl<'a> CardsService<'a> {
     /// Sent up to 3 times, backing off from 1000 ms, when the answer is 429, 500 or 503.
     pub async fn move_to_board(
         &self,
-        card_number: i32,
+        card_number: i64,
         body: &MoveCardRequestContent,
     ) -> Result<Card, Error> {
         let mut operation = self.scope.operation(&routes::MOVE_CARD, &[&card_number])?;
@@ -312,7 +312,7 @@ impl<'a> CardsService<'a> {
     /// `PinCard` — `POST /{accountId}/cards/{cardNumber}/pin.json`.
     ///
     /// Sent up to 3 times, backing off from 1000 ms, when the answer is 429, 500 or 503. Idempotent, so a resend is safe.
-    pub async fn pin(&self, card_number: i32) -> Result<(), Error> {
+    pub async fn pin(&self, card_number: i64) -> Result<(), Error> {
         let mut operation = self.scope.operation(&routes::PIN_CARD, &[&card_number])?;
         operation.resource_id(card_number);
         self.scope.client().send_unit(operation).await
@@ -321,7 +321,7 @@ impl<'a> CardsService<'a> {
     /// `PostponeCard` — `POST /{accountId}/cards/{cardNumber}/not_now.json`.
     ///
     /// Sent once and never resent.
-    pub async fn postpone(&self, card_number: i32) -> Result<(), Error> {
+    pub async fn postpone(&self, card_number: i64) -> Result<(), Error> {
         let mut operation = self
             .scope
             .operation(&routes::POSTPONE_CARD, &[&card_number])?;
@@ -332,7 +332,7 @@ impl<'a> CardsService<'a> {
     /// `PublishCard` — `POST /{accountId}/cards/{cardNumber}/publish.json`.
     ///
     /// Sent once and never resent.
-    pub async fn publish(&self, card_number: i32) -> Result<(), Error> {
+    pub async fn publish(&self, card_number: i64) -> Result<(), Error> {
         let mut operation = self
             .scope
             .operation(&routes::PUBLISH_CARD, &[&card_number])?;
@@ -343,7 +343,7 @@ impl<'a> CardsService<'a> {
     /// `ReopenCard` — `DELETE /{accountId}/cards/{cardNumber}/closure.json`.
     ///
     /// Sent up to 3 times, backing off from 1000 ms, when the answer is 429, 500 or 503.
-    pub async fn reopen(&self, card_number: i32) -> Result<(), Error> {
+    pub async fn reopen(&self, card_number: i64) -> Result<(), Error> {
         let mut operation = self
             .scope
             .operation(&routes::REOPEN_CARD, &[&card_number])?;
@@ -354,7 +354,7 @@ impl<'a> CardsService<'a> {
     /// `SelfAssignCard` — `POST /{accountId}/cards/{cardNumber}/self_assignment.json`.
     ///
     /// Sent once and never resent.
-    pub async fn self_assign(&self, card_number: i32) -> Result<(), Error> {
+    pub async fn self_assign(&self, card_number: i64) -> Result<(), Error> {
         let mut operation = self
             .scope
             .operation(&routes::SELF_ASSIGN_CARD, &[&card_number])?;
@@ -365,7 +365,7 @@ impl<'a> CardsService<'a> {
     /// `TagCard` — `POST /{accountId}/cards/{cardNumber}/taggings.json`.
     ///
     /// Sent once and never resent.
-    pub async fn tag(&self, card_number: i32, body: &TagCardRequestContent) -> Result<(), Error> {
+    pub async fn tag(&self, card_number: i64, body: &TagCardRequestContent) -> Result<(), Error> {
         let mut operation = self.scope.operation(&routes::TAG_CARD, &[&card_number])?;
         operation.resource_id(card_number);
         operation.json(body)?;
@@ -377,7 +377,7 @@ impl<'a> CardsService<'a> {
     /// Sent once and never resent.
     pub async fn triage(
         &self,
-        card_number: i32,
+        card_number: i64,
         body: &TriageCardRequestContent,
     ) -> Result<(), Error> {
         let mut operation = self
@@ -391,7 +391,7 @@ impl<'a> CardsService<'a> {
     /// `UnTriageCard` — `DELETE /{accountId}/cards/{cardNumber}/triage.json`.
     ///
     /// Sent once and never resent.
-    pub async fn un_triage(&self, card_number: i32) -> Result<(), Error> {
+    pub async fn un_triage(&self, card_number: i64) -> Result<(), Error> {
         let mut operation = self
             .scope
             .operation(&routes::UN_TRIAGE_CARD, &[&card_number])?;
@@ -402,7 +402,7 @@ impl<'a> CardsService<'a> {
     /// `UngoldCard` — `DELETE /{accountId}/cards/{cardNumber}/goldness.json`.
     ///
     /// Sent up to 3 times, backing off from 1000 ms, when the answer is 429, 500 or 503.
-    pub async fn ungold(&self, card_number: i32) -> Result<(), Error> {
+    pub async fn ungold(&self, card_number: i64) -> Result<(), Error> {
         let mut operation = self
             .scope
             .operation(&routes::UNGOLD_CARD, &[&card_number])?;
@@ -413,7 +413,7 @@ impl<'a> CardsService<'a> {
     /// `UnpinCard` — `DELETE /{accountId}/cards/{cardNumber}/pin.json`.
     ///
     /// Sent once and never resent.
-    pub async fn unpin(&self, card_number: i32) -> Result<(), Error> {
+    pub async fn unpin(&self, card_number: i64) -> Result<(), Error> {
         let mut operation = self.scope.operation(&routes::UNPIN_CARD, &[&card_number])?;
         operation.resource_id(card_number);
         self.scope.client().send_unit(operation).await
@@ -422,7 +422,7 @@ impl<'a> CardsService<'a> {
     /// `UnwatchCard` — `DELETE /{accountId}/cards/{cardNumber}/watch.json`.
     ///
     /// Sent up to 3 times, backing off from 1000 ms, when the answer is 429, 500 or 503.
-    pub async fn unwatch(&self, card_number: i32) -> Result<(), Error> {
+    pub async fn unwatch(&self, card_number: i64) -> Result<(), Error> {
         let mut operation = self
             .scope
             .operation(&routes::UNWATCH_CARD, &[&card_number])?;
@@ -435,7 +435,7 @@ impl<'a> CardsService<'a> {
     /// Sent up to 3 times, backing off from 1000 ms, when the answer is 429, 500 or 503.
     pub async fn update(
         &self,
-        card_number: i32,
+        card_number: i64,
         body: &UpdateCardRequestContent,
     ) -> Result<Card, Error> {
         let mut operation = self
@@ -449,7 +449,7 @@ impl<'a> CardsService<'a> {
     /// `WatchCard` — `POST /{accountId}/cards/{cardNumber}/watch.json`.
     ///
     /// Sent up to 3 times, backing off from 1000 ms, when the answer is 429, 500 or 503. Idempotent, so a resend is safe.
-    pub async fn watch(&self, card_number: i32) -> Result<(), Error> {
+    pub async fn watch(&self, card_number: i64) -> Result<(), Error> {
         let mut operation = self.scope.operation(&routes::WATCH_CARD, &[&card_number])?;
         operation.resource_id(card_number);
         self.scope.client().send_unit(operation).await

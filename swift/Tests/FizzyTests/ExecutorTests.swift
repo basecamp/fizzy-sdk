@@ -13,7 +13,7 @@ import FoundationNetworking
 @Suite("Request executor")
 struct ExecutorTests {
     typealias Recorder = RequestOptionsTests.Recorder
-    static let base = "https://fizzy.do"
+    static let base = "https://app.fizzy.do"
     static let boardJSON = RequestOptionsTests.board
     static let boardList = RequestOptionsTests.boardList
 
@@ -284,7 +284,7 @@ struct ExecutorTests {
         let request = try #require(app.requests.first)
         #expect(app.requests.count == 1)
         #expect(request.method == "GET")
-        #expect(request.url.absoluteString == "https://fizzy.do/999/boards/1")
+        #expect(request.url.absoluteString == "https://app.fizzy.do/999/boards/1")
         #expect(request.operation.operation == "GetBoard")
         #expect(request.header("user-agent") == "test-suite")
         #expect(request.header("Accept") == "application/json")
@@ -316,29 +316,29 @@ struct ExecutorTests {
         let http = client.httpClient
         let put = try http.makeRequest(
             OperationInfo(service: "Boards", operation: "UpdateBoard", resourceType: "board", isMutation: true),
-            method: "PUT", url: "https://fizzy.do/1/boards/1", idempotent: false, requestOptions: .init(),
+            method: "PUT", url: "https://app.fizzy.do/1/boards/1", idempotent: false, requestOptions: .init(),
             kind: .operation(retryConfig: Metadata.retryConfig(for: "UpdateBoard")))
         #expect(put.idempotent && put.retryPolicy.maxAttempts == 3)
         // POST, but the behavior model marks CloseCard idempotent.
         let close = try http.makeRequest(
             OperationInfo(service: "Cards", operation: "CloseCard", resourceType: "card", isMutation: true),
-            method: "POST", url: "https://fizzy.do/1/cards/1/closure", idempotent: Metadata.isIdempotent(for: "CloseCard"),
+            method: "POST", url: "https://app.fizzy.do/1/cards/1/closure", idempotent: Metadata.isIdempotent(for: "CloseCard"),
             requestOptions: .init(), kind: .operation(retryConfig: Metadata.retryConfig(for: "CloseCard")))
         #expect(close.idempotent && close.retryPolicy.maxAttempts == 3)
         // A POST with no policy of its own gets the default, capped at one.
         let post = try http.makeRequest(
             OperationInfo(service: "X", operation: "Unknown", resourceType: "x", isMutation: true),
-            method: "POST", url: "https://fizzy.do/1/x", idempotent: false, requestOptions: .init(),
+            method: "POST", url: "https://app.fizzy.do/1/x", idempotent: false, requestOptions: .init(),
             kind: .operation(retryConfig: nil))
         #expect(!post.idempotent && post.retryPolicy.maxAttempts == 1)
         let page = try http.makeRequest(
             OperationInfo(service: "Boards", operation: "ListBoards", resourceType: "board", isMutation: false),
-            method: "GET", url: "https://fizzy.do/1/boards.json?page=2", idempotent: true, requestOptions: .init(), kind: .page)
+            method: "GET", url: "https://app.fizzy.do/1/boards.json?page=2", idempotent: true, requestOptions: .init(), kind: .page)
         #expect(page.retryPolicy.maxAttempts == 1)
 
         let off = try Self.client(AppExecutor { _, _ in Self.ok() }, enableRetry: false).httpClient.makeRequest(
             OperationInfo(service: "Boards", operation: "GetBoard", resourceType: "board", isMutation: false),
-            method: "GET", url: "https://fizzy.do/1/boards/1", idempotent: false, requestOptions: .init(),
+            method: "GET", url: "https://app.fizzy.do/1/boards/1", idempotent: false, requestOptions: .init(),
             kind: .operation(retryConfig: Metadata.retryConfig(for: "GetBoard")))
         #expect(off.retryPolicy.maxAttempts == 1)
     }
@@ -346,11 +346,11 @@ struct ExecutorTests {
     @Test func aPublicRequestWithNoPolicyTakesTheOperationsOwn() {
         let get = ExecutorRequest(
             operation: OperationInfo(service: "Boards", operation: "GetBoard", resourceType: "board", isMutation: false),
-            method: "GET", url: URL(string: "https://fizzy.do/1/boards/1")!, idempotent: true)
+            method: "GET", url: URL(string: "https://app.fizzy.do/1/boards/1")!, idempotent: true)
         #expect(get.retryPolicy.retryOn == [429, 500, 503])
         let create = ExecutorRequest(
             operation: OperationInfo(service: "Boards", operation: "CreateBoard", resourceType: "board", isMutation: true),
-            method: "POST", url: URL(string: "https://fizzy.do/1/boards.json")!, idempotent: false,
+            method: "POST", url: URL(string: "https://app.fizzy.do/1/boards.json")!, idempotent: false,
             retryPolicy: RetryConfig(maxAttempts: 5, baseDelayMs: 1, backoff: .constant, retryOn: [503]))
         #expect(create.retryPolicy.maxAttempts == 1, "not idempotent: one attempt, whatever the policy given")
     }
@@ -375,7 +375,7 @@ struct ExecutorTests {
     @Test func eachPageOfAWalkIsOneExecuteCarryingTheOptions() async throws {
         let app = AppExecutor { n, request in
             n == 1
-                ? Self.ok(Self.boardList, headers: ["Link": "<https://fizzy.do/999/boards.json?page=2>; rel=\"next\""])
+                ? Self.ok(Self.boardList, headers: ["Link": "<https://app.fizzy.do/999/boards.json?page=2>; rel=\"next\""])
                 : Self.ok(Self.boardList)
         }
         let boards = try await Self.client(app).boards.list(
@@ -391,7 +391,7 @@ struct ExecutorTests {
     static func record(_ request: ExecutorRequest) -> String { String(describing: request.operation) }
 
     @Test func continuationAndWalkPagesNameTheFirstPagesOperation() async throws {
-        let next: @Sendable (Int) -> [String: String] = { page in ["Link": "<https://fizzy.do/999/boards.json?page=\(page)>; rel=\"next\""] }
+        let next: @Sendable (Int) -> [String: String] = { page in ["Link": "<https://app.fizzy.do/999/boards.json?page=\(page)>; rel=\"next\""] }
         let app = AppExecutor { n, _ in
             switch n {
             case 1: Self.ok(Self.boardList, headers: next(2))
@@ -566,7 +566,7 @@ struct ExecutorTests {
         let inner = DefaultExecutor(accessToken: "secret", userAgent: "test-suite", transport: t)
         let request = ExecutorRequest(
             operation: OperationInfo(service: "Boards", operation: "GetBoard", resourceType: "board", isMutation: false),
-            method: "GET", url: URL(string: "https://fizzy.do/999/boards/1")!,
+            method: "GET", url: URL(string: "https://app.fizzy.do/999/boards/1")!,
             headers: ["User-Agent": "test-suite", "Accept": "application/json", "X-Tag": "t"], idempotent: true,
             retryPolicy: RetryConfig(maxAttempts: 2, baseDelayMs: 1, backoff: .constant, retryOn: [503]))
         let response = try await inner.execute(request)
@@ -640,7 +640,7 @@ struct ExecutorTests {
         let inner = DefaultExecutor(accessToken: "secret", userAgent: "test-suite", transport: t)
         let response = try await inner.execute(ExecutorRequest(
             operation: OperationInfo(service: "Boards", operation: "ListBoards", resourceType: "board", isMutation: false),
-            method: "GET", url: URL(string: "https://fizzy.do/999/boards.json")!,
+            method: "GET", url: URL(string: "https://app.fizzy.do/999/boards.json")!,
             headers: ["Cache-Control": "only-if-cached"], idempotent: true,
             retryPolicy: RetryConfig(maxAttempts: 3, baseDelayMs: 1, backoff: .constant, retryOn: [504])))
         #expect(response.status == 504)
@@ -653,7 +653,7 @@ struct ExecutorTests {
         await #expect(throws: ExecutorError.timedOut) {
             _ = try await inner.execute(ExecutorRequest(
                 operation: OperationInfo(service: "Boards", operation: "GetBoard", resourceType: "board", isMutation: false),
-                method: "GET", url: URL(string: "https://fizzy.do/999/boards/1")!, idempotent: true,
+                method: "GET", url: URL(string: "https://app.fizzy.do/999/boards/1")!, idempotent: true,
                 retryPolicy: RetryConfig(maxAttempts: 1, baseDelayMs: 1, backoff: .constant, retryOn: [])))
         }
     }

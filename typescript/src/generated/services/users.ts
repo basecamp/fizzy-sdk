@@ -14,7 +14,7 @@ import type { components } from "../schema.js";
 export type User = components["schemas"]["User"];
 
 export interface UpdateUserRequest {
-  /** Required: the controller expects a `user` object, so an empty body is a 400. */
+  /** The user's display name. Required by this operation, which carries only this field. Fizzy answers 400 to a body with neither name nor avatar, and 422 to a blank name. (The endpoint also takes avatar, as a multipart upload or in JSON, which this operation doesn't model.) */
   name: string;
 }
 

@@ -112,6 +112,8 @@ data class ConfigOverrides(
     val maxRetries: Int? = null,
     /** "bearer" (the default) or "cookie": the auth strategy over the token test-token. */
     val auth: String? = null,
+    /** Hosts the client lets use plain http, passed through the SDK's own developmentHttpHosts. */
+    val developmentHttpHosts: List<String>? = null,
 )
 
 @Serializable
@@ -131,7 +133,18 @@ data class Assertion(
     val max: JsonElement? = null,
     /** requestPath and requestQueryParam: which recorded request to read, zero-based; absent means the first. */
     val index: Int? = null,
-)
+    /**
+     * requestBodyField: the JSON value the named field must hold. [ABSENT] when
+     * the fixture gives none (presence only); a JSON null in the fixture decodes
+     * to JsonNull, not to [ABSENT], so it asserts a null value.
+     */
+    val value: JsonElement = ABSENT,
+) {
+    companion object {
+        /** Compared by identity: no decoded value is this instance. */
+        val ABSENT: JsonElement = JsonPrimitive("<runner: no value given>")
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Execution result
@@ -302,7 +315,31 @@ fun runTest(tc: TestCase): Triple<ExecResult, List<RequestRecord>, List<RequestR
     // Resolved up front, so a fixture error fails the case before anything is sent.
     val mockHeaders = tc.mockResponses.map { resolveHeaders(it.headers) }
 
+    // MockEngine answers every host, so a development host that does not
+    // resolve (nip.io) is served like any other, and a request to ANOTHER
+    // listed development host shares the queue and is recorded with the API
+    // origin's, so a Link the SDK wrongly followed there counts as a second
+    // request. The API host itself is answered on its own origin only: a
+    // request to it on another scheme or port is recorded (so it still counts)
+    // but gets no answer, so a case that passes pins the origin the SDK dialed.
+    val clientUrl = Url(clientBaseUrl)
     val mockEngine = MockEngine { request ->
+        if (!isForeign(request.url) &&
+            request.url.host.equals(clientUrl.host, ignoreCase = true) &&
+            (!request.url.protocol.name.equals(clientUrl.protocol.name, ignoreCase = true) || request.url.port != clientUrl.port)
+        ) {
+            records.add(
+                RequestRecord(
+                    timeMs = System.currentTimeMillis(),
+                    method = request.method.value,
+                    url = request.url.toString(),
+                    body = request.body.toByteArray().decodeToString(),
+                    headers = request.headers,
+                    contentType = request.body.contentType?.toString(),
+                )
+            )
+            throw IllegalStateException("runner: no route for ${request.url.protocol.name}://${request.url.hostWithPort}: the API host is answered on ${clientOrigin} only")
+        }
         val bodyBytes = request.body.toByteArray()
         val bodyText = bodyBytes.decodeToString()
         // One queue, answered by whichever origin is asked next; the foreign
@@ -408,6 +445,7 @@ fun executeOperation(tc: TestCase, engine: MockEngine): ExecResult {
     val client = FizzyClient {
         if (tc.configOverrides?.auth == "cookie") auth(CookieAuth("test-token")) else accessToken("test-token")
         this.baseUrl = baseUrl
+        tc.configOverrides?.developmentHttpHosts?.let { developmentHttpHosts = it.toSet() }
         if (probeClient != null) httpClient = probeClient else this.engine = engine
         enableRetry = true
         // The transport floors the cap at one attempt, so a 0 here is "no
@@ -684,7 +722,7 @@ suspend fun dispatchOperation(tc: TestCase, account: AccountClient): Any? {
         "ListSteps" -> account.steps.list(pp.long("cardNumber"))
         "CreateStep" -> account.steps.create(
             pp.long("cardNumber"),
-            CreateStepBody(content = body?.str("content") ?: ""),
+            CreateStepBody(content = body?.str("content") ?: "", completed = body?.boolOrNull("completed")),
         )
         "GetStep" -> account.steps.get(pp.long("cardNumber"), pp.string("stepId"))
         "UpdateStep" -> account.steps.update(
@@ -1199,6 +1237,24 @@ fun checkAssertion(
                 println("    ASSERT FAIL [responseBody]: got error: ${result.error.message}")
                 return AssertResult.FAIL
             }
+            // No path: the whole result. Expected null passes only when the SDK
+            // returned no value at all (Kotlin null). Unit, an empty model or a
+            // model of defaults is a value, so it fails, as does any value
+            // against a non-null expected that it does not equal.
+            if (a.path.isNullOrEmpty()) {
+                val expected = a.expected ?: JsonNull
+                if (expected is JsonNull) {
+                    if (result.value != null) {
+                        println("    ASSERT FAIL [responseBody]: expected no value, got ${result.value::class.simpleName}: ${result.value}")
+                        return AssertResult.FAIL
+                    }
+                    return AssertResult.PASS
+                }
+                if (result.value == null || result.value is Unit) {
+                    println("    ASSERT FAIL [responseBody]: expected $expected, got no value")
+                    return AssertResult.FAIL
+                }
+            }
             val body = try {
                 encodeResult(result.value)
             } catch (e: Exception) {
@@ -1232,6 +1288,12 @@ fun checkAssertion(
             val bodyObj = json.parseToJsonElement(last.body).jsonObject
             if (expected !in bodyObj) {
                 println("    ASSERT FAIL [requestBodyField]: field \"$expected\" not found in request body (keys: ${bodyObj.keys})")
+                return AssertResult.FAIL
+            }
+            // With a value, the field's JSON must equal it as JSON: false is
+            // false, not true, null or a string. Without one, presence alone.
+            if (a.value !== Assertion.ABSENT && bodyObj[expected] != a.value) {
+                println("    ASSERT FAIL [requestBodyField]: field \"$expected\" expected ${a.value}, got ${bodyObj[expected]}")
                 return AssertResult.FAIL
             }
             return AssertResult.PASS

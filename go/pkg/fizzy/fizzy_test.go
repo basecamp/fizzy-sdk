@@ -152,7 +152,7 @@ func TestNormalizeBaseURL(t *testing.T) {
 func TestDefaultConfig(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", "/tmp/test-cache")
 	cfg := DefaultConfig()
-	if cfg.BaseURL != "https://fizzy.do" {
+	if cfg.BaseURL != "https://app.fizzy.do" {
 		t.Fatalf("BaseURL = %q", cfg.BaseURL)
 	}
 	if cfg.CacheEnabled {
@@ -183,7 +183,7 @@ func TestLoadConfigFileNotFound(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if cfg.BaseURL != "https://fizzy.do" {
+	if cfg.BaseURL != "https://app.fizzy.do" {
 		t.Fatal("should return defaults for missing file")
 	}
 }

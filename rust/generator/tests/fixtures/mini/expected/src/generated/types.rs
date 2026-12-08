@@ -26,6 +26,17 @@ pub type CreateSessionResponseContent = PendingAuthentication;
 /// `GetWidgetResponseContent`, as the model names it.
 pub type GetWidgetResponseContent = Widget;
 
+/// `UpdateWidgetRequestContent`. Built by hand, so it derives `Default` and takes `..Default::default()`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct UpdateWidgetRequestContent {
+    /// `hidden`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<bool>,
+}
+
+/// `UpdateWidgetResponseContent`, as the model names it.
+pub type UpdateWidgetResponseContent = Widget;
+
 /// `ListWidgetsResponseContent`, as the model names it.
 pub type ListWidgetsResponseContent = Vec<Widget>;
 

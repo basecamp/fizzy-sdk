@@ -24,7 +24,7 @@ interface IdentityApi {
         throw NotImplementedError("IdentityApi.me is not faked: override it in your fake")
 
     /**
-     * Sets the caller's time zone. The name isn't validated: one that ActiveSupport::TimeZone doesn't recognize is stored, succeeds with 204, and reads back as UTC.
+     * Sets the caller's time zone. The name isn't validated: an unrecognized one is stored, succeeds with 204, and reads back as UTC.
      * @param body Request body
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
@@ -60,7 +60,7 @@ class IdentityService(client: AccountClient) : BaseService(client), IdentityApi 
     }
 
     /**
-     * Sets the caller's time zone. The name isn't validated: one that ActiveSupport::TimeZone doesn't recognize is stored, succeeds with 204, and reads back as UTC.
+     * Sets the caller's time zone. The name isn't validated: an unrecognized one is stored, succeeds with 204, and reads back as UTC.
      * @param body Request body
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */

@@ -12,7 +12,18 @@ import FizzySDKCore
 /// token between the calls, sends it as an explicit `Cookie` header rather than leaving it to a
 /// cookie store, and hands it out for a caller that finishes in another process — a CLI that
 /// prompts for the code on its next run — through ``pendingToken`` and
-/// ``resume(pendingToken:baseURL:userAgent:transport:)``.
+/// ``resume(pendingToken:baseURL:userAgent:developmentHTTPHosts:transport:)``.
+///
+/// To sign in to a development or self-hosted Fizzy over plain HTTP on a LAN name, list its
+/// host in `developmentHTTPHosts`, as for `FizzyConfig/developmentHTTPHosts`:
+///
+/// ```swift
+/// #if DEBUG
+/// let flow = MagicLinkFlow(
+///     baseURL: "http://fizzy.10.0.1.1.nip.io:3006", userAgent: "my-app/1.0",
+///     developmentHTTPHosts: ["fizzy.10.0.1.1.nip.io"])
+/// #endif
+/// ```
 ///
 /// ```swift
 /// let flow = MagicLinkFlow(userAgent: "my-app/1.0")
@@ -39,7 +50,9 @@ public final class MagicLinkFlow: @unchecked Sendable {
     /// The cookie a pending sign-in is carried in between creating the session and redeeming the code.
     public static let pendingCookie = "pending_authentication_token"
 
-    private let baseURL: String
+    /// The configuration each request's client is built from: the base URL
+    /// and the development hosts, validated once, when the flow is made.
+    private let config: FizzyConfig
     private let userAgent: String
     private let transport: any Transport
     private let executor: (any RequestExecutor)?
@@ -49,16 +62,20 @@ public final class MagicLinkFlow: @unchecked Sendable {
     /// Creates a MagicLinkFlow.
     ///
     /// - Parameters:
-    ///   - baseURL: The Fizzy base URL (default: `https://fizzy.do`). It must use HTTPS, except on
-    ///     localhost.
+    ///   - baseURL: The Fizzy base URL (default: `https://app.fizzy.do`). It must use HTTPS, except on
+    ///     localhost or a host named in `developmentHTTPHosts`.
     ///   - userAgent: Required User-Agent identifying your app.
+    ///   - developmentHTTPHosts: Bare hosts that may use plain HTTP, as
+    ///     `FizzyConfig/developmentHTTPHosts` (default: none): an HTTPS exemption only, matched
+    ///     exactly. A malformed entry traps here.
     ///   - transport: Optional custom transport (for testing).
     public init(
         baseURL: String = FizzyConfig.defaultBaseURL,
         userAgent: String,
+        developmentHTTPHosts: Set<String> = [],
         transport: (any Transport)? = nil
     ) {
-        self.baseURL = baseURL.hasSuffix("/") ? String(baseURL.dropLast()) : baseURL
+        self.config = FizzyConfig(baseURL: baseURL, developmentHTTPHosts: developmentHTTPHosts)
         self.userAgent = userAgent
         self.transport = transport ?? URLSessionTransport()
         self.executor = nil
@@ -77,15 +94,21 @@ public final class MagicLinkFlow: @unchecked Sendable {
     /// that authenticates should do likewise.
     ///
     /// - Parameters:
-    ///   - baseURL: The Fizzy base URL (default: `https://fizzy.do`).
+    ///   - baseURL: The Fizzy base URL (default: `https://app.fizzy.do`). It must use HTTPS, except on
+    ///     localhost or a host named in `developmentHTTPHosts`; each step throws
+    ///     `FizzyError/usage(message:hint:)` otherwise.
     ///   - userAgent: Required User-Agent identifying your app.
+    ///   - developmentHTTPHosts: Bare hosts that may use plain HTTP, as
+    ///     `FizzyConfig/developmentHTTPHosts` (default: none). A wrapped `DefaultExecutor`
+    ///     checks its own configuration, so list the host there too.
     ///   - executor: Sends each of the flow's requests.
     public init(
         baseURL: String = FizzyConfig.defaultBaseURL,
         userAgent: String,
+        developmentHTTPHosts: Set<String> = [],
         executor: any RequestExecutor
     ) {
-        self.baseURL = baseURL.hasSuffix("/") ? String(baseURL.dropLast()) : baseURL
+        self.config = FizzyConfig(baseURL: baseURL, developmentHTTPHosts: developmentHTTPHosts)
         self.userAgent = userAgent
         self.transport = ExecutorOwnsTransport()
         self.executor = executor
@@ -97,9 +120,11 @@ public final class MagicLinkFlow: @unchecked Sendable {
         pendingToken: String,
         baseURL: String = FizzyConfig.defaultBaseURL,
         userAgent: String,
+        developmentHTTPHosts: Set<String> = [],
         transport: (any Transport)? = nil
     ) -> MagicLinkFlow {
-        let flow = MagicLinkFlow(baseURL: baseURL, userAgent: userAgent, transport: transport)
+        let flow = MagicLinkFlow(
+            baseURL: baseURL, userAgent: userAgent, developmentHTTPHosts: developmentHTTPHosts, transport: transport)
         flow.setPending(pendingToken)
         return flow
     }
@@ -110,9 +135,11 @@ public final class MagicLinkFlow: @unchecked Sendable {
         pendingToken: String,
         baseURL: String = FizzyConfig.defaultBaseURL,
         userAgent: String,
+        developmentHTTPHosts: Set<String> = [],
         executor: any RequestExecutor
     ) -> MagicLinkFlow {
-        let flow = MagicLinkFlow(baseURL: baseURL, userAgent: userAgent, executor: executor)
+        let flow = MagicLinkFlow(
+            baseURL: baseURL, userAgent: userAgent, developmentHTTPHosts: developmentHTTPHosts, executor: executor)
         flow.setPending(pendingToken)
         return flow
     }
@@ -143,7 +170,7 @@ public final class MagicLinkFlow: @unchecked Sendable {
     /// Step 3: sends the code back with the pending token, and answers the session Fizzy signed in.
     ///
     /// Without a pending token — no ``start(emailAddress:)`` before it, and none given to
-    /// ``resume(pendingToken:baseURL:userAgent:transport:)`` — there is nothing to redeem against,
+    /// ``resume(pendingToken:baseURL:userAgent:developmentHTTPHosts:transport:)`` — there is nothing to redeem against,
     /// and it throws a usage error without sending anything.
     ///
     /// - Parameters:
@@ -188,7 +215,6 @@ public final class MagicLinkFlow: @unchecked Sendable {
     /// client that holds it, so a client per request would never be freed, and with it the
     /// cookie it signs with.
     private func sessions(auth: CookieHeaderAuth) throws -> SessionsService {
-        let config = FizzyConfig(baseURL: baseURL)
         let client: FizzyClient
         if let executor {
             client = try FizzyClient(

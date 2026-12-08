@@ -115,6 +115,28 @@ pub static LIST_WIDGETS: Route = Route {
     }),
 };
 
+/// `UpdateWidget` — `PATCH /{accountId}/widgets/{widgetNumber}`.
+///
+/// Sent once and never resent.
+pub static UPDATE_WIDGET: Route = Route {
+    id: "UpdateWidget",
+    service: "Widgets",
+    method: Method::PATCH,
+    path: "/{accountId}/widgets/{widgetNumber}",
+    pattern: "/{accountId}/widgets/{widgetNumber}",
+    account_scoped: true,
+    resource_type: "widget",
+    params: &[RouteParam {
+        name: "widgetNumber",
+        role: ParamRole::Recording,
+        kind: ParamKind::Int32,
+    }],
+    idempotent: false,
+    readonly: false,
+    pagination: Pagination::None,
+    retry: None,
+};
+
 /// Every route the SDK knows, one per operation, by operation id.
 pub static ROUTES: &[&Route] = &[
     &CLOSE_WIDGET,
@@ -122,4 +144,5 @@ pub static ROUTES: &[&Route] = &[
     &DESTROY_SESSION,
     &GET_WIDGET,
     &LIST_WIDGETS,
+    &UPDATE_WIDGET,
 ];

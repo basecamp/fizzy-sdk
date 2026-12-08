@@ -11,8 +11,10 @@ import {
   FizzyError,
   requestOptionsFor,
   type FizzyClient,
+  type Board,
   type CachePolicy,
   type Page,
+  type UpdateBoardRequest,
   type RequestOptions,
 } from "@37signals/fizzy";
 
@@ -34,6 +36,8 @@ interface Assertion {
   max?: unknown;
   /** requestPath and requestQueryParam: which recorded request to check (default 0, the first). */
   index?: number;
+  /** requestBodyField: the field's JSON value must equal this, when present. */
+  value?: unknown;
 }
 
 interface TestCase {
@@ -51,6 +55,7 @@ interface TestCase {
     maxItems?: number;
     maxRetries?: number;
     auth?: string;
+    developmentHttpHosts?: string[];
   };
   mockResponses: MockResponse[];
   assertions: Assertion[];
@@ -302,7 +307,12 @@ async function dispatch(
         break;
       }
       case "CreateBoard":
-        data = await (client as any).boards.create(body, requestOptionsOf(tc));
+        data = await (client as any).boards.create({
+          name: body.name,
+          allAccess: body.all_access,
+          autoPostponePeriodInDays: body.auto_postpone_period_in_days,
+          publicDescription: body.public_description,
+        }, requestOptionsOf(tc));
         break;
       case "GetBoard":
         data = await (client as any).boards.get(p.boardId as number, requestOptionsOf(tc));
@@ -314,15 +324,27 @@ async function dispatch(
         });
         break;
       }
-      case "UpdateBoard":
-        data = await (client as any).boards.update(p.boardId as number, {
-          name: body.name,
-          allAccess: body.all_access,
-          autoPostponePeriodInDays: body.auto_postpone_period_in_days,
-          publicDescription: body.public_description,
-          userIds: body.user_ids,
-        });
+      case "UpdateBoard": {
+        // Through the typed method, whose result is optional: a board on a
+        // 200, undefined on the 204 Fizzy answers when the update removes the
+        // caller's own access. Every fixture key maps onto the typed request;
+        // one this arm does not know would be dropped, so it fails instead.
+        const known = ["name", "all_access", "auto_postpone_period_in_days", "public_description", "user_ids"];
+        const unknownKeys = Object.keys(body).filter((key) => !known.includes(key));
+        if (unknownKeys.length > 0) {
+          throw new Error(`Fixture error: UpdateBoard dispatch does not map requestBody ${unknownKeys.join(", ")}`);
+        }
+        const request: UpdateBoardRequest = {
+          name: body.name as string | undefined,
+          allAccess: body.all_access as boolean | undefined,
+          autoPostponePeriodInDays: body.auto_postpone_period_in_days as UpdateBoardRequest["autoPostponePeriodInDays"],
+          publicDescription: body.public_description as string | undefined,
+          userIds: body.user_ids as string[] | undefined,
+        };
+        const updated: Board | undefined = await client.boards.update(String(p.boardId), request, requestOptionsOf(tc));
+        data = updated;
         break;
+      }
       case "DeleteBoard":
         data = await (client as any).boards.delete(p.boardId as number, requestOptionsOf(tc));
         break;
@@ -470,7 +492,7 @@ async function dispatch(
         data = await (client as any).steps.list(p.cardNumber as number);
         break;
       case "CreateStep":
-        data = await (client as any).steps.create(p.cardNumber as number, { content: body.content });
+        data = await (client as any).steps.create(p.cardNumber as number, { content: body.content, completed: body.completed });
         break;
       case "GetStep":
         data = await (client as any).steps.get(p.cardNumber as number, p.stepId as number);
@@ -775,6 +797,9 @@ for (const file of testFiles) {
               accessToken: "test-token",
               baseUrl,
               enableRetry: false,
+              // A development-host refusal case must be refused with the
+              // hosts listed, not for want of them.
+              developmentHttpHosts: configOverrides.developmentHttpHosts,
             });
             // If client creation didn't throw, try dispatching
             expect.unreachable("Expected FizzyError with code 'usage'");
@@ -857,6 +882,25 @@ for (const file of testFiles) {
           http.all(FOREIGN_ORIGIN, ({ request }) => recordAndRespond(request, foreignLog, errorOverflow)),
         );
 
+        // Every other listed development host shares the queue and the API
+        // log, at any scheme and port, so a request the SDK wrongly sends to
+        // one is counted (requestCount) rather than bypassing the mock as an
+        // unhandled request that a refusal case would also accept. The base
+        // URL's own host is left out: a request to it on another scheme or
+        // port must stay unanswered, so a case on a listed base still pins the
+        // origin the SDK dialed.
+        const apiHost = new URL(baseUrl).hostname;
+        const devHostHandlers = (configOverrides.developmentHttpHosts ?? [])
+          .map((host) => host.toLowerCase())
+          .filter((host) => host !== apiHost)
+          .map((host) =>
+            http.all(
+              new RegExp("^https?://" + host.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(:\\d+)?/"),
+              ({ request }) => recordAndRespond(request, log, pageOverflow),
+            ),
+          );
+        if (devHostHandlers.length > 0) server.use(...devHostHandlers);
+
         // Create client
         const accountId = tc.pathParams?.accountId as string | undefined;
         const client = createFizzyClient({
@@ -868,6 +912,10 @@ for (const file of testFiles) {
           // The SDK's own account sites (accountId, forAccount) are unit-tested.
           baseUrl: accountId ? `${baseUrl}/${encodePathSegment(accountId)}` : baseUrl,
           enableRetry: shouldEnableRetry(tc, filename),
+          // Passed through the SDK's own option. MSW intercepts by the base
+          // URL's origin, so a listed host that does not resolve (a nip.io
+          // LAN name) still reaches the mock.
+          developmentHttpHosts: configOverrides.developmentHttpHosts,
           // The probe transport only where a case carries request options;
           // every other case keeps the default transport.
           ...(tc.requestOptions ? { fetch: probeTransport } : {}),
@@ -1027,11 +1075,19 @@ function checkAssertion(
     }
 
     case "responseBody": {
-      expect(data, `responseBody: expected data`).toBeDefined();
       if (assertion.path === undefined) {
-        expect(data).toEqual(assertion.expected);
+        // The whole result. Expected null: the SDK returned no value, which
+        // in TypeScript is undefined, and not because the call failed.
+        if (assertion.expected === null) {
+          expect(error, `responseBody: expected no value, but the call failed: ${error?.code}: ${error?.message}`).toBeUndefined();
+          expect(data, `responseBody: expected no value, got ${JSON.stringify(data)}`).toBeUndefined();
+        } else {
+          expect(data, `responseBody: expected data`).toBeDefined();
+          expect(JSON.parse(JSON.stringify(data)), `responseBody`).toEqual(assertion.expected);
+        }
         break;
       }
+      expect(data, `responseBody: expected data`).toBeDefined();
       // The SDK's decoded result re-serialized to JSON, read at a dot-separated
       // path (a number indexes an array). TypeScript keeps instants as the
       // strings the server sent, so they compare as strings, exactly.
@@ -1085,6 +1141,14 @@ function checkAssertion(
         fieldName in lastBody!,
         `requestBodyField: expected field '${fieldName}' in body ${JSON.stringify(lastBody)}`,
       ).toBe(true);
+      if (Object.prototype.hasOwnProperty.call(assertion, "value")) {
+        // Compared as JSON: the recorded body is parsed JSON, so false must be
+        // false, not absent, null or true.
+        expect(
+          (lastBody as Record<string, unknown>)[fieldName],
+          `requestBodyField: expected ${fieldName} = ${JSON.stringify(assertion.value)} in body ${JSON.stringify(lastBody)}`,
+        ).toStrictEqual(assertion.value);
+      }
       break;
     }
 

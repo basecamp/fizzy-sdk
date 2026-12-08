@@ -21,6 +21,12 @@ struct ParsedOperation {
     let isMutation: Bool
     let resourceType: String
     let hasPagination: Bool
+    /// `x-fizzy-no-content-success.when`: the operation may also succeed with
+    /// 204 No Content and no body, so its result is optional, and this says
+    /// when the server answers that way, for the generated doc comment. Nil for
+    /// an operation without the extension; empty when the extension carries no
+    /// usable `when`, which `noContentSuccessProblems` refuses.
+    var noContentWhen: String? = nil
 }
 
 struct PathParam {
@@ -168,6 +174,10 @@ func parseOperation(
     let isMutation = httpMethod != "GET"
     let resourceType = extractResourceType(operationId)
     let hasPagination = operation["x-fizzy-pagination"] != nil
+    let noContentWhen: String? = operation["x-fizzy-no-content-success"].map { ext in
+        let when = ((ext as? [String: Any])?["when"] as? String) ?? ""
+        return when.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 
     return ParsedOperation(
         operationId: operationId,
@@ -187,7 +197,8 @@ func parseOperation(
         returnsVoid: returnsVoid,
         isMutation: isMutation,
         resourceType: resourceType,
-        hasPagination: hasPagination
+        hasPagination: hasPagination,
+        noContentWhen: noContentWhen
     )
 }
 

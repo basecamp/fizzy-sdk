@@ -31,6 +31,12 @@ module Fizzy
   #   # auth strategy for these; an executor doing its own auth should add none.
   #   flow = Fizzy::MagicLinkFlow.new(executor: my_executor)
   #
+  # @example Signing in to a development Fizzy on the LAN, over plain http
+  #   # Only behind the app's own development flag; the listed hosts are exempt
+  #   # from HTTPS, never from the same-origin checks (see Config#initialize).
+  #   flow = Fizzy::MagicLinkFlow.new(base_url: "http://fizzy.10.0.1.1.nip.io:3006",
+  #     development_http_hosts: [ "fizzy.10.0.1.1.nip.io" ])
+  #
   # @example Finishing in another process
   #   pending = Fizzy::MagicLinkFlow.new.tap { _1.create_session(email_address: email) }.pending_token
   #   # ... later ...
@@ -51,14 +57,19 @@ module Fizzy
     # @param executor [#call, nil] the app's request executor, as {Client#initialize} takes
     #   it; the flow marks each request it hands it skip_auth and sets the pending cookie in
     #   it (see the example above)
-    # @raise [UsageError] when executor does not respond to #call, or is given with faraday:
-    def initialize(base_url: Config::DEFAULT_BASE_URL, hooks: nil, pending_token: nil, faraday: nil, executor: nil)
+    # @param development_http_hosts [Enumerable<String>, nil] hosts the sign-in may reach over
+    #   plain http, as {Config#initialize} takes them: a self-hosted or LAN Fizzy a CLI signs in
+    #   to. Set it only in development. An HTTPS exemption only, never an origin one
+    # @raise [UsageError] when executor does not respond to #call, or is given with faraday:,
+    #   or when base_url is plain http off localhost and the listed hosts
+    def initialize(base_url: Config::DEFAULT_BASE_URL, hooks: nil, pending_token: nil, faraday: nil, executor: nil,
+      development_http_hosts: nil)
       # Checked here, before FlowCookieExecutor wraps it: the wrapper is
       # callable whatever it wraps, so Client could not tell.
       Executor.check!(executor, faraday: faraday) if executor
       @pending_token = pending_token
       @lock = Mutex.new
-      @config = Config.new(base_url: base_url)
+      @config = Config.new(base_url: base_url, development_http_hosts: development_http_hosts)
       @hooks = hooks
       @faraday = faraday
       @executor = executor

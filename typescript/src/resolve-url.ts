@@ -109,7 +109,7 @@ export interface ResolverBinding {
 
 /**
  * Reads the binding from the base URL the client sends requests with. The
- * TypeScript client carries its account as that URL's path (`https://fizzy.do/123`;
+ * TypeScript client carries its account as that URL's path (`https://app.fizzy.do/123`;
  * generated paths have no account segment), so the account is the path's one
  * segment. A base URL with no path, or any other path, names no account, and
  * every account path then resolves to `other_account`.

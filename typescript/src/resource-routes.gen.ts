@@ -58,7 +58,12 @@ export interface ResourceReads {
   };
 }
 
-/** A path label: an integer from 1 to max, or a Fizzy id. */
+/**
+ * A path label: an integer from 1 to max, or a Fizzy id. An integer's max is
+ * at most Number.MAX_SAFE_INTEGER (2^53 - 1): a JavaScript number holds no
+ * larger integer exactly, so a card number past it is unrecognized, never
+ * rounded, where the other SDKs read the parameter's whole int64 range.
+ */
 export type ResourceRouteLabel =
   | { readonly name: string; readonly type: "integer"; readonly max: number }
   | { readonly name: string; readonly type: "id" };
@@ -87,7 +92,7 @@ export const RESOURCE_ROUTES: readonly ResourceRoute[] = [
   {
     kind: "Card",
     operation: "GetCard",
-    labels: [{ name: "cardNumber", type: "integer", max: 2147483647 }],
+    labels: [{ name: "cardNumber", type: "integer", max: 9007199254740991 }],
     paths: ["cards/{cardNumber}"],
   },
   {
@@ -99,13 +104,13 @@ export const RESOURCE_ROUTES: readonly ResourceRoute[] = [
   {
     kind: "Comment",
     operation: "GetComment",
-    labels: [{ name: "cardNumber", type: "integer", max: 2147483647 }, { name: "commentId", type: "id" }],
+    labels: [{ name: "cardNumber", type: "integer", max: 9007199254740991 }, { name: "commentId", type: "id" }],
     paths: ["cards/{cardNumber}/comments/{commentId}"],
   },
   {
     kind: "Step",
     operation: "GetStep",
-    labels: [{ name: "cardNumber", type: "integer", max: 2147483647 }, { name: "stepId", type: "id" }],
+    labels: [{ name: "cardNumber", type: "integer", max: 9007199254740991 }, { name: "stepId", type: "id" }],
     paths: ["cards/{cardNumber}/steps/{stepId}"],
   },
   {

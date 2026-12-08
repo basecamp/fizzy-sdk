@@ -26,7 +26,7 @@ impl<'a> CommentsService<'a> {
     /// Sent once and never resent.
     pub async fn create(
         &self,
-        card_number: i32,
+        card_number: i64,
         body: &CreateCommentRequestContent,
     ) -> Result<Comment, Error> {
         let mut operation = self
@@ -40,7 +40,7 @@ impl<'a> CommentsService<'a> {
     /// `DeleteComment` — `DELETE /{accountId}/cards/{cardNumber}/comments/{commentId}`.
     ///
     /// Sent up to 3 times, backing off from 1000 ms, when the answer is 429, 500 or 503.
-    pub async fn delete(&self, card_number: i32, comment_id: &str) -> Result<(), Error> {
+    pub async fn delete(&self, card_number: i64, comment_id: &str) -> Result<(), Error> {
         let mut operation = self
             .scope
             .operation(&routes::DELETE_COMMENT, &[&card_number, &comment_id])?;
@@ -51,7 +51,7 @@ impl<'a> CommentsService<'a> {
     /// `GetComment` — `GET /{accountId}/cards/{cardNumber}/comments/{commentId}`.
     ///
     /// Sent up to 3 times, backing off from 1000 ms, when the answer is 429, 500 or 503.
-    pub async fn get(&self, card_number: i32, comment_id: &str) -> Result<Comment, Error> {
+    pub async fn get(&self, card_number: i64, comment_id: &str) -> Result<Comment, Error> {
         let mut operation = self
             .scope
             .operation(&routes::GET_COMMENT, &[&card_number, &comment_id])?;
@@ -64,7 +64,7 @@ impl<'a> CommentsService<'a> {
     /// Sent up to 3 times, backing off from 1000 ms, when the answer is 429, 500 or 503.
     ///
     /// Paginated: the answer is a page with `page` as its cursor, and the next one is read with `next_page`; `list_page` reads one page at a time.
-    pub async fn list(&self, card_number: i32) -> Result<Page<Vec<Comment>>, Error> {
+    pub async fn list(&self, card_number: i64) -> Result<Page<Vec<Comment>>, Error> {
         let mut operation = self
             .scope
             .operation(&routes::LIST_COMMENTS, &[&card_number])?;
@@ -85,7 +85,7 @@ impl<'a> CommentsService<'a> {
     /// request's origin.
     pub async fn list_page(
         &self,
-        card_number: i32,
+        card_number: i64,
         continuation: Option<&str>,
     ) -> Result<Page<Vec<Comment>>, Error> {
         let mut operation = self
@@ -100,7 +100,7 @@ impl<'a> CommentsService<'a> {
     /// Sent up to 3 times, backing off from 1000 ms, when the answer is 429, 500 or 503.
     pub async fn update(
         &self,
-        card_number: i32,
+        card_number: i64,
         comment_id: &str,
         body: &UpdateCommentRequestContent,
     ) -> Result<Comment, Error> {

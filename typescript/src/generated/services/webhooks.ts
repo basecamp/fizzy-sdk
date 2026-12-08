@@ -17,14 +17,14 @@ export interface CreateWebhookRequest {
   /** Display name */
   name: string;
   url: string;
-  /** The events to deliver, from: "card_assigned", "card_closed", "card_postponed", "card_auto_postponed", "card_board_changed", "card_published", "card_reopened", "card_sent_back_to_triage", "card_triaged", "card_unassigned" and "comment_created" (Webhook::PERMITTED_ACTIONS). Unknown actions are dropped silently. A webhook created without any receives no deliveries. */
+  /** The events to deliver, from: "card_assigned", "card_closed", "card_postponed", "card_auto_postponed", "card_board_changed", "card_published", "card_reopened", "card_sent_back_to_triage", "card_triaged", "card_unassigned" and "comment_created". Unknown actions are dropped silently. A webhook created without any receives no deliveries. */
   subscribedActions?: string[];
 }
 
 export interface UpdateWebhookRequest {
   /** Display name */
   name?: string;
-  /** The events to deliver, from: "card_assigned", "card_closed", "card_postponed", "card_auto_postponed", "card_board_changed", "card_published", "card_reopened", "card_sent_back_to_triage", "card_triaged", "card_unassigned" and "comment_created" (Webhook::PERMITTED_ACTIONS). Unknown actions are dropped silently. The list replaces the current subscription. */
+  /** The events to deliver, from: "card_assigned", "card_closed", "card_postponed", "card_auto_postponed", "card_board_changed", "card_published", "card_reopened", "card_sent_back_to_triage", "card_triaged", "card_unassigned" and "comment_created". Unknown actions are dropped silently. The list replaces the current subscription. */
   subscribedActions?: string[];
 }
 
@@ -33,8 +33,8 @@ export class WebhooksService extends BaseService {
   /**
    * Lists the board's webhooks. Fizzy pages this list (a Link header with rel="next"); this operation returns the first page.
    */
-  async list(boardId: string, requestOptions?: RequestOptions): Promise<ListResult<Webhook>> {
-    return this.request(
+  async list(boardId: string, options?: PaginationOptions, requestOptions?: RequestOptions): Promise<ListResult<Webhook>> {
+    return this.requestPaginated(
       {
         service: "Webhooks",
         operation: "ListWebhooks",
@@ -45,6 +45,39 @@ export class WebhooksService extends BaseService {
         params: { path: { boardId } },
         ...init,
       } as never),
+      options,
+      requestOptions,
+    );
+  }
+
+  /**
+   * Lists the board's webhooks. Fizzy pages this list (a Link header with rel="next"); this operation returns the first page. — one page.
+   *
+   * The single-page read of {@link list}: exactly one request, no Link
+   * following. Pass the returned `next` back as `options.continuation` to read
+   * the page after it. An absent or empty continuation reads the first page.
+   * With a continuation set, the request is a GET to exactly that URL.
+   * The path parameters are required either way: a continuation whose path is
+   * not the one they build is refused.
+   *
+   * @throws {FizzyError} `usage`, before any request is sent, for a continuation
+   * that is not an absolute URL on the configured origin or whose path is not
+   * the one this call's path parameters build (the account's included)
+   */
+  async listPage(boardId: string, options?: PageReadOptions, requestOptions?: RequestOptions): Promise<Page<Webhook>> {
+    return this.requestPage(
+      {
+        service: "Webhooks",
+        operation: "ListWebhooks",
+        resourceType: "webhooks",
+        isMutation: false,
+      },
+      (init) => this.client.GET("/boards/{boardId}/webhooks.json" as never, {
+        params: { path: { boardId } },
+        ...init,
+      } as never),
+      options?.continuation,
+      undefined,
       requestOptions,
     );
   }
@@ -108,7 +141,7 @@ export class WebhooksService extends BaseService {
   }
 
   /**
-   * Updates a webhook's name or subscribed actions. Send at least one: the controller expects a `webhook` object, so an empty body is a 400. The URL can't change after creation; delete the webhook and create a new one.
+   * Updates a webhook's name or subscribed actions. Send at least one: an empty body is a 400. The URL can't change after creation; delete the webhook and create a new one.
    */
   async update(boardId: string, webhookId: string, body?: UpdateWebhookRequest, requestOptions?: RequestOptions): Promise<Webhook> {
     return this.request(

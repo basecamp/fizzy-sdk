@@ -11,7 +11,7 @@ import kotlinx.serialization.Serializable
 @Serializable
 data class NotificationCard(
     val id: String,
-    val number: Int,
+    val number: Long,
     val title: String,
     val status: CardStatus,
     val closed: Boolean,

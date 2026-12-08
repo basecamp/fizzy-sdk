@@ -27,6 +27,7 @@
 import type { AuthStrategy } from "../auth-strategy.js";
 import { createFizzyClient, type FizzyClient, type FizzyClientOptions } from "../client.js";
 import { FizzyError } from "../errors.js";
+import { assertCredentialBaseUrl, normalizeDevelopmentHttpHosts } from "../security.js";
 import { CookieAuth } from "./cookie-auth.js";
 import type { RequestOptions } from "../request-options.js";
 import type { ExecutorRequest, RequestExecutor } from "../executor.js";
@@ -66,10 +67,13 @@ export interface MagicLinkRedeemResult {
 /**
  * Options for the magic link flow: the client options that apply before there is a credential.
  * `executor` sends the flow's requests, as {@link FizzyClientOptions.executor} does a client's.
+ * `developmentHttpHosts` lets a CLI sign in to a LAN or self-hosted development Fizzy over plain
+ * http, as {@link FizzyClientOptions.developmentHttpHosts} lets a client reach it: exact hosts,
+ * an HTTPS exemption only, set only in development builds.
  */
 export type MagicLinkFlowOptions = Pick<
   FizzyClientOptions,
-  "baseUrl" | "userAgent" | "requestTimeoutMs" | "hooks" | "executor"
+  "baseUrl" | "userAgent" | "requestTimeoutMs" | "hooks" | "executor" | "developmentHttpHosts"
 >;
 
 /** Sends no credential: there is none yet when a sign-in starts. */
@@ -97,8 +101,18 @@ export class MagicLinkFlow {
   private readonly options: MagicLinkFlowOptions;
   private pending: string | undefined;
 
+  /**
+   * Checks the options here, not at the first step: a malformed development host, or an http
+   * base URL that is neither localhost nor listed, is a usage error from the constructor. The
+   * flow keeps its own copy, so a caller changing the object afterwards moves no step elsewhere.
+   */
   constructor(options?: MagicLinkFlowOptions) {
-    this.options = options ?? {};
+    const own: MagicLinkFlowOptions = { ...(options ?? {}) };
+    if (own.developmentHttpHosts !== undefined) {
+      own.developmentHttpHosts = Object.freeze([...normalizeDevelopmentHttpHosts(own.developmentHttpHosts)]);
+    }
+    assertCredentialBaseUrl(own.baseUrl ?? "https://app.fizzy.do", normalizeDevelopmentHttpHosts(own.developmentHttpHosts));
+    this.options = Object.freeze(own);
   }
 
   /**

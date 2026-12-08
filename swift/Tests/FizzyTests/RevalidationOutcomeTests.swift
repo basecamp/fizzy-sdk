@@ -157,7 +157,7 @@ struct RevalidationOutcomeTests {
         }
     }
 
-    static let boardURL = URL(string: "https://fizzy.do/999/boards/1")!
+    static let boardURL = URL(string: "https://app.fizzy.do/999/boards/1")!
     static let plainGet = ExecutorRequest(
         operation: CachePolicyTests.getBoard, method: "GET", url: boardURL, idempotent: true)
     static let cacheOnlyGet = ExecutorRequest(
