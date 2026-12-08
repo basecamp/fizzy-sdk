@@ -255,7 +255,7 @@ export interface FizzyClientOptions {
   executor?: RequestExecutor;
 }
 
-export const VERSION = "0.3.0";
+export const VERSION = "0.4.0";
 export const API_VERSION = "2026-03-01";
 const DEFAULT_BASE_URL = "https://app.fizzy.do";
 const DEFAULT_USER_AGENT = `fizzy-sdk-ts/${VERSION} (api:${API_VERSION})`;

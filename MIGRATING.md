@@ -6,7 +6,7 @@ you upgrade, not after.
 
 ---
 
-# Unreleased
+# v0.4.0
 
 ## Swift: one product per service, a `FizzySDKCore` module, and `FizzyNotification`
 
