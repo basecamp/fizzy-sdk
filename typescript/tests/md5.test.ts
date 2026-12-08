@@ -120,3 +120,16 @@ describe("md5LengthBytes", () => {
     expect([...md5LengthBytes(bytes)]).toEqual(expected);
   });
 });
+
+describe("blobContentMD5 with an aborted signal", () => {
+  it("starts no read, raising the signal's reason", async () => {
+    const controller = new AbortController();
+    controller.abort(new Error("stop"));
+    let sliced = 0;
+    const blob = new Blob([new Uint8Array(10)]);
+    Object.defineProperty(blob, "stream", { value: undefined });
+    Object.defineProperty(blob, "slice", { value: () => (sliced++, new Blob([])) });
+    await expect(blobContentMD5(blob, controller.signal)).rejects.toBe(controller.signal.reason);
+    expect(sliced).toBe(0);
+  });
+});

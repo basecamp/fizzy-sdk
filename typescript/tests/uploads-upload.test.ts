@@ -696,6 +696,85 @@ describe("uploads.upload", () => {
     });
   });
 
+  describe("an already-aborted signal", () => {
+    it("reads nothing of a Blob without stream() and sends no request", async () => {
+      const controller = new AbortController();
+      controller.abort(new Error("stop"));
+      let sliced = 0;
+      const blob = new Blob([TEXT]);
+      Object.defineProperty(blob, "stream", { value: undefined });
+      Object.defineProperty(blob, "slice", { value: () => (sliced++, new Blob([TEXT])) });
+      const err = await client(api).uploads.upload(blob, { filename: "logo.png" }, { signal: controller.signal }).catch((e: unknown) => e);
+      expect(err).toBe(controller.signal.reason);
+      expect(sliced).toBe(0);
+      expect(api.seen).toHaveLength(0);
+    });
+
+    it("stops an empty Blob before the create", async () => {
+      const controller = new AbortController();
+      controller.abort(new Error("stop"));
+      const err = await client(api).uploads.upload(new Blob([]), { filename: "empty.txt" }, { signal: controller.signal }).catch((e: unknown) => e);
+      expect(err).toBe(controller.signal.reason);
+      expect(api.seen).toHaveLength(0);
+    });
+
+    it("opens no stream", async () => {
+      const controller = new AbortController();
+      controller.abort(new Error("stop"));
+      let opened = 0;
+      const err = await client(api)
+        .uploads.upload({ stream: () => (opened++, chunkedStream(TEXT)()), size: 12 }, { filename: "logo.png" }, { signal: controller.signal })
+        .catch((e: unknown) => e);
+      expect(err).toBe(controller.signal.reason);
+      expect(opened).toBe(0);
+      expect(api.seen).toHaveLength(0);
+    });
+  });
+
+  it("stops an empty Blob aborted while it is hashed, before the create", async () => {
+    const controller = new AbortController();
+    const blob = new Blob([]);
+    // An empty Blob whose (empty) read finishes just as the caller aborts.
+    Object.defineProperty(blob, "stream", {
+      value: () =>
+        new ReadableStream<Uint8Array>(
+          { pull: (c) => (c.close(), queueMicrotask(() => controller.abort(new Error("stop")))) },
+          { highWaterMark: 0 },
+        ),
+    });
+    const err = await client(api).uploads.upload(blob, { filename: "empty.txt" }, { signal: controller.signal }).catch((e: unknown) => e);
+    expect(err).toBe(controller.signal.reason);
+    expect(api.seen).toHaveLength(0);
+  });
+
+  describe("an empty stream source's second opening", () => {
+    const empty = () => new ReadableStream<Uint8Array>({ start: (c) => (c.enqueue(new Uint8Array(0)), c.close()) });
+
+    it("is refused before the create when it yields bytes", async () => {
+      let opened = 0;
+      const stream = () => (opened++ === 0 ? empty() : chunkedStream("x")());
+      const err = await caught(client(api).uploads.upload({ stream, size: 0 }, { filename: "empty.txt" }));
+      expect(err.code).toBe("usage");
+      expect(api.seen).toHaveLength(0);
+    });
+
+    it("is refused before the create when its read fails, with fixed text", async () => {
+      let opened = 0;
+      const stream = () =>
+        opened++ === 0 ? empty() : new ReadableStream<Uint8Array>({ pull() { throw new Error("CALLERTEXT"); }, cancel() { throw new Error("close failed"); } });
+      const err = await caught(client(api).uploads.upload({ stream, size: 0 }, { filename: "empty.txt" }));
+      expect(err.code).toBe("usage");
+      expect(renderings(err)).not.toContain("CALLERTEXT");
+      expect(api.seen).toHaveLength(0);
+    });
+
+    it("uploads when it is empty too, skipping empty chunks", async () => {
+      await client(api).uploads.upload({ stream: empty, size: 0 }, { filename: "empty.txt" });
+      expect(puts(api)).toHaveLength(1);
+      expect(puts(api)[0]!.body.byteLength).toBe(0);
+    });
+  });
+
   describe("in a browser", () => {
     const browser = (host: Host) => new UploadsService(client(host).raw, undefined, undefined, `${host.origin}/999`, { serverRuntime: false });
 

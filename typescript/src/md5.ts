@@ -231,9 +231,12 @@ export function readUnlessAborted(
  * whole. The signal stops the read, raising its reason.
  */
 export async function blobContentMD5(blob: Blob, signal?: AbortSignal): Promise<string> {
+  if (signal?.aborted) throw signal.reason;
   if (typeof blob.stream === "function") return streamContentMD5(blob.stream(), signal);
   const hash = await createMd5();
   for (let at = 0; at < blob.size; at += BLOB_SLICE) {
+    // Checked before each slice is read: an aborted signal starts no read.
+    if (signal?.aborted) throw signal.reason;
     hash.update(new Uint8Array(await untilAborted(blob.slice(at, at + BLOB_SLICE).arrayBuffer(), signal)));
   }
   return base64(hash.digest());
