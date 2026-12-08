@@ -23,9 +23,11 @@ description := "<p>Our logo</p>" + uploaded.RichTextTag("The logo") // embeds At
 The source is a `RequestBody`: `FileBody`, `BytesBody` (give `UploadOptions.Filename`), or
 `StreamBody` with its exact length and an `Open` that yields the same bytes each time it
 is called. A stream of unknown length, or one that can't be opened a second time, is
-refused before anything is sent. Each PUT attempt is checked against the length and MD5
-taken before the create, and a source that changed is a usage error that storage never
-receives whole. The content
+refused before anything is sent. Each PUT attempt sends exactly the length measured
+before the create: a source that has grown is cut there, and one that ends early or fails
+to read is a usage error, never resent. A source edited at the same length is refused by
+storage, which checks the MD5 the create named (the 422 carries a hint); a 2xx from
+storage is success. Keep the bytes the same until `Upload` returns. The content
 type defaults to the one the filename's extension names, else
 `application/octet-stream`; `UploadOptions.OnProgress` reports the bytes sent.
 

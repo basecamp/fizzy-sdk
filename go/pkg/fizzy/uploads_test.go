@@ -1,7 +1,6 @@
 package fizzy
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -9,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -816,83 +814,147 @@ func TestUploadRefusesABadSourceBeforeAnyRequest(t *testing.T) {
 	}
 }
 
-// A source that yields a different length on the PUT than it hashed is a
-// usage error after one attempt, never a network error each retry repeats.
-// (Same-length drift is caught by the storage service's Content-MD5 check.)
-func TestUploadSourceChangedLengthAfterTheHash(t *testing.T) {
-	for name, later := range map[string]string{"shorter": "hello", "longer": "hello upload and more"} {
-		t.Run(name, func(t *testing.T) {
-			s := newUpServer(t)
-			var opens atomic.Int32
-			source := StreamBody("", 12, func() (io.ReadCloser, error) {
-				if opens.Add(1) == 1 {
-					return io.NopCloser(strings.NewReader("hello upload")), nil
-				}
-				return io.NopCloser(strings.NewReader(later)), nil
-			})
-			_, err := upAccount(s, WithMaxRetries(4)).Uploads().Upload(context.Background(), source, pngOpts())
-			if e := asError(t, err); e.Code != CodeUsage || e.Retryable || !strings.Contains(e.Error(), "changed after it was hashed") {
-				t.Errorf("error = %+v", e)
-			}
-			if n := opens.Load(); n != 2 {
-				t.Errorf("Open called %d times, want 2 (the hash and one PUT)", n)
-			}
-		})
+// A source that ends before the size it was hashed at is a usage error after
+// one attempt, never a network error each retry repeats.
+func TestUploadSourceShorterAfterTheHashIsNotResent(t *testing.T) {
+	s := newUpServer(t)
+	var opens atomic.Int32
+	source := StreamBody("", 12, func() (io.ReadCloser, error) {
+		if opens.Add(1) == 1 {
+			return io.NopCloser(strings.NewReader("hello upload")), nil
+		}
+		return io.NopCloser(strings.NewReader("hello")), nil
+	})
+	_, err := upAccount(s, WithMaxRetries(4)).Uploads().Upload(context.Background(), source, pngOpts())
+	if e := asError(t, err); e.Code != CodeUsage || e.Retryable || !strings.Contains(e.Error(), "changed after it was hashed") {
+		t.Errorf("error = %+v", e)
+	}
+	if n := opens.Load(); n != 2 {
+		t.Errorf("Open called %d times, want 2 (the hash and one PUT)", n)
 	}
 }
 
-// A same-length edit is caught too: each attempt is hashed as it is sent and
-// its last byte withheld on a mismatch, so storage never receives it whole,
+// A source longer than it was hashed is cut at the hashed size: storage
+// checks those bytes.
+func TestUploadSourceLongerAfterTheHashSendsTheHashedSize(t *testing.T) {
+	s := newUpServer(t)
+	var opens atomic.Int32
+	source := StreamBody("", 12, func() (io.ReadCloser, error) {
+		if opens.Add(1) == 1 {
+			return io.NopCloser(strings.NewReader("hello upload")), nil
+		}
+		return io.NopCloser(strings.NewReader("hello upload and more")), nil
+	})
+	if _, err := upAccount(s).Uploads().Upload(context.Background(), source, pngOpts()); err != nil {
+		t.Fatal(err)
+	}
+	reqs := s.requests()
+	if len(reqs) != 2 {
+		t.Fatalf("%d requests, want 2", len(reqs))
+	}
+	if put := reqs[1]; string(put.Body) != "hello upload" || put.ContentLength != 12 {
+		t.Errorf("put body %q, Content-Length %d", put.Body, put.ContentLength)
+	}
+}
+
+// A source whose read fails is the caller's error, keeping its cause, and is
+// not resent as though the network had failed.
+func TestUploadSourceReadErrorIsNotResent(t *testing.T) {
+	s := newUpServer(t)
+	boom := errors.New("disk on fire")
+	var opens atomic.Int32
+	source := StreamBody("", 12, func() (io.ReadCloser, error) {
+		if opens.Add(1) == 1 {
+			return io.NopCloser(strings.NewReader("hello upload")), nil
+		}
+		return io.NopCloser(io.MultiReader(strings.NewReader("hello"), iotest.ErrReader(boom))), nil
+	})
+	_, err := upAccount(s, WithMaxRetries(4)).Uploads().Upload(context.Background(), source, pngOpts())
+	if e := asError(t, err); e.Code != CodeUsage || e.Retryable || !strings.Contains(e.Error(), "failed while it was read") {
+		t.Errorf("error = %+v", e)
+	}
+	if !errors.Is(err, boom) {
+		t.Errorf("error %v does not wrap the read error", err)
+	}
+	if n := opens.Load(); n != 2 {
+		t.Errorf("Open called %d times, want 2 (the hash and one PUT)", n)
+	}
+}
+
+// checkMD5 is a storage service's own check, as the Disk service and S3 make
+// it: a body whose MD5 isn't the Content-MD5 the create named is refused (422,
+// as the Disk service answers). Otherwise it answers 204.
+func checkMD5(w http.ResponseWriter, r *http.Request) {
+	body, _ := io.ReadAll(r.Body)
+	h := newContentMD5()
+	_, _ = h.Write(body)
+	if h.Sum() != r.Header.Get("Content-MD5") {
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// A same-length edit after the hash is refused by storage, which checks the
+// Content-MD5 the create fixed; the refusal surfaces with its hint, unresent,
 // whether the edit lands before the first PUT or between attempts.
-func TestUploadSourceEditedAfterTheHashNeverReachesStorage(t *testing.T) {
-	for name, editAt := range map[string]int32{"before the first PUT": 2, "between attempts": 3} {
+func TestUploadSourceEditedAfterTheHashIsRefusedByStorage(t *testing.T) {
+	for name, c := range map[string]struct {
+		editAt int32
+		puts   []func(http.ResponseWriter, *http.Request)
+	}{
+		"before the first PUT": {2, []func(http.ResponseWriter, *http.Request){checkMD5, checkMD5}},
+		"between attempts":     {3, []func(http.ResponseWriter, *http.Request){status(503), checkMD5, checkMD5}},
+	} {
 		t.Run(name, func(t *testing.T) {
 			s := newUpServer(t)
-			s.puts = []func(http.ResponseWriter, *http.Request){status(503), status(204), status(204)}
+			s.puts = c.puts
 			var opens atomic.Int32
 			source := StreamBody("", 12, func() (io.ReadCloser, error) {
-				if opens.Add(1) >= editAt {
+				if opens.Add(1) >= c.editAt {
 					return io.NopCloser(strings.NewReader("HELLO UPLOAD")), nil
 				}
 				return io.NopCloser(strings.NewReader("hello upload")), nil
 			})
-			_, err := upAccount(s, WithMaxRetries(4)).Uploads().Upload(context.Background(), source, pngOpts())
-			if e := asError(t, err); e.Code != CodeUsage || e.Retryable || !strings.Contains(e.Error(), "changed after it was hashed") {
+			uploaded, err := upAccount(s, WithMaxRetries(4)).Uploads().Upload(context.Background(), source, pngOpts())
+			if uploaded != nil {
+				t.Errorf("uploaded = %+v", uploaded)
+			}
+			if e := asError(t, err); e.Code != CodeValidation || e.HTTPStatus != 422 || e.Retryable || e.Hint != uploadMismatchHint {
 				t.Errorf("error = %+v", e)
 			}
-			if n := opens.Load(); n != editAt {
-				t.Errorf("Open called %d times, want %d (no resend after the edit)", n, editAt)
+			if n := opens.Load(); n != c.editAt {
+				t.Errorf("Open called %d times, want %d (no resend after the refusal)", n, c.editAt)
 			}
-			for i, r := range s.requests()[1:] {
-				if len(r.Body) == 12 && string(r.Body) != "hello upload" {
-					t.Errorf("PUT %d delivered the edited file whole: %q", i+1, r.Body)
-				}
+			if n := len(s.requests()) - 1; n != int(c.editAt)-1 {
+				t.Errorf("%d PUTs, want %d", n, c.editAt-1)
 			}
 		})
 	}
 }
 
-func TestUploadFileEditedBetweenTheHashAndThePutNeverReachesStorage(t *testing.T) {
+func TestUploadFileEditedBetweenTheHashAndThePutIsRefusedByStorage(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "logo.png")
 	if err := os.WriteFile(path, []byte("hello upload"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	s := newUpServer(t)
-	s.puts = []func(http.ResponseWriter, *http.Request){status(503), status(204)}
+	s.puts = []func(http.ResponseWriter, *http.Request){status(503), checkMD5, checkMD5}
 	// The create rewrites the file at the same length: the first PUT's
 	// opening was taken before it, so the resend is the one that sees it.
 	s.create = func(o string) string {
 		_ = os.WriteFile(path, []byte("HELLO UPLOAD"), 0o600)
 		return createAnswer(s.putURL(o), s.putHeaders)
 	}
-	_, err := upAccount(s).Uploads().Upload(context.Background(), must(FileBody("", path)), nil)
-	if e := asError(t, err); e.Code != CodeUsage {
+	uploaded, err := upAccount(s).Uploads().Upload(context.Background(), must(FileBody("", path)), nil)
+	if uploaded != nil {
+		t.Errorf("uploaded = %+v", uploaded)
+	}
+	if e := asError(t, err); e.Code != CodeValidation || e.HTTPStatus != 422 || e.Hint != uploadMismatchHint {
 		t.Errorf("error = %+v", e)
 	}
-	for _, r := range s.requests()[1:] {
-		if string(r.Body) == "HELLO UPLOAD" {
-			t.Errorf("the edited file reached storage whole")
-		}
+	if n := len(s.requests()) - 1; n != 2 {
+		t.Errorf("%d PUTs, want 2 (the 503, then the refused resend)", n)
 	}
 }
 
@@ -945,140 +1007,6 @@ func TestUploadMalformedCreateAnswerRendersNoneOfIt(t *testing.T) {
 			}
 		})
 	}
-}
-
-// earlyStorage is a storage service that answers each PUT as soon as its head
-// has arrived, before reading any of the body: answers[i] is the status of
-// the i-th PUT. net/http's server can't do this (it reads a small unread body
-// before writing headers), so it speaks HTTP/1.1 over a raw listener. answered
-// is closed once the second PUT has been answered.
-type earlyStorage struct {
-	ln       net.Listener
-	puts     atomic.Int32
-	answered chan struct{}
-}
-
-func newEarlyStorage(t *testing.T, answers ...int) *earlyStorage {
-	t.Helper()
-	ln, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	e := &earlyStorage{ln: ln, answered: make(chan struct{})}
-	t.Cleanup(func() { _ = ln.Close() })
-	go func() {
-		for {
-			conn, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			go e.serve(conn, answers)
-		}
-	}()
-	return e
-}
-
-func (e *earlyStorage) serve(conn net.Conn, answers []int) {
-	defer func() { _ = conn.Close() }()
-	br := bufio.NewReader(conn)
-	for {
-		req, err := http.ReadRequest(br)
-		if err != nil {
-			return
-		}
-		n := int(e.puts.Add(1))
-		code := http.StatusNoContent
-		if n <= len(answers) {
-			code = answers[n-1]
-		}
-		_, _ = fmt.Fprintf(conn, "HTTP/1.1 %d %s\r\nContent-Length: 0\r\n\r\n", code, http.StatusText(code))
-		if n == 2 {
-			close(e.answered)
-		}
-		if _, err := io.Copy(io.Discard, req.Body); err != nil {
-			return
-		}
-	}
-}
-
-func (e *earlyStorage) url() string {
-	return "http://" + e.ln.Addr().String() + "/bucket/key?X-Amz-Signature=x"
-}
-
-// A storage service (or a transport) that answers 2xx before the body is
-// whole must not make the body count as stored: here the resend yields other
-// bytes of the same length, and its 204 arrives as soon as the request head
-// does, before the source has given a byte. The upload fails, unretried.
-func TestUploadEarlyAnswerDoesNotOutrunTheRefusal(t *testing.T) {
-	storage := newEarlyStorage(t, http.StatusServiceUnavailable, http.StatusNoContent)
-	s := newUpServer(t)
-	s.putURL = func(string) string { return storage.url() }
-
-	var opens atomic.Int32
-	source := StreamBody("", 12, func() (io.ReadCloser, error) {
-		if opens.Add(1) <= 2 { // the hash, and the first PUT's opening
-			return io.NopCloser(strings.NewReader("hello upload")), nil
-		}
-		return io.NopCloser(&afterAnswer{answered: storage.answered, r: strings.NewReader("HELLO UPLOAD")}), nil
-	})
-	_, err := upAccount(s, WithMaxRetries(4)).Uploads().Upload(context.Background(), source, pngOpts())
-	if err == nil {
-		t.Fatal("an early 204 made a refused body count as stored")
-	}
-	if e := asError(t, err); e.Retryable || (e.Code != CodeUsage && e.Code != CodeAPI) {
-		t.Errorf("error = %+v", e)
-	}
-	if n := storage.puts.Load(); n != 2 {
-		t.Errorf("%d PUTs, want 2 (no resend after the refusal)", n)
-	}
-	if n := opens.Load(); n != 3 {
-		t.Errorf("Open called %d times, want 3", n)
-	}
-}
-
-// An honest source answered early is not success either: the 2xx came before
-// the body passed its check, so nothing says storage holds the file.
-func TestUploadEarlyAnswerBeforeTheBodyIsSentIsNotSuccess(t *testing.T) {
-	storage := newEarlyStorage(t, http.StatusOK)
-	s := newUpServer(t)
-	s.putURL = func(string) string { return storage.url() }
-	release := make(chan struct{})
-	t.Cleanup(func() { close(release) })
-	var opens atomic.Int32
-	source := StreamBody("", 12, func() (io.ReadCloser, error) {
-		if opens.Add(1) == 1 {
-			return io.NopCloser(strings.NewReader("hello upload")), nil
-		}
-		// The first byte comes at once (Upload reads it to check the source
-		// opens a second time); the rest only after the answer.
-		return io.NopCloser(io.MultiReader(strings.NewReader("h"), &afterAnswer{answered: release, r: strings.NewReader("ello upload")})), nil
-	})
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	_, err := upAccount(s, WithMaxRetries(4)).Uploads().Upload(ctx, source, pngOpts())
-	if e := asError(t, err); e.Code != CodeAPI || e.Retryable || e.HTTPStatus != http.StatusOK {
-		t.Errorf("error = %+v", e)
-	}
-	if n := storage.puts.Load(); n != 1 {
-		t.Errorf("%d PUTs, want 1", n)
-	}
-}
-
-// afterAnswer yields r only once answered is closed, and a little later, so
-// the response is in the client's hands before the bytes are.
-type afterAnswer struct {
-	answered <-chan struct{}
-	r        io.Reader
-	waited   bool
-}
-
-func (a *afterAnswer) Read(p []byte) (int, error) {
-	if !a.waited {
-		<-a.answered
-		time.Sleep(100 * time.Millisecond)
-		a.waited = true
-	}
-	return a.r.Read(p)
 }
 
 func TestUploadedFileRichTextTag(t *testing.T) {
