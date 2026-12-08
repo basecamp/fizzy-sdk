@@ -52,7 +52,7 @@ public protocol RequestOptionKey {
 public struct RequestOptions: Sendable {
     private var values: [ObjectIdentifier: any Sendable]
 
-    /// The request this attempt or page started from, for rebuilding a
+    /// The SDK's request this attempt or page started from, for rebuilding a
     /// redirect hop. Set by the SDK; not a value the caller reads.
     var redirectBase: RedirectBase?
 
@@ -184,67 +184,78 @@ public struct RequestOptions: Sendable {
     }
 
     /// The SDK's request for one attempt or page, before the caller's headers
-    /// and `configure`, the request as the SDK handed it to the transport, and
-    /// the caller-header set the attempt applied: the options' headers, or an
-    /// `ExecutorRequest`'s whole set as a wrapping executor left it.
+    /// and `configure`, and the caller-header set the attempt applied: the
+    /// options' headers, or an `ExecutorRequest`'s whole set as a wrapping
+    /// executor left it.
     struct RedirectBase: Sendable {
         let sdkRequest: URLRequest
-        let sent: URLRequest
         let callerHeaders: [String: String]
     }
 
-    /// These options carrying the request an attempt started from, so
-    /// ``URLSessionTransport`` can rebuild a redirect hop from it. Unchanged
-    /// when there are no headers and no `configure`: a hop is then sent as
-    /// URLSession built it.
-    /// `callerHeaders` is the set the attempt applied over the SDK's
-    /// request (an `ExecutorRequest`'s headers on the default executor), so a
-    /// hop gets what the attempt got, not only the names these options carry.
-    func redirecting(
-        from sdkRequest: URLRequest, sent: URLRequest, callerHeaders: [String: String]? = nil
-    ) -> RequestOptions {
-        guard !headers.isEmpty || configure != nil else { return self }
+    /// These options carrying the SDK's request for one attempt or page, before
+    /// the caller's headers and `configure`, so `URLSessionTransport` can
+    /// rebuild a redirect hop from it. Carried for empty options too: a hop is
+    /// rebuilt from the SDK's request whatever the call carries, so the
+    /// credential the SDK set (an `Authorization` URLSession drops on a
+    /// redirect) rides a followed same-origin hop as it rode the first request.
+    /// `callerHeaders` is the set the attempt applied over the SDK's request
+    /// (an `ExecutorRequest`'s headers on the default executor), so a hop gets
+    /// what the attempt got, not only the names these options carry.
+    func redirecting(from sdkRequest: URLRequest, callerHeaders: [String: String]? = nil) -> RequestOptions {
         var copy = self
-        copy.redirectBase = RedirectBase(sdkRequest: sdkRequest, sent: sent, callerHeaders: callerHeaders ?? headers)
+        copy.redirectBase = RedirectBase(sdkRequest: sdkRequest, callerHeaders: callerHeaders ?? headers)
         return copy
     }
 
-    /// A same-origin redirect hop, sent as the first request was: URLSession's
-    /// next request with every header the caller's headers or `configure` set,
-    /// changed or removed on the previous request put back as the SDK had it,
-    /// then the caller's headers, then `configure` with its origin and method
-    /// checks. So `configure` never sees its own previous edit, and a header it
-    /// derives from the URL is the hop's. A header the transport added before
-    /// URLSession sent the first request stays. Returns the hop and the base the
-    /// next hop starts from (nil for empty options, whose hops are sent as
-    /// URLSession built them). Throws `usage` as ``configured(_:)`` does.
+    /// A same-origin redirect hop, sent as the first request was. It is
+    /// rebuilt from the SDK's request for the hop before (`base`): its body,
+    /// headers, timeout, cache policy and every other property, none of what
+    /// URLSession carried over from the request as sent, so neither the
+    /// caller's headers nor anything `configure` changed survive into it.
+    /// Only the redirect's own rules come from URLSession's `next`: the URL,
+    /// and the method, which a 303 (or a 301 or 302 after a POST) turns to GET;
+    /// a hop whose method changed goes without the body and its
+    /// `Content-Type`, and a 307 or 308 keeps both. Then the caller's headers,
+    /// then `configure` with its origin and method checks. So `configure`
+    /// sees on every hop what it saw on the first, the URL (and a changed
+    /// method's dropped body) apart, and never its own previous output.
+    /// Returns the hop and the base the next hop is rebuilt from. Without a
+    /// base (a caller of `URLSessionTransport` outside the SDK) the hop is
+    /// sent as URLSession built it. Throws `usage` as `configured(_:)` does.
     func redirectHop(_ next: URLRequest, from base: RedirectBase?) throws -> (request: URLRequest, base: RedirectBase?) {
-        guard !headers.isEmpty || configure != nil else { return (next, nil) }
-        var hop = next
-        if let base {
-            for (name, value) in base.sent.allHTTPHeaderFields ?? [:]
-            where base.sdkRequest.value(forHTTPHeaderField: name) != value {
-                hop.setValue(base.sdkRequest.value(forHTTPHeaderField: name), forHTTPHeaderField: name)
-            }
-            for (name, value) in base.sdkRequest.allHTTPHeaderFields ?? [:]
-            where base.sent.value(forHTTPHeaderField: name) == nil {
-                hop.setValue(value, forHTTPHeaderField: name)
-            }
+        guard let base else { return (next, nil) }
+        var hop = base.sdkRequest
+        hop.url = next.url
+        let method = next.httpMethod ?? "GET"
+        let methodChanged = method.uppercased() != (base.sdkRequest.httpMethod ?? "GET").uppercased()
+        if methodChanged {
+            hop.httpMethod = method
+            hop.httpBody = nil
+            hop.httpBodyStream = nil
         }
+        // The body's framing goes with the body: dropped after the caller set,
+        // which on the default executor is the executor request's whole set,
+        // Content-Type included.
+        func dropBodyFraming(_ request: inout URLRequest) {
+            guard methodChanged else { return }
+            request.setValue(nil, forHTTPHeaderField: "Content-Type")
+            request.setValue(nil, forHTTPHeaderField: "Content-Length")
+        }
+        dropBodyFraming(&hop)
         let rebuilt = hop
-        let callerHeaders = base?.callerHeaders ?? headers
-        for (name, value) in callerHeaders {
+        for (name, value) in base.callerHeaders {
             hop.setValue(value, forHTTPHeaderField: name)
         }
-        let sent = try configured(hop)
-        return (sent, RedirectBase(sdkRequest: rebuilt, sent: sent, callerHeaders: callerHeaders))
+        dropBodyFraming(&hop)
+        return (try configured(hop), RedirectBase(sdkRequest: rebuilt, callerHeaders: base.callerHeaders))
     }
 
     /// `configure`, with its origin and method checks, over a request that
     /// already carries the SDK's and the caller's headers.
     ///
     /// Throws `usage` when `configure` moved the request to another origin
-    /// (or left it without one), or changed its method: caller code may change
+    /// (or left it without one), put a user or password in its URL, or changed
+    /// its method: caller code may change
     /// anything on the request but where it goes, so the credentials the SDK
     /// attached never leave the API origin, and retry eligibility and the
     /// cache were decided for the method the SDK built. Called before each
@@ -259,6 +270,13 @@ public struct RequestOptions: Sendable {
             throw FizzyError.usage(
                 message: "RequestOptions.configure changed the request's origin (scheme, host or port)",
                 hint: "configure may change anything on the request but where it is sent")
+        }
+        // Same origin, but a user or password in the URL is a credential URLSession
+        // would send as Basic auth: named by origin only, never by its userinfo.
+        if carriesUserinfo(after), let url = applied.url {
+            throw FizzyError.usage(
+                message: "RequestOptions.configure put credentials in the request's URL for \(HTTPClient.origin(of: url))",
+                hint: "configure may change anything on the request but where it is sent; a URL may not carry a user or password")
         }
         guard (applied.httpMethod ?? "GET").uppercased() == (request.httpMethod ?? "GET").uppercased() else {
             throw FizzyError.usage(
