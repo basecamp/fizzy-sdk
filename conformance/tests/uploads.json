@@ -58,6 +58,7 @@
       },
       {
         "type": "requestBodyField",
+        "index": 0,
         "expected": "blob"
       },
       {
@@ -160,6 +161,7 @@
       },
       {
         "type": "headerPresent",
+        "index": 0,
         "path": "Authorization"
       },
       {
@@ -187,6 +189,9 @@
     "operation": "UploadsUpload",
     "method": "POST",
     "path": "/{accountId}/rails/active_storage/direct_uploads",
+    "configOverrides": {
+      "maxRetries": 3
+    },
     "pathParams": {
       "accountId": "999"
     },
@@ -379,6 +384,10 @@
       {
         "type": "errorMessage",
         "expected": "direct_upload.url"
+      },
+      {
+        "type": "errorMessageAbsent",
+        "expected": "SECRET"
       }
     ],
     "tags": [
