@@ -33,42 +33,12 @@ extension Transport {
 }
 
 /// Production transport that delegates to `URLSession`.
-///
-/// `URLSessionTransport()` sends over the SDK's own session (`defaultSession`),
-/// not `URLSession.shared`: no cookie store, so nothing an app or a web view put
-/// in `HTTPCookieStorage.shared` rides beside the auth strategy's credential,
-/// and no `URLCache`, so the SDK's ETag cache is the only cache. A session you
-/// pass keeps its own configuration, cookie store included.
 public struct URLSessionTransport: Transport, Sendable {
     private let session: URLSession
 
-    /// Sends over the SDK's own session (`defaultSession`).
-    public init() {
-        self.session = Self.defaultSession
-    }
-
-    public init(session: URLSession) {
+    public init(session: URLSession = .shared) {
         self.session = session
     }
-
-    /// One session for every `URLSessionTransport()` (a session per transport
-    /// would never be invalidated): `URLSessionConfiguration.default` with
-    /// cookies off (none stored, none sent, none accepted) and no `URLCache`.
-    /// The auth strategy is the only source of a credential: `CookieAuth`
-    /// sets its `Cookie` header itself, and `MagicLinkFlow` sends its cookie
-    /// explicitly. No credential storage either: a credential an app stored
-    /// in `URLCredentialStorage.shared` never answers the API's auth
-    /// challenge in the strategy's place.
-    static let defaultSession: URLSession = {
-        let configuration = URLSessionConfiguration.default
-        configuration.httpCookieStorage = nil
-        configuration.httpShouldSetCookies = false
-        configuration.httpCookieAcceptPolicy = .never
-        configuration.urlCredentialStorage = nil
-        configuration.urlCache = nil
-        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-        return URLSession(configuration: configuration)
-    }()
 
     public func data(for request: URLRequest) async throws -> (Data, URLResponse) {
         try await data(for: request, requestOptions: RequestOptions())

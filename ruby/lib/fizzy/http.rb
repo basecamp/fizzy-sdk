@@ -1063,13 +1063,12 @@ module Fizzy
       end
     end
 
-    # Whether a 401 is sent again, once, with the refreshed token: only when
-    # map_status refreshed the token for this very error. The flag rides the
-    # error, not this object, so concurrent requests on one executor (a
-    # skip_auth 401 among them) never read or spend another request's refresh.
+    # Whether a 401 handle_error just refreshed for is sent again, once, with
+    # the refreshed token; spends the refresh when it is.
     def replay_after_refresh?(error)
-      error.is_a?(Fizzy::AuthError) && error.http_status == 401 && \
-        error.instance_variable_get(:@token_refreshed) == true
+      replay = error.is_a?(Fizzy::AuthError) && error.http_status == 401 && @token_refreshed
+      @token_refreshed = false if replay
+      replay
     end
 
     # A transport failure — no HTTP response, so no status to map — as the
@@ -1111,12 +1110,9 @@ module Fizzy
 
       err = case status
       when 401
-        # Try token refresh; the error carries whether it did, for its own
-        # request's replay alone (replay_after_refresh?).
-        refreshed = refresh_on_401 && @token_provider&.refreshable? && @token_provider.refresh
-        Fizzy::AuthError.new("Authentication failed").tap do |auth_error|
-          auth_error.instance_variable_set(:@token_refreshed, true) if refreshed
-        end
+        # Try token refresh; flag for caller to retry
+        @token_refreshed = refresh_on_401 && @token_provider&.refreshable? && @token_provider.refresh
+        Fizzy::AuthError.new("Authentication failed")
       when 403
         Fizzy::ForbiddenError.new("Access denied")
       when 404

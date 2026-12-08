@@ -8,38 +8,21 @@ you upgrade, not after.
 
 # Unreleased
 
-## Hooks, cancellation and cookies (executor follow-ups)
+## Operation hooks (executor follow-ups)
 
 - **Go: every generated operation now fires the operation hooks.** `OnOperationGate`
   (for `GatingHooks`), `OnOperationStart` and `OnOperationEnd` used to fire for no
   operation at all, so `WithResilience`'s circuit breaker, bulkhead and rate limiter never
-  engaged. Each call is one operation: a page sibling (`ListPage`, first page or
-  continuation) reports its list operation once, as basecamp-sdk's do. A refusing gate ends the call with its
-  error and nothing sent. A `cache_miss` (wrapped or not) no longer counts
-  toward opening the circuit. The resilience options run their own gate in place of the
-  `OnOperationGate` of the hooks they wrap, which they don't call (as basecamp-sdk's don't). A 404's error message, and a refused next link's, no longer
-  carry the URL's query (the refused link names only its origin), so `SlogHooks` logs
-  neither. Generated methods name their error result (`err error`); their
-  types are unchanged.
-- **TypeScript.** A `client.raw` call's `signal` reaches an app executor as
-  `ExecutorRequest.signal`, so aborting it cancels as a generated call's does.
-  `ExecutorRequest.signal` is the request's signal when the call passed none in its
-  request options (one that never aborts, for a call with no signal at all).
-- **Ruby.** `MagicLinkFlow.new(executor:)` refuses a non-callable executor, or one beside
-  `faraday:`, with `UsageError` when it is built, as `Client` does, rather than with a
-  `NoMethodError` on the first send. A 401's token refresh now belongs to the request
-  that refreshed: concurrent requests on one default executor no longer cancel or take
-  each other's replay.
-- **Swift.** `URLSessionTransport()` (the default transport) sends over the SDK's own
-  session instead of `URLSession.shared`: no cookie store (a cookie in
-  `HTTPCookieStorage.shared` no longer rides beside the auth strategy's credential, and a
-  `Set-Cookie` is not stored), no credential storage (a credential in
-  `URLCredentialStorage.shared` no longer answers an auth challenge) and no `URLCache`, so SDK requests no longer read or fill
-  `URLCache.shared`, and a `URLProtocol` registered with `URLProtocol.registerClass` (a test
-  stub, a network inspector) no longer sees them. `URLSessionTransport(session:)` keeps the
-  session you pass as it is; pass `.shared` for the old behavior. It no longer has a
-  default argument, so an initializer stored as a value (`URLSessionTransport.init`) is
-  ambiguous: write `URLSessionTransport.init(session:)`.
+  engaged. Each call is one operation. A page sibling (`ListPage`, first page or
+  continuation) reports its list operation once, as basecamp-sdk's do. A refusing gate ends
+  the call with its error and nothing sent. Generated methods name their error result
+  (`err error`), and their types are unchanged.
+- **Go: what engages with them.** The resilience options run their own gate in place of
+  the `OnOperationGate` of the hooks they wrap, which they don't call, as basecamp-sdk's
+  don't. A `cache_miss` (wrapped or not) no longer counts toward opening the circuit.
+  `SlogHooks` logs a failed operation's SDK error by its code, status and request id, not
+  its message. A 404's message and a refused next link's no longer carry the URL's query,
+  and the refused link names only its origin.
 
 ## Request executor
 

@@ -87,8 +87,9 @@ func assertOnePair(t *testing.T, events []opEvent, service, operation string, mu
 	if wantErr == nil && end != nil {
 		t.Fatalf("OnOperationEnd error %v, want nil", end)
 	}
-	if wantErr != nil && !errors.Is(end, wantErr) && (end == nil || end.Error() != wantErr.Error()) {
-		t.Fatalf("OnOperationEnd error %v, want %v", end, wantErr)
+	// The very error the call returned, not a copy of its text.
+	if wantErr != nil && end != wantErr { //nolint:errorlint // identity is the point
+		t.Fatalf("OnOperationEnd error %v (%T), want the call's own %v (%T)", end, end, wantErr, wantErr)
 	}
 }
 
@@ -246,6 +247,8 @@ func TestOperationHooks_SlogOperationEndLogsNoContinuationQuery(t *testing.T) {
 	ps := newPageServer(t,
 		pageReply{status: http.StatusNotFound, body: `{"error":"not found"}`},
 		pageReply{body: "[]", headers: map[string]string{"Link": `<https://elsewhere.example/999/boards.json?token=LINKMARK>; rel="next"`}},
+		pageReply{status: http.StatusNotFound, body: `{"error":"not found"}`},
+		pageReply{status: http.StatusUnprocessableEntity, body: `{"error":"name TEXTMARK is taken"}`},
 	)
 	var logs bytes.Buffer
 	hooks := NewSlogHooks(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
@@ -259,11 +262,22 @@ func TestOperationHooks_SlogOperationEndLogsNoContinuationQuery(t *testing.T) {
 	if err == nil {
 		t.Fatal("a next link off the origin was handed out")
 	}
-	out := logs.String()
-	if !strings.Contains(out, "fizzy operation failed") {
-		t.Fatalf("no operation failure logged:\n%s", out)
+	// A caller's absolute URL, which may be signed in its path.
+	if _, _, err = account.Boards().List(context.Background(), ps.URL+"/999/signed/PATHMARK/boards.json"); err == nil {
+		t.Fatal("an absolute list URL answered 404 succeeded")
 	}
-	for _, marker := range []string{"QUERYMARK", "LINKMARK"} {
+	// The API's own text in a 422.
+	if _, _, err = account.Boards().Create(context.Background(), &generated.CreateBoardRequest{Name: "x"}); err == nil {
+		t.Fatal("a create answered 422 succeeded")
+	}
+	out := logs.String()
+	if got := strings.Count(out, "fizzy operation failed"); got != 4 {
+		t.Fatalf("%d operation failures logged, want 4:\n%s", got, out)
+	}
+	if !strings.Contains(out, "code=not_found") || !strings.Contains(out, "status=404") {
+		t.Fatalf("the 404 is not logged by its code and status:\n%s", out)
+	}
+	for _, marker := range []string{"QUERYMARK", "LINKMARK", "PATHMARK", "TEXTMARK"} {
 		if strings.Contains(out, marker) {
 			t.Fatalf("the log carries a continuation's query (%s)", marker)
 		}

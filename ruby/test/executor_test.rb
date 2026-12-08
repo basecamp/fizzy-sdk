@@ -664,20 +664,6 @@ class FizzyExecutorTest < Minitest::Test
     refute request.idempotent?
   end
 
-  # The flow wraps its executor, and the wrapper is callable whatever it
-  # wraps: a bad executor is refused when the flow is built, as Client refuses
-  # it, not with a NoMethodError on the first send.
-  def test_magic_link_flow_refuses_a_bad_executor_at_construction
-    error = assert_raises(Fizzy::UsageError) { Fizzy::MagicLinkFlow.new(executor: Object.new) }
-    assert_match(/respond to #call/, error.message)
-
-    faraday = ->(conn) { conn }
-    error = assert_raises(Fizzy::UsageError) do
-      Fizzy::MagicLinkFlow.new(executor: ScriptedExecutor.new, faraday: faraday)
-    end
-    assert_match(/cannot be combined/, error.message)
-  end
-
   def test_magic_link_flow_hands_the_executor_the_pending_cookie_on_redeem_only
     executor = ScriptedExecutor.new(json(201, { "pending_authentication_token" => "p 1/é" }),
       json(200, { "session_token" => "s", "requires_signup_completion" => false }))
@@ -871,36 +857,6 @@ class FizzyExecutorTest < Minitest::Test
 
       assert_equal 504, error.http_status
       assert_requested(:get, "#{BASE}/1/boards.json", times: 1)
-    end
-  end
-
-  # A refresh belongs to the 401 that made it: a skip_auth 401 (a magic-link
-  # step) answered on the same executor between that refresh and its replay
-  # neither cancels the replay nor is replayed itself.
-  def test_a_refreshed_401_replays_whatever_another_request_answers_meanwhile
-    with_webmock do
-      stub_request(:get, "#{BASE}/1/x.json").to_return({ status: 401 }, { status: 200, body: "{}" })
-      stub_request(:post, "#{BASE}/session/magic_link.json").to_return(status: 401, body: "{}")
-      refreshing = RefreshingProvider.new
-      flow_statuses = []
-      default = nil
-      hooks = Class.new(Fizzy::NoopHooks) do
-        define_method(:on_request_end) do |info, result|
-          next unless info.url.end_with?("/1/x.json") && result.status_code == 401
-
-          flow_statuses << default.call(Fizzy::ExecutorRequest.new(method: "POST",
-            url: "#{BASE}/session/magic_link.json", headers: { "Cookie" => "pending_authentication_token=p" },
-            body: Fizzy::RequestBody.bytes("{}", content_type: "application/json"), skip_auth: true)).status
-        end
-      end.new
-      default = Fizzy::DefaultExecutor.new(config: @config, token_provider: refreshing, hooks: hooks)
-
-      client(default).get("/1/x.json")
-
-      assert_equal [ 401 ], flow_statuses
-      assert_equal 1, refreshing.refresh_count
-      assert_requested(:get, "#{BASE}/1/x.json", headers: { "Authorization" => "Bearer token-1" })
-      assert_requested(:post, "#{BASE}/session/magic_link.json", times: 1)
     end
   end
 

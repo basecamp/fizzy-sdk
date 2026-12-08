@@ -52,7 +52,10 @@ module Fizzy
     def initialize(config:, token_provider: nil, auth_strategy: nil, hooks: nil, faraday: nil, executor: nil)
       raise ArgumentError, "provide either token_provider or auth_strategy, not both" if token_provider && auth_strategy
       if executor
-        Executor.check!(executor, faraday: faraday)
+        raise UsageError.new("executor must respond to #call") unless executor.respond_to?(:call)
+        raise UsageError.new("executor: and faraday: cannot be combined", \
+          hint: "faraday: configures the default executor's transport, which a client with an app executor never " \
+                "uses; install it on a Fizzy::DefaultExecutor instead, or drop it.") if faraday
       elsif !token_provider && !auth_strategy
         raise ArgumentError, "provide token_provider or auth_strategy"
       end
