@@ -52,6 +52,18 @@ class FizzyCacheTest < Minitest::Test
     assert_equal 0o700, mode(dir)
   end
 
+  def test_tightening_keeps_the_owners_own_bits
+    dir = File.join(@root, "fizzy")
+    Dir.mkdir(dir)
+    File.chmod(0o555, dir)
+
+    Fizzy::Cache.new(dir: dir)
+
+    assert_equal 0o500, mode(dir)
+  ensure
+    File.chmod(0o700, dir) if dir && File.directory?(dir)
+  end
+
   def test_writes_each_entry_private
     dir = File.join(@root, "fizzy")
     cache = Fizzy::Cache.new(dir: dir)

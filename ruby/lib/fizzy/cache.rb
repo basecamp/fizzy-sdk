@@ -23,7 +23,8 @@ module Fizzy
   # keep theirs: the directory is created 0700 (and an existing one the
   # process owns is tightened to 0700), and every entry is created 0600
   # before a byte of it is written. Modes are all it sets: an ACL the
-  # directory inherits still applies.
+  # directory inherits still applies, and on Windows, where modes do not
+  # restrict other users, the directory's ACL is what keeps it private.
   #
   # Give it a directory of its own under the user's home, not a shared one
   # such as /tmp: {#clear} and eviction remove every +*.json+ in it. Not
@@ -144,13 +145,14 @@ module Fizzy
 
     private
 
-    # Tightens a directory the process owns, made before the store kept its
-    # files private (an entry written then is 0644), to 0700, so no other
-    # user reads those entries either. A directory another user owns is left
+    # Takes group and other access off a directory the process owns, made
+    # before the store kept its files private (an entry written then is
+    # 0644), so no other user reads those entries either. The owner's own
+    # bits stay as they were. A directory another user owns is left
     # as it is: the process cannot change it, and it is not the store's.
     def make_private(dir)
       stat = File.stat(dir)
-      File.chmod(0o700, dir) if stat.owned? && (stat.mode & 0o077) != 0
+      File.chmod(stat.mode & 0o7700, dir) if stat.owned? && (stat.mode & 0o077) != 0
     rescue SystemCallError
       nil
     end
