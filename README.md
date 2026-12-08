@@ -303,6 +303,7 @@ RECORD ExecutorRequest
   operation                    -- the generated operation's name, e.g. "ListBoards"
   idempotent                   -- whether a retry may resend it
   requestOptions               -- the call's options, unread by the SDK
+  skipAuth                     -- send without the client's auth strategy (the magic-link flow)
 END
 RECORD ExecutorResponse
   status, headers, body, url   -- url: where the response came from, after any redirect
@@ -325,9 +326,14 @@ END
 - **Construction refusals.** A client given an executor refuses a second transport, and
   a default executor refuses to wrap another executor. Both are usage errors at
   construction.
-- **Magic links.** `MagicLinkFlow` takes an executor too. The flow's own cookies
-  (`pending_authentication_token`, then `session_token`) are the one place `Cookie`
-  appears in an `ExecutorRequest`'s headers.
+- **Magic links.** `MagicLinkFlow` takes an executor too. Signing in comes before
+  authentication, so the flow's requests carry `skipAuth` (`SkipAuth` in Go, `skip_auth`
+  in Ruby and Rust). The default executor sends them without its auth strategy, so the
+  flow's own cookies (`pending_authentication_token`, then `session_token`) are the only
+  credential on the wire, and every other request keeps the strategy's Authorization and
+  Cookie. An app executor that does its own auth must honor `skipAuth`, or run the flow
+  through an executor without session auth: otherwise a signed-in session rides along,
+  and Fizzy turns a signed-in caller away from sign-in.
 
 | SDK | Use an executor | Executor type | Default executor | Conformance suite |
 |-----|-----------------|---------------|------------------|-------------------|
@@ -336,7 +342,7 @@ END
 | Ruby | `Fizzy::Client.new(config:, executor:)` | any object with `call(request)` | `Fizzy::DefaultExecutor` | `Fizzy::ExecutorConformance.run(executor)` |
 | Swift | `FizzyClient(..., executor:)` | `RequestExecutor` | `DefaultExecutor` | `ExecutorConformance.run(executor)` (product `FizzyExecutorConformance`) |
 | Kotlin | `FizzyClient { executor = ... }` | `fun interface RequestExecutor` | `DefaultExecutor { }` | `com.basecamp.fizzy.testing.ExecutorConformance.check { baseUrl -> executor }` |
-| Rust | `Client::builder().executor(e)` | `RequestExecutor` | `DefaultExecutor` | `fizzy_sdk::executor_conformance::run(executor)` |
+| Rust | `Client::builder(config).executor(e).build()` | `RequestExecutor` | `DefaultExecutor` | `fizzy_sdk::executor_conformance::run(executor)` |
 
 **The conformance suite** is shipped in each SDK so an app can check its own executor
 against the contract. Its cases: a request is sent as given; statuses pass through;

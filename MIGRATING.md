@@ -19,6 +19,11 @@ the cache-miss mapping below.
   used to be a retryable `api_error`. An exhaustive match over the error type needs the
   new case: Swift `FizzyError.cacheMiss`, Kotlin `FizzyException.CacheMiss`, Rust
   `ErrorCode::CacheMiss`.
+- **Every SDK: `ExecutorRequest` gains `skipAuth`** (`SkipAuth` in Go, `skip_auth` in Ruby
+  and Rust). `MagicLinkFlow` sets it on every request, and the default executor then sends
+  without its auth strategy. An app executor that adds its own credentials should send
+  none on such a request. Code that builds an `ExecutorRequest` positionally, or matches
+  every field, needs the new field.
 - **Go.** `fizzy.NewClient` panics if `WithExecutor` is given alongside a custom
   transport or the cache, as it does for other construction errors.
   `NewMagicLinkFlow` and `ResumeMagicLinkFlow` take an optional `WithMagicLinkExecutor`.
