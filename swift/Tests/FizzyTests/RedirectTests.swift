@@ -543,6 +543,63 @@ struct RedirectTests {
         #expect(requests.map { Self.header("Authorization", in: $0) } == ["Bearer bearer-secret", "Bearer bearer-secret"])
     }
 
+    /// A `configure` hook that puts `user:pass@` into the URL on paths ending `suffix`.
+    static func userinfoAdding(onPathEnding suffix: String) -> RequestOptions {
+        RequestOptions { request in
+            guard let url = request.url, url.path.hasSuffix(suffix),
+                  var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return }
+            components.user = "user"
+            components.password = "hunter2"
+            request.url = components.url
+        }
+    }
+
+    /// Same origin, but a user or password in the URL is a credential: refused
+    /// before the first request is sent, named by origin only.
+    @Test("A configure that puts userinfo in the URL is refused with nothing sent")
+    func refusesAConfigureAddingUserinfo() async throws {
+        let api = try Listener { _ in Self.ok(Self.board) }
+        defer { api.stop() }
+
+        let client = FizzyClient(
+            auth: CookieAuth(sessionToken: "session-secret"),
+            userAgent: "redirect-tests/1.0",
+            config: FizzyConfig(baseURL: api.origin)
+        )
+        let message = await Self.usageMessage {
+            _ = try await client.boards.get(
+                accountId: "999", boardId: "abc123", requestOptions: Self.userinfoAdding(onPathEnding: "/abc123"))
+        }
+
+        #expect(api.requests.isEmpty, "sent: \(api.requests)")
+        #expect(message == "RequestOptions.configure put credentials in the request's URL for \(api.origin)")
+        #expect(message?.contains("user") == false)
+        #expect(message?.contains("hunter2") == false)
+    }
+
+    /// The same guard on a redirect hop: the hop is not sent.
+    @Test("A configure that puts userinfo in a hop's URL is refused with the hop unsent")
+    func refusesAConfigureAddingUserinfoOnAHop() async throws {
+        let api = try Listener { head in
+            head.hasPrefix("GET /999/boards/abc123 ") ? Self.found("/999/boards/moved") : Self.ok(Self.board)
+        }
+        defer { api.stop() }
+
+        let client = FizzyClient(
+            auth: CookieAuth(sessionToken: "session-secret"),
+            userAgent: "redirect-tests/1.0",
+            config: FizzyConfig(baseURL: api.origin)
+        )
+        let message = await Self.usageMessage {
+            _ = try await client.boards.get(
+                accountId: "999", boardId: "abc123", requestOptions: Self.userinfoAdding(onPathEnding: "/moved"))
+        }
+
+        #expect(api.requests.count == 1, "followed: \(api.requests)")
+        #expect(message == "RequestOptions.configure put credentials in the request's URL for \(api.origin)")
+        #expect(message?.contains("hunter2") == false)
+    }
+
     @Test("A same-origin redirect carrying userinfo is refused, the userinfo unnamed")
     func refusesASameOriginRedirectCarryingCredentials() async throws {
         let api = try Listener { head in

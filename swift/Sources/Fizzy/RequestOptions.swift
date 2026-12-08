@@ -222,7 +222,8 @@ public struct RequestOptions: Sendable {
     /// already carries the SDK's and the caller's headers.
     ///
     /// Throws `usage` when `configure` moved the request to another origin
-    /// (or left it without one), or changed its method: caller code may change
+    /// (or left it without one), put a user or password in its URL, or changed
+    /// its method: caller code may change
     /// anything on the request but where it goes, so the credentials the SDK
     /// attached never leave the API origin, and retry eligibility and the
     /// cache were decided for the method the SDK built. Called before each
@@ -237,6 +238,13 @@ public struct RequestOptions: Sendable {
             throw FizzyError.usage(
                 message: "RequestOptions.configure changed the request's origin (scheme, host or port)",
                 hint: "configure may change anything on the request but where it is sent")
+        }
+        // Same origin, but a user or password in the URL is a credential URLSession
+        // would send as Basic auth: named by origin only, never by its userinfo.
+        if carriesUserinfo(after), let url = applied.url {
+            throw FizzyError.usage(
+                message: "RequestOptions.configure put credentials in the request's URL for \(HTTPClient.origin(of: url))",
+                hint: "configure may change anything on the request but where it is sent; a URL may not carry a user or password")
         }
         guard (applied.httpMethod ?? "GET").uppercased() == (request.httpMethod ?? "GET").uppercased() else {
             throw FizzyError.usage(
