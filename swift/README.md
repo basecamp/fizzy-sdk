@@ -5,6 +5,35 @@ token, cookie session, magic link), retry, the ETag cache, pagination and hooks.
 The [repository README](../README.md) covers installation and a first call; this
 file covers what is specific to Swift.
 
+## Resolving Fizzy URLs
+
+`resolveURL(_:origins:)` names the modeled read a Fizzy URL addresses (a pasted
+card link, a notification's target), offline, by the route table generated from
+the spec (`spec/url-resolution.md`). It sends nothing; read the resource with
+the generated service and the ids it returns.
+
+```swift
+let account = client.forAccount("1234567")
+switch try account.resolveURL(pastedURL) {
+case .resource(let ref) where ref.kind == .card:
+    let number = ref.int("cardNumber")!
+    let card = try await account.cards.get(accountId: ref.accountId, cardNumber: number)
+    if let commentId = ref.anchor {  // "#comment_<id>": the comment the page was scrolled to
+        let comment = try await account.comments.get(accountId: ref.accountId, cardNumber: number, commentId: commentId)
+    }
+case .resource(let ref):
+    break  // ref.kind and ref.operation name the read; ref.params its ids (Int or String), in order
+case .otherAccount(let accountId):
+    break  // route it to client.forAccount(accountId)
+case .unrecognized, .foreign, .invalid:
+    break  // not a modeled read: open it in a web view
+}
+```
+
+`app.fizzy.do` and `fizzy.do` accept each other's URLs. Pass other origins,
+such as a development Fizzy, as `origins: ["http://fizzy.localhost:3006"]`;
+a malformed origin throws `FizzyError.usage`.
+
 ## Request options
 
 Every generated operation, page sibling (`listPage` and friends) and
