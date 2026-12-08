@@ -419,14 +419,22 @@ func planTargets(
     // outside core, or another unreached model, stays in core. Placing it by
     // the intersection keeps the rule below: what a model names is reached by
     // at least the services that reach the model.
+    // Repeated until nothing more is adopted, so a wrapper of a wrapper is
+    // placed whatever the two are named: one pass in name order would adopt
+    // the outer one only when it sorts after the inner.
     var adopted = Set<String>()
-    for model in modelNames.sorted() where (users[model] ?? []).isEmpty && !pinnedCore.contains(model) {
-        let refs = (modelEdges[model] ?? []).subtracting(pinnedCore)
-        guard !refs.isEmpty, refs.allSatisfy({ !(users[$0] ?? []).isEmpty }) else { continue }
-        let reach = refs.dropFirst().reduce(users[refs.first!]!) { $0.intersection(users[$1]!) }
-        if !reach.isEmpty {
-            users[model] = reach
-            adopted.insert(model)
+    var adopting = true
+    while adopting {
+        adopting = false
+        for model in modelNames.sorted() where (users[model] ?? []).isEmpty && !pinnedCore.contains(model) {
+            let refs = (modelEdges[model] ?? []).subtracting(pinnedCore)
+            guard !refs.isEmpty, refs.allSatisfy({ !(users[$0] ?? []).isEmpty }) else { continue }
+            let reach = refs.dropFirst().reduce(users[refs.first!]!) { $0.intersection(users[$1]!) }
+            if !reach.isEmpty {
+                users[model] = reach
+                adopted.insert(model)
+                adopting = true
+            }
         }
     }
     let inCore = coreClosure(pinnedCore.union(modelNames.filter { (users[$0] ?? []).isEmpty }))

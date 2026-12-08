@@ -8,8 +8,9 @@ set -euo pipefail
 # 2. Regenerating into a temp directory reproduces swift/Sources/Fizzy/Generated
 #    and the target table in swift/Package.swift (TargetPlan.swift writes it).
 #    Non-mutating: the committed tree is never touched.
-# 3. The manifest's products, as SwiftPM evaluates them: no FizzyShared*
-#    target is published, and the core, a service, and the umbrella are.
+# 3. The manifest's products, as SwiftPM evaluates them, are exactly core, one
+#    per generated service, the umbrella and the conformance suite, each
+#    building only its own target: no FizzyShared* target is published.
 #
 # Exit codes: 0 no drift, 1 drift, 2 swift toolchain not available.
 
@@ -19,14 +20,16 @@ OPENAPI="$ROOT_DIR/openapi.json"
 GENERATED_DIR="$ROOT_DIR/swift/Sources/Fizzy/Generated"
 SWIFT_SERVICES="$GENERATED_DIR/Services"
 
+# Missing inputs are drift, not a reason to pass: the check exists to catch a
+# tree that no longer matches what the generator writes.
 if [ ! -f "$OPENAPI" ]; then
-  echo "SKIP: openapi.json not found"
-  exit 0
+  echo "ERROR: openapi.json not found at $OPENAPI" >&2
+  exit 1
 fi
 
-if [ ! -d "$SWIFT_SERVICES" ] || ! ls "$SWIFT_SERVICES"/*.swift >/dev/null 2>&1; then
-  echo "SKIP: No generated Swift service files found"
-  exit 0
+if [ ! -d "$SWIFT_SERVICES" ] || ! ls "$SWIFT_SERVICES"/*Service.swift >/dev/null 2>&1; then
+  echo "ERROR: no generated Swift service files in $SWIFT_SERVICES. Run 'make swift-generate'" >&2
+  exit 1
 fi
 
 # Extract operationIds from OpenAPI using HTTP method allowlist
@@ -79,18 +82,22 @@ fi
 # name follows the API and must never be published.
 echo "==> Checking the manifest's products..."
 dump="$(cd "$ROOT_DIR/swift" && swift package --scratch-path "$TMP_OUT/scratch" dump-package)"
-published="$(printf '%s' "$dump" | jq -r '.products[].name')"
-shared="$(printf '%s\n' "$published" | sed -n '/^FizzyShared/p')"
-if [ -n "$shared" ]; then
-  echo "ERROR: swift/Package.swift publishes shared-model targets as products:" >&2
-  printf '%s\n' "$shared" >&2
+published="$(printf '%s' "$dump" | jq -r '.products[] | "\(.name) -> \(.targets | join(","))"' | LC_ALL=C sort)"
+# Expected from the generated services (already checked against the
+# generator above), not from the manifest's own table.
+expected="$(
+  {
+    for name in FizzySDKCore Fizzy FizzyExecutorConformance; do echo "$name"; done
+    for file in "$SWIFT_SERVICES"/*Service.swift; do
+      service="$(basename "$file" Service.swift)"
+      echo "Fizzy$service"
+    done
+  } | sed 's/.*/& -> &/' | LC_ALL=C sort
+)"
+if [ "$published" != "$expected" ]; then
+  echo "ERROR: swift/Package.swift's products (product -> targets) differ from the plan:" >&2
+  diff -u <(printf '%s\n' "$expected") <(printf '%s\n' "$published") | sed '1,2d' >&2 || true
   exit 1
 fi
-for name in FizzySDKCore FizzyBoards FizzyPins FizzySessions Fizzy FizzyExecutorConformance; do
-  if ! printf '%s\n' "$published" | grep -qx "$name"; then
-    echo "ERROR: swift/Package.swift no longer publishes $name" >&2
-    exit 1
-  fi
-done
 
 echo "No Swift service drift detected."

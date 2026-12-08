@@ -138,6 +138,20 @@ final class TargetPlanTests: XCTestCase {
         XCTAssertEqual(homes["Lonely"], "FizzySDKCore", "it names only core")
     }
 
+    func testAWrapperOfAWrapperIsPlacedWhateverTheirNames() throws {
+        // The outer wrapper names only the inner one, which no service reaches
+        // either; both go with Board in either name order.
+        for (outer, inner) in [("AWrapper", "ZWrapper"), ("ZZWrapper", "ZWrapper")] {
+            let targets = try plan(
+                models: [model("Board"), model(inner, refs: ["Board"]), model(outer, refs: [inner])],
+                services: [service("Boards", uses: ["Board"])])
+            let homes = modelHomes(targets)
+            XCTAssertEqual(homes["Board"], "FizzyBoards", "\(outer) -> \(inner)")
+            XCTAssertEqual(homes[inner], "FizzyBoards", "\(outer) -> \(inner)")
+            XCTAssertEqual(homes[outer], "FizzyBoards", "\(outer) -> \(inner)")
+        }
+    }
+
     func testAServiceAccessorReexportsWhatItsTypesLiveIn() {
         let accessor = emitServiceAccessors(
             serviceName: "Cards", className: "CardsService", reexports: ["FizzySDKCore", "FizzySharedCard"])
