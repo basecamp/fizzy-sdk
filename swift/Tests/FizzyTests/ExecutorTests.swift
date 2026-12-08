@@ -168,9 +168,13 @@ struct ExecutorTests {
         #expect(report.cases.filter { !$0.passed }.map(\.name) == ["cancellation"], "\(report)")
     }
 
-    /// Sends each held GET twice through the default executor: a hedge in a
-    /// detached task the caller's cancellation never reaches, and the send it
-    /// awaits, which that cancellation does end.
+    /// Sends each held GET twice through the default executor, both started
+    /// together: a hedge in a detached task the caller's cancellation never
+    /// reaches, and the send it awaits, which that cancellation ends 500 ms
+    /// late. The lag lets both sends reach the server before the first
+    /// closes, so the suite always sees two arrivals and one close, not a
+    /// close that beat the hedge's arrival; execute still ends as
+    /// cancellation well inside the case's bound.
     final class Hedging: RequestExecutor, @unchecked Sendable {
         let inner = DefaultExecutor(accessToken: "token", userAgent: "fizzy-executor-conformance/1")
         private let lock = NSLock()
@@ -183,7 +187,15 @@ struct ExecutorTests {
             let inner = self.inner
             let hedge = Task.detached { _ = try? await inner.execute(request) }
             lock.withLock { hedges.append(hedge) }
-            return try await inner.execute(request)
+            let send = Task { try await inner.execute(request) }
+            return try await withTaskCancellationHandler {
+                try await send.value
+            } onCancel: {
+                Task {
+                    try? await Task.sleep(nanoseconds: 500_000_000)
+                    send.cancel()
+                }
+            }
         }
 
         func drain() async {

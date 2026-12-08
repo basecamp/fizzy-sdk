@@ -703,15 +703,22 @@ object ExecutorConformance {
          */
         private fun stall(socket: Socket) {
             val input = socket.getInputStream()
+            // Every read is bounded, the head's too, so an idle or half-sent
+            // connection ends with the release (stop releases) or the deadline.
+            socket.soTimeout = 50
+            val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(CASE_TIMEOUT_MILLIS)
             var tail = 0
             while (tail != 0x0D0A0D0A) {
-                val byte = input.read()
+                if (System.nanoTime() >= deadline || release.count == 0L) return
+                val byte = try {
+                    input.read()
+                } catch (e: SocketTimeoutException) {
+                    continue
+                }
                 if (byte < 0) return
                 tail = (tail shl 8) or byte
             }
             stalls.update { it.copy(arrived = it.arrived + 1) }
-            socket.soTimeout = 50
-            val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(CASE_TIMEOUT_MILLIS)
             while (System.nanoTime() < deadline && release.count > 0) {
                 try {
                     // A GET carries no body, so nothing more is due: end of
