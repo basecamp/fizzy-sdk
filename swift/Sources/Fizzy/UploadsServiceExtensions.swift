@@ -919,8 +919,9 @@ extension UploadsService {
 /// Progress for one upload's PUT: what the transport reports, back to 0 on a
 /// resend, and the whole length once the PUT succeeds if the last report fell
 /// short (a transport of the app's own reports nothing). A report from an
-/// attempt other than the current one is dropped, and reports go out one at a
-/// time, so the callback never sees an earlier send's bytes after a restart.
+/// attempt other than the current one is dropped, as is any report after the
+/// upload finished, and reports go out one at a time, so the callback never
+/// sees an earlier send's bytes after a restart, or fewer bytes after the total.
 final class StorageProgress: @unchecked Sendable {
     private let callback: @Sendable (_ sent: Int64, _ total: Int64) -> Void
     private let total: Int64
@@ -928,6 +929,7 @@ final class StorageProgress: @unchecked Sendable {
     // Guarded by `lock`.
     private var last: Int64 = -1
     private var attempt = 1
+    private var finished = false
 
     init(_ callback: @escaping @Sendable (_ sent: Int64, _ total: Int64) -> Void, total: Int64) {
         self.callback = callback
@@ -936,7 +938,7 @@ final class StorageProgress: @unchecked Sendable {
 
     func sent(_ bytes: Int64, attempt: Int) {
         lock.withLock {
-            guard attempt == self.attempt else { return }
+            guard attempt == self.attempt, !finished else { return }
             report(min(bytes, total))
         }
     }
@@ -950,7 +952,10 @@ final class StorageProgress: @unchecked Sendable {
     }
 
     func finish() {
-        lock.withLock { if last != total { report(total) } }
+        lock.withLock {
+            finished = true
+            if last != total { report(total) }
+        }
     }
 
     // Called with `lock` held.

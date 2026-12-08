@@ -932,6 +932,7 @@ struct UploadsWireTests {
     @Test("progress on the SDK's own transport rises within a send, restarts at 0 on a resend, and ends at the total")
     func progressOnTheWire() async throws {
         let attempts = ProgressLog()
+        let progress = ProgressLog()
         let server = try LoopbackServer { request in
             let host = request.header("Host") ?? "127.0.0.1"
             if request.method == "POST" {
@@ -939,6 +940,15 @@ struct UploadsWireTests {
                 return .respond(status: 200, headers: [("Content-Type", "application/json")], body: Data(body.utf8))
             }
             attempts.add(1, 1)
+            if attempts.values.count == 1 {
+                // The first answer waits (up to 5 s) for the transport to
+                // report some of this send, so the test sees a report that
+                // came from URLSession, not only restart()'s 0 and finish().
+                let deadline = Date().addingTimeInterval(5)
+                while !progress.values.contains(where: { $0 > 0 }), Date() < deadline {
+                    Thread.sleep(forTimeInterval: 0.005)
+                }
+            }
             return attempts.values.count == 1
                 ? .respond(status: 503, headers: [("Retry-After", "0")], body: Data())
                 : .respond(status: 204, headers: [], body: Data())
@@ -953,7 +963,6 @@ struct UploadsWireTests {
         let client = FizzyClient(
             tokenProvider: StaticTokenProvider("t"), userAgent: "wire/1.0",
             config: FizzyConfig(baseURL: server.baseURL, enableRetry: true))
-        let progress = ProgressLog()
         _ = try await client.uploads.upload(accountId: "999", file: path, progress: { progress.add($0, $1) })
 
         let puts = server.requests.filter { $0.method == "PUT" }
@@ -964,9 +973,9 @@ struct UploadsWireTests {
         let restart = try #require(values.firstIndex(of: 0), "a resend restarts at 0: \(values)")
         let first = values[..<restart]
         let second = values[restart...]
-        // URLSession may deliver a send's progress after its answer, and a
-        // late report of the first send is dropped once the resend starts,
-        // so under load the first send can show none.
+        // The server held the first answer until the transport reported part
+        // of the first send, so that report came from URLSession.
+        #expect(first.contains { $0 > 0 }, "the transport reported the first send: \(values)")
         #expect(second.count > 1, "the resend reported progress: \(values)")
         #expect(zip(first, first.dropFirst()).allSatisfy { $0 <= $1 })
         #expect(zip(second, second.dropFirst()).allSatisfy { $0 <= $1 })
@@ -983,6 +992,17 @@ struct UploadsWireTests {
         progress.sent(20, attempt: 2)
         progress.finish()
         #expect(log.values == [4, 0, 3, 10])
+    }
+
+    @Test("a send's partial progress arriving after the upload finished is dropped")
+    func progressAfterFinishIsDropped() {
+        let log = ProgressLog()
+        let progress = StorageProgress({ log.add($0, $1) }, total: 10)
+        progress.sent(4, attempt: 1)
+        progress.finish()
+        progress.sent(7, attempt: 1)
+        progress.finish()
+        #expect(log.values == [4, 10])
     }
 
     @Test("a session's default headers and cookies don't reach the PUT through URLSessionTransport(session:)")
