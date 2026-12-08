@@ -387,6 +387,7 @@ fn file_cache_writes_owner_only_files_and_directories() {
     std::fs::create_dir_all(&directory).unwrap();
     std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o755)).unwrap();
     // "missing" is made on the way to the cache directory and never holds a file itself.
+    // Under the usual umask (022) main leaves it 0755; under 077 main passes this too.
     let cache = FileCache::new(directory.join("missing").join("nested"));
     cache.set("k", CachedResponse::new("\"v1\"", "[]"));
 

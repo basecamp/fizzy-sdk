@@ -195,11 +195,11 @@ impl FileCache {
 
     /// Writes an entry; the caller holds the lock.
     fn write(&self, key: &str, response: CachedResponse) {
-        let mut etags = self.etags();
         if !write_private(&self.body_path(key), &response.body) {
             // The old body may still be on disk: recording the new validator would let a
             // 304 answer it as current, so the entry is dropped and the next read goes
             // out unconditionally.
+            let mut etags = self.etags();
             if etags.remove(key).is_some() {
                 self.write_etags(&etags);
             }
@@ -214,6 +214,9 @@ impl FileCache {
         }) {
             write_private(&self.headers_path(key), &json);
         }
+        // Read just before publishing, as before: another client sharing the directory
+        // may have recorded other keys while this body was written.
+        let mut etags = self.etags();
         etags.insert(key.to_string(), response.etag);
         self.write_etags(&etags);
     }
