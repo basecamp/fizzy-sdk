@@ -917,6 +917,9 @@ var typedReads = map[string]func(ctx context.Context, account *fizzy.AccountClie
 	"GetNotificationSettings": func(ctx context.Context, account *fizzy.AccountClient, _ map[string]any) (any, *fizzy.Response, error) {
 		return account.Notifications().GetSettings(ctx)
 	},
+	"GetJoinCode": func(ctx context.Context, account *fizzy.AccountClient, _ map[string]any) (any, *fizzy.Response, error) {
+		return account.Account().GetJoinCode(ctx)
+	},
 }
 
 // executeTyped runs a case through typedReads and keeps the decoded model.

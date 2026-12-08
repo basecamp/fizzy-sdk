@@ -886,8 +886,10 @@ structure JoinCode {
     code: String
     @required
     url: URL
-    usage_count: Integer
-    usage_limit: Integer
+    /// Fizzy stores the count as a bigint.
+    usage_count: Long
+    /// Fizzy stores the limit as a bigint and accepts up to 10,000,000,000.
+    usage_limit: Long
     active: Boolean
 }
 
@@ -1092,9 +1094,9 @@ structure UpdateJoinCodeInput {
     @httpLabel
     accountId: AccountId
 
-    /// How many times the join code can be redeemed. Fizzy accepts up to 10,000,000,000, but this 32-bit field holds at most 2,147,483,647. Required: an empty body is a 400.
+    /// How many times the join code can be redeemed, up to 10,000,000,000. Required: an empty body is a 400.
     @required
-    usage_limit: Integer
+    usage_limit: Long
 }
 
 /// Replaces the join code with a newly generated one and resets its usage count. Each call mints a different code and invalidates the previous one, so a retry invalidates the code the first call issued: not idempotent.

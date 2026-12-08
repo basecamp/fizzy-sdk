@@ -143,7 +143,7 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
      * joinCode operation
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun joinCode(requestOptions: RequestOptions = RequestOptions.Default): JsonElement {
+    suspend fun joinCode(requestOptions: RequestOptions = RequestOptions.Default): JoinCode {
         val info = OperationInfo(
             service = "Miscellaneous",
             operation = "GetJoinCode",
@@ -155,7 +155,7 @@ class MiscellaneousService(client: AccountClient) : BaseService(client) {
         return request(info, requestOptions, {
             httpGet("/account/join_code.json", operationName = info.operation)
         }) { body ->
-            json.decodeFromString<JsonElement>(body)
+            json.decodeFromString<JoinCode>(body)
         }
     }
 

@@ -173,7 +173,7 @@ data class UpdateAccountEntropyBody(
 
 /** Request body for UpdateJoinCode. */
 data class UpdateJoinCodeBody(
-    val usageLimit: Int
+    val usageLimit: Long
 )
 
 /** Request body for UpdateAccountSettings. */

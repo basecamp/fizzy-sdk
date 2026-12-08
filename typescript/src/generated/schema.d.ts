@@ -1633,9 +1633,15 @@ export interface components {
         JoinCode: {
             code: string;
             url: string;
-            /** Format: int32 */
+            /**
+             * Format: int64
+             * @description Fizzy stores the count as a bigint.
+             */
             usage_count?: number;
-            /** Format: int32 */
+            /**
+             * Format: int64
+             * @description Fizzy stores the limit as a bigint and accepts up to 10,000,000,000.
+             */
             usage_limit?: number;
             active?: boolean;
         };
@@ -1817,8 +1823,8 @@ export interface components {
         UpdateCommentResponseContent: components["schemas"]["Comment"];
         UpdateJoinCodeRequestContent: {
             /**
-             * Format: int32
-             * @description How many times the join code can be redeemed. Fizzy accepts up to 10,000,000,000, but this 32-bit field holds at most 2,147,483,647. Required: an empty body is a 400.
+             * Format: int64
+             * @description How many times the join code can be redeemed, up to 10,000,000,000. Required: an empty body is a 400.
              */
             usage_limit: number;
         };

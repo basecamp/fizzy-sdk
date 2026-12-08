@@ -265,8 +265,8 @@ class OperationParser(private val api: OpenApiParser) {
 
                 // Track entity types used
                 if (parsed.responseSchemaRef != null) {
-                    val entitySchema = api.findUnderlyingEntitySchema(parsed.responseSchemaRef)
-                    if (entitySchema != null && entitySchema in TYPE_ALIASES) {
+                    val entitySchema = api.responseModelSchema(parsed.responseSchemaRef)
+                    if (entitySchema != null) {
                         service.entityTypes.add(entitySchema)
                     }
                 }

@@ -14053,11 +14053,13 @@
                     },
                     "usage_count": {
                         "type": "integer",
-                        "format": "int32"
+                        "description": "Fizzy stores the count as a bigint.",
+                        "format": "int64"
                     },
                     "usage_limit": {
                         "type": "integer",
-                        "format": "int32"
+                        "description": "Fizzy stores the limit as a bigint and accepts up to 10,000,000,000.",
+                        "format": "int64"
                     },
                     "active": {
                         "type": "boolean"
@@ -14671,8 +14673,8 @@
                 "properties": {
                     "usage_limit": {
                         "type": "integer",
-                        "description": "How many times the join code can be redeemed. Fizzy accepts up to 10,000,000,000, but this 32-bit field holds at most 2,147,483,647. Required: an empty body is a 400.",
-                        "format": "int32"
+                        "description": "How many times the join code can be redeemed, up to 10,000,000,000. Required: an empty body is a 400.",
+                        "format": "int64"
                     }
                 },
                 "required": [
