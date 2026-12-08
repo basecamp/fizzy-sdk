@@ -104,7 +104,7 @@ module ResourceRouteCheck
         if labels_of(path) != op_labels
           errs << "#{name}: path #{path} has labels #{labels_of(path)}, not the operation's #{op_labels} in order"
         end
-        path.split("/").each do |seg|
+        path.split("/", -1).each do |seg|
           next if seg.match?(/\A\{\w+\}\z/)
 
           unless seg.match?(/\A[a-z0-9_-]+\z/)

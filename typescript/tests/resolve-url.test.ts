@@ -101,8 +101,10 @@ describe("resolveUrl binding", () => {
   });
 
   it("names no account for a base URL with a query, which builds no table path", () => {
-    const client = createFizzyClient({ accessToken: "t", baseUrl: "https://app.fizzy.do/123?view=1" });
-    expect(client.resolveUrl("https://app.fizzy.do/123/cards/42")).toStrictEqual({ outcome: "other_account", accountId: "123" });
+    for (const baseUrl of ["https://app.fizzy.do/123?view=1", "https://app.fizzy.do/123?", "https://app.fizzy.do/123#"]) {
+      const client = createFizzyClient({ accessToken: "t", baseUrl });
+      expect(client.resolveUrl("https://app.fizzy.do/123/cards/42"), baseUrl).toStrictEqual({ outcome: "other_account", accountId: "123" });
+    }
   });
 
   it("reads a non-string url as invalid and refuses non-array origins", () => {

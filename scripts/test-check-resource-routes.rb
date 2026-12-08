@@ -56,6 +56,10 @@ cases = {
     kind(i, "Card")["paths"] << "cards/archive/%2F/{cardNumber}"
     i[:evidence]["paths"]["cards/archive/%2F/{cardNumber}"] = { "draw" => "d", "controller" => "c" }
   } ],
+  "a path with a trailing slash" => [ "nor a literal of", ->(i) {
+    kind(i, "Card")["paths"] << "cards/archive/{cardNumber}/"
+    i[:evidence]["paths"]["cards/archive/{cardNumber}/"] = { "draw" => "d", "controller" => "c" }
+  } ],
   "a path with no evidence" => [ "has no evidence", ->(i) { i[:evidence]["paths"].delete("cards/{cardNumber}") } ],
   "evidence for a path the table lacks" => [ "which the table does not have", ->(i) { i[:evidence]["paths"]["cards/{cardNumber}/x"] = { "draw" => "d", "controller" => "c" } } ],
   "evidence without a draw" => [ "needs a draw and a controller", ->(i) { i[:evidence]["paths"]["cards/{cardNumber}"].delete("draw") } ],

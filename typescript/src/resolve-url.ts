@@ -122,7 +122,9 @@ export function resolverBinding(baseUrl: string): ResolverBinding {
     origin: originKey(base.protocol.slice(0, -1), base.hostname, base.port),
     // A base URL with a query or fragment builds no request path this table
     // describes, so it names no account.
-    accountId: path.startsWith("/") && !segment.includes("/") && !base.search && !base.hash ? segment : "",
+    // Read from the string as written, as the request builder appends paths to
+    // it: only a bare origin plus one account segment builds the table's paths.
+    accountId: /^https?:\/\/[^/?#\s]+\/[^/?#\s]+\/?$/i.test(baseUrl) && !segment.includes("/") ? segment : "",
   };
 }
 

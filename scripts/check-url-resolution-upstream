@@ -48,9 +48,9 @@ routes.scan(/[:"'\/]([0-9a-z]{25})\b/).flatten.uniq.each do |word|
   errs << "routes.rb at #{rev} has the literal #{word}, which a Fizzy id can spell"
 end
 
-docs, status = Open3.capture2("git", "-C", repo, "grep", "-h", "-o", "-E", '"[a-z_]*url": "https?://[^"]*"', rev, "--", "docs/api")
+docs, status = Open3.capture2("git", "-C", repo, "grep", "-h", "-o", "-E", '"[a-z_]*url"[[:space:]]*:[[:space:]]*"https?://[^"]*"', rev, "--", "docs/api")
 abort "git grep failed in #{repo}" unless status.success?
-doc_urls = docs.lines.map { |l| l[/: "(.*)"$/, 1] }.compact.uniq.sort
+doc_urls = docs.lines.map { |l| l[/:\s*"(.*)"$/, 1] }.compact.uniq.sort
 vectors = JSON.parse(File.read(File.join(root, "conformance", "vectors", "url-resolution.json")))
 vector_urls = vectors.fetch("cases").select { |c| c["source"] == "docs" }.map { |c| c["url"] }.uniq.sort
 (doc_urls - vector_urls).each { |u| errs << "docs/api writes #{u}, which no docs case resolves" }
