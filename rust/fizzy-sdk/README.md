@@ -55,7 +55,10 @@ And the magic-link flow that produces one. `create_session` asks Fizzy to email 
 the pending token the answer carries; `redeem` sends the code back with it. A process that
 finishes the flow later resumes it with `MagicLinkFlow::resume` and the pending token, or with
 `MagicLinkFlow::resume_from_builder` to keep a builder of its own: a request executor set with
-`ClientBuilder::executor` then sends the redeem, carrying the pending cookie.
+`ClientBuilder::executor` then sends the redeem, carrying the pending cookie. The flow signs in
+before there are credentials, so it never sends the client's own: each request it makes sets
+`ExecutorRequest::skip_auth`, and a wrapped `DefaultExecutor` then runs no auth strategy, so the
+only credential on the wire is the flow's pending cookie on the redeem.
 
 ```rust,no_run
 use fizzy_sdk::{Client, Config, MagicLinkFlow};
@@ -331,7 +334,7 @@ sends it.
 | Item | What it is |
 |------|------------|
 | `RequestExecutor` | The trait: `execute(ExecutorRequest) -> Result<ExecutorResponse, ExecutorError>`, and `supports_upload_progress()` (default `false`). |
-| `ExecutorRequest` | `operation`, `method`, `url`, `headers` (`User-Agent`, `Accept`, `Content-Type`, the caller's; no `Authorization`), `body`, `idempotent`, `request_options`, and `retry_policy()` / `with_retry_policy()`. |
+| `ExecutorRequest` | `operation`, `method`, `url`, `headers` (`User-Agent`, `Accept`, `Content-Type`, the caller's; no `Authorization`), `body`, `idempotent`, `request_options`, `skip_auth` (send without the client's auth strategy; set by `MagicLinkFlow`), and `retry_policy()` / `with_retry_policy()`. |
 | `ExecutorResponse` | `status`, `headers`, `body`, and `url` (`with_url`) when it followed a redirect. |
 | `RequestBody` | `bytes`, `file` or `stream`, with `with_length` and `on_progress`; `open` / `open_with_progress` read it. |
 | `ExecutorError` | `CacheMiss` (`cache_miss`), `Timeout` (a retryable `network` error, `is_timeout()`), `Other(box)` (a `network` error, not retryable, whose `executor_error()` is that same box: the app's error gains no classification from the SDK; an SDK `Error` boxed here surfaces as itself). |

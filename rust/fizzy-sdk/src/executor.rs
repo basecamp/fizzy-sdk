@@ -270,7 +270,8 @@ pub struct ExecutorRequest {
     pub url: Url,
     /// `User-Agent`, `Accept`, `Content-Type`, any header the operation sets itself (the
     /// magic-link redeem's pending-token `Cookie`) and the caller's validated headers. No
-    /// `Authorization`: the executor authenticates.
+    /// `Authorization`: the executor authenticates, unless [`ExecutorRequest::skip_auth`]
+    /// says not to.
     pub headers: HeaderMap,
     /// The body, when there is one.
     pub body: Option<RequestBody>,
@@ -279,6 +280,18 @@ pub struct ExecutorRequest {
     pub idempotent: bool,
     /// The call's request options, values untouched.
     pub request_options: RequestOptions,
+    /// Send without the client's auth strategy. Set on every request
+    /// [`MagicLinkFlow`](crate::MagicLinkFlow) builds: signing in comes before there are
+    /// credentials, so the only credential such a request carries is the `Cookie` in its own
+    /// headers (none on `CreateSession`, the pending-token cookie on the redeem). `false`
+    /// for every generated operation called normally.
+    ///
+    /// The default executor honours it on every attempt and redirect hop: it runs no auth
+    /// strategy and sends the request's own `Cookie` as given, and applies everything else
+    /// as it always does (origin and credential checks, retries, redirect guards). An app
+    /// executor that does its own auth should honour it too, and send no session credentials
+    /// of its own: no `Authorization`, no session cookie.
+    pub skip_auth: bool,
     /// The policy the SDK's own stack would follow, read through
     /// [`ExecutorRequest::retry_policy`].
     pub(crate) retry_policy: RetryPolicy,
@@ -297,6 +310,7 @@ impl ExecutorRequest {
             body: None,
             idempotent,
             request_options: RequestOptions::new(),
+            skip_auth: false,
             retry_policy: crate::client::default_retry_policy(),
         }
     }
@@ -336,6 +350,7 @@ impl fmt::Debug for ExecutorRequest {
             .field("idempotent", &self.idempotent)
             .field("retry_policy", &self.retry_policy)
             .field("request_options", &self.request_options)
+            .field("skip_auth", &self.skip_auth)
             .finish()
     }
 }

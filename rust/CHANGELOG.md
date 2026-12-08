@@ -32,6 +32,12 @@ what a Rust consumer needs to know before upgrading.
 - **Breaking:** an app executor's own error (`ExecutorError::Other`) comes back as a
   non-retryable `network` error; `Error::executor_error()` returns it as the app raised it.
 - `build` refuses `Config::cache_enabled` beside an executor.
+- `ExecutorRequest::skip_auth`: send without the client's auth strategy. `MagicLinkFlow` sets
+  it on `CreateSession` and the redeem, so under an executor that wraps a signed-in
+  `DefaultExecutor` the flow no longer carries that client's session cookie or bearer token:
+  creating a session sends no credential, and the redeem sends exactly the pending cookie,
+  resumed or not. The default executor honours it on every attempt and redirect hop; an app
+  executor that authenticates should honour it too. `false` for every generated operation.
 - `MagicLinkFlow::resume_from_builder`: resumes a sign-in from a persisted pending token over a
   builder of the caller's own, so a redeem after a restart goes through its request executor with
   the pending cookie, as `from_builder` does for a flow started in-process.
