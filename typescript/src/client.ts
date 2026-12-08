@@ -69,7 +69,8 @@ import { ReactionsService } from "./generated/services/reactions.js";
 import { SessionsService } from "./generated/services/sessions.js";
 import { StepsService } from "./generated/services/steps.js";
 import { TagsService } from "./generated/services/tags.js";
-import { UploadsService } from "./generated/services/uploads.js";
+// The generated UploadsService plus the hand-written one-call upload composite.
+import { UploadsService, STORAGE_HOP, type StorageHopSettings } from "./services/uploads-extensions.js";
 import { UsersService } from "./generated/services/users.js";
 import { WebhooksService } from "./generated/services/webhooks.js";
 import { MiscellaneousService } from "./generated/services/miscellaneous.js";
@@ -229,6 +230,15 @@ const DEFAULT_BASE_URL = "https://fizzy.do";
 const DEFAULT_USER_AGENT = `fizzy-sdk-ts/${VERSION} (api:${API_VERSION})`;
 
 /**
+ * The client's plain-HTTP policy: whether an `http:` URL to this host may be
+ * used. The base URL is checked with it, and so is the URL uploads.upload
+ * PUTs a file to (direct_upload.url).
+ */
+function allowsPlainHttp(url: URL): boolean {
+  return isLocalhost(url.hostname);
+}
+
+/**
  * Creates a type-safe Fizzy API client with built-in middleware for:
  * - Authentication (Bearer token or Cookie session)
  * - Retry with exponential backoff (respects Retry-After header)
@@ -298,7 +308,7 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
   // request's redirects are checked against its origin.
   try {
     const parsed = new URL(baseUrl);
-    if (parsed.protocol !== "https:" && !isLocalhost(parsed.hostname)) {
+    if (parsed.protocol !== "https:" && !allowsPlainHttp(parsed)) {
       throw new FizzyError("usage", `Base URL must use HTTPS: ${baseUrl}`);
     }
   } catch (err) {
@@ -498,6 +508,11 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
   // A service over this client applies a call's headers and configure.
   markSdkClient(enhancedClient);
   (enhancedClient as unknown as Record<string, unknown>).__hooks = hooks;
+  // What uploads.upload's storage PUT needs: it goes on no transport of this
+  // client's, so it takes the User-Agent, the retry setting and the plain-HTTP
+  // policy from here.
+  const storageHop: StorageHopSettings = { userAgent, enableRetry, allowsPlainHttp };
+  Object.defineProperty(enhancedClient, STORAGE_HOP, { value: storageHop, writable: false, enumerable: false });
 
   // Register all generated services as lazy accessors
   // Every service receives baseUrl: a page sibling checks a caller-held

@@ -179,10 +179,20 @@ export {
 } from "./generated/services/pins.js";
 
 export {
-  UploadsService,
   type DirectUpload,
   type CreateDirectUploadRequest,
 } from "./generated/services/uploads.js";
+
+// The generated UploadsService plus the one-call upload composite (README "Uploads")
+export {
+  UploadsService,
+  UploadedFile,
+  UPLOAD_HINTS,
+  contentTypeForFilename,
+  type UploadOptions,
+  type UploadSource,
+  type UploadStreamSource,
+} from "./services/uploads-extensions.js";
 
 // Webhooks management service
 export {
