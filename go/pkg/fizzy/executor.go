@@ -461,6 +461,13 @@ func (d *DefaultExecutor) Execute(ctx context.Context, req *ExecutorRequest) (*h
 	if req == nil || req.URL == nil {
 		return nil, ErrUsage("executor request has no URL")
 	}
+	// A URL carrying a username or password is refused on any origin, before
+	// the credential provider or the wire is touched, as the client refuses
+	// one (requireAPIOrigin): net/http would send it as Basic Authorization.
+	// The message names the origin only.
+	if req.URL.User != nil {
+		return nil, ErrUsage("fizzy: the default executor refuses a URL carrying a username or password; got one on " + describeOrigin(req.URL.String()))
+	}
 	// Credentials go only to the API origin (loopback aside, for local
 	// development and the conformance suite).
 	if target := req.URL.String(); !isLocalhost(target) && !isSameOrigin(target, c.cfg.BaseURL) {
