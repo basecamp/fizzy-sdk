@@ -79,8 +79,9 @@ such a limit.
 | Rust | `UpdateJoinCodeRequestContent::usage_limit` | `i32` | `i64` |
 
 Code passing an `Int32`/`Int`/`i32` value needs a widening conversion (`Int(x)`,
-`x.toLong()`, `i64::from(x)`, `int64(x)`); a literal needs no change. TypeScript's
-`number` and Ruby's `Integer` were already wide enough.
+`x.toLong()`, `i64::from(x)`, `int64(x)`); a literal needs no change. Ruby's `Integer`
+was already wide enough. TypeScript's `number` holds any `usage_limit` Fizzy accepts exactly;
+like every integer the TypeScript SDK decodes, a count past 2^53 loses precision.
 
 ## Request executor
 
