@@ -9,7 +9,12 @@ import (
 )
 
 // Create creates a board.
-func (s *BoardsService) Create(ctx context.Context, req *generated.CreateBoardRequest) (*generated.Board, *Response, error) {
+func (s *BoardsService) Create(ctx context.Context, req *generated.CreateBoardRequest) (_ *generated.Board, _ *Response, err error) {
+	ctx, endOperation, err := s.client.parent.startOperation(ctx, "CreateBoard", OperationInfo{Service: "Boards", Operation: "Create", ResourceType: "board", IsMutation: true})
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { endOperation(err) }()
 	resp, err := s.client.Post(withOperation(ctx, "CreateBoard"), "/boards.json", req)
 	if err != nil {
 		return nil, nil, err
@@ -22,12 +27,22 @@ func (s *BoardsService) Create(ctx context.Context, req *generated.CreateBoardRe
 }
 
 // Delete deletes a board.
-func (s *BoardsService) Delete(ctx context.Context, boardID string) (*Response, error) {
+func (s *BoardsService) Delete(ctx context.Context, boardID string) (_ *Response, err error) {
+	ctx, endOperation, err := s.client.parent.startOperation(ctx, "DeleteBoard", OperationInfo{Service: "Boards", Operation: "Delete", ResourceType: "board", IsMutation: true})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { endOperation(err) }()
 	return s.client.Delete(withOperation(ctx, "DeleteBoard"), fmt.Sprintf("/boards/%s", boardID))
 }
 
 // Get returns a board.
-func (s *BoardsService) Get(ctx context.Context, boardID string) (*generated.Board, *Response, error) {
+func (s *BoardsService) Get(ctx context.Context, boardID string) (_ *generated.Board, _ *Response, err error) {
+	ctx, endOperation, err := s.client.parent.startOperation(ctx, "GetBoard", OperationInfo{Service: "Boards", Operation: "Get", ResourceType: "board", IsMutation: false})
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { endOperation(err) }()
 	resp, err := s.client.Get(withOperation(ctx, "GetBoard"), fmt.Sprintf("/boards/%s", boardID))
 	if err != nil {
 		return nil, nil, err
@@ -40,7 +55,12 @@ func (s *BoardsService) Get(ctx context.Context, boardID string) (*generated.Boa
 }
 
 // ListBoardAccesses returns board accesses.
-func (s *BoardsService) ListBoardAccesses(ctx context.Context, boardID string, page *int64) (*generated.BoardAccesses, *Response, error) {
+func (s *BoardsService) ListBoardAccesses(ctx context.Context, boardID string, page *int64) (_ *generated.BoardAccesses, _ *Response, err error) {
+	ctx, endOperation, err := s.client.parent.startOperation(ctx, "ListBoardAccesses", OperationInfo{Service: "Boards", Operation: "ListBoardAccesses", ResourceType: "board_accesses", IsMutation: false})
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { endOperation(err) }()
 	path := fmt.Sprintf("/boards/%s/accesses.json", boardID)
 	sep := "?"
 	if page != nil {
@@ -59,7 +79,12 @@ func (s *BoardsService) ListBoardAccesses(ctx context.Context, boardID string, p
 }
 
 // List returns boards.
-func (s *BoardsService) List(ctx context.Context, path string) ([]generated.Board, *Response, error) {
+func (s *BoardsService) List(ctx context.Context, path string) (_ []generated.Board, _ *Response, err error) {
+	ctx, endOperation, err := s.client.parent.startOperation(ctx, "ListBoards", OperationInfo{Service: "Boards", Operation: "List", ResourceType: "boards", IsMutation: false})
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { endOperation(err) }()
 	if path == "" {
 		path = "/boards.json"
 	}
@@ -86,7 +111,12 @@ func (s *BoardsService) List(ctx context.Context, path string) ([]generated.Boar
 // usage error before any request.
 // path must be an API path, not an absolute URL, continuation or not: a URL
 // is read only as a continuation, whose origin and path are checked.
-func (s *BoardsService) ListPage(ctx context.Context, path string, continuation string) (*Page[generated.Board], error) {
+func (s *BoardsService) ListPage(ctx context.Context, path string, continuation string) (_ *Page[generated.Board], err error) {
+	ctx, endOperation, err := s.client.parent.startOperation(ctx, "ListBoards", OperationInfo{Service: "Boards", Operation: "List", ResourceType: "boards", IsMutation: false})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { endOperation(err) }()
 	if err := checkPagePath(path); err != nil {
 		return nil, err
 	}
@@ -96,7 +126,12 @@ func (s *BoardsService) ListPage(ctx context.Context, path string, continuation 
 }
 
 // ListClosed returns closed cards.
-func (s *BoardsService) ListClosed(ctx context.Context, boardID string, path string) ([]generated.Card, *Response, error) {
+func (s *BoardsService) ListClosed(ctx context.Context, boardID string, path string) (_ []generated.Card, _ *Response, err error) {
+	ctx, endOperation, err := s.client.parent.startOperation(ctx, "ListClosedCards", OperationInfo{Service: "Boards", Operation: "ListClosed", ResourceType: "closed_cards", IsMutation: false})
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { endOperation(err) }()
 	if path == "" {
 		path = fmt.Sprintf("/boards/%s/columns/closed.json", boardID)
 	}
@@ -123,7 +158,12 @@ func (s *BoardsService) ListClosed(ctx context.Context, boardID string, path str
 // usage error before any request.
 // path must be an API path, not an absolute URL, continuation or not: a URL
 // is read only as a continuation, whose origin and path are checked.
-func (s *BoardsService) ListClosedPage(ctx context.Context, boardID string, path string, continuation string) (*Page[generated.Card], error) {
+func (s *BoardsService) ListClosedPage(ctx context.Context, boardID string, path string, continuation string) (_ *Page[generated.Card], err error) {
+	ctx, endOperation, err := s.client.parent.startOperation(ctx, "ListClosedCards", OperationInfo{Service: "Boards", Operation: "ListClosed", ResourceType: "closed_cards", IsMutation: false})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { endOperation(err) }()
 	if err := checkPagePath(path); err != nil {
 		return nil, err
 	}
@@ -133,7 +173,12 @@ func (s *BoardsService) ListClosedPage(ctx context.Context, boardID string, path
 }
 
 // ListPostponed returns postponed cards.
-func (s *BoardsService) ListPostponed(ctx context.Context, boardID string, path string) ([]generated.Card, *Response, error) {
+func (s *BoardsService) ListPostponed(ctx context.Context, boardID string, path string) (_ []generated.Card, _ *Response, err error) {
+	ctx, endOperation, err := s.client.parent.startOperation(ctx, "ListPostponedCards", OperationInfo{Service: "Boards", Operation: "ListPostponed", ResourceType: "postponed_cards", IsMutation: false})
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { endOperation(err) }()
 	if path == "" {
 		path = fmt.Sprintf("/boards/%s/columns/not_now.json", boardID)
 	}
@@ -160,7 +205,12 @@ func (s *BoardsService) ListPostponed(ctx context.Context, boardID string, path 
 // usage error before any request.
 // path must be an API path, not an absolute URL, continuation or not: a URL
 // is read only as a continuation, whose origin and path are checked.
-func (s *BoardsService) ListPostponedPage(ctx context.Context, boardID string, path string, continuation string) (*Page[generated.Card], error) {
+func (s *BoardsService) ListPostponedPage(ctx context.Context, boardID string, path string, continuation string) (_ *Page[generated.Card], err error) {
+	ctx, endOperation, err := s.client.parent.startOperation(ctx, "ListPostponedCards", OperationInfo{Service: "Boards", Operation: "ListPostponed", ResourceType: "postponed_cards", IsMutation: false})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { endOperation(err) }()
 	if err := checkPagePath(path); err != nil {
 		return nil, err
 	}
@@ -170,7 +220,12 @@ func (s *BoardsService) ListPostponedPage(ctx context.Context, boardID string, p
 }
 
 // ListStream returns streams.
-func (s *BoardsService) ListStream(ctx context.Context, boardID string, path string) ([]generated.Card, *Response, error) {
+func (s *BoardsService) ListStream(ctx context.Context, boardID string, path string) (_ []generated.Card, _ *Response, err error) {
+	ctx, endOperation, err := s.client.parent.startOperation(ctx, "ListStreamCards", OperationInfo{Service: "Boards", Operation: "ListStream", ResourceType: "stream_cards", IsMutation: false})
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { endOperation(err) }()
 	if path == "" {
 		path = fmt.Sprintf("/boards/%s/columns/stream.json", boardID)
 	}
@@ -197,7 +252,12 @@ func (s *BoardsService) ListStream(ctx context.Context, boardID string, path str
 // usage error before any request.
 // path must be an API path, not an absolute URL, continuation or not: a URL
 // is read only as a continuation, whose origin and path are checked.
-func (s *BoardsService) ListStreamPage(ctx context.Context, boardID string, path string, continuation string) (*Page[generated.Card], error) {
+func (s *BoardsService) ListStreamPage(ctx context.Context, boardID string, path string, continuation string) (_ *Page[generated.Card], err error) {
+	ctx, endOperation, err := s.client.parent.startOperation(ctx, "ListStreamCards", OperationInfo{Service: "Boards", Operation: "ListStream", ResourceType: "stream_cards", IsMutation: false})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { endOperation(err) }()
 	if err := checkPagePath(path); err != nil {
 		return nil, err
 	}
@@ -207,18 +267,33 @@ func (s *BoardsService) ListStreamPage(ctx context.Context, boardID string, path
 }
 
 // Publish performs the Publish operation on a board.
-func (s *BoardsService) Publish(ctx context.Context, boardID string) (*Response, error) {
+func (s *BoardsService) Publish(ctx context.Context, boardID string) (_ *Response, err error) {
+	ctx, endOperation, err := s.client.parent.startOperation(ctx, "PublishBoard", OperationInfo{Service: "Boards", Operation: "Publish", ResourceType: "publishboard", IsMutation: true})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { endOperation(err) }()
 	resp, err := s.client.Post(WithIdempotent(withOperation(ctx, "PublishBoard")), fmt.Sprintf("/boards/%s/publication.json", boardID), nil)
 	return resp, err
 }
 
 // Unpublish performs the Unpublish operation on a board.
-func (s *BoardsService) Unpublish(ctx context.Context, boardID string) (*Response, error) {
+func (s *BoardsService) Unpublish(ctx context.Context, boardID string) (_ *Response, err error) {
+	ctx, endOperation, err := s.client.parent.startOperation(ctx, "UnpublishBoard", OperationInfo{Service: "Boards", Operation: "Unpublish", ResourceType: "unpublishboard", IsMutation: true})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { endOperation(err) }()
 	return s.client.Delete(withOperation(ctx, "UnpublishBoard"), fmt.Sprintf("/boards/%s/publication.json", boardID))
 }
 
 // Update updates a board.
-func (s *BoardsService) Update(ctx context.Context, boardID string, req *generated.UpdateBoardRequest) (*generated.Board, *Response, error) {
+func (s *BoardsService) Update(ctx context.Context, boardID string, req *generated.UpdateBoardRequest) (_ *generated.Board, _ *Response, err error) {
+	ctx, endOperation, err := s.client.parent.startOperation(ctx, "UpdateBoard", OperationInfo{Service: "Boards", Operation: "Update", ResourceType: "board", IsMutation: true})
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { endOperation(err) }()
 	resp, err := s.client.Patch(withOperation(ctx, "UpdateBoard"), fmt.Sprintf("/boards/%s", boardID), req)
 	if err != nil {
 		return nil, nil, err
@@ -231,7 +306,12 @@ func (s *BoardsService) Update(ctx context.Context, boardID string, req *generat
 }
 
 // UpdateEntropy updates an entropy.
-func (s *BoardsService) UpdateEntropy(ctx context.Context, boardID string, req *generated.UpdateBoardEntropyRequest) (*generated.Board, *Response, error) {
+func (s *BoardsService) UpdateEntropy(ctx context.Context, boardID string, req *generated.UpdateBoardEntropyRequest) (_ *generated.Board, _ *Response, err error) {
+	ctx, endOperation, err := s.client.parent.startOperation(ctx, "UpdateBoardEntropy", OperationInfo{Service: "Boards", Operation: "UpdateEntropy", ResourceType: "board_entropy", IsMutation: true})
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { endOperation(err) }()
 	resp, err := s.client.Put(withOperation(ctx, "UpdateBoardEntropy"), fmt.Sprintf("/boards/%s/entropy.json", boardID), req)
 	if err != nil {
 		return nil, nil, err
@@ -244,7 +324,12 @@ func (s *BoardsService) UpdateEntropy(ctx context.Context, boardID string, req *
 }
 
 // UpdateInvolvement updates an involvement.
-func (s *BoardsService) UpdateInvolvement(ctx context.Context, boardID string, req *generated.UpdateBoardInvolvementRequest) (*Response, error) {
+func (s *BoardsService) UpdateInvolvement(ctx context.Context, boardID string, req *generated.UpdateBoardInvolvementRequest) (_ *Response, err error) {
+	ctx, endOperation, err := s.client.parent.startOperation(ctx, "UpdateBoardInvolvement", OperationInfo{Service: "Boards", Operation: "UpdateInvolvement", ResourceType: "board_involvement", IsMutation: true})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { endOperation(err) }()
 	resp, err := s.client.Patch(withOperation(ctx, "UpdateBoardInvolvement"), fmt.Sprintf("/boards/%s/involvement.json", boardID), req)
 	return resp, err
 }

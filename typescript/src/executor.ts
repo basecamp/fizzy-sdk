@@ -86,7 +86,12 @@ export interface ExecutorRequest {
   readonly retryPolicy: RetryPolicy;
   /** The call's options, values untouched (the call's frozen snapshot). */
   requestOptions: RequestOptions;
-  /** The call's cancellation (the same signal as `requestOptions.signal`). */
+  /**
+   * The call's cancellation: `requestOptions.signal` when the call passed
+   * one, otherwise the signal of the request the call built, which carries a
+   * `client.raw` call's `RequestInit.signal` (and never aborts when the call
+   * gave none). Honor it as the platform's fetch does.
+   */
   signal: AbortSignal | undefined;
 }
 

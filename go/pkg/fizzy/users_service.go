@@ -9,19 +9,34 @@ import (
 )
 
 // ConfirmEmailAddressChange performs the ConfirmEmailAddressChange operation on a user.
-func (s *UsersService) ConfirmEmailAddressChange(ctx context.Context, userID string, emailAddressToken string) (*Response, error) {
+func (s *UsersService) ConfirmEmailAddressChange(ctx context.Context, userID string, emailAddressToken string) (_ *Response, err error) {
+	ctx, endOperation, err := s.client.parent.startOperation(ctx, "ConfirmEmailAddressChange", OperationInfo{Service: "Users", Operation: "ConfirmEmailAddressChange", ResourceType: "confirmemailaddresschange", IsMutation: true})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { endOperation(err) }()
 	resp, err := s.client.Post(withOperation(ctx, "ConfirmEmailAddressChange"), fmt.Sprintf("/users/%s/email_addresses/%s/confirmation.json", userID, emailAddressToken), nil)
 	return resp, err
 }
 
 // CreatePushSubscription creates a push subscription.
-func (s *UsersService) CreatePushSubscription(ctx context.Context, userID string, req *generated.CreatePushSubscriptionRequest) (*Response, error) {
+func (s *UsersService) CreatePushSubscription(ctx context.Context, userID string, req *generated.CreatePushSubscriptionRequest) (_ *Response, err error) {
+	ctx, endOperation, err := s.client.parent.startOperation(ctx, "CreatePushSubscription", OperationInfo{Service: "Users", Operation: "CreatePushSubscription", ResourceType: "push_subscription", IsMutation: true})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { endOperation(err) }()
 	resp, err := s.client.Post(withOperation(ctx, "CreatePushSubscription"), fmt.Sprintf("/users/%s/push_subscriptions.json", userID), req)
 	return resp, err
 }
 
 // CreateUserDataExport creates a user data export.
-func (s *UsersService) CreateUserDataExport(ctx context.Context, userID string) (*generated.DataExport, *Response, error) {
+func (s *UsersService) CreateUserDataExport(ctx context.Context, userID string) (_ *generated.DataExport, _ *Response, err error) {
+	ctx, endOperation, err := s.client.parent.startOperation(ctx, "CreateUserDataExport", OperationInfo{Service: "Users", Operation: "CreateUserDataExport", ResourceType: "user_data_export", IsMutation: true})
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { endOperation(err) }()
 	resp, err := s.client.Post(withOperation(ctx, "CreateUserDataExport"), fmt.Sprintf("/users/%s/data_exports.json", userID), nil)
 	if err != nil {
 		return nil, nil, err
@@ -34,22 +49,42 @@ func (s *UsersService) CreateUserDataExport(ctx context.Context, userID string) 
 }
 
 // Deactivate performs the Deactivate operation on a user.
-func (s *UsersService) Deactivate(ctx context.Context, userID string) (*Response, error) {
+func (s *UsersService) Deactivate(ctx context.Context, userID string) (_ *Response, err error) {
+	ctx, endOperation, err := s.client.parent.startOperation(ctx, "DeactivateUser", OperationInfo{Service: "Users", Operation: "Deactivate", ResourceType: "user", IsMutation: true})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { endOperation(err) }()
 	return s.client.Delete(withOperation(ctx, "DeactivateUser"), fmt.Sprintf("/users/%s", userID))
 }
 
 // DeletePushSubscription deletes a push subscription.
-func (s *UsersService) DeletePushSubscription(ctx context.Context, userID string, pushSubscriptionID string) (*Response, error) {
+func (s *UsersService) DeletePushSubscription(ctx context.Context, userID string, pushSubscriptionID string) (_ *Response, err error) {
+	ctx, endOperation, err := s.client.parent.startOperation(ctx, "DeletePushSubscription", OperationInfo{Service: "Users", Operation: "DeletePushSubscription", ResourceType: "push_subscription", IsMutation: true})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { endOperation(err) }()
 	return s.client.Delete(withOperation(ctx, "DeletePushSubscription"), fmt.Sprintf("/users/%s/push_subscriptions/%s", userID, pushSubscriptionID))
 }
 
 // DeleteAvatar deletes an avatar.
-func (s *UsersService) DeleteAvatar(ctx context.Context, userID string) (*Response, error) {
+func (s *UsersService) DeleteAvatar(ctx context.Context, userID string) (_ *Response, err error) {
+	ctx, endOperation, err := s.client.parent.startOperation(ctx, "DeleteUserAvatar", OperationInfo{Service: "Users", Operation: "DeleteAvatar", ResourceType: "user_avatar", IsMutation: true})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { endOperation(err) }()
 	return s.client.Delete(withOperation(ctx, "DeleteUserAvatar"), fmt.Sprintf("/users/%s/avatar", userID))
 }
 
 // Get returns a user.
-func (s *UsersService) Get(ctx context.Context, userID string) (*generated.User, *Response, error) {
+func (s *UsersService) Get(ctx context.Context, userID string) (_ *generated.User, _ *Response, err error) {
+	ctx, endOperation, err := s.client.parent.startOperation(ctx, "GetUser", OperationInfo{Service: "Users", Operation: "Get", ResourceType: "user", IsMutation: false})
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { endOperation(err) }()
 	resp, err := s.client.Get(withOperation(ctx, "GetUser"), fmt.Sprintf("/users/%s", userID))
 	if err != nil {
 		return nil, nil, err
@@ -62,7 +97,12 @@ func (s *UsersService) Get(ctx context.Context, userID string) (*generated.User,
 }
 
 // GetUserDataExport returns a user data export.
-func (s *UsersService) GetUserDataExport(ctx context.Context, userID string, exportID string) (*generated.DataExport, *Response, error) {
+func (s *UsersService) GetUserDataExport(ctx context.Context, userID string, exportID string) (_ *generated.DataExport, _ *Response, err error) {
+	ctx, endOperation, err := s.client.parent.startOperation(ctx, "GetUserDataExport", OperationInfo{Service: "Users", Operation: "GetUserDataExport", ResourceType: "user_data_export", IsMutation: false})
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { endOperation(err) }()
 	resp, err := s.client.Get(withOperation(ctx, "GetUserDataExport"), fmt.Sprintf("/users/%s/data_exports/%s", userID, exportID))
 	if err != nil {
 		return nil, nil, err
@@ -75,7 +115,12 @@ func (s *UsersService) GetUserDataExport(ctx context.Context, userID string, exp
 }
 
 // List returns users.
-func (s *UsersService) List(ctx context.Context, path string) ([]generated.User, *Response, error) {
+func (s *UsersService) List(ctx context.Context, path string) (_ []generated.User, _ *Response, err error) {
+	ctx, endOperation, err := s.client.parent.startOperation(ctx, "ListUsers", OperationInfo{Service: "Users", Operation: "List", ResourceType: "users", IsMutation: false})
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { endOperation(err) }()
 	if path == "" {
 		path = "/users.json"
 	}
@@ -102,7 +147,12 @@ func (s *UsersService) List(ctx context.Context, path string) ([]generated.User,
 // usage error before any request.
 // path must be an API path, not an absolute URL, continuation or not: a URL
 // is read only as a continuation, whose origin and path are checked.
-func (s *UsersService) ListPage(ctx context.Context, path string, continuation string) (*Page[generated.User], error) {
+func (s *UsersService) ListPage(ctx context.Context, path string, continuation string) (_ *Page[generated.User], err error) {
+	ctx, endOperation, err := s.client.parent.startOperation(ctx, "ListUsers", OperationInfo{Service: "Users", Operation: "List", ResourceType: "users", IsMutation: false})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { endOperation(err) }()
 	if err := checkPagePath(path); err != nil {
 		return nil, err
 	}
@@ -112,13 +162,23 @@ func (s *UsersService) ListPage(ctx context.Context, path string, continuation s
 }
 
 // RequestEmailAddressChange performs the RequestEmailAddressChange operation on a user.
-func (s *UsersService) RequestEmailAddressChange(ctx context.Context, userID string, req *generated.RequestEmailAddressChangeRequest) (*Response, error) {
+func (s *UsersService) RequestEmailAddressChange(ctx context.Context, userID string, req *generated.RequestEmailAddressChangeRequest) (_ *Response, err error) {
+	ctx, endOperation, err := s.client.parent.startOperation(ctx, "RequestEmailAddressChange", OperationInfo{Service: "Users", Operation: "RequestEmailAddressChange", ResourceType: "requestemailaddresschange", IsMutation: true})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { endOperation(err) }()
 	resp, err := s.client.Post(withOperation(ctx, "RequestEmailAddressChange"), fmt.Sprintf("/users/%s/email_addresses.json", userID), req)
 	return resp, err
 }
 
 // Update updates a user.
-func (s *UsersService) Update(ctx context.Context, userID string, req *generated.UpdateUserRequest) (*generated.User, *Response, error) {
+func (s *UsersService) Update(ctx context.Context, userID string, req *generated.UpdateUserRequest) (_ *generated.User, _ *Response, err error) {
+	ctx, endOperation, err := s.client.parent.startOperation(ctx, "UpdateUser", OperationInfo{Service: "Users", Operation: "Update", ResourceType: "user", IsMutation: true})
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { endOperation(err) }()
 	resp, err := s.client.Patch(withOperation(ctx, "UpdateUser"), fmt.Sprintf("/users/%s", userID), req)
 	if err != nil {
 		return nil, nil, err
@@ -131,7 +191,12 @@ func (s *UsersService) Update(ctx context.Context, userID string, req *generated
 }
 
 // UpdateRole updates a role.
-func (s *UsersService) UpdateRole(ctx context.Context, userID string, req *generated.UpdateUserRoleRequest) (*Response, error) {
+func (s *UsersService) UpdateRole(ctx context.Context, userID string, req *generated.UpdateUserRoleRequest) (_ *Response, err error) {
+	ctx, endOperation, err := s.client.parent.startOperation(ctx, "UpdateUserRole", OperationInfo{Service: "Users", Operation: "UpdateRole", ResourceType: "user_role", IsMutation: true})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { endOperation(err) }()
 	resp, err := s.client.Patch(withOperation(ctx, "UpdateUserRole"), fmt.Sprintf("/users/%s/role.json", userID), req)
 	return resp, err
 }

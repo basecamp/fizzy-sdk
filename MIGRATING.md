@@ -8,6 +8,32 @@ you upgrade, not after.
 
 # Unreleased
 
+## Hooks, cancellation and cookies (executor follow-ups)
+
+- **Go: every generated operation now fires the operation hooks.** `OnOperationGate`
+  (for `GatingHooks`), `OnOperationStart` and `OnOperationEnd` used to fire for no
+  operation at all, so `WithResilience`'s circuit breaker, bulkhead and rate limiter never
+  engaged. Each call is one operation: a page sibling (`ListPage`, first page or
+  continuation) reports its list operation once, as basecamp-sdk's do. A refusing gate ends the call with its
+  error and nothing sent. Generated methods name their error result (`err error`); their
+  types are unchanged.
+- **TypeScript.** A `client.raw` call's `signal` reaches an app executor as
+  `ExecutorRequest.signal`, so aborting it cancels as a generated call's does.
+  `ExecutorRequest.signal` is the request's signal when the call passed none in its
+  request options (one that never aborts, for a call with no signal at all).
+- **Ruby.** `MagicLinkFlow.new(executor:)` refuses a non-callable executor, or one beside
+  `faraday:`, with `UsageError` when it is built, as `Client` does, rather than with a
+  `NoMethodError` on the first send. A 401's token refresh now belongs to the request
+  that refreshed: concurrent requests on one default executor no longer cancel or take
+  each other's replay.
+- **Swift.** `URLSessionTransport()` (the default transport) sends over the SDK's own
+  session instead of `URLSession.shared`: no cookie store (a cookie in
+  `HTTPCookieStorage.shared` no longer rides beside the auth strategy's credential, and a
+  `Set-Cookie` is not stored) and no `URLCache`, so SDK requests no longer read or fill
+  `URLCache.shared`, and a `URLProtocol` registered with `URLProtocol.registerClass` (a test
+  stub, a network inspector) no longer sees them. `URLSessionTransport(session:)` keeps the
+  session you pass as it is; pass `.shared` for the old behavior.
+
 ## Request executor
 
 A client can now send every request through an app's **request executor**

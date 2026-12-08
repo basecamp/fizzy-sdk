@@ -9,7 +9,12 @@ import (
 )
 
 // Create creates a comment.
-func (s *CommentsService) Create(ctx context.Context, cardNumber string, req *generated.CreateCommentRequest) (*generated.Comment, *Response, error) {
+func (s *CommentsService) Create(ctx context.Context, cardNumber string, req *generated.CreateCommentRequest) (_ *generated.Comment, _ *Response, err error) {
+	ctx, endOperation, err := s.client.parent.startOperation(ctx, "CreateComment", OperationInfo{Service: "Comments", Operation: "Create", ResourceType: "comment", IsMutation: true})
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { endOperation(err) }()
 	resp, err := s.client.Post(withOperation(ctx, "CreateComment"), fmt.Sprintf("/cards/%s/comments.json", cardNumber), req)
 	if err != nil {
 		return nil, nil, err
@@ -22,12 +27,22 @@ func (s *CommentsService) Create(ctx context.Context, cardNumber string, req *ge
 }
 
 // Delete deletes a comment.
-func (s *CommentsService) Delete(ctx context.Context, cardNumber string, commentID string) (*Response, error) {
+func (s *CommentsService) Delete(ctx context.Context, cardNumber string, commentID string) (_ *Response, err error) {
+	ctx, endOperation, err := s.client.parent.startOperation(ctx, "DeleteComment", OperationInfo{Service: "Comments", Operation: "Delete", ResourceType: "comment", IsMutation: true})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { endOperation(err) }()
 	return s.client.Delete(withOperation(ctx, "DeleteComment"), fmt.Sprintf("/cards/%s/comments/%s", cardNumber, commentID))
 }
 
 // Get returns a comment.
-func (s *CommentsService) Get(ctx context.Context, cardNumber string, commentID string) (*generated.Comment, *Response, error) {
+func (s *CommentsService) Get(ctx context.Context, cardNumber string, commentID string) (_ *generated.Comment, _ *Response, err error) {
+	ctx, endOperation, err := s.client.parent.startOperation(ctx, "GetComment", OperationInfo{Service: "Comments", Operation: "Get", ResourceType: "comment", IsMutation: false})
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { endOperation(err) }()
 	resp, err := s.client.Get(withOperation(ctx, "GetComment"), fmt.Sprintf("/cards/%s/comments/%s", cardNumber, commentID))
 	if err != nil {
 		return nil, nil, err
@@ -40,7 +55,12 @@ func (s *CommentsService) Get(ctx context.Context, cardNumber string, commentID 
 }
 
 // List returns comments.
-func (s *CommentsService) List(ctx context.Context, cardNumber string, path string) ([]generated.Comment, *Response, error) {
+func (s *CommentsService) List(ctx context.Context, cardNumber string, path string) (_ []generated.Comment, _ *Response, err error) {
+	ctx, endOperation, err := s.client.parent.startOperation(ctx, "ListComments", OperationInfo{Service: "Comments", Operation: "List", ResourceType: "comments", IsMutation: false})
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { endOperation(err) }()
 	if path == "" {
 		path = fmt.Sprintf("/cards/%s/comments.json", cardNumber)
 	}
@@ -67,7 +87,12 @@ func (s *CommentsService) List(ctx context.Context, cardNumber string, path stri
 // usage error before any request.
 // path must be an API path, not an absolute URL, continuation or not: a URL
 // is read only as a continuation, whose origin and path are checked.
-func (s *CommentsService) ListPage(ctx context.Context, cardNumber string, path string, continuation string) (*Page[generated.Comment], error) {
+func (s *CommentsService) ListPage(ctx context.Context, cardNumber string, path string, continuation string) (_ *Page[generated.Comment], err error) {
+	ctx, endOperation, err := s.client.parent.startOperation(ctx, "ListComments", OperationInfo{Service: "Comments", Operation: "List", ResourceType: "comments", IsMutation: false})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { endOperation(err) }()
 	if err := checkPagePath(path); err != nil {
 		return nil, err
 	}
@@ -77,7 +102,12 @@ func (s *CommentsService) ListPage(ctx context.Context, cardNumber string, path 
 }
 
 // Update updates a comment.
-func (s *CommentsService) Update(ctx context.Context, cardNumber string, commentID string, req *generated.UpdateCommentRequest) (*generated.Comment, *Response, error) {
+func (s *CommentsService) Update(ctx context.Context, cardNumber string, commentID string, req *generated.UpdateCommentRequest) (_ *generated.Comment, _ *Response, err error) {
+	ctx, endOperation, err := s.client.parent.startOperation(ctx, "UpdateComment", OperationInfo{Service: "Comments", Operation: "Update", ResourceType: "comment", IsMutation: true})
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { endOperation(err) }()
 	resp, err := s.client.Patch(withOperation(ctx, "UpdateComment"), fmt.Sprintf("/cards/%s/comments/%s", cardNumber, commentID), req)
 	if err != nil {
 		return nil, nil, err

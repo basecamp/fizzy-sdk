@@ -8,7 +8,12 @@ import (
 )
 
 // GetMyIdentity returns an identity.
-func (s *IdentityService) GetMyIdentity(ctx context.Context) (*generated.Identity, *Response, error) {
+func (s *IdentityService) GetMyIdentity(ctx context.Context) (_ *generated.Identity, _ *Response, err error) {
+	ctx, endOperation, err := s.client.startOperation(ctx, "GetMyIdentity", OperationInfo{Service: "Identity", Operation: "GetMyIdentity", ResourceType: "my_identity", IsMutation: false})
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { endOperation(err) }()
 	resp, err := s.client.Get(withOperation(ctx, "GetMyIdentity"), "/my/identity.json")
 	if err != nil {
 		return nil, nil, err
@@ -21,7 +26,12 @@ func (s *IdentityService) GetMyIdentity(ctx context.Context) (*generated.Identit
 }
 
 // UpdateMyTimezone updates my timezone.
-func (s *IdentityService) UpdateMyTimezone(ctx context.Context, accountID string, req *generated.UpdateMyTimezoneRequest) (*Response, error) {
+func (s *IdentityService) UpdateMyTimezone(ctx context.Context, accountID string, req *generated.UpdateMyTimezoneRequest) (_ *Response, err error) {
+	ctx, endOperation, err := s.client.startOperation(ctx, "UpdateMyTimezone", OperationInfo{Service: "Identity", Operation: "UpdateMyTimezone", ResourceType: "my_timezone", IsMutation: true})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { endOperation(err) }()
 	path, ok := URLPathByOperation("UpdateMyTimezone", map[string]string{"accountId": accountID})
 	if !ok {
 		return nil, ErrUsage("missing generated route for UpdateMyTimezone")

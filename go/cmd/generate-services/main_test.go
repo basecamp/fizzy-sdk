@@ -53,7 +53,7 @@ func TestGenerateMethod_TypedSingularReturn(t *testing.T) {
 		ResponseIsList:  false,
 	}
 	code := generateMethod("Boards", op)
-	if !strings.Contains(code, "*generated.Board, *Response, error") {
+	if !strings.Contains(code, "(_ *generated.Board, _ *Response, err error)") {
 		t.Errorf("expected typed return in signature, got:\n%s", code)
 	}
 	if !strings.Contains(code, "resp.UnmarshalData(&result)") {
@@ -101,7 +101,7 @@ func TestGenerateMethod_TypedListReturn(t *testing.T) {
 		ResponseIsList:  true,
 	}
 	code := generateMethod("Boards", op)
-	if !strings.Contains(code, "[]generated.Board, *Response, error") {
+	if !strings.Contains(code, "(_ []generated.Board, _ *Response, err error)") {
 		t.Errorf("expected slice return in signature, got:\n%s", code)
 	}
 	if !strings.Contains(code, "var result []generated.Board") {
@@ -217,12 +217,15 @@ func TestGeneratePageSibling_EmitsSibling(t *testing.T) {
 	}}
 	code := generateServiceFile(svc)
 	for _, want := range []string{
-		"func (s *CardsService) ListColumnCardsPage(ctx context.Context, boardID string, columnID string, path string, continuation string) (*Page[generated.Board], error) {",
+		"func (s *CardsService) ListColumnCardsPage(ctx context.Context, boardID string, columnID string, path string, continuation string) (_ *Page[generated.Board], err error) {",
 		"An empty continuation means the first page",
 		"built from this call's account and boardID, columnID and path (query aside)",
 		"a continuation whose path is not the one these arguments build",
 		"continuation or not",
 		"\tif err := checkPagePath(path); err != nil {\n\t\treturn nil, err\n\t}\n\treturn readPage(",
+		// The page read is the list's operation, for the hooks too.
+		"ctx, endOperation, err := s.client.parent.startOperation(ctx, \"ListColumnCards\", OperationInfo{Service: \"Cards\", Operation: \"ListColumnCards\", ResourceType: \"column_cards\", IsMutation: false})",
+		"defer func() { endOperation(err) }()",
 		"return readPage(withOperation(ctx, \"ListColumnCards\"), s.client.parent, continuation, func(ctx context.Context) ([]generated.Board, *Response, error) {",
 		"return s.ListColumnCards(ctx, boardID, columnID, path)",
 	} {
@@ -236,7 +239,7 @@ func TestGeneratePageSibling_NonListName(t *testing.T) {
 	op := linkListOp("SearchCards", "/{accountId}/search.json")
 	op.QueryParams = []QueryParam{{Name: "q", GoName: "q", SchemaType: "string"}}
 	code := generatePageSibling("Search", op)
-	if !strings.Contains(code, "func (s *SearchService) SearchPage(ctx context.Context, q *string, continuation string) (*Page[generated.Board], error) {") {
+	if !strings.Contains(code, "func (s *SearchService) SearchPage(ctx context.Context, q *string, continuation string) (_ *Page[generated.Board], err error) {") {
 		t.Errorf("unexpected sibling:\n%s", code)
 	}
 	if strings.Contains(code, "checkPagePath") {
@@ -259,7 +262,7 @@ func TestGeneratePageSibling_RequiredQueryParamsNeededOnlyWithoutContinuation(t 
 	}
 	code := generatePageSibling("Widgets", op)
 	for _, want := range []string{
-		"func (s *WidgetsService) FindWidgetsPage(ctx context.Context, shelfID string, term *string, limit *int64, exact *bool, continuation string) (*Page[generated.Board], error) {",
+		"func (s *WidgetsService) FindWidgetsPage(ctx context.Context, shelfID string, term *string, limit *int64, exact *bool, continuation string) (_ *Page[generated.Board], err error) {",
 		"\tif continuation == \"\" && term == nil {\n\t\treturn nil, ErrUsage(\"FindWidgetsPage: term is required without a continuation\")\n\t}\n",
 		"\tif continuation == \"\" && exact == nil {\n\t\treturn nil, ErrUsage(\"FindWidgetsPage: exact is required without a continuation\")\n\t}\n",
 		"// term and exact are required only without a continuation",
@@ -279,7 +282,7 @@ func TestGeneratePageSibling_RequiredQueryParamsNeededOnlyWithoutContinuation(t 
 	}
 	// The walk's own signature is unchanged and checks nothing.
 	walk := generateServiceFile(ServiceDef{Name: "Widgets", Operations: []ParsedOp{op}})
-	if !strings.Contains(walk, "func (s *WidgetsService) FindWidgets(ctx context.Context, shelfID string, term *string, limit *int64, exact *bool) ([]generated.Board, *Response, error) {") {
+	if !strings.Contains(walk, "func (s *WidgetsService) FindWidgets(ctx context.Context, shelfID string, term *string, limit *int64, exact *bool) (_ []generated.Board, _ *Response, err error) {") {
 		t.Errorf("walk signature changed:\n%s", walk)
 	}
 	if strings.Count(walk, "is required without a continuation") != 2 {

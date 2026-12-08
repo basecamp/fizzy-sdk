@@ -8,7 +8,12 @@ import (
 )
 
 // CreateDirectUpload creates an upload.
-func (s *UploadsService) CreateDirectUpload(ctx context.Context, req *generated.CreateDirectUploadRequest) (*generated.DirectUpload, *Response, error) {
+func (s *UploadsService) CreateDirectUpload(ctx context.Context, req *generated.CreateDirectUploadRequest) (_ *generated.DirectUpload, _ *Response, err error) {
+	ctx, endOperation, err := s.client.parent.startOperation(ctx, "CreateDirectUpload", OperationInfo{Service: "Uploads", Operation: "CreateDirectUpload", ResourceType: "direct_upload", IsMutation: true})
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { endOperation(err) }()
 	resp, err := s.client.Post(withOperation(ctx, "CreateDirectUpload"), "/rails/active_storage/direct_uploads", req)
 	if err != nil {
 		return nil, nil, err

@@ -8,7 +8,12 @@ import (
 )
 
 // List returns pins.
-func (s *PinsService) List(ctx context.Context) ([]generated.Card, *Response, error) {
+func (s *PinsService) List(ctx context.Context) (_ []generated.Card, _ *Response, err error) {
+	ctx, endOperation, err := s.client.parent.startOperation(ctx, "ListPins", OperationInfo{Service: "Pins", Operation: "List", ResourceType: "pins", IsMutation: false})
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { endOperation(err) }()
 	resp, err := s.client.Get(withOperation(ctx, "ListPins"), "/my/pins.json")
 	if err != nil {
 		return nil, nil, err

@@ -544,6 +544,10 @@ async function executeOnce(
   }
   const op = operation ?? operationFor(request) ?? operationFromUrl(method, url);
   const idempotent = isIdempotent(method, op.operation);
+  // The call's signal: a generated call's rides its request options; a raw
+  // call (client.raw) has none there, and openapi-fetch put its
+  // RequestInit.signal on the Request, whose signal follows it.
+  const signal = options?.signal ?? request.signal;
   const policy = retryPolicyFor(op.operation, idempotent);
   let body: ExecutorRequest["body"] = null;
   if (prepared.body !== null) {
@@ -564,7 +568,7 @@ async function executeOnce(
     retryPolicy: enableRetry ? policy : Object.freeze({ ...policy, maxAttempts: 1 }),
     // The call's frozen snapshot, never the caller's object.
     requestOptions: options ?? EMPTY_OPTIONS,
-    signal: options?.signal,
+    signal,
   };
 
   let response: unknown;
@@ -586,7 +590,7 @@ async function executeOnce(
       );
     }
   } catch (error) {
-    throw mapExecutorError(error, options?.signal);
+    throw mapExecutorError(error, signal);
   }
   // A Response built by hand has no url; it came from where it was sent.
   if (!response.url) Object.defineProperty(response, "url", { value: url });
