@@ -40,7 +40,7 @@ export interface FetchResponse<T> {
 }
 
 /** Maximum pages to follow as a safety cap against infinite loops. */
-const MAX_PAGES = 10_000;
+export const MAX_PAGES = 10_000;
 
 const CONTINUATION_HINT = "Pass the next string of an earlier Page unchanged.";
 

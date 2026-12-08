@@ -142,6 +142,36 @@ export interface RequestExecutor {
   readonly supportsUploadProgress?: boolean;
 }
 
+/** Where {@link markNotModified} records the mark; shared across copies of the SDK. */
+const NOT_MODIFIED: unique symbol = Symbol.for("@37signals/fizzy.notModified");
+
+/**
+ * Marks a response an executor returns as a revalidation (basecamp-sdk SPEC
+ * §13 "Revalidated responses"): its cache sent validators, the origin
+ * answered *this* request 304, and the response is the stored 200. Not for a
+ * response the cache served as fresh without asking the origin, nor for a
+ * cache-only answer: set wrongly, it hides a change. Returns the same response.
+ *
+ * The SDK reads it on a GET answered 2xx only: `client.observe` and
+ * `client.observePages` count it as their store's 304, and the request hooks
+ * report it as `fromCache`. The mark rides on this response object alone, so
+ * a wrapper that builds a new response decides for itself.
+ *
+ * @example
+ * ```ts
+ * if (answer.status === 304) return markNotModified(storedResponse(entry));
+ * ```
+ */
+export function markNotModified(response: Response): Response {
+  Object.defineProperty(response, NOT_MODIFIED, { value: true, configurable: true });
+  return response;
+}
+
+/** Whether an executor marked `response` with {@link markNotModified}. */
+export function isNotModified(response: Response): boolean {
+  return (response as Response & { [NOT_MODIFIED]?: boolean })[NOT_MODIFIED] === true;
+}
+
 /** An executor's typed miss: a cache-only read found nothing stored. Maps to `cache_miss`. */
 export class CacheMissError extends Error {
   constructor(message = "Nothing is cached for this request") {
@@ -357,8 +387,9 @@ function openBody(body: ExecutorRequestBody): {
  * naming only the failure's kind and code: no text of the transport's, whose
  * message can quote the signed URL, in its message, its cause or what the
  * hooks see. What the auth strategy or `configure` throws is the app's
- * own and rejects as thrown. It holds no ETag cache and fires no hooks of its
- * own: a client built on any executor fires request hooks once per execute.
+ * own and rejects as thrown. It holds no ETag cache, so it never marks a
+ * response with {@link markNotModified}, and fires no hooks of its own: a
+ * client built on any executor fires request hooks once per execute.
  *
  * @example
  * ```ts

@@ -15,13 +15,19 @@
  * the loopback origin, and through a client built on it for the mapping halves. One that adds credentials, a cache or retries of its
  * own still passes, so long as it keeps the seven promises below. The eighth
  * case, `errors-pass-through`, checks the SDK's side of the seam instead: it
- * runs on an executor of its own and never calls the one given.
+ * runs on an executor of its own and never calls the one given. The ninth,
+ * `not-modified`, holds an executor that marks a response revalidated to
+ * what the mark means; one that never marks passes it. The tenth,
+ * `not-modified-cache-only`, holds it to never marking a cache-only answer,
+ * and the eleventh, `not-modified-network-only`, to marking a network-only
+ * answer only when the server answered it 304.
  */
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { CacheMissError, retryPolicyFor, type ExecutorRequest, type ExecutorRequestBody, type RequestExecutor } from "../executor.js";
+import { CacheMissError, isNotModified, retryPolicyFor, type ExecutorRequest, type ExecutorRequestBody, type RequestExecutor } from "../executor.js";
 import { createFizzyClient } from "../client.js";
 import { FizzyError } from "../errors.js";
+import { CACHE_POLICY } from "../cache/cache-policy.js";
 import type { RequestOptions } from "../request-options.js";
 
 /** The case names, in the order they run. */
@@ -34,6 +40,9 @@ export const EXECUTOR_CONFORMANCE_CASES = [
   "streaming-body",
   "cancellation",
   "errors-pass-through",
+  "not-modified",
+  "not-modified-cache-only",
+  "not-modified-network-only",
 ] as const;
 
 export type ExecutorConformanceCaseName = (typeof EXECUTOR_CONFORMANCE_CASES)[number];
@@ -548,6 +557,194 @@ const CASES: Record<ExecutorConformanceCaseName, CaseFn> = {
         error instanceof FizzyError && error.cause === thrown ? " (it was wrapped)" : ""
       }`,
     );
+  },
+
+  /**
+   * The notModified flag (basecamp-sdk SPEC §13 "Revalidated responses"),
+   * never required: a resource (ETag "v8") is executed twice directly, and a
+   * response carrying `markNotModified` must be a revalidation. During that
+   * execute the server received a request for the resource, the last of them
+   * carried its ETag as If-None-Match and was answered 304 (an only-if-cached
+   * request is answered 504, validator or not), and the response is the 200
+   * with the stored body. An executor that never marks a
+   * response passes.
+   */
+  async "not-modified"(executor, loopback) {
+    const probed = { id: "8", name: "Probed", all_access: true, created_at: "2025-01-01T00:00:00Z", url: loopback.url("/999/boards/8") };
+    const PROBE_PATH = "/999/boards/8.json";
+    // The status the server answered each request with, by arrival. Like the
+    // policy probes' fixtures (and the other SDKs' suites), an only-if-cached
+    // request is a 504 whatever validator it carries: no 304 confirmed it.
+    const answered: number[] = [];
+    loopback.reset((received, res) => {
+      if (carriesOnlyIfCached(received)) {
+        answered.push(504);
+        res.writeHead(504);
+        res.end();
+      } else if (received.headers["if-none-match"] === '"v8"') {
+        answered.push(304);
+        res.writeHead(304, { ETag: '"v8"' });
+        res.end();
+      } else {
+        answered.push(200);
+        res.writeHead(200, { "Content-Type": "application/json", ETag: '"v8"' });
+        res.end(JSON.stringify(probed));
+      }
+    });
+    for (const probe of ["first", "second"]) {
+      const before = loopback.received.length;
+      const response = await executor(request(loopback, { method: "GET", path: PROBE_PATH }));
+      if (!isNotModified(response)) continue;
+      // A flag hides a change from observe, so it must mean the origin answered this execute 304.
+      // Only the probe's own GETs: a validator sent to another resource proves nothing about this one.
+      const during = loopback.received
+        .map((received, i) => ({ received, status: answered[i] }))
+        .slice(before)
+        .filter(({ received }) => received.method === "GET" && received.path === PROBE_PATH);
+      check(during.length > 0, `the ${probe} probe was flagged notModified, but no request reached the server during it`);
+      const last = during.at(-1)!;
+      const validator = last.received.headers["if-none-match"];
+      check(
+        validator === '"v8"',
+        `the ${probe} probe was flagged notModified, but the server's last request carried If-None-Match ${JSON.stringify(validator ?? null)}, not the resource's ETag "v8"`,
+      );
+      check(
+        last.status === 304,
+        `the ${probe} probe was flagged notModified, but the server answered its last request ${last.status}, not 304`,
+      );
+      check(response.status === 200, `the ${probe} probe was flagged notModified with status ${response.status}, not the stored 200`);
+      const text = await response.text();
+      check(
+        text === JSON.stringify(probed),
+        `the ${probe} probe was flagged notModified, but came back with ${JSON.stringify(text.slice(0, 200))}, not the stored body`,
+      );
+    }
+  },
+
+  /**
+   * The notModified flag on a cache-only read (basecamp-sdk SPEC §13
+   * "Revalidated responses"): a resource (ETag "v9") is read once as usual,
+   * then once with the cache-only policy. That read must not reach the
+   * origin, so the origin cannot have answered it 304, and its answer, a hit
+   * from the executor's cache, a 504 or a CacheMissError, must never carry
+   * `markNotModified`: a flagged hit tells observe that a value nobody
+   * revalidated is unchanged. An executor that never marks passes, as does
+   * one that keeps no cache.
+   */
+  async "not-modified-cache-only"(executor, loopback) {
+    const primed = { id: "9", name: "Primed", all_access: true, created_at: "2025-01-01T00:00:00Z", url: loopback.url("/999/boards/9") };
+    const PRIMED_PATH = "/999/boards/9.json";
+    loopback.reset((received, res) => {
+      if (carriesOnlyIfCached(received)) {
+        res.writeHead(504);
+        res.end();
+      } else if (received.headers["if-none-match"] === '"v9"') {
+        res.writeHead(304, { ETag: '"v9"' });
+        res.end();
+      } else {
+        res.writeHead(200, { "Content-Type": "application/json", ETag: '"v9"' });
+        res.end(JSON.stringify(primed));
+      }
+    });
+    const first = await executor(request(loopback, { method: "GET", path: PRIMED_PATH }));
+    await first.arrayBuffer();
+    let response: Response;
+    try {
+      response = await executor(
+        request(loopback, {
+          method: "GET",
+          path: PRIMED_PATH,
+          headers: { "Cache-Control": "only-if-cached" },
+          values: { [CACHE_POLICY]: "cache-only" },
+        }),
+      );
+    } catch (error) {
+      // A miss: nothing was answered, so nothing was flagged.
+      check(
+        error instanceof CacheMissError || (error instanceof Error && error.name === "CacheMissError"),
+        `a cache-only read of a primed resource threw ${describe(error)}, expected an answer, a 504 or CacheMissError`,
+      );
+      return;
+    }
+    await response.arrayBuffer().catch(() => undefined);
+    check(
+      !isNotModified(response),
+      `a cache-only read of a primed resource came back ${response.status} flagged notModified; it never asks the origin, so it is never a revalidation`,
+    );
+  },
+
+  /**
+   * The notModified flag on a network-only read (basecamp-sdk SPEC §13
+   * "Revalidated responses"), the policy `observe`'s network pass uses: a
+   * resource (ETag "v10") is read once as usual, then once with the
+   * network-only policy (`Cache-Control: no-cache`). If that answer carries
+   * `markNotModified`, the server must have answered this execute's last
+   * request for the resource 304 (as the server routed it, not as its headers
+   * suggest), and the answer must be the stored 200 with the stored body. A
+   * local hit or a fresh 200 flagged here fails. Then the resource changes
+   * (body B, ETag "v10b") and is read network-only again: an executor that
+   * sends its stored validator gets a 200 with B, and flagging that fails by
+   * the same rule. An executor that never marks passes, as does one that
+   * keeps no cache.
+   */
+  async "not-modified-network-only"(executor, loopback) {
+    const primed = { id: "10", name: "Network", all_access: true, created_at: "2025-01-01T00:00:00Z", url: loopback.url("/999/boards/10") };
+    const changed = { ...primed, name: "Network, changed" };
+    const PRIMED_PATH = "/999/boards/10.json";
+    // What the server holds now, and the status it answered each request with, by arrival.
+    let current = { etag: '"v10"', body: JSON.stringify(primed) };
+    const answered: number[] = [];
+    loopback.reset((received, res) => {
+      if (carriesOnlyIfCached(received)) {
+        answered.push(504);
+        res.writeHead(504);
+        res.end();
+      } else if (received.headers["if-none-match"] === current.etag) {
+        answered.push(304);
+        res.writeHead(304, { ETag: current.etag });
+        res.end();
+      } else {
+        answered.push(200);
+        res.writeHead(200, { "Content-Type": "application/json", ETag: current.etag });
+        res.end(current.body);
+      }
+    });
+    const networkOnly = async (probe: string): Promise<void> => {
+      const before = loopback.received.length;
+      const response = await executor(
+        request(loopback, {
+          method: "GET",
+          path: PRIMED_PATH,
+          headers: { "Cache-Control": "no-cache" },
+          values: { [CACHE_POLICY]: "network-only" },
+        }),
+      );
+      if (!isNotModified(response)) {
+        await response.arrayBuffer().catch(() => undefined);
+        return;
+      }
+      const during = loopback.received
+        .map((received, i) => ({ received, status: answered[i] }))
+        .slice(before)
+        .filter(({ received }) => received.method === "GET" && received.path === PRIMED_PATH);
+      check(during.length > 0, `a network-only read${probe} was flagged notModified, but no request reached the server during it`);
+      const last = during.at(-1)!;
+      check(
+        last.status === 304,
+        `a network-only read${probe} was flagged notModified, but the server answered its last request ${last.status}, not 304`,
+      );
+      check(response.status === 200, `a network-only read${probe} was flagged notModified with status ${response.status}, not the stored 200`);
+      const text = await response.text();
+      check(
+        text === current.body,
+        `a network-only read${probe} was flagged notModified, but came back with ${JSON.stringify(text.slice(0, 200))}, not the stored body`,
+      );
+    };
+    const first = await executor(request(loopback, { method: "GET", path: PRIMED_PATH }));
+    await first.arrayBuffer();
+    await networkOnly("");
+    current = { etag: '"v10b"', body: JSON.stringify(changed) };
+    await networkOnly(" of a changed resource");
   },
 };
 

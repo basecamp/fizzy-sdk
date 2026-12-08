@@ -54,7 +54,9 @@ pub struct RequestResult<'a> {
     /// What this request failed with, whether or not the SDK went on to resend it.
     pub error: Option<&'a Error>,
     /// The body came out of the response cache: Fizzy answered 304 and the SDK read the
-    /// entry it was holding.
+    /// entry it was holding. Under an app executor, a GET answered 2xx that the executor
+    /// marked [`ExecutorResponse::not_modified`](crate::ExecutorResponse::not_modified): its
+    /// own cache's revalidation (basecamp-sdk SPEC §13 "Revalidated responses").
     pub from_cache: bool,
     /// The SDK would resend this, given an attempt to spare.
     pub retryable: bool,

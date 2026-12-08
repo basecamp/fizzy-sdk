@@ -120,6 +120,7 @@ pub async fn run(executor: impl RequestExecutor + 'static) -> Report {
         streaming_body(&server, &executor).await,
         cancellation(&server, &executor, &account).await,
         errors_pass_through(&server).await,
+        not_modified(&server, &executor).await,
     ];
     Report { cases }
 }
@@ -587,6 +588,152 @@ async fn revalidation(server: &Server, account: &Account) -> CaseReport {
     report("revalidation", failures)
 }
 
+/// What the not-modified case's probes read: a resource behind its own tag.
+const PROBED: &str = r#"{"id": "6001", "name": "Probed"}"#;
+
+/// The probed resource's entity tag.
+const PROBED_ETAG: &str = "\"v2\"";
+
+/// What the not-modified case's cache-only probe reads: primed, read cache-only, then read
+/// network-only.
+const CACHE_ONLY_PROBED: &str = r#"{"id": "6002", "name": "Probed cache-only"}"#;
+
+/// What the not-modified case's changed probe reads: primed as the first, then changed at the
+/// server to the second (with another entity tag) and read network-only.
+const CHANGED_PROBED: [&str; 2] = [
+    r#"{"id": "6003", "name": "Before the change"}"#,
+    r#"{"id": "6003", "name": "After the change"}"#,
+];
+
+/// basecamp-sdk SPEC §13 "Revalidated responses": one resource, executed twice directly. The
+/// flag is never required; a response that carries it must be the stored 200 for a request
+/// the origin answered 304 during that execute, since a flag set on anything else hides a
+/// change.
+///
+/// Then a second resource is primed with one ordinary read and read again cache-only, as the
+/// SDK sends a [`CachePolicy::CacheOnly`](crate::CachePolicy::CacheOnly) call. Whatever
+/// answers that (the executor's own store, or a miss) never asked the origin, and the server
+/// answers only-if-cached 504, so no answer to it may be marked.
+///
+/// Last, that resource is read network-only, as the SDK sends a
+/// [`CachePolicy::NetworkOnly`](crate::CachePolicy::NetworkOnly) call (the policy an observing
+/// app's network pass uses): that read must ask the origin, so a marked answer must be the stored
+/// 200 for a 304 the server sent during it, never a local hit or a fresh 200.
+///
+/// Then a third resource is primed with one entity tag, changed at the server to another body
+/// and tag, and read network-only. The server answers that read 200 with the new body, whatever
+/// `If-None-Match` it carries, so an executor that sends its stored validator and marks every
+/// network-only success (passing the read above on a genuine 304) fails here.
+async fn not_modified(server: &Server, executor: &Arc<dyn RequestExecutor>) -> CaseReport {
+    let mut failures = Vec::new();
+    let path = "/999/boards/6001";
+    server.script(path, Reply::new(200).etag(PROBED_ETAG).body(PROBED));
+    for probe in ["first probe", "second probe"] {
+        probe_revalidation(server, executor, probe, path, PROBED, None, &mut failures).await;
+    }
+    let path = "/999/boards/6002";
+    server.script(path, Reply::new(200).etag("\"v3\"").body(CACHE_ONLY_PROBED));
+    for (probe, policy) in [
+        ("cache-only probe's priming read", None),
+        ("cache-only probe", Some(crate::CachePolicy::CacheOnly)),
+        ("network-only probe", Some(crate::CachePolicy::NetworkOnly)),
+    ] {
+        probe_revalidation(
+            server,
+            executor,
+            probe,
+            path,
+            CACHE_ONLY_PROBED,
+            policy,
+            &mut failures,
+        )
+        .await;
+    }
+    let path = "/999/boards/6003";
+    server.script(path, Reply::new(200).etag("\"v4\"").body(CHANGED_PROBED[0]));
+    probe_revalidation(
+        server,
+        executor,
+        "changed probe's priming read",
+        path,
+        CHANGED_PROBED[0],
+        None,
+        &mut failures,
+    )
+    .await;
+    server.script(path, Reply::new(200).etag("\"v5\"").body(CHANGED_PROBED[1]));
+    probe_revalidation(
+        server,
+        executor,
+        "changed network-only probe",
+        path,
+        CHANGED_PROBED[1],
+        Some(crate::CachePolicy::NetworkOnly),
+        &mut failures,
+    )
+    .await;
+    report("not-modified", failures)
+}
+
+/// One direct execute of a probed resource. Unmarked, anything goes, a cache miss included;
+/// marked, the server must have had a request during it and answered the last of them 304 (the
+/// status it wrote, not one inferred from the request), and the answer must be the stored 200.
+/// A `policy` sends the read as the SDK sends a call under it: its directive and its value.
+async fn probe_revalidation(
+    server: &Server,
+    executor: &Arc<dyn RequestExecutor>,
+    probe: &str,
+    path: &str,
+    body: &str,
+    policy: Option<crate::CachePolicy>,
+    failures: &mut Vec<String>,
+) {
+    let cache_only = policy == Some(crate::CachePolicy::CacheOnly);
+    let Some(mut sent) = request(server, "NotModified", Method::GET, path, true) else {
+        failures.push("the probe URL could not be built".into());
+        return;
+    };
+    if let Some(policy) = policy
+        && let Some(directive) = policy.directive()
+    {
+        sent.headers.insert(
+            crate::http::header::CACHE_CONTROL,
+            HeaderValue::from_static(directive),
+        );
+        sent.request_options = RequestOptions::new().value(policy);
+    }
+    let before = server.received(path).len();
+    match executor.execute(sent).await {
+        Ok(answer) if answer.not_modified => {
+            let during = server.received(path);
+            match during.get(before..).and_then(<[Received]>::last) {
+                None => failures.push(format!(
+                    "the {probe} was marked not_modified, but no request reached the server during it"
+                )),
+                Some(last) if last.status != 304 => failures.push(format!(
+                    "the {probe} was marked not_modified, but the server answered its last request {}, not 304",
+                    last.status
+                )),
+                Some(_) => {}
+            }
+            if answer.status != StatusCode::OK {
+                failures.push(format!(
+                    "the {probe} was marked not_modified, but came back as {} rather than the stored 200",
+                    answer.status
+                ));
+            } else if answer.body.as_ref() != body.as_bytes() {
+                failures.push(format!(
+                    "the {probe} was marked not_modified, but its body is not the stored 200's"
+                ));
+            }
+        }
+        // A cache-only read may miss; an ordinary one may not fail.
+        Err(ExecutorError::CacheMiss) if cache_only => {}
+        Err(error) => failures.push(format!("the {probe} failed: {error}")),
+        Ok(_) => {}
+    }
+}
+
 /// One MiB, in a pattern a reordering or a dropped piece shows up in.
 const STREAM_LENGTH: usize = 1024 * 1024;
 
@@ -885,6 +1032,8 @@ struct Received {
     target: String,
     headers: Vec<(String, String)>,
     body: Bytes,
+    /// The status the server answered it with.
+    status: u16,
 }
 
 impl Received {
@@ -1015,26 +1164,24 @@ async fn serve(mut socket: TcpStream, state: Arc<Mutex<State>>) -> std::io::Resu
     let path = target.split('?').next().unwrap_or_default().to_string();
     let if_none_match = header("if-none-match");
     let reply = {
-        let mut state = state
+        let mut guard = state
             .lock()
             .map_err(|_| std::io::Error::other("poisoned"))?;
-        state.received.push(Received {
+        let scripted = guard
+            .replies
+            .get(&path)
+            .cloned()
+            .unwrap_or_else(|| Reply::new(404));
+        let reply = answer(scripted, &headers, if_none_match);
+        // Recorded with what it is answered, before the client can see the answer.
+        guard.received.push(Received {
             method,
             target,
             headers,
             body,
+            status: reply.status,
         });
-        state
-            .replies
-            .get(&path)
-            .cloned()
-            .unwrap_or_else(|| Reply::new(404))
-    };
-    let reply = match (reply.etag, if_none_match) {
-        (Some(etag), Some(sent)) if sent.split(',').any(|tag| tag.trim() == etag) => {
-            Reply::new(304).header("ETag", etag)
-        }
-        _ => reply,
+        reply
     };
     if let Some(held) = reply.held {
         let mut probe = [0_u8; 1];
@@ -1067,6 +1214,25 @@ async fn serve(mut socket: TcpStream, state: Arc<Mutex<State>>) -> std::io::Resu
     socket.write_all(out.as_bytes()).await?;
     socket.write_all(&reply.body).await?;
     socket.shutdown().await
+}
+
+/// What the server answers a request its script answers with `scripted`. Whatever reaches the
+/// origin with only-if-cached, on any Cache-Control line (repeated lines combine, RFC 9110
+/// §5.3), is told what RFC 9111 tells it: a shared cache in front of the origin holding nothing
+/// for it. A request whose `If-None-Match` names the scripted tag is answered 304, no body.
+fn answer(scripted: Reply, headers: &[(String, String)], if_none_match: Option<String>) -> Reply {
+    let only_if_cached = headers
+        .iter()
+        .filter(|(name, _)| name.eq_ignore_ascii_case("cache-control"))
+        .flat_map(|(_, value)| value.split(','))
+        .any(|directive| directive.trim().eq_ignore_ascii_case("only-if-cached"));
+    match (scripted.etag, if_none_match) {
+        _ if only_if_cached => Reply::new(504),
+        (Some(etag), Some(sent)) if sent.split(',').any(|tag| tag.trim() == etag) => {
+            Reply::new(304).header("ETag", etag)
+        }
+        _ => scripted,
+    }
 }
 
 async fn read_chunked(socket: &mut TcpStream, buffer: &mut BytesMut) -> std::io::Result<Bytes> {

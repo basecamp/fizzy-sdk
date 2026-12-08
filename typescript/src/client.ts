@@ -19,8 +19,21 @@ import { fetchOnOrigin, hasStoreValidator, markStoreValidator, refuseOffApiOrigi
 import { parseNextLink, resolveURL, isSameOrigin, resolveNextLink } from "./pagination-utils.js";
 import { type AuthStrategy, bearerAuth } from "./auth-strategy.js";
 import { ETagCache, type CacheEntry, type CachedPageHeaders } from "./cache/etag-cache.js";
-import { CACHE_POLICY, policyOf } from "./cache/cache-policy.js";
-import { CONTINUED_OPERATION } from "./services/base.js";
+import {
+  CACHE_POLICY,
+  noteRevalidation,
+  observe,
+  observePages,
+  policyOf,
+  continuesCall,
+  recordedAnswer,
+  talliedGet,
+  untalliedSignal,
+  type Observed,
+  type ObservedPages,
+} from "./cache/cache-policy.js";
+import type { Page } from "./pagination.js";
+import { CONTINUED_OPERATION, MAX_PAGES } from "./services/base.js";
 import {
   applyRequestOptions,
   bindRequestOptions,
@@ -32,10 +45,12 @@ import {
   requestOptionsFor,
   retainSignalSources,
   withCachePolicyValue,
+  withSignal,
   type RequestOptions,
 } from "./request-options.js";
 import {
   isIdempotent,
+  isNotModified,
   mapExecutorError,
   markExecutorClient,
   retryPolicyFor,
@@ -81,6 +96,59 @@ export interface FizzyClient extends RawClient {
    * targets a different account URL prefix.
    */
   forAccount(accountId: string): FizzyClient;
+
+  /**
+   * Cached-then-fresh over `read` (basecamp-sdk SPEC §13 "Reactive reads"):
+   * `read` must pass the options it is handed to every call it makes. With
+   * the ETag cache on, or an app executor (whose cache is its own), it first
+   * emits the value a cache-only read gets, if any; then always the value a
+   * network-only read gets, with `notModified` true when every GET of that
+   * read was a revalidation. An error ends the stream after any cache
+   * emission; leaving a `for await` early aborts the read in flight.
+   *
+   * A flagged value is what the store held when the network GET was sent:
+   * usually the cache emission's, but another read through the same store
+   * can refresh it between the passes. Skip the redraw only when this stream
+   * rendered its cache emission and nothing else wrote the store meanwhile;
+   * when unsure, render.
+   *
+   * @example
+   * ```ts
+   * let renderedCache = false;
+   * for await (const { value, source, notModified } of client.observe((o) => client.boards.get(id, o))) {
+   *   // storeShared: true when anything else reads through this client meanwhile.
+   *   if (notModified && renderedCache && !storeShared) continue;
+   *   render(value, source);
+   *   renderedCache = source === "cache";
+   * }
+   * ```
+   */
+  observe<T>(read: (options: RequestOptions) => Promise<T>, options?: RequestOptions): AsyncIterable<Observed<T>>;
+
+  /**
+   * Cached-then-fresh over a whole paginated list, a page at a time
+   * (basecamp-sdk SPEC §13 "Reactive reads", observePages). Pass a page
+   * sibling as a closure over the continuation and the options. The cache
+   * emission is the cached prefix: pages read with the cache-only policy from
+   * the first until one misses, `complete` when the last of them has no
+   * `next`. The network emission always follows: every page, walked with the
+   * network-only policy, its `notModified` true when every page's request
+   * was a revalidation, as `observe`'s is. Each pass reads at most the
+   * client's page cap. An error ends the stream after any cache emission;
+   * leaving a `for await` early aborts the read in flight.
+   *
+   * @example
+   * ```ts
+   * for await (const { pages, source, complete } of client.observePages((continuation, o) =>
+   *   client.boards.listPage({ continuation }, o))) {
+   *   render(pages.flatMap((p) => p.items), { source, complete });
+   * }
+   * ```
+   */
+  observePages<T>(
+    readPage: (continuation: string | undefined, options: RequestOptions) => Promise<Page<T>>,
+    options?: RequestOptions,
+  ): AsyncIterable<ObservedPages<T>>;
 
   readonly boards: BoardsService;
   readonly cards: CardsService;
@@ -238,7 +306,7 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
     throw new FizzyError("usage", `Invalid base URL: ${baseUrl}`);
   }
 
-  const hooksMiddleware = hooks ? createHooksMiddleware(hooks) : undefined;
+  const hooksMiddleware = hooks ? createHooksMiddleware(hooks, executor !== undefined) : undefined;
   let client: RawClient;
   let fetchPage: (url: string, requestOptions?: RequestOptions, operation?: OperationInfo) => Promise<Response>;
 
@@ -260,6 +328,7 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
         }),
     });
     unboxFalsyRejections(client);
+    tallySettledGets(client);
     markExecutorClient(client);
     client.use(createDescribeMiddleware(userAgent, apiOrigin));
     if (hooksMiddleware) client.use(hooksMiddleware);
@@ -313,12 +382,26 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
     // for each retry attempt (the retry middleware sends through
     // here too). A cache-only answer is handed back unsent, so every
     // middleware's onResponse still sees it.
-    const sendThroughStore = (request: Request, requestOptions: RequestOptions | undefined): Promise<Response> =>
-      store
-        ? store.send(request, requestOptions, (sent) => sendApplied(sent, requestOptions))
-        : sendApplied(request, requestOptions);
+    //
+    // Every GET attempt is recorded here toward an observe network pass, with
+    // a store or without one, answered locally or sent, or failed: true only
+    // for a 304 the store answered (basecamp-sdk SPEC §13 "Reactive reads").
+    const sendThroughStore = async (request: Request, requestOptions: RequestOptions | undefined): Promise<Response> => {
+      if (request.method.toUpperCase() !== "GET") return sendApplied(request, requestOptions);
+      try {
+        const { response, revalidated } = store
+          ? await store.send(request, requestOptions, (sent) => sendApplied(sent, requestOptions))
+          : { response: await sendApplied(request, requestOptions), revalidated: false };
+        noteRevalidation(requestOptions, request, revalidated);
+        return recordedAnswer(request, response, revalidated);
+      } catch (error) {
+        noteRevalidation(requestOptions, request, false);
+        throw error;
+      }
+    };
     const sendWithOptions = (request: Request): Promise<Response> => sendThroughStore(request, requestOptionsFor(request));
     client = createClient<WirePaths>({ baseUrl, fetch: sendWithOptions });
+    tallySettledGets(client);
     if (store) markRawCallerHeaders(client);
 
     // Apply middleware in order: auth first, then hooks, then retry (the ETag
@@ -375,6 +458,24 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
         baseUrl: `${DEFAULT_BASE_URL}/${newAccountId}`,
       });
     },
+    writable: false,
+    enumerable: false,
+  });
+
+  // Reactive reads: a cache pass only where something local can answer one
+  // (the ETag store, or the app executor's own cache).
+  const hasCache = executor !== undefined || enableCache;
+  Object.defineProperty(enhancedClient, "observe", {
+    value: <T>(read: (options: RequestOptions) => Promise<T>, observeOptions?: RequestOptions) =>
+      observe(read, observeOptions, hasCache),
+    writable: false,
+    enumerable: false,
+  });
+  Object.defineProperty(enhancedClient, "observePages", {
+    value: <T>(
+      readPage: (continuation: string | undefined, options: RequestOptions) => Promise<Page<T>>,
+      observeOptions?: RequestOptions,
+    ) => observePages(readPage, observeOptions, hasCache, MAX_PAGES),
     writable: false,
     enumerable: false,
   });
@@ -552,6 +653,39 @@ function unboxFalsyRejections(client: RawClient): void {
   }
 }
 
+/**
+ * Makes the raw client's GET (and `request` given GET), in place, count
+ * toward an observe network pass the GET the caller got back: the one place
+ * that sees every GET a call makes through openapi-fetch, a `client.use()`
+ * middleware's own answer included (talliedGet). Its signal is the one the
+ * call's options carry, which keys the pass; the verdict is this call's own.
+ */
+function tallySettledGets(client: RawClient): void {
+  const methods = client as unknown as Record<string, unknown>;
+  type Init = { signal?: AbortSignal | null; middleware?: Middleware[] } | undefined;
+  const wrap = (name: string, initAt: number, isGet: (args: unknown[]) => boolean): void => {
+    const original = methods[name] as ((...a: unknown[]) => Promise<{ response: Response }>) | undefined;
+    if (typeof original !== "function") return;
+    methods[name] = async (...args: unknown[]) => {
+      const init = args[initAt] as Init;
+      const call = isGet(args) ? talliedGet(init?.signal ?? undefined) : undefined;
+      if (!call) return original.apply(client, args);
+      const tagged = [...args];
+      tagged[initAt] = { ...init, middleware: [...(init?.middleware ?? []), call.middleware] };
+      let response: Response | undefined;
+      try {
+        const result = await original.apply(client, tagged);
+        response = result.response;
+        return result;
+      } finally {
+        call.settle(response);
+      }
+    };
+  };
+  wrap("GET", 1, () => true);
+  wrap("request", 2, (args) => String(args[0]).toUpperCase() === "GET");
+}
+
 /** A credential never reaches an app executor (none is set on its client; this is the backstop). */
 const NOT_FOR_EXECUTOR = ["authorization", "cookie"];
 
@@ -602,14 +736,21 @@ async function executeOnce(
   const idempotent = isIdempotent(method, op.operation);
   // The call's signal: a generated call's rides its request options; a raw
   // call (client.raw) has none there, and openapi-fetch put its
-  // RequestInit.signal on the Request, whose signal follows it.
-  const signal = options?.signal ?? request.signal;
+  // RequestInit.signal on the Request, whose signal follows it. Inside an
+  // observe network pass the executor gets a signal of its own, so a client
+  // it calls with these options is not counted toward the pass.
+  const signal = untalliedSignal(options?.signal ?? request.signal);
   const policy = retryPolicyFor(op.operation, idempotent);
   let body: ExecutorRequest["body"] = null;
   if (prepared.body !== null) {
     const bytes = new Uint8Array(await prepared.arrayBuffer());
     body = { source: bytes, length: bytes.byteLength, contentType: headers.get("Content-Type") ?? "application/json" };
   }
+  const callOptions =
+    method !== "GET" && options?.values !== undefined && CACHE_POLICY in options.values
+      && options.values[CACHE_POLICY] !== "default"
+      ? withCachePolicyValue(options, CACHE_POLICY, "default")
+      : options ?? EMPTY_OPTIONS;
   const executorRequest: ExecutorRequest = {
     operation: op,
     method,
@@ -626,11 +767,7 @@ async function executeOnce(
     // applies to GETs only: on any other method the executor gets default in
     // place of the caller's, so a mutation is always sent (basecamp-sdk SPEC
     // §13 "Cache Policy and Reactive Reads").
-    requestOptions:
-      method !== "GET" && options?.values !== undefined && CACHE_POLICY in options.values
-        && options.values[CACHE_POLICY] !== "default"
-        ? withCachePolicyValue(options, CACHE_POLICY, "default")
-        : options ?? EMPTY_OPTIONS,
+    requestOptions: options?.signal && signal && signal !== options.signal ? withSignal(callOptions, signal) : callOptions,
     signal,
   };
 
@@ -653,11 +790,28 @@ async function executeOnce(
       );
     }
   } catch (error) {
+    if (method === "GET") noteRevalidation(options, request, false);
     throw mapExecutorError(error, signal);
   }
   // A Response built by hand has no url; it came from where it was sent.
   if (!response.url) Object.defineProperty(response, "url", { value: url });
-  return noteCacheDirective(headers, response);
+  // The executor's notModified (basecamp-sdk SPEC §13 "Revalidated
+  // responses"), read on a GET answered 2xx only (executorRevalidated):
+  // observe's tally counts every GET execute.
+  if (method !== "GET") return noteCacheDirective(headers, response);
+  const revalidated = executorRevalidated(method, response);
+  noteRevalidation(options, request, revalidated);
+  return recordedAnswer(request, noteCacheDirective(headers, response), revalidated);
+}
+
+/**
+ * Whether an app executor's answer to one call is a revalidation: a GET
+ * answered 2xx and marked with markNotModified. Read per call, from the
+ * call's own method, so a marked response an executor hands back again for a
+ * mutation is no revalidation there.
+ */
+function executorRevalidated(method: string, response: Response): boolean {
+  return method.toUpperCase() === "GET" && response.ok && isNotModified(response);
 }
 
 // =============================================================================
@@ -671,12 +825,17 @@ interface RequestTiming {
 
 let requestIdCounter = 0;
 
-/** A request's end, from the response it got. */
-function answeredResult(startTime: number | undefined, response: Response): RequestResult {
+/**
+ * A request's end, from the response it got. On an executor client an
+ * executor's revalidation (executorRevalidated, read from this call's
+ * method) is reported as fromCache, as the store's 304 is.
+ */
+function answeredResult(startTime: number | undefined, method: string, response: Response, onExecutor: boolean): RequestResult {
   return {
     statusCode: response.status,
     durationMs: startTime === undefined ? 0 : Math.round(performance.now() - startTime),
-    fromCache: response.headers.get("X-From-Cache") === "1" || response.status === 304,
+    fromCache: (onExecutor && executorRevalidated(method, response)) ||
+      response.headers.get("X-From-Cache") === "1" || response.status === 304,
   };
 }
 
@@ -696,7 +855,7 @@ function failedResult(startTime: number | undefined, reported: unknown): Request
 /** Observes one request no middleware sees: started, then ended whether it answers or throws. */
 type RequestObserver = (method: string, url: string, send: () => Promise<Response>) => Promise<Response>;
 
-function createHooksMiddleware(hooks: FizzyHooks): Middleware & { reportFailure: FailureReporter; observe: RequestObserver } {
+function createHooksMiddleware(hooks: FizzyHooks, onExecutor: boolean): Middleware & { reportFailure: FailureReporter; observe: RequestObserver } {
   const timings = new Map<string, RequestTiming>();
 
   const start = (info: RequestInfo): void => {
@@ -729,7 +888,7 @@ function createHooksMiddleware(hooks: FizzyHooks): Middleware & { reportFailure:
       end(info, failedResult(startTime, error));
       throw error;
     }
-    end(info, answeredResult(startTime, response));
+    end(info, answeredResult(startTime, method, response, onExecutor));
     return response;
   };
 
@@ -750,7 +909,7 @@ function createHooksMiddleware(hooks: FizzyHooks): Middleware & { reportFailure:
       const requestId = request.headers.get("X-SDK-Request-Id") ?? "";
       const timing = timings.get(requestId);
       timings.delete(requestId);
-      end({ method: request.method, url: request.url, attempt: timing?.attempt ?? 1 }, answeredResult(timing?.startTime, response));
+      end({ method: request.method, url: request.url, attempt: timing?.attempt ?? 1 }, answeredResult(timing?.startTime, request.method, response, onExecutor));
       return response;
     },
 
@@ -808,7 +967,17 @@ interface ETagStore {
    * cache-only read from the store (or as a miss) without sending, else
    * revalidates and records. `send` applies the call's options and sends.
    */
-  send(request: Request, options: RequestOptions | undefined, send: (request: Request) => Promise<Response>): Promise<Response>;
+  send(request: Request, options: RequestOptions | undefined, send: (request: Request) => Promise<Response>): Promise<StoreAnswer>;
+}
+
+/**
+ * What the store answered one GET with, and whether that answer is a 304 the
+ * store answered to its own validator, served from its entry: the one
+ * revalidation an observe network pass counts on the default stack.
+ */
+interface StoreAnswer {
+  response: Response;
+  revalidated: boolean;
 }
 
 /**
@@ -871,13 +1040,19 @@ function createETagStore(cache: ETagCache, credentialNames: ReadonlySet<string>)
    * answers another URL than the key's: it is neither stored nor answered from the store, and it removes
    * the requested URL's entry.
    */
-  const settle = async (cacheKey: string, entry: CacheEntry | undefined, response: Response, requestUrl: string): Promise<Response> => {
+  const settle = async (
+    cacheKey: string,
+    entry: CacheEntry | undefined,
+    response: Response,
+    requestUrl: string,
+  ): Promise<StoreAnswer> => {
     // The requested URL no longer serves its entry once it redirects, so the
     // entry is removed (whatever the target answered, an evicting status
-    // included), and the target's answer is not stored under its key.
+    // included), and the target's answer is not stored under its key. A
+    // redirected 304 is therefore not a revalidation the store answered.
     if (wasRedirected(response) || response.redirected || answeredElsewhere(response, requestUrl)) {
       cache.delete(cacheKey);
-      return response;
+      return { response, revalidated: false };
     }
     if (response.status === 304 && entry) {
       // A 304 may omit Link and X-Total-Count: its own value wins, else the
@@ -887,23 +1062,26 @@ function createETagStore(cache: ETagCache, credentialNames: ReadonlySet<string>)
       // newer than this one and keeps its place, even under the same ETag.
       const pageHeaders = { ...entry.headers, ...pageHeadersOf(response.headers) };
       cache.revalidate(cacheKey, entry, response.headers.get("ETag") || entry.etag, pageHeaders, response.url || entry.url);
-      return stored({ ...entry, headers: pageHeaders }, response);
+      // The one revalidation the store answers (basecamp-sdk SPEC §13
+      // "Reactive reads"): a 304 to its own validator, served from its entry.
+      return { response: stored({ ...entry, headers: pageHeaders }, response), revalidated: true };
     }
+    // Anything else is a fresh answer, or none.
     if (EVICTING_STATUSES.has(response.status)) {
       cache.delete(cacheKey);
-      return response;
+      return { response, revalidated: false };
     }
     const etag = response.ok ? response.headers.get("ETag") : null;
     if (etag) {
       const body = await response.clone().text();
       cache.set(cacheKey, etag, body, pageHeadersOf(response.headers), response.url || requestUrl);
     }
-    return response;
+    return { response, revalidated: false };
   };
 
   return {
     async send(request, options, send) {
-      if (request.method.toUpperCase() !== "GET") return send(request);
+      if (request.method.toUpperCase() !== "GET") return { response: await send(request), revalidated: false };
       // The store steps aside for a call carrying caller headers or configure
       // (cacheStepsAside), or a request bringing its own conditional header
       // (a raw call's): no lookup, no validator, nothing stored, and a
@@ -913,9 +1091,9 @@ function createETagStore(cache: ETagCache, credentialNames: ReadonlySet<string>)
       const callerConditional = request.headers.has("If-Modified-Since") ||
         (request.headers.has("If-None-Match") && !hasStoreValidator(request));
       if (cacheStepsAside(options) || callerConditional || rawCallerHeaders.has(request)) {
-        if (policyOf(options) !== "cache-only") return send(request);
+        if (policyOf(options) !== "cache-only") return { response: await send(request), revalidated: false };
         throwIfCancelled(request, options);
-        return miss();
+        return { response: miss(), revalidated: false };
       }
       const cacheKey = await keyFor(request);
       // The entry is read once: the validator sent and the body and page
@@ -925,7 +1103,7 @@ function createETagStore(cache: ETagCache, credentialNames: ReadonlySet<string>)
         // Answered locally, so nothing else notices a cancellation the caller
         // already made.
         throwIfCancelled(request, options);
-        return entry ? stored(entry) : miss();
+        return { response: entry ? stored(entry) : miss(), revalidated: false };
       }
       // Set or withdrawn per attempt: a retry is built from the first
       // attempt's headers, and its re-authentication may change the key.
@@ -1117,6 +1295,9 @@ function createRetryMiddleware(
           if (hasStoreValidator(request)) markStoreValidator(retryRequest);
           // A raw call's caller headers stay the caller's on every attempt.
           if (rawCallerHeaders.has(request)) rawCallerHeaders.add(retryRequest);
+          // The same call to an observe pass's tally, which counts the
+          // answer each GET finally got.
+          continuesCall(retryRequest, request);
           currentResponse = await sendApplied(retryRequest, requestOptionsFor(request));
         }
 
