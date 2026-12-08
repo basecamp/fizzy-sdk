@@ -8,7 +8,6 @@ import io.ktor.client.request.*
 import io.ktor.client.statement.*
 import io.ktor.http.*
 import io.ktor.client.plugins.ResponseException
-import io.ktor.client.plugins.expectSuccess
 import io.ktor.client.plugins.onUpload
 import io.ktor.http.content.ByteArrayContent
 import io.ktor.util.AttributeKey
@@ -117,10 +116,6 @@ internal class FizzyHttpClient(
                 // body is then buffered as request() buffers it.
                 httpClient.prepareRequest(target) {
                     this.method = method
-                    // The SDK classifies every status itself. An app's client that
-                    // expects success would validate, reading the body, before the
-                    // status reaches the block below.
-                    expectSuccess = false
                     authenticate(this)
                     // Keyed on what the strategy set, so the store's validator is
                     // only ever sent for the identity that stored it. The first

@@ -6,6 +6,8 @@ import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.MockRequestHandleScope
 import io.ktor.client.engine.mock.respond
+import io.ktor.client.plugins.HttpResponseValidator
+import io.ktor.client.plugins.ResponseException
 import io.ktor.client.plugins.api.createClientPlugin
 import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.client.request.HttpRequestData
@@ -383,9 +385,10 @@ class CachePolicyTest {
 
     @Test
     fun anEntryIsRemovedOn401403404And410WhoseBodyFailsToArrive() = runTest {
-        // The SDK's own Ktor client, and an app's that expects success (whose
-        // validation would read the body before the SDK saw the status).
-        for (appsClient in listOf(false, true)) for (code in listOf(401, 403, 404, 410)) {
+        // The SDK's own Ktor client. An app's client whose validator reads the
+        // body first (expectSuccess = true does) fails on that read, before the
+        // SDK sees the status: that entry stays, a boundary the PR names.
+        for (code in listOf(401, 403, 404, 410)) {
             val seen = Seen()
             var gone = false
             val engine = MockEngine { request ->
@@ -400,18 +403,50 @@ class CachePolicyTest {
             }
             val config = FizzyConfig(baseUrl = base, enableCache = true, enableRetry = false)
             val auth = BearerAuth(StaticTokenProvider("token-a"))
-            val account = (
-                if (appsClient) FizzyClient(auth, config, NoopHooks, null, HttpClient(engine) { expectSuccess = true })
-                else FizzyClient(auth, config, NoopHooks, engine, null)
-            ).forAccount("999")
+            val account = FizzyClient(auth, config, NoopHooks, engine, null).forAccount("999")
             account.boards.get("1")
             assertEquals("1", account.boards.get("1", requestOptions = cacheOnly).id)
             gone = true
             assertFails { account.boards.get("1") }
             val sent = seen.requests.size
-            assertFailsWith<FizzyException.CacheMiss>("after $code, app's client $appsClient") {
+            assertFailsWith<FizzyException.CacheMiss>("after $code") {
                 account.boards.get("1", requestOptions = cacheOnly)
             }
+            assertEquals(sent, seen.requests.size)
+        }
+    }
+
+    @Test
+    fun anAppClientThatExpectsSuccessKeepsItsHandlerAndStillEvicts() = runTest {
+        // The SDK leaves an app's expectSuccess alone: its validator throws a
+        // ResponseException, its handler sees it, and the SDK classifies the
+        // response that exception carries, evicting on 401, 403, 404 and 410.
+        for (code in listOf(401, 403, 404, 410)) {
+            val seen = Seen()
+            var gone = false
+            val handled = mutableListOf<Int>()
+            val http = HttpClient(MockEngine { request ->
+                seen.requests += request
+                if (gone) respond("{}", HttpStatusCode.fromValue(code), headersOf(HttpHeaders.ContentType, "application/json"))
+                else respond(board(1), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType to listOf("application/json"), HttpHeaders.ETag to listOf("\"v1\"")))
+            }) {
+                expectSuccess = true
+                HttpResponseValidator {
+                    handleResponseExceptionWithRequest { e, _ -> if (e is ResponseException) handled += e.response.status.value }
+                }
+            }
+            val account = FizzyClient(
+                BearerAuth(StaticTokenProvider("token-a")),
+                FizzyConfig(baseUrl = base, enableCache = true, enableRetry = false),
+                NoopHooks, null, http,
+            ).forAccount("999")
+            account.boards.get("1")
+            assertEquals("1", account.boards.get("1", requestOptions = cacheOnly).id)
+            gone = true
+            assertFailsWith<FizzyException>("after $code") { account.boards.get("1") }
+            assertEquals(listOf(code), handled, "the app's handler, after $code")
+            val sent = seen.requests.size
+            assertFailsWith<FizzyException.CacheMiss>("after $code") { account.boards.get("1", requestOptions = cacheOnly) }
             assertEquals(sent, seen.requests.size)
         }
     }
