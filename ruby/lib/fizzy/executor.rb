@@ -47,6 +47,18 @@ module Fizzy
   # taken not to report. The SDK never depends on progress firing: a caller
   # showing progress checks {Client#supports_upload_progress?}.
   module Executor
+    # Refuses what cannot be a client's executor, at construction: an object
+    # that does not respond to +call+, or one given beside +faraday:+, which
+    # belongs to the default stack. {Client} and {MagicLinkFlow} both check
+    # here, before anything wraps the executor.
+    # @raise [UsageError]
+    def self.check!(executor, faraday:)
+      raise UsageError.new("executor must respond to #call") unless executor.respond_to?(:call)
+      raise UsageError.new("executor: and faraday: cannot be combined", \
+        hint: "faraday: configures the default executor's transport, which a client with an app executor never " \
+              "uses; install it on a Fizzy::DefaultExecutor instead, or drop it.") if faraday
+    end
+
     # Whether an executor declares that it reports upload progress.
     # @param executor [#call]
     # @return [Boolean]

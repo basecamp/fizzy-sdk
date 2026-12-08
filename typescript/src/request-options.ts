@@ -478,7 +478,7 @@ function runConfigure(request: Request, configure: (request: Request) => Request
  * A signal that aborts when either does, with that one's reason. Hand-rolled:
  * AbortSignal.any needs Node 20.3, and the package supports 20.0.
  */
-function eitherAborts(a: AbortSignal, b: AbortSignal): AbortSignal {
+export function eitherAborts(a: AbortSignal, b: AbortSignal): AbortSignal {
   const controller = new AbortController();
   for (const signal of [a, b]) {
     if (signal.aborted) {
@@ -486,8 +486,14 @@ function eitherAborts(a: AbortSignal, b: AbortSignal): AbortSignal {
       return controller.signal;
     }
   }
-  for (const signal of [a, b]) {
-    signal.addEventListener("abort", () => controller.abort(signal.reason), { once: true });
-  }
+  // Whichever aborts first detaches both: a reused signal (a caller's, across
+  // sends) keeps no listener once the other (a send's timeout) has fired.
+  const onAbort = (event: Event): void => {
+    a.removeEventListener("abort", onAbort);
+    b.removeEventListener("abort", onAbort);
+    controller.abort((event.target as AbortSignal).reason);
+  };
+  a.addEventListener("abort", onAbort);
+  b.addEventListener("abort", onAbort);
   return controller.signal;
 }
