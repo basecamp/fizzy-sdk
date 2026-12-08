@@ -1019,6 +1019,17 @@ describe("client integration", () => {
     expect(scoped.resolveUrl("https://app.fizzy.do/456/cards/7")).toMatchObject({ outcome: "resource", accountId: "456" });
   });
 
+  it("forAccount keeps an all-digit mount path that names no account", async () => {
+    const seen: string[] = [];
+    const fetch = async (request: Request) => {
+      seen.push(request.url);
+      return new Response("[]", { status: 200, headers: { "Content-Type": "application/json" } });
+    };
+    const client = createFizzyClient({ accessToken: "token", baseUrl: "https://fizzy.example.com/fizzy/123", fetch });
+    await client.forAccount("456").boards.list();
+    expect(seen).toEqual(["https://fizzy.example.com/fizzy/123/456/boards.json"]);
+  });
+
   it("forAccount keeps the configured server, never the default host", async () => {
     const seen: string[] = [];
     const fetch = async (request: Request) => {

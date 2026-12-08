@@ -279,10 +279,10 @@ const DEFAULT_USER_AGENT = `fizzy-sdk-ts/${VERSION} (api:${API_VERSION})`;
 /**
  * The server root a client's accounts hang off: the configured base URL less
  * its trailing slashes and its account segment, or the default base URL when
- * none was configured. The account segment is the last path segment when it
+ * none was configured. The account segment is the path's only segment when it
  * is all digits (a Fizzy account id, as in `https://app.fizzy.do/123`), which
- * is the account every request goes to whatever `accountId` says, or else
- * `accountId` when the client was given one and the segment spells it. A base URL with no account (the server root, for identity
+ * is the account every request goes to whatever `accountId` says, or else the
+ * last segment when the client was given an `accountId` it spells. A base URL with no account (the server root, for identity
  * reads) keeps its path.
  */
 function accountRoot(baseUrl: string | undefined, accountId: string | undefined): string {
@@ -297,9 +297,12 @@ function accountRoot(baseUrl: string | undefined, accountId: string | undefined)
   // appends), so it is compared decoded and removed as written.
   let segment = last;
   try { segment = decodeURIComponent(last); } catch { /* not an escaped id */ }
-  // The base URL's own account segment wins over accountId, as it does for
-  // every request this client sends (and for resolveUrl).
-  if (/^[0-9]+$/.test(last) || (accountId !== undefined && segment === accountId)) {
+  // A base URL that is an origin and one all-digit segment names its account,
+  // as resolveUrl reads it, and that account wins over accountId for every
+  // request the client sends. A longer path (a server mounted at /fizzy/123)
+  // names none, so it keeps its path unless the segment spells accountId.
+  const ownAccount = /^\/[0-9]+$/.test(path);
+  if (ownAccount || (accountId !== undefined && segment === accountId)) {
     path = path.slice(0, -(last.length + 1));
   }
   return `${url.origin}${path}`;
