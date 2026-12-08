@@ -91,8 +91,7 @@ module ResourceRouteCheck
       errs << "#{name}: a resource route must be a GET, not #{o['method'].upcase}" unless o["method"] == "get"
       errs << "#{name}: a resource route's read takes no request body" if o["op"]["requestBody"]
       op_labels = labels_of(o["path"]) - [ "accountId" ]
-      required = o["params"].select { |p| p["required"] }.map { |p| p["name"] } - [ "accountId" ]
-      extra = required - op_labels
+      extra = o["params"].select { |p| p["required"] && p["in"] != "path" }.map { |p| "#{p['name']} (#{p['in']})" }
       errs << "#{name}: required inputs beyond the path labels: #{extra.join(', ')}" unless extra.empty?
       if k["labels"].map { |l| l["name"] } != op_labels
         errs << "#{name}: table labels #{k['labels'].map { |l| l['name'] }} are not the operation's #{op_labels}"

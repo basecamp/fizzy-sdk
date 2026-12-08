@@ -31,6 +31,22 @@ class ResolveUrlTest {
         assertEquals("03f5v9zo9qlcwwpyc0ascnikz", r.anchor)
     }
 
+    @Test fun onlyTheHostKtorSendsToCountsAsLocalhost() {
+        // The base URL's HTTPS waiver reads the host Ktor sends to.
+        for (url in listOf("http://evil.example#.localhost", "http://evil.example?.localhost", "http://localhost@evil.example", "http://a.localhost@evil.example")) {
+            assertEquals(false, isLocalhost(url), url)
+            assertFailsWith<IllegalArgumentException>(url) { account(url) }
+        }
+        for (url in listOf("http://localhost:3006", "http://APP.FIZZY.LOCALHOST:3006", "http://127.0.0.1")) {
+            assertEquals(true, isLocalhost(url), url)
+        }
+    }
+
+    @Test fun theBaseOriginIsReadAsKtorSendsToIt() {
+        val r = account("https://fizzy.do:000443").resolveUrl("https://app.fizzy.do/1234567/cards/42")
+        assertEquals(ResourceKind.Card, (r as ResolvedUrl.Resource).kind)
+    }
+
     @Test fun aColumnKeepsItsLabelsInOrder() {
         val board = "03f5v9zkft4hj9qq0lsn9ohcm"
         val column = "03f5v9zkft4hj9qq0lsn9ohcy"

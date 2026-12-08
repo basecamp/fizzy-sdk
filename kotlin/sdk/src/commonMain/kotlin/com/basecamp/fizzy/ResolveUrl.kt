@@ -1,5 +1,7 @@
 package com.basecamp.fizzy
 
+import io.ktor.http.Url
+
 /*
  * URL resolution (spec/url-resolution.md), ported from Go's
  * go/pkg/fizzy/resolve.go.
@@ -118,9 +120,10 @@ internal fun resolveFizzyUrl(url: String, origins: List<String>, baseUrl: String
 /** acceptedOrigins: the base URL's origin, its origin family, and the caller's origins, each validated. */
 internal fun acceptedOrigins(baseUrl: String, extra: List<String>): Set<String> {
     val accepted = HashSet<String>()
-    val base = if (hasForbiddenChar(baseUrl)) null else splitAuthority(baseUrl)
+    // The base URL as the client sends to it, read by Ktor like every request.
+    val base = runCatching { Url(baseUrl) }.getOrNull()?.takeIf { it.host.isNotEmpty() }
     if (base != null) {
-        val origin = originKey(base.scheme, base.host, base.port)
+        val origin = originKey(base.protocol.name, base.host, base.port.toString())
         accepted += origin
         for (family in resourceOriginFamilies) {
             val members = family.mapNotNull { m -> splitAuthority(m)?.let { originKey(it.scheme, it.host, it.port) } }
@@ -132,7 +135,7 @@ internal fun acceptedOrigins(baseUrl: String, extra: List<String>): Set<String> 
         if (parts == null || (parts.rest != "" && parts.rest != "/") || hasForbiddenChar(raw)) {
             throw FizzyException.Usage("resolver origin refused: it is not a scheme and authority with no path")
         }
-        if (parts.scheme != "https" && !isLocalhost(raw)) {
+        if (parts.scheme != "https" && !isLocalhost("${parts.scheme}://${parts.host.lowercase()}")) {
             throw FizzyException.Usage("resolver origin refused: plain http is allowed only for localhost")
         }
         accepted += originKey(parts.scheme, parts.host, parts.port)

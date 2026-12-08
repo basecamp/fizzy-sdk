@@ -149,7 +149,7 @@ func acceptedOrigins(baseURL string, extra []string) (map[string]bool, error) {
 		if !ok || (rest != "" && rest != "/") || hasForbiddenByte(raw) {
 			return nil, ErrUsage("resolver origin refused: it is not a scheme and authority with no path")
 		}
-		if !strings.EqualFold(scheme, "https") && !isLocalhost(raw) {
+		if !strings.EqualFold(scheme, "https") && !isLocalhost(scheme+"://"+strings.ToLower(host)) {
 			return nil, ErrUsage("resolver origin refused: plain http is allowed only for localhost")
 		}
 		accepted[originKey(scheme, host, port)] = true

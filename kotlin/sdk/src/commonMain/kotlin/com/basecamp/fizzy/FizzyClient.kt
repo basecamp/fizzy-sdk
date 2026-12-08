@@ -152,14 +152,11 @@ private object ExecutorOwnsAuth : AuthStrategy {
  * check and the URL resolver's `origins` check both read it.
  */
 internal fun isLocalhost(url: String): Boolean {
-    val hostStart = url.indexOf("://")
-    if (hostStart < 0) return false
-    val afterScheme = hostStart + 3
-    val hostEnd = url.indexOfAny(charArrayOf('/', ':', '?'), afterScheme).let {
-        if (it < 0) url.length else it
-    }
-    val host = url.substring(afterScheme, hostEnd)
-    return host == "localhost" || host.endsWith(".localhost") || host == "127.0.0.1" || host == "::1"
+    // The host Ktor will send to, so userinfo, a fragment or a query can't pose as it.
+    val parsed = runCatching { Url(url) }.getOrNull() ?: return false
+    if (parsed.user != null || parsed.password != null) return false
+    val host = parsed.host.lowercase()
+    return host == "localhost" || host.endsWith(".localhost") || host == "127.0.0.1" || host == "::1" || host == "[::1]"
 }
 
 /**

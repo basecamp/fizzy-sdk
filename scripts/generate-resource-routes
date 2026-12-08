@@ -102,6 +102,12 @@ end
 
 Dir[File.join(__dir__, "resource_routes", "*.rb")].sort.each { |f| require f }
 
+# Every SDK's emitter, so deleting one fails here instead of leaving its
+# emitted file unchecked.
+SDKS = %w[Go Kotlin Ruby Rust Swift TypeScript].freeze
+missing = SDKS - ResourceRoutes::Emitters.constants.map(&:to_s)
+abort "missing resource route emitters: #{missing.join(', ')}" unless missing.empty?
+
 openapi = JSON.parse(File.read(File.join(ROOT, "openapi.json")))
 origins = JSON.parse(File.read(File.join(ROOT, "spec", "resource-route-origins.json")))
 table = ResourceRoutes.table(openapi, origins)

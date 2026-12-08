@@ -368,7 +368,8 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
       return createFizzyClient({
         ...options,
         accountId: newAccountId,
-        baseUrl: `${DEFAULT_BASE_URL}/${newAccountId}`,
+        // The same deployment: a self-hosted or staging client stays on its origin.
+        baseUrl: `${baseUrlOption ? new URL(baseUrl).origin : DEFAULT_BASE_URL}/${newAccountId}`,
       });
     },
     writable: false,

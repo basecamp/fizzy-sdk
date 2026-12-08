@@ -318,8 +318,10 @@ if case .resource(let ref) = try account.resolveURL(link), ref.kind == .card, le
 
 ```rust
 if let ResolvedUrl::Resource(found) = account.resolve_url(link, &[])? {
-    if let Some(number) = found.param("cardNumber").and_then(|v| v.as_i32()) {
-        let card = account.cards().get(number).await?;
+    if found.kind == ResourceKind::Card {
+        if let Some(number) = found.param("cardNumber").and_then(|v| v.as_i32()) {
+            let card = account.cards().get(number).await?;
+        }
     }
 }
 ```

@@ -45,7 +45,9 @@ fn seen(resolved: &ResolvedUrl) -> Seen {
                 .map(|p| {
                     let value = match &p.value {
                         ParamValue::Int32(n) => Value::from(*n),
-                        ParamValue::Int64(n) => Value::from(*n),
+                        // Every integer label today is int32, as the generated reads
+                        // take it; an i64 here would not reach them.
+                        ParamValue::Int64(n) => Value::from(format!("int64 {n}")),
                         ParamValue::Id(id) => Value::from(id.as_str()),
                     };
                     (p.name.to_owned(), value)

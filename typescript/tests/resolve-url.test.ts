@@ -91,6 +91,15 @@ describe("resolveUrl binding", () => {
     expect(client.resolveUrl("https://app.fizzy.do/1/cards/42")).toStrictEqual({ outcome: "other_account", accountId: "1" });
   });
 
+  it("keeps a self-hosted client's origin through an other_account handoff to forAccount", () => {
+    const client = createFizzyClient({ accessToken: "t", baseUrl: "https://fizzy.example.com/123" });
+    const link = "https://fizzy.example.com/456/cards/42";
+    const first = client.resolveUrl(link);
+    expect(first).toStrictEqual({ outcome: "other_account", accountId: "456" });
+    const other = client.forAccount("456");
+    expect(other.resolveUrl(link)).toMatchObject({ outcome: "resource", accountId: "456", kind: "Card" });
+  });
+
   it("reads a non-string url as invalid and refuses non-array origins", () => {
     const client = createFizzyClient({ accessToken: "t", baseUrl: "https://app.fizzy.do/1234567" });
     expect(client.resolveUrl(null as unknown as string)).toStrictEqual({ outcome: "invalid" });

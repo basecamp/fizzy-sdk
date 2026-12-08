@@ -51,6 +51,7 @@ cases = {
     kind(i, "User")["paths"] = [ "boards/{boardId}" ]
   } ],
   "one path listed twice" => [ "paths can match one URL", ->(i) { kind(i, "Webhook")["paths"] << "boards/{boardId}/webhooks/{webhookId}" } ],
+  "a required query input named like a label" => [ "required inputs beyond the path labels", ->(i) { op(i, "GetCard")["parameters"] << { "name" => "cardNumber", "in" => "query", "required" => true } } ],
   "a path with no evidence" => [ "has no evidence", ->(i) { i[:evidence]["paths"].delete("cards/{cardNumber}") } ],
   "evidence for a path the table lacks" => [ "which the table does not have", ->(i) { i[:evidence]["paths"]["cards/{cardNumber}/x"] = { "draw" => "d", "controller" => "c" } } ],
   "evidence without a draw" => [ "needs a draw and a controller", ->(i) { i[:evidence]["paths"]["cards/{cardNumber}"].delete("draw") } ],

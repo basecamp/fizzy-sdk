@@ -1424,6 +1424,45 @@
       }
     },
     {
+      "name": "origin: caller origin, upper-case .localhost host",
+      "url": "http://app.fizzy.localhost:3006/1234567/cards/7",
+      "origins": [
+        "http://APP.FIZZY.LOCALHOST:3006"
+      ],
+      "expect": {
+        "outcome": "resource",
+        "account_id": "1234567",
+        "kind": "Card",
+        "operation": "GetCard",
+        "params": [
+          [
+            "cardNumber",
+            7
+          ]
+        ]
+      }
+    },
+    {
+      "name": "origins: a fragment cannot pose as a .localhost host",
+      "url": "https://app.fizzy.do/1234567/cards/7",
+      "origins": [
+        "http://evil.example#.localhost"
+      ],
+      "expect": {
+        "outcome": "origins_error"
+      }
+    },
+    {
+      "name": "origins: userinfo cannot pose as a localhost host",
+      "url": "https://app.fizzy.do/1234567/cards/7",
+      "origins": [
+        "http://localhost@evil.example"
+      ],
+      "expect": {
+        "outcome": "origins_error"
+      }
+    },
+    {
       "name": "origin: caller origin, https staging host",
       "url": "https://fizzy-staging.example/1234567/cards/7",
       "origins": [

@@ -31,7 +31,7 @@ class ResolveUrlTest < Minitest::Test
 
   def test_the_vectors_are_all_here
     refute_empty VECTORS["cases"]
-    assert_equal 212, VECTORS["cases"].size
+    assert_equal 215, VECTORS["cases"].size
     assert VECTORS["cases"].any? { |c| c["expect"]["outcome"] == "origins_error" }
     assert VECTORS["cases"].any? { |c| c["expect"]["anchor"] }
   end
