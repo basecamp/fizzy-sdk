@@ -1044,6 +1044,9 @@ func TestDefaultExecutor_CancellationRendersNoSignedURL(t *testing.T) {
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		received <- struct{}{}
 		<-r.Context().Done()
+		// Abort rather than return: a normal return writes a 200 that can
+		// race the client's cancel and come back as a successful response.
+		panic(http.ErrAbortHandler)
 	}))
 	defer srv.Close()
 
