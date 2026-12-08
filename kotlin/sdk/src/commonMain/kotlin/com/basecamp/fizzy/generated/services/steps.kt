@@ -6,18 +6,75 @@ import com.basecamp.fizzy.services.BaseService
 import kotlinx.serialization.json.JsonElement
 
 /**
+ * The Steps surface as an interface, for injecting a test double.
+ *
+ * Depend on [StepsApi] where code should be testable without HTTP; the
+ * service on [AccountClient] implements it. Every member throws
+ * [NotImplementedError] until a fake overrides it, so a fake overrides only
+ * what its test calls.
+ *
+ * @generated from OpenAPI spec -- do not edit directly
+ */
+interface StepsApi {
+    /**
+     * list operation
+     * @param cardNumber The card number
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
+     */
+    suspend fun list(cardNumber: Long, requestOptions: RequestOptions = RequestOptions.Default): List<Step> =
+        throw NotImplementedError("StepsApi.list is not faked: override it in your fake")
+
+    /**
+     * create operation
+     * @param cardNumber The card number
+     * @param body Request body
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
+     */
+    suspend fun create(cardNumber: Long, body: CreateStepBody, requestOptions: RequestOptions = RequestOptions.Default): Step =
+        throw NotImplementedError("StepsApi.create is not faked: override it in your fake")
+
+    /**
+     * get operation
+     * @param cardNumber The card number
+     * @param stepId The step ID
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
+     */
+    suspend fun get(cardNumber: Long, stepId: String, requestOptions: RequestOptions = RequestOptions.Default): Step =
+        throw NotImplementedError("StepsApi.get is not faked: override it in your fake")
+
+    /**
+     * Updates a step. Send at least one of content or completed: the controller expects a `step` object, so an empty body is a 400.
+     * @param cardNumber The card number
+     * @param stepId The step ID
+     * @param body Request body
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
+     */
+    suspend fun update(cardNumber: Long, stepId: String, body: UpdateStepBody, requestOptions: RequestOptions = RequestOptions.Default): Step =
+        throw NotImplementedError("StepsApi.update is not faked: override it in your fake")
+
+    /**
+     * delete operation
+     * @param cardNumber The card number
+     * @param stepId The step ID
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
+     */
+    suspend fun delete(cardNumber: Long, stepId: String, requestOptions: RequestOptions = RequestOptions.Default): Unit =
+        throw NotImplementedError("StepsApi.delete is not faked: override it in your fake")
+}
+
+/**
  * Service for Steps operations.
  *
  * @generated from OpenAPI spec -- do not edit directly
  */
-class StepsService(client: AccountClient) : BaseService(client) {
+class StepsService(client: AccountClient) : BaseService(client), StepsApi {
 
     /**
      * list operation
      * @param cardNumber The card number
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun list(cardNumber: Long, requestOptions: RequestOptions = RequestOptions.Default): List<Step> {
+    override suspend fun list(cardNumber: Long, requestOptions: RequestOptions): List<Step> {
         val info = OperationInfo(
             service = "Steps",
             operation = "ListSteps",
@@ -39,7 +96,7 @@ class StepsService(client: AccountClient) : BaseService(client) {
      * @param body Request body
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun create(cardNumber: Long, body: CreateStepBody, requestOptions: RequestOptions = RequestOptions.Default): Step {
+    override suspend fun create(cardNumber: Long, body: CreateStepBody, requestOptions: RequestOptions): Step {
         val info = OperationInfo(
             service = "Steps",
             operation = "CreateStep",
@@ -64,7 +121,7 @@ class StepsService(client: AccountClient) : BaseService(client) {
      * @param stepId The step ID
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun get(cardNumber: Long, stepId: String, requestOptions: RequestOptions = RequestOptions.Default): Step {
+    override suspend fun get(cardNumber: Long, stepId: String, requestOptions: RequestOptions): Step {
         val info = OperationInfo(
             service = "Steps",
             operation = "GetStep",
@@ -87,7 +144,7 @@ class StepsService(client: AccountClient) : BaseService(client) {
      * @param body Request body
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun update(cardNumber: Long, stepId: String, body: UpdateStepBody, requestOptions: RequestOptions = RequestOptions.Default): Step {
+    override suspend fun update(cardNumber: Long, stepId: String, body: UpdateStepBody, requestOptions: RequestOptions): Step {
         val info = OperationInfo(
             service = "Steps",
             operation = "UpdateStep",
@@ -112,7 +169,7 @@ class StepsService(client: AccountClient) : BaseService(client) {
      * @param stepId The step ID
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun delete(cardNumber: Long, stepId: String, requestOptions: RequestOptions = RequestOptions.Default): Unit {
+    override suspend fun delete(cardNumber: Long, stepId: String, requestOptions: RequestOptions): Unit {
         val info = OperationInfo(
             service = "Steps",
             operation = "DeleteStep",

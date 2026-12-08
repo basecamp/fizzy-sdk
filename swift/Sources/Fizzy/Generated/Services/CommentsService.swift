@@ -10,6 +10,75 @@ public struct ListCommentOptions: Sendable {
 }
 
 
+/// The `CommentsService` surface as a protocol, for injecting a test double.
+///
+/// Depend on `any CommentsServiceProtocol` where code should be testable without
+/// HTTP; `FizzyClient.comments` satisfies it. A fake conforms to
+/// `FizzyFake` as well and implements only what its test calls; every other
+/// method throws `NotFakedError`.
+public protocol CommentsServiceProtocol: Sendable {
+    func create(accountId: String, cardNumber: Int, req: CreateCommentRequest, requestOptions: RequestOptions) async throws -> Comment
+    func delete(accountId: String, cardNumber: Int, commentId: String, requestOptions: RequestOptions) async throws
+    func get(accountId: String, cardNumber: Int, commentId: String, requestOptions: RequestOptions) async throws -> Comment
+    func list(accountId: String, cardNumber: Int, options: ListCommentOptions?, requestOptions: RequestOptions) async throws -> ListResult<Comment>
+    func listPage(accountId: String, cardNumber: Int, continuation: String?, requestOptions: RequestOptions) async throws -> Page<Comment>
+    func update(accountId: String, cardNumber: Int, commentId: String, req: UpdateCommentRequest, requestOptions: RequestOptions) async throws -> Comment
+}
+
+extension CommentsServiceProtocol {
+    public func create(accountId: String, cardNumber: Int, req: CreateCommentRequest) async throws -> Comment {
+        return try await create(accountId: accountId, cardNumber: cardNumber, req: req, requestOptions: .init())
+    }
+    public func delete(accountId: String, cardNumber: Int, commentId: String) async throws {
+        try await delete(accountId: accountId, cardNumber: cardNumber, commentId: commentId, requestOptions: .init())
+    }
+    public func get(accountId: String, cardNumber: Int, commentId: String) async throws -> Comment {
+        return try await get(accountId: accountId, cardNumber: cardNumber, commentId: commentId, requestOptions: .init())
+    }
+    public func list(accountId: String, cardNumber: Int) async throws -> ListResult<Comment> {
+        return try await list(accountId: accountId, cardNumber: cardNumber, options: nil, requestOptions: .init())
+    }
+    public func list(accountId: String, cardNumber: Int, options: ListCommentOptions?) async throws -> ListResult<Comment> {
+        return try await list(accountId: accountId, cardNumber: cardNumber, options: options, requestOptions: .init())
+    }
+    public func list(accountId: String, cardNumber: Int, requestOptions: RequestOptions) async throws -> ListResult<Comment> {
+        return try await list(accountId: accountId, cardNumber: cardNumber, options: nil, requestOptions: requestOptions)
+    }
+    public func listPage(accountId: String, cardNumber: Int) async throws -> Page<Comment> {
+        return try await listPage(accountId: accountId, cardNumber: cardNumber, continuation: nil, requestOptions: .init())
+    }
+    public func listPage(accountId: String, cardNumber: Int, continuation: String?) async throws -> Page<Comment> {
+        return try await listPage(accountId: accountId, cardNumber: cardNumber, continuation: continuation, requestOptions: .init())
+    }
+    public func listPage(accountId: String, cardNumber: Int, requestOptions: RequestOptions) async throws -> Page<Comment> {
+        return try await listPage(accountId: accountId, cardNumber: cardNumber, continuation: nil, requestOptions: requestOptions)
+    }
+    public func update(accountId: String, cardNumber: Int, commentId: String, req: UpdateCommentRequest) async throws -> Comment {
+        return try await update(accountId: accountId, cardNumber: cardNumber, commentId: commentId, req: req, requestOptions: .init())
+    }
+}
+
+extension CommentsServiceProtocol where Self: FizzyFake {
+    public func create(accountId: String, cardNumber: Int, req: CreateCommentRequest, requestOptions: RequestOptions) async throws -> Comment {
+        throw NotFakedError(service: "CommentsService", method: "create", requirement: "create(accountId:cardNumber:req:requestOptions:)")
+    }
+    public func delete(accountId: String, cardNumber: Int, commentId: String, requestOptions: RequestOptions) async throws {
+        throw NotFakedError(service: "CommentsService", method: "delete", requirement: "delete(accountId:cardNumber:commentId:requestOptions:)")
+    }
+    public func get(accountId: String, cardNumber: Int, commentId: String, requestOptions: RequestOptions) async throws -> Comment {
+        throw NotFakedError(service: "CommentsService", method: "get", requirement: "get(accountId:cardNumber:commentId:requestOptions:)")
+    }
+    public func list(accountId: String, cardNumber: Int, options: ListCommentOptions?, requestOptions: RequestOptions) async throws -> ListResult<Comment> {
+        throw NotFakedError(service: "CommentsService", method: "list", requirement: "list(accountId:cardNumber:options:requestOptions:)")
+    }
+    public func listPage(accountId: String, cardNumber: Int, continuation: String?, requestOptions: RequestOptions) async throws -> Page<Comment> {
+        throw NotFakedError(service: "CommentsService", method: "listPage", requirement: "listPage(accountId:cardNumber:continuation:requestOptions:)")
+    }
+    public func update(accountId: String, cardNumber: Int, commentId: String, req: UpdateCommentRequest, requestOptions: RequestOptions) async throws -> Comment {
+        throw NotFakedError(service: "CommentsService", method: "update", requirement: "update(accountId:cardNumber:commentId:req:requestOptions:)")
+    }
+}
+
 public final class CommentsService: BaseService, @unchecked Sendable {
     public func create(accountId: String, cardNumber: Int, req: CreateCommentRequest, requestOptions: RequestOptions = .init()) async throws -> Comment {
         return try await request(
@@ -83,3 +152,5 @@ public final class CommentsService: BaseService, @unchecked Sendable {
         )
     }
 }
+
+extension CommentsService: CommentsServiceProtocol {}

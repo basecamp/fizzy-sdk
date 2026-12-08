@@ -6,18 +6,69 @@ import com.basecamp.fizzy.services.BaseService
 import kotlinx.serialization.json.JsonElement
 
 /**
+ * The Sessions surface as an interface, for injecting a test double.
+ *
+ * Depend on [SessionsApi] where code should be testable without HTTP; the
+ * service on [AccountClient] implements it. Every member throws
+ * [NotImplementedError] until a fake overrides it, so a fake overrides only
+ * what its test calls.
+ *
+ * @generated from OpenAPI spec -- do not edit directly
+ */
+interface SessionsApi {
+    /**
+     * Starts a magic-link sign-in and answers the pending authentication token.
+     * @param body Request body
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
+     */
+    suspend fun create(body: CreateSessionBody, requestOptions: RequestOptions = RequestOptions.Default): PendingAuthentication =
+        throw NotImplementedError("SessionsApi.create is not faked: override it in your fake")
+
+    /**
+     * destroy operation
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
+     */
+    suspend fun destroy(requestOptions: RequestOptions = RequestOptions.Default): Unit =
+        throw NotImplementedError("SessionsApi.destroy is not faked: override it in your fake")
+
+    /**
+     * Redeems the code from a magic-link email for a session token.
+     * @param body Request body
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
+     */
+    suspend fun redeemMagicLink(body: RedeemMagicLinkBody, requestOptions: RequestOptions = RequestOptions.Default): SessionAuthorization =
+        throw NotImplementedError("SessionsApi.redeemMagicLink is not faked: override it in your fake")
+
+    /**
+     * completeSignup operation
+     * @param body Request body
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
+     */
+    suspend fun completeSignup(body: CompleteSignupBody, requestOptions: RequestOptions = RequestOptions.Default): Unit =
+        throw NotImplementedError("SessionsApi.completeSignup is not faked: override it in your fake")
+
+    /**
+     * completeJoin operation
+     * @param body Request body
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
+     */
+    suspend fun completeJoin(body: CompleteJoinBody, requestOptions: RequestOptions = RequestOptions.Default): Unit =
+        throw NotImplementedError("SessionsApi.completeJoin is not faked: override it in your fake")
+}
+
+/**
  * Service for Sessions operations.
  *
  * @generated from OpenAPI spec -- do not edit directly
  */
-class SessionsService(client: AccountClient) : BaseService(client) {
+class SessionsService(client: AccountClient) : BaseService(client), SessionsApi {
 
     /**
      * Starts a magic-link sign-in and answers the pending authentication token.
      * @param body Request body
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun create(body: CreateSessionBody, requestOptions: RequestOptions = RequestOptions.Default): PendingAuthentication {
+    override suspend fun create(body: CreateSessionBody, requestOptions: RequestOptions): PendingAuthentication {
         val info = OperationInfo(
             service = "Sessions",
             operation = "CreateSession",
@@ -39,7 +90,7 @@ class SessionsService(client: AccountClient) : BaseService(client) {
      * destroy operation
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun destroy(requestOptions: RequestOptions = RequestOptions.Default): Unit {
+    override suspend fun destroy(requestOptions: RequestOptions): Unit {
         val info = OperationInfo(
             service = "Sessions",
             operation = "DestroySession",
@@ -58,7 +109,7 @@ class SessionsService(client: AccountClient) : BaseService(client) {
      * @param body Request body
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun redeemMagicLink(body: RedeemMagicLinkBody, requestOptions: RequestOptions = RequestOptions.Default): SessionAuthorization {
+    override suspend fun redeemMagicLink(body: RedeemMagicLinkBody, requestOptions: RequestOptions): SessionAuthorization {
         val info = OperationInfo(
             service = "Sessions",
             operation = "RedeemMagicLink",
@@ -81,7 +132,7 @@ class SessionsService(client: AccountClient) : BaseService(client) {
      * @param body Request body
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun completeSignup(body: CompleteSignupBody, requestOptions: RequestOptions = RequestOptions.Default): Unit {
+    override suspend fun completeSignup(body: CompleteSignupBody, requestOptions: RequestOptions): Unit {
         val info = OperationInfo(
             service = "Sessions",
             operation = "CompleteSignup",
@@ -102,7 +153,7 @@ class SessionsService(client: AccountClient) : BaseService(client) {
      * @param body Request body
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun completeJoin(body: CompleteJoinBody, requestOptions: RequestOptions = RequestOptions.Default): Unit {
+    override suspend fun completeJoin(body: CompleteJoinBody, requestOptions: RequestOptions): Unit {
         val info = OperationInfo(
             service = "Sessions",
             operation = "CompleteJoin",

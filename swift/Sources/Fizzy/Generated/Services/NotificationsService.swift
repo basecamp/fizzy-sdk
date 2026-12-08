@@ -18,6 +18,81 @@ public struct ListNotificationOptions: Sendable {
 }
 
 
+/// The `NotificationsService` surface as a protocol, for injecting a test double.
+///
+/// Depend on `any NotificationsServiceProtocol` where code should be testable without
+/// HTTP; `FizzyClient.notifications` satisfies it. A fake conforms to
+/// `FizzyFake` as well and implements only what its test calls; every other
+/// method throws `NotFakedError`.
+public protocol NotificationsServiceProtocol: Sendable {
+    func bulkRead(accountId: String, req: BulkReadNotificationsRequest, requestOptions: RequestOptions) async throws
+    func tray(accountId: String, options: TrayNotificationOptions?, requestOptions: RequestOptions) async throws -> [Notification]
+    func list(accountId: String, options: ListNotificationOptions?, requestOptions: RequestOptions) async throws -> ListResult<Notification>
+    func listPage(accountId: String, continuation: String?, requestOptions: RequestOptions) async throws -> Page<Notification>
+    func read(accountId: String, notificationId: String, requestOptions: RequestOptions) async throws
+    func unread(accountId: String, notificationId: String, requestOptions: RequestOptions) async throws
+}
+
+extension NotificationsServiceProtocol {
+    public func bulkRead(accountId: String, req: BulkReadNotificationsRequest) async throws {
+        try await bulkRead(accountId: accountId, req: req, requestOptions: .init())
+    }
+    public func tray(accountId: String) async throws -> [Notification] {
+        return try await tray(accountId: accountId, options: nil, requestOptions: .init())
+    }
+    public func tray(accountId: String, options: TrayNotificationOptions?) async throws -> [Notification] {
+        return try await tray(accountId: accountId, options: options, requestOptions: .init())
+    }
+    public func tray(accountId: String, requestOptions: RequestOptions) async throws -> [Notification] {
+        return try await tray(accountId: accountId, options: nil, requestOptions: requestOptions)
+    }
+    public func list(accountId: String) async throws -> ListResult<Notification> {
+        return try await list(accountId: accountId, options: nil, requestOptions: .init())
+    }
+    public func list(accountId: String, options: ListNotificationOptions?) async throws -> ListResult<Notification> {
+        return try await list(accountId: accountId, options: options, requestOptions: .init())
+    }
+    public func list(accountId: String, requestOptions: RequestOptions) async throws -> ListResult<Notification> {
+        return try await list(accountId: accountId, options: nil, requestOptions: requestOptions)
+    }
+    public func listPage(accountId: String) async throws -> Page<Notification> {
+        return try await listPage(accountId: accountId, continuation: nil, requestOptions: .init())
+    }
+    public func listPage(accountId: String, continuation: String?) async throws -> Page<Notification> {
+        return try await listPage(accountId: accountId, continuation: continuation, requestOptions: .init())
+    }
+    public func listPage(accountId: String, requestOptions: RequestOptions) async throws -> Page<Notification> {
+        return try await listPage(accountId: accountId, continuation: nil, requestOptions: requestOptions)
+    }
+    public func read(accountId: String, notificationId: String) async throws {
+        try await read(accountId: accountId, notificationId: notificationId, requestOptions: .init())
+    }
+    public func unread(accountId: String, notificationId: String) async throws {
+        try await unread(accountId: accountId, notificationId: notificationId, requestOptions: .init())
+    }
+}
+
+extension NotificationsServiceProtocol where Self: FizzyFake {
+    public func bulkRead(accountId: String, req: BulkReadNotificationsRequest, requestOptions: RequestOptions) async throws {
+        throw NotFakedError(service: "NotificationsService", method: "bulkRead", requirement: "bulkRead(accountId:req:requestOptions:)")
+    }
+    public func tray(accountId: String, options: TrayNotificationOptions?, requestOptions: RequestOptions) async throws -> [Notification] {
+        throw NotFakedError(service: "NotificationsService", method: "tray", requirement: "tray(accountId:options:requestOptions:)")
+    }
+    public func list(accountId: String, options: ListNotificationOptions?, requestOptions: RequestOptions) async throws -> ListResult<Notification> {
+        throw NotFakedError(service: "NotificationsService", method: "list", requirement: "list(accountId:options:requestOptions:)")
+    }
+    public func listPage(accountId: String, continuation: String?, requestOptions: RequestOptions) async throws -> Page<Notification> {
+        throw NotFakedError(service: "NotificationsService", method: "listPage", requirement: "listPage(accountId:continuation:requestOptions:)")
+    }
+    public func read(accountId: String, notificationId: String, requestOptions: RequestOptions) async throws {
+        throw NotFakedError(service: "NotificationsService", method: "read", requirement: "read(accountId:notificationId:requestOptions:)")
+    }
+    public func unread(accountId: String, notificationId: String, requestOptions: RequestOptions) async throws {
+        throw NotFakedError(service: "NotificationsService", method: "unread", requirement: "unread(accountId:notificationId:requestOptions:)")
+    }
+}
+
 public final class NotificationsService: BaseService, @unchecked Sendable {
     public func bulkRead(accountId: String, req: BulkReadNotificationsRequest, requestOptions: RequestOptions = .init()) async throws {
         try await requestVoid(
@@ -94,3 +169,5 @@ public final class NotificationsService: BaseService, @unchecked Sendable {
         )
     }
 }
+
+extension NotificationsService: NotificationsServiceProtocol {}

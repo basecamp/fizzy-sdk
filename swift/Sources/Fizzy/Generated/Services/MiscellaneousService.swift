@@ -1,6 +1,182 @@
 // @generated from OpenAPI spec — do not edit directly
 import Foundation
 
+/// The `MiscellaneousService` surface as a protocol, for injecting a test double.
+///
+/// Depend on `any MiscellaneousServiceProtocol` where code should be testable without
+/// HTTP; `FizzyClient.miscellaneous` satisfies it. A fake conforms to
+/// `FizzyFake` as well and implements only what its test calls; every other
+/// method throws `NotFakedError`.
+public protocol MiscellaneousServiceProtocol: Sendable {
+    func createAccessToken(req: CreateAccessTokenRequest, requestOptions: RequestOptions) async throws -> AccessToken
+    func createAccountExport(accountId: String, requestOptions: RequestOptions) async throws -> AccountExport
+    func createPushSubscription(accountId: String, userId: String, req: CreatePushSubscriptionRequest, requestOptions: RequestOptions) async throws
+    func deleteAccessToken(accessTokenId: String, requestOptions: RequestOptions) async throws
+    func deletePushSubscription(accountId: String, userId: String, pushSubscriptionId: String, requestOptions: RequestOptions) async throws
+    func deleteUserAvatar(accountId: String, userId: String, requestOptions: RequestOptions) async throws
+    func accountExport(accountId: String, exportId: String, requestOptions: RequestOptions) async throws -> AccountExport
+    func accountSettings(accountId: String, requestOptions: RequestOptions) async throws -> AccountSettings
+    func joinCode(accountId: String, requestOptions: RequestOptions) async throws -> JoinCode
+    func notificationSettings(accountId: String, requestOptions: RequestOptions) async throws -> NotificationSettings
+    func listAccessTokens(requestOptions: RequestOptions) async throws -> [AccessToken]
+    func markCardRead(accountId: String, cardNumber: Int, requestOptions: RequestOptions) async throws
+    func markCardUnread(accountId: String, cardNumber: Int, requestOptions: RequestOptions) async throws
+    func moveColumnLeft(accountId: String, columnId: String, requestOptions: RequestOptions) async throws
+    func moveColumnRight(accountId: String, columnId: String, requestOptions: RequestOptions) async throws
+    func resetJoinCode(accountId: String, requestOptions: RequestOptions) async throws
+    func updateAccountEntropy(accountId: String, req: UpdateAccountEntropyRequest, requestOptions: RequestOptions) async throws -> AccountSettings
+    func updateAccountSettings(accountId: String, req: UpdateAccountSettingsRequest, requestOptions: RequestOptions) async throws
+    func updateBoardEntropy(accountId: String, boardId: String, req: UpdateBoardEntropyRequest, requestOptions: RequestOptions) async throws -> Board
+    func updateBoardInvolvement(accountId: String, boardId: String, req: UpdateBoardInvolvementRequest, requestOptions: RequestOptions) async throws
+    func updateJoinCode(accountId: String, req: UpdateJoinCodeRequest, requestOptions: RequestOptions) async throws
+    func updateNotificationSettings(accountId: String, req: UpdateNotificationSettingsRequest, requestOptions: RequestOptions) async throws
+    func updateUserRole(accountId: String, userId: String, req: UpdateUserRoleRequest, requestOptions: RequestOptions) async throws
+}
+
+extension MiscellaneousServiceProtocol {
+    public func createAccessToken(req: CreateAccessTokenRequest) async throws -> AccessToken {
+        return try await createAccessToken(req: req, requestOptions: .init())
+    }
+    public func createAccountExport(accountId: String) async throws -> AccountExport {
+        return try await createAccountExport(accountId: accountId, requestOptions: .init())
+    }
+    public func createPushSubscription(accountId: String, userId: String, req: CreatePushSubscriptionRequest) async throws {
+        try await createPushSubscription(accountId: accountId, userId: userId, req: req, requestOptions: .init())
+    }
+    public func deleteAccessToken(accessTokenId: String) async throws {
+        try await deleteAccessToken(accessTokenId: accessTokenId, requestOptions: .init())
+    }
+    public func deletePushSubscription(accountId: String, userId: String, pushSubscriptionId: String) async throws {
+        try await deletePushSubscription(accountId: accountId, userId: userId, pushSubscriptionId: pushSubscriptionId, requestOptions: .init())
+    }
+    public func deleteUserAvatar(accountId: String, userId: String) async throws {
+        try await deleteUserAvatar(accountId: accountId, userId: userId, requestOptions: .init())
+    }
+    public func accountExport(accountId: String, exportId: String) async throws -> AccountExport {
+        return try await accountExport(accountId: accountId, exportId: exportId, requestOptions: .init())
+    }
+    public func accountSettings(accountId: String) async throws -> AccountSettings {
+        return try await accountSettings(accountId: accountId, requestOptions: .init())
+    }
+    public func joinCode(accountId: String) async throws -> JoinCode {
+        return try await joinCode(accountId: accountId, requestOptions: .init())
+    }
+    public func notificationSettings(accountId: String) async throws -> NotificationSettings {
+        return try await notificationSettings(accountId: accountId, requestOptions: .init())
+    }
+    public func listAccessTokens() async throws -> [AccessToken] {
+        return try await listAccessTokens(requestOptions: .init())
+    }
+    public func markCardRead(accountId: String, cardNumber: Int) async throws {
+        try await markCardRead(accountId: accountId, cardNumber: cardNumber, requestOptions: .init())
+    }
+    public func markCardUnread(accountId: String, cardNumber: Int) async throws {
+        try await markCardUnread(accountId: accountId, cardNumber: cardNumber, requestOptions: .init())
+    }
+    public func moveColumnLeft(accountId: String, columnId: String) async throws {
+        try await moveColumnLeft(accountId: accountId, columnId: columnId, requestOptions: .init())
+    }
+    public func moveColumnRight(accountId: String, columnId: String) async throws {
+        try await moveColumnRight(accountId: accountId, columnId: columnId, requestOptions: .init())
+    }
+    public func resetJoinCode(accountId: String) async throws {
+        try await resetJoinCode(accountId: accountId, requestOptions: .init())
+    }
+    public func updateAccountEntropy(accountId: String, req: UpdateAccountEntropyRequest) async throws -> AccountSettings {
+        return try await updateAccountEntropy(accountId: accountId, req: req, requestOptions: .init())
+    }
+    public func updateAccountSettings(accountId: String, req: UpdateAccountSettingsRequest) async throws {
+        try await updateAccountSettings(accountId: accountId, req: req, requestOptions: .init())
+    }
+    public func updateBoardEntropy(accountId: String, boardId: String, req: UpdateBoardEntropyRequest) async throws -> Board {
+        return try await updateBoardEntropy(accountId: accountId, boardId: boardId, req: req, requestOptions: .init())
+    }
+    public func updateBoardInvolvement(accountId: String, boardId: String, req: UpdateBoardInvolvementRequest) async throws {
+        try await updateBoardInvolvement(accountId: accountId, boardId: boardId, req: req, requestOptions: .init())
+    }
+    public func updateJoinCode(accountId: String, req: UpdateJoinCodeRequest) async throws {
+        try await updateJoinCode(accountId: accountId, req: req, requestOptions: .init())
+    }
+    public func updateNotificationSettings(accountId: String, req: UpdateNotificationSettingsRequest) async throws {
+        try await updateNotificationSettings(accountId: accountId, req: req, requestOptions: .init())
+    }
+    public func updateUserRole(accountId: String, userId: String, req: UpdateUserRoleRequest) async throws {
+        try await updateUserRole(accountId: accountId, userId: userId, req: req, requestOptions: .init())
+    }
+}
+
+extension MiscellaneousServiceProtocol where Self: FizzyFake {
+    public func createAccessToken(req: CreateAccessTokenRequest, requestOptions: RequestOptions) async throws -> AccessToken {
+        throw NotFakedError(service: "MiscellaneousService", method: "createAccessToken", requirement: "createAccessToken(req:requestOptions:)")
+    }
+    public func createAccountExport(accountId: String, requestOptions: RequestOptions) async throws -> AccountExport {
+        throw NotFakedError(service: "MiscellaneousService", method: "createAccountExport", requirement: "createAccountExport(accountId:requestOptions:)")
+    }
+    public func createPushSubscription(accountId: String, userId: String, req: CreatePushSubscriptionRequest, requestOptions: RequestOptions) async throws {
+        throw NotFakedError(service: "MiscellaneousService", method: "createPushSubscription", requirement: "createPushSubscription(accountId:userId:req:requestOptions:)")
+    }
+    public func deleteAccessToken(accessTokenId: String, requestOptions: RequestOptions) async throws {
+        throw NotFakedError(service: "MiscellaneousService", method: "deleteAccessToken", requirement: "deleteAccessToken(accessTokenId:requestOptions:)")
+    }
+    public func deletePushSubscription(accountId: String, userId: String, pushSubscriptionId: String, requestOptions: RequestOptions) async throws {
+        throw NotFakedError(service: "MiscellaneousService", method: "deletePushSubscription", requirement: "deletePushSubscription(accountId:userId:pushSubscriptionId:requestOptions:)")
+    }
+    public func deleteUserAvatar(accountId: String, userId: String, requestOptions: RequestOptions) async throws {
+        throw NotFakedError(service: "MiscellaneousService", method: "deleteUserAvatar", requirement: "deleteUserAvatar(accountId:userId:requestOptions:)")
+    }
+    public func accountExport(accountId: String, exportId: String, requestOptions: RequestOptions) async throws -> AccountExport {
+        throw NotFakedError(service: "MiscellaneousService", method: "accountExport", requirement: "accountExport(accountId:exportId:requestOptions:)")
+    }
+    public func accountSettings(accountId: String, requestOptions: RequestOptions) async throws -> AccountSettings {
+        throw NotFakedError(service: "MiscellaneousService", method: "accountSettings", requirement: "accountSettings(accountId:requestOptions:)")
+    }
+    public func joinCode(accountId: String, requestOptions: RequestOptions) async throws -> JoinCode {
+        throw NotFakedError(service: "MiscellaneousService", method: "joinCode", requirement: "joinCode(accountId:requestOptions:)")
+    }
+    public func notificationSettings(accountId: String, requestOptions: RequestOptions) async throws -> NotificationSettings {
+        throw NotFakedError(service: "MiscellaneousService", method: "notificationSettings", requirement: "notificationSettings(accountId:requestOptions:)")
+    }
+    public func listAccessTokens(requestOptions: RequestOptions) async throws -> [AccessToken] {
+        throw NotFakedError(service: "MiscellaneousService", method: "listAccessTokens", requirement: "listAccessTokens(requestOptions:)")
+    }
+    public func markCardRead(accountId: String, cardNumber: Int, requestOptions: RequestOptions) async throws {
+        throw NotFakedError(service: "MiscellaneousService", method: "markCardRead", requirement: "markCardRead(accountId:cardNumber:requestOptions:)")
+    }
+    public func markCardUnread(accountId: String, cardNumber: Int, requestOptions: RequestOptions) async throws {
+        throw NotFakedError(service: "MiscellaneousService", method: "markCardUnread", requirement: "markCardUnread(accountId:cardNumber:requestOptions:)")
+    }
+    public func moveColumnLeft(accountId: String, columnId: String, requestOptions: RequestOptions) async throws {
+        throw NotFakedError(service: "MiscellaneousService", method: "moveColumnLeft", requirement: "moveColumnLeft(accountId:columnId:requestOptions:)")
+    }
+    public func moveColumnRight(accountId: String, columnId: String, requestOptions: RequestOptions) async throws {
+        throw NotFakedError(service: "MiscellaneousService", method: "moveColumnRight", requirement: "moveColumnRight(accountId:columnId:requestOptions:)")
+    }
+    public func resetJoinCode(accountId: String, requestOptions: RequestOptions) async throws {
+        throw NotFakedError(service: "MiscellaneousService", method: "resetJoinCode", requirement: "resetJoinCode(accountId:requestOptions:)")
+    }
+    public func updateAccountEntropy(accountId: String, req: UpdateAccountEntropyRequest, requestOptions: RequestOptions) async throws -> AccountSettings {
+        throw NotFakedError(service: "MiscellaneousService", method: "updateAccountEntropy", requirement: "updateAccountEntropy(accountId:req:requestOptions:)")
+    }
+    public func updateAccountSettings(accountId: String, req: UpdateAccountSettingsRequest, requestOptions: RequestOptions) async throws {
+        throw NotFakedError(service: "MiscellaneousService", method: "updateAccountSettings", requirement: "updateAccountSettings(accountId:req:requestOptions:)")
+    }
+    public func updateBoardEntropy(accountId: String, boardId: String, req: UpdateBoardEntropyRequest, requestOptions: RequestOptions) async throws -> Board {
+        throw NotFakedError(service: "MiscellaneousService", method: "updateBoardEntropy", requirement: "updateBoardEntropy(accountId:boardId:req:requestOptions:)")
+    }
+    public func updateBoardInvolvement(accountId: String, boardId: String, req: UpdateBoardInvolvementRequest, requestOptions: RequestOptions) async throws {
+        throw NotFakedError(service: "MiscellaneousService", method: "updateBoardInvolvement", requirement: "updateBoardInvolvement(accountId:boardId:req:requestOptions:)")
+    }
+    public func updateJoinCode(accountId: String, req: UpdateJoinCodeRequest, requestOptions: RequestOptions) async throws {
+        throw NotFakedError(service: "MiscellaneousService", method: "updateJoinCode", requirement: "updateJoinCode(accountId:req:requestOptions:)")
+    }
+    public func updateNotificationSettings(accountId: String, req: UpdateNotificationSettingsRequest, requestOptions: RequestOptions) async throws {
+        throw NotFakedError(service: "MiscellaneousService", method: "updateNotificationSettings", requirement: "updateNotificationSettings(accountId:req:requestOptions:)")
+    }
+    public func updateUserRole(accountId: String, userId: String, req: UpdateUserRoleRequest, requestOptions: RequestOptions) async throws {
+        throw NotFakedError(service: "MiscellaneousService", method: "updateUserRole", requirement: "updateUserRole(accountId:userId:req:requestOptions:)")
+    }
+}
+
 public final class MiscellaneousService: BaseService, @unchecked Sendable {
     public func createAccessToken(req: CreateAccessTokenRequest, requestOptions: RequestOptions = .init()) async throws -> AccessToken {
         return try await request(
@@ -241,3 +417,5 @@ public final class MiscellaneousService: BaseService, @unchecked Sendable {
         )
     }
 }
+
+extension MiscellaneousService: MiscellaneousServiceProtocol {}

@@ -64,7 +64,8 @@ class PageSiblingTest {
             "suspend fun listPage(options: ListWidgetsPageOptions? = null, continuation: String? = null, requestOptions: RequestOptions = RequestOptions.Default): Page<JsonElement>" in out,
             out,
         )
-        val sibling = out.substringAfter("suspend fun listPage(")
+        // The class's override, past the Api interface member, which has no body.
+        val sibling = out.substringAfter("override suspend fun listPage(")
         // The first request's URL, without its query, goes along for the continuation's path check (step 2c).
         assertTrue("return requestPage(info, continuation, accountUrl(\"/widgets.json\"), requestOptions, {" in sibling, out)
         assertTrue("operation = \"ListWidgets\"" in sibling, "hooks name the walking operation")
@@ -88,7 +89,7 @@ class PageSiblingTest {
         assertTrue("suspend fun searchPage(boardId: String, q: String? = null, continuation: String? = null, requestOptions: RequestOptions = RequestOptions.Default): Page<JsonElement>" in out, out)
         // The walk's own signature is unchanged.
         assertTrue("suspend fun search(boardId: String, q: String, options: PaginationOptions? = null, requestOptions: RequestOptions = RequestOptions.Default)" in out, out)
-        val sibling = out.substringAfter("suspend fun searchPage(")
+        val sibling = out.substringAfter("override suspend fun searchPage(")
         assertFalse("maxItems" in sibling, out)
         // The continuation's path check compares with the path the path parameter builds.
         assertTrue("return requestPage(info, continuation, accountUrl(\"/boards/\${boardId}/widgets.json\"), requestOptions, {" in sibling, out)
@@ -163,5 +164,41 @@ class PageSiblingTest {
         assertFailsWith<IllegalArgumentException> {
             PageSiblings.checkClassNames(listOf(service("Widgets", op("ListWidgets", "list"))), listOf("Board", "Page"))
         }
+    }
+
+    @Test
+    fun `the page sibling is a member of the Api interface and an override on the class`() {
+        val out = ServiceEmitter(api).generateService(service("Widgets", op("ListWidgets", "list", queryParams = listOf(status))))
+        val iface = out.substringAfter("interface WidgetsApi {").substringBefore("\n}\n")
+        val cls = out.substringAfter("class WidgetsService(")
+
+        assertTrue("class WidgetsService(client: AccountClient) : BaseService(client), WidgetsApi {" in out, out)
+        // A fake can answer a page read: the member has a throwing body and the defaults.
+        assertTrue(
+            "    suspend fun listPage(options: ListWidgetsPageOptions? = null, continuation: String? = null, requestOptions: RequestOptions = RequestOptions.Default): Page<JsonElement> =\n" +
+                "        throw NotImplementedError(\"WidgetsApi.listPage is not faked: override it in your fake\")" in iface,
+            iface,
+        )
+        assertTrue(
+            "    suspend fun list(options: ListWidgetsOptions? = null, requestOptions: RequestOptions = RequestOptions.Default): ListResult<JsonElement> =\n" +
+                "        throw NotImplementedError(\"WidgetsApi.list is not faked: override it in your fake\")" in iface,
+            iface,
+        )
+        // The class overrides both without restating the defaults.
+        assertTrue(
+            "\n    override suspend fun listPage(options: ListWidgetsPageOptions?, continuation: String?, requestOptions: RequestOptions): Page<JsonElement> {" in cls,
+            cls,
+        )
+        assertTrue("\n    override suspend fun list(options: ListWidgetsOptions?, requestOptions: RequestOptions): ListResult<JsonElement> {" in cls, cls)
+        assertFalse("= null" in cls.substringBefore("{"), cls)
+    }
+
+    @Test
+    fun `a walk-required query parameter stays nullable and defaulted on the interface member only`() {
+        val out = ServiceEmitter(api).generateService(service("Widgets", op("SearchWidgets", "search", queryParams = listOf(q))))
+        val iface = out.substringAfter("interface WidgetsApi {").substringBefore("\n}\n")
+
+        assertTrue("    suspend fun searchPage(q: String? = null, continuation: String? = null, requestOptions: RequestOptions = RequestOptions.Default): Page<JsonElement> =" in iface, iface)
+        assertTrue("\n    override suspend fun searchPage(q: String?, continuation: String?, requestOptions: RequestOptions): Page<JsonElement> {" in out, out)
     }
 }

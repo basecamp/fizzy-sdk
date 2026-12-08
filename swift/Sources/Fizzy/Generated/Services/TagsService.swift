@@ -10,6 +10,47 @@ public struct ListTagOptions: Sendable {
 }
 
 
+/// The `TagsService` surface as a protocol, for injecting a test double.
+///
+/// Depend on `any TagsServiceProtocol` where code should be testable without
+/// HTTP; `FizzyClient.tags` satisfies it. A fake conforms to
+/// `FizzyFake` as well and implements only what its test calls; every other
+/// method throws `NotFakedError`.
+public protocol TagsServiceProtocol: Sendable {
+    func list(accountId: String, options: ListTagOptions?, requestOptions: RequestOptions) async throws -> ListResult<Tag>
+    func listPage(accountId: String, continuation: String?, requestOptions: RequestOptions) async throws -> Page<Tag>
+}
+
+extension TagsServiceProtocol {
+    public func list(accountId: String) async throws -> ListResult<Tag> {
+        return try await list(accountId: accountId, options: nil, requestOptions: .init())
+    }
+    public func list(accountId: String, options: ListTagOptions?) async throws -> ListResult<Tag> {
+        return try await list(accountId: accountId, options: options, requestOptions: .init())
+    }
+    public func list(accountId: String, requestOptions: RequestOptions) async throws -> ListResult<Tag> {
+        return try await list(accountId: accountId, options: nil, requestOptions: requestOptions)
+    }
+    public func listPage(accountId: String) async throws -> Page<Tag> {
+        return try await listPage(accountId: accountId, continuation: nil, requestOptions: .init())
+    }
+    public func listPage(accountId: String, continuation: String?) async throws -> Page<Tag> {
+        return try await listPage(accountId: accountId, continuation: continuation, requestOptions: .init())
+    }
+    public func listPage(accountId: String, requestOptions: RequestOptions) async throws -> Page<Tag> {
+        return try await listPage(accountId: accountId, continuation: nil, requestOptions: requestOptions)
+    }
+}
+
+extension TagsServiceProtocol where Self: FizzyFake {
+    public func list(accountId: String, options: ListTagOptions?, requestOptions: RequestOptions) async throws -> ListResult<Tag> {
+        throw NotFakedError(service: "TagsService", method: "list", requirement: "list(accountId:options:requestOptions:)")
+    }
+    public func listPage(accountId: String, continuation: String?, requestOptions: RequestOptions) async throws -> Page<Tag> {
+        throw NotFakedError(service: "TagsService", method: "listPage", requirement: "listPage(accountId:continuation:requestOptions:)")
+    }
+}
+
 public final class TagsService: BaseService, @unchecked Sendable {
     public func list(accountId: String, options: ListTagOptions? = nil, requestOptions: RequestOptions = .init()) async throws -> ListResult<Tag> {
         return try await requestPaginated(
@@ -41,3 +82,5 @@ public final class TagsService: BaseService, @unchecked Sendable {
         )
     }
 }
+
+extension TagsService: TagsServiceProtocol {}

@@ -50,5 +50,15 @@ let package = Package(
                 .swiftLanguageMode(.v6),
             ]
         ),
+        // The public surface as an app's test target sees it: no @testable
+        // import, so a missing `public` fails to compile here.
+        .testTarget(
+            name: "FizzyPublicAPITests",
+            dependencies: ["Fizzy"],
+            path: "Tests/FizzyPublicAPITests",
+            swiftSettings: [
+                .swiftLanguageMode(.v6),
+            ]
+        ),
     ]
 )

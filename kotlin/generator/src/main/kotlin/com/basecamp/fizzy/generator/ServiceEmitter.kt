@@ -6,7 +6,11 @@ package com.basecamp.fizzy.generator
  * request the call makes. Last, so positional calls written before it existed
  * keep compiling.
  */
-internal const val REQUEST_OPTIONS_PARAM = "requestOptions: RequestOptions = RequestOptions.Default"
+internal const val REQUEST_OPTIONS_DEFAULT = " = RequestOptions.Default"
+internal const val REQUEST_OPTIONS_PARAM = "requestOptions: RequestOptions$REQUEST_OPTIONS_DEFAULT"
+
+/** An override may not restate a default the `<Name>Api` interface declares. */
+private fun String.withoutDefaults(): String = replace(" = null", "").replace(REQUEST_OPTIONS_DEFAULT, "")
 
 /** [params] (a comma-separated parameter list, possibly empty) with [REQUEST_OPTIONS_PARAM] appended. */
 internal fun withRequestOptionsParam(params: String): String =
@@ -30,12 +34,14 @@ class ServiceEmitter(private val api: OpenApiParser) {
         sb.appendLine("import com.basecamp.fizzy.services.BaseService")
         sb.appendLine("import kotlinx.serialization.json.JsonElement")
         sb.appendLine()
+        sb.append(generateInterface(service))
+        sb.appendLine()
         sb.appendLine("/**")
         sb.appendLine(" * Service for ${service.name} operations.")
         sb.appendLine(" *")
         sb.appendLine(" * @generated from OpenAPI spec -- do not edit directly")
         sb.appendLine(" */")
-        sb.appendLine("class ${service.className}(client: AccountClient) : BaseService(client) {")
+        sb.appendLine("class ${service.className}(client: AccountClient) : BaseService(client), ${interfaceName(service)} {")
 
         for (op in service.operations) {
             sb.appendLine()
@@ -51,14 +57,61 @@ class ServiceEmitter(private val api: OpenApiParser) {
         return sb.toString()
     }
 
-    private fun generateMethod(op: ParsedOperation, serviceName: String): String {
+    private fun interfaceName(service: ServiceDefinition): String = "${service.name}Api"
+
+    /**
+     * Emits `<Name>Api`, the service's surface as an interface, for injecting a
+     * test double (basecamp-sdk SPEC §18 "Service Test Doubles"). The class
+     * implements it, so `account.boards` satisfies a `BoardsApi` parameter.
+     *
+     * Every member has a body that throws [NotImplementedError], so a fake is
+     * `object : BoardsApi { override suspend fun get(...) = board }`: it
+     * overrides only what its test reaches, and needs nothing new for an
+     * operation added to the spec later. Unlike Swift's marker-constrained
+     * bodies, Kotlin cannot keep those bodies away from the generated class:
+     * `override` makes a misspelled or drifted member a compile error, but a
+     * member the class omitted would inherit the throwing body silently. The
+     * class is emitted from the same operation list as the interface, and
+     * ServiceApiCoverageTest holds every interface member to a class override.
+     *
+     * Default arguments live here, because an override may not redeclare them;
+     * calls on the class see them unchanged.
+     */
+    private fun generateInterface(service: ServiceDefinition): String {
+        val name = interfaceName(service)
         val sb = StringBuilder()
+        sb.appendLine("/**")
+        sb.appendLine(" * The ${service.name} surface as an interface, for injecting a test double.")
+        sb.appendLine(" *")
+        sb.appendLine(" * Depend on [$name] where code should be testable without HTTP; the")
+        sb.appendLine(" * service on [AccountClient] implements it. Every member throws")
+        sb.appendLine(" * [NotImplementedError] until a fake overrides it, so a fake overrides only")
+        sb.appendLine(" * what its test calls.")
+        sb.appendLine(" *")
+        sb.appendLine(" * @generated from OpenAPI spec -- do not edit directly")
+        sb.appendLine(" */")
+        sb.appendLine("interface $name {")
+        for ((i, op) in service.operations.withIndex()) {
+            if (i > 0) sb.appendLine()
+            sb.append(generateKDoc(op))
+            sb.appendLine("    suspend fun ${op.methodName}(${withRequestOptionsParam(buildParams(op))}): ${buildReturnType(op)} =")
+            sb.appendLine("        throw NotImplementedError(\"$name.${op.methodName} is not faked: override it in your fake\")")
+            if (PageSiblings.hasSibling(op)) {
+                // The page sibling is a member too, so a fake can answer a page read.
+                val pageName = PageSiblings.methodName(op)
+                sb.appendLine()
+                sb.append(pageSiblingKDoc(op))
+                sb.appendLine("    suspend fun $pageName(${pageSiblingParams(op).joinToString(", ")}): ${pageSiblingReturnType(op)} =")
+                sb.appendLine("        throw NotImplementedError(\"$name.$pageName is not faked: override it in your fake\")")
+            }
+        }
+        sb.appendLine("}")
+        return sb.toString()
+    }
 
-        val returnType = buildReturnType(op)
-        val params = buildParams(op)
+    private fun generateKDoc(op: ParsedOperation): String {
+        val sb = StringBuilder()
         val description = enrichDescription(op.description.lines().first())
-
-        // KDoc
         sb.appendLine("    /**")
         sb.appendLine("     * $description")
         for (p in op.pathParams) {
@@ -79,9 +132,20 @@ class ServiceEmitter(private val api: OpenApiParser) {
         }
         sb.appendLine("     * @param requestOptions Per-call options carried to the transport on every request this call makes")
         sb.appendLine("     */")
+        return sb.toString()
+    }
+
+    private fun generateMethod(op: ParsedOperation, serviceName: String): String {
+        val sb = StringBuilder()
+
+        val returnType = buildReturnType(op)
+        // The interface declares the defaults; an override may not repeat them.
+        val params = withRequestOptionsParam(buildParams(op)).withoutDefaults()
+
+        sb.append(generateKDoc(op))
 
         // Method signature
-        sb.appendLine("    suspend fun ${op.methodName}(${withRequestOptionsParam(params)}): $returnType {")
+        sb.appendLine("    override suspend fun ${op.methodName}($params): $returnType {")
 
         appendOperationInfo(sb, op, serviceName)
 
@@ -164,17 +228,58 @@ class ServiceEmitter(private val api: OpenApiParser) {
     private fun generatePageSibling(op: ParsedOperation, serviceName: String): String {
         val sb = StringBuilder()
         val name = PageSiblings.methodName(op)
-        val description = enrichDescription(op.description.lines().first())
         val entityType = responseModelType(op) ?: "JsonElement"
-        val optionsClass = PageSiblings.optionsClassName(op)
+        val requiredQuery = op.queryParams.filter { it.required }
 
+        sb.append(pageSiblingKDoc(op))
+        // The interface declares the defaults; an override may not repeat them.
+        val params = pageSiblingParams(op).joinToString(", ").withoutDefaults()
+        sb.appendLine("    override suspend fun $name($params): ${pageSiblingReturnType(op)} {")
+        appendOperationInfo(sb, op, serviceName)
+
+        val pathExpr = buildPathExpression(op)
+        val hasQueryParams = op.queryParams.isNotEmpty()
+        if (hasQueryParams) {
+            sb.append(generateQueryBuilding(op))
+        }
+        val pathWithQuery = if (hasQueryParams) "$pathExpr + qs" else pathExpr
+        val suffix = if (op.isAccountScoped) "" else "Root"
+
+        val urlBuilder = if (op.isAccountScoped) "accountUrl" else "rootUrl"
+        sb.appendLine("        return requestPage(info, continuation, $urlBuilder($pathExpr), requestOptions, {")
+        for (q in requiredQuery) {
+            val camelName = q.name.snakeToCamelCase()
+            sb.appendLine("            if ($camelName == null) {")
+            sb.appendLine("                throw FizzyException.Usage(\"$name requires $camelName unless a continuation is given\")")
+            sb.appendLine("            }")
+        }
+        sb.appendLine("            httpGet$suffix($pathWithQuery, operationName = info.operation)")
+        sb.appendLine("        }) { body ->")
+        sb.appendLine("            json.decodeFromString<List<$entityType>>(body)")
+        sb.appendLine("        }")
+        sb.appendLine("    }")
+        return sb.toString()
+    }
+
+    /** The page sibling's parameters, with the defaults the interface declares. */
+    private fun pageSiblingParams(op: ParsedOperation): List<String> {
+        val optionsClass = PageSiblings.optionsClassName(op)
         val parts = mutableListOf<String>()
         for (p in op.pathParams) parts += "${p.name.snakeToCamelCase()}: ${p.type}"
-        val requiredQuery = op.queryParams.filter { it.required }
-        for (q in requiredQuery) parts += "${q.name.snakeToCamelCase()}: ${q.type}? = null"
+        for (q in op.queryParams.filter { it.required }) parts += "${q.name.snakeToCamelCase()}: ${q.type}? = null"
         if (optionsClass != null) parts += "options: $optionsClass? = null"
         parts += "continuation: String? = null"
         parts += REQUEST_OPTIONS_PARAM
+        return parts
+    }
+
+    private fun pageSiblingReturnType(op: ParsedOperation): String = "Page<${responseModelType(op) ?: "JsonElement"}>"
+
+    private fun pageSiblingKDoc(op: ParsedOperation): String {
+        val sb = StringBuilder()
+        val description = enrichDescription(op.description.lines().first())
+        val optionsClass = PageSiblings.optionsClassName(op)
+        val requiredQuery = op.queryParams.filter { it.required }
 
         sb.appendLine("    /**")
         sb.appendLine("     * $description -- one page.")
@@ -206,30 +311,6 @@ class ServiceEmitter(private val api: OpenApiParser) {
         sb.appendLine("     *   operation or account is refused, not read as this one.")
         sb.appendLine("     * @param requestOptions Per-call options carried to the transport on the request this call makes")
         sb.appendLine("     */")
-        sb.appendLine("    suspend fun $name(${parts.joinToString(", ")}): Page<$entityType> {")
-        appendOperationInfo(sb, op, serviceName)
-
-        val pathExpr = buildPathExpression(op)
-        val hasQueryParams = op.queryParams.isNotEmpty()
-        if (hasQueryParams) {
-            sb.append(generateQueryBuilding(op))
-        }
-        val pathWithQuery = if (hasQueryParams) "$pathExpr + qs" else pathExpr
-        val suffix = if (op.isAccountScoped) "" else "Root"
-
-        val urlBuilder = if (op.isAccountScoped) "accountUrl" else "rootUrl"
-        sb.appendLine("        return requestPage(info, continuation, $urlBuilder($pathExpr), requestOptions, {")
-        for (q in requiredQuery) {
-            val camelName = q.name.snakeToCamelCase()
-            sb.appendLine("            if ($camelName == null) {")
-            sb.appendLine("                throw FizzyException.Usage(\"$name requires $camelName unless a continuation is given\")")
-            sb.appendLine("            }")
-        }
-        sb.appendLine("            httpGet$suffix($pathWithQuery, operationName = info.operation)")
-        sb.appendLine("        }) { body ->")
-        sb.appendLine("            json.decodeFromString<List<$entityType>>(body)")
-        sb.appendLine("        }")
-        sb.appendLine("    }")
         return sb.toString()
     }
 

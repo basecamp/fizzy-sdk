@@ -6,17 +6,44 @@ import com.basecamp.fizzy.services.BaseService
 import kotlinx.serialization.json.JsonElement
 
 /**
+ * The Identity surface as an interface, for injecting a test double.
+ *
+ * Depend on [IdentityApi] where code should be testable without HTTP; the
+ * service on [AccountClient] implements it. Every member throws
+ * [NotImplementedError] until a fake overrides it, so a fake overrides only
+ * what its test calls.
+ *
+ * @generated from OpenAPI spec -- do not edit directly
+ */
+interface IdentityApi {
+    /**
+     * me operation
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
+     */
+    suspend fun me(requestOptions: RequestOptions = RequestOptions.Default): Identity =
+        throw NotImplementedError("IdentityApi.me is not faked: override it in your fake")
+
+    /**
+     * Sets the caller's time zone. The name isn't validated: one that ActiveSupport::TimeZone doesn't recognize is stored, succeeds with 204, and reads back as UTC.
+     * @param body Request body
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
+     */
+    suspend fun updateTimezone(body: UpdateMyTimezoneBody, requestOptions: RequestOptions = RequestOptions.Default): Unit =
+        throw NotImplementedError("IdentityApi.updateTimezone is not faked: override it in your fake")
+}
+
+/**
  * Service for Identity operations.
  *
  * @generated from OpenAPI spec -- do not edit directly
  */
-class IdentityService(client: AccountClient) : BaseService(client) {
+class IdentityService(client: AccountClient) : BaseService(client), IdentityApi {
 
     /**
      * me operation
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun me(requestOptions: RequestOptions = RequestOptions.Default): Identity {
+    override suspend fun me(requestOptions: RequestOptions): Identity {
         val info = OperationInfo(
             service = "Identity",
             operation = "GetMyIdentity",
@@ -37,7 +64,7 @@ class IdentityService(client: AccountClient) : BaseService(client) {
      * @param body Request body
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun updateTimezone(body: UpdateMyTimezoneBody, requestOptions: RequestOptions = RequestOptions.Default): Unit {
+    override suspend fun updateTimezone(body: UpdateMyTimezoneBody, requestOptions: RequestOptions): Unit {
         val info = OperationInfo(
             service = "Identity",
             operation = "UpdateMyTimezone",

@@ -6,18 +6,38 @@ import com.basecamp.fizzy.services.BaseService
 import kotlinx.serialization.json.JsonElement
 
 /**
+ * The Uploads surface as an interface, for injecting a test double.
+ *
+ * Depend on [UploadsApi] where code should be testable without HTTP; the
+ * service on [AccountClient] implements it. Every member throws
+ * [NotImplementedError] until a fake overrides it, so a fake overrides only
+ * what its test calls.
+ *
+ * @generated from OpenAPI spec -- do not edit directly
+ */
+interface UploadsApi {
+    /**
+     * createDirect operation
+     * @param body Request body
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
+     */
+    suspend fun createDirect(body: CreateDirectUploadBody, requestOptions: RequestOptions = RequestOptions.Default): DirectUpload =
+        throw NotImplementedError("UploadsApi.createDirect is not faked: override it in your fake")
+}
+
+/**
  * Service for Uploads operations.
  *
  * @generated from OpenAPI spec -- do not edit directly
  */
-class UploadsService(client: AccountClient) : BaseService(client) {
+class UploadsService(client: AccountClient) : BaseService(client), UploadsApi {
 
     /**
      * createDirect operation
      * @param body Request body
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun createDirect(body: CreateDirectUploadBody, requestOptions: RequestOptions = RequestOptions.Default): DirectUpload {
+    override suspend fun createDirect(body: CreateDirectUploadBody, requestOptions: RequestOptions): DirectUpload {
         val info = OperationInfo(
             service = "Uploads",
             operation = "CreateDirectUpload",

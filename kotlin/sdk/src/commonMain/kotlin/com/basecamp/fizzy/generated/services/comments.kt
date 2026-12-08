@@ -6,11 +6,86 @@ import com.basecamp.fizzy.services.BaseService
 import kotlinx.serialization.json.JsonElement
 
 /**
+ * The Comments surface as an interface, for injecting a test double.
+ *
+ * Depend on [CommentsApi] where code should be testable without HTTP; the
+ * service on [AccountClient] implements it. Every member throws
+ * [NotImplementedError] until a fake overrides it, so a fake overrides only
+ * what its test calls.
+ *
+ * @generated from OpenAPI spec -- do not edit directly
+ */
+interface CommentsApi {
+    /**
+     * list operation
+     * @param cardNumber The card number
+     * @param options Optional query parameters and pagination control
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
+     */
+    suspend fun list(cardNumber: Long, options: PaginationOptions? = null, requestOptions: RequestOptions = RequestOptions.Default): ListResult<Comment> =
+        throw NotImplementedError("CommentsApi.list is not faked: override it in your fake")
+
+    /**
+     * list operation -- one page.
+     *
+     * Sends exactly one request and returns that page's items with the
+     * continuation for the next page; [list] walks every page instead.
+     * @param cardNumber The card number
+     * @param continuation The [Page.next] of a previous page of this operation, or null or
+     *   empty for the first page. When given, it is fetched verbatim. Refused with
+     *   [FizzyException.Usage] before any request unless it is
+     *   an absolute URL on the configured base URL's origin whose path is the one
+     *   this call's path parameters build: a continuation saved from another list,
+     *   operation or account is refused, not read as this one.
+     * @param requestOptions Per-call options carried to the transport on the request this call makes
+     */
+    suspend fun listPage(cardNumber: Long, continuation: String? = null, requestOptions: RequestOptions = RequestOptions.Default): Page<Comment> =
+        throw NotImplementedError("CommentsApi.listPage is not faked: override it in your fake")
+
+    /**
+     * create operation
+     * @param cardNumber The card number
+     * @param body Request body
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
+     */
+    suspend fun create(cardNumber: Long, body: CreateCommentBody, requestOptions: RequestOptions = RequestOptions.Default): Comment =
+        throw NotImplementedError("CommentsApi.create is not faked: override it in your fake")
+
+    /**
+     * get operation
+     * @param cardNumber The card number
+     * @param commentId The comment ID
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
+     */
+    suspend fun get(cardNumber: Long, commentId: String, requestOptions: RequestOptions = RequestOptions.Default): Comment =
+        throw NotImplementedError("CommentsApi.get is not faked: override it in your fake")
+
+    /**
+     * update operation
+     * @param cardNumber The card number
+     * @param commentId The comment ID
+     * @param body Request body
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
+     */
+    suspend fun update(cardNumber: Long, commentId: String, body: UpdateCommentBody, requestOptions: RequestOptions = RequestOptions.Default): Comment =
+        throw NotImplementedError("CommentsApi.update is not faked: override it in your fake")
+
+    /**
+     * delete operation
+     * @param cardNumber The card number
+     * @param commentId The comment ID
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
+     */
+    suspend fun delete(cardNumber: Long, commentId: String, requestOptions: RequestOptions = RequestOptions.Default): Unit =
+        throw NotImplementedError("CommentsApi.delete is not faked: override it in your fake")
+}
+
+/**
  * Service for Comments operations.
  *
  * @generated from OpenAPI spec -- do not edit directly
  */
-class CommentsService(client: AccountClient) : BaseService(client) {
+class CommentsService(client: AccountClient) : BaseService(client), CommentsApi {
 
     /**
      * list operation
@@ -18,7 +93,7 @@ class CommentsService(client: AccountClient) : BaseService(client) {
      * @param options Optional query parameters and pagination control
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun list(cardNumber: Long, options: PaginationOptions? = null, requestOptions: RequestOptions = RequestOptions.Default): ListResult<Comment> {
+    override suspend fun list(cardNumber: Long, options: PaginationOptions?, requestOptions: RequestOptions): ListResult<Comment> {
         val info = OperationInfo(
             service = "Comments",
             operation = "ListComments",
@@ -48,7 +123,7 @@ class CommentsService(client: AccountClient) : BaseService(client) {
      *   operation or account is refused, not read as this one.
      * @param requestOptions Per-call options carried to the transport on the request this call makes
      */
-    suspend fun listPage(cardNumber: Long, continuation: String? = null, requestOptions: RequestOptions = RequestOptions.Default): Page<Comment> {
+    override suspend fun listPage(cardNumber: Long, continuation: String?, requestOptions: RequestOptions): Page<Comment> {
         val info = OperationInfo(
             service = "Comments",
             operation = "ListComments",
@@ -70,7 +145,7 @@ class CommentsService(client: AccountClient) : BaseService(client) {
      * @param body Request body
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun create(cardNumber: Long, body: CreateCommentBody, requestOptions: RequestOptions = RequestOptions.Default): Comment {
+    override suspend fun create(cardNumber: Long, body: CreateCommentBody, requestOptions: RequestOptions): Comment {
         val info = OperationInfo(
             service = "Comments",
             operation = "CreateComment",
@@ -95,7 +170,7 @@ class CommentsService(client: AccountClient) : BaseService(client) {
      * @param commentId The comment ID
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun get(cardNumber: Long, commentId: String, requestOptions: RequestOptions = RequestOptions.Default): Comment {
+    override suspend fun get(cardNumber: Long, commentId: String, requestOptions: RequestOptions): Comment {
         val info = OperationInfo(
             service = "Comments",
             operation = "GetComment",
@@ -118,7 +193,7 @@ class CommentsService(client: AccountClient) : BaseService(client) {
      * @param body Request body
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun update(cardNumber: Long, commentId: String, body: UpdateCommentBody, requestOptions: RequestOptions = RequestOptions.Default): Comment {
+    override suspend fun update(cardNumber: Long, commentId: String, body: UpdateCommentBody, requestOptions: RequestOptions): Comment {
         val info = OperationInfo(
             service = "Comments",
             operation = "UpdateComment",
@@ -142,7 +217,7 @@ class CommentsService(client: AccountClient) : BaseService(client) {
      * @param commentId The comment ID
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun delete(cardNumber: Long, commentId: String, requestOptions: RequestOptions = RequestOptions.Default): Unit {
+    override suspend fun delete(cardNumber: Long, commentId: String, requestOptions: RequestOptions): Unit {
         val info = OperationInfo(
             service = "Comments",
             operation = "DeleteComment",

@@ -6,18 +6,114 @@ import com.basecamp.fizzy.services.BaseService
 import kotlinx.serialization.json.JsonElement
 
 /**
+ * The Users surface as an interface, for injecting a test double.
+ *
+ * Depend on [UsersApi] where code should be testable without HTTP; the
+ * service on [AccountClient] implements it. Every member throws
+ * [NotImplementedError] until a fake overrides it, so a fake overrides only
+ * what its test calls.
+ *
+ * @generated from OpenAPI spec -- do not edit directly
+ */
+interface UsersApi {
+    /**
+     * list operation
+     * @param options Optional query parameters and pagination control
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
+     */
+    suspend fun list(options: PaginationOptions? = null, requestOptions: RequestOptions = RequestOptions.Default): ListResult<User> =
+        throw NotImplementedError("UsersApi.list is not faked: override it in your fake")
+
+    /**
+     * list operation -- one page.
+     *
+     * Sends exactly one request and returns that page's items with the
+     * continuation for the next page; [list] walks every page instead.
+     * @param continuation The [Page.next] of a previous page of this operation, or null or
+     *   empty for the first page. When given, it is fetched verbatim. Refused with
+     *   [FizzyException.Usage] before any request unless it is
+     *   an absolute URL on the configured base URL's origin whose path is the one
+     *   this call's path parameters build: a continuation saved from another list,
+     *   operation or account is refused, not read as this one.
+     * @param requestOptions Per-call options carried to the transport on the request this call makes
+     */
+    suspend fun listPage(continuation: String? = null, requestOptions: RequestOptions = RequestOptions.Default): Page<User> =
+        throw NotImplementedError("UsersApi.listPage is not faked: override it in your fake")
+
+    /**
+     * get operation
+     * @param userId The user ID
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
+     */
+    suspend fun get(userId: String, requestOptions: RequestOptions = RequestOptions.Default): User =
+        throw NotImplementedError("UsersApi.get is not faked: override it in your fake")
+
+    /**
+     * update operation
+     * @param userId The user ID
+     * @param body Request body
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
+     */
+    suspend fun update(userId: String, body: UpdateUserBody, requestOptions: RequestOptions = RequestOptions.Default): User =
+        throw NotImplementedError("UsersApi.update is not faked: override it in your fake")
+
+    /**
+     * deactivate operation
+     * @param userId The user ID
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
+     */
+    suspend fun deactivate(userId: String, requestOptions: RequestOptions = RequestOptions.Default): Unit =
+        throw NotImplementedError("UsersApi.deactivate is not faked: override it in your fake")
+
+    /**
+     * createUserDataExport operation
+     * @param userId The user ID
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
+     */
+    suspend fun createUserDataExport(userId: String, requestOptions: RequestOptions = RequestOptions.Default): DataExport =
+        throw NotImplementedError("UsersApi.createUserDataExport is not faked: override it in your fake")
+
+    /**
+     * userDataExport operation
+     * @param userId The user ID
+     * @param exportId The export ID
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
+     */
+    suspend fun userDataExport(userId: String, exportId: String, requestOptions: RequestOptions = RequestOptions.Default): DataExport =
+        throw NotImplementedError("UsersApi.userDataExport is not faked: override it in your fake")
+
+    /**
+     * requestEmailAddressChange operation
+     * @param userId The user ID
+     * @param body Request body
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
+     */
+    suspend fun requestEmailAddressChange(userId: String, body: RequestEmailAddressChangeBody, requestOptions: RequestOptions = RequestOptions.Default): Unit =
+        throw NotImplementedError("UsersApi.requestEmailAddressChange is not faked: override it in your fake")
+
+    /**
+     * confirmEmailAddressChange operation
+     * @param userId The user ID
+     * @param emailAddressToken The email address token
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
+     */
+    suspend fun confirmEmailAddressChange(userId: String, emailAddressToken: String, requestOptions: RequestOptions = RequestOptions.Default): Unit =
+        throw NotImplementedError("UsersApi.confirmEmailAddressChange is not faked: override it in your fake")
+}
+
+/**
  * Service for Users operations.
  *
  * @generated from OpenAPI spec -- do not edit directly
  */
-class UsersService(client: AccountClient) : BaseService(client) {
+class UsersService(client: AccountClient) : BaseService(client), UsersApi {
 
     /**
      * list operation
      * @param options Optional query parameters and pagination control
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun list(options: PaginationOptions? = null, requestOptions: RequestOptions = RequestOptions.Default): ListResult<User> {
+    override suspend fun list(options: PaginationOptions?, requestOptions: RequestOptions): ListResult<User> {
         val info = OperationInfo(
             service = "Users",
             operation = "ListUsers",
@@ -46,7 +142,7 @@ class UsersService(client: AccountClient) : BaseService(client) {
      *   operation or account is refused, not read as this one.
      * @param requestOptions Per-call options carried to the transport on the request this call makes
      */
-    suspend fun listPage(continuation: String? = null, requestOptions: RequestOptions = RequestOptions.Default): Page<User> {
+    override suspend fun listPage(continuation: String?, requestOptions: RequestOptions): Page<User> {
         val info = OperationInfo(
             service = "Users",
             operation = "ListUsers",
@@ -67,7 +163,7 @@ class UsersService(client: AccountClient) : BaseService(client) {
      * @param userId The user ID
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun get(userId: String, requestOptions: RequestOptions = RequestOptions.Default): User {
+    override suspend fun get(userId: String, requestOptions: RequestOptions): User {
         val info = OperationInfo(
             service = "Users",
             operation = "GetUser",
@@ -89,7 +185,7 @@ class UsersService(client: AccountClient) : BaseService(client) {
      * @param body Request body
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun update(userId: String, body: UpdateUserBody, requestOptions: RequestOptions = RequestOptions.Default): User {
+    override suspend fun update(userId: String, body: UpdateUserBody, requestOptions: RequestOptions): User {
         val info = OperationInfo(
             service = "Users",
             operation = "UpdateUser",
@@ -112,7 +208,7 @@ class UsersService(client: AccountClient) : BaseService(client) {
      * @param userId The user ID
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun deactivate(userId: String, requestOptions: RequestOptions = RequestOptions.Default): Unit {
+    override suspend fun deactivate(userId: String, requestOptions: RequestOptions): Unit {
         val info = OperationInfo(
             service = "Users",
             operation = "DeactivateUser",
@@ -131,7 +227,7 @@ class UsersService(client: AccountClient) : BaseService(client) {
      * @param userId The user ID
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun createUserDataExport(userId: String, requestOptions: RequestOptions = RequestOptions.Default): DataExport {
+    override suspend fun createUserDataExport(userId: String, requestOptions: RequestOptions): DataExport {
         val info = OperationInfo(
             service = "Users",
             operation = "CreateUserDataExport",
@@ -153,7 +249,7 @@ class UsersService(client: AccountClient) : BaseService(client) {
      * @param exportId The export ID
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun userDataExport(userId: String, exportId: String, requestOptions: RequestOptions = RequestOptions.Default): DataExport {
+    override suspend fun userDataExport(userId: String, exportId: String, requestOptions: RequestOptions): DataExport {
         val info = OperationInfo(
             service = "Users",
             operation = "GetUserDataExport",
@@ -175,7 +271,7 @@ class UsersService(client: AccountClient) : BaseService(client) {
      * @param body Request body
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun requestEmailAddressChange(userId: String, body: RequestEmailAddressChangeBody, requestOptions: RequestOptions = RequestOptions.Default): Unit {
+    override suspend fun requestEmailAddressChange(userId: String, body: RequestEmailAddressChangeBody, requestOptions: RequestOptions): Unit {
         val info = OperationInfo(
             service = "Users",
             operation = "RequestEmailAddressChange",
@@ -197,7 +293,7 @@ class UsersService(client: AccountClient) : BaseService(client) {
      * @param emailAddressToken The email address token
      * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun confirmEmailAddressChange(userId: String, emailAddressToken: String, requestOptions: RequestOptions = RequestOptions.Default): Unit {
+    override suspend fun confirmEmailAddressChange(userId: String, emailAddressToken: String, requestOptions: RequestOptions): Unit {
         val info = OperationInfo(
             service = "Users",
             operation = "ConfirmEmailAddressChange",

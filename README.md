@@ -266,6 +266,73 @@ record `PageRead<T>`, because its `Page<T>` is the walk's cursor. Fizzy's Rust
 `Page<T>` already was a single page, so it gains `next()` and the `*_page` siblings
 rather than a second type.
 
+## Service test doubles (Swift, Kotlin)
+
+The two mobile SDKs generate a fakeable surface beside every service, so app
+code can depend on it and a unit test can hand it a small fake instead of HTTP
+(basecamp-sdk SPEC §18 "Service Test Doubles").
+
+**Swift.** Every service class conforms to `<Name>ServiceProtocol`
+(`BoardsServiceProtocol`, `CardsServiceProtocol`, ...). Code that should be
+testable depends on the protocol and is handed the real service, `client.boards`,
+in production. A fake conforms to the protocol and to `FizzyFake`, and
+implements only the methods its test calls; every other method, including any
+the SDK adds in a later release, throws `NotFakedError`:
+
+```swift
+struct BoardHeader {
+    let boards: any BoardsServiceProtocol   // client.boards in the app
+
+    func title(accountId: String, boardId: String) async throws -> String {
+        try await boards.get(accountId: accountId, boardId: boardId).name
+    }
+}
+
+struct FakeBoards: BoardsServiceProtocol, FizzyFake {
+    let board: Board
+    func get(accountId: String, boardId: String, requestOptions _: RequestOptions) async throws -> Board { board }
+}
+```
+
+Each requirement is the method's full signature, ending in
+`requestOptions: RequestOptions` (see [Request options](#request-options)), so a
+fake implements `get(accountId:boardId:requestOptions:)`. Protocol requirements
+cannot carry default arguments, so conveniences on the protocol supply them:
+`boards.get(accountId:boardId:)`, `boards.list(accountId:)`,
+`boards.listPage(accountId:continuation:)` work on `any BoardsServiceProtocol`
+as they do on the class. A fake that implements only the shorter form still
+compiles, since it merely shadows the convenience, but a caller holding the
+protocol type reaches the requirement, and the `NotFakedError` names it and the
+missing `requestOptions _: RequestOptions`. The protocols refine `Sendable`, so a
+fake that records calls is an `actor`. The service classes do not conform to
+`FizzyFake`, so the compiler holds each to every requirement.
+
+**Kotlin.** Every service class implements `<Name>Api` (`BoardsApi`, `CardsApi`,
+...). Every member has a body that throws `NotImplementedError`, so a fake
+overrides only what its test calls:
+
+```kotlin
+class BoardHeader(private val boards: BoardsApi) {   // account.boards in the app
+    suspend fun title(boardId: String): String = boards.get(boardId).name
+}
+
+val fake = object : BoardsApi {
+    override suspend fun get(boardId: String, requestOptions: RequestOptions) = board
+}
+```
+
+The interface declares the default arguments, `requestOptions`'s among them, and
+an override inherits them, so callers still write `boards.get(id)` while a fake
+overrides the full signature: an `override` without `requestOptions` matches no
+member and does not compile.
+
+**Both.** Page siblings ([Single-page reads](#single-page-reads)) are on the
+surface too, so a fake can answer `listPage` and a caller can walk pages by hand
+through the protocol or interface type. The accessors (`client.boards` in Swift,
+`account.boards` in Kotlin) keep returning the concrete classes, so existing
+call sites compile unchanged and the class is what a protocol-typed parameter
+receives in production.
+
 ## Request options
 
 An app that brings its own transport often needs to tell it something about one

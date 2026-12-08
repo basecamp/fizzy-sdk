@@ -1,6 +1,56 @@
 // @generated from OpenAPI spec — do not edit directly
 import Foundation
 
+/// The `StepsService` surface as a protocol, for injecting a test double.
+///
+/// Depend on `any StepsServiceProtocol` where code should be testable without
+/// HTTP; `FizzyClient.steps` satisfies it. A fake conforms to
+/// `FizzyFake` as well and implements only what its test calls; every other
+/// method throws `NotFakedError`.
+public protocol StepsServiceProtocol: Sendable {
+    func create(accountId: String, cardNumber: Int, req: CreateStepRequest, requestOptions: RequestOptions) async throws -> Step
+    func delete(accountId: String, cardNumber: Int, stepId: String, requestOptions: RequestOptions) async throws
+    func get(accountId: String, cardNumber: Int, stepId: String, requestOptions: RequestOptions) async throws -> Step
+    func list(accountId: String, cardNumber: Int, requestOptions: RequestOptions) async throws -> [Step]
+    func update(accountId: String, cardNumber: Int, stepId: String, req: UpdateStepRequest, requestOptions: RequestOptions) async throws -> Step
+}
+
+extension StepsServiceProtocol {
+    public func create(accountId: String, cardNumber: Int, req: CreateStepRequest) async throws -> Step {
+        return try await create(accountId: accountId, cardNumber: cardNumber, req: req, requestOptions: .init())
+    }
+    public func delete(accountId: String, cardNumber: Int, stepId: String) async throws {
+        try await delete(accountId: accountId, cardNumber: cardNumber, stepId: stepId, requestOptions: .init())
+    }
+    public func get(accountId: String, cardNumber: Int, stepId: String) async throws -> Step {
+        return try await get(accountId: accountId, cardNumber: cardNumber, stepId: stepId, requestOptions: .init())
+    }
+    public func list(accountId: String, cardNumber: Int) async throws -> [Step] {
+        return try await list(accountId: accountId, cardNumber: cardNumber, requestOptions: .init())
+    }
+    public func update(accountId: String, cardNumber: Int, stepId: String, req: UpdateStepRequest) async throws -> Step {
+        return try await update(accountId: accountId, cardNumber: cardNumber, stepId: stepId, req: req, requestOptions: .init())
+    }
+}
+
+extension StepsServiceProtocol where Self: FizzyFake {
+    public func create(accountId: String, cardNumber: Int, req: CreateStepRequest, requestOptions: RequestOptions) async throws -> Step {
+        throw NotFakedError(service: "StepsService", method: "create", requirement: "create(accountId:cardNumber:req:requestOptions:)")
+    }
+    public func delete(accountId: String, cardNumber: Int, stepId: String, requestOptions: RequestOptions) async throws {
+        throw NotFakedError(service: "StepsService", method: "delete", requirement: "delete(accountId:cardNumber:stepId:requestOptions:)")
+    }
+    public func get(accountId: String, cardNumber: Int, stepId: String, requestOptions: RequestOptions) async throws -> Step {
+        throw NotFakedError(service: "StepsService", method: "get", requirement: "get(accountId:cardNumber:stepId:requestOptions:)")
+    }
+    public func list(accountId: String, cardNumber: Int, requestOptions: RequestOptions) async throws -> [Step] {
+        throw NotFakedError(service: "StepsService", method: "list", requirement: "list(accountId:cardNumber:requestOptions:)")
+    }
+    public func update(accountId: String, cardNumber: Int, stepId: String, req: UpdateStepRequest, requestOptions: RequestOptions) async throws -> Step {
+        throw NotFakedError(service: "StepsService", method: "update", requirement: "update(accountId:cardNumber:stepId:req:requestOptions:)")
+    }
+}
+
 public final class StepsService: BaseService, @unchecked Sendable {
     public func create(accountId: String, cardNumber: Int, req: CreateStepRequest, requestOptions: RequestOptions = .init()) async throws -> Step {
         return try await request(
@@ -54,3 +104,5 @@ public final class StepsService: BaseService, @unchecked Sendable {
         )
     }
 }
+
+extension StepsService: StepsServiceProtocol {}
