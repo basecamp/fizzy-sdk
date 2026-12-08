@@ -49,11 +49,14 @@ The 422's response body is kept on the error for a caller that wants the fields 
   `MaxErrorBodyBytes`.
 - **TypeScript.** `FizzyError.body` (`string | undefined`). Through a service call it is
   the value openapi-fetch parsed, re-serialized as compact JSON (a number beyond
-  JavaScript's safe range comes back rounded). Code that matched a 422's
+  JavaScript's safe range comes back rounded, a JSON string body comes back unquoted, and an
+  empty one as `undefined`). Code that matched a 422's
   message against the status text (`"Unprocessable Entity"`) now sees the rendered message.
-- **Ruby.** `ValidationError#body`. A 400 or 422 whose `error` or `message` was a list
-  used to raise `NoMethodError`; it is now a `ValidationError`, and a 400 takes the other
-  key's string, or its default message.
+- **Ruby.** `ValidationError#body`. A 400 or 422 whose `error` (or, with no `error`,
+  `message`) was a list used to raise `NoMethodError`; it is now a `ValidationError`, and
+  a 400 takes the other key's string, or its default message. A body that isn't a JSON object
+  no longer yields a message on a 400. A body your Faraday middleware already parsed
+  (`conn.response :json`) is read as parsed, and kept as its JSON.
 - **Kotlin.** `FizzyException.Validation.body`, a new last constructor parameter with a
   default, so Kotlin and Java source still compiles (`@JvmOverloads` keeps the explicit
   JVM constructors); code compiled against an older SDK that leaned on a default argument
@@ -64,7 +67,8 @@ The 422's response body is kept on the error for a caller that wants the fields 
   `.validation(message:httpStatus:hint:requestId:body:)`, which defaults to `nil` when you
   build one. A pattern that binds `.validation`'s values positionally needs a fifth:
   `case .validation(let message, _, _, _)` becomes `case .validation(let message, _, _, _, _)`.
-  `case .validation:` is unchanged.
+  `case .validation:` is unchanged. `FizzyError.validation` used as a function value now
+  takes five arguments.
 - **Rust.** `Error::body()` already held it. A 422's `message()` used to be the fixed
   `"Validation failed"` with the server's text as the `hint()`, so `to_string()` read
   `Validation failed: Name can't be blank`. The rendered text is now the `message()`, a 422
