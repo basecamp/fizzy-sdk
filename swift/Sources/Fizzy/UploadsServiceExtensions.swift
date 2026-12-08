@@ -112,7 +112,8 @@ public struct UploadedFile: Sendable, Equatable, Codable {
 /// ```
 public struct PreparedUpload: Sendable, Equatable, Codable {
     /// The serialized form's version.
-    public static let formatVersion = 1
+    /// 2 added ``contentMD5``; a format-1 upload must be prepared again.
+    public static let formatVersion = 2
 
     public let formatVersion: Int
     /// The storage service's signed URL for the PUT. A credential: see above.
@@ -128,10 +129,16 @@ public struct PreparedUpload: Sendable, Equatable, Codable {
     public let filename: String
     public let signedId: String
     public let attachableSgid: String
+    /// The base64 MD5 of the file as `prepareUpload` hashed it, the checksum
+    /// the create was made for. ``UploadsService/sendPreparedUpload(_:progress:)``
+    /// sends only these bytes. Kept here because ``headers`` need not carry
+    /// it: the Disk service signs the checksum into its URL's token and answers
+    /// no `Content-MD5` header.
+    public let contentMD5: String
 
     init(
         url: URL, headers: [String: String], fileURL: URL, byteSize: Int64, contentType: String,
-        filename: String, signedId: String, attachableSgid: String
+        filename: String, signedId: String, attachableSgid: String, contentMD5: String
     ) {
         self.formatVersion = Self.formatVersion
         self.url = url
@@ -142,6 +149,7 @@ public struct PreparedUpload: Sendable, Equatable, Codable {
         self.filename = filename
         self.signedId = signedId
         self.attachableSgid = attachableSgid
+        self.contentMD5 = contentMD5
     }
 
     /// The PUT, unsent, for `uploadTask(with:fromFile:)` with ``fileURL``. It carries
@@ -172,6 +180,14 @@ public struct PreparedUpload: Sendable, Equatable, Codable {
 
     /// Reads back what ``serialized()`` wrote.
     public init(serialized: String) throws {
+        struct Version: Decodable { let formatVersion: Int }
+        // The version first: an older format may lack a field this one needs.
+        if let version = try? JSONDecoder().decode(Version.self, from: Data(serialized.utf8)),
+           version.formatVersion != Self.formatVersion {
+            throw FizzyError.usage(
+                message: "PreparedUpload format \(version.formatVersion) is not \(Self.formatVersion)",
+                hint: "Prepare the upload again with this SDK version")
+        }
         let decoded: PreparedUpload
         do {
             decoded = try JSONDecoder().decode(PreparedUpload.self, from: Data(serialized.utf8))
@@ -237,6 +253,7 @@ extension PreparedUpload: CustomStringConvertible, CustomDebugStringConvertible,
             "filename": filename,
             "signedId": signedId,
             "attachableSgid": attachableSgid,
+            "contentMD5": contentMD5,
         ])
     }
 }
@@ -360,7 +377,8 @@ extension UploadsService {
         return PreparedUpload(
             url: staged.hop.url, headers: staged.hop.headers, fileURL: file, byteSize: staged.body.length,
             contentType: staged.file.contentType, filename: staged.file.filename,
-            signedId: staged.file.signedId, attachableSgid: staged.file.attachableSgid)
+            signedId: staged.file.signedId, attachableSgid: staged.file.attachableSgid,
+            contentMD5: staged.body.contentMD5)
     }
 
     /// Sends a prepared upload's file in this process, under the same rules as
@@ -373,11 +391,16 @@ extension UploadsService {
         progress: (@Sendable (_ sent: Int64, _ total: Int64) -> Void)? = nil
     ) async throws -> UploadedFile {
         let url = try Self.checkStorageURL(upload.url.absoluteString, config: accountClient.client.config)
+        // Bound to the checksum prepareUpload computed, as the composite's
+        // sends are to theirs: not to a Content-MD5 header, which the Disk
+        // service doesn't answer with.
+        guard let digest = Data(base64Encoded: upload.contentMD5), digest.count == 16 else {
+            throw FizzyError.usage(
+                message: "The prepared upload has no Content-MD5 to send against",
+                hint: "Prepare the upload again")
+        }
         let unhashed = try Self.fileBody(upload.fileURL, hashing: false)
-        // Bound to the Content-MD5 it was prepared with, as the composite's
-        // sends are to theirs.
-        let preparedMD5 = upload.headers.first { Self.asciiLowercased($0.key) == "content-md5" }?.value ?? ""
-        let body = UploadBody(length: unhashed.length, contentMD5: preparedMD5, kind: unhashed.kind)
+        let body = UploadBody(length: unhashed.length, contentMD5: upload.contentMD5, kind: unhashed.kind)
         guard body.length == upload.byteSize else {
             throw FizzyError.usage(
                 message: "The upload file is \(body.length) bytes, but the upload was prepared for \(upload.byteSize)",
