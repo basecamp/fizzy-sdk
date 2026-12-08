@@ -180,8 +180,10 @@ The source is `.data`, `.file` (streamed, never read whole), or
 `.stream(length:open:)`, whose `open` must return a fresh stream over the same
 bytes on every call: a one-shot stream is refused before any request, since the
 SDK reads the source once for its `Content-MD5`, opens it once more to check it
-can, and again for each send. The
-content type defaults by the filename's extension.
+can, and again for each send. Each send is hashed as it is read and stopped
+before its last bytes unless they are the length and `Content-MD5` the create
+was made for (a usage error, not resent). The content type defaults by the
+filename's extension.
 
 The call hashes the file, creates a direct upload (the generated
 `createDirect`, with your `requestOptions` and hooks), then PUTs the bytes to the
@@ -194,16 +196,23 @@ one derived from your session's configuration without its default headers,
 cookies, credential storage or cache. A client built with `executor:` takes
 `storageTransport:` for it. The PUT is resent from the first byte on a network
 error or 429, 502, 503 or 504 under the client's retry setting. Its URL is a
-signed credential, good for five minutes; no error renders more of it than its
-origin. A failed PUT leaves an unattached blob, which Active Storage purges.
+signed credential until the server's direct-upload expiry; no error renders
+more of it than its origin, and errors carry fixed text, not the storage
+service's or the transport's. A failed PUT leaves an unattached blob, which
+Active Storage purges.
 
 For a background `URLSession`, `prepareUpload` makes the create and returns a
 `PreparedUpload` with the PUT unsent (`urlRequest` for
 `uploadTask(with:fromFile:)`); `decode(response:request:)` reads the finished
-task's answer, and `sendPreparedUpload` sends it in process instead. It holds
-the signed URL: store a serialized one as a credential, and prepare again once
-five minutes have passed. In a session that asks its delegate about redirects,
-answer with `DirectUploadRedirects.request(_:redirectedFrom:)`.
+task's answer, and `sendPreparedUpload` sends it in process instead, under the
+composite's rules. It holds the signed URL: store a serialized one as a
+credential, and prepare again once the storage service refuses it as expired.
+The no-redirect rule holds only for the SDK's own sends and for a foreground
+session that answers its delegate with
+`DirectUploadRedirects.request(_:redirectedFrom:)`. A background session
+follows redirects without asking: `decode` rejects a redirected answer, but
+only after the bytes have gone. Nor can the SDK hash what your session reads
+from the file; the storage service's `Content-MD5` check rejects a changed one.
 
 ## Request executor
 

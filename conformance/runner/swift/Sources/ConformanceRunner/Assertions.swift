@@ -47,13 +47,22 @@ func evaluateAssertions(
     let requestCount = captured.count
     // An upload's storage hop (UploadsUpload's PUT to the direct_upload.url
     // its create answered) is not the fixture's API operation: the implicit
-    // METHOD and PATH invariants skip it, and an assertion that reads "the
-    // request" without an index reads the last API request, never the PUT.
-    // requestCount and every indexed assertion still see all of them.
+    // METHOD and PATH invariants skip it. Every assertion still reads it.
     let storageHops: Set<Int> = tc.operation == "UploadsUpload"
         ? Set(captured.indices.filter { transport.isStorageHop(captured[$0]) })
         : []
-    let lastAPIRequest = captured.indices.last { !storageHops.contains($0) }.map { captured[$0] }
+    // headerPresent, headerValue and requestBodyField: the request at the
+    // assertion's `index` when it names one, else the last request recorded.
+    func indexedOrLast(_ assertion: Assertion) -> Picked {
+        if let index = assertion.index {
+            guard index >= 0, index < captured.count else {
+                return .missing("no request at index \(index) (\(captured.count) recorded)")
+            }
+            return .found(captured[index])
+        }
+        guard let last = captured.last else { return .missing("no requests recorded") }
+        return .found(last)
+    }
 
     // A fixture that queues responses is testing a wire operation, so one must
     // have happened. Every invariant below is guarded on having captured a
@@ -269,10 +278,12 @@ func evaluateAssertions(
 
         case "headerPresent":
             let headerName = assertion.fieldPath
-            guard let last = lastAPIRequest else {
-                return .fail("headerPresent \(headerName): no requests recorded")
+            let recorded: CapturedRequest
+            switch indexedOrLast(assertion) {
+            case .found(let request): recorded = request
+            case .missing(let why): return .fail("headerPresent \(headerName): \(why)")
             }
-            let actual = last.header(headerName)
+            let actual = recorded.header(headerName)
             if actual == nil || actual?.isEmpty == true {
                 return .fail("Expected header \(headerName) present on the request, but it was empty or missing")
             }
@@ -285,16 +296,9 @@ func evaluateAssertions(
             // The request at `index` when the fixture names one (a retry, a
             // walk's later page); otherwise the last request, as before.
             let recorded: CapturedRequest
-            if let index = assertion.index {
-                guard index >= 0, index < captured.count else {
-                    return .fail("\(assertion.type) \(headerName): no request at index \(index) (\(captured.count) recorded)")
-                }
-                recorded = captured[index]
-            } else {
-                guard let last = lastAPIRequest else {
-                    return .fail("\(assertion.type) \(headerName): no requests recorded")
-                }
-                recorded = last
+            switch indexedOrLast(assertion) {
+            case .found(let request): recorded = request
+            case .missing(let why): return .fail("\(assertion.type) \(headerName): \(why)")
             }
             let actual = recorded.header(headerName)
             // Content-Type may carry a charset parameter.
@@ -360,10 +364,12 @@ func evaluateAssertions(
             guard let field = assertion.expected?.stringValue else {
                 return .fail("requestBodyField assertion missing expected value")
             }
-            guard let last = lastAPIRequest else {
-                return .fail("requestBodyField \(field): no requests recorded")
+            let recorded: CapturedRequest
+            switch indexedOrLast(assertion) {
+            case .found(let request): recorded = request
+            case .missing(let why): return .fail("requestBodyField \(field): \(why)")
             }
-            guard let body = last.bodyJSON?.objectValue else {
+            guard let body = recorded.bodyJSON?.objectValue else {
                 return .fail("requestBodyField \(field): request has no JSON object body")
             }
             if body[field] == nil {
@@ -507,4 +513,10 @@ private func compareResponseValue(_ label: String, _ expected: JSON, _ actual: J
         return same ? nil : "Expected \(label) = \(expected.display) (as an instant), got \(actual.display)"
     }
     return expected == actual ? nil : "Expected \(label) = \(expected.display), got \(actual.display)"
+}
+
+/// The request an assertion reads, or why there is none.
+enum Picked {
+    case found(CapturedRequest)
+    case missing(String)
 }

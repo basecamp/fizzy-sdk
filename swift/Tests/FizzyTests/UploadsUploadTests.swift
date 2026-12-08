@@ -369,7 +369,7 @@ struct UploadsUploadTests {
             #expect(!hooks.events.joined().contains("PATHTOKEN"))
             #expect(hooks.events.filter { $0.hasPrefix("start ") } == ["start POST https://fizzy.do/999/rails/active_storage/direct_uploads"])
         }
-        #expect(UploadsService.storageHints[403] == "The storage service refused the upload: its URL lasts five minutes from the create, and only for the size, type and checksum it was made for. Start a new upload.")
+        #expect(UploadsService.storageHints[403] == "The storage service refused the upload: its URL has expired, or the request didn't match the size, type or checksum it was made for. Start a new upload.")
         #expect(UploadsService.storageHints[404] == "The upload's URL has expired or was never valid. Start a new upload.")
         #expect(UploadsService.storageHints[422] == "The file sent didn't match the size, type or checksum its upload was created with.")
     }
@@ -514,6 +514,164 @@ final class ProgressLog: @unchecked Sendable {
     private var seen: [Int64] = []
     var values: [Int64] { lock.withLock { seen } }
     func add(_ sent: Int64, _ total: Int64) { lock.withLock { seen.append(sent) } }
+}
+
+@Suite("Uploads: review hardening")
+struct UploadsHardeningTests {
+    static let hello = UploadsUploadTests.hello
+
+    @Test("a send whose bytes differ from the hashed ones is stopped before its last bytes, and not resent")
+    func changedBytesStopped() async throws {
+        let cases: [(String, @Sendable (Int) -> Data)] = [
+            ("same length, other bytes", { $0 == 1 ? UploadsHardeningTests.hello : Data("hello UPLOAD".utf8) }),
+            ("longer", { $0 == 1 ? UploadsHardeningTests.hello : Data("hello upload!".utf8) }),
+            ("shorter", { $0 == 1 ? UploadsHardeningTests.hello : Data("hello".utf8) }),
+        ]
+        for (name, bytes) in cases {
+            let calls = ProgressLog()
+            let source = UploadsService.UploadSource.stream(length: 12, open: {
+                calls.add(1, 1)
+                return InputStream(data: bytes(calls.values.count))
+            })
+            let wire = UploadWire(createBody: directUploadAnswer(url: secretURL)) { _ in .status(204) }
+            do {
+                _ = try await UploadsUploadTests.client(wire, retry: true).uploads.upload(accountId: "999", source, filename: "a.txt")
+                Issue.record("\(name): should be refused")
+            } catch let error as FizzyError {
+                guard case .usage = error else { Issue.record("\(name): \(error)"); continue }
+                #expect(error.message.contains("changed after it was hashed"), "\(name)")
+            }
+            #expect(wire.puts.count == 1, "\(name): not resent")
+            #expect((wire.puts.first?.body.count ?? 0) < 12, "\(name): the last bytes were withheld")
+        }
+    }
+
+    @Test("on the wire, a changed stream never reaches the storage host whole")
+    func changedBytesOnTheWire() async throws {
+        let server = try UploadsWireTests.server()
+        defer { server.stop() }
+        let client = FizzyClient(
+            tokenProvider: StaticTokenProvider("t"), userAgent: "wire/1.0",
+            config: FizzyConfig(baseURL: server.baseURL, enableRetry: true))
+        let big = Data(repeating: 0x61, count: 300_000)
+        var changed = big
+        changed[299_999] = 0x62
+        let other = changed
+        let calls = ProgressLog()
+        let source = UploadsService.UploadSource.stream(length: Int64(big.count), open: {
+            calls.add(1, 1)
+            return InputStream(data: calls.values.count == 1 ? big : other)
+        })
+        await #expect(throws: FizzyError.self) {
+            _ = try await client.uploads.upload(accountId: "999", source, filename: "s.bin")
+        }
+        #expect(server.requests.filter { $0.method == "PUT" && $0.body.count == big.count }.isEmpty)
+    }
+
+    @Test("a create answer the SDK can't read fails with fixed text, keeping the signed URL out")
+    func unreadableAnswer() async throws {
+        let bodies = [
+            #"{"signed_id":"s","attachable_sgid":"g","filename":"a.txt","content_type":"text/plain","byte_size":12,"checksum":"x","direct_upload":{"url":"https://s.test/u?sig=SECRETSIG","headers":5}}"#,
+            #"{"direct_upload":{"url":"https://s.test/u?sig=SECRETSIG"#,
+        ]
+        for body in bodies {
+            let hooks = RecordingHooks()
+            let wire = UploadWire(createBody: body)
+            do {
+                _ = try await UploadsUploadTests.client(wire, hooks: hooks).uploads.upload(
+                    accountId: "999", .data(Self.hello), filename: "a.txt")
+                Issue.record("should fail")
+            } catch let error as FizzyError {
+                guard case .api = error else { Issue.record("\(error)"); continue }
+                #expect(!rendered(error).contains("SECRETSIG"))
+            }
+            #expect(!hooks.events.joined(separator: "\n").contains("SECRETSIG"), "\(hooks.events)")
+            #expect(wire.puts.isEmpty)
+        }
+    }
+
+    @Test("a storage transport's own error text never passes through")
+    func transportErrorText() async throws {
+        struct Leaky: Error, CustomStringConvertible {
+            var description: String { "failed at \(secretURL)" }
+        }
+        let thrown: [any Error] = [
+            FizzyError.api(message: "PUT \(secretURL)", httpStatus: 500, hint: secretURL, requestId: "SECRETSIG"),
+            FizzyError.network(message: "PUT \(secretURL)", cause: URLError(.timedOut, userInfo: [NSURLErrorFailingURLErrorKey: URL(string: secretURL)!])),
+            FizzyError.usage(message: secretURL, hint: nil),
+            Leaky(),
+            NSError(domain: "Custom", code: 7, userInfo: [NSLocalizedDescriptionKey: secretURL]),
+        ]
+        for error in thrown {
+            let wire = UploadWire(createBody: directUploadAnswer(url: secretURL)) { _ in .fail(error) }
+            do {
+                _ = try await UploadsUploadTests.client(wire).uploads.upload(accountId: "999", .data(Self.hello), filename: "a.txt")
+                Issue.record("should fail")
+            } catch {
+                let text = rendered(error)
+                #expect(!text.contains("SECRETSIG") && !text.contains("PATHTOKEN"), "\(text)")
+            }
+        }
+    }
+
+    @Test("a storage answer's headers and body stay out of the error")
+    func answerHeadersDropped() async throws {
+        let wire = UploadWire(createBody: directUploadAnswer(url: secretURL)) { _ in
+            .status(403, headers: ["X-Request-Id": "SECRETSIG"])
+        }
+        do {
+            _ = try await UploadsUploadTests.client(wire).uploads.upload(accountId: "999", .data(Self.hello), filename: "a.txt")
+            Issue.record("should fail")
+        } catch {
+            #expect(!rendered(error).contains("SECRETSIG"))
+        }
+    }
+
+    @Test("decode requires the request's method be PUT and its encoded path and query be the upload's")
+    func decodeStrictness() async throws {
+        let (dir, path) = try PreparedUploadTests.file()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let encoded = "https://Storage.Example.TEST:443/disk/TOK/a%2Fb.txt?sig=a%2Bb"
+        let wire = UploadWire(createBody: directUploadAnswer(url: encoded))
+        let prepared = try await UploadsUploadTests.client(wire).uploads.prepareUpload(accountId: "999", file: path)
+        let ok = HTTPURLResponse(url: prepared.url, statusCode: 204, httpVersion: nil, headerFields: [:])!
+        #expect(try prepared.decode(response: ok, request: prepared.urlRequest) == prepared.uploadedFile)
+
+        var get = prepared.urlRequest
+        get.httpMethod = "GET"
+        #expect(throws: FizzyError.self) { _ = try prepared.decode(response: ok, request: get) }
+        #expect(throws: FizzyError.self) {
+            _ = try prepared.decode(response: ok, request: URLRequest(url: prepared.url))  // GET by default
+        }
+        for other in ["https://storage.example.test/disk/TOK/a/b.txt?sig=a%2Bb", "https://storage.example.test/disk/TOK/a%2Fb.txt?sig=a+b"] {
+            var put = URLRequest(url: URL(string: other)!)
+            put.httpMethod = "PUT"
+            #expect(throws: FizzyError.self, "\(other)") { _ = try prepared.decode(response: ok, request: put) }
+        }
+        // Origin case and the default port are canonical.
+        var canonical = URLRequest(url: URL(string: "https://storage.example.test/disk/TOK/a%2Fb.txt?sig=a%2Bb")!)
+        canonical.httpMethod = "put"
+        let answered = HTTPURLResponse(url: canonical.url!, statusCode: 200, httpVersion: nil, headerFields: [:])!
+        #expect(try prepared.decode(response: answered, request: canonical) == prepared.uploadedFile)
+    }
+
+    @Test("sendPreparedUpload stops a file whose bytes changed at the same size")
+    func preparedChangedBytes() async throws {
+        let (dir, path) = try PreparedUploadTests.file()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let wire = UploadWire(createBody: directUploadAnswer(url: secretURL))
+        let client = UploadsUploadTests.client(wire, retry: true)
+        let prepared = try await client.uploads.prepareUpload(accountId: "999", file: path)
+        try Data("hello UPLOAD".utf8).write(to: path)
+        do {
+            _ = try await client.uploads.sendPreparedUpload(prepared)
+            Issue.record("should be refused")
+        } catch let error as FizzyError {
+            guard case .usage = error else { Issue.record("\(error)"); return }
+        }
+        #expect(wire.puts.count == 1)
+        #expect((wire.puts.first?.body.count ?? 0) < 12)
+    }
 }
 
 @Suite("Uploads: prepared uploads")
