@@ -629,7 +629,7 @@ async fn mount_post_redirect_chain(server: &MockServer) {
         .await;
 }
 
-/// One hop as the server saw it: method, path, every X-Hop-Mark value, body, and whether
+/// One hop as the server saw it: method, path, every X-Hop-Count value, body, and whether
 /// it carried a Content-Type.
 type Hop = (String, String, Vec<String>, String, bool);
 
@@ -642,7 +642,7 @@ async fn hops_received(server: &MockServer) -> Vec<Hop> {
         .map(|request| {
             let marks = request
                 .headers
-                .get_all("x-hop-mark")
+                .get_all("x-hop-count")
                 .iter()
                 .map(|value| value.to_str().unwrap().to_string())
                 .collect();
@@ -668,25 +668,24 @@ async fn configure_transforms_each_redirect_hop_once_from_the_sdks_request() {
     let transport = Shared::new();
     let entered = Arc::new(Mutex::new(Vec::new()));
     let seen = Arc::clone(&entered);
-    let options = RequestOptions::new()
-        .header("X-Hop-Mark", "m")
-        .configure(move |request| {
-            let mark = request
-                .headers()
-                .get("x-hop-mark")
-                .map(|value| value.to_str().unwrap().to_string());
-            let body = String::from_utf8(request.body().to_vec()).unwrap();
-            seen.lock()
-                .unwrap()
-                .push((request.method().to_string(), mark.clone(), body.clone()));
-            let derived = format!("{}+1", mark.unwrap_or_default());
-            request
-                .headers_mut()
-                .insert("x-hop-mark", derived.parse().unwrap());
-            if !body.is_empty() {
-                *request.body_mut() = Bytes::from(format!("<{body}>"));
-            }
-        });
+    let options = RequestOptions::new().configure(move |request| {
+        // Set by configure alone, so a hop carrying configure's output shows it here.
+        let count = request
+            .headers()
+            .get("x-hop-count")
+            .map(|value| value.to_str().unwrap().to_string());
+        let body = String::from_utf8(request.body().to_vec()).unwrap();
+        seen.lock()
+            .unwrap()
+            .push((request.method().to_string(), count.clone(), body.clone()));
+        let derived = format!("{}+1", count.unwrap_or_default());
+        request
+            .headers_mut()
+            .insert("x-hop-count", derived.parse().unwrap());
+        if !body.is_empty() {
+            *request.body_mut() = Bytes::from(format!("<{body}>"));
+        }
+    });
     let created = account(&server, &transport)
         .with_request_options(options)
         .boards()
@@ -703,7 +702,7 @@ async fn configure_transforms_each_redirect_hop_once_from_the_sdks_request() {
         .iter()
         .map(|verb| {
             let body = if *verb == "POST" { sdk_body } else { "" };
-            (verb.to_string(), Some("m".to_string()), body.to_string())
+            (verb.to_string(), None, body.to_string())
         })
         .collect();
     assert_eq!(
@@ -717,7 +716,7 @@ async fn configure_transforms_each_redirect_hop_once_from_the_sdks_request() {
         (
             verb.into(),
             at.into(),
-            vec!["m+1".to_string()],
+            vec!["+1".to_string()],
             body.into(),
             typed,
         )

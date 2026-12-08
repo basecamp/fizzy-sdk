@@ -93,7 +93,7 @@ describe("redirects", () => {
     // configure wraps the body and derives a header from the one it finds. Each hop
     // is rebuilt from the SDK's own request, so no hop carries configure's output
     // from the hop before, wrapped again.
-    const seen: { method: string; path: string; marks: string | string[] | undefined; body: string; type?: string }[] = [];
+    const seen: { method: string; path: string; counts: string | string[] | undefined; body: string; type?: string }[] = [];
     const hops: Record<string, [number, string]> = {
       "/999/boards.json": [307, "/999/a"],
       "/999/a": [308, "/999/b"],
@@ -104,7 +104,7 @@ describe("redirects", () => {
       req.on("data", (chunk: Buffer) => chunks.push(chunk));
       req.on("end", () => {
         seen.push({
-          method: req.method!, path: req.url!, marks: req.headers["x-hop-mark"],
+          method: req.method!, path: req.url!, counts: req.headers["x-hop-count"],
           body: Buffer.concat(chunks).toString(), type: req.headers["content-type"],
         });
         const hop = hops[req.url!];
@@ -118,16 +118,16 @@ describe("redirects", () => {
         }
       });
     });
-    const entered: { method: string; mark: string | null }[] = [];
+    const entered: { method: string; count: string | null }[] = [];
     const encoder = new TextEncoder();
     const client = createFizzyClient({ auth: strategies.bearer!, baseUrl: `${apiOrigin}/999` });
 
     const created = await client.boards.create({ name: "B" }, {
-      headers: { "X-Hop-Mark": "m" },
       configure: (request) => {
-        const mark = request.headers.get("X-Hop-Mark");
-        entered.push({ method: request.method, mark });
-        request.headers.set("X-Hop-Mark", `${mark ?? ""}+1`);
+        // Set by configure alone, so a hop carrying configure's output shows it here.
+        const count = request.headers.get("X-Hop-Count");
+        entered.push({ method: request.method, count });
+        request.headers.set("X-Hop-Count", `${count ?? ""}+1`);
         if (!request.body) return;
         const wrap = new TransformStream<Uint8Array, Uint8Array>({
           start: (c) => c.enqueue(encoder.encode("<")),
@@ -139,14 +139,14 @@ describe("redirects", () => {
 
     expect(created.id).toBe("abc123");
     expect(entered).toEqual([
-      { method: "POST", mark: "m" }, { method: "POST", mark: "m" },
-      { method: "POST", mark: "m" }, { method: "GET", mark: "m" },
+      { method: "POST", count: null }, { method: "POST", count: null },
+      { method: "POST", count: null }, { method: "GET", count: null },
     ]);
-    expect(seen.map((s) => [s.method, s.path, s.marks])).toEqual([
-      ["POST", "/999/boards.json", "m+1"],
-      ["POST", "/999/a", "m+1"],
-      ["POST", "/999/b", "m+1"],
-      ["GET", "/999/c", "m+1"],
+    expect(seen.map((s) => [s.method, s.path, s.counts])).toEqual([
+      ["POST", "/999/boards.json", "+1"],
+      ["POST", "/999/a", "+1"],
+      ["POST", "/999/b", "+1"],
+      ["GET", "/999/c", "+1"],
     ]);
     // The SDK's body, wrapped exactly once on every POST hop.
     const posted = seen.slice(0, 3).map((s) => s.body);

@@ -20,6 +20,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
@@ -478,20 +479,20 @@ class RequestOptionsTest {
     }
 
     /**
-     * Wraps a non-empty body and derives X-Hop-Mark from the one it finds, recording
-     * what it found: run on its own output, it would wrap twice and mark "+1+1".
+     * Wraps a non-empty body and derives X-Hop-Count from the one it finds, recording
+     * what it found: run on its own output, it would wrap twice and count "+1+1". Only
+     * configure sets X-Hop-Count, so a hop carrying configure's output shows it.
      */
     private fun transformingOptions(entered: MutableList<Pair<String, String?>>) = RequestOptions(
-        headers = mapOf("X-Hop-Mark" to "m"),
         configure = {
-            val mark = headers["X-Hop-Mark"]
+            val count = headers["X-Hop-Count"]
             val text = when (val current = body) {
                 is String -> current
                 is TextContent -> current.text
                 else -> null
             }
-            entered += (text ?: "") to mark
-            headers["X-Hop-Mark"] = "${mark ?: ""}+1"
+            entered += (text ?: "") to count
+            headers["X-Hop-Count"] = "${count ?: ""}+1"
             if (!text.isNullOrEmpty()) setBody("<$text>")
         },
     )
@@ -527,13 +528,14 @@ class RequestOptionsTest {
                 val outcome = runCatching {
                     client.forAccount("12345").boards.create(CreateBoardBody(name = "B"), requestOptions = transformingOptions(entered))
                 }
-                assertTrue(outcome.isFailure, "$label: the redirect is the answer, not a board")
+                val answer = assertIs<FizzyException.Api>(outcome.exceptionOrNull(), "$label: the redirect is the answer, not a board")
+                assertEquals(status.value, answer.httpStatus, label)
                 val request = seen.requests.single()
                 assertEquals(HttpMethod.Post, request.method, label)
-                assertEquals(listOf("m+1"), request.headers.getAll("X-Hop-Mark"), label)
+                assertEquals(listOf("+1"), request.headers.getAll("X-Hop-Count"), label)
                 val sdkBody = entered.single().first
                 assertTrue(sdkBody.startsWith("{"), "$label: configure saw the SDK's body: $sdkBody")
-                assertEquals("m", entered.single().second, label)
+                assertNull(entered.single().second, label)
                 assertEquals("<$sdkBody>", sentText(request), label)
             }
         }
@@ -568,8 +570,8 @@ class RequestOptionsTest {
             client.forAccount("12345").boards.get("1", requestOptions = transformingOptions(entered))
             assertEquals(4, seen.requests.size, "injected=$injected")
             assertEquals(listOf("/12345/a", "/12345/b", "/12345/c"), seen.requests.drop(1).map { it.url.encodedPath }, "injected=$injected")
-            assertEquals(List<List<String>?>(4) { listOf("m+1") }, seen.requests.map { it.headers.getAll("X-Hop-Mark") }, "injected=$injected")
-            assertEquals(List<Pair<String, String?>>(4) { "" to "m" }, entered, "injected=$injected")
+            assertEquals(List<List<String>?>(4) { listOf("+1") }, seen.requests.map { it.headers.getAll("X-Hop-Count") }, "injected=$injected")
+            assertEquals(List<Pair<String, String?>>(4) { "" to null }, entered, "injected=$injected")
             assertTrue(seen.requests.all { it.method == HttpMethod.Get && sentText(it).isEmpty() }, "injected=$injected")
         }
     }
