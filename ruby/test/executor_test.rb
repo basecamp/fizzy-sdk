@@ -952,6 +952,76 @@ class FizzyExecutorTest < Minitest::Test
     end
   end
 
+  # An auth strategy that writes credentials and also the descriptive headers
+  # the executor request already carries.
+  class DescribingAuth
+    include Fizzy::AuthStrategy
+
+    def authenticate(headers)
+      headers["Authorization"] = "Bearer secret-token"
+      headers["Cookie"] = "session_token=auth"
+      headers["Accept"] = "application/xml"
+      headers["User-Agent"] = "strategy/1.0"
+      headers["Content-Type"] = "text/plain"
+    end
+  end
+
+  # After the auth strategy runs on an attempt, the executor request's own
+  # Accept, User-Agent and Content-Type go back on over the strategy's; only
+  # the credentials (Authorization, Cookie) stay the strategy's. A request
+  # without a body sends no Content-Type, whatever the strategy wrote. The
+  # stack follows no redirect, so a 303 is the answer and nothing follows it.
+  def test_the_executor_requests_descriptive_headers_win_over_the_auth_strategys_on_every_send
+    with_webmock do
+      sent = []
+      record = lambda do |req|
+        sent << [ req.method, req.uri.path ] + %w[Accept User-Agent Content-Type Authorization Cookie].map { |name|
+          req.headers.select { |key, _| key.casecmp?(name) }.values
+        }
+      end
+      stub_request(:post, "#{BASE}/1/x.json").to_return do |req|
+        record.(req)
+        { status: 303, headers: { "Location" => "#{BASE}/1/x/7.json" } }
+      end
+      stub_request(:get, "#{BASE}/1/x.json").to_return do |req|
+        record.(req)
+        sent.count { |s| s[0] == :get } == 1 ? { status: 503, headers: { "Retry-After" => "0" } } : { status: 200, body: "{}" }
+      end
+      stub_request(:post, "#{BASE}/1/up").to_return do |req|
+        record.(req)
+        { status: 200, body: "{}" }
+      end
+      default = Fizzy::DefaultExecutor.new(config: @config, auth_strategy: DescribingAuth.new)
+      c = client(default)
+
+      begin
+        c.post("/1/x.json", body: { "name" => "New" })
+      rescue Fizzy::Error
+        nil
+      end
+      c.get("/1/x.json")
+      c.post_raw("/1/up", body: "abcdef", content_type: "image/png")
+      # Handed straight to the default executor, with values of the
+      # request's own rather than the SDK's defaults.
+      own = { "Accept" => "application/vnd.app+json", "User-Agent" => "app/1.0", "Content-Type" => "image/png" }
+      default.call(Fizzy::ExecutorRequest.new(method: "POST", url: "#{BASE}/1/up", headers: own,
+        body: Fizzy::RequestBody.bytes("abcdef", content_type: "image/png")))
+      default.call(Fizzy::ExecutorRequest.new(method: "GET", url: "#{BASE}/1/x.json", idempotent: true,
+        headers: own.except("Content-Type")))
+
+      ua = Fizzy::Http::USER_AGENT
+      creds = [ [ "Bearer secret-token" ], [ "session_token=auth" ] ]
+      assert_equal [
+        [ :post, "/1/x.json", [ "application/json" ], [ ua ], [ "application/json" ] ] + creds,
+        [ :get, "/1/x.json", [ "application/json" ], [ ua ], [] ] + creds,
+        [ :get, "/1/x.json", [ "application/json" ], [ ua ], [] ] + creds,
+        [ :post, "/1/up", [ "application/json" ], [ ua ], [ "image/png" ] ] + creds,
+        [ :post, "/1/up", [ "application/vnd.app+json" ], [ "app/1.0" ], [ "image/png" ] ] + creds,
+        [ :get, "/1/x.json", [ "application/vnd.app+json" ], [ "app/1.0" ], [] ] + creds
+      ], sent
+    end
+  end
+
   # The default executor reports the URL it sent, so a relative Link resolves
   # against where configure moved the request, not where the SDK asked.
   def test_a_wrapped_default_executor_reports_the_url_configure_moved_the_send_to

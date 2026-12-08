@@ -762,24 +762,35 @@ module Fizzy
       raise
     end
 
-    # The default executor's request headers, authenticated, with each header
-    # the SDK does not own set back to the request's value afterwards (SPEC
+    # The default executor's request headers, authenticated, with the
+    # request's own headers set back over what the auth strategy wrote (SPEC
     # §13 "Order on each request": the caller's headers replace a same-named
-    # header the SDK did not own, the auth strategy's included). Names are
-    # matched case-insensitively and the strategy's spelling dropped, so one
-    # value is sent. Run per attempt, so every retry and the replay after a
-    # refreshed 401 carry it. An owned header (Authorization, Cookie) stays
-    # the strategy's.
+    # one the auth strategy set). Names are matched case-insensitively and the
+    # strategy's spelling dropped, so one value is sent. Run per attempt, so
+    # every retry and the replay after a refreshed 401 carry it. The
+    # credentials (Authorization, Cookie) stay the strategy's, and transport
+    # headers the stack's. Accept, User-Agent and Content-Type describe the
+    # request, and its headers are the whole set of them, so a value the
+    # strategy wrote for one the request does not carry (a Content-Type on a
+    # request without a body) is dropped too.
     def callers_over_auth(base_headers)
       headers = authenticate(base_headers.dup)
+      headers.delete_if { |key, _| DESCRIPTIVE_HEADERS.include?(key.to_s.downcase) }
       base_headers.each do |name, value|
-        unless RequestOptions::OWNED_HEADERS.include?(name.to_s.downcase)
+        unless CREDENTIAL_HEADERS.include?(name.to_s.downcase) || \
+            RequestOptions::TRANSPORT_HEADERS.include?(name.to_s.downcase)
           headers.delete_if { |key, _| key.to_s.casecmp?(name.to_s) }
           headers[name] = value
         end
       end
       headers
     end
+
+    # The owned headers that carry credentials: the auth strategy's to set.
+    CREDENTIAL_HEADERS = %w[authorization cookie].freeze
+
+    # The owned headers that describe the request: the executor request's.
+    DESCRIPTIVE_HEADERS = (RequestOptions::OWNED_HEADERS - CREDENTIAL_HEADERS).freeze
 
     # json_body: a JSON request body's Content-Type is named here rather than
     # left to Faraday's :json middleware, which would add the same value later,
