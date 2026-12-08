@@ -379,6 +379,26 @@ struct HTTPSEnforcementTests {
         try HTTPClient.requireSecureTransport(URL(string: "http://[::1]:3000/boards.json")!)
     }
 
+    @Test("HTTP to a .localhost name is allowed, as in every other SDK (RFC 6761)")
+    func httpDotLocalhostAllowed() throws {
+        try HTTPClient.requireSecureTransport(URL(string: "http://app.fizzy.localhost:3006/boards.json")!)
+        try HTTPClient.requireSecureTransport(URL(string: "http://APP.FIZZY.LOCALHOST/boards.json")!)
+        // The client accepts it as a base URL (a refused one is a precondition trap).
+        let client = FizzyClient(
+            accessToken: "token", userAgent: "test",
+            config: FizzyConfig(baseURL: "http://app.fizzy.localhost:3006"))
+        #expect(client.config.baseURL == "http://app.fizzy.localhost:3006")
+    }
+
+    @Test("HTTP to a name that only contains localhost is rejected")
+    func httpLocalhostLookalikeRejected() {
+        for url in ["http://localhost.example.com/boards.json", "http://notlocalhost/boards.json", "http://fizzy.localhost.evil.test/boards.json"] {
+            #expect(throws: FizzyError.self) {
+                try HTTPClient.requireSecureTransport(URL(string: url)!)
+            }
+        }
+    }
+
     @Test("HTTP non-localhost is rejected")
     func httpNonLocalhostRejected() {
         #expect(throws: FizzyError.self) {

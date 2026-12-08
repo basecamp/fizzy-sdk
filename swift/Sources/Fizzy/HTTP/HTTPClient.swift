@@ -1097,8 +1097,8 @@ package final class HTTPClient: Sendable {
         invoke(hooks)
     }
 
-    /// Ensures the URL uses HTTPS (or localhost, or a listed development
-    /// host, for development).
+    /// Ensures the URL uses HTTPS (or localhost, a `.localhost` name (RFC 6761),
+    /// or a listed development host, for development), as every other SDK does.
     ///
     /// A scheme check only. A listed development host passes it on any port,
     /// but it still has to pass every same-origin check: `perform` runs
@@ -1118,10 +1118,11 @@ package final class HTTPClient: Sendable {
         let scheme = url.scheme?.lowercased()
         if scheme == "https" { return }
         if scheme == "http", let host = url.host?.lowercased(),
-           host == "localhost" || host == "127.0.0.1" || host == "::1" || developmentHosts.contains(host) { return }
+           host == "localhost" || host.hasSuffix(".localhost") || host == "127.0.0.1" || host == "::1"
+            || developmentHosts.contains(host) { return }
         throw FizzyError.usage(
             message: "Fizzy SDK requires HTTPS. Got: \(url.scheme ?? "nil")://\(url.host ?? "")",
-            hint: "Use https:// for the base URL. HTTP is only allowed for localhost and FizzyConfig.developmentHTTPHosts."
+            hint: "Use https:// for the base URL. HTTP is only allowed for localhost (a .localhost name included) and FizzyConfig.developmentHTTPHosts."
         )
     }
 }
