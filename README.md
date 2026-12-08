@@ -105,7 +105,7 @@ HTTP stack beside your app's. The engine comes from one of these:
 | You have | Depend on | Build the client with |
 |---|---|---|
 | A JVM app with no Ktor engine | `fizzy-sdk-cio` | nothing extra: Ktor finds CIO on the classpath |
-| An Android app on OkHttp | `fizzy-sdk` and `io.ktor:ktor-client-okhttp` | `engine = OkHttp.create()`, or `OkHttp.create { preconfigured = ... }` to share the app's connection pool (see below) |
+| An Android app on OkHttp | `fizzy-sdk` and `io.ktor:ktor-client-okhttp` | `engine = OkHttp.create()` (see below before passing `preconfigured`) |
 | A configured Ktor `HttpClient` | `fizzy-sdk` | `httpClient = yourClient` (the SDK doesn't close it) |
 | A request executor | `fizzy-sdk` | `executor = ...`: the executor sends every request, and no engine is needed |
 
@@ -116,15 +116,15 @@ ties. With none there, building the client fails at once with an
 `MagicLinkFlow` built without an engine. With more than one engine on the classpath, set
 `engine` to say which.
 
-A `preconfigured` OkHttp client brings its interceptors, `Authenticator` and `CookieJar`
-along, and they act on every request the SDK sends through that engine: an interceptor
-that adds your app's own credential to every request adds it to the SDK's too, and an
-authenticator can answer a Fizzy 401 with it. Share the connection pool through a client
-built for the SDK (`OkHttpClient.Builder().connectionPool(appClient.connectionPool)`), or
-one whose hooks touch only their own origin.
+Prefer an engine of the SDK's own, `OkHttp.create()`, over `OkHttp.create { preconfigured =
+appClient }`. A `preconfigured` client brings its interceptors, `Authenticator` and
+`CookieJar` along, and they act on every request the SDK sends: an interceptor that adds
+your app's credential to every request adds it to the SDK's too, and an authenticator can
+answer a Fizzy 401 with it. The engine also shares that client's dispatcher and connection
+pool, so closing the engine shuts down the dispatcher your app's client still uses.
 
-An engine or `httpClient` you pass stays yours: `client.close()` leaves it open, so keep
-a reference and close it when you are done with the client.
+An engine or `httpClient` you pass stays yours: `client.close()` leaves it open, so close
+it yourself once you are done with the client.
 
 The JVM artifact is Java 17 bytecode.
 
