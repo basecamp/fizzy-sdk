@@ -111,7 +111,7 @@ export class MagicLinkFlow {
     if (own.developmentHttpHosts !== undefined) {
       own.developmentHttpHosts = Object.freeze([...normalizeDevelopmentHttpHosts(own.developmentHttpHosts)]);
     }
-    assertCredentialBaseUrl(own.baseUrl ?? "https://fizzy.do", normalizeDevelopmentHttpHosts(own.developmentHttpHosts));
+    assertCredentialBaseUrl(own.baseUrl ?? "https://app.fizzy.do", normalizeDevelopmentHttpHosts(own.developmentHttpHosts));
     this.options = Object.freeze(own);
   }
 

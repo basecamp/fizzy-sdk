@@ -261,7 +261,7 @@ export interface DefaultExecutorOptions {
   fetch?: (request: Request) => Promise<Response>;
   /**
    * The API base URL the client is configured with (defaults to
-   * `https://fizzy.do`). A request to another origin is refused, with
+   * `https://app.fizzy.do`). A request to another origin is refused, with
    * `usage`, before it is authenticated or sent; a request to localhost is
    * allowed whatever the base URL, for development. That latitude is
    * localhost's alone: a listed `developmentHttpHosts` host gets none.
@@ -277,7 +277,7 @@ export interface DefaultExecutorOptions {
   developmentHttpHosts?: readonly string[];
 }
 
-const DEFAULT_BASE_URL = "https://fizzy.do";
+const DEFAULT_BASE_URL = "https://app.fizzy.do";
 
 /** A URL's origin, for an error message: never its path or query. */
 function originOf(url: string): string {

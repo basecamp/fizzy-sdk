@@ -46,7 +46,7 @@ abstract class BaseService(
 
     /**
      * Builds the full API URL for a path relative to the account.
-     * E.g., "/boards.json" -> "https://fizzy.do/{accountId}/boards.json"
+     * E.g., "/boards.json" -> "https://app.fizzy.do/{accountId}/boards.json"
      */
     protected fun accountUrl(path: String): String {
         val base = accountClient.parent.config.baseUrl.trimEnd('/')
@@ -67,7 +67,7 @@ abstract class BaseService(
 
     /**
      * Builds the full API URL for account-independent paths.
-     * E.g., "/session.json" -> "https://fizzy.do/session.json"
+     * E.g., "/session.json" -> "https://app.fizzy.do/session.json"
      */
     protected fun rootUrl(path: String): String {
         val base = accountClient.parent.config.baseUrl.trimEnd('/')

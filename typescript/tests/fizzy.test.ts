@@ -994,6 +994,17 @@ describe("client integration", () => {
     expect(scoped.forAccount).toBeDefined();
   });
 
+  it("sends to Fizzy's API origin, https://app.fizzy.do, when no base URL is given", async () => {
+    const seen: string[] = [];
+    const fetch = async (request: Request) => {
+      seen.push(request.url);
+      return new Response("[]", { status: 200, headers: { "Content-Type": "application/json" } });
+    };
+    await createFizzyClient({ accessToken: "token", accountId: "999", fetch }).boards.list();
+    await createFizzyClient({ accessToken: "token", fetch }).forAccount("456").boards.list();
+    expect(seen).toEqual(["https://app.fizzy.do/999/boards.json", "https://app.fizzy.do/456/boards.json"]);
+  });
+
   it("forAccount keeps the configured server, never the default host", async () => {
     const seen: string[] = [];
     const fetch = async (request: Request) => {

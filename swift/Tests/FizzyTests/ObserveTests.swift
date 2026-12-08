@@ -72,7 +72,7 @@ struct ObserveTests {
         func set() { lock.withLock { _value = true } }
     }
 
-    static let boardURL = URL(string: "https://fizzy.do/999/boards/1")!
+    static let boardURL = URL(string: "https://app.fizzy.do/999/boards/1")!
 
     static func collect<T>(_ stream: AsyncThrowingStream<Observed<T>, any Error>) async -> ([Observed<T>], (any Error)?) {
         var emissions: [Observed<T>] = []
@@ -422,7 +422,7 @@ final class RedirectedNotModified: Transport, @unchecked Sendable {
         let id = url.lastPathComponent
         let etag = "\"v\(id)\""
         if request.value(forHTTPHeaderField: "If-None-Match") == etag {
-            let final = id == "2" ? URL(string: "https://fizzy.do/999/boards/moved")! : url
+            let final = id == "2" ? URL(string: "https://app.fizzy.do/999/boards/moved")! : url
             return (Data(), HTTPURLResponse(url: final, statusCode: 304, httpVersion: "HTTP/1.1", headerFields: ["ETag": etag])!)
         }
         return (Data(CachePolicyTests.board(id).utf8), HTTPURLResponse(

@@ -149,6 +149,18 @@ Code storing one in a 32-bit variable needs widening (`int64(x)`, `x.toLong()`,
 `Int(x)`, `i64::from(x)`); a literal needs no change. Ruby's `Integer` was already wide
 enough, and TypeScript's `number` holds every card number below 2^53 exactly.
 
+## Every SDK: the default base URL is `https://app.fizzy.do`
+
+**Behaviour change for clients built without a base URL.** Fizzy serves its API at
+`https://app.fizzy.do`. The SDKs defaulted to `https://fizzy.do`, the marketing site,
+which answers every path with a redirect to `www.fizzy.do`. Every SDK refuses to carry
+credentials across that redirect, so a client on the default reached no API at all. The
+default is now `https://app.fizzy.do` in every SDK and in the magic-link flows, and the
+constants change with it: Go's `DefaultConfig().BaseURL`, Ruby's
+`Fizzy::Config::DEFAULT_BASE_URL`, Swift's `FizzyConfig.defaultBaseURL`, Kotlin's
+`FizzyConfig.DEFAULT_BASE_URL` and Rust's `DEFAULT_BASE_URL`. A client given a base URL
+is unaffected.
+
 ## Every SDK: plain HTTP to listed development hosts
 
 **Additive.** A client can name development hosts that may use plain `http://` the way

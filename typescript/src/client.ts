@@ -195,7 +195,7 @@ export interface FizzyClientOptions {
   accessToken?: TokenProvider;
   /** Authentication strategy (alternative to accessToken for custom auth schemes) */
   auth?: AuthStrategy;
-  /** Base URL override (defaults to https://fizzy.do) */
+  /** Base URL override (defaults to https://app.fizzy.do) */
   baseUrl?: string;
   /** User-Agent header (defaults to fizzy-sdk-ts/VERSION (api:API_VERSION)) */
   userAgent?: string;
@@ -256,7 +256,7 @@ export interface FizzyClientOptions {
 
 export const VERSION = "0.3.0";
 export const API_VERSION = "2026-03-01";
-const DEFAULT_BASE_URL = "https://fizzy.do";
+const DEFAULT_BASE_URL = "https://app.fizzy.do";
 const DEFAULT_USER_AGENT = `fizzy-sdk-ts/${VERSION} (api:${API_VERSION})`;
 
 /**
@@ -280,7 +280,7 @@ const DEFAULT_USER_AGENT = `fizzy-sdk-ts/${VERSION} (api:${API_VERSION})`;
  * The server root a client's accounts hang off: the configured base URL less
  * its trailing slashes and its account segment, or the default base URL when
  * none was configured. The account segment is `accountId` when the client was
- * given one; a client scoped by its base URL alone (`https://fizzy.do/123`)
+ * given one; a client scoped by its base URL alone (`https://app.fizzy.do/123`)
  * names its account in the last path segment, which is a Fizzy account id
  * (all digits) exactly when the base URL is an account's, so that segment is
  * removed too. A base URL with no account (the server root, for identity

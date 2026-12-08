@@ -58,12 +58,12 @@ public struct FizzyConfig: Sendable {
     public static let defaultUserAgent = "fizzy-sdk-swift/\(sdkVersion) (api:\(apiVersion))"
 
     /// Default base URL for the Fizzy API.
-    public static let defaultBaseURL = "https://fizzy.do"
+    public static let defaultBaseURL = "https://app.fizzy.do"
 
     /// Creates a new configuration with the given options.
     ///
     /// - Parameters:
-    ///   - baseURL: API base URL (default: `https://fizzy.do`)
+    ///   - baseURL: API base URL (default: `https://app.fizzy.do`)
     ///   - userAgent: User-Agent header (default: `fizzy-sdk-swift/VERSION (api:API_VERSION)`)
     ///   - enableRetry: Enable automatic retry on 429/503 (default: `true`)
     ///   - enableCache: Enable ETag-based caching (default: `false`)

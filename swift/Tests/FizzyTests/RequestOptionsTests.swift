@@ -17,7 +17,7 @@ struct RequestOptionsTests {
 
     static let boardJSON = """
     {"id": "1", "name": "B", "all_access": true, "created_at": "2026-01-01T00:00:00Z", \
-    "url": "https://fizzy.do/999/boards/1"}
+    "url": "https://app.fizzy.do/999/boards/1"}
     """
     static let board = Data(boardJSON.utf8)
     static let boardList = Data("[\(boardJSON)]".utf8)
@@ -145,7 +145,7 @@ struct RequestOptionsTests {
         let t = Recorder { _, request in
             request.url?.query?.contains("page=2") == true
                 ? Self.ok(Self.boardList)
-                : Self.ok(Self.boardList, headers: ["Link": "<https://fizzy.do/999/boards.json?page=2>; rel=\"next\""])
+                : Self.ok(Self.boardList, headers: ["Link": "<https://app.fizzy.do/999/boards.json?page=2>; rel=\"next\""])
         }
         let result = try await Self.client(t).boards.list(accountId: "999", requestOptions: Self.options)
         #expect(result.count == 2)
@@ -375,8 +375,8 @@ struct RequestOptionsTests {
     @Test func configureChangingTheOriginIsRefusedBeforeSending() async {
         let moves: [(String, @Sendable (inout URLRequest) -> Void)] = [
             ("host", { $0.url = URL(string: "https://evil.example/999/boards/1") }),
-            ("scheme", { $0.url = URL(string: "http://fizzy.do/999/boards/1") }),
-            ("port", { $0.url = URL(string: "https://fizzy.do:8443/999/boards/1") }),
+            ("scheme", { $0.url = URL(string: "http://app.fizzy.do/999/boards/1") }),
+            ("port", { $0.url = URL(string: "https://app.fizzy.do:8443/999/boards/1") }),
             ("nil url", { $0.url = nil }),
         ]
         for (label, move) in moves {
@@ -400,7 +400,7 @@ struct RequestOptionsTests {
     @Test func configureMayChangeEverythingButTheOrigin() async throws {
         let t = Recorder { _, _ in Self.ok() }
         _ = try await Self.client(t).boards.get(accountId: "999", boardId: "1", requestOptions: RequestOptions { request in
-            request.url = URL(string: "https://Fizzy.DO:443/999/boards/1?x=1")
+            request.url = URL(string: "https://App.Fizzy.DO:443/999/boards/1?x=1")
         })
         #expect(t.sent.last?.request.url?.query == "x=1")
     }
@@ -424,7 +424,7 @@ struct RequestOptionsTests {
 
     @Test func configureMovingTheOriginOnAPageIsRefusedBeforeThatPage() async {
         let t = Recorder { _, _ in
-            Self.ok(Self.boardList, headers: ["Link": "<https://fizzy.do/999/boards.json?page=2>; rel=\"next\""])
+            Self.ok(Self.boardList, headers: ["Link": "<https://app.fizzy.do/999/boards.json?page=2>; rel=\"next\""])
         }
         let options = RequestOptions { request in
             if request.url?.query?.contains("page=2") == true {

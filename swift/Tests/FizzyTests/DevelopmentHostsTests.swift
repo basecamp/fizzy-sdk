@@ -257,14 +257,14 @@ struct DevelopmentHostsTests {
         } catch {
             Issue.record("expected the cross-origin refusal, got \(error)")
         }
-        #expect(Self.sent(t) == ["https://fizzy.do/999/boards.json"])
+        #expect(Self.sent(t) == ["https://app.fizzy.do/999/boards.json"])
     }
 
     // MARK: - Redirects
 
     @Test("A redirect to another listed host, or down from https to a listed host, is refused", arguments: [
         (devBase, "http://storage.fizzy.10.0.1.1.nip.io:3006/999/boards.json"),
-        ("https://fizzy.do", "http://fizzy.10.0.1.1.nip.io:3006/999/boards.json"),
+        ("https://app.fizzy.do", "http://fizzy.10.0.1.1.nip.io:3006/999/boards.json"),
     ])
     func redirectToListedHostIsRefused(base: String, location: String) async {
         let t = Recorder { _, _ in (Data(), 302, ["Location": location]) }

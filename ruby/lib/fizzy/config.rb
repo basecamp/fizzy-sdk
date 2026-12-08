@@ -10,7 +10,7 @@ module Fizzy
   #
   # @example Creating config with custom values
   #   config = Fizzy::Config.new(
-  #     base_url: "https://fizzy.do",
+  #     base_url: "https://app.fizzy.do",
   #     timeout: 60,
   #     max_retries: 3
   #   )
@@ -49,7 +49,7 @@ module Fizzy
     private_constant :DEVELOPMENT_HOST
 
     # Default values
-    DEFAULT_BASE_URL = "https://fizzy.do"
+    DEFAULT_BASE_URL = "https://app.fizzy.do"
     DEFAULT_TIMEOUT = 30
     DEFAULT_MAX_RETRIES = 3
     DEFAULT_BASE_DELAY = 1.0

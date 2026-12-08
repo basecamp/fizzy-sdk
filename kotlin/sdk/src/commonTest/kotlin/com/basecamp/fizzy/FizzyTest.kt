@@ -265,7 +265,7 @@ class FizzyTest {
     @Test
     fun testConfigDefaults() {
         val config = FizzyConfig()
-        assertEquals("https://fizzy.do", config.baseUrl)
+        assertEquals("https://app.fizzy.do", config.baseUrl)
         assertTrue(config.userAgent.contains("fizzy-sdk-kotlin"))
         assertFalse(config.enableCache)
         assertTrue(config.enableRetry)

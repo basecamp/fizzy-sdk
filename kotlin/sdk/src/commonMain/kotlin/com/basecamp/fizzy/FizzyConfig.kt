@@ -54,7 +54,7 @@ data class FizzyConfig(
     companion object {
         const val VERSION = "0.3.0"
         const val API_VERSION = "2026-03-01"
-        const val DEFAULT_BASE_URL = "https://fizzy.do"
+        const val DEFAULT_BASE_URL = "https://app.fizzy.do"
         const val DEFAULT_USER_AGENT = "fizzy-sdk-kotlin/$VERSION (api:$API_VERSION)"
         const val DEFAULT_MAX_RETRIES = 3
         const val DEFAULT_MAX_PAGES = 10_000

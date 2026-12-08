@@ -24,7 +24,7 @@ struct CacheOnlyResponseTests {
     static let diagnostic = "edge-miss; key=synthetic"
     static let missBody = Data(#"{"error":"nothing stored for this request"}"#.utf8)
     static let missHeaders = ["Content-Type": "application/json", "X-Cache-Diagnostic": diagnostic]
-    static let target = URL(string: "https://fizzy.do/999/elsewhere.json")!
+    static let target = URL(string: "https://app.fizzy.do/999/elsewhere.json")!
     static let retries504 = RetryConfig(maxAttempts: 3, baseDelayMs: 1, backoff: .constant, retryOn: [504])
 
     /// An HTTP stack that follows a same-origin redirect itself: each send is
@@ -57,7 +57,7 @@ struct CacheOnlyResponseTests {
         let stack = FollowingStack()
         let executor = DefaultExecutor(accessToken: "secret", userAgent: "test-suite", transport: stack)
         let response = try await executor.execute(ExecutorRequest(
-            operation: RedirectTests.listBoards, method: "GET", url: URL(string: "https://fizzy.do/999/boards.json")!,
+            operation: RedirectTests.listBoards, method: "GET", url: URL(string: "https://app.fizzy.do/999/boards.json")!,
             headers: Self.onlyIfCached, idempotent: true, retryPolicy: Self.retries504))
         #expect(stack.sends == 1, "the 504 is not retried, though the policy retries 504")
         #expect(stack.hops.count == 2)

@@ -62,7 +62,7 @@ public final class MagicLinkFlow: @unchecked Sendable {
     /// Creates a MagicLinkFlow.
     ///
     /// - Parameters:
-    ///   - baseURL: The Fizzy base URL (default: `https://fizzy.do`). It must use HTTPS, except on
+    ///   - baseURL: The Fizzy base URL (default: `https://app.fizzy.do`). It must use HTTPS, except on
     ///     localhost or a host named in `developmentHTTPHosts`.
     ///   - userAgent: Required User-Agent identifying your app.
     ///   - developmentHTTPHosts: Bare hosts that may use plain HTTP, as
@@ -94,7 +94,7 @@ public final class MagicLinkFlow: @unchecked Sendable {
     /// that authenticates should do likewise.
     ///
     /// - Parameters:
-    ///   - baseURL: The Fizzy base URL (default: `https://fizzy.do`). It must use HTTPS, except on
+    ///   - baseURL: The Fizzy base URL (default: `https://app.fizzy.do`). It must use HTTPS, except on
     ///     localhost or a host named in `developmentHTTPHosts`; each step throws
     ///     `FizzyError/usage(message:hint:)` otherwise.
     ///   - userAgent: Required User-Agent identifying your app.

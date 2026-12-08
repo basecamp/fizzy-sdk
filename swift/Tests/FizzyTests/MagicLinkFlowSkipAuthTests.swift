@@ -189,7 +189,7 @@ struct MagicLinkFlowSkipAuthTests {
         let auth = CountingAuth(Self.strategy(strategy))
         let executor = DefaultExecutor(auth: auth, userAgent: "test-suite", transport: t)
         let request = ExecutorRequest(
-            operation: Self.read, method: "GET", url: URL(string: "https://fizzy.do/999/boards/1")!,
+            operation: Self.read, method: "GET", url: URL(string: "https://app.fizzy.do/999/boards/1")!,
             headers: ["Cookie": "flow=1"], idempotent: true,
             retryPolicy: RetryConfig(maxAttempts: 2, baseDelayMs: 1, backoff: .constant, retryOn: [503]),
             skipAuth: true)
@@ -212,7 +212,7 @@ struct MagicLinkFlowSkipAuthTests {
         let auth = CountingAuth(Self.strategy("bearer"))
         let executor = DefaultExecutor(auth: auth, userAgent: "test-suite", transport: t)
         let page = ExecutorRequest(
-            operation: Self.read, method: "GET", url: URL(string: "https://fizzy.do/999/boards.json?page=2")!,
+            operation: Self.read, method: "GET", url: URL(string: "https://app.fizzy.do/999/boards.json?page=2")!,
             headers: ["User-Agent": "test-suite"], body: nil, idempotent: true, requestOptions: .init(),
             kind: .page, skipAuth: true)
 
@@ -231,7 +231,7 @@ struct MagicLinkFlowSkipAuthTests {
         let executor = DefaultExecutor(
             accessToken: "secret", userAgent: "test-suite", config: FizzyConfig(enableCache: true), transport: t)
         let request = ExecutorRequest(
-            operation: Self.read, method: "GET", url: URL(string: "https://fizzy.do/999/boards/1")!,
+            operation: Self.read, method: "GET", url: URL(string: "https://app.fizzy.do/999/boards/1")!,
             idempotent: true, skipAuth: true)
 
         _ = try await executor.execute(request)
@@ -244,7 +244,7 @@ struct MagicLinkFlowSkipAuthTests {
     @Test("The flag rides header edits, and a generated call is not marked")
     func flagDefaults() async throws {
         let request = ExecutorRequest(
-            operation: Self.read, method: "GET", url: URL(string: "https://fizzy.do/999/boards/1")!, idempotent: true)
+            operation: Self.read, method: "GET", url: URL(string: "https://app.fizzy.do/999/boards/1")!, idempotent: true)
         #expect(request.skipAuth == false)
         #expect(request.skippingAuth().settingHeader("Cookie", "a=1").skipAuth)
 

@@ -11,7 +11,7 @@ struct FizzyConfigTests {
     @Test("Default config values")
     func defaultConfig() {
         let config = FizzyConfig()
-        #expect(config.baseURL == "https://fizzy.do")
+        #expect(config.baseURL == "https://app.fizzy.do")
         #expect(config.enableRetry == true)
         #expect(config.enableCache == false)
         #expect(config.maxPages == 10_000)
@@ -26,8 +26,8 @@ struct FizzyConfigTests {
 
     @Test("Base URL strips trailing slash")
     func trailingSlash() {
-        let config = FizzyConfig(baseURL: "https://fizzy.do/")
-        #expect(config.baseURL == "https://fizzy.do")
+        let config = FizzyConfig(baseURL: "https://app.fizzy.do/")
+        #expect(config.baseURL == "https://app.fizzy.do")
     }
 }
 
@@ -139,9 +139,9 @@ struct FizzyErrorTests {
 struct PaginationTests {
     @Test("Parse next link")
     func parseNextLinkHeader() {
-        let header = "<https://fizzy.do/boards?page=2>; rel=\"next\", <https://fizzy.do/boards?page=5>; rel=\"last\""
+        let header = "<https://app.fizzy.do/boards?page=2>; rel=\"next\", <https://app.fizzy.do/boards?page=5>; rel=\"last\""
         let next = parseNextLink(header)
-        #expect(next == "https://fizzy.do/boards?page=2")
+        #expect(next == "https://app.fizzy.do/boards?page=2")
     }
 
     @Test("Parse next link nil for empty")
@@ -152,9 +152,9 @@ struct PaginationTests {
 
     @Test("Same origin check")
     func sameOriginCheck() {
-        #expect(isSameOrigin("https://fizzy.do/a", "https://fizzy.do/b") == true)
-        #expect(isSameOrigin("https://fizzy.do/a", "https://evil.com/b") == false)
-        #expect(isSameOrigin("https://fizzy.do:443/a", "https://fizzy.do/b") == true)
+        #expect(isSameOrigin("https://app.fizzy.do/a", "https://app.fizzy.do/b") == true)
+        #expect(isSameOrigin("https://app.fizzy.do/a", "https://evil.com/b") == false)
+        #expect(isSameOrigin("https://app.fizzy.do:443/a", "https://app.fizzy.do/b") == true)
     }
 
     @Test("ListResult as collection")
@@ -190,7 +190,7 @@ struct CookieAuthTests {
     @Test("Sets Cookie header")
     func setsCookieHeader() async throws {
         let auth = CookieAuth(sessionToken: "abc123")
-        var request = URLRequest(url: URL(string: "https://fizzy.do/boards.json")!)
+        var request = URLRequest(url: URL(string: "https://app.fizzy.do/boards.json")!)
         try await auth.authenticate(&request)
         #expect(request.value(forHTTPHeaderField: "Cookie") == "session_token=abc123")
     }
@@ -222,7 +222,7 @@ struct GeneratedServicePathTests {
         let client = FizzyClient(
             tokenProvider: StaticTokenProvider("token"),
             userAgent: "test/1.0",
-            config: FizzyConfig(baseURL: "https://fizzy.do"),
+            config: FizzyConfig(baseURL: "https://app.fizzy.do"),
             transport: transport
         )
 
@@ -237,7 +237,7 @@ struct GeneratedServicePathTests {
         let client = FizzyClient(
             tokenProvider: StaticTokenProvider("token"),
             userAgent: "test/1.0",
-            config: FizzyConfig(baseURL: "https://fizzy.do"),
+            config: FizzyConfig(baseURL: "https://app.fizzy.do"),
             transport: transport
         )
 
@@ -282,9 +282,9 @@ struct ETagCacheTests {
     @Test("Store and retrieve")
     func storeAndRetrieve() {
         let cache = ETagCache(maxEntries: 10)
-        cache.store(key: "https://fizzy.do/boards.json", data: Data("test".utf8), etag: "abc")
-        #expect(cache.etag(for: "https://fizzy.do/boards.json") == "abc")
-        #expect(cache.data(for: "https://fizzy.do/boards.json") == Data("test".utf8))
+        cache.store(key: "https://app.fizzy.do/boards.json", data: Data("test".utf8), etag: "abc")
+        #expect(cache.etag(for: "https://app.fizzy.do/boards.json") == "abc")
+        #expect(cache.data(for: "https://app.fizzy.do/boards.json") == Data("test".utf8))
     }
 
     @Test("FIFO eviction")
@@ -351,7 +351,7 @@ struct BearerAuthTests {
     @Test("Sets Authorization header")
     func setsAuthHeader() async throws {
         let auth = BearerAuth(tokenProvider: StaticTokenProvider("tok123"))
-        var request = URLRequest(url: URL(string: "https://fizzy.do/boards.json")!)
+        var request = URLRequest(url: URL(string: "https://app.fizzy.do/boards.json")!)
         try await auth.authenticate(&request)
         #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer tok123")
     }
@@ -361,7 +361,7 @@ struct BearerAuthTests {
 struct HTTPSEnforcementTests {
     @Test("HTTPS URLs are allowed")
     func httpsAllowed() throws {
-        try HTTPClient.requireSecureTransport(URL(string: "https://fizzy.do/boards.json")!)
+        try HTTPClient.requireSecureTransport(URL(string: "https://app.fizzy.do/boards.json")!)
     }
 
     @Test("HTTP localhost is allowed")
