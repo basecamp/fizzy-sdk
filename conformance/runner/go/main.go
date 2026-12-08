@@ -382,13 +382,22 @@ func paramStr(v any) string {
 	}
 }
 
-// expandPath replaces {param} placeholders in a path template with values from pathParams.
+// expandPath replaces {param} placeholders in a path template with values from
+// pathParams, each escaped as one path segment, as the SDK sends it.
 func expandPath(tmpl string, params map[string]any) string {
 	result := tmpl
 	for k, v := range params {
-		result = strings.ReplaceAll(result, "{"+k+"}", paramStr(v))
+		result = strings.ReplaceAll(result, "{"+k+"}", url.PathEscape(paramStr(v)))
 	}
 	return result
+}
+
+// sentPath is the request's path as it went over the wire, escapes intact:
+// the request target without its query. r.URL.Path is decoded, so it cannot
+// tell /boards/a%2Fb from /boards/a/b.
+func sentPath(r *http.Request) string {
+	path, _, _ := strings.Cut(r.RequestURI, "?")
+	return path
 }
 
 // hasDelayAssertions returns true if the test has any delayBetweenRequests assertions.
@@ -501,7 +510,7 @@ func runTest(tc TestCase) (*ExecResult, []RequestRecord) {
 		*into = append(*into, RequestRecord{
 			Time:     time.Now(),
 			Method:   r.Method,
-			Path:     r.URL.Path,
+			Path:     sentPath(r),
 			RawQuery: r.URL.RawQuery,
 			Body:     body,
 			Header:   r.Header.Clone(),
@@ -669,11 +678,12 @@ func executeOperation(tc TestCase, serverURL string) *ExecResult {
 		return result
 	}
 
-	// A request-options case goes through the operation's generated method, so
-	// the probe proves the options reach the wire from the entry point an app
-	// calls, not only from the raw verbs. A walk stays on GetAll: the
-	// generated List methods read one page.
-	if call, ok := generatedCalls[tc.Operation]; ok && tc.RequestOptions != nil && !needsWalk(tc) {
+	// An operation with a generated dispatch goes through its generated
+	// method, so a request-options probe proves the options reach the wire
+	// from the entry point an app calls, and a path case proves the method
+	// builds (and escapes) its own path, not only the raw verbs. A walk stays
+	// on GetAll: the generated List methods read one page.
+	if call, ok := generatedCalls[tc.Operation]; ok && !needsWalk(tc) {
 		return executeGenerated(ctx, client, tc, accountID, call)
 	}
 
@@ -692,7 +702,7 @@ func executeList(ctx context.Context, client *fizzy.Client, tc TestCase, path st
 		// Use GetAll to exercise pagination
 		if accountID != "" {
 			account := client.ForAccount(accountID)
-			cleanPath := strings.TrimPrefix(path, "/"+accountID)
+			cleanPath := strings.TrimPrefix(path, "/"+url.PathEscape(accountID))
 			items, err := account.GetAll(ctx, cleanPath)
 			if err != nil {
 				return &ExecResult{err: err}
@@ -709,7 +719,7 @@ func executeList(ctx context.Context, client *fizzy.Client, tc TestCase, path st
 	// No pagination — use single GET to get the response for statusCode assertions
 	if accountID != "" {
 		account := client.ForAccount(accountID)
-		cleanPath := strings.TrimPrefix(path, "/"+accountID)
+		cleanPath := strings.TrimPrefix(path, "/"+url.PathEscape(accountID))
 		resp, err := account.Get(ctx, cleanPath)
 		return &ExecResult{resp: resp, err: err}
 	}
@@ -1077,7 +1087,7 @@ func executeSingle(ctx context.Context, client *fizzy.Client, tc TestCase, path 
 
 	if accountID != "" {
 		account := client.ForAccount(accountID)
-		cleanPath := strings.TrimPrefix(path, "/"+accountID)
+		cleanPath := strings.TrimPrefix(path, "/"+url.PathEscape(accountID))
 
 		switch tc.Method {
 		case "GET":

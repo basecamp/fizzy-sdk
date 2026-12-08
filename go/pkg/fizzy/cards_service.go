@@ -3,20 +3,27 @@ package fizzy
 
 import (
 	"context"
-	"fmt"
 
 	"github.com/basecamp/fizzy-sdk/go/pkg/generated"
 )
 
 // Assign performs the Assign operation on a card.
 func (s *CardsService) Assign(ctx context.Context, cardNumber string, req *generated.AssignCardRequest) (*Response, error) {
-	resp, err := s.client.Post(withOperation(ctx, "AssignCard"), fmt.Sprintf("/cards/%s/assignments.json", cardNumber), req)
+	path, err := renderPath("AssignCard", "/cards/%s/assignments.json", cardNumber)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := s.client.Post(withOperation(ctx, "AssignCard"), path, req)
 	return resp, err
 }
 
 // Close performs the Close operation on a card.
 func (s *CardsService) Close(ctx context.Context, cardNumber string) (*Response, error) {
-	resp, err := s.client.Post(WithIdempotent(withOperation(ctx, "CloseCard")), fmt.Sprintf("/cards/%s/closure.json", cardNumber), nil)
+	path, err := renderPath("CloseCard", "/cards/%s/closure.json", cardNumber)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := s.client.Post(WithIdempotent(withOperation(ctx, "CloseCard")), path, nil)
 	return resp, err
 }
 
@@ -35,17 +42,29 @@ func (s *CardsService) Create(ctx context.Context, req *generated.CreateCardRequ
 
 // Delete deletes a card.
 func (s *CardsService) Delete(ctx context.Context, cardNumber string) (*Response, error) {
-	return s.client.Delete(withOperation(ctx, "DeleteCard"), fmt.Sprintf("/cards/%s", cardNumber))
+	path, err := renderPath("DeleteCard", "/cards/%s", cardNumber)
+	if err != nil {
+		return nil, err
+	}
+	return s.client.Delete(withOperation(ctx, "DeleteCard"), path)
 }
 
 // DeleteImage deletes an image.
 func (s *CardsService) DeleteImage(ctx context.Context, cardNumber string) (*Response, error) {
-	return s.client.Delete(withOperation(ctx, "DeleteCardImage"), fmt.Sprintf("/cards/%s/image.json", cardNumber))
+	path, err := renderPath("DeleteCardImage", "/cards/%s/image.json", cardNumber)
+	if err != nil {
+		return nil, err
+	}
+	return s.client.Delete(withOperation(ctx, "DeleteCardImage"), path)
 }
 
 // Get returns a card.
 func (s *CardsService) Get(ctx context.Context, cardNumber string) (*generated.Card, *Response, error) {
-	resp, err := s.client.Get(withOperation(ctx, "GetCard"), fmt.Sprintf("/cards/%s", cardNumber))
+	path, err := renderPath("GetCard", "/cards/%s", cardNumber)
+	if err != nil {
+		return nil, nil, err
+	}
+	resp, err := s.client.Get(withOperation(ctx, "GetCard"), path)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -58,7 +77,11 @@ func (s *CardsService) Get(ctx context.Context, cardNumber string) (*generated.C
 
 // Gold performs the Gold operation on a card.
 func (s *CardsService) Gold(ctx context.Context, cardNumber string) (*Response, error) {
-	resp, err := s.client.Post(WithIdempotent(withOperation(ctx, "GoldCard")), fmt.Sprintf("/cards/%s/goldness.json", cardNumber), nil)
+	path, err := renderPath("GoldCard", "/cards/%s/goldness.json", cardNumber)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := s.client.Post(WithIdempotent(withOperation(ctx, "GoldCard")), path, nil)
 	return resp, err
 }
 
@@ -139,7 +162,10 @@ func (s *CardsService) ListPage(ctx context.Context, path string, continuation s
 // ListColumnCards returns cards.
 func (s *CardsService) ListColumnCards(ctx context.Context, boardID string, columnID string, path string) ([]generated.Card, *Response, error) {
 	if path == "" {
-		path = fmt.Sprintf("/boards/%s/columns/%s/cards.json", boardID, columnID)
+		var err error
+		if path, err = renderPath("ListColumnCards", "/boards/%s/columns/%s/cards.json", boardID, columnID); err != nil {
+			return nil, nil, err
+		}
 	}
 	resp, err := s.client.Get(withOperation(ctx, "ListColumnCards"), path)
 	if err != nil {
@@ -175,18 +201,30 @@ func (s *CardsService) ListColumnCardsPage(ctx context.Context, boardID string, 
 
 // MarkRead performs the MarkRead operation on a card.
 func (s *CardsService) MarkRead(ctx context.Context, cardNumber string) (*Response, error) {
-	resp, err := s.client.Post(WithIdempotent(withOperation(ctx, "MarkCardRead")), fmt.Sprintf("/cards/%s/reading.json", cardNumber), nil)
+	path, err := renderPath("MarkCardRead", "/cards/%s/reading.json", cardNumber)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := s.client.Post(WithIdempotent(withOperation(ctx, "MarkCardRead")), path, nil)
 	return resp, err
 }
 
 // MarkUnread performs the MarkUnread operation on a card.
 func (s *CardsService) MarkUnread(ctx context.Context, cardNumber string) (*Response, error) {
-	return s.client.Delete(withOperation(ctx, "MarkCardUnread"), fmt.Sprintf("/cards/%s/reading.json", cardNumber))
+	path, err := renderPath("MarkCardUnread", "/cards/%s/reading.json", cardNumber)
+	if err != nil {
+		return nil, err
+	}
+	return s.client.Delete(withOperation(ctx, "MarkCardUnread"), path)
 }
 
 // Move performs the Move operation on a card.
 func (s *CardsService) Move(ctx context.Context, cardNumber string, req *generated.MoveCardRequest) (*generated.Card, *Response, error) {
-	resp, err := s.client.Patch(withOperation(ctx, "MoveCard"), fmt.Sprintf("/cards/%s/board.json", cardNumber), req)
+	path, err := renderPath("MoveCard", "/cards/%s/board.json", cardNumber)
+	if err != nil {
+		return nil, nil, err
+	}
+	resp, err := s.client.Patch(withOperation(ctx, "MoveCard"), path, req)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -199,68 +237,116 @@ func (s *CardsService) Move(ctx context.Context, cardNumber string, req *generat
 
 // Pin performs the Pin operation on a card.
 func (s *CardsService) Pin(ctx context.Context, cardNumber string) (*Response, error) {
-	resp, err := s.client.Post(WithIdempotent(withOperation(ctx, "PinCard")), fmt.Sprintf("/cards/%s/pin.json", cardNumber), nil)
+	path, err := renderPath("PinCard", "/cards/%s/pin.json", cardNumber)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := s.client.Post(WithIdempotent(withOperation(ctx, "PinCard")), path, nil)
 	return resp, err
 }
 
 // Postpone performs the Postpone operation on a card.
 func (s *CardsService) Postpone(ctx context.Context, cardNumber string) (*Response, error) {
-	resp, err := s.client.Post(withOperation(ctx, "PostponeCard"), fmt.Sprintf("/cards/%s/not_now.json", cardNumber), nil)
+	path, err := renderPath("PostponeCard", "/cards/%s/not_now.json", cardNumber)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := s.client.Post(withOperation(ctx, "PostponeCard"), path, nil)
 	return resp, err
 }
 
 // Publish performs the Publish operation on a card.
 func (s *CardsService) Publish(ctx context.Context, cardNumber string) (*Response, error) {
-	resp, err := s.client.Post(withOperation(ctx, "PublishCard"), fmt.Sprintf("/cards/%s/publish.json", cardNumber), nil)
+	path, err := renderPath("PublishCard", "/cards/%s/publish.json", cardNumber)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := s.client.Post(withOperation(ctx, "PublishCard"), path, nil)
 	return resp, err
 }
 
 // Reopen performs the Reopen operation on a card.
 func (s *CardsService) Reopen(ctx context.Context, cardNumber string) (*Response, error) {
-	return s.client.Delete(withOperation(ctx, "ReopenCard"), fmt.Sprintf("/cards/%s/closure.json", cardNumber))
+	path, err := renderPath("ReopenCard", "/cards/%s/closure.json", cardNumber)
+	if err != nil {
+		return nil, err
+	}
+	return s.client.Delete(withOperation(ctx, "ReopenCard"), path)
 }
 
 // SelfAssign performs the SelfAssign operation on a card.
 func (s *CardsService) SelfAssign(ctx context.Context, cardNumber string) (*Response, error) {
-	resp, err := s.client.Post(withOperation(ctx, "SelfAssignCard"), fmt.Sprintf("/cards/%s/self_assignment.json", cardNumber), nil)
+	path, err := renderPath("SelfAssignCard", "/cards/%s/self_assignment.json", cardNumber)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := s.client.Post(withOperation(ctx, "SelfAssignCard"), path, nil)
 	return resp, err
 }
 
 // Tag performs the Tag operation on a card.
 func (s *CardsService) Tag(ctx context.Context, cardNumber string, req *generated.TagCardRequest) (*Response, error) {
-	resp, err := s.client.Post(withOperation(ctx, "TagCard"), fmt.Sprintf("/cards/%s/taggings.json", cardNumber), req)
+	path, err := renderPath("TagCard", "/cards/%s/taggings.json", cardNumber)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := s.client.Post(withOperation(ctx, "TagCard"), path, req)
 	return resp, err
 }
 
 // Triage performs the Triage operation on a card.
 func (s *CardsService) Triage(ctx context.Context, cardNumber string, req *generated.TriageCardRequest) (*Response, error) {
-	resp, err := s.client.Post(withOperation(ctx, "TriageCard"), fmt.Sprintf("/cards/%s/triage.json", cardNumber), req)
+	path, err := renderPath("TriageCard", "/cards/%s/triage.json", cardNumber)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := s.client.Post(withOperation(ctx, "TriageCard"), path, req)
 	return resp, err
 }
 
 // UnTriage performs the UnTriage operation on a card.
 func (s *CardsService) UnTriage(ctx context.Context, cardNumber string) (*Response, error) {
-	return s.client.Delete(WithNoRetry(withOperation(ctx, "UnTriageCard")), fmt.Sprintf("/cards/%s/triage.json", cardNumber))
+	path, err := renderPath("UnTriageCard", "/cards/%s/triage.json", cardNumber)
+	if err != nil {
+		return nil, err
+	}
+	return s.client.Delete(WithNoRetry(withOperation(ctx, "UnTriageCard")), path)
 }
 
 // Ungold performs the Ungold operation on a card.
 func (s *CardsService) Ungold(ctx context.Context, cardNumber string) (*Response, error) {
-	return s.client.Delete(withOperation(ctx, "UngoldCard"), fmt.Sprintf("/cards/%s/goldness.json", cardNumber))
+	path, err := renderPath("UngoldCard", "/cards/%s/goldness.json", cardNumber)
+	if err != nil {
+		return nil, err
+	}
+	return s.client.Delete(withOperation(ctx, "UngoldCard"), path)
 }
 
 // Unpin performs the Unpin operation on a card.
 func (s *CardsService) Unpin(ctx context.Context, cardNumber string) (*Response, error) {
-	return s.client.Delete(WithNoRetry(withOperation(ctx, "UnpinCard")), fmt.Sprintf("/cards/%s/pin.json", cardNumber))
+	path, err := renderPath("UnpinCard", "/cards/%s/pin.json", cardNumber)
+	if err != nil {
+		return nil, err
+	}
+	return s.client.Delete(WithNoRetry(withOperation(ctx, "UnpinCard")), path)
 }
 
 // Unwatch performs the Unwatch operation on a card.
 func (s *CardsService) Unwatch(ctx context.Context, cardNumber string) (*Response, error) {
-	return s.client.Delete(withOperation(ctx, "UnwatchCard"), fmt.Sprintf("/cards/%s/watch.json", cardNumber))
+	path, err := renderPath("UnwatchCard", "/cards/%s/watch.json", cardNumber)
+	if err != nil {
+		return nil, err
+	}
+	return s.client.Delete(withOperation(ctx, "UnwatchCard"), path)
 }
 
 // Update updates a card.
 func (s *CardsService) Update(ctx context.Context, cardNumber string, req *generated.UpdateCardRequest) (*generated.Card, *Response, error) {
-	resp, err := s.client.Patch(withOperation(ctx, "UpdateCard"), fmt.Sprintf("/cards/%s", cardNumber), req)
+	path, err := renderPath("UpdateCard", "/cards/%s", cardNumber)
+	if err != nil {
+		return nil, nil, err
+	}
+	resp, err := s.client.Patch(withOperation(ctx, "UpdateCard"), path, req)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -273,6 +359,10 @@ func (s *CardsService) Update(ctx context.Context, cardNumber string, req *gener
 
 // Watch performs the Watch operation on a card.
 func (s *CardsService) Watch(ctx context.Context, cardNumber string) (*Response, error) {
-	resp, err := s.client.Post(WithIdempotent(withOperation(ctx, "WatchCard")), fmt.Sprintf("/cards/%s/watch.json", cardNumber), nil)
+	path, err := renderPath("WatchCard", "/cards/%s/watch.json", cardNumber)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := s.client.Post(WithIdempotent(withOperation(ctx, "WatchCard")), path, nil)
 	return resp, err
 }

@@ -35,6 +35,7 @@ import {
 } from "./cache/cache-policy.js";
 import type { Page } from "./pagination.js";
 import { CONTINUED_OPERATION, MAX_PAGES } from "./services/base.js";
+import { pathParam, pathSerializerFor } from "./path-params.js";
 import {
   applyRequestOptions,
   bindRequestOptions,
@@ -294,7 +295,7 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
 
   // Resolve base URL: if accountId provided, scope to that account
   const baseUrl = baseUrlOption ??
-    (accountId ? `${DEFAULT_BASE_URL}/${accountId}` : DEFAULT_BASE_URL);
+    (accountId !== undefined ? `${DEFAULT_BASE_URL}/${pathParam("accountId", accountId)}` : DEFAULT_BASE_URL);
 
   // Validate auth options: exactly one of auth or accessToken must be provided
   if (auth && accessToken) {
@@ -331,6 +332,7 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
     // (no credential), and the hooks see one attempt per execute.
     client = createClient<WirePaths>({
       baseUrl,
+      pathSerializer: pathSerializerFor(baseUrl),
       // A falsy rejection is boxed past openapi-fetch, which rethrows only a
       // truthy one, and unboxed by the client's methods (unboxFalsyRejections).
       fetch: (request: Request) =>
@@ -411,7 +413,7 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
       }
     };
     const sendWithOptions = (request: Request): Promise<Response> => sendThroughStore(request, requestOptionsFor(request));
-    client = createClient<WirePaths>({ baseUrl, fetch: sendWithOptions });
+    client = createClient<WirePaths>({ baseUrl, fetch: sendWithOptions, pathSerializer: pathSerializerFor(baseUrl) });
     tallySettledGets(client);
     if (store) markRawCallerHeaders(client);
 
@@ -467,7 +469,7 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
         ...options,
         accountId: newAccountId,
         // The same deployment: a self-hosted or staging client stays on its origin.
-        baseUrl: `${baseUrlOption ? new URL(baseUrl).origin : DEFAULT_BASE_URL}/${newAccountId}`,
+        baseUrl: `${baseUrlOption ? new URL(baseUrl).origin : DEFAULT_BASE_URL}/${pathParam("accountId", newAccountId)}`,
       });
     },
     writable: false,

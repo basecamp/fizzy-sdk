@@ -709,18 +709,13 @@ impl Client {
         })
     }
 
-    /// A client scoped to one account. The id is checked for shape here — it goes into
-    /// every path as one segment — and against Fizzy on the first call.
+    /// A client scoped to one account. The id goes into every path as one segment,
+    /// percent-encoded as any path parameter is, so only the values no encoding can keep
+    /// in one segment are refused here: empty, `.` and `..`. Fizzy checks the rest on
+    /// the first call.
     pub fn for_account(&self, account_id: impl Into<String>) -> Result<AccountClient, Error> {
         let account_id = account_id.into();
-        if account_id.is_empty()
-            || account_id == "."
-            || account_id == ".."
-            || account_id.contains(['/', '?', '#', '%'])
-            || account_id
-                .chars()
-                .any(|c| c.is_whitespace() || c.is_control())
-        {
+        if account_id.is_empty() || account_id == "." || account_id == ".." {
             return Err(Error::usage(format!("invalid account id {account_id:?}")));
         }
         Ok(AccountClient {
@@ -2618,6 +2613,9 @@ mod tests {
         let client = client_over(http);
         assert!(client.for_account("999").is_ok());
         assert!(client.for_account("").is_err());
-        assert!(client.for_account("a/b").is_err());
+        assert!(client.for_account(".").is_err());
+        assert!(client.for_account("..").is_err());
+        // Anything else is escaped into its segment rather than refused.
+        assert!(client.for_account("a/b").is_ok());
     }
 }

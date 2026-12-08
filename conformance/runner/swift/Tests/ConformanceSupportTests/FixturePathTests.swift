@@ -28,6 +28,13 @@ struct FixturePathTests {
                 == .unsubstituted("boardId"))
     }
 
+    @Test("Each value is escaped as one segment")
+    func valuesAreEscaped() {
+        #expect(
+            renderFixturePath("/{accountId}/boards/{boardId}", ["accountId": "9/9 x", "boardId": "1/c?x#y%z"])
+                == .rendered("/9%2F9%20x/boards/1%2Fc%3Fx%23y%25z"))
+    }
+
     @Test("Extra parameters are ignored")
     func extraParametersIgnored() {
         #expect(

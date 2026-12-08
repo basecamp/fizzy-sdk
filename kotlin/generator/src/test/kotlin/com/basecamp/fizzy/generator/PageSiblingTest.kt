@@ -92,7 +92,7 @@ class PageSiblingTest {
         val sibling = out.substringAfter("override suspend fun searchPage(")
         assertFalse("maxItems" in sibling, out)
         // The continuation's path check compares with the path the path parameter builds.
-        assertTrue("return requestPage(info, continuation, accountUrl(\"/boards/\${boardId}/widgets.json\"), requestOptions, {" in sibling, out)
+        assertTrue("return requestPage(info, continuation, accountUrl(\"/boards/\${pathParam(boardId)}/widgets.json\"), requestOptions, {" in sibling, out)
         // The missing-q refusal sits inside the first-request lambda, which requestPage runs only
         // without a continuation, and comes before the request.
         val firstRequest = sibling.substringAfter("return requestPage(").substringBefore("}) { body ->")
@@ -101,7 +101,7 @@ class PageSiblingTest {
         assertTrue("throw FizzyException.Usage(" in firstRequest, out)
         assertTrue(check < firstRequest.indexOf("httpGet("), out)
         // The first-page request interpolates the path parameter, as the walk's does.
-        assertTrue("httpGet(\"/boards/\${boardId}/widgets.json\" + qs, operationName = info.operation)" in sibling, out)
+        assertTrue("httpGet(\"/boards/\${pathParam(boardId)}/widgets.json\" + qs, operationName = info.operation)" in sibling, out)
         assertFalse("/boards/{boardId}" in sibling, out)
     }
 

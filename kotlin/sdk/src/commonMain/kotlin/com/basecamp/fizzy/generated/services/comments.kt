@@ -103,7 +103,7 @@ class CommentsService(client: AccountClient) : BaseService(client), CommentsApi 
             resourceId = cardNumber,
         )
         return requestPaginated(info, options, requestOptions, {
-            httpGet("/cards/${cardNumber}/comments.json", operationName = info.operation)
+            httpGet("/cards/${pathParam(cardNumber)}/comments.json", operationName = info.operation)
         }) { body ->
             json.decodeFromString<List<Comment>>(body)
         }
@@ -132,8 +132,8 @@ class CommentsService(client: AccountClient) : BaseService(client), CommentsApi 
             boardId = null,
             resourceId = cardNumber,
         )
-        return requestPage(info, continuation, accountUrl("/cards/${cardNumber}/comments.json"), requestOptions, {
-            httpGet("/cards/${cardNumber}/comments.json", operationName = info.operation)
+        return requestPage(info, continuation, accountUrl("/cards/${pathParam(cardNumber)}/comments.json"), requestOptions, {
+            httpGet("/cards/${pathParam(cardNumber)}/comments.json", operationName = info.operation)
         }) { body ->
             json.decodeFromString<List<Comment>>(body)
         }
@@ -155,7 +155,7 @@ class CommentsService(client: AccountClient) : BaseService(client), CommentsApi 
             resourceId = cardNumber,
         )
         return request(info, requestOptions, {
-            httpPost("/cards/${cardNumber}/comments.json", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
+            httpPost("/cards/${pathParam(cardNumber)}/comments.json", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
                 put("body", kotlinx.serialization.json.JsonPrimitive(body.body))
                 body.createdAt?.let { put("created_at", kotlinx.serialization.json.JsonPrimitive(it)) }
             }), operationName = info.operation)
@@ -180,7 +180,7 @@ class CommentsService(client: AccountClient) : BaseService(client), CommentsApi 
             resourceId = cardNumber,
         )
         return request(info, requestOptions, {
-            httpGet("/cards/${cardNumber}/comments/${commentId}", operationName = info.operation)
+            httpGet("/cards/${pathParam(cardNumber)}/comments/${pathParam(commentId)}", operationName = info.operation)
         }) { body ->
             json.decodeFromString<Comment>(body)
         }
@@ -203,7 +203,7 @@ class CommentsService(client: AccountClient) : BaseService(client), CommentsApi 
             resourceId = cardNumber,
         )
         return request(info, requestOptions, {
-            httpPatch("/cards/${cardNumber}/comments/${commentId}", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
+            httpPatch("/cards/${pathParam(cardNumber)}/comments/${pathParam(commentId)}", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
                 put("body", kotlinx.serialization.json.JsonPrimitive(body.body))
             }), operationName = info.operation)
         }) { body ->
@@ -227,7 +227,7 @@ class CommentsService(client: AccountClient) : BaseService(client), CommentsApi 
             resourceId = cardNumber,
         )
         request(info, requestOptions, {
-            httpDelete("/cards/${cardNumber}/comments/${commentId}", operationName = info.operation)
+            httpDelete("/cards/${pathParam(cardNumber)}/comments/${pathParam(commentId)}", operationName = info.operation)
         }) { Unit }
     }
 }

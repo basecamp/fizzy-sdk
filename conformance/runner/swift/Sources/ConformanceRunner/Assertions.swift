@@ -118,10 +118,7 @@ func evaluateAssertions(
         guard let target = mock.linkHeader.flatMap(nextLinkTarget) else { continue }
         let follower = captured[i + 1]
         let resolved = URL(string: target, relativeTo: captured[i].request.url)
-        let wanted = resolved.map { url -> String in
-            guard let query = url.query, !query.isEmpty else { return url.path }
-            return "\(url.path)?\(query)"
-        } ?? target
+        let wanted = resolved.map(sentPathAndQuery) ?? target
         if follower.pathAndQuery != wanted {
             return .fail("Response \(i) advertised rel=\"next\" \(target), so request \(i + 1) must fetch \(wanted), got \(follower.pathAndQuery)")
         }
