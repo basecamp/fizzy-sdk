@@ -283,6 +283,13 @@ public struct RequestBody: Sendable {
 /// operations to your own runtime) and hand the wrapper to
 /// `FizzyClient/init(executor:userAgent:config:hooks:)`.
 ///
+/// It authenticates only requests on `FizzyConfig/baseURL`'s origin, or on
+/// loopback (for local servers and the shipped conformance suite); a request
+/// for any other origin is `FizzyError/usage(message:hint:)` before a
+/// credential is fetched. Its ETag cache steps aside for a request whose
+/// headers carry `Authorization`, `Cookie`, `If-None-Match` or
+/// `If-Modified-Since`.
+///
 /// A client on a wrapped default executor treats it as an app executor: it
 /// fires request hooks once per `execute` and refuses `configure`. Pass
 /// `hooks` here to also observe the default stack's own attempts and retries.

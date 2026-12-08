@@ -103,6 +103,7 @@ package final class HTTPClient: Sendable {
     /// `DefaultExecutor/execute(_:)` runs, and what a client with no executor
     /// runs.
     package func perform(_ request: ExecutorRequest) async throws -> (Data, HTTPURLResponse) {
+        try refuseOffOrigin(request.url)
         let url = request.url.absoluteString
         switch request.kind {
         case .page:
@@ -186,14 +187,14 @@ package final class HTTPClient: Sendable {
         return error
     }
 
-    /// The entries of an executor request's headers whose names the caller
-    /// set, compared case-insensitively, with the request's values.
-    static func callerHeaders(
-        in headers: [String: String], named names: Dictionary<String, String>.Keys
-    ) -> [String: String] {
-        headers.filter { header in
-            names.contains { $0.caseInsensitiveCompare(header.key) == .orderedSame }
-        }
+    /// Headers that name who is asking or what the caller already holds:
+    /// none of them is the SDK's on a request the ETag cache answers.
+    static let identityAndValidatorHeaders: Set<String> = ["authorization", "cookie", "if-none-match", "if-modified-since"]
+
+    /// Whether an executor request's headers carry one of those, its name
+    /// compared case-insensitively.
+    static func carriesIdentityOrValidator(_ headers: [String: String]?) -> Bool {
+        headers?.keys.contains { identityAndValidatorHeaders.contains($0.lowercased()) } ?? false
     }
 
     /// Sets each header on the request, replacing any same-named value.
@@ -257,7 +258,13 @@ package final class HTTPClient: Sendable {
         // body and page headers restored all come from it. The cache takes
         // part only in a plain call: with a caller header or `configure` it
         // adds nothing, answers nothing and stores nothing.
-        let cache = requestOptions.allowsETagCache ? self.cache : nil
+        // Nor does it take part when the headers it was handed carry a
+        // credential or validator the SDK never sets on a read: a wrapper's
+        // Authorization or Cookie is another identity, and its If-None-Match
+        // or If-Modified-Since another revalidation, and an entry keyed by
+        // URL alone would answer their 304 with a body it never named, or
+        // store their answer for this client's next read.
+        let cache = requestOptions.allowsETagCache && !Self.carriesIdentityOrValidator(headers) ? self.cache : nil
         let revalidating = method == "GET" ? cache?.entry(for: url) : nil
         if let revalidating, !revalidating.etag.isEmpty {
             request.setValue(revalidating.etag, forHTTPHeaderField: "If-None-Match")
@@ -271,14 +278,13 @@ package final class HTTPClient: Sendable {
             request.setValue(String(length), forHTTPHeaderField: "Content-Length")
         }
 
-        // The caller's headers ride every attempt over the auth strategy's
-        // (owned ones were refused above): a re-authentication before a retry
-        // must not displace a same-named header the caller set. From an
-        // ExecutorRequest, the names the caller set with the values the
-        // request carries, so a wrapping executor's change to one (or its
-        // removal) holds on every attempt too.
-        let callerHeaders = headers.map { Self.callerHeaders(in: $0, named: requestOptions.headers.keys) }
-            ?? requestOptions.headers
+        // The given headers ride every attempt over the auth strategy's
+        // (a caller's owned ones were refused above): a re-authentication
+        // before a retry must not displace a same-named header. From an
+        // ExecutorRequest, its whole set as handed over, so whatever a
+        // wrapping executor set, changed or removed holds on every attempt as
+        // on the first, not only the names the caller's options carry.
+        let callerHeaders = headers ?? requestOptions.headers
 
         // Retry loop
         let maxAttempts = max(config.enableRetry ? effectiveConfig.maxAttempts : 1, 1)
@@ -305,9 +311,19 @@ package final class HTTPClient: Sendable {
             safeInvokeHooks { $0.onRequestStart(info) }
 
             let startTime = CFAbsoluteTimeGetCurrent()
+            // Set when a retryable status ended this attempt. The backoff and
+            // re-authentication run after the do/catch: the attempt is already
+            // ended, so a cancellation in the sleep or an auth failure is not
+            // a transport failure of it to end again, or to retry.
+            var statusRetryDelay: TimeInterval?
+            // Whether this attempt's end hook ran, so a FizzyError thrown after it
+            // (a refused redirect, a cache miss) does not end the attempt twice.
+            var ended = false
 
             do {
-                let (data, response) = try await transport.data(for: outgoing, requestOptions: requestOptions)
+                let (data, response) = try await transport.data(
+                    for: outgoing,
+                    requestOptions: requestOptions.redirecting(from: request, sent: outgoing, callerHeaders: callerHeaders))
 
                 guard let httpResponse = response as? HTTPURLResponse else {
                     throw FizzyError.network(message: "Invalid response type", cause: nil)
@@ -359,6 +375,7 @@ package final class HTTPClient: Sendable {
                     cache.store(url: url, data: data, etag: etag, headers: bodyHeaders)
                 }
 
+                ended = true
                 safeInvokeHooks {
                     $0.onRequestEnd(info, result: RequestResult(
                         statusCode: httpResponse.statusCode, durationMs: durationMs))
@@ -389,29 +406,35 @@ package final class HTTPClient: Sendable {
                         requestId: httpResponse.value(forHTTPHeaderField: "X-Request-Id")
                     )
                     safeInvokeHooks { $0.onRetry(info, attempt: attempt, error: error, delaySeconds: delaySeconds) }
-
-                    try await Task.sleep(nanoseconds: UInt64(delaySeconds * 1_000_000_000))
-
-                    // Re-authenticate for retry (e.g. refresh expired token)
-                    try await authStrategy.authenticate(&request)
-                    continue
+                    statusRetryDelay = delaySeconds
+                } else {
+                    return (data, httpResponse)
                 }
-
-                return (data, httpResponse)
 
             } catch let error as FizzyError {
                 // The transport's own verdict, rethrown — with a .network's
                 // cause projected like a raw failure (SPEC §9), since a
-                // transport wrapping URLSession chains its URLError.
+                // transport wrapping URLSession chains its URLError. One
+                // thrown before a response was read (URLSessionTransport's
+                // refusal of a redirect hop configure moved) ends the
+                // attempt it started, with no status.
+                if !ended {
+                    let durationMs = Int((CFAbsoluteTimeGetCurrent() - startTime) * 1000)
+                    safeInvokeHooks {
+                        $0.onRequestEnd(info, result: RequestResult(statusCode: 0, durationMs: durationMs))
+                    }
+                }
                 throw Self.projectedTransportError(error)
             } catch {
                 // Network-level error. Projected once, before anything
                 // renders it (SPEC §9): the retry hook and the cause chain see
                 // the same URL-free shape.
                 let error = Self.projectedTransportError(error)
-                let durationMs = Int((CFAbsoluteTimeGetCurrent() - startTime) * 1000)
-                safeInvokeHooks {
-                    $0.onRequestEnd(info, result: RequestResult(statusCode: 0, durationMs: durationMs))
+                if !ended {
+                    let durationMs = Int((CFAbsoluteTimeGetCurrent() - startTime) * 1000)
+                    safeInvokeHooks {
+                        $0.onRequestEnd(info, result: RequestResult(statusCode: 0, durationMs: durationMs))
+                    }
                 }
 
                 // Cancellation is terminal, not a transport blip: retrying
@@ -437,10 +460,20 @@ package final class HTTPClient: Sendable {
                         $0.onRetry(info, attempt: attempt, error: error, delaySeconds: delaySeconds)
                     }
                     try await Task.sleep(nanoseconds: UInt64(delaySeconds * 1_000_000_000))
+                    try Task.checkCancellation()
                     continue
                 }
 
                 throw FizzyError.network(message: "Network error", cause: error)
+            }
+
+            if let delaySeconds = statusRetryDelay {
+                try await Task.sleep(nanoseconds: UInt64(delaySeconds * 1_000_000_000))
+                // Re-authenticate for retry (e.g. refresh expired token)
+                try await authStrategy.authenticate(&request)
+                // A token provider that ignores cancellation must not let a
+                // new attempt start after it.
+                try Task.checkCancellation()
             }
         }
 
@@ -483,7 +516,10 @@ package final class HTTPClient: Sendable {
         let response: URLResponse
         let onlyIfCached = FizzyError.directivesIncludeOnlyIfCached(outgoing.value(forHTTPHeaderField: "Cache-Control"))
         do {
-            (data, response) = try await transport.data(for: outgoing, requestOptions: requestOptions)
+            (data, response) = try await transport.data(
+                for: outgoing,
+                requestOptions: requestOptions.redirecting(
+                    from: request, sent: outgoing, callerHeaders: headers ?? requestOptions.headers))
         } catch {
             // A follow-up page's URL carries the server's query; the failure
             // propagates as the caller has always seen it, projected.
@@ -506,6 +542,28 @@ package final class HTTPClient: Sendable {
         }
 
         return (data, httpResponse)
+    }
+
+    /// Credentials go only to the API origin: an `ExecutorRequest` for any
+    /// other is refused as `usage` before the auth strategy runs or anything
+    /// is sent. A wrapper can hand the default stack any URL, and this stack
+    /// authenticates whatever it sends. Loopback is the one exception, as in
+    /// the other SDKs' default executors: the shipped conformance suite serves
+    /// from 127.0.0.1 and runs against an executor configured for the real
+    /// API, so a local server on any port gets this stack's credential. The
+    /// refusal names only the origin, since the path and query can be signed.
+    private func refuseOffOrigin(_ url: URL) throws {
+        if Self.isLoopback(url) || isSameOrigin(url.absoluteString, config.baseURL) { return }
+        throw FizzyError.usage(
+            message: "The default executor sends only API requests; \(Self.origin(of: url)) is not the configured base URL's origin",
+            hint: "Send requests for other origins through your own HTTP stack")
+    }
+
+    /// localhost, a `.localhost` name (RFC 6761), 127.0.0.1 or ::1.
+    static func isLoopback(_ url: URL) -> Bool {
+        guard var host = url.host?.lowercased() else { return false }
+        if host.hasPrefix("["), host.hasSuffix("]") { host = String(host.dropFirst().dropLast()) }
+        return host == "localhost" || host.hasSuffix(".localhost") || host == "127.0.0.1" || host == "::1"
     }
 
     /// The statuses a Location rides on.
