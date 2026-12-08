@@ -53,7 +53,9 @@ let client = Client::builder(Config::default())
 
 And the magic-link flow that produces one. `create_session` asks Fizzy to email a code and keeps
 the pending token the answer carries; `redeem` sends the code back with it. A process that
-finishes the flow later resumes it with `MagicLinkFlow::resume` and the pending token.
+finishes the flow later resumes it with `MagicLinkFlow::resume` and the pending token, or with
+`MagicLinkFlow::resume_from_builder` to keep a builder of its own: a request executor set with
+`ClientBuilder::executor` then sends the redeem, carrying the pending cookie.
 
 ```rust,no_run
 use fizzy_sdk::{Client, Config, MagicLinkFlow};

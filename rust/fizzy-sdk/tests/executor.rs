@@ -721,6 +721,24 @@ async fn a_magic_link_redeem_hands_its_pending_cookie_to_the_executor() {
 }
 
 #[tokio::test]
+async fn a_magic_link_resumed_from_a_persisted_token_redeems_through_the_executor() {
+    let executor = AppExecutor::answering(vec![answer(200, r#"{"session_token":"sess-2"}"#)]);
+    let flow = fizzy_sdk::MagicLinkFlow::resume_from_builder(
+        Client::builder(config()).executor(executor.clone()),
+        "pend-persisted",
+    )
+    .unwrap();
+    let session = flow.redeem("123456").await.unwrap();
+    assert_eq!(session.session_token.expose(), "sess-2");
+    assert_eq!(executor.calls(), 1);
+    let sent = executor.last();
+    assert_eq!(sent.operation.operation, "MagicLinkRedeem");
+    let cookies: Vec<_> = sent.headers.get_all("cookie").iter().collect();
+    assert_eq!(cookies, ["pending_authentication_token=pend-persisted"]);
+    assert_eq!(flow.pending_token(), None);
+}
+
+#[tokio::test]
 async fn the_default_executor_with_its_cache_passes_and_answers_a_304_with_the_stored_200() {
     let cached = quick_builder("http://127.0.0.1:9")
         .cache(InMemoryCache::new())
@@ -1185,6 +1203,111 @@ async fn a_callers_header_wins_over_the_auth_strategys_on_a_retry_and_a_redirect
             ("/999/boards/b1".to_string(), caller(), 1),
             ("/999/boards/b1".to_string(), caller(), 1),
             ("/999/boards/b2".to_string(), caller(), 1),
+        ]
+    );
+}
+
+/// An auth strategy that writes credentials and also the descriptive headers the executor
+/// request already carries.
+struct DescribingAuth;
+
+#[async_trait]
+impl fizzy_sdk::AuthStrategy for DescribingAuth {
+    async fn authenticate(
+        &self,
+        request: &mut fizzy_sdk::http::Request<Bytes>,
+    ) -> Result<(), Error> {
+        let headers = request.headers_mut();
+        headers.insert("authorization", HeaderValue::from_static("Bearer token"));
+        headers.insert("cookie", HeaderValue::from_static("session_token=auth"));
+        headers.insert("accept", HeaderValue::from_static("application/xml"));
+        headers.insert("user-agent", HeaderValue::from_static("strategy/1.0"));
+        headers.insert("content-type", HeaderValue::from_static("text/plain"));
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn the_executor_requests_descriptive_headers_win_over_the_auth_strategys_and_a_303_keeps_its_dropped_type()
+ {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/999/boards.json"))
+        .respond_with(ResponseTemplate::new(303).insert_header("location", "/999/boards/b1"))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/999/boards/b1"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(BOARD))
+        .mount(&server)
+        .await;
+    let own = Client::builder(Config::default().with_base_url(server.uri()))
+        .auth_strategy(DescribingAuth)
+        .build()
+        .unwrap();
+    let account = Client::builder(Config::default().with_base_url(server.uri()))
+        .executor(own.default_executor().unwrap())
+        .user_agent("app/1.0")
+        .build()
+        .unwrap()
+        .for_account("999")
+        .unwrap();
+    let request = CreateBoardRequestContent {
+        name: "New".into(),
+        ..Default::default()
+    };
+    account.boards().create(&request).await.unwrap();
+    let received = server.received_requests().await.unwrap();
+    let values = |request: &wiremock::Request, name: &str| -> Vec<String> {
+        request
+            .headers
+            .get_all(name)
+            .iter()
+            .map(|value| value.to_str().unwrap().to_string())
+            .collect()
+    };
+    let sent: Vec<(String, String, [Vec<String>; 5])> = received
+        .iter()
+        .map(|request| {
+            (
+                request.method.to_string(),
+                request.url.path().to_string(),
+                [
+                    values(request, "accept"),
+                    values(request, "user-agent"),
+                    values(request, "content-type"),
+                    values(request, "authorization"),
+                    values(request, "cookie"),
+                ],
+            )
+        })
+        .collect();
+    let one = |value: &str| vec![value.to_string()];
+    assert_eq!(
+        sent,
+        vec![
+            (
+                "POST".to_string(),
+                "/999/boards.json".to_string(),
+                [
+                    one("application/json"),
+                    one("app/1.0"),
+                    one("application/json"),
+                    one("Bearer token"),
+                    one("session_token=auth"),
+                ],
+            ),
+            (
+                "GET".to_string(),
+                "/999/boards/b1".to_string(),
+                [
+                    one("application/json"),
+                    one("app/1.0"),
+                    vec![],
+                    one("Bearer token"),
+                    one("session_token=auth"),
+                ],
+            ),
         ]
     );
 }

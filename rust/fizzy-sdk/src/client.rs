@@ -1888,12 +1888,17 @@ fn dressed(
 /// carries the caller's headers, so they go on after the credentials, as the ordinary stack
 /// puts them on after its auth, and a same-named header the auth strategy set gives way.
 /// Every value of a given name is kept, so a repeated field goes out as it was handed. The
-/// headers the SDK sets or the transport manages stay as the stack built them: the stack
-/// authenticates what it sends, and a hop that drops its body drops its framing with it.
+/// credentials and the transport's headers stay as the stack built them: the stack
+/// authenticates what it sends. `Accept`, `User-Agent` and `Content-Type` are the given
+/// request's, save that a hop that drops its body drops its `Content-Type` with it, so that
+/// one goes back on only while the request still carries one.
 fn given_over_credentials(given: &[(HeaderName, HeaderValue)], headers: &mut HeaderMap) {
+    let framed = headers.contains_key(CONTENT_TYPE);
     let mut replaced: Vec<&HeaderName> = Vec::new();
     for (name, value) in given {
-        if crate::request_options::owned_or_transport(name) {
+        if crate::request_options::credential_or_transport(name)
+            || (*name == CONTENT_TYPE && !framed)
+        {
             continue;
         }
         if !replaced.contains(&name) {

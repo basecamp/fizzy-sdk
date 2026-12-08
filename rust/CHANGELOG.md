@@ -32,6 +32,9 @@ what a Rust consumer needs to know before upgrading.
 - **Breaking:** an app executor's own error (`ExecutorError::Other`) comes back as a
   non-retryable `network` error; `Error::executor_error()` returns it as the app raised it.
 - `build` refuses `Config::cache_enabled` beside an executor.
+- `MagicLinkFlow::resume_from_builder`: resumes a sign-in from a persisted pending token over a
+  builder of the caller's own, so a redeem after a restart goes through its request executor with
+  the pending cookie, as `from_builder` does for a flow started in-process.
 - The default executor applies the request's own headers after auth, on every attempt and
   same-origin redirect hop.
 - A 504 is `cache_miss` when the final hop's request carried `only-if-cached`.
