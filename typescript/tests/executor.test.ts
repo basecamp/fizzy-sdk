@@ -778,3 +778,78 @@ describe("a walk's follow-up pages under an executor fire the request hooks", ()
     expect(ends[1]!.error).toBe(error);
   });
 });
+
+describe("an only-if-cached mark follows the call a reused Response answered, never the object", () => {
+  // One empty 504, handed back again and again, as an executor or transport
+  // that keeps a canned answer would: the classification must come from the
+  // request each call sent, not from what an earlier call left on the object.
+  const shared = () => new Response(null, { status: 504 });
+  const cacheOnly = { headers: { "Cache-Control": "only-if-cached" } };
+  const codeOf = (error: unknown) => (error as FizzyError).code;
+
+  it("an executor's reused 504: cache-only then plain is a retryable api_error; plain then cache-only is still cache_miss", async () => {
+    const reused = shared();
+    const client = createFizzyClient({ baseUrl: BASE_URL, executor: async () => reused });
+    expect(codeOf(await rejection(client.boards.get("1", cacheOnly)))).toBe("cache_miss");
+    const plain = await rejection(client.boards.get("1"));
+    expect(codeOf(plain)).toBe("api_error");
+    expect((plain as FizzyError).retryable).toBe(true);
+    expect(codeOf(await rejection(client.boards.get("1", cacheOnly)))).toBe("cache_miss");
+  });
+
+  it("an executor's reused 504 answering overlapping calls classifies each by its own request, in either order", async () => {
+    for (const order of [[true, false], [false, true]]) {
+      const reused = shared();
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      let entered = 0;
+      const client = createFizzyClient({
+        baseUrl: BASE_URL,
+        executor: async () => { if (++entered === 2) release(); await gate; return reused; },
+      });
+      const [first, second] = await Promise.all(
+        order.map((cached) => rejection(client.boards.get("1", cached ? cacheOnly : undefined))),
+      );
+      expect([codeOf(first), codeOf(second)]).toEqual(order.map((cached) => (cached ? "cache_miss" : "api_error")));
+    }
+  });
+
+  it("the default executor's transport reusing a 504: a plain call after a cache-only one is retried under a policy that retries 504", async () => {
+    const reused = shared();
+    let sends = 0;
+    const execute = defaultExecutor({ accessToken: "t", baseUrl: BASE_URL, fetch: async () => { sends++; return reused; } });
+    const policy = { maxAttempts: 3, retryOn: [504], baseDelayMs: 0, backoff: "constant" as const };
+    const cached = await execute(hand({
+      url: `${BASE_URL}/boards/1`,
+      headers: new Headers({ Accept: "application/json", "Cache-Control": "only-if-cached" }),
+      retryPolicy: policy,
+    }));
+    expect(cached.status).toBe(504);
+    expect(sends).toBe(1);
+    sends = 0;
+    await execute(hand({ url: `${BASE_URL}/boards/1`, retryPolicy: policy }));
+    expect(sends).toBe(3);
+  });
+
+  it("the default stack's transport reusing a 504: cache-only then plain is a retryable api_error", async () => {
+    const reused = shared();
+    const client = createFizzyClient({ baseUrl: BASE_URL, accessToken: "t", fetch: async () => reused });
+    expect(codeOf(await rejection(client.boards.get("1", cacheOnly)))).toBe("cache_miss");
+    const plain = await rejection(client.boards.get("1"));
+    expect(codeOf(plain)).toBe("api_error");
+    expect((plain as FizzyError).retryable).toBe(true);
+  });
+
+  it("an app executor replaying, for a plain read, the 504 the default executor gave a cache-only one maps it to a retryable api_error", async () => {
+    const inner = defaultExecutor({ accessToken: "t", baseUrl: BASE_URL, fetch: async () => shared() });
+    let kept: Response | undefined;
+    const client = createFizzyClient({
+      baseUrl: BASE_URL,
+      executor: async (request) => (kept ??= await inner(request)),
+    });
+    expect(codeOf(await rejection(client.boards.get("1", cacheOnly)))).toBe("cache_miss");
+    const plain = await rejection(client.boards.get("1"));
+    expect(codeOf(plain)).toBe("api_error");
+    expect((plain as FizzyError).retryable).toBe(true);
+  });
+});

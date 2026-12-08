@@ -59,10 +59,12 @@ const EXIT_CODES: Record<ErrorCode, number> = {
 };
 
 /**
- * Responses that answered a request carrying `Cache-Control: only-if-cached`,
+ * 504s that answered a request carrying `Cache-Control: only-if-cached`,
  * marked where the request goes out, from the headers actually sent (after
- * the caller's headers and `configure`). A 504 among them is RFC 9111's
- * "nothing stored" answer, which maps to `cache_miss` and is never retried.
+ * the caller's headers and `configure`): RFC 9111's "nothing stored"
+ * answer, which maps to `cache_miss` and is never retried. Only a Response
+ * the SDK made for that one call is ever marked (see {@link noteCacheDirective}),
+ * so a mark cannot outlive its call or leak into another one.
  */
 const onlyIfCachedResponses = new WeakSet<Response>();
 
@@ -78,11 +80,41 @@ export function carriesOnlyIfCached(headers: Headers): boolean {
 /**
  * Records that `response` answered a request whose headers were `sent`, so the
  * status mapper and the retry loops can tell an only-if-cached 504 apart.
- * Returns the response.
+ * Returns the response to use from here on.
+ *
+ * The answer to a call follows that call's request, never the object: an
+ * executor or transport may hand the same Response to several calls (a canned
+ * `new Response(null, { status: 504 })`, a replayed answer), overlapping ones
+ * too. So a 504 answering only-if-cached is replaced by a copy made for this
+ * call alone, and that copy is marked; a 504 answering any other request that
+ * an earlier call left marked is replaced by an unmarked copy. Every other
+ * response passes through as it is.
  */
 export function noteCacheDirective(sent: Headers, response: Response): Response {
-  if (carriesOnlyIfCached(sent)) onlyIfCachedResponses.add(response);
-  return response;
+  if (response.status !== 504) return response;
+  const cacheOnly = carriesOnlyIfCached(sent);
+  if (!cacheOnly && !onlyIfCachedResponses.has(response)) return response;
+  const own = copyForThisCall(response);
+  if (cacheOnly) onlyIfCachedResponses.add(own);
+  return own;
+}
+
+/**
+ * A new Response with `response`'s status, headers, url and body. The body
+ * stream moves to the copy rather than being teed; one already read or
+ * locked cannot move, and the copy has none.
+ */
+function copyForThisCall(response: Response): Response {
+  const stream = response.body;
+  const body = stream && !response.bodyUsed && !stream.locked ? stream : null;
+  const copy = new Response(body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: new Headers(response.headers),
+  });
+  Object.defineProperty(copy, "url", { value: response.url });
+  if (response.redirected) Object.defineProperty(copy, "redirected", { value: true });
+  return copy;
 }
 
 /** A 504 answering an only-if-cached request: a cache miss, never retried. */
