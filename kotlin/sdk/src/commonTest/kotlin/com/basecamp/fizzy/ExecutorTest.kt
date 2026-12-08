@@ -366,6 +366,21 @@ class ExecutorTest {
     }
 
     @Test
+    fun anErrorTheExecutorThrowsEndsTheRequestHookAndReachesTheCallerAsItself() = runTest {
+        // An Error, not an Exception: a selectively implemented executor's TODO().
+        val thrown = NotImplementedError("execute is not implemented for this request")
+        val spy = Spy()
+        val ex = Recording { _, _ -> throw thrown }
+        val caught = assertFailsWith<NotImplementedError> {
+            client(ex) { hooks = spy }.forAccount("12345").boards.list()
+        }
+        assertSame(thrown, caught)
+        assertEquals(1, ex.requests.size)
+        assertEquals(1, spy.starts.size)
+        assertSame(thrown, spy.ends.single().error, "the request hook ends once, carrying the executor's own Error")
+    }
+
+    @Test
     fun aCallWithRequestOptionsSurfacesTheSameInstance() = runTest {
         val thrown = AppError("the app's own failure")
         val caught = assertFailsWith<AppError> {

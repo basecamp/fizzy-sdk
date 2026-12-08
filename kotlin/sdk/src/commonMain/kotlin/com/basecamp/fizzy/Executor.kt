@@ -22,9 +22,10 @@ import io.ktor.utils.io.ByteReadChannel
  * [FizzyException.Usage]); throw [ExecutorException.CacheMiss] for an
  * `only-if-cached` read you cannot answer, [ExecutorException.Timeout] when
  * you gave up waiting; let [kotlin.coroutines.cancellation.CancellationException]
- * propagate. Any other exception is your own failure in your own vocabulary,
- * and reaches the caller (and onRequestEnd) as the instance you threw,
- * unwrapped; a [FizzyException] passes as itself.
+ * propagate. Any other throwable, an [Error] such as [NotImplementedError]
+ * included, is your own failure in your own vocabulary, and reaches the caller
+ * (and onRequestEnd) as the instance you threw, unwrapped; a [FizzyException]
+ * passes as itself.
  *
  * [DefaultExecutor] is the SDK's own stack behind this interface, for an app
  * that wants to wrap it rather than replace it.

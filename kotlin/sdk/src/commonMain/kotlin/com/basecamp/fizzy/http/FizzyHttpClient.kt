@@ -473,9 +473,11 @@ internal class FizzyHttpClient(
      * the caller's status mapping; [ExecutorException.CacheMiss] is
      * `cache_miss`; [ExecutorException.Timeout] is a retryable `network`
      * (never resent here); cancellation propagates as is; a [FizzyException]
-     * passes as itself; any other exception is the app's own and reaches the
-     * caller, and onRequestEnd, as the same instance, unwrapped (basecamp-sdk
-     * #1172). Request hooks fire once, with attempt 1; onRetry never.
+     * passes as itself; any other throwable, an [Error] such as
+     * [NotImplementedError] included, is the app's own and reaches the caller,
+     * and onRequestEnd, as the same instance, unwrapped (basecamp-sdk #1172).
+     * Request hooks fire once, with attempt 1, start and end paired whatever is
+     * thrown; onRetry never.
      */
     internal suspend fun executeOnce(request: ExecutorRequest): HttpResponse {
         val executor = checkNotNull(executor) { "executeOnce needs an app executor" }
@@ -538,10 +540,13 @@ internal class FizzyHttpClient(
             )
         } catch (e: ExecutorException.Timeout) {
             FizzyException.Network(EXECUTOR_TIMED_OUT, cause = e)
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             // A FizzyException passes as itself (an app executor wrapping
             // DefaultExecutor); anything else is the app's own failure, passed
             // as the instance it threw: no network wrapping, no projection.
+            // Throwable, not Exception: an Error (a selectively implemented
+            // executor's NotImplementedError) still ends the request hook it
+            // started. Cancellation is caught above and keeps its own path.
             e
         }
         val duration = (currentTimeMillis() - startTime).millisToDuration()
