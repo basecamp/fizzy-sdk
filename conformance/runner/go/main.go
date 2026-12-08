@@ -975,11 +975,15 @@ func executePage(ctx context.Context, client *fizzy.Client, tc TestCase, origin 
 // through the SDK's generated request type rather than as a raw map, so the
 // case sees what that type's json tags put on the wire. These are the request
 // types with list fields, where an empty list has to reach the server as []
-// and not be dropped as unset.
+// and not be dropped as unset, and those with optional booleans, where false
+// has to reach it and not be dropped as unset.
 var typedRequestBodies = map[string]func() any{
 	"BulkReadNotifications": func() any { return new(generated.BulkReadNotificationsRequest) },
+	"CreateBoard":           func() any { return new(generated.CreateBoardRequest) },
+	"CreateStep":            func() any { return new(generated.CreateStepRequest) },
 	"CreateWebhook":         func() any { return new(generated.CreateWebhookRequest) },
 	"UpdateBoard":           func() any { return new(generated.UpdateBoardRequest) },
+	"UpdateStep":            func() any { return new(generated.UpdateStepRequest) },
 	"UpdateWebhook":         func() any { return new(generated.UpdateWebhookRequest) },
 }
 
