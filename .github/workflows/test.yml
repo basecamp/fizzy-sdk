@@ -156,7 +156,7 @@ jobs:
         run: cd kotlin && ./gradlew :fizzy-sdk:compileKotlinJvm :fizzy-sdk-cio:compileKotlinJvm
       - name: Test
         # check carries the engine guards: jvmTestNoEngine and checkNoBundledEngine.
-        run: cd kotlin && ./gradlew :fizzy-sdk:check :fizzy-sdk-cio:check
+        run: cd kotlin && ./gradlew :fizzy-sdk:check :fizzy-sdk-cio:check :generator:test
       - name: Check service drift
         run: ./scripts/check-kotlin-service-drift.sh
       - name: Check service freshness

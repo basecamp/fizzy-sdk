@@ -183,7 +183,7 @@ func isLocalhost(rawURL string) bool {
 	if err != nil {
 		return false
 	}
-	host := u.Hostname()
+	host := strings.ToLower(u.Hostname())
 
 	if host == "localhost" || host == "127.0.0.1" || host == "::1" {
 		return true

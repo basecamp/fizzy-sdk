@@ -374,6 +374,56 @@ fn file_cache_ignores_headers_stored_under_another_validator() {
     let _ = std::fs::remove_dir_all(&directory);
 }
 
+/// Every file the cache writes is owner-only, and so is every directory, whether the cache
+/// made it or found it already there with wider permissions.
+#[cfg(unix)]
+#[test]
+fn file_cache_writes_owner_only_files_and_directories() {
+    use std::os::unix::fs::PermissionsExt;
+    let mode =
+        |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+
+    let directory = temp_cache_dir("modes");
+    std::fs::create_dir_all(&directory).unwrap();
+    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // "missing" is made on the way to the cache directory and never holds a file itself.
+    // Under the usual umask (022) main leaves it 0755; under 077 main passes this too.
+    let cache = FileCache::new(directory.join("missing").join("nested"));
+    cache.set("k", CachedResponse::new("\"v1\"", "[]"));
+
+    let mut seen = 0;
+    let mut stack = vec![directory.join("missing")];
+    while let Some(dir) = stack.pop() {
+        assert_eq!(mode(&dir), 0o700, "{}", dir.display());
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                assert_eq!(mode(&path), 0o600, "{}", path.display());
+                assert!(
+                    !path.to_string_lossy().ends_with(".tmp"),
+                    "{}",
+                    path.display()
+                );
+                seen += 1;
+            }
+        }
+    }
+    assert!(seen >= 2, "expected a body and the etags file, saw {seen}");
+
+    // A directory that already existed with wider permissions is narrowed on the next write.
+    let responses = std::fs::read_dir(directory.join("missing").join("nested"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.is_dir())
+        .unwrap();
+    std::fs::set_permissions(&responses, std::fs::Permissions::from_mode(0o755)).unwrap();
+    cache.set("k", CachedResponse::new("\"v2\"", "[1]"));
+    assert_eq!(mode(&responses), 0o700);
+    let _ = std::fs::remove_dir_all(&directory);
+}
+
 /// Sends its session in a second `Cookie` field, after an unrelated one, as a custom
 /// strategy may.
 struct TwoCookieAuth(&'static str);

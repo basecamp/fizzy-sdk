@@ -15,6 +15,10 @@ public final class AccountClient: Sendable {
     /// The parent client.
     public let client: FizzyClient
 
+    /// The account this client is bound to, when `FizzyClient.forAccount(_:)`
+    /// made it; `nil` for the client that hosts `FizzyClient`'s services.
+    public let accountId: String?
+
     /// Base URL for requests.
     public var baseURL: String {
         client.config.baseURL
@@ -35,8 +39,9 @@ public final class AccountClient: Sendable {
     // Nonisolated(unsafe) because access is serialized by NSLock
     nonisolated(unsafe) private var serviceCache: [String: Any] = [:]
 
-    package init(client: FizzyClient) {
+    package init(client: FizzyClient, accountId: String? = nil) {
         self.client = client
+        self.accountId = accountId
     }
 
     /// Returns a cached service instance, creating it with the factory if needed.

@@ -56,6 +56,9 @@ jobs:
       - name: Check URL routes freshness
         run: make url-routes-check
 
+      - name: Check the URL resolver's route table
+        run: make resource-routes-check
+
       - name: Check API version sync
         run: make sync-api-version-check
 
