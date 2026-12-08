@@ -18,12 +18,17 @@ module Fizzy
   # Faraday middleware adds below the SDK is not part of it.
   # It keeps the response's ETag and body with its Link, X-Total-Count and
   # final URL, so a walk answered from the store resolves its pages as the
-  # network walk would. The files hold response bodies, so they are kept
-  # private to the user the process runs as, as the Go and Rust stores keep
-  # theirs: the directory is created 0700 (and an existing one the process
-  # owns is tightened to 0700), and every entry is created 0600 before a
-  # byte of it is written. Give it a directory of its own, under the
-  # user's home rather than a shared one such as /tmp.
+  # network walk would. The files hold response bodies, so their modes keep
+  # them private to the user the process runs as, as the Go and Rust stores
+  # keep theirs: the directory is created 0700 (and an existing one the
+  # process owns is tightened to 0700), and every entry is created 0600
+  # before a byte of it is written. Modes are all it sets: an ACL the
+  # directory inherits still applies.
+  #
+  # Give it a directory of its own under the user's home, not a shared one
+  # such as /tmp: {#clear} and eviction remove every +*.json+ in it. Not
+  # Go's or Rust's cache directory either (+~/.cache/fizzy+ by default),
+  # whose +etags.json+ this store would count and clear.
   #
   # Thread-safe within one object: {#store}'s compare-and-set, {#invalidate}
   # and {#clear} share its lock. Share one object per directory within a
@@ -31,7 +36,7 @@ module Fizzy
   # their own lock and are not guarded against each other.
   #
   # @example
-  #   cache = Fizzy::Cache.new(dir: File.join(Dir.home, ".cache", "fizzy"))
+  #   cache = Fizzy::Cache.new(dir: File.join(Dir.home, ".cache", "fizzy", "ruby"))
   #   client = Fizzy::Client.new(config: config, token_provider: provider, cache: cache)
   class Cache
     # @param dir [String] directory for cache files

@@ -484,12 +484,14 @@ class FizzyCachePolicyTest < Minitest::Test
     cache.store(BOARD_URL, etag: '"v1"', body: "old", identity: { "authorization" => "Bearer t" })
     # The temporary file takes half the entry, then the disk fills.
     original = File.method(:open)
+    filled = false
     File.define_singleton_method(:open) do |path, *args, &block|
       if path.to_s.end_with?(".tmp")
         original.call(path, *args) do |file|
           block.call(Object.new.tap do |partial|
             partial.define_singleton_method(:write) do |data|
               file.write(data[0, data.size / 2])
+              filled = true
               raise IOError, "disk full"
             end
           end)
@@ -506,6 +508,7 @@ class FizzyCachePolicyTest < Minitest::Test
       File.define_singleton_method(:open, original)
     end
 
+    assert filled, "the store wrote through File.open"
     assert_equal "old", cache.get(BOARD_URL, identity: { "authorization" => "Bearer t" })
     assert_empty Dir.glob(File.join(@dir, "*.tmp"))
   end

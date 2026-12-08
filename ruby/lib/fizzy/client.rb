@@ -76,7 +76,7 @@ module Fizzy
     #   with +executor:+, whose cache is its own.
     # @example A client with the ETag store
     #   client = Fizzy::Client.new(config: config, token_provider: provider,
-    #     cache: Fizzy::Cache.new(dir: File.join(Dir.home, ".cache", "fizzy")))
+    #     cache: Fizzy::Cache.new(dir: File.join(Dir.home, ".cache", "fizzy", "ruby")))
     # @raise [UsageError] when executor does not respond to #call, or is given with faraday: or cache:
     def initialize(config:, token_provider: nil, auth_strategy: nil, hooks: nil, faraday: nil, executor: nil,
       cache: nil)

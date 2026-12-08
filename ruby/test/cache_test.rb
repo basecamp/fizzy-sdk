@@ -87,6 +87,34 @@ class FizzyCacheTest < Minitest::Test
     assert_equal "[]", cache.get(URL)
   end
 
+  # Private from creation, not chmod-ed after a write: the temporary file's
+  # mode is read before the store writes a byte to it.
+  def test_an_entry_is_private_before_its_first_byte
+    dir = File.join(@root, "fizzy")
+    cache = Fizzy::Cache.new(dir: dir)
+    modes = []
+    original = File.method(:open)
+    File.define_singleton_method(:open) do |path, *args, &block|
+      if path.to_s.end_with?(".tmp")
+        original.call(path, *args) do |file|
+          modes << [ File.stat(path).mode & 0o777, file.size ]
+          block.call(file)
+        end
+      else
+        original.call(path, *args, &block)
+      end
+    end
+    previous = File.umask(0o000)
+    begin
+      cache.store(URL, etag: '"v1"', body: "{}")
+    ensure
+      File.umask(previous)
+      File.define_singleton_method(:open, original)
+    end
+
+    assert_equal [ [ 0o600, 0 ] ], modes
+  end
+
   def test_leaves_no_temporary_file_behind
     dir = File.join(@root, "fizzy")
     cache = Fizzy::Cache.new(dir: dir)
