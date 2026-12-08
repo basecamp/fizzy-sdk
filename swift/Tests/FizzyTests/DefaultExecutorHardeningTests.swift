@@ -276,4 +276,35 @@ struct DefaultExecutorHardeningTests {
         }
         #expect(t.sent.count == 3, "a read follows the wrapper's three-attempt policy")
     }
+
+    // MARK: - A URL carrying userinfo is refused before auth and the wire
+
+    @Test(arguments: [
+        "https://synthetic-user:synthetic-pass@fizzy.do/999/boards/1?marker=q-marker",
+        "https://:synthetic-pass@fizzy.do/999/boards/1?marker=q-marker",
+        "https://synthetic-user@fizzy.do/999/boards/1?marker=q-marker",
+        "http://synthetic-user:synthetic-pass@127.0.0.1:4321/999/boards/1?marker=q-marker",
+    ])
+    func theDefaultExecutorRefusesAURLCarryingUserinfo(url: String) async {
+        let tokens = CountingTokens()
+        let hooks = Lifecycle()
+        let t = Recorder { _, _ in RequestOptionsTests.ok() }
+        let inner = DefaultExecutor(tokenProvider: tokens, userAgent: "test-suite", hooks: hooks, transport: t)
+        do {
+            _ = try await inner.execute(Self.request(url))
+            Issue.record("expected usage for \(url)")
+        } catch {
+            guard case FizzyError.usage = error else {
+                Issue.record("expected usage for \(url), got \(error)")
+                return
+            }
+            let rendered = String(describing: error) + String(reflecting: error) + error.localizedDescription
+            for marker in ["synthetic-user", "synthetic-pass", "q-marker"] {
+                #expect(!rendered.contains(marker), "the refusal never names \(marker)")
+            }
+        }
+        #expect(tokens.calls == 0, "no credential fetched for \(url)")
+        #expect(t.sent.isEmpty, "nothing sent for \(url)")
+        #expect(hooks.events.isEmpty, "no attempt started for \(url)")
+    }
 }

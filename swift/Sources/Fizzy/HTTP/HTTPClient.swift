@@ -550,7 +550,8 @@ package final class HTTPClient: Sendable {
         return (data, httpResponse)
     }
 
-    /// Credentials go only to the API origin: an `ExecutorRequest` for any
+    /// Credentials go only to the API origin, and never to a URL carrying
+    /// userinfo: an `ExecutorRequest` for one, or for any
     /// other is refused as `usage` before the auth strategy runs or anything
     /// is sent. A wrapper can hand the default stack any URL, and this stack
     /// authenticates whatever it sends. Loopback is the one exception, as in
@@ -559,6 +560,14 @@ package final class HTTPClient: Sendable {
     /// API, so a local server on any port gets this stack's credential. The
     /// refusal names only the origin, since the path and query can be signed.
     private func refuseOffOrigin(_ url: URL) throws {
+        // A URL naming a user or password is refused first, on any origin:
+        // the transport can turn userinfo into credentials of its own. The
+        // refusal names neither, nor the path or query.
+        if carriesUserinfo(url.absoluteString) {
+            throw FizzyError.usage(
+                message: "The default executor refuses a URL carrying credentials (userinfo)",
+                hint: "Authenticate through the client's auth strategy, never the URL")
+        }
         if Self.isLoopback(url) || isSameOrigin(url.absoluteString, config.baseURL) { return }
         throw FizzyError.usage(
             message: "The default executor sends only API requests; \(Self.origin(of: url)) is not the configured base URL's origin",
