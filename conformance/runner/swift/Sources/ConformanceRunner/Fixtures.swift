@@ -192,6 +192,9 @@ struct ConfigOverrides: Decodable, Sendable {
     /// The auth strategy over the test token: `bearer` (absent means the same)
     /// or `cookie`, the SDK's own `CookieAuth`. Anything else fails the case.
     let auth: String?
+    /// Hosts allowed plain HTTP, passed through
+    /// `FizzyConfig.developmentHTTPHosts`.
+    let developmentHttpHosts: [String]?
 }
 
 struct MockResponse: Decodable, Sendable {

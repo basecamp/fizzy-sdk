@@ -14,7 +14,7 @@ import type { FizzyHooks, OperationInfo, RequestInfo, RequestResult } from "./ho
 import { Errors, FizzyError, isOnlyIfCachedMiss, noteCacheDirective } from "./errors.js";
 import { retryConfigFor, retryDelay, sleepUnlessAborted, type RetryConfig } from "./retry.js";
 import { assertSendable, authenticate } from "./credentials.js";
-import { isLocalhost } from "./security.js";
+import { assertCredentialBaseUrl, normalizeDevelopmentHttpHosts } from "./security.js";
 import { resolveFizzyUrl, resolverBinding, type ResolvedUrl, type ResolveUrlOptions } from "./resolve-url.js";
 import { fetchOnOrigin, hasStoreValidator, markStoreValidator, refuseOffApiOrigin, wasRedirected } from "./redirect.js";
 import { parseNextLink, resolveURL, isSameOrigin, resolveNextLink } from "./pagination-utils.js";
@@ -208,6 +208,25 @@ export interface FizzyClientOptions {
   /** Hooks for observability (logging, metrics, tracing) */
   hooks?: FizzyHooks;
   /**
+   * Hosts that may use plain `http://` as localhost may, so an app, CLI or
+   * MCP server can reach a LAN or self-hosted development Fizzy that no
+   * localhost form covers (for example `["fizzy.10.0.1.1.nip.io"]` for a
+   * `baseUrl` of `http://fizzy.10.0.1.1.nip.io:3006/123`). Set it only in
+   * development builds; it is read from code alone, never from the
+   * environment or a config file.
+   *
+   * Each entry is a bare host, matched exactly and case-insensitively, on any
+   * port: no scheme, port, path, userinfo or wildcard, and a listed host does
+   * not admit its subdomains. A malformed entry is refused with `usage` at
+   * construction. It exempts these hosts from HTTPS only, never from the
+   * same-origin rule: a pagination Link, page continuation, absolute URL or
+   * redirect to another host, listed or not, is refused as before, and an
+   * https base never follows one down to http. Like Apple's ATS
+   * `NSExceptionDomains` or Android's `network_security_config`
+   * `cleartextTrafficPermitted`. Defaults to none.
+   */
+  developmentHttpHosts?: readonly string[];
+  /**
    * The transport every service-method request to the API origin is handed
    * to: each attempt of each call, each redirect hop, each page a walk
    * follows and each page read. Receives a fully built `Request` (auth,
@@ -270,6 +289,7 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
     hooks,
     fetch: customFetch,
     executor,
+    developmentHttpHosts,
   } = options;
 
   if (customFetch !== undefined && typeof customFetch !== "function") {
@@ -306,17 +326,10 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
     throw new FizzyError("usage", "Either 'auth' or 'accessToken' is required");
   }
 
-  // Validate HTTPS (skip for localhost). An empty base URL is invalid too: every
-  // request's redirects are checked against its origin.
-  try {
-    const parsed = new URL(baseUrl);
-    if (parsed.protocol !== "https:" && !isLocalhost(parsed.hostname)) {
-      throw new FizzyError("usage", `Base URL must use HTTPS: ${baseUrl}`);
-    }
-  } catch (err) {
-    if (err instanceof FizzyError) throw err;
-    throw new FizzyError("usage", `Invalid base URL: ${baseUrl}`);
-  }
+  // Validate HTTPS (skip for localhost and listed development hosts). An empty
+  // base URL is invalid too: every request's redirects are checked against its
+  // origin. A malformed development host is refused here, never ignored.
+  assertCredentialBaseUrl(baseUrl, normalizeDevelopmentHttpHosts(developmentHttpHosts));
 
   const hooksMiddleware = hooks ? createHooksMiddleware(hooks, executor !== undefined) : undefined;
   let client: RawClient;

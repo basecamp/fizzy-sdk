@@ -71,7 +71,14 @@ struct CapturedRequest: @unchecked Sendable {
 /// URL, that origin is somewhere the SDK really could go if it followed a
 /// redirect there: it draws the next response from the same queue, and its
 /// requests are recorded apart from the API's, for `foreignRequestCount`.
-/// Every other URL is recorded with the API's requests, as it always was.
+/// Every other URL is recorded with the API's requests, as it always was:
+/// a development host that does not resolve reaches the queue, and a request
+/// to another listed development host draws from it and is counted, so a
+/// Link the SDK wrongly followed there is a second request, not an error a
+/// refusal case would accept anyway. The one URL left unanswered is the base
+/// URL's host on another scheme or port (`isBaseHostOffOrigin`): recorded,
+/// then failed as a connection the server refused, without consuming the
+/// queue, so a positive case pins the origin the SDK dialed.
 final class ScriptedTransport: Transport, @unchecked Sendable {
     /// The second origin. A host of its own, so it can never share an origin
     /// with a fixture's base URL.
@@ -82,6 +89,8 @@ final class ScriptedTransport: Transport, @unchecked Sendable {
     /// Each response's headers with `{{foreignOrigin}}` resolved.
     private let headers: [[String: String]]
     private let foreignURL = URL(string: ScriptedTransport.foreignOrigin)!
+    /// The case's base URL, nil when it does not parse.
+    private let baseURL: URL?
     /// When any fixture response carries a Link header the SDK may paginate
     /// past the scripted queue; answer the overflow with an empty terminal page
     /// instead of an error, the rule every other runner applies.
@@ -92,8 +101,9 @@ final class ScriptedTransport: Transport, @unchecked Sendable {
 
     /// Throws `UnrecognisedHeaderToken` when a response header carries a
     /// `{{` other than `{{foreignOrigin}}`: a fixture error the case fails on.
-    init(responses: [MockResponse]) throws {
+    init(responses: [MockResponse], baseURL: String) throws {
         self.responses = responses
+        self.baseURL = URL(string: baseURL)
         self.pagesPastTheQueue = responses.contains(where: \.hasLinkHeader)
         self.headers = try responses.map { mock in
             try mock.allHeaders.reduce(into: [String: String]()) { resolved, header in
@@ -140,7 +150,8 @@ final class ScriptedTransport: Transport, @unchecked Sendable {
 
     private func serve(_ request: URLRequest) async throws -> (Data, URLResponse) {
         let foreign = request.url.map { sameOrigin($0, foreignURL) } ?? false
-        let index: Int? = lock.withLock {
+        let unanswered = request.url.flatMap { url in baseURL.map { isBaseHostOffOrigin(url, base: $0) } } ?? false
+        let index: Int? = try lock.withLock {
             let record = CapturedRequest(
                 request: request,
                 monotonicMs: DispatchTime.now().uptimeNanoseconds / 1_000_000
@@ -150,6 +161,7 @@ final class ScriptedTransport: Transport, @unchecked Sendable {
             } else {
                 captured.append(record)
             }
+            if unanswered { throw URLError(.cannotConnectToHost) }
             let i = served
             served += 1
             return i < responses.count ? i : nil

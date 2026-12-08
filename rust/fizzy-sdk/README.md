@@ -80,6 +80,46 @@ let client = Client::builder(Config::default())
 application's to keep: implement `TokenProvider` over your own store, or `AuthStrategy` to set
 the headers outright.
 
+## Local development over plain HTTP
+
+A client sends only over HTTPS, except to this machine (`localhost`, `127.0.0.1`, `::1`,
+`*.localhost`). A phone on the LAN, or a CLI or MCP server talking to a Fizzy on another box,
+reaches a development Fizzy by a LAN name over plain HTTP instead. Name those hosts with
+`ClientBuilder::development_http_hosts`, behind your application's own development flag, and
+**set it only in debug builds**:
+
+```rust,no_run
+use fizzy_sdk::{Client, Config, MagicLinkFlow};
+
+# fn main() -> Result<(), fizzy_sdk::Error> {
+let config = Config::default().with_base_url("http://fizzy.10.0.1.1.nip.io:3006");
+let mut builder = Client::builder(config.clone());
+if cfg!(debug_assertions) {
+    builder = builder.development_http_hosts(["fizzy.10.0.1.1.nip.io"]);
+}
+let client = builder.access_token("token").build()?;
+
+// Signing in to the same Fizzy: the flow takes the builder, development hosts and all.
+let mut builder = Client::builder(config);
+if cfg!(debug_assertions) {
+    builder = builder.development_http_hosts(["fizzy.10.0.1.1.nip.io"]);
+}
+let flow = MagicLinkFlow::from_builder(builder)?;
+# let _ = (client, flow);
+# Ok(())
+# }
+```
+
+Each entry is a bare host (no scheme, port, path, userinfo or wildcard), matched exactly and
+case-insensitively at any port; a malformed one fails `build` with `usage`. Listing
+`fizzy.10.0.1.1.nip.io` admits neither `storage.fizzy.10.0.1.1.nip.io` nor anything else. It
+exempts those exact hosts from HTTPS only, as localhost already is, and not from any same-origin
+check: a credential, a redirect or a pagination `Link` still goes only to the base URL's origin,
+and an `https` base never follows one down to a listed `http` host. Nothing reads the list from
+the environment or a config file. It is the SDK's counterpart of Apple ATS's
+`NSExceptionDomains` and Android's `network_security_config` `cleartextTrafficPermitted`,
+which a mobile app needs as well.
+
 ## Use it
 
 Most of Fizzy lives under an account. `for_account` scopes a client to one; the handful of

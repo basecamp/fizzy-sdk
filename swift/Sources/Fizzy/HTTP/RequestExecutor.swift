@@ -335,7 +335,10 @@ public struct RequestBody: Sendable {
 /// It authenticates only requests on `FizzyConfig/baseURL`'s origin, or on
 /// loopback (for local servers and the shipped conformance suite); a request
 /// for any other origin is `FizzyError/usage(message:hint:)` before a
-/// credential is fetched. Its ETag cache steps aside for a request whose
+/// credential is fetched. It sends plain HTTP only to localhost and to its own
+/// configuration's `FizzyConfig/developmentHTTPHosts` (or with
+/// `FizzyConfig/allowInsecure`): a client listing a host does not lend it to
+/// an executor built without it. Its ETag cache steps aside for a request whose
 /// headers carry `Authorization`, `Cookie`, `If-None-Match` or
 /// `If-Modified-Since`.
 ///

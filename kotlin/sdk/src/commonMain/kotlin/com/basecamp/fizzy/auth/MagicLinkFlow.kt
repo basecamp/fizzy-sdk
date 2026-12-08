@@ -49,6 +49,9 @@ import kotlin.concurrent.atomics.ExperimentalAtomicApi
  * cookie (none on requestMagicLink, the pending token on redeem, the session on
  * completeSignup) rides in the [ExecutorRequest]'s headers: it is the flow's
  * state, which the app's executor cannot know.
+ *
+ * Like a client, the flow requires an HTTPS base URL except on localhost and on
+ * the hosts named in [developmentHttpHosts].
  */
 @OptIn(ExperimentalAtomicApi::class)
 class MagicLinkFlow(
@@ -57,6 +60,17 @@ class MagicLinkFlow(
     pendingToken: String? = null,
     /** The app's request executor for the flow's calls, or null for the SDK's own stack (with [engine]). */
     private val executor: RequestExecutor? = null,
+    /**
+     * Hosts the flow may reach over plain http, as [com.basecamp.fizzy.FizzyClientBuilder.developmentHttpHosts]
+     * lets a client: for a CLI signing in to a development Fizzy on a LAN or
+     * self-hosted name (`baseUrl = "http://fizzy.10.0.1.1.nip.io:3006"` with
+     * `setOf("fizzy.10.0.1.1.nip.io")`). Set it only in debug builds. Exact,
+     * case-insensitive host match on any port; an HTTPS exemption only, never a
+     * same-origin one. A malformed entry fails construction with an
+     * IllegalArgumentException, as an http base URL that is neither localhost
+     * nor listed does.
+     */
+    private val developmentHttpHosts: Set<String> = emptySet(),
 ) {
     private val pending = AtomicReference(pendingToken?.takeIf { it.isNotBlank() })
 
@@ -68,6 +82,7 @@ class MagicLinkFlow(
 
     private fun client(cookie: String? = null, auth: AuthStrategy): FizzyClient = FizzyClient {
         baseUrl = this@MagicLinkFlow.baseUrl
+        developmentHttpHosts = this@MagicLinkFlow.developmentHttpHosts
         val appExecutor = this@MagicLinkFlow.executor
         if (appExecutor != null) {
             // An engine given beside an executor is passed on, for the builder to refuse.

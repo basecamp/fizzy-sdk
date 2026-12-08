@@ -201,13 +201,34 @@ class ConformanceRunner
       }
     end
 
-    # Stub all HTTP requests to the base URL host
-    host = URI.parse(base_url).host
-    stub_request(:any, /#{Regexp.escape(host)}/).to_return do |request|
+    api_responder = lambda do |request|
       request_log[:count] += 1
       request_log[:times] << Process.clock_gettime(Process::CLOCK_MONOTONIC)
       record.call(request_log[:records], request)
       next_response.call
+    end
+
+    # Stub all HTTP requests to the base URL host. A development-hosts case
+    # names its base host in the list, and its hosts don't resolve: there the
+    # API stub is the base URL's exact origin, so a request to the base host on
+    # another scheme or port stays unstubbed and the positive case pins the
+    # origin the SDK dialed.
+    host = URI.parse(base_url).host
+    development_hosts = Array(tc.dig("configOverrides", "developmentHttpHosts"))
+    api_pattern = if development_hosts.empty?
+      /#{Regexp.escape(host)}/
+    else
+      %r{\A#{Regexp.escape(Fizzy::Security.origin(base_url))}(?=[/?#]|\z)}
+    end
+    stub_request(:any, api_pattern).to_return(&api_responder)
+
+    # Every other listed development host shares the queue and the API
+    # recording, at any scheme and port, so a request the SDK wrongly sends to
+    # one is counted (requestCount, urlOrigin) rather than raised as an
+    # unstubbed-host error that a refusal case would also accept. The base
+    # host itself is left to its exact-origin stub above.
+    development_hosts.map(&:downcase).reject { |listed| listed == host.downcase }.each do |listed|
+      stub_request(:any, %r{\Ahttps?://#{Regexp.escape(listed)}(?::\d+)?(?=[/?#]|\z)}).to_return(&api_responder)
     end
 
     # The foreign origin: a second host WebMock really serves, so an SDK that
@@ -235,7 +256,9 @@ class ConformanceRunner
         base_url: base_url,
         max_retries: max_retries,
         base_delay: base_delay,
-        max_jitter: max_jitter
+        max_jitter: max_jitter,
+        # Through the SDK's own option; never set when the case doesn't list any.
+        development_http_hosts: tc.dig("configOverrides", "developmentHttpHosts")
       )
       token_provider = Fizzy::StaticTokenProvider.new("test-token")
       seam = ConformanceProbe.seam(tc.key?("requestOptions"))

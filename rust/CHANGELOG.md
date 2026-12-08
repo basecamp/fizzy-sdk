@@ -6,6 +6,18 @@ what a Rust consumer needs to know before upgrading.
 
 ## Unreleased
 
+- `ClientBuilder::development_http_hosts`: hosts that may use plain `http` as localhost may,
+  for a Fizzy on the LAN or a self-hosted development box (`http://fizzy.10.0.1.1.nip.io:3006`).
+  Code only and empty by default; exact, case-insensitive host match at any port, no wildcards;
+  a malformed entry fails `build` with `usage`. An HTTPS exemption only: absolute URLs,
+  redirects, pagination `Link`s and the default executor's credential check still hold a
+  listed host to the base URL's origin. `MagicLinkFlow::from_builder` and
+  `resume_from_builder` carry it. `security::require_secure_endpoint` stays on the localhost
+  rule.
+- **Breaking:** card numbers are 64-bit: every `card_number` parameter, `Card::number`,
+  `NotificationCard::number` and `ActivityEventable::number` are `i64` (were `i32`), and so is
+  `AccountSettings::cards_count`. A number past
+  `i32::MAX` now reaches the URL and decodes intact.
 - **Breaking:** the raw verbs' retry knobs, `RequestOptions { no_retry, idempotent }`, are
   renamed `RetryOptions` (same fields, same `new()`/`no_retry()`/`idempotent()`), and
   `get_with`/`post_with`/`put_with`/`patch_with`/`delete_with` take `&RetryOptions`.

@@ -19,7 +19,7 @@ import { type AuthStrategy, bearerAuth } from "./auth-strategy.js";
 import { authenticate } from "./credentials.js";
 import { directive, policyOf } from "./cache/cache-policy.js";
 import { fetchOnOrigin } from "./redirect.js";
-import { isLocalhost } from "./security.js";
+import { assertCredentialBaseUrl, isLocalhost, normalizeDevelopmentHttpHosts } from "./security.js";
 import { applyConfigure, bindRequestOptions, eitherAborts, requestOptionsFor, type RequestOptions } from "./request-options.js";
 import { metadata, retryConfigFor, retryDelay, sleepUnlessAborted, type RetryConfig } from "./retry.js";
 
@@ -263,9 +263,18 @@ export interface DefaultExecutorOptions {
    * The API base URL the client is configured with (defaults to
    * `https://fizzy.do`). A request to another origin is refused, with
    * `usage`, before it is authenticated or sent; a request to localhost is
-   * allowed whatever the base URL, for development.
+   * allowed whatever the base URL, for development. That latitude is
+   * localhost's alone: a listed `developmentHttpHosts` host gets none.
    */
   baseUrl?: string;
+  /**
+   * Hosts whose `baseUrl` may use plain `http://`, as for the client's
+   * `developmentHttpHosts`: exact, case-insensitive bare hosts, any port,
+   * refused with `usage` when malformed. Set it only in development builds.
+   * It exempts them from HTTPS only: a request off `baseUrl`'s origin is
+   * still refused, to a listed host too.
+   */
+  developmentHttpHosts?: readonly string[];
 }
 
 const DEFAULT_BASE_URL = "https://fizzy.do";
@@ -289,7 +298,11 @@ function carriesUserinfo(url: string): boolean {
   }
 }
 
-/** A URL on localhost, allowed whatever the base URL, for development (as basecamp-sdk). */
+/**
+ * A URL on localhost, allowed whatever the base URL, for development (as
+ * basecamp-sdk). A listed development host is not: it is exempt from HTTPS
+ * only, so a request to one must be on the base URL's origin.
+ */
 function isLocalhostUrl(url: string): boolean {
   try {
     return isLocalhost(new URL(url).hostname);
@@ -416,17 +429,7 @@ export function defaultExecutor(options: DefaultExecutorOptions = {}): RequestEx
   }
   const authStrategy: AuthStrategy = auth ?? bearerAuth(accessToken!);
   const baseUrl = options.baseUrl ?? DEFAULT_BASE_URL;
-  let apiOrigin: string;
-  try {
-    const parsed = new URL(baseUrl);
-    if (parsed.protocol !== "https:" && !isLocalhost(parsed.hostname)) {
-      throw new FizzyError("usage", `Base URL must use HTTPS: ${baseUrl}`);
-    }
-    apiOrigin = parsed.origin;
-  } catch (err) {
-    if (err instanceof FizzyError) throw err;
-    throw new FizzyError("usage", `Invalid base URL: ${baseUrl}`);
-  }
+  const apiOrigin = assertCredentialBaseUrl(baseUrl, normalizeDevelopmentHttpHosts(options.developmentHttpHosts));
   const transport = options.fetch ?? ((request: Request) => globalThis.fetch(request));
 
   const execute = async (request: ExecutorRequest): Promise<Response> => {

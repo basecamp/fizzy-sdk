@@ -16,7 +16,7 @@ use fizzy_sdk::{
 use serde_json::Value;
 
 use crate::fixtures::{CachePolicyCase, TestCase};
-use crate::transport::{Intercept, Probe};
+use crate::transport::{Intercept, Probe, Routing};
 
 pub type SdkError = Error;
 
@@ -173,13 +173,29 @@ fn method(case: &TestCase) -> Result<Method, String> {
 /// The client and the count of requests its transport refused to send off the mock server.
 /// `configOverrides.auth` picks the strategy over the one test token: the SDK's
 /// `CookieAuth` (`Cookie: session_token=test-token`) for `cookie`, bearer otherwise.
+/// A development-host case's transport also routes its configured origin and its other listed
+/// hosts to `routed_to`, the mock's API origin.
 fn build_client(
     case: &TestCase,
     base_url: &str,
     reachable: &[&str],
+    routed_to: Option<&str>,
 ) -> Result<(Client, Arc<Mutex<usize>>), Error> {
-    let (transport, foreign) = Intercept::new(reachable)?;
-    let builder = ClientBuilder::new(Config::default().with_base_url(base_url));
+    let hosts = &case.config_overrides.development_http_hosts;
+    let (transport, foreign) = match routed_to {
+        Some(mock) => {
+            let parse = |url: &str| {
+                url::Url::parse(url).map_err(|error| Error::usage(format!("{url}: {error}")))
+            };
+            Intercept::routed(
+                reachable,
+                Routing::new(parse(base_url)?, hosts, parse(mock)?),
+            )?
+        }
+        None => Intercept::new(reachable)?,
+    };
+    let builder = ClientBuilder::new(Config::default().with_base_url(base_url))
+        .development_http_hosts(hosts.iter().cloned());
     let mut builder = match case.config_overrides.auth.as_deref() {
         Some("cookie") => builder.session_token(TOKEN),
         _ => builder.token_provider(StaticTokenProvider::new(TOKEN)),
@@ -200,7 +216,7 @@ fn build_client(
 /// Builds the client the case configures and reports whether that succeeded, for the
 /// cases that never reach a server.
 pub fn construct_client(case: &TestCase) -> Result<Outcome, Error> {
-    build_client(case, case.link_origin(), &[]).map(|_| Outcome::Client)
+    build_client(case, case.link_origin(), &[], None).map(|_| Outcome::Client)
 }
 
 /// Runs the case against the mock server through the raw verbs, the way the Go,
@@ -215,7 +231,19 @@ pub async fn execute(
     base_url: &str,
     foreign_url: &str,
 ) -> (Result<Outcome, Error>, usize) {
-    let (client, foreign) = match build_client(case, base_url, &[base_url, foreign_url]) {
+    // A development-host case runs on its configured base URL, routed to the mock; every
+    // other case on the mock's own loopback URL.
+    let built = if case.routes_development_hosts() {
+        build_client(
+            case,
+            case.link_origin(),
+            &[base_url, foreign_url],
+            Some(base_url),
+        )
+    } else {
+        build_client(case, base_url, &[base_url, foreign_url], None)
+    };
+    let (client, foreign) = match built {
         Ok(built) => built,
         Err(error) => return (Err(error), 0),
     };
@@ -525,8 +553,8 @@ async fn typed_read(client: &Client, case: &TestCase) -> Result<Outcome, Error> 
         "GetCard" => {
             let number = param("cardNumber")?;
             let number = number
-                .parse::<i32>()
-                .map_err(|_| Error::usage(format!("cardNumber {number:?} is not an i32")))?;
+                .parse::<i64>()
+                .map_err(|_| Error::usage(format!("cardNumber {number:?} is not an i64")))?;
             serde_json::to_value(account.cards().get(number).await?)
         }
         "GetUser" => serde_json::to_value(account.users().get(&param("userId")?).await?),

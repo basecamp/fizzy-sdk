@@ -112,6 +112,8 @@ data class ConfigOverrides(
     val maxRetries: Int? = null,
     /** "bearer" (the default) or "cookie": the auth strategy over the token test-token. */
     val auth: String? = null,
+    /** Hosts the client lets use plain http, passed through the SDK's own developmentHttpHosts. */
+    val developmentHttpHosts: List<String>? = null,
 )
 
 @Serializable
@@ -302,7 +304,31 @@ fun runTest(tc: TestCase): Triple<ExecResult, List<RequestRecord>, List<RequestR
     // Resolved up front, so a fixture error fails the case before anything is sent.
     val mockHeaders = tc.mockResponses.map { resolveHeaders(it.headers) }
 
+    // MockEngine answers every host, so a development host that does not
+    // resolve (nip.io) is served like any other, and a request to ANOTHER
+    // listed development host shares the queue and is recorded with the API
+    // origin's, so a Link the SDK wrongly followed there counts as a second
+    // request. The API host itself is answered on its own origin only: a
+    // request to it on another scheme or port is recorded (so it still counts)
+    // but gets no answer, so a case that passes pins the origin the SDK dialed.
+    val clientUrl = Url(clientBaseUrl)
     val mockEngine = MockEngine { request ->
+        if (!isForeign(request.url) &&
+            request.url.host.equals(clientUrl.host, ignoreCase = true) &&
+            (!request.url.protocol.name.equals(clientUrl.protocol.name, ignoreCase = true) || request.url.port != clientUrl.port)
+        ) {
+            records.add(
+                RequestRecord(
+                    timeMs = System.currentTimeMillis(),
+                    method = request.method.value,
+                    url = request.url.toString(),
+                    body = request.body.toByteArray().decodeToString(),
+                    headers = request.headers,
+                    contentType = request.body.contentType?.toString(),
+                )
+            )
+            throw IllegalStateException("runner: no route for ${request.url.protocol.name}://${request.url.hostWithPort}: the API host is answered on ${clientOrigin} only")
+        }
         val bodyBytes = request.body.toByteArray()
         val bodyText = bodyBytes.decodeToString()
         // One queue, answered by whichever origin is asked next; the foreign
@@ -408,6 +434,7 @@ fun executeOperation(tc: TestCase, engine: MockEngine): ExecResult {
     val client = FizzyClient {
         if (tc.configOverrides?.auth == "cookie") auth(CookieAuth("test-token")) else accessToken("test-token")
         this.baseUrl = baseUrl
+        tc.configOverrides?.developmentHttpHosts?.let { developmentHttpHosts = it.toSet() }
         if (probeClient != null) httpClient = probeClient else this.engine = engine
         enableRetry = true
         // The transport floors the cap at one attempt, so a 0 here is "no

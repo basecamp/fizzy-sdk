@@ -66,10 +66,13 @@ export interface MagicLinkRedeemResult {
 /**
  * Options for the magic link flow: the client options that apply before there is a credential.
  * `executor` sends the flow's requests, as {@link FizzyClientOptions.executor} does a client's.
+ * `developmentHttpHosts` lets a CLI sign in to a LAN or self-hosted development Fizzy over plain
+ * http, as {@link FizzyClientOptions.developmentHttpHosts} lets a client reach it: exact hosts,
+ * an HTTPS exemption only, set only in development builds.
  */
 export type MagicLinkFlowOptions = Pick<
   FizzyClientOptions,
-  "baseUrl" | "userAgent" | "requestTimeoutMs" | "hooks" | "executor"
+  "baseUrl" | "userAgent" | "requestTimeoutMs" | "hooks" | "executor" | "developmentHttpHosts"
 >;
 
 /** Sends no credential: there is none yet when a sign-in starts. */

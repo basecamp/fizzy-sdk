@@ -51,6 +51,7 @@ interface TestCase {
     maxItems?: number;
     maxRetries?: number;
     auth?: string;
+    developmentHttpHosts?: string[];
   };
   mockResponses: MockResponse[];
   assertions: Assertion[];
@@ -775,6 +776,9 @@ for (const file of testFiles) {
               accessToken: "test-token",
               baseUrl,
               enableRetry: false,
+              // A development-host refusal case must be refused with the
+              // hosts listed, not for want of them.
+              developmentHttpHosts: configOverrides.developmentHttpHosts,
             });
             // If client creation didn't throw, try dispatching
             expect.unreachable("Expected FizzyError with code 'usage'");
@@ -857,6 +861,25 @@ for (const file of testFiles) {
           http.all(FOREIGN_ORIGIN, ({ request }) => recordAndRespond(request, foreignLog, errorOverflow)),
         );
 
+        // Every other listed development host shares the queue and the API
+        // log, at any scheme and port, so a request the SDK wrongly sends to
+        // one is counted (requestCount) rather than bypassing the mock as an
+        // unhandled request that a refusal case would also accept. The base
+        // URL's own host is left out: a request to it on another scheme or
+        // port must stay unanswered, so a case on a listed base still pins the
+        // origin the SDK dialed.
+        const apiHost = new URL(baseUrl).hostname;
+        const devHostHandlers = (configOverrides.developmentHttpHosts ?? [])
+          .map((host) => host.toLowerCase())
+          .filter((host) => host !== apiHost)
+          .map((host) =>
+            http.all(
+              new RegExp("^https?://" + host.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(:\\d+)?/"),
+              ({ request }) => recordAndRespond(request, log, pageOverflow),
+            ),
+          );
+        if (devHostHandlers.length > 0) server.use(...devHostHandlers);
+
         // Create client
         const accountId = tc.pathParams?.accountId as string | undefined;
         const client = createFizzyClient({
@@ -868,6 +891,10 @@ for (const file of testFiles) {
           // The SDK's own account sites (accountId, forAccount) are unit-tested.
           baseUrl: accountId ? `${baseUrl}/${encodePathSegment(accountId)}` : baseUrl,
           enableRetry: shouldEnableRetry(tc, filename),
+          // Passed through the SDK's own option. MSW intercepts by the base
+          // URL's origin, so a listed host that does not resolve (a nip.io
+          // LAN name) still reaches the mock.
+          developmentHttpHosts: configOverrides.developmentHttpHosts,
           // The probe transport only where a case carries request options;
           // every other case keeps the default transport.
           ...(tc.requestOptions ? { fetch: probeTransport } : {}),
