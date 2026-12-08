@@ -263,15 +263,20 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
     client.use(createDescribeMiddleware(userAgent, apiOrigin));
     if (hooksMiddleware) client.use(hooksMiddleware);
 
-    // A walk's follow-up page, handed to the executor like any request.
+    // A walk's follow-up page, handed to the executor like any request. No
+    // middleware sees it, so its request hooks are fired here: one execute,
+    // one start and one end (the default stack's follow-up pages fire none).
     fetchPage = async (url, requestOptions, operation) => {
       refuseOffApiOrigin(url, apiOrigin);
-      const request = new Request(url, {
-        headers: { "User-Agent": userAgent, Accept: "application/json" },
-        signal: requestOptions?.signal,
-      });
-      bindRequestOptions(request, requestOptions);
-      return executeOnce(executor, request, enableRetry, apiOrigin, operation);
+      const send = () => {
+        const request = new Request(url, {
+          headers: { "User-Agent": userAgent, Accept: "application/json" },
+          signal: requestOptions?.signal,
+        });
+        bindRequestOptions(request, requestOptions);
+        return executeOnce(executor, request, enableRetry, apiOrigin, operation);
+      };
+      return hooksMiddleware ? hooksMiddleware.observe("GET", url, send) : send();
     };
   } else {
     const authStrategy: AuthStrategy = auth ?? bearerAuth(accessToken!);
@@ -594,30 +599,67 @@ interface RequestTiming {
 
 let requestIdCounter = 0;
 
-function createHooksMiddleware(hooks: FizzyHooks): Middleware & { reportFailure: FailureReporter } {
+/** A request's end, from the response it got. */
+function answeredResult(startTime: number | undefined, response: Response): RequestResult {
+  return {
+    statusCode: response.status,
+    durationMs: startTime === undefined ? 0 : Math.round(performance.now() - startTime),
+    fromCache: response.headers.get("X-From-Cache") === "1" || response.status === 304,
+  };
+}
+
+/** A request's end without a response (a refused redirect, a transport failure, a cancellation). */
+function failedResult(startTime: number | undefined, reported: unknown): RequestResult {
+  const error = unboxed(reported);
+  return {
+    statusCode: 0,
+    durationMs: startTime === undefined ? 0 : Math.round(performance.now() - startTime),
+    fromCache: false,
+    // The hooks' result types it Error: a thrown non-Error value reaches
+    // them as an Error carrying it as cause (the caller gets the value).
+    error: error instanceof Error ? error : new Error("The request failed with a non-Error value", { cause: error }),
+  };
+}
+
+/** Observes one request no middleware sees: started, then ended whether it answers or throws. */
+type RequestObserver = (method: string, url: string, send: () => Promise<Response>) => Promise<Response>;
+
+function createHooksMiddleware(hooks: FizzyHooks): Middleware & { reportFailure: FailureReporter; observe: RequestObserver } {
   const timings = new Map<string, RequestTiming>();
+
+  const start = (info: RequestInfo): void => {
+    try { hooks.onRequestStart?.(info); } catch { /* hooks must not interrupt */ }
+  };
+  const end = (info: RequestInfo, result: RequestResult): void => {
+    try { hooks.onRequestEnd?.(info, result); } catch { /* hooks must not interrupt */ }
+  };
 
   // A request that ended without a response (a refused redirect, a transport
   // failure) still ends: report it, and drop its timing.
   const reportFailure: FailureReporter = ({ request, error: reported }) => {
-    const error = unboxed(reported);
     const requestId = request.headers.get("X-SDK-Request-Id") ?? "";
     const timing = timings.get(requestId);
     timings.delete(requestId);
-
-    const info: RequestInfo = { method: request.method, url: request.url, attempt: timing?.attempt ?? 1 };
-    const result: RequestResult = {
-      statusCode: 0,
-      durationMs: timing ? Math.round(performance.now() - timing.startTime) : 0,
-      fromCache: false,
-      // The hooks' result types it Error: a thrown non-Error value reaches
-      // them as an Error carrying it as cause (the caller gets the value).
-      error: error instanceof Error ? error : new Error("The request failed with a non-Error value", { cause: error }),
-    };
-
-    try { hooks.onRequestEnd?.(info, result); } catch { /* hooks must not interrupt */ }
+    end({ method: request.method, url: request.url, attempt: timing?.attempt ?? 1 }, failedResult(timing?.startTime, reported));
   };
 
+  // A walk's follow-up page under an executor is one execute of its own, so
+  // it gets its own pair (attempt 1); what it throws, cancellation included,
+  // ends it and reaches the caller unchanged.
+  const observe: RequestObserver = async (method, url, send) => {
+    const info: RequestInfo = { method, url, attempt: 1 };
+    const startTime = performance.now();
+    start(info);
+    let response: Response;
+    try {
+      response = await send();
+    } catch (error) {
+      end(info, failedResult(startTime, error));
+      throw error;
+    }
+    end(info, answeredResult(startTime, response));
+    return response;
+  };
 
   return {
     async onRequest({ request }) {
@@ -628,46 +670,21 @@ function createHooksMiddleware(hooks: FizzyHooks): Middleware & { reportFailure:
       const attempt = attemptHeader ? parseInt(attemptHeader, 10) + 1 : 1;
 
       timings.set(requestId, { startTime: performance.now(), attempt });
-
-      const info: RequestInfo = {
-        method: request.method,
-        url: request.url,
-        attempt,
-      };
-
-      try { hooks.onRequestStart?.(info); } catch { /* hooks must not interrupt */ }
+      start({ method: request.method, url: request.url, attempt });
       return request;
     },
 
     async onResponse({ request, response }) {
       const requestId = request.headers.get("X-SDK-Request-Id") ?? "";
       const timing = timings.get(requestId);
-      const durationMs = timing ? Math.round(performance.now() - timing.startTime) : 0;
-      const attempt = timing?.attempt ?? 1;
-
       timings.delete(requestId);
-
-      const info: RequestInfo = {
-        method: request.method,
-        url: request.url,
-        attempt,
-      };
-
-      const fromCacheHeader = response.headers.get("X-From-Cache");
-      const fromCache = fromCacheHeader === "1" || response.status === 304;
-
-      const result: RequestResult = {
-        statusCode: response.status,
-        durationMs,
-        fromCache,
-      };
-
-      try { hooks.onRequestEnd?.(info, result); } catch { /* hooks must not interrupt */ }
+      end({ method: request.method, url: request.url, attempt: timing?.attempt ?? 1 }, answeredResult(timing?.startTime, response));
       return response;
     },
 
     onError: reportFailure,
     reportFailure,
+    observe,
   };
 }
 

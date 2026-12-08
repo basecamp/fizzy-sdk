@@ -16,6 +16,8 @@ import {
   TimeoutError,
   type ExecutorRequest,
   type RequestExecutor,
+  type RequestInfo,
+  type RequestResult,
 } from "../src/index.js";
 import { BoardsService } from "../src/generated/services/boards.js";
 import { setFlagsFromString } from "node:v8";
@@ -712,4 +714,67 @@ describe("an executor rejecting with a falsy value", () => {
       expect(await rejection(client.boards.list())).toBe(value);
     });
   }
+});
+
+describe("a walk's follow-up pages under an executor fire the request hooks", () => {
+  const page2 = `${BASE_URL}/boards.json?page=2`;
+  const first = () => json([board(1)], { headers: { Link: `<${page2}>; rel="next"` } });
+  function recordingHooks() {
+    const events: string[] = [];
+    const ends: RequestResult[] = [];
+    const hooks = {
+      onRequestStart: (info: RequestInfo) => { events.push(`start ${info.method} ${info.url} ${info.attempt}`); },
+      onRequestEnd: (info: RequestInfo, result: RequestResult) => {
+        events.push(`end ${info.url} ${result.statusCode}`);
+        ends.push(result);
+      },
+    };
+    return { events, ends, hooks };
+  }
+
+  it("a start and an end for each page's execute", async () => {
+    const { seen, executor } = recording((_r, n) => n === 1 ? first() : json([board(2)]));
+    const { events, hooks } = recordingHooks();
+    const client = createFizzyClient({ baseUrl: BASE_URL, executor, hooks });
+
+    const boards = await client.boards.list();
+
+    expect(boards.map((b) => b.id)).toEqual(["1", "2"]);
+    expect(seen).toHaveLength(2);
+    expect(events).toEqual([
+      `start GET ${BASE_URL}/boards.json 1`,
+      `end ${BASE_URL}/boards.json 200`,
+      `start GET ${page2} 1`,
+      `end ${page2} 200`,
+    ]);
+  });
+
+  it("a page cancelled while the executor waits on it still ends, with the caller's error", async () => {
+    let reached!: () => void;
+    const waiting = new Promise<void>((resolve) => { reached = resolve; });
+    const { seen, executor } = recording((r, n) => {
+      if (n === 1) return first();
+      reached();
+      return new Promise<Response>((_resolve, reject) => {
+        r.signal!.addEventListener("abort", () => reject(r.signal!.reason), { once: true });
+      });
+    });
+    const { events, ends, hooks } = recordingHooks();
+    const client = createFizzyClient({ baseUrl: BASE_URL, executor, hooks });
+    const controller = new AbortController();
+
+    const walk = rejection(client.boards.list(undefined, { signal: controller.signal }));
+    await waiting;
+    controller.abort();
+    const error = await walk;
+
+    expect(seen).toHaveLength(2);
+    expect(events).toEqual([
+      `start GET ${BASE_URL}/boards.json 1`,
+      `end ${BASE_URL}/boards.json 200`,
+      `start GET ${page2} 1`,
+      `end ${page2} 0`,
+    ]);
+    expect(ends[1]!.error).toBe(error);
+  });
 });
