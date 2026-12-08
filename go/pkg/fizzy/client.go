@@ -242,11 +242,15 @@ func NewClient(cfg *Config, tokenProvider TokenProvider, opts ...ClientOption) *
 }
 
 // ForAccount returns an AccountClient bound to the specified Fizzy account.
-// The accountID can be a numeric ID or an account slug. ForAccount panics if
-// the accountID is empty.
+// The accountID can be a numeric ID or an account slug, and is escaped as one
+// path segment in every request path. ForAccount panics if the accountID is
+// empty, ".", or "..", none of which can be one segment.
 func (c *Client) ForAccount(accountID string) *AccountClient {
 	if accountID == "" {
 		panic("fizzy: ForAccount requires non-empty account ID")
+	}
+	if accountID == "." || accountID == ".." {
+		panic("fizzy: ForAccount account ID cannot be a dot segment")
 	}
 
 	return &AccountClient{
@@ -295,7 +299,7 @@ func (ac *AccountClient) GetAllWithLimit(ctx context.Context, path string, limit
 	return ac.parent.GetAllWithLimit(ctx, ac.accountPath(path), limit)
 }
 
-// accountPath prepends the account ID to the path.
+// accountPath prepends the account ID, escaped as one path segment, to the path.
 // Absolute URLs are returned unchanged (e.g., pagination Link headers); buildURL
 // holds them to the API origin.
 func (ac *AccountClient) accountPath(path string) string {
@@ -305,14 +309,14 @@ func (ac *AccountClient) accountPath(path string) string {
 	if !strings.HasPrefix(path, "/") {
 		path = "/" + path
 	}
-	prefix := "/" + ac.accountID
+	prefix := "/" + url.PathEscape(ac.accountID)
 	if strings.HasPrefix(path, prefix) {
 		rest := path[len(prefix):]
 		if rest == "" || rest[0] == '/' || rest[0] == '?' {
 			return path
 		}
 	}
-	return "/" + ac.accountID + path
+	return prefix + path
 }
 
 // discardHandler is a slog.Handler that discards all log records.

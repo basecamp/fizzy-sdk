@@ -35,7 +35,7 @@ public final class PinsService: BaseService, @unchecked Sendable {
         return try await request(
             OperationInfo(service: "Pins", operation: "ListPins", resourceType: "pin", isMutation: false),
             method: "GET",
-            path: "/\(accountId)/my/pins.json",
+            path: "/\(pathParam(accountId))/my/pins.json",
             retryConfig: Metadata.retryConfig(for: "ListPins"),
             requestOptions: requestOptions
         )

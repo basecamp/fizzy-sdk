@@ -36,7 +36,7 @@ public final class DevicesService: BaseService, @unchecked Sendable {
         try await requestVoid(
             OperationInfo(service: "Devices", operation: "RegisterDevice", resourceType: "device", isMutation: true),
             method: "POST",
-            path: "/\(accountId)/devices",
+            path: "/\(pathParam(accountId))/devices",
             body: req,
             retryConfig: Metadata.retryConfig(for: "RegisterDevice"),
             requestOptions: requestOptions
@@ -47,7 +47,7 @@ public final class DevicesService: BaseService, @unchecked Sendable {
         try await requestVoid(
             OperationInfo(service: "Devices", operation: "UnregisterDevice", resourceType: "device", isMutation: true),
             method: "DELETE",
-            path: "/\(accountId)/devices/\(deviceToken)",
+            path: "/\(pathParam(accountId))/devices/\(pathParam(deviceToken))",
             retryConfig: Metadata.retryConfig(for: "UnregisterDevice"),
             requestOptions: requestOptions
         )

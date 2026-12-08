@@ -14,7 +14,7 @@ module Fizzy
       # @return [Hash] response data
       def create_direct(account_id:, blob:, request_options: nil)
         with_operation(service: "uploads", operation: "CreateDirectUpload", is_mutation: true, resource_id: account_id) do |operation|
-          http_post("/#{account_id}/rails/active_storage/direct_uploads", body: compact_params(blob: blob), operation: operation, request_options: request_options).json
+          http_post("/#{path_param(account_id)}/rails/active_storage/direct_uploads", body: compact_params(blob: blob), operation: operation, request_options: request_options).json
         end
       end
     end

@@ -552,7 +552,7 @@ public final class CardsService: BaseService, @unchecked Sendable {
         try await requestVoid(
             OperationInfo(service: "Cards", operation: "AssignCard", resourceType: "card", isMutation: true),
             method: "POST",
-            path: "/\(accountId)/cards/\(cardNumber)/assignments.json",
+            path: "/\(pathParam(accountId))/cards/\(pathParam(cardNumber))/assignments.json",
             body: req,
             retryConfig: Metadata.retryConfig(for: "AssignCard"),
             requestOptions: requestOptions
@@ -563,7 +563,7 @@ public final class CardsService: BaseService, @unchecked Sendable {
         try await requestVoid(
             OperationInfo(service: "Cards", operation: "CloseCard", resourceType: "card", isMutation: true),
             method: "POST",
-            path: "/\(accountId)/cards/\(cardNumber)/closure.json",
+            path: "/\(pathParam(accountId))/cards/\(pathParam(cardNumber))/closure.json",
             retryConfig: Metadata.retryConfig(for: "CloseCard"),
             requestOptions: requestOptions
         )
@@ -573,7 +573,7 @@ public final class CardsService: BaseService, @unchecked Sendable {
         return try await request(
             OperationInfo(service: "Cards", operation: "CreateCard", resourceType: "card", isMutation: true),
             method: "POST",
-            path: "/\(accountId)/cards.json",
+            path: "/\(pathParam(accountId))/cards.json",
             body: req,
             retryConfig: Metadata.retryConfig(for: "CreateCard"),
             requestOptions: requestOptions
@@ -584,7 +584,7 @@ public final class CardsService: BaseService, @unchecked Sendable {
         try await requestVoid(
             OperationInfo(service: "Cards", operation: "DeleteCard", resourceType: "card", isMutation: true),
             method: "DELETE",
-            path: "/\(accountId)/cards/\(cardNumber)",
+            path: "/\(pathParam(accountId))/cards/\(pathParam(cardNumber))",
             retryConfig: Metadata.retryConfig(for: "DeleteCard"),
             requestOptions: requestOptions
         )
@@ -594,7 +594,7 @@ public final class CardsService: BaseService, @unchecked Sendable {
         try await requestVoid(
             OperationInfo(service: "Cards", operation: "DeleteCardImage", resourceType: "card_image", isMutation: true),
             method: "DELETE",
-            path: "/\(accountId)/cards/\(cardNumber)/image.json",
+            path: "/\(pathParam(accountId))/cards/\(pathParam(cardNumber))/image.json",
             retryConfig: Metadata.retryConfig(for: "DeleteCardImage"),
             requestOptions: requestOptions
         )
@@ -604,7 +604,7 @@ public final class CardsService: BaseService, @unchecked Sendable {
         return try await request(
             OperationInfo(service: "Cards", operation: "GetCard", resourceType: "card", isMutation: false),
             method: "GET",
-            path: "/\(accountId)/cards/\(cardNumber)",
+            path: "/\(pathParam(accountId))/cards/\(pathParam(cardNumber))",
             retryConfig: Metadata.retryConfig(for: "GetCard"),
             requestOptions: requestOptions
         )
@@ -614,7 +614,7 @@ public final class CardsService: BaseService, @unchecked Sendable {
         try await requestVoid(
             OperationInfo(service: "Cards", operation: "GoldCard", resourceType: "card", isMutation: true),
             method: "POST",
-            path: "/\(accountId)/cards/\(cardNumber)/goldness.json",
+            path: "/\(pathParam(accountId))/cards/\(pathParam(cardNumber))/goldness.json",
             retryConfig: Metadata.retryConfig(for: "GoldCard"),
             requestOptions: requestOptions
         )
@@ -634,7 +634,7 @@ public final class CardsService: BaseService, @unchecked Sendable {
         }
         return try await requestPaginated(
             OperationInfo(service: "Cards", operation: "ListActivities", resourceType: "activity", isMutation: false),
-            path: "/\(accountId)/activities.json",
+            path: "/\(pathParam(accountId))/activities.json",
             queryItems: queryItems.isEmpty ? nil : queryItems,
             paginationOpts: options.flatMap { PaginationOptions(maxItems: $0.maxItems) },
             retryConfig: Metadata.retryConfig(for: "ListActivities"),
@@ -666,7 +666,7 @@ public final class CardsService: BaseService, @unchecked Sendable {
         }
         return try await requestPage(
             OperationInfo(service: "Cards", operation: "ListActivities", resourceType: "activity", isMutation: false),
-            path: "/\(accountId)/activities.json",
+            path: "/\(pathParam(accountId))/activities.json",
             queryItems: queryItems.isEmpty ? nil : queryItems,
             continuation: continuation,
             retryConfig: Metadata.retryConfig(for: "ListActivities"),
@@ -733,7 +733,7 @@ public final class CardsService: BaseService, @unchecked Sendable {
         }
         return try await requestPaginated(
             OperationInfo(service: "Cards", operation: "ListCards", resourceType: "card", isMutation: false),
-            path: "/\(accountId)/cards.json",
+            path: "/\(pathParam(accountId))/cards.json",
             queryItems: queryItems.isEmpty ? nil : queryItems,
             paginationOpts: options.flatMap { PaginationOptions(maxItems: $0.maxItems) },
             retryConfig: Metadata.retryConfig(for: "ListCards"),
@@ -810,7 +810,7 @@ public final class CardsService: BaseService, @unchecked Sendable {
         }
         return try await requestPage(
             OperationInfo(service: "Cards", operation: "ListCards", resourceType: "card", isMutation: false),
-            path: "/\(accountId)/cards.json",
+            path: "/\(pathParam(accountId))/cards.json",
             queryItems: queryItems.isEmpty ? nil : queryItems,
             continuation: continuation,
             retryConfig: Metadata.retryConfig(for: "ListCards"),
@@ -821,7 +821,7 @@ public final class CardsService: BaseService, @unchecked Sendable {
     public func listClosedCards(accountId: String, boardId: String, options: ListClosedCardsCardOptions? = nil, requestOptions: RequestOptions = .init()) async throws -> ListResult<Card> {
         return try await requestPaginated(
             OperationInfo(service: "Cards", operation: "ListClosedCards", resourceType: "closed_card", isMutation: false),
-            path: "/\(accountId)/boards/\(boardId)/columns/closed.json",
+            path: "/\(pathParam(accountId))/boards/\(pathParam(boardId))/columns/closed.json",
             paginationOpts: options.flatMap { PaginationOptions(maxItems: $0.maxItems) },
             retryConfig: Metadata.retryConfig(for: "ListClosedCards"),
             requestOptions: requestOptions
@@ -841,7 +841,7 @@ public final class CardsService: BaseService, @unchecked Sendable {
     public func listClosedCardsPage(accountId: String, boardId: String, continuation: String? = nil, requestOptions: RequestOptions = .init()) async throws -> Page<Card> {
         return try await requestPage(
             OperationInfo(service: "Cards", operation: "ListClosedCards", resourceType: "closed_card", isMutation: false),
-            path: "/\(accountId)/boards/\(boardId)/columns/closed.json",
+            path: "/\(pathParam(accountId))/boards/\(pathParam(boardId))/columns/closed.json",
             continuation: continuation,
             retryConfig: Metadata.retryConfig(for: "ListClosedCards"),
             requestOptions: requestOptions
@@ -851,7 +851,7 @@ public final class CardsService: BaseService, @unchecked Sendable {
     public func listColumnCards(accountId: String, boardId: String, columnId: String, options: ListColumnCardsCardOptions? = nil, requestOptions: RequestOptions = .init()) async throws -> ListResult<Card> {
         return try await requestPaginated(
             OperationInfo(service: "Cards", operation: "ListColumnCards", resourceType: "column_card", isMutation: false),
-            path: "/\(accountId)/boards/\(boardId)/columns/\(columnId)/cards.json",
+            path: "/\(pathParam(accountId))/boards/\(pathParam(boardId))/columns/\(pathParam(columnId))/cards.json",
             paginationOpts: options.flatMap { PaginationOptions(maxItems: $0.maxItems) },
             retryConfig: Metadata.retryConfig(for: "ListColumnCards"),
             requestOptions: requestOptions
@@ -871,7 +871,7 @@ public final class CardsService: BaseService, @unchecked Sendable {
     public func listColumnCardsPage(accountId: String, boardId: String, columnId: String, continuation: String? = nil, requestOptions: RequestOptions = .init()) async throws -> Page<Card> {
         return try await requestPage(
             OperationInfo(service: "Cards", operation: "ListColumnCards", resourceType: "column_card", isMutation: false),
-            path: "/\(accountId)/boards/\(boardId)/columns/\(columnId)/cards.json",
+            path: "/\(pathParam(accountId))/boards/\(pathParam(boardId))/columns/\(pathParam(columnId))/cards.json",
             continuation: continuation,
             retryConfig: Metadata.retryConfig(for: "ListColumnCards"),
             requestOptions: requestOptions
@@ -881,7 +881,7 @@ public final class CardsService: BaseService, @unchecked Sendable {
     public func listPostponedCards(accountId: String, boardId: String, options: ListPostponedCardsCardOptions? = nil, requestOptions: RequestOptions = .init()) async throws -> ListResult<Card> {
         return try await requestPaginated(
             OperationInfo(service: "Cards", operation: "ListPostponedCards", resourceType: "postponed_card", isMutation: false),
-            path: "/\(accountId)/boards/\(boardId)/columns/not_now.json",
+            path: "/\(pathParam(accountId))/boards/\(pathParam(boardId))/columns/not_now.json",
             paginationOpts: options.flatMap { PaginationOptions(maxItems: $0.maxItems) },
             retryConfig: Metadata.retryConfig(for: "ListPostponedCards"),
             requestOptions: requestOptions
@@ -901,7 +901,7 @@ public final class CardsService: BaseService, @unchecked Sendable {
     public func listPostponedCardsPage(accountId: String, boardId: String, continuation: String? = nil, requestOptions: RequestOptions = .init()) async throws -> Page<Card> {
         return try await requestPage(
             OperationInfo(service: "Cards", operation: "ListPostponedCards", resourceType: "postponed_card", isMutation: false),
-            path: "/\(accountId)/boards/\(boardId)/columns/not_now.json",
+            path: "/\(pathParam(accountId))/boards/\(pathParam(boardId))/columns/not_now.json",
             continuation: continuation,
             retryConfig: Metadata.retryConfig(for: "ListPostponedCards"),
             requestOptions: requestOptions
@@ -911,7 +911,7 @@ public final class CardsService: BaseService, @unchecked Sendable {
     public func listStreamCards(accountId: String, boardId: String, options: ListStreamCardsCardOptions? = nil, requestOptions: RequestOptions = .init()) async throws -> ListResult<Card> {
         return try await requestPaginated(
             OperationInfo(service: "Cards", operation: "ListStreamCards", resourceType: "stream_card", isMutation: false),
-            path: "/\(accountId)/boards/\(boardId)/columns/stream.json",
+            path: "/\(pathParam(accountId))/boards/\(pathParam(boardId))/columns/stream.json",
             paginationOpts: options.flatMap { PaginationOptions(maxItems: $0.maxItems) },
             retryConfig: Metadata.retryConfig(for: "ListStreamCards"),
             requestOptions: requestOptions
@@ -931,7 +931,7 @@ public final class CardsService: BaseService, @unchecked Sendable {
     public func listStreamCardsPage(accountId: String, boardId: String, continuation: String? = nil, requestOptions: RequestOptions = .init()) async throws -> Page<Card> {
         return try await requestPage(
             OperationInfo(service: "Cards", operation: "ListStreamCards", resourceType: "stream_card", isMutation: false),
-            path: "/\(accountId)/boards/\(boardId)/columns/stream.json",
+            path: "/\(pathParam(accountId))/boards/\(pathParam(boardId))/columns/stream.json",
             continuation: continuation,
             retryConfig: Metadata.retryConfig(for: "ListStreamCards"),
             requestOptions: requestOptions
@@ -942,7 +942,7 @@ public final class CardsService: BaseService, @unchecked Sendable {
         return try await request(
             OperationInfo(service: "Cards", operation: "MoveCard", resourceType: "card", isMutation: true),
             method: "PATCH",
-            path: "/\(accountId)/cards/\(cardNumber)/board.json",
+            path: "/\(pathParam(accountId))/cards/\(pathParam(cardNumber))/board.json",
             body: req,
             retryConfig: Metadata.retryConfig(for: "MoveCard"),
             requestOptions: requestOptions
@@ -953,7 +953,7 @@ public final class CardsService: BaseService, @unchecked Sendable {
         try await requestVoid(
             OperationInfo(service: "Cards", operation: "PinCard", resourceType: "card", isMutation: true),
             method: "POST",
-            path: "/\(accountId)/cards/\(cardNumber)/pin.json",
+            path: "/\(pathParam(accountId))/cards/\(pathParam(cardNumber))/pin.json",
             retryConfig: Metadata.retryConfig(for: "PinCard"),
             requestOptions: requestOptions
         )
@@ -963,7 +963,7 @@ public final class CardsService: BaseService, @unchecked Sendable {
         try await requestVoid(
             OperationInfo(service: "Cards", operation: "PostponeCard", resourceType: "card", isMutation: true),
             method: "POST",
-            path: "/\(accountId)/cards/\(cardNumber)/not_now.json",
+            path: "/\(pathParam(accountId))/cards/\(pathParam(cardNumber))/not_now.json",
             retryConfig: Metadata.retryConfig(for: "PostponeCard"),
             requestOptions: requestOptions
         )
@@ -973,7 +973,7 @@ public final class CardsService: BaseService, @unchecked Sendable {
         try await requestVoid(
             OperationInfo(service: "Cards", operation: "PublishCard", resourceType: "resource", isMutation: true),
             method: "POST",
-            path: "/\(accountId)/cards/\(cardNumber)/publish.json",
+            path: "/\(pathParam(accountId))/cards/\(pathParam(cardNumber))/publish.json",
             retryConfig: Metadata.retryConfig(for: "PublishCard"),
             requestOptions: requestOptions
         )
@@ -983,7 +983,7 @@ public final class CardsService: BaseService, @unchecked Sendable {
         try await requestVoid(
             OperationInfo(service: "Cards", operation: "ReopenCard", resourceType: "card", isMutation: true),
             method: "DELETE",
-            path: "/\(accountId)/cards/\(cardNumber)/closure.json",
+            path: "/\(pathParam(accountId))/cards/\(pathParam(cardNumber))/closure.json",
             retryConfig: Metadata.retryConfig(for: "ReopenCard"),
             requestOptions: requestOptions
         )
@@ -994,7 +994,7 @@ public final class CardsService: BaseService, @unchecked Sendable {
         queryItems.append(URLQueryItem(name: "q", value: q))
         return try await requestPaginated(
             OperationInfo(service: "Cards", operation: "SearchCards", resourceType: "card", isMutation: false),
-            path: "/\(accountId)/search.json",
+            path: "/\(pathParam(accountId))/search.json",
             queryItems: queryItems.isEmpty ? nil : queryItems,
             paginationOpts: options.flatMap { PaginationOptions(maxItems: $0.maxItems) },
             retryConfig: Metadata.retryConfig(for: "SearchCards"),
@@ -1022,7 +1022,7 @@ public final class CardsService: BaseService, @unchecked Sendable {
         }
         return try await requestPage(
             OperationInfo(service: "Cards", operation: "SearchCards", resourceType: "card", isMutation: false),
-            path: "/\(accountId)/search.json",
+            path: "/\(pathParam(accountId))/search.json",
             queryItems: queryItems.isEmpty ? nil : queryItems,
             requiredQueryParams: ["q"],
             continuation: continuation,
@@ -1035,7 +1035,7 @@ public final class CardsService: BaseService, @unchecked Sendable {
         try await requestVoid(
             OperationInfo(service: "Cards", operation: "SelfAssignCard", resourceType: "card", isMutation: true),
             method: "POST",
-            path: "/\(accountId)/cards/\(cardNumber)/self_assignment.json",
+            path: "/\(pathParam(accountId))/cards/\(pathParam(cardNumber))/self_assignment.json",
             retryConfig: Metadata.retryConfig(for: "SelfAssignCard"),
             requestOptions: requestOptions
         )
@@ -1045,7 +1045,7 @@ public final class CardsService: BaseService, @unchecked Sendable {
         try await requestVoid(
             OperationInfo(service: "Cards", operation: "TagCard", resourceType: "card", isMutation: true),
             method: "POST",
-            path: "/\(accountId)/cards/\(cardNumber)/taggings.json",
+            path: "/\(pathParam(accountId))/cards/\(pathParam(cardNumber))/taggings.json",
             body: req,
             retryConfig: Metadata.retryConfig(for: "TagCard"),
             requestOptions: requestOptions
@@ -1056,7 +1056,7 @@ public final class CardsService: BaseService, @unchecked Sendable {
         try await requestVoid(
             OperationInfo(service: "Cards", operation: "TriageCard", resourceType: "card", isMutation: true),
             method: "POST",
-            path: "/\(accountId)/cards/\(cardNumber)/triage.json",
+            path: "/\(pathParam(accountId))/cards/\(pathParam(cardNumber))/triage.json",
             body: req,
             retryConfig: Metadata.retryConfig(for: "TriageCard"),
             requestOptions: requestOptions
@@ -1067,7 +1067,7 @@ public final class CardsService: BaseService, @unchecked Sendable {
         try await requestVoid(
             OperationInfo(service: "Cards", operation: "UnTriageCard", resourceType: "resource", isMutation: true),
             method: "DELETE",
-            path: "/\(accountId)/cards/\(cardNumber)/triage.json",
+            path: "/\(pathParam(accountId))/cards/\(pathParam(cardNumber))/triage.json",
             retryConfig: Metadata.retryConfig(for: "UnTriageCard"),
             requestOptions: requestOptions
         )
@@ -1077,7 +1077,7 @@ public final class CardsService: BaseService, @unchecked Sendable {
         try await requestVoid(
             OperationInfo(service: "Cards", operation: "UngoldCard", resourceType: "resource", isMutation: true),
             method: "DELETE",
-            path: "/\(accountId)/cards/\(cardNumber)/goldness.json",
+            path: "/\(pathParam(accountId))/cards/\(pathParam(cardNumber))/goldness.json",
             retryConfig: Metadata.retryConfig(for: "UngoldCard"),
             requestOptions: requestOptions
         )
@@ -1087,7 +1087,7 @@ public final class CardsService: BaseService, @unchecked Sendable {
         try await requestVoid(
             OperationInfo(service: "Cards", operation: "UnpinCard", resourceType: "card", isMutation: true),
             method: "DELETE",
-            path: "/\(accountId)/cards/\(cardNumber)/pin.json",
+            path: "/\(pathParam(accountId))/cards/\(pathParam(cardNumber))/pin.json",
             retryConfig: Metadata.retryConfig(for: "UnpinCard"),
             requestOptions: requestOptions
         )
@@ -1097,7 +1097,7 @@ public final class CardsService: BaseService, @unchecked Sendable {
         try await requestVoid(
             OperationInfo(service: "Cards", operation: "UnwatchCard", resourceType: "card", isMutation: true),
             method: "DELETE",
-            path: "/\(accountId)/cards/\(cardNumber)/watch.json",
+            path: "/\(pathParam(accountId))/cards/\(pathParam(cardNumber))/watch.json",
             retryConfig: Metadata.retryConfig(for: "UnwatchCard"),
             requestOptions: requestOptions
         )
@@ -1107,7 +1107,7 @@ public final class CardsService: BaseService, @unchecked Sendable {
         return try await request(
             OperationInfo(service: "Cards", operation: "UpdateCard", resourceType: "card", isMutation: true),
             method: "PATCH",
-            path: "/\(accountId)/cards/\(cardNumber)",
+            path: "/\(pathParam(accountId))/cards/\(pathParam(cardNumber))",
             body: req,
             retryConfig: Metadata.retryConfig(for: "UpdateCard"),
             requestOptions: requestOptions
@@ -1118,7 +1118,7 @@ public final class CardsService: BaseService, @unchecked Sendable {
         try await requestVoid(
             OperationInfo(service: "Cards", operation: "WatchCard", resourceType: "card", isMutation: true),
             method: "POST",
-            path: "/\(accountId)/cards/\(cardNumber)/watch.json",
+            path: "/\(pathParam(accountId))/cards/\(pathParam(cardNumber))/watch.json",
             retryConfig: Metadata.retryConfig(for: "WatchCard"),
             requestOptions: requestOptions
         )

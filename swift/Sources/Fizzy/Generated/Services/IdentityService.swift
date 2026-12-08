@@ -47,7 +47,7 @@ public final class IdentityService: BaseService, @unchecked Sendable {
         try await requestVoid(
             OperationInfo(service: "Identity", operation: "UpdateMyTimezone", resourceType: "my_timezone", isMutation: true),
             method: "PATCH",
-            path: "/\(accountId)/my/timezone.json",
+            path: "/\(pathParam(accountId))/my/timezone.json",
             body: req,
             retryConfig: Metadata.retryConfig(for: "UpdateMyTimezone"),
             requestOptions: requestOptions

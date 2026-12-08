@@ -151,8 +151,10 @@ impl Route {
                 }
             )));
         }
-        for value in values {
-            let value = value.to_string();
+        // Each value formatted once, so what is checked is what is sent.
+        let values: Vec<String> = values.iter().map(ToString::to_string).collect();
+        let account = account_id.map(str::to_string);
+        for value in account.iter().chain(&values) {
             if value.is_empty() || value == "." || value == ".." {
                 return Err(Error::usage(format!(
                     "{}: {value:?} is not a path parameter value",
@@ -164,8 +166,8 @@ impl Route {
         if let Some(account_id) = account_id {
             path = path.replace("{accountId}", &encode(account_id));
         }
-        for (param, value) in self.params.iter().zip(values) {
-            path = path.replace(&format!("{{{}}}", param.name), &encode(&value.to_string()));
+        for (param, value) in self.params.iter().zip(&values) {
+            path = path.replace(&format!("{{{}}}", param.name), &encode(value));
         }
         Ok(path)
     }

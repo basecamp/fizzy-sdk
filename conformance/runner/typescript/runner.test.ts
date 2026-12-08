@@ -200,6 +200,11 @@ function shouldEnableRetry(tc: TestCase, filename: string): boolean {
   return RETRY_ENABLED_FILES.has(filename);
 }
 
+/** One path segment, percent-encoded as every Fizzy SDK escapes it. */
+function encodePathSegment(value: string): string {
+  return encodeURIComponent(value).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+}
+
 // ---------------------------------------------------------------------------
 // Test file loading
 // ---------------------------------------------------------------------------
@@ -761,7 +766,9 @@ for (const file of testFiles) {
         // A page read refusing a call (a missing required query parameter)
         // is dispatched too.
         // A case carrying request options expects the call to refuse them.
-        if (hasUsageErrorAssertion && hasZeroRequestAssertion && tc.continuation === undefined && !tc.operation.endsWith("Page") && tc.requestOptions === undefined) {
+        // A path argument the call refuses (paths.json) is dispatched too: only
+        // a case overriding the base URL asks what client creation does.
+        if (hasUsageErrorAssertion && hasZeroRequestAssertion && configOverrides.baseUrl !== undefined && tc.continuation === undefined && !tc.operation.endsWith("Page") && tc.requestOptions === undefined) {
           // This test expects client creation to fail
           try {
             createFizzyClient({
@@ -856,7 +863,10 @@ for (const file of testFiles) {
           ...(authMode === "cookie"
             ? { auth: new CookieAuth("session_token=test-token") }
             : { accessToken: "test-token" }),
-          baseUrl: accountId ? `${baseUrl}/${accountId}` : baseUrl,
+          // The TypeScript client takes its account inside a caller-written base
+          // URL, so the runner writes it as a caller must: one escaped segment.
+          // The SDK's own account sites (accountId, forAccount) are unit-tested.
+          baseUrl: accountId ? `${baseUrl}/${encodePathSegment(accountId)}` : baseUrl,
           enableRetry: shouldEnableRetry(tc, filename),
           // The probe transport only where a case carries request options;
           // every other case keeps the default transport.

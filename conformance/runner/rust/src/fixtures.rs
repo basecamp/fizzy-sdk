@@ -189,6 +189,11 @@ const SEGMENT: &AsciiSet = &CONTROLS
     .add(b'|')
     .add(b'}');
 
+/// A value percent-encoded as one path segment, as `expand_path` writes it.
+pub fn encode_segment(value: &str) -> String {
+    utf8_percent_encode(value, SEGMENT).to_string()
+}
+
 /// Fills every `{param}` in the template from the case's parameters, percent-encoding each
 /// value as one path segment. A placeholder the case does not name is an error: a typo in
 /// `pathParams` must not reach the permissive mock server as a literal.
@@ -196,8 +201,7 @@ pub fn expand_path(template: &str, params: &Params) -> Result<String, String> {
     let path = params
         .iter()
         .fold(template.to_string(), |path, (key, value)| {
-            let encoded = utf8_percent_encode(&param_string(value), SEGMENT).to_string();
-            path.replace(&format!("{{{key}}}"), &encoded)
+            path.replace(&format!("{{{key}}}"), &encode_segment(&param_string(value)))
         });
     if let Some(start) = path.find('{') {
         let end = path[start..]

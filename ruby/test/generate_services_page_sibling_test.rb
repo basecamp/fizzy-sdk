@@ -19,7 +19,7 @@ class GenerateServicesPageSiblingTest < Minitest::Test
     assert_includes code, "def list_widgets_page(account_id:, continuation: nil, request_options: nil)"
     assert_includes code, 'with_operation(service: "boards", operation: "ListWidgets", is_mutation: false, ' \
                           "resource_id: account_id) do"
-    assert_includes code, 'read_page("/#{account_id}/widgets.json", continuation: continuation, operation: operation, ' \
+    assert_includes code, 'read_page("/#{path_param(account_id)}/widgets.json", continuation: continuation, operation: operation, ' \
                           "request_options: request_options)"
     assert_includes code, "def list_gadgets(account_id:, request_options: nil)"
     refute_includes code, "list_gadgets_page"
@@ -33,7 +33,7 @@ class GenerateServicesPageSiblingTest < Minitest::Test
 
     assert_includes code, "def list_widgets_page(account_id:, tag_ids: nil, continuation: nil, request_options: nil)"
     assert_includes code, "params = compact_params(tag_ids: tag_ids)"
-    assert_includes code, 'read_page("/#{account_id}/widgets.json", params: params, continuation: continuation, operation: operation, ' \
+    assert_includes code, 'read_page("/#{path_param(account_id)}/widgets.json", params: params, continuation: continuation, operation: operation, ' \
                           "request_options: request_options)"
   end
 

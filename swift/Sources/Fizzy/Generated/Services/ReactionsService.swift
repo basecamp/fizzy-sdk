@@ -65,7 +65,7 @@ public final class ReactionsService: BaseService, @unchecked Sendable {
         return try await request(
             OperationInfo(service: "Reactions", operation: "CreateCardReaction", resourceType: "card_reaction", isMutation: true),
             method: "POST",
-            path: "/\(accountId)/cards/\(cardNumber)/reactions.json",
+            path: "/\(pathParam(accountId))/cards/\(pathParam(cardNumber))/reactions.json",
             body: req,
             retryConfig: Metadata.retryConfig(for: "CreateCardReaction"),
             requestOptions: requestOptions
@@ -76,7 +76,7 @@ public final class ReactionsService: BaseService, @unchecked Sendable {
         return try await request(
             OperationInfo(service: "Reactions", operation: "CreateCommentReaction", resourceType: "comment_reaction", isMutation: true),
             method: "POST",
-            path: "/\(accountId)/cards/\(cardNumber)/comments/\(commentId)/reactions.json",
+            path: "/\(pathParam(accountId))/cards/\(pathParam(cardNumber))/comments/\(pathParam(commentId))/reactions.json",
             body: req,
             retryConfig: Metadata.retryConfig(for: "CreateCommentReaction"),
             requestOptions: requestOptions
@@ -87,7 +87,7 @@ public final class ReactionsService: BaseService, @unchecked Sendable {
         try await requestVoid(
             OperationInfo(service: "Reactions", operation: "DeleteCardReaction", resourceType: "card_reaction", isMutation: true),
             method: "DELETE",
-            path: "/\(accountId)/cards/\(cardNumber)/reactions/\(reactionId)",
+            path: "/\(pathParam(accountId))/cards/\(pathParam(cardNumber))/reactions/\(pathParam(reactionId))",
             retryConfig: Metadata.retryConfig(for: "DeleteCardReaction"),
             requestOptions: requestOptions
         )
@@ -97,7 +97,7 @@ public final class ReactionsService: BaseService, @unchecked Sendable {
         try await requestVoid(
             OperationInfo(service: "Reactions", operation: "DeleteCommentReaction", resourceType: "comment_reaction", isMutation: true),
             method: "DELETE",
-            path: "/\(accountId)/cards/\(cardNumber)/comments/\(commentId)/reactions/\(reactionId)",
+            path: "/\(pathParam(accountId))/cards/\(pathParam(cardNumber))/comments/\(pathParam(commentId))/reactions/\(pathParam(reactionId))",
             retryConfig: Metadata.retryConfig(for: "DeleteCommentReaction"),
             requestOptions: requestOptions
         )
@@ -107,7 +107,7 @@ public final class ReactionsService: BaseService, @unchecked Sendable {
         return try await request(
             OperationInfo(service: "Reactions", operation: "ListCardReactions", resourceType: "card_reaction", isMutation: false),
             method: "GET",
-            path: "/\(accountId)/cards/\(cardNumber)/reactions.json",
+            path: "/\(pathParam(accountId))/cards/\(pathParam(cardNumber))/reactions.json",
             retryConfig: Metadata.retryConfig(for: "ListCardReactions"),
             requestOptions: requestOptions
         )
@@ -117,7 +117,7 @@ public final class ReactionsService: BaseService, @unchecked Sendable {
         return try await request(
             OperationInfo(service: "Reactions", operation: "ListCommentReactions", resourceType: "comment_reaction", isMutation: false),
             method: "GET",
-            path: "/\(accountId)/cards/\(cardNumber)/comments/\(commentId)/reactions.json",
+            path: "/\(pathParam(accountId))/cards/\(pathParam(cardNumber))/comments/\(pathParam(commentId))/reactions.json",
             retryConfig: Metadata.retryConfig(for: "ListCommentReactions"),
             requestOptions: requestOptions
         )

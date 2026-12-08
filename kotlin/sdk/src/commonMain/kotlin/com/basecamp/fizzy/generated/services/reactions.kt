@@ -95,7 +95,7 @@ class ReactionsService(client: AccountClient) : BaseService(client), ReactionsAp
             resourceId = cardNumber,
         )
         return request(info, requestOptions, {
-            httpGet("/cards/${cardNumber}/comments/${commentId}/reactions.json", operationName = info.operation)
+            httpGet("/cards/${pathParam(cardNumber)}/comments/${pathParam(commentId)}/reactions.json", operationName = info.operation)
         }) { body ->
             json.decodeFromString<List<Reaction>>(body)
         }
@@ -118,7 +118,7 @@ class ReactionsService(client: AccountClient) : BaseService(client), ReactionsAp
             resourceId = cardNumber,
         )
         return request(info, requestOptions, {
-            httpPost("/cards/${cardNumber}/comments/${commentId}/reactions.json", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
+            httpPost("/cards/${pathParam(cardNumber)}/comments/${pathParam(commentId)}/reactions.json", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
                 put("content", kotlinx.serialization.json.JsonPrimitive(body.content))
             }), operationName = info.operation)
         }) { body ->
@@ -143,7 +143,7 @@ class ReactionsService(client: AccountClient) : BaseService(client), ReactionsAp
             resourceId = cardNumber,
         )
         request(info, requestOptions, {
-            httpDelete("/cards/${cardNumber}/comments/${commentId}/reactions/${reactionId}", operationName = info.operation)
+            httpDelete("/cards/${pathParam(cardNumber)}/comments/${pathParam(commentId)}/reactions/${pathParam(reactionId)}", operationName = info.operation)
         }) { Unit }
     }
 
@@ -162,7 +162,7 @@ class ReactionsService(client: AccountClient) : BaseService(client), ReactionsAp
             resourceId = cardNumber,
         )
         return request(info, requestOptions, {
-            httpGet("/cards/${cardNumber}/reactions.json", operationName = info.operation)
+            httpGet("/cards/${pathParam(cardNumber)}/reactions.json", operationName = info.operation)
         }) { body ->
             json.decodeFromString<List<Reaction>>(body)
         }
@@ -184,7 +184,7 @@ class ReactionsService(client: AccountClient) : BaseService(client), ReactionsAp
             resourceId = cardNumber,
         )
         return request(info, requestOptions, {
-            httpPost("/cards/${cardNumber}/reactions.json", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
+            httpPost("/cards/${pathParam(cardNumber)}/reactions.json", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
                 put("content", kotlinx.serialization.json.JsonPrimitive(body.content))
             }), operationName = info.operation)
         }) { body ->
@@ -208,7 +208,7 @@ class ReactionsService(client: AccountClient) : BaseService(client), ReactionsAp
             resourceId = cardNumber,
         )
         request(info, requestOptions, {
-            httpDelete("/cards/${cardNumber}/reactions/${reactionId}", operationName = info.operation)
+            httpDelete("/cards/${pathParam(cardNumber)}/reactions/${pathParam(reactionId)}", operationName = info.operation)
         }) { Unit }
     }
 }

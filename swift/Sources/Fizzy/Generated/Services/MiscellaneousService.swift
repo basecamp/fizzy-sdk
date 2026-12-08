@@ -197,7 +197,7 @@ public final class MiscellaneousService: BaseService, @unchecked Sendable {
         return try await request(
             OperationInfo(service: "Miscellaneous", operation: "CreateAccountExport", resourceType: "account_export", isMutation: true),
             method: "POST",
-            path: "/\(accountId)/account/exports.json",
+            path: "/\(pathParam(accountId))/account/exports.json",
             retryConfig: Metadata.retryConfig(for: "CreateAccountExport"),
             requestOptions: requestOptions
         )
@@ -207,7 +207,7 @@ public final class MiscellaneousService: BaseService, @unchecked Sendable {
         try await requestVoid(
             OperationInfo(service: "Miscellaneous", operation: "CreatePushSubscription", resourceType: "push_subscription", isMutation: true),
             method: "POST",
-            path: "/\(accountId)/users/\(userId)/push_subscriptions.json",
+            path: "/\(pathParam(accountId))/users/\(pathParam(userId))/push_subscriptions.json",
             body: req,
             retryConfig: Metadata.retryConfig(for: "CreatePushSubscription"),
             requestOptions: requestOptions
@@ -218,7 +218,7 @@ public final class MiscellaneousService: BaseService, @unchecked Sendable {
         try await requestVoid(
             OperationInfo(service: "Miscellaneous", operation: "DeleteAccessToken", resourceType: "access_token", isMutation: true),
             method: "DELETE",
-            path: "/my/access_tokens/\(accessTokenId)",
+            path: "/my/access_tokens/\(pathParam(accessTokenId))",
             retryConfig: Metadata.retryConfig(for: "DeleteAccessToken"),
             requestOptions: requestOptions
         )
@@ -228,7 +228,7 @@ public final class MiscellaneousService: BaseService, @unchecked Sendable {
         try await requestVoid(
             OperationInfo(service: "Miscellaneous", operation: "DeletePushSubscription", resourceType: "push_subscription", isMutation: true),
             method: "DELETE",
-            path: "/\(accountId)/users/\(userId)/push_subscriptions/\(pushSubscriptionId)",
+            path: "/\(pathParam(accountId))/users/\(pathParam(userId))/push_subscriptions/\(pathParam(pushSubscriptionId))",
             retryConfig: Metadata.retryConfig(for: "DeletePushSubscription"),
             requestOptions: requestOptions
         )
@@ -238,7 +238,7 @@ public final class MiscellaneousService: BaseService, @unchecked Sendable {
         try await requestVoid(
             OperationInfo(service: "Miscellaneous", operation: "DeleteUserAvatar", resourceType: "user_avatar", isMutation: true),
             method: "DELETE",
-            path: "/\(accountId)/users/\(userId)/avatar",
+            path: "/\(pathParam(accountId))/users/\(pathParam(userId))/avatar",
             retryConfig: Metadata.retryConfig(for: "DeleteUserAvatar"),
             requestOptions: requestOptions
         )
@@ -248,7 +248,7 @@ public final class MiscellaneousService: BaseService, @unchecked Sendable {
         return try await request(
             OperationInfo(service: "Miscellaneous", operation: "GetAccountExport", resourceType: "account_export", isMutation: false),
             method: "GET",
-            path: "/\(accountId)/account/exports/\(exportId)",
+            path: "/\(pathParam(accountId))/account/exports/\(pathParam(exportId))",
             retryConfig: Metadata.retryConfig(for: "GetAccountExport"),
             requestOptions: requestOptions
         )
@@ -258,7 +258,7 @@ public final class MiscellaneousService: BaseService, @unchecked Sendable {
         return try await request(
             OperationInfo(service: "Miscellaneous", operation: "GetAccountSettings", resourceType: "account_setting", isMutation: false),
             method: "GET",
-            path: "/\(accountId)/account/settings.json",
+            path: "/\(pathParam(accountId))/account/settings.json",
             retryConfig: Metadata.retryConfig(for: "GetAccountSettings"),
             requestOptions: requestOptions
         )
@@ -268,7 +268,7 @@ public final class MiscellaneousService: BaseService, @unchecked Sendable {
         return try await request(
             OperationInfo(service: "Miscellaneous", operation: "GetJoinCode", resourceType: "join_code", isMutation: false),
             method: "GET",
-            path: "/\(accountId)/account/join_code.json",
+            path: "/\(pathParam(accountId))/account/join_code.json",
             retryConfig: Metadata.retryConfig(for: "GetJoinCode"),
             requestOptions: requestOptions
         )
@@ -278,7 +278,7 @@ public final class MiscellaneousService: BaseService, @unchecked Sendable {
         return try await request(
             OperationInfo(service: "Miscellaneous", operation: "GetNotificationSettings", resourceType: "notification_setting", isMutation: false),
             method: "GET",
-            path: "/\(accountId)/notifications/settings.json",
+            path: "/\(pathParam(accountId))/notifications/settings.json",
             retryConfig: Metadata.retryConfig(for: "GetNotificationSettings"),
             requestOptions: requestOptions
         )
@@ -298,7 +298,7 @@ public final class MiscellaneousService: BaseService, @unchecked Sendable {
         try await requestVoid(
             OperationInfo(service: "Miscellaneous", operation: "MarkCardRead", resourceType: "resource", isMutation: true),
             method: "POST",
-            path: "/\(accountId)/cards/\(cardNumber)/reading.json",
+            path: "/\(pathParam(accountId))/cards/\(pathParam(cardNumber))/reading.json",
             retryConfig: Metadata.retryConfig(for: "MarkCardRead"),
             requestOptions: requestOptions
         )
@@ -308,7 +308,7 @@ public final class MiscellaneousService: BaseService, @unchecked Sendable {
         try await requestVoid(
             OperationInfo(service: "Miscellaneous", operation: "MarkCardUnread", resourceType: "resource", isMutation: true),
             method: "DELETE",
-            path: "/\(accountId)/cards/\(cardNumber)/reading.json",
+            path: "/\(pathParam(accountId))/cards/\(pathParam(cardNumber))/reading.json",
             retryConfig: Metadata.retryConfig(for: "MarkCardUnread"),
             requestOptions: requestOptions
         )
@@ -318,7 +318,7 @@ public final class MiscellaneousService: BaseService, @unchecked Sendable {
         try await requestVoid(
             OperationInfo(service: "Miscellaneous", operation: "MoveColumnLeft", resourceType: "column_left", isMutation: true),
             method: "POST",
-            path: "/\(accountId)/columns/\(columnId)/left_position.json",
+            path: "/\(pathParam(accountId))/columns/\(pathParam(columnId))/left_position.json",
             retryConfig: Metadata.retryConfig(for: "MoveColumnLeft"),
             requestOptions: requestOptions
         )
@@ -328,7 +328,7 @@ public final class MiscellaneousService: BaseService, @unchecked Sendable {
         try await requestVoid(
             OperationInfo(service: "Miscellaneous", operation: "MoveColumnRight", resourceType: "column_right", isMutation: true),
             method: "POST",
-            path: "/\(accountId)/columns/\(columnId)/right_position.json",
+            path: "/\(pathParam(accountId))/columns/\(pathParam(columnId))/right_position.json",
             retryConfig: Metadata.retryConfig(for: "MoveColumnRight"),
             requestOptions: requestOptions
         )
@@ -338,7 +338,7 @@ public final class MiscellaneousService: BaseService, @unchecked Sendable {
         try await requestVoid(
             OperationInfo(service: "Miscellaneous", operation: "ResetJoinCode", resourceType: "resource", isMutation: true),
             method: "DELETE",
-            path: "/\(accountId)/account/join_code.json",
+            path: "/\(pathParam(accountId))/account/join_code.json",
             retryConfig: Metadata.retryConfig(for: "ResetJoinCode"),
             requestOptions: requestOptions
         )
@@ -348,7 +348,7 @@ public final class MiscellaneousService: BaseService, @unchecked Sendable {
         return try await request(
             OperationInfo(service: "Miscellaneous", operation: "UpdateAccountEntropy", resourceType: "account_entropy", isMutation: true),
             method: "PUT",
-            path: "/\(accountId)/account/entropy.json",
+            path: "/\(pathParam(accountId))/account/entropy.json",
             body: req,
             retryConfig: Metadata.retryConfig(for: "UpdateAccountEntropy"),
             requestOptions: requestOptions
@@ -359,7 +359,7 @@ public final class MiscellaneousService: BaseService, @unchecked Sendable {
         try await requestVoid(
             OperationInfo(service: "Miscellaneous", operation: "UpdateAccountSettings", resourceType: "account_setting", isMutation: true),
             method: "PATCH",
-            path: "/\(accountId)/account/settings.json",
+            path: "/\(pathParam(accountId))/account/settings.json",
             body: req,
             retryConfig: Metadata.retryConfig(for: "UpdateAccountSettings"),
             requestOptions: requestOptions
@@ -370,7 +370,7 @@ public final class MiscellaneousService: BaseService, @unchecked Sendable {
         return try await request(
             OperationInfo(service: "Miscellaneous", operation: "UpdateBoardEntropy", resourceType: "board_entropy", isMutation: true),
             method: "PUT",
-            path: "/\(accountId)/boards/\(boardId)/entropy.json",
+            path: "/\(pathParam(accountId))/boards/\(pathParam(boardId))/entropy.json",
             body: req,
             retryConfig: Metadata.retryConfig(for: "UpdateBoardEntropy"),
             requestOptions: requestOptions
@@ -381,7 +381,7 @@ public final class MiscellaneousService: BaseService, @unchecked Sendable {
         try await requestVoid(
             OperationInfo(service: "Miscellaneous", operation: "UpdateBoardInvolvement", resourceType: "board_involvement", isMutation: true),
             method: "PATCH",
-            path: "/\(accountId)/boards/\(boardId)/involvement.json",
+            path: "/\(pathParam(accountId))/boards/\(pathParam(boardId))/involvement.json",
             body: req,
             retryConfig: Metadata.retryConfig(for: "UpdateBoardInvolvement"),
             requestOptions: requestOptions
@@ -392,7 +392,7 @@ public final class MiscellaneousService: BaseService, @unchecked Sendable {
         try await requestVoid(
             OperationInfo(service: "Miscellaneous", operation: "UpdateJoinCode", resourceType: "join_code", isMutation: true),
             method: "PATCH",
-            path: "/\(accountId)/account/join_code.json",
+            path: "/\(pathParam(accountId))/account/join_code.json",
             body: req,
             retryConfig: Metadata.retryConfig(for: "UpdateJoinCode"),
             requestOptions: requestOptions
@@ -403,7 +403,7 @@ public final class MiscellaneousService: BaseService, @unchecked Sendable {
         try await requestVoid(
             OperationInfo(service: "Miscellaneous", operation: "UpdateNotificationSettings", resourceType: "notification_setting", isMutation: true),
             method: "PATCH",
-            path: "/\(accountId)/notifications/settings.json",
+            path: "/\(pathParam(accountId))/notifications/settings.json",
             body: req,
             retryConfig: Metadata.retryConfig(for: "UpdateNotificationSettings"),
             requestOptions: requestOptions
@@ -414,7 +414,7 @@ public final class MiscellaneousService: BaseService, @unchecked Sendable {
         try await requestVoid(
             OperationInfo(service: "Miscellaneous", operation: "UpdateUserRole", resourceType: "user_role", isMutation: true),
             method: "PATCH",
-            path: "/\(accountId)/users/\(userId)/role.json",
+            path: "/\(pathParam(accountId))/users/\(pathParam(userId))/role.json",
             body: req,
             retryConfig: Metadata.retryConfig(for: "UpdateUserRole"),
             requestOptions: requestOptions

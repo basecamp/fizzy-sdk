@@ -22,6 +22,9 @@ func (s *IdentityService) GetMyIdentity(ctx context.Context) (*generated.Identit
 
 // UpdateMyTimezone updates my timezone.
 func (s *IdentityService) UpdateMyTimezone(ctx context.Context, accountID string, req *generated.UpdateMyTimezoneRequest) (*Response, error) {
+	if err := checkPathParams("UpdateMyTimezone", accountID); err != nil {
+		return nil, err
+	}
 	path, ok := URLPathByOperation("UpdateMyTimezone", map[string]string{"accountId": accountID})
 	if !ok {
 		return nil, ErrUsage("missing generated route for UpdateMyTimezone")

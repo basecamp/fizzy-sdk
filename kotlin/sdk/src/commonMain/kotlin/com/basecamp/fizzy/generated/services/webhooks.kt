@@ -121,7 +121,7 @@ class WebhooksService(client: AccountClient) : BaseService(client), WebhooksApi 
             resourceId = null,
         )
         return request(info, requestOptions, {
-            httpGet("/boards/${boardId}/webhooks.json", operationName = info.operation)
+            httpGet("/boards/${pathParam(boardId)}/webhooks.json", operationName = info.operation)
         }) { body ->
             json.decodeFromString<List<Webhook>>(body)
         }
@@ -143,7 +143,7 @@ class WebhooksService(client: AccountClient) : BaseService(client), WebhooksApi 
             resourceId = null,
         )
         return request(info, requestOptions, {
-            httpPost("/boards/${boardId}/webhooks.json", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
+            httpPost("/boards/${pathParam(boardId)}/webhooks.json", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
                 put("name", kotlinx.serialization.json.JsonPrimitive(body.name))
                 put("url", kotlinx.serialization.json.JsonPrimitive(body.url))
                 body.subscribedActions?.let { put("subscribed_actions", kotlinx.serialization.json.JsonArray(it.map { kotlinx.serialization.json.JsonPrimitive(it) })) }
@@ -169,7 +169,7 @@ class WebhooksService(client: AccountClient) : BaseService(client), WebhooksApi 
             resourceId = webhookId,
         )
         return request(info, requestOptions, {
-            httpGet("/boards/${boardId}/webhooks/${webhookId}", operationName = info.operation)
+            httpGet("/boards/${pathParam(boardId)}/webhooks/${pathParam(webhookId)}", operationName = info.operation)
         }) { body ->
             json.decodeFromString<Webhook>(body)
         }
@@ -192,7 +192,7 @@ class WebhooksService(client: AccountClient) : BaseService(client), WebhooksApi 
             resourceId = webhookId,
         )
         return request(info, requestOptions, {
-            httpPatch("/boards/${boardId}/webhooks/${webhookId}", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
+            httpPatch("/boards/${pathParam(boardId)}/webhooks/${pathParam(webhookId)}", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
                 body.name?.let { put("name", kotlinx.serialization.json.JsonPrimitive(it)) }
                 body.subscribedActions?.let { put("subscribed_actions", kotlinx.serialization.json.JsonArray(it.map { kotlinx.serialization.json.JsonPrimitive(it) })) }
             }), operationName = info.operation)
@@ -217,7 +217,7 @@ class WebhooksService(client: AccountClient) : BaseService(client), WebhooksApi 
             resourceId = webhookId,
         )
         request(info, requestOptions, {
-            httpDelete("/boards/${boardId}/webhooks/${webhookId}", operationName = info.operation)
+            httpDelete("/boards/${pathParam(boardId)}/webhooks/${pathParam(webhookId)}", operationName = info.operation)
         }) { Unit }
     }
 
@@ -237,7 +237,7 @@ class WebhooksService(client: AccountClient) : BaseService(client), WebhooksApi 
             resourceId = webhookId,
         )
         request(info, requestOptions, {
-            httpPost("/boards/${boardId}/webhooks/${webhookId}/activation.json", operationName = info.operation)
+            httpPost("/boards/${pathParam(boardId)}/webhooks/${pathParam(webhookId)}/activation.json", operationName = info.operation)
         }) { Unit }
     }
 
@@ -258,7 +258,7 @@ class WebhooksService(client: AccountClient) : BaseService(client), WebhooksApi 
             resourceId = webhookId,
         )
         return requestPaginated(info, options, requestOptions, {
-            httpGet("/boards/${boardId}/webhooks/${webhookId}/deliveries.json", operationName = info.operation)
+            httpGet("/boards/${pathParam(boardId)}/webhooks/${pathParam(webhookId)}/deliveries.json", operationName = info.operation)
         }) { body ->
             json.decodeFromString<List<WebhookDelivery>>(body)
         }
@@ -288,8 +288,8 @@ class WebhooksService(client: AccountClient) : BaseService(client), WebhooksApi 
             boardId = boardId,
             resourceId = webhookId,
         )
-        return requestPage(info, continuation, accountUrl("/boards/${boardId}/webhooks/${webhookId}/deliveries.json"), requestOptions, {
-            httpGet("/boards/${boardId}/webhooks/${webhookId}/deliveries.json", operationName = info.operation)
+        return requestPage(info, continuation, accountUrl("/boards/${pathParam(boardId)}/webhooks/${pathParam(webhookId)}/deliveries.json"), requestOptions, {
+            httpGet("/boards/${pathParam(boardId)}/webhooks/${pathParam(webhookId)}/deliveries.json", operationName = info.operation)
         }) { body ->
             json.decodeFromString<List<WebhookDelivery>>(body)
         }

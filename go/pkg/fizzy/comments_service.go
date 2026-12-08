@@ -3,14 +3,17 @@ package fizzy
 
 import (
 	"context"
-	"fmt"
 
 	"github.com/basecamp/fizzy-sdk/go/pkg/generated"
 )
 
 // Create creates a comment.
 func (s *CommentsService) Create(ctx context.Context, cardNumber string, req *generated.CreateCommentRequest) (*generated.Comment, *Response, error) {
-	resp, err := s.client.Post(withOperation(ctx, "CreateComment"), fmt.Sprintf("/cards/%s/comments.json", cardNumber), req)
+	path, err := renderPath("CreateComment", "/cards/%s/comments.json", cardNumber)
+	if err != nil {
+		return nil, nil, err
+	}
+	resp, err := s.client.Post(withOperation(ctx, "CreateComment"), path, req)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -23,12 +26,20 @@ func (s *CommentsService) Create(ctx context.Context, cardNumber string, req *ge
 
 // Delete deletes a comment.
 func (s *CommentsService) Delete(ctx context.Context, cardNumber string, commentID string) (*Response, error) {
-	return s.client.Delete(withOperation(ctx, "DeleteComment"), fmt.Sprintf("/cards/%s/comments/%s", cardNumber, commentID))
+	path, err := renderPath("DeleteComment", "/cards/%s/comments/%s", cardNumber, commentID)
+	if err != nil {
+		return nil, err
+	}
+	return s.client.Delete(withOperation(ctx, "DeleteComment"), path)
 }
 
 // Get returns a comment.
 func (s *CommentsService) Get(ctx context.Context, cardNumber string, commentID string) (*generated.Comment, *Response, error) {
-	resp, err := s.client.Get(withOperation(ctx, "GetComment"), fmt.Sprintf("/cards/%s/comments/%s", cardNumber, commentID))
+	path, err := renderPath("GetComment", "/cards/%s/comments/%s", cardNumber, commentID)
+	if err != nil {
+		return nil, nil, err
+	}
+	resp, err := s.client.Get(withOperation(ctx, "GetComment"), path)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -42,7 +53,10 @@ func (s *CommentsService) Get(ctx context.Context, cardNumber string, commentID 
 // List returns comments.
 func (s *CommentsService) List(ctx context.Context, cardNumber string, path string) ([]generated.Comment, *Response, error) {
 	if path == "" {
-		path = fmt.Sprintf("/cards/%s/comments.json", cardNumber)
+		var err error
+		if path, err = renderPath("ListComments", "/cards/%s/comments.json", cardNumber); err != nil {
+			return nil, nil, err
+		}
 	}
 	resp, err := s.client.Get(withOperation(ctx, "ListComments"), path)
 	if err != nil {
@@ -78,7 +92,11 @@ func (s *CommentsService) ListPage(ctx context.Context, cardNumber string, path 
 
 // Update updates a comment.
 func (s *CommentsService) Update(ctx context.Context, cardNumber string, commentID string, req *generated.UpdateCommentRequest) (*generated.Comment, *Response, error) {
-	resp, err := s.client.Patch(withOperation(ctx, "UpdateComment"), fmt.Sprintf("/cards/%s/comments/%s", cardNumber, commentID), req)
+	path, err := renderPath("UpdateComment", "/cards/%s/comments/%s", cardNumber, commentID)
+	if err != nil {
+		return nil, nil, err
+	}
+	resp, err := s.client.Patch(withOperation(ctx, "UpdateComment"), path, req)
 	if err != nil {
 		return nil, nil, err
 	}

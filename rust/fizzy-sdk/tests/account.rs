@@ -102,13 +102,33 @@ fn an_account_id_is_one_path_segment() {
         .access_token("t")
         .build()
         .unwrap();
-    for bad in ["", ".", "..", "999?x=y", "a/b", "a#b", "a b", "a%2Fb"] {
+    for bad in ["", ".", ".."] {
         assert_eq!(
             client.for_account(bad).unwrap_err().code(),
             ErrorCode::Usage,
             "{bad:?}"
         );
     }
-    assert!(client.for_account("999").is_ok());
-    assert!(client.for_account("acme-co").is_ok());
+    // Anything else is percent-encoded into its one segment, never refused: the
+    // account's path tests show the bytes sent.
+    for fits in ["999", "acme-co", "999?x=y", "a/b", "a#b", "a b", "a%2Fb"] {
+        assert!(client.for_account(fits).is_ok(), "{fits:?}");
+    }
+}
+
+#[tokio::test]
+async fn an_account_id_is_escaped_into_its_segment() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .mount(&server)
+        .await;
+    let account = client(&server).for_account("9/9 x").unwrap();
+
+    // The body need not decode: the path sent is the point.
+    let _ = account.boards().get("1/c").await;
+
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].url.path(), "/9%2F9%20x/boards/1%2Fc");
 }

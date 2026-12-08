@@ -122,7 +122,7 @@ public final class BoardsService: BaseService, @unchecked Sendable {
         return try await request(
             OperationInfo(service: "Boards", operation: "CreateBoard", resourceType: "board", isMutation: true),
             method: "POST",
-            path: "/\(accountId)/boards.json",
+            path: "/\(pathParam(accountId))/boards.json",
             body: req,
             retryConfig: Metadata.retryConfig(for: "CreateBoard"),
             requestOptions: requestOptions
@@ -133,7 +133,7 @@ public final class BoardsService: BaseService, @unchecked Sendable {
         try await requestVoid(
             OperationInfo(service: "Boards", operation: "DeleteBoard", resourceType: "board", isMutation: true),
             method: "DELETE",
-            path: "/\(accountId)/boards/\(boardId)",
+            path: "/\(pathParam(accountId))/boards/\(pathParam(boardId))",
             retryConfig: Metadata.retryConfig(for: "DeleteBoard"),
             requestOptions: requestOptions
         )
@@ -143,7 +143,7 @@ public final class BoardsService: BaseService, @unchecked Sendable {
         return try await request(
             OperationInfo(service: "Boards", operation: "GetBoard", resourceType: "board", isMutation: false),
             method: "GET",
-            path: "/\(accountId)/boards/\(boardId)",
+            path: "/\(pathParam(accountId))/boards/\(pathParam(boardId))",
             retryConfig: Metadata.retryConfig(for: "GetBoard"),
             requestOptions: requestOptions
         )
@@ -157,7 +157,7 @@ public final class BoardsService: BaseService, @unchecked Sendable {
         return try await request(
             OperationInfo(service: "Boards", operation: "ListBoardAccesses", resourceType: "board_access", isMutation: false),
             method: "GET",
-            path: "/\(accountId)/boards/\(boardId)/accesses.json" + queryString(queryItems),
+            path: "/\(pathParam(accountId))/boards/\(pathParam(boardId))/accesses.json" + queryString(queryItems),
             retryConfig: Metadata.retryConfig(for: "ListBoardAccesses"),
             requestOptions: requestOptions
         )
@@ -166,7 +166,7 @@ public final class BoardsService: BaseService, @unchecked Sendable {
     public func list(accountId: String, options: ListBoardOptions? = nil, requestOptions: RequestOptions = .init()) async throws -> ListResult<Board> {
         return try await requestPaginated(
             OperationInfo(service: "Boards", operation: "ListBoards", resourceType: "board", isMutation: false),
-            path: "/\(accountId)/boards.json",
+            path: "/\(pathParam(accountId))/boards.json",
             paginationOpts: options.flatMap { PaginationOptions(maxItems: $0.maxItems) },
             retryConfig: Metadata.retryConfig(for: "ListBoards"),
             requestOptions: requestOptions
@@ -186,7 +186,7 @@ public final class BoardsService: BaseService, @unchecked Sendable {
     public func listPage(accountId: String, continuation: String? = nil, requestOptions: RequestOptions = .init()) async throws -> Page<Board> {
         return try await requestPage(
             OperationInfo(service: "Boards", operation: "ListBoards", resourceType: "board", isMutation: false),
-            path: "/\(accountId)/boards.json",
+            path: "/\(pathParam(accountId))/boards.json",
             continuation: continuation,
             retryConfig: Metadata.retryConfig(for: "ListBoards"),
             requestOptions: requestOptions
@@ -197,7 +197,7 @@ public final class BoardsService: BaseService, @unchecked Sendable {
         try await requestVoid(
             OperationInfo(service: "Boards", operation: "PublishBoard", resourceType: "resource", isMutation: true),
             method: "POST",
-            path: "/\(accountId)/boards/\(boardId)/publication.json",
+            path: "/\(pathParam(accountId))/boards/\(pathParam(boardId))/publication.json",
             retryConfig: Metadata.retryConfig(for: "PublishBoard"),
             requestOptions: requestOptions
         )
@@ -207,7 +207,7 @@ public final class BoardsService: BaseService, @unchecked Sendable {
         try await requestVoid(
             OperationInfo(service: "Boards", operation: "UnpublishBoard", resourceType: "resource", isMutation: true),
             method: "DELETE",
-            path: "/\(accountId)/boards/\(boardId)/publication.json",
+            path: "/\(pathParam(accountId))/boards/\(pathParam(boardId))/publication.json",
             retryConfig: Metadata.retryConfig(for: "UnpublishBoard"),
             requestOptions: requestOptions
         )
@@ -217,7 +217,7 @@ public final class BoardsService: BaseService, @unchecked Sendable {
         return try await request(
             OperationInfo(service: "Boards", operation: "UpdateBoard", resourceType: "board", isMutation: true),
             method: "PATCH",
-            path: "/\(accountId)/boards/\(boardId)",
+            path: "/\(pathParam(accountId))/boards/\(pathParam(boardId))",
             body: req,
             retryConfig: Metadata.retryConfig(for: "UpdateBoard"),
             requestOptions: requestOptions

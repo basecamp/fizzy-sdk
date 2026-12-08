@@ -1113,5 +1113,277 @@
       { "type": "noError" }
     ],
     "tags": ["paths"]
+  },
+  {
+    "name": "GetBoard escapes a path argument as one segment",
+    "description": "A path argument carrying /, ?, #, % or a space is percent-encoded into its own segment, so it cannot add a segment, start a query or fragment, or smuggle an escape. requestPath is the path as sent, escapes intact.",
+    "operation": "GetBoard",
+    "method": "GET",
+    "path": "/{accountId}/boards/{boardId}",
+    "pathParams": {
+      "accountId": "999",
+      "boardId": "1/closure?x#y%z w"
+    },
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "id": "42",
+          "name": "Test",
+          "all_access": true,
+          "created_at": "2026-01-01T00:00:00Z",
+          "url": "https://fizzy.do/999/boards/42"
+        }
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 1
+      },
+      {
+        "type": "requestPath",
+        "expected": "/999/boards/1%2Fclosure%3Fx%23y%25z%20w"
+      },
+      {
+        "type": "noError"
+      }
+    ],
+    "tags": [
+      "paths",
+      "path-escaping"
+    ]
+  },
+  {
+    "name": "GetBoard refuses an empty value as a path argument",
+    "description": "An argument of \"\" cannot be one path segment: an empty value collapses its segment. Every SDK refuses it as a usage error before sending anything.",
+    "operation": "GetBoard",
+    "method": "GET",
+    "path": "/{accountId}/boards/{boardId}",
+    "pathParams": {
+      "accountId": "999",
+      "boardId": ""
+    },
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "id": "42",
+          "name": "Test",
+          "all_access": true,
+          "created_at": "2026-01-01T00:00:00Z",
+          "url": "https://fizzy.do/999/boards/42"
+        }
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 0
+      },
+      {
+        "type": "errorCode",
+        "expected": "usage"
+      }
+    ],
+    "tags": [
+      "paths",
+      "path-escaping"
+    ]
+  },
+  {
+    "name": "GetBoard refuses \".\" as a path argument",
+    "description": "An argument of \".\" cannot be one path segment: it is a dot segment a server or proxy resolves against the rest of the path. Every SDK refuses it as a usage error before sending anything.",
+    "operation": "GetBoard",
+    "method": "GET",
+    "path": "/{accountId}/boards/{boardId}",
+    "pathParams": {
+      "accountId": "999",
+      "boardId": "."
+    },
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "id": "42",
+          "name": "Test",
+          "all_access": true,
+          "created_at": "2026-01-01T00:00:00Z",
+          "url": "https://fizzy.do/999/boards/42"
+        }
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 0
+      },
+      {
+        "type": "errorCode",
+        "expected": "usage"
+      }
+    ],
+    "tags": [
+      "paths",
+      "path-escaping"
+    ]
+  },
+  {
+    "name": "GetBoard refuses \"..\" as a path argument",
+    "description": "An argument of \"..\" cannot be one path segment: it is a dot segment a server or proxy resolves against the rest of the path. Every SDK refuses it as a usage error before sending anything.",
+    "operation": "GetBoard",
+    "method": "GET",
+    "path": "/{accountId}/boards/{boardId}",
+    "pathParams": {
+      "accountId": "999",
+      "boardId": ".."
+    },
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "id": "42",
+          "name": "Test",
+          "all_access": true,
+          "created_at": "2026-01-01T00:00:00Z",
+          "url": "https://fizzy.do/999/boards/42"
+        }
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 0
+      },
+      {
+        "type": "errorCode",
+        "expected": "usage"
+      }
+    ],
+    "tags": [
+      "paths",
+      "path-escaping"
+    ]
+  },
+  {
+    "name": "The account id is escaped as one segment",
+    "description": "The account id is a path argument too: it is percent-encoded into the first segment, not prepended raw.",
+    "operation": "GetBoard",
+    "method": "GET",
+    "path": "/{accountId}/boards/{boardId}",
+    "pathParams": {
+      "accountId": "9/9 x",
+      "boardId": "42"
+    },
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "id": "42",
+          "name": "Test",
+          "all_access": true,
+          "created_at": "2026-01-01T00:00:00Z",
+          "url": "https://fizzy.do/999/boards/42"
+        }
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 1
+      },
+      {
+        "type": "requestPath",
+        "expected": "/9%2F9%20x/boards/42"
+      },
+      {
+        "type": "noError"
+      }
+    ],
+    "tags": [
+      "paths",
+      "path-escaping"
+    ]
+  },
+  {
+    "name": "A page read escapes each of several path arguments and follows its next link",
+    "description": "Two escaped arguments in one path; the page sibling's continuation check compares the escaped path, so the next page Fizzy links to, on that same escaped path, is followed.",
+    "operation": "ListColumnCardsPage",
+    "method": "GET",
+    "path": "/{accountId}/boards/{boardId}/columns/{columnId}/cards.json",
+    "pathParams": {
+      "accountId": "999",
+      "boardId": "b/1",
+      "columnId": "c 1?"
+    },
+    "followNext": 1,
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json",
+          "Link": "</999/boards/b%2F1/columns/c%201%3F/cards.json?page=2>; rel=\"next\""
+        },
+        "body": []
+      },
+      {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": []
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 2
+      },
+      {
+        "type": "noError"
+      },
+      {
+        "type": "requestPath",
+        "index": 0,
+        "expected": "/999/boards/b%2F1/columns/c%201%3F/cards.json"
+      },
+      {
+        "type": "requestQueryParam",
+        "index": 1,
+        "path": "page",
+        "expected": ["2"]
+      },
+      {
+        "type": "requestPath",
+        "index": 1,
+        "expected": "/999/boards/b%2F1/columns/c%201%3F/cards.json"
+      },
+      {
+        "type": "responseMeta",
+        "path": "hasNext",
+        "expected": false
+      }
+    ],
+    "tags": [
+      "paths",
+      "path-escaping",
+      "pagination",
+      "page-read"
+    ]
   }
 ]

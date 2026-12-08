@@ -39,15 +39,13 @@ struct CapturedRequest: @unchecked Sendable {
     let monotonicMs: UInt64
 
     var method: String { request.httpMethod?.uppercased() ?? "" }
-    var path: String { request.url?.path ?? "" }
+    /// The path as sent, escapes intact. `URL.path` decodes, so it cannot tell
+    /// `/boards/a%2Fb` from `/boards/a/b`.
+    var path: String { request.url.map(sentPath) ?? "" }
     /// Path WITH the query string. `path` alone cannot tell `/boards.json`
     /// from `/boards.json?page=2`, so pagination that refetched page 1 would
     /// be answered from the queue with page 2's body and pass.
-    var pathAndQuery: String {
-        guard let url = request.url else { return "" }
-        guard let query = url.query, !query.isEmpty else { return url.path }
-        return "\(url.path)?\(query)"
-    }
+    var pathAndQuery: String { request.url.map(sentPathAndQuery) ?? "" }
     /// Decoded query items, in wire order.
     var queryItems: [URLQueryItem] {
         request.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false)?.queryItems } ?? []
@@ -201,4 +199,15 @@ final class ScriptedTransport: Transport, @unchecked Sendable {
             httpVersion: "HTTP/1.1", headerFields: headerFields)!
         return (body, response)
     }
+}
+
+/// A URL's path as it goes over the wire, percent-escapes intact.
+func sentPath(_ url: URL) -> String {
+    URLComponents(url: url, resolvingAgainstBaseURL: true)?.percentEncodedPath ?? url.path
+}
+
+/// `sentPath` with the query string, when there is one.
+func sentPathAndQuery(_ url: URL) -> String {
+    guard let query = url.query, !query.isEmpty else { return sentPath(url) }
+    return "\(sentPath(url))?\(query)"
 }

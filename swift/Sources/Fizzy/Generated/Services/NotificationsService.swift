@@ -102,7 +102,7 @@ public final class NotificationsService: BaseService, @unchecked Sendable {
         try await requestVoid(
             OperationInfo(service: "Notifications", operation: "BulkReadNotifications", resourceType: "read_notification", isMutation: true),
             method: "POST",
-            path: "/\(accountId)/notifications/bulk_reading.json",
+            path: "/\(pathParam(accountId))/notifications/bulk_reading.json",
             body: req,
             retryConfig: Metadata.retryConfig(for: "BulkReadNotifications"),
             requestOptions: requestOptions
@@ -117,7 +117,7 @@ public final class NotificationsService: BaseService, @unchecked Sendable {
         return try await request(
             OperationInfo(service: "Notifications", operation: "GetNotificationTray", resourceType: "notification_tray", isMutation: false),
             method: "GET",
-            path: "/\(accountId)/notifications/tray.json" + queryString(queryItems),
+            path: "/\(pathParam(accountId))/notifications/tray.json" + queryString(queryItems),
             retryConfig: Metadata.retryConfig(for: "GetNotificationTray"),
             requestOptions: requestOptions
         )
@@ -126,7 +126,7 @@ public final class NotificationsService: BaseService, @unchecked Sendable {
     public func list(accountId: String, options: ListNotificationOptions? = nil, requestOptions: RequestOptions = .init()) async throws -> ListResult<FizzyNotification> {
         return try await requestPaginated(
             OperationInfo(service: "Notifications", operation: "ListNotifications", resourceType: "notification", isMutation: false),
-            path: "/\(accountId)/notifications.json",
+            path: "/\(pathParam(accountId))/notifications.json",
             paginationOpts: options.flatMap { PaginationOptions(maxItems: $0.maxItems) },
             retryConfig: Metadata.retryConfig(for: "ListNotifications"),
             requestOptions: requestOptions
@@ -146,7 +146,7 @@ public final class NotificationsService: BaseService, @unchecked Sendable {
     public func listPage(accountId: String, continuation: String? = nil, requestOptions: RequestOptions = .init()) async throws -> Page<FizzyNotification> {
         return try await requestPage(
             OperationInfo(service: "Notifications", operation: "ListNotifications", resourceType: "notification", isMutation: false),
-            path: "/\(accountId)/notifications.json",
+            path: "/\(pathParam(accountId))/notifications.json",
             continuation: continuation,
             retryConfig: Metadata.retryConfig(for: "ListNotifications"),
             requestOptions: requestOptions
@@ -157,7 +157,7 @@ public final class NotificationsService: BaseService, @unchecked Sendable {
         try await requestVoid(
             OperationInfo(service: "Notifications", operation: "ReadNotification", resourceType: "notification", isMutation: true),
             method: "POST",
-            path: "/\(accountId)/notifications/\(notificationId)/reading.json",
+            path: "/\(pathParam(accountId))/notifications/\(pathParam(notificationId))/reading.json",
             retryConfig: Metadata.retryConfig(for: "ReadNotification"),
             requestOptions: requestOptions
         )
@@ -167,7 +167,7 @@ public final class NotificationsService: BaseService, @unchecked Sendable {
         try await requestVoid(
             OperationInfo(service: "Notifications", operation: "UnreadNotification", resourceType: "notification", isMutation: true),
             method: "DELETE",
-            path: "/\(accountId)/notifications/\(notificationId)/reading.json",
+            path: "/\(pathParam(accountId))/notifications/\(pathParam(notificationId))/reading.json",
             retryConfig: Metadata.retryConfig(for: "UnreadNotification"),
             requestOptions: requestOptions
         )

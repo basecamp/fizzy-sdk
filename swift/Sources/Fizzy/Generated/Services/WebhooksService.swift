@@ -102,7 +102,7 @@ public final class WebhooksService: BaseService, @unchecked Sendable {
         try await requestVoid(
             OperationInfo(service: "Webhooks", operation: "ActivateWebhook", resourceType: "webhook", isMutation: true),
             method: "POST",
-            path: "/\(accountId)/boards/\(boardId)/webhooks/\(webhookId)/activation.json",
+            path: "/\(pathParam(accountId))/boards/\(pathParam(boardId))/webhooks/\(pathParam(webhookId))/activation.json",
             retryConfig: Metadata.retryConfig(for: "ActivateWebhook"),
             requestOptions: requestOptions
         )
@@ -112,7 +112,7 @@ public final class WebhooksService: BaseService, @unchecked Sendable {
         return try await request(
             OperationInfo(service: "Webhooks", operation: "CreateWebhook", resourceType: "webhook", isMutation: true),
             method: "POST",
-            path: "/\(accountId)/boards/\(boardId)/webhooks.json",
+            path: "/\(pathParam(accountId))/boards/\(pathParam(boardId))/webhooks.json",
             body: req,
             retryConfig: Metadata.retryConfig(for: "CreateWebhook"),
             requestOptions: requestOptions
@@ -123,7 +123,7 @@ public final class WebhooksService: BaseService, @unchecked Sendable {
         try await requestVoid(
             OperationInfo(service: "Webhooks", operation: "DeleteWebhook", resourceType: "webhook", isMutation: true),
             method: "DELETE",
-            path: "/\(accountId)/boards/\(boardId)/webhooks/\(webhookId)",
+            path: "/\(pathParam(accountId))/boards/\(pathParam(boardId))/webhooks/\(pathParam(webhookId))",
             retryConfig: Metadata.retryConfig(for: "DeleteWebhook"),
             requestOptions: requestOptions
         )
@@ -133,7 +133,7 @@ public final class WebhooksService: BaseService, @unchecked Sendable {
         return try await request(
             OperationInfo(service: "Webhooks", operation: "GetWebhook", resourceType: "webhook", isMutation: false),
             method: "GET",
-            path: "/\(accountId)/boards/\(boardId)/webhooks/\(webhookId)",
+            path: "/\(pathParam(accountId))/boards/\(pathParam(boardId))/webhooks/\(pathParam(webhookId))",
             retryConfig: Metadata.retryConfig(for: "GetWebhook"),
             requestOptions: requestOptions
         )
@@ -142,7 +142,7 @@ public final class WebhooksService: BaseService, @unchecked Sendable {
     public func listWebhookDeliveries(accountId: String, boardId: String, webhookId: String, options: ListWebhookDeliveriesWebhookOptions? = nil, requestOptions: RequestOptions = .init()) async throws -> ListResult<WebhookDelivery> {
         return try await requestPaginated(
             OperationInfo(service: "Webhooks", operation: "ListWebhookDeliveries", resourceType: "webhook_delivery", isMutation: false),
-            path: "/\(accountId)/boards/\(boardId)/webhooks/\(webhookId)/deliveries.json",
+            path: "/\(pathParam(accountId))/boards/\(pathParam(boardId))/webhooks/\(pathParam(webhookId))/deliveries.json",
             paginationOpts: options.flatMap { PaginationOptions(maxItems: $0.maxItems) },
             retryConfig: Metadata.retryConfig(for: "ListWebhookDeliveries"),
             requestOptions: requestOptions
@@ -162,7 +162,7 @@ public final class WebhooksService: BaseService, @unchecked Sendable {
     public func listWebhookDeliveriesPage(accountId: String, boardId: String, webhookId: String, continuation: String? = nil, requestOptions: RequestOptions = .init()) async throws -> Page<WebhookDelivery> {
         return try await requestPage(
             OperationInfo(service: "Webhooks", operation: "ListWebhookDeliveries", resourceType: "webhook_delivery", isMutation: false),
-            path: "/\(accountId)/boards/\(boardId)/webhooks/\(webhookId)/deliveries.json",
+            path: "/\(pathParam(accountId))/boards/\(pathParam(boardId))/webhooks/\(pathParam(webhookId))/deliveries.json",
             continuation: continuation,
             retryConfig: Metadata.retryConfig(for: "ListWebhookDeliveries"),
             requestOptions: requestOptions
@@ -173,7 +173,7 @@ public final class WebhooksService: BaseService, @unchecked Sendable {
         return try await request(
             OperationInfo(service: "Webhooks", operation: "ListWebhooks", resourceType: "webhook", isMutation: false),
             method: "GET",
-            path: "/\(accountId)/boards/\(boardId)/webhooks.json",
+            path: "/\(pathParam(accountId))/boards/\(pathParam(boardId))/webhooks.json",
             retryConfig: Metadata.retryConfig(for: "ListWebhooks"),
             requestOptions: requestOptions
         )
@@ -183,7 +183,7 @@ public final class WebhooksService: BaseService, @unchecked Sendable {
         return try await request(
             OperationInfo(service: "Webhooks", operation: "UpdateWebhook", resourceType: "webhook", isMutation: true),
             method: "PATCH",
-            path: "/\(accountId)/boards/\(boardId)/webhooks/\(webhookId)",
+            path: "/\(pathParam(accountId))/boards/\(pathParam(boardId))/webhooks/\(pathParam(webhookId))",
             body: req,
             retryConfig: Metadata.retryConfig(for: "UpdateWebhook"),
             requestOptions: requestOptions

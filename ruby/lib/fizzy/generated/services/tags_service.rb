@@ -13,7 +13,7 @@ module Fizzy
       # @return [Enumerator<Hash>] paginated results
       def list(account_id:, request_options: nil)
         wrap_paginated(service: "tags", operation: "ListTags", is_mutation: false, resource_id: account_id) do |operation|
-          paginate("/#{account_id}/tags.json", operation: operation, request_options: request_options)
+          paginate("/#{path_param(account_id)}/tags.json", operation: operation, request_options: request_options)
         end
       end
 
@@ -33,7 +33,7 @@ module Fizzy
       # @return [Fizzy::Page] this page's items and the continuation for the next one
       def list_page(account_id:, continuation: nil, request_options: nil)
         with_operation(service: "tags", operation: "ListTags", is_mutation: false, resource_id: account_id) do |operation|
-          read_page("/#{account_id}/tags.json", continuation: continuation, operation: operation, request_options: request_options)
+          read_page("/#{path_param(account_id)}/tags.json", continuation: continuation, operation: operation, request_options: request_options)
         end
       end
     end
