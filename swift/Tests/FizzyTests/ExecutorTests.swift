@@ -87,7 +87,26 @@ struct ExecutorTests {
         }
         let report = await ExecutorConformance.run(Resending())
         #expect(report["non-idempotent-once"]?.passed == false)
-        #expect(report["sends-as-given"]?.passed == true)
+        #expect(report["sends-as-given"]?.passed == false)
+    }
+
+    /// An executor that sends the successful POST twice and returns one valid
+    /// response fails sends-as-given on the wire count, and only that case.
+    @Test func anExecutorThatSendsASuccessfulPostTwiceFailsSendsAsGiven() async throws {
+        struct DoubleSender: RequestExecutor {
+            let inner = DefaultExecutor(accessToken: "token", userAgent: "fizzy-executor-conformance/1")
+            func execute(_ request: ExecutorRequest) async throws -> ExecutorResponse {
+                if request.method == "POST", request.url.path == "/echo/path" {
+                    _ = try await inner.execute(request)
+                }
+                return try await inner.execute(request)
+            }
+        }
+        let report = await ExecutorConformance.run(DoubleSender())
+        let sends = try #require(report["sends-as-given"])
+        #expect(!sends.passed)
+        #expect(sends.failures == ["wire count: the server saw the POST 2 times, not once"])
+        #expect(report.cases.filter { !$0.passed }.map(\.name) == ["sends-as-given"], "\(report)")
     }
 
     // MARK: - Construction

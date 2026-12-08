@@ -246,8 +246,15 @@ private struct Suite {
         } catch {
             return ["execute threw \(error)"]
         }
-        guard let seen = server.requests.last(where: { $0.path == "/echo/path" }) else {
+        // Sent once: an executor that resends a successful non-idempotent
+        // POST (non-idempotent-once only catches a resend after a 503) must
+        // fail here.
+        let arrivals = server.requests.filter { $0.path == "/echo/path" }
+        guard let seen = arrivals.first else {
             return ["the server never received the request"]
+        }
+        if arrivals.count != 1 {
+            failures.append("wire count: the server saw the POST \(arrivals.count) times, not once")
         }
         if seen.method != "POST" { failures.append("method: sent POST, server saw \(seen.method)") }
         if seen.target != target { failures.append("URL: sent \(target), server saw \(seen.target)") }
