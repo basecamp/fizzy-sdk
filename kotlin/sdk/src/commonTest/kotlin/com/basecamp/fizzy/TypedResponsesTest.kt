@@ -2,6 +2,8 @@ package com.basecamp.fizzy
 
 import com.basecamp.fizzy.generated.miscellaneous
 import com.basecamp.fizzy.generated.models.JoinCode
+import com.basecamp.fizzy.generated.services.UpdateJoinCodeBody
+import io.ktor.http.content.TextContent
 import io.ktor.client.engine.mock.*
 import io.ktor.http.*
 import kotlinx.coroutines.test.runTest
@@ -47,6 +49,23 @@ class TypedResponsesTest {
         val joinCode = client.forAccount("999").miscellaneous.joinCode()
         assertEquals(2_147_483_648L, joinCode.usageCount)
         assertEquals(10_000_000_000L, joinCode.usageLimit)
+        client.close()
+    }
+
+    @Test
+    fun anUpdateSendsAUsageLimitPast32Bits() = runTest {
+        val sent = mutableListOf<String>()
+        val client = FizzyClient {
+            accessToken("test-token")
+            baseUrl = "https://fizzy.do"
+            engine = MockEngine { request ->
+                sent += (request.body as TextContent).text
+                respond("", HttpStatusCode.NoContent)
+            }
+            enableRetry = false
+        }
+        client.forAccount("999").miscellaneous.updateJoinCode(UpdateJoinCodeBody(usageLimit = 10_000_000_000L))
+        assertEquals(listOf("""{"usage_limit":10000000000}"""), sent)
         client.close()
     }
 
