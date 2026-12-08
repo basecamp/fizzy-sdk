@@ -95,6 +95,48 @@ class UploadsUploadTest < Minitest::Test
     end
   end
 
+  # A storage server that answers each PUT as soon as its head arrives, then
+  # drains whatever body follows: an answer that can't wait on the bytes.
+  class EarlyListener < Listener
+    def initialize(puts:, &respond)
+      @answers = puts.dup
+      super(&respond)
+    end
+
+    private
+
+    def read_request(client)
+      line = client.gets
+      if line
+        method, target, = line.split(" ")
+        headers = []
+        while (header = client.gets) && header != "\r\n"
+          name, value = header.chomp.split(":", 2)
+          headers << [ name, value.to_s.strip ]
+        end
+        length = headers.find { |k, _| k.casecmp?("content-length") }&.last.to_i
+        body = if method == "PUT"
+          client.write(@answers.shift || "HTTP/1.1 500 X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+          drain(client, length)
+        else
+          client.read(length).to_s
+        end
+        Request.new(method: method, target: target, headers: headers, body: body.b, chunked: false)
+      end
+    end
+
+    def drain(client, length)
+      body = +""
+      while body.bytesize < length && client.wait_readable(0.5)
+        chunk = client.read_nonblock(length - body.bytesize, exception: false)
+        break if chunk.nil? || chunk == :wait_readable
+
+        body << chunk
+      end
+      body
+    end
+  end
+
   def listen(&respond)
     (@listeners ||= []) << Listener.new(&respond)
     @listeners.last
@@ -896,5 +938,123 @@ class UploadsUploadTest < Minitest::Test
     client(server).uploads.upload(DATA, account_id: "999", filename: "a")
 
     assert_equal "/bucket/key%20name?#{query}", server.one("PUT").target
+  end
+  def early(puts:, headers: nil)
+    server = nil
+    server = EarlyListener.new(puts: puts) do |request|
+      request.method == "POST" ? json(200, answer("#{server.origin}/up?#{SECRET}", headers: headers)) : ""
+    end
+    (@listeners ||= []) << server
+    server
+  end
+
+  # Opens: the hash pass and the probe (sent by the first PUT) read DATA;
+  # every later opening, a resend, reads other bytes of the same length.
+  def resent_as_other_bytes(opens)
+    Fizzy::RequestBody.stream(length: 12) do
+      opens << opens.size
+      StringIO.new(opens.size <= 2 ? DATA.dup : "HELLO UPLOAD")
+    end
+  end
+
+  def test_an_answer_before_the_bytes_cannot_accept_a_resend_of_other_bytes
+    opens = []
+    server = early(puts: [ status(503, "Retry-After" => "0"), status(200), status(200) ])
+
+    error = assert_raises(Fizzy::UsageError) do
+      client(server).uploads.upload(resent_as_other_bytes(opens), account_id: "999", filename: "a")
+    end
+    assert_includes error.message, "has changed"
+    assert_equal 3, opens.size, "hash, probe, one resend: the refusal is not resent"
+    refute(server.of("PUT").any? { |put| put.body == "HELLO UPLOAD" }, "the other bytes completed a PUT")
+  end
+
+  # A caller's adapter that answers without reading the body at all: its 2xx
+  # comes before any byte was checked, so it can't count as the upload.
+  def test_an_answer_from_an_opted_in_adapter_that_never_read_the_body_is_not_a_success
+    stubs = Faraday::Adapter::Test::Stubs.new
+    stubs.put(%r{/up}) { [ 503, { "Retry-After" => "0" }, "" ] }
+    stubs.put(%r{/up}) { [ 200, {}, "" ] }
+    stubs.put(%r{/up}) { [ 200, {}, "" ] }
+    server = nil
+    server = listen { |request| request.method == "POST" ? json(200, answer("#{server.origin}/up")) : status(500) }
+    opens = []
+
+    error = assert_raises(Fizzy::APIError) do
+      client(server, storage_faraday: ->(f) { f.adapter :test, stubs }).uploads.upload(
+        resent_as_other_bytes(opens), account_id: "999", filename: "a")
+    end
+    assert_includes error.message, "before its body was sent"
+    refute_includes error.message, "SECRETSIG"
+    assert_equal 3, opens.size, "the early answer is not resent"
+  end
+
+  # A caller's adapter that reads the body and then wraps the reader's
+  # refusal as a connection failure: the refusal still decides, unresent.
+  def test_a_refusal_an_opted_in_adapter_wraps_as_its_own_error_is_not_resent
+    stubs = Faraday::Adapter::Test::Stubs.new
+    stubs.put(%r{/up}) { [ 503, { "Retry-After" => "0" }, "" ] }
+    stubs.put(%r{/up}) do |env|
+      begin
+        env.body.read
+      rescue Fizzy::RequestBody::ExactReader::SourceChanged
+        nil
+      end
+      raise Faraday::ConnectionFailed, "wrapped"
+    end
+    server = nil
+    server = listen { |request| request.method == "POST" ? json(200, answer("#{server.origin}/up")) : status(500) }
+    opens = []
+
+    error = assert_raises(Fizzy::UsageError) do
+      client(server, storage_faraday: ->(f) { f.adapter :test, stubs }).uploads.upload(
+        resent_as_other_bytes(opens), account_id: "999", filename: "a")
+    end
+    assert_includes error.message, "has changed"
+    assert_equal 3, opens.size, "the refusal is not resent"
+  end
+
+  # A caller's adapter that swallows the reader's refusal and answers 2xx:
+  # the refusal decides, over the answer.
+  def test_a_refusal_an_opted_in_adapter_swallows_wins_over_its_answer
+    stubs = Faraday::Adapter::Test::Stubs.new
+    stubs.put(%r{/up}) { [ 503, { "Retry-After" => "0" }, "" ] }
+    stubs.put(%r{/up}) do |env|
+      begin
+        env.body.read
+      rescue Fizzy::RequestBody::ExactReader::SourceChanged
+        nil
+      end
+      [ 200, {}, "" ]
+    end
+    server = nil
+    server = listen { |request| request.method == "POST" ? json(200, answer("#{server.origin}/up")) : status(500) }
+    opens = []
+
+    error = assert_raises(Fizzy::UsageError) do
+      client(server, storage_faraday: ->(f) { f.adapter :test, stubs }).uploads.upload(
+        resent_as_other_bytes(opens), account_id: "999", filename: "a")
+    end
+    assert_includes error.message, "has changed"
+    assert_equal 3, opens.size
+  end
+
+  # The same opted-in adapter reading the whole of an unchanged body: its 2xx
+  # is the upload's success.
+  def test_an_opted_in_adapter_that_read_every_byte_succeeds
+    stubs = Faraday::Adapter::Test::Stubs.new
+    read = nil
+    stubs.put(%r{/up}) do |env|
+      read = env.body.read
+      [ 204, {}, "" ]
+    end
+    server = nil
+    server = listen { |request| request.method == "POST" ? json(200, answer("#{server.origin}/up")) : status(500) }
+    stream = Fizzy::RequestBody.stream(length: 12) { StringIO.new(DATA.dup) }
+
+    uploaded = client(server, storage_faraday: ->(f) { f.adapter :test, stubs }).uploads.upload(stream,
+      account_id: "999", filename: "a")
+    assert_equal "signed-123", uploaded.signed_id
+    assert_equal DATA, read
   end
 end

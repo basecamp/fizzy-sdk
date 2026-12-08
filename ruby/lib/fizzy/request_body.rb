@@ -274,7 +274,17 @@ module Fizzy
         @on_progress = on_progress
         @md5 = ContentMD5.new
         @sent = 0
+        @refusal = nil
+        @verified = false
       end
+
+      # The source's refusal, once raised: it decides the attempt as itself,
+      # whatever the transport did with it or answered.
+      attr_reader :refusal
+
+      # Every byte read matched the length and MD5, checked before the last
+      # chunk is handed out. A 2xx counts only once this is true.
+      def verified? = @verified
 
       def read(length = nil, outbuf = nil)
         remaining = @length - @sent
@@ -309,6 +319,9 @@ module Fizzy
         @sent += chunk.bytesize
         @on_progress&.call(@sent, @length) unless chunk.empty?
         chunk
+      rescue SourceChanged => e
+        @refusal = e
+        raise
       end
 
       # Before the last chunk goes out: the source ends here, and every byte
@@ -317,6 +330,8 @@ module Fizzy
         extra = @io.read(1)
         raise SourceChanged, "is longer" unless extra.nil? || extra.empty?
         raise SourceChanged, "has changed" unless @md5.base64digest == @checksum
+
+        @verified = true
       end
     end
   end

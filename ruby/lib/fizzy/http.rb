@@ -607,7 +607,15 @@ module Fizzy
     # changed. Every one is built from fixed text, the status and the URL's
     # origin; none keeps the exception it came from, whose message or request
     # can render the URL. +io+: the source already opened for this attempt.
+    #
+    # A streamed body decides its own attempt: the source's refusal wins over
+    # whatever the transport answered or raised, and is never resent; a 2xx
+    # counts only once the reader has checked every byte. The SDK's Net::HTTP
+    # writes the whole body before it reads an answer, so neither can arise
+    # there; a storage_faraday adapter may answer without reading the body,
+    # or wrap the reader's error as its own.
     def storage_attempt(url, headers, body, length, checksum, on_progress, io)
+      reader = nil
       payload = if length.zero?
         ""
       elsif body.bytes? && on_progress.nil?
@@ -615,20 +623,19 @@ module Fizzy
         body.data
       else
         io ||= body.open
-        RequestBody::ExactReader.new(io, length: length, checksum: checksum, on_progress: on_progress)
+        reader = RequestBody::ExactReader.new(io, length: length, checksum: checksum, on_progress: on_progress)
       end
       response = @storage.run_request(:put, url, payload, headers)
-      storage_outcome(response.status, response.headers || {})
-    rescue RequestBody::ExactReader::SourceChanged => e
-      [ Fizzy::UsageError.new("The upload's source #{e.message} since it was hashed, so its last bytes were " \
-        "not sent", hint: "Start a new upload once the file stops changing."), nil ]
-    rescue Faraday::Error => e
-      message = e.is_a?(Faraday::TimeoutError) ? "Request timed out" : "Connection failed"
-      [ Fizzy::NetworkError.new("#{message} sending the upload to #{Security.origin(url)}"), nil ]
+      if reader&.refusal
+        [ source_changed(reader.refusal), nil ]
+      elsif reader && !reader.verified? && (200..299).cover?(response.status)
+        [ Fizzy::APIError.new("The storage service at #{Security.origin(url)} answered the upload " \
+          "(HTTP #{response.status}) before its body was sent"), nil ]
+      else
+        storage_outcome(response.status, response.headers || {})
+      end
     rescue StandardError => e
-      # Anything else the transport or the source raised: named by class
-      # alone, and not resent.
-      [ Fizzy::APIError.new("The upload to #{Security.origin(url)} failed (#{e.class})"), nil ]
+      [ attempt_failure(e, reader, url), nil ]
     ensure
       # A close that fails must not turn storage's answer into a raw error.
       begin
@@ -636,6 +643,26 @@ module Fizzy
       rescue StandardError
         nil
       end
+    end
+
+    # A storage attempt's exception, mapped: the source's refusal first,
+    # however the transport carried it.
+    def attempt_failure(error, reader, url)
+      if reader&.refusal || error.is_a?(RequestBody::ExactReader::SourceChanged)
+        source_changed(reader&.refusal || error)
+      elsif error.is_a?(Faraday::Error)
+        message = error.is_a?(Faraday::TimeoutError) ? "Request timed out" : "Connection failed"
+        Fizzy::NetworkError.new("#{message} sending the upload to #{Security.origin(url)}")
+      else
+        # Anything else the transport or the source raised: named by class
+        # alone, and not resent.
+        Fizzy::APIError.new("The upload to #{Security.origin(url)} failed (#{error.class})")
+      end
+    end
+
+    def source_changed(refusal)
+      Fizzy::UsageError.new("The upload's source #{refusal.message} since it was hashed, so its last bytes were " \
+        "not sent", hint: "Start a new upload once the file stops changing.")
     end
 
     # The words every SDK gives a storage refusal that carried no hint.
