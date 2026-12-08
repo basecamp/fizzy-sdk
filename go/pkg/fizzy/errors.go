@@ -57,6 +57,11 @@ type Error struct {
 	Retryable  bool
 	RequestID  string
 	Cause      error
+	// Body is the response body of a 422, up to MaxErrorBodyBytes: Fizzy
+	// describes the fields it objected to there, as Rails' {"field":
+	// ["message", ...]}. A string, not []byte, so Error stays comparable.
+	// Empty for every other error.
+	Body string
 }
 
 // Error implements the error interface.

@@ -11,6 +11,7 @@ import (
 	"math/rand"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -732,19 +733,7 @@ func (c *Client) mapResponse(method, url string, req *http.Request, resp *http.R
 
 	case http.StatusUnprocessableEntity: // 422
 		respBody, _ := limitedReadAll(resp.Body, MaxErrorBodyBytes)
-		msg := "Validation failed"
-		var parsed struct {
-			Error   string `json:"error"`
-			Message string `json:"message"`
-		}
-		if json.Unmarshal(respBody, &parsed) == nil {
-			if parsed.Error != "" {
-				msg = truncateString(parsed.Error, MaxErrorMessageBytes)
-			} else if parsed.Message != "" {
-				msg = truncateString(parsed.Message, MaxErrorMessageBytes)
-			}
-		}
-		return nil, &Error{Code: CodeValidation, Message: msg, HTTPStatus: 422, RequestID: requestID}
+		return nil, validationError(respBody, requestID)
 
 	case http.StatusInternalServerError: // 500
 		return nil, &Error{Code: CodeAPI, Message: "Server error (500)", HTTPStatus: 500, Retryable: true, RequestID: requestID}
@@ -1230,4 +1219,69 @@ type WebhooksService struct{ client *AccountClient }
 // NewWebhooksService creates a new WebhooksService.
 func NewWebhooksService(client *AccountClient) *WebhooksService {
 	return &WebhooksService{client: client}
+}
+
+// validationError maps a 422. Fizzy answers one with {"error": "..."}, or with
+// Rails' per-field errors, {"avatar": ["must be a JPEG, PNG, GIF, or WebP
+// image"]} (Fizzy's docs/api/README.md, "Error Responses"). The message is the
+// server's own "error" or "message" string; failing that, the field errors,
+// each "field: message, message", joined with "; " in field order; failing
+// that, "Validation failed". Body keeps the answer for a caller that wants the
+// fields themselves, as the Rust SDK's Error::body does.
+func validationError(body []byte, requestID string) *Error {
+	msg := "Validation failed"
+	var parsed map[string]json.RawMessage
+	if json.Unmarshal(body, &parsed) == nil {
+		if s := jsonString(parsed["error"]); s != "" {
+			msg = s
+		} else if s := jsonString(parsed["message"]); s != "" {
+			msg = s
+		} else if fields := fieldErrors(parsed); fields != "" {
+			msg = fields
+		}
+	}
+	err := &Error{Code: CodeValidation, Message: truncateString(msg, MaxErrorMessageBytes), HTTPStatus: 422, RequestID: requestID}
+	if len(body) > 0 {
+		err.Body = string(body)
+	}
+	return err
+}
+
+// jsonString reads raw as a JSON string, or "" when it is not one.
+func jsonString(raw json.RawMessage) string {
+	var s string
+	if raw == nil || json.Unmarshal(raw, &s) != nil {
+		return ""
+	}
+	return s
+}
+
+// fieldErrors renders Rails' {"field": ["message", ...]} errors, a field whose
+// value is one string included, in field order. Values of any other shape are
+// left to Body.
+func fieldErrors(parsed map[string]json.RawMessage) string {
+	fields := make([]string, 0, len(parsed))
+	for field := range parsed {
+		fields = append(fields, field)
+	}
+	sort.Strings(fields)
+	parts := make([]string, 0, len(fields))
+	for _, field := range fields {
+		var messages []string
+		if s := jsonString(parsed[field]); s != "" {
+			messages = []string{s}
+		} else if json.Unmarshal(parsed[field], &messages) != nil {
+			continue
+		}
+		kept := messages[:0]
+		for _, m := range messages {
+			if m != "" {
+				kept = append(kept, m)
+			}
+		}
+		if len(kept) > 0 {
+			parts = append(parts, field+": "+strings.Join(kept, ", "))
+		}
+	}
+	return strings.Join(parts, "; ")
 }
