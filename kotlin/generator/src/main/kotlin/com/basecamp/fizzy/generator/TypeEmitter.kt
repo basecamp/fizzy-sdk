@@ -87,10 +87,6 @@ class TypeEmitter {
     private fun generateBodyClass(op: ParsedOperation, className: String): String =
         generateClass("/** Request body for ${op.operationId}. */", className, op.bodyProperties)
 
-    /** Every object member of a body, at any depth, each needing its own class. */
-    private fun nestedBodyClasses(props: List<BodyProperty>): List<BodyProperty> =
-        props.filter { it.nested != null }.flatMap { listOf(it) + nestedBodyClasses(it.nested!!) }
-
     private fun generateClass(doc: String, className: String, props: List<BodyProperty>): String {
         val sb = StringBuilder()
         sb.appendLine(doc)

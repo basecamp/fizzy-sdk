@@ -1,6 +1,7 @@
 package com.basecamp.fizzy.generator
 
 import kotlin.test.Test
+import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 import kotlinx.serialization.json.*
 
@@ -65,6 +66,97 @@ class NestedBodyTest {
         assertTrue("val fileName: String" in types, types)
         assertTrue("val byteSize: Long" in types, types)
         assertTrue("val note: String? = null" in types, types)
+    }
+
+    @Test
+    fun aNestedClassThatWouldShadowAModelIsRefused() {
+        assertFailsWith<IllegalArgumentException> { checkModelClassNames(listOf(service), setOf("Blob")) }
+    }
+
+    @Test
+    fun aRecursiveBodyIsRefusedByName() {
+        val recursive = OpenApiParser(
+            buildJsonObject {
+                putJsonObject("components") {
+                    putJsonObject("schemas") {
+                        putJsonObject("NodeRequestContent") {
+                            put("type", "object")
+                            putJsonObject("properties") { putJsonObject("node") { put("\$ref", "#/components/schemas/Node") } }
+                        }
+                        putJsonObject("Node") {
+                            put("type", "object")
+                            putJsonObject("properties") {
+                                putJsonObject("name") { put("type", "string") }
+                                putJsonObject("child") { put("\$ref", "#/components/schemas/Node") }
+                            }
+                        }
+                    }
+                }
+                putJsonObject("paths") {}
+            }
+        )
+        val error = assertFailsWith<IllegalArgumentException> {
+            OperationParser(recursive).parseOperation(
+                "/{accountId}/nodes",
+                "post",
+                buildJsonObject {
+                    put("operationId", "CreateNode")
+                    putJsonObject("requestBody") {
+                        putJsonObject("content") {
+                            putJsonObject("application/json") {
+                                putJsonObject("schema") { put("\$ref", "#/components/schemas/NodeRequestContent") }
+                            }
+                        }
+                    }
+                    putJsonObject("responses") { putJsonObject("204") { put("description", "ok") } }
+                },
+            )
+        }
+        assertTrue("Node" in error.message!!, error.message)
+    }
+
+    @Test
+    fun aNestedMemberWithNoSerializerIsRefusedByName() {
+        val api = OpenApiParser(
+            buildJsonObject {
+                putJsonObject("components") {
+                    putJsonObject("schemas") {
+                        putJsonObject("OuterRequestContent") {
+                            put("type", "object")
+                            putJsonObject("properties") { putJsonObject("inner") { put("\$ref", "#/components/schemas/Inner") } }
+                        }
+                        putJsonObject("Inner") {
+                            put("type", "object")
+                            putJsonObject("properties") {
+                                putJsonObject("rows") {
+                                    put("type", "array")
+                                    putJsonObject("items") { put("type", "array"); putJsonObject("items") { put("type", "object") } }
+                                }
+                            }
+                        }
+                    }
+                }
+                putJsonObject("paths") {}
+            }
+        )
+        val error = assertFailsWith<IllegalArgumentException> {
+            OperationParser(api).parseOperation(
+                "/{accountId}/outer",
+                "post",
+                buildJsonObject {
+                    put("operationId", "CreateOuter")
+                    putJsonObject("requestBody") {
+                        putJsonObject("content") {
+                            putJsonObject("application/json") {
+                                putJsonObject("schema") { put("\$ref", "#/components/schemas/OuterRequestContent") }
+                            }
+                        }
+                    }
+                    putJsonObject("responses") { putJsonObject("204") { put("description", "ok") } }
+                },
+            )
+        }
+        assertTrue("Inner.rows" in error.message!!, error.message)
     }
 
     @Test

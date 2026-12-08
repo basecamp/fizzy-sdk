@@ -42,6 +42,14 @@ class UploadsServiceTest < Minitest::Test
     assert_equal JSON.parse(DIRECT_UPLOAD)["direct_upload"]["headers"], upload["direct_upload"]["headers"]
   end
 
+  def test_the_typed_model_reads_signed_ids_and_every_header_verbatim
+    upload = Fizzy::Types::DirectUpload.from_json(JSON.parse(DIRECT_UPLOAD))
+
+    assert_equal "signed-123", upload.signed_id
+    assert_equal "sgid-456", upload.attachable_sgid
+    assert_equal JSON.parse(DIRECT_UPLOAD)["direct_upload"]["headers"], upload.direct_upload.headers
+  end
+
   def test_create_direct_raises_on_a_validation_error
     @stubs.post("/999/rails/active_storage/direct_uploads") do
       [ 422, { "Content-Type" => "application/json" }, '{"error":"Validation failed"}' ]

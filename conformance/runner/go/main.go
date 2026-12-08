@@ -904,20 +904,27 @@ func hasResponseBodyAssertions(tc TestCase) bool {
 // typedReads run an operation through its generated service method, so a
 // responseBody assertion sees what the SDK's model decoded rather than the
 // raw body. A case asserting responseBody on an operation missing here fails.
-var typedReads = map[string]func(ctx context.Context, account *fizzy.AccountClient, p map[string]any) (any, *fizzy.Response, error){
-	"GetCard": func(ctx context.Context, account *fizzy.AccountClient, p map[string]any) (any, *fizzy.Response, error) {
+var typedReads = map[string]func(ctx context.Context, account *fizzy.AccountClient, p map[string]any, body map[string]any) (any, *fizzy.Response, error){
+	"GetCard": func(ctx context.Context, account *fizzy.AccountClient, p map[string]any, body map[string]any) (any, *fizzy.Response, error) {
 		return account.Cards().Get(ctx, paramStr(p["cardNumber"]))
 	},
-	"GetUser": func(ctx context.Context, account *fizzy.AccountClient, p map[string]any) (any, *fizzy.Response, error) {
+	"GetUser": func(ctx context.Context, account *fizzy.AccountClient, p map[string]any, body map[string]any) (any, *fizzy.Response, error) {
 		return account.Users().Get(ctx, paramStr(p["userId"]))
 	},
-	"GetAccountExport": func(ctx context.Context, account *fizzy.AccountClient, p map[string]any) (any, *fizzy.Response, error) {
+	"GetAccountExport": func(ctx context.Context, account *fizzy.AccountClient, p map[string]any, body map[string]any) (any, *fizzy.Response, error) {
 		return account.Account().GetExport(ctx, paramStr(p["exportId"]))
 	},
-	"GetNotificationSettings": func(ctx context.Context, account *fizzy.AccountClient, _ map[string]any) (any, *fizzy.Response, error) {
+	"GetNotificationSettings": func(ctx context.Context, account *fizzy.AccountClient, _ map[string]any, body map[string]any) (any, *fizzy.Response, error) {
 		return account.Notifications().GetSettings(ctx)
 	},
-	"GetJoinCode": func(ctx context.Context, account *fizzy.AccountClient, _ map[string]any) (any, *fizzy.Response, error) {
+	"CreateDirectUpload": func(ctx context.Context, account *fizzy.AccountClient, _ map[string]any, body map[string]any) (any, *fizzy.Response, error) {
+		req, err := typedBody(body, new(generated.CreateDirectUploadRequest))
+		if err != nil {
+			return nil, nil, err
+		}
+		return account.Uploads().CreateDirectUpload(ctx, req.(*generated.CreateDirectUploadRequest))
+	},
+	"GetJoinCode": func(ctx context.Context, account *fizzy.AccountClient, _ map[string]any, body map[string]any) (any, *fizzy.Response, error) {
 		return account.Account().GetJoinCode(ctx)
 	},
 }
@@ -934,7 +941,7 @@ func executeTyped(ctx context.Context, client *fizzy.Client, tc TestCase, accoun
 	if noRetryOps[tc.Operation] {
 		ctx = fizzy.WithNoRetry(ctx)
 	}
-	decoded, resp, err := read(ctx, client.ForAccount(accountID), tc.PathParams)
+	decoded, resp, err := read(ctx, client.ForAccount(accountID), tc.PathParams, tc.RequestBody)
 	if err != nil {
 		return &ExecResult{resp: resp, err: err}
 	}
