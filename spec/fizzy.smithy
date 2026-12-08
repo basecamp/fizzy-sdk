@@ -24,7 +24,8 @@ use fizzy.traits#wireFormat
 // the Smithy wrapper structures in the generated OpenAPI spec.
 //
 // Card identity: Cards are addressed by `number` (sequential integer per
-// account), not by database ID. All nested card resources use cardNumber.
+// account, a bigint in Fizzy's schema, so modeled as a 64-bit long), not by
+// database ID. All nested card resources use cardNumber.
 
 @restJson1
 service Fizzy {
@@ -276,9 +277,9 @@ string ISO8601Date
 // values stay plain strings: what a controller accepts is not the set a
 // response renders.
 
-/// A card's publication state. Values from fizzy app/models/card/statuses.rb
-/// (`enum :status`). Whether a card is closed or postponed is its `closed` and
-/// `postponed` flags, not this field.
+// Values from fizzy app/models/card/statuses.rb (`enum :status`).
+/// A card's publication state. Whether a card is closed or postponed is its
+/// `closed` and `postponed` flags, not this field.
 /// Open: Fizzy can add a value. A value this SDK does not list still decodes,
 /// keeps its exact string, and is sent back unchanged.
 enum CardStatus {
@@ -286,8 +287,8 @@ enum CardStatus {
     PUBLISHED = "published"
 }
 
-/// A user's role in the account. Values from fizzy app/models/user/role.rb
-/// (`enum :role`).
+// Values from fizzy app/models/user/role.rb (`enum :role`).
+/// A user's role in the account.
 /// Open: Fizzy can add a value. A value this SDK does not list still decodes,
 /// keeps its exact string, and is sent back unchanged.
 enum UserRole {
@@ -297,8 +298,8 @@ enum UserRole {
     SYSTEM = "system"
 }
 
-/// How a user follows a board they can access. Values from fizzy
-/// app/models/access.rb (`enum :involvement`).
+// Values from fizzy app/models/access.rb (`enum :involvement`).
+/// How a user follows a board they can access.
 /// Open: Fizzy can add a value. A value this SDK does not list still decodes,
 /// keeps its exact string, and is sent back unchanged.
 enum BoardInvolvement {
@@ -306,8 +307,9 @@ enum BoardInvolvement {
     WATCHING = "watching"
 }
 
-/// An export's progress. Values from fizzy app/models/export.rb
-/// (`enum :status`), shared by Account::Export and User::DataExport.
+// Values from fizzy app/models/export.rb (`enum :status`), shared by
+// Account::Export and User::DataExport.
+/// An export's progress, for an account export and a user's data export alike.
 /// Open: Fizzy can add a value. A value this SDK does not list still decodes,
 /// keeps its exact string, and is sent back unchanged.
 enum ExportStatus {
@@ -317,8 +319,8 @@ enum ExportStatus {
     FAILED = "failed"
 }
 
-/// A webhook delivery's progress. Values from fizzy
-/// app/models/webhook/delivery.rb (`enum :state`).
+// Values from fizzy app/models/webhook/delivery.rb (`enum :state`).
+/// A webhook delivery's progress.
 /// Open: Fizzy can add a value. A value this SDK does not list still decodes,
 /// keeps its exact string, and is sent back unchanged.
 enum WebhookDeliveryState {
@@ -328,8 +330,8 @@ enum WebhookDeliveryState {
     ERRORED = "errored"
 }
 
-/// What an access token may do. Values from fizzy
-/// app/models/identity/access_token.rb (`enum :permission`).
+// Values from fizzy app/models/identity/access_token.rb (`enum :permission`).
+/// What an access token may do.
 /// Open: Fizzy can add a value. A value this SDK does not list still decodes,
 /// keeps its exact string, and is sent back unchanged.
 enum AccessTokenPermission {
@@ -337,8 +339,8 @@ enum AccessTokenPermission {
     WRITE = "write"
 }
 
-/// How often notification emails are bundled. Values from fizzy
-/// app/models/user/settings.rb (`enum :bundle_email_frequency`).
+// Values from fizzy app/models/user/settings.rb (`enum :bundle_email_frequency`).
+/// How often notification emails are bundled.
 /// Open: Fizzy can add a value. A value this SDK does not list still decodes,
 /// keeps its exact string, and is sent back unchanged.
 enum BundleEmailFrequency {
@@ -354,7 +356,9 @@ string BoardId
 
 string ColumnId
 
-integer CardNumber
+/// A card's number: the one shown on it, sequential within the account. Fizzy
+/// stores it as a 64-bit integer.
+long CardNumber
 
 string CommentId
 
@@ -391,6 +395,7 @@ structure Board {
     public_description: String
     public_description_html: String
     public_url: URL
+    /// The ids of every user with access to the board. Present only when all_access is false, and only on a single board's read (GetBoard, CreateBoard, UpdateBoard), never in ListBoards.
     user_ids: StringList
     @required
     url: URL
@@ -880,8 +885,9 @@ structure AccountSettings {
     id: AccountId
     @required
     name: String
+    /// Fizzy stores the count as a 64-bit integer; it is also the highest card number the account has issued.
     @required
-    cards_count: Integer
+    cards_count: Long
     @required
     created_at: ISO8601Timestamp
     auto_postpone_period_in_days: Integer
@@ -957,7 +963,7 @@ structure GetMyIdentityOutput {
     identity: Identity
 }
 
-/// Sets the caller's time zone. The name isn't validated: one that ActiveSupport::TimeZone doesn't recognize is stored, succeeds with 204, and reads back as UTC.
+/// Sets the caller's time zone. The name isn't validated: an unrecognized one is stored, succeeds with 204, and reads back as UTC.
 @http(method: "PATCH", uri: "/{accountId}/my/timezone.json", code: 204)
 @tags(["Identity"])
 @fizzyIdempotent(natural: true)
@@ -1066,7 +1072,7 @@ structure UpdateAccountSettingsInput {
     @httpLabel
     accountId: AccountId
 
-    /// The account name. Required: the controller expects an `account` object, so an empty body is a 400.
+    /// The account name. Required: an empty body is a 400.
     @required
     name: String
 }
@@ -1131,7 +1137,7 @@ structure UpdateAccountEntropyInput {
     @httpLabel
     accountId: AccountId
 
-    /// Days of inactivity before a card is auto-postponed. One of 3, 7, 11, 30, 90 or 365 (Entropy::AUTO_POSTPONE_PERIODS_IN_DAYS); any other value is rejected with 422. Required: an empty body is a 400.
+    /// Days of inactivity before a card is auto-postponed. One of 3, 7, 11, 30, 90 or 365; any other value is rejected with 422. Required: an empty body is a 400.
     @required
     auto_postpone_period_in_days: Integer
 }
@@ -1233,7 +1239,7 @@ structure CreateBoardInput {
 
     all_access: Boolean
 
-    /// Days of inactivity before a card is auto-postponed. One of 3, 7, 11, 30, 90 or 365 (Entropy::AUTO_POSTPONE_PERIODS_IN_DAYS); any other value is rejected with 422.
+    /// Days of inactivity before a card is auto-postponed. One of 3, 7, 11, 30, 90 or 365; any other value is rejected with 422.
     auto_postpone_period_in_days: Integer
 
     public_description: String
@@ -1298,7 +1304,7 @@ structure GetBoardOutput {
     board: Board
 }
 
-/// Updates a board. Send at least one of name, all_access, auto_postpone_period_in_days or public_description: the controller expects a `board` object, so a body without any of them (including one carrying only user_ids) is a 400.
+/// Updates a board. Send at least one of name, all_access, auto_postpone_period_in_days or public_description: a body without any of them (including one carrying only user_ids) is a 400.
 @http(method: "PATCH", uri: "/{accountId}/boards/{boardId}")
 @tags(["Boards"])
 @fizzyIdempotent(natural: true)
@@ -1322,12 +1328,12 @@ structure UpdateBoardInput {
 
     all_access: Boolean
 
-    /// Days of inactivity before a card is auto-postponed. One of 3, 7, 11, 30, 90 or 365 (Entropy::AUTO_POSTPONE_PERIODS_IN_DAYS); any other value is rejected with 422.
+    /// Days of inactivity before a card is auto-postponed. One of 3, 7, 11, 30, 90 or 365; any other value is rejected with 422.
     auto_postpone_period_in_days: Integer
 
     public_description: String
 
-    /// Replaces the board's membership: users listed are granted access and every current member not listed loses it. Omit it to leave access unchanged. It can't be sent alone (see the operation).
+    /// Replaces the membership of a board whose all_access is false (after this update's all_access, if sent, applies): the users listed are granted access and every current member not listed loses it, the caller included, in which case the reply is a 204 with no board. On a board whose access is open to everyone (all_access true), it revokes nobody: every active user keeps access and the list changes nothing. Ids that aren't active users of the account are ignored. Omit it to leave access unchanged. It can't be sent alone (see the operation).
     user_ids: StringList
 }
 
@@ -1393,7 +1399,7 @@ structure UpdateBoardInvolvementInput {
     @httpLabel
     boardId: BoardId
 
-    /// The caller's involvement with the board: "access_only" or "watching" (Access#involvement). Required: the controller assigns it unconditionally.
+    /// The caller's involvement with the board: "access_only" or "watching". Required.
     @required
     involvement: String
 }
@@ -1418,7 +1424,7 @@ structure UpdateBoardEntropyInput {
     @httpLabel
     boardId: BoardId
 
-    /// Days of inactivity before a card is auto-postponed. One of 3, 7, 11, 30, 90 or 365 (Entropy::AUTO_POSTPONE_PERIODS_IN_DAYS); any other value is rejected with 422. Required: an empty body is a 400.
+    /// Days of inactivity before a card is auto-postponed. One of 3, 7, 11, 30, 90 or 365; any other value is rejected with 422. Required: an empty body is a 400.
     @required
     auto_postpone_period_in_days: Integer
 }
@@ -1567,7 +1573,7 @@ structure CreateColumnInput {
     @required
     name: String
 
-    /// The column color, as its CSS value: "var(--color-card-default)" (Blue), "var(--color-card-1)" (Gray), "var(--color-card-2)" (Tan), "var(--color-card-3)" (Yellow), "var(--color-card-4)" (Lime), "var(--color-card-5)" (Aqua), "var(--color-card-6)" (Violet), "var(--color-card-7)" (Purple) or "var(--color-card-8)" (Pink) (Color::COLORS). Any other value is stored but reads back as Blue.
+    /// The column color, as its CSS value: "var(--color-card-default)" (Blue), "var(--color-card-1)" (Gray), "var(--color-card-2)" (Tan), "var(--color-card-3)" (Yellow), "var(--color-card-4)" (Lime), "var(--color-card-5)" (Aqua), "var(--color-card-6)" (Violet), "var(--color-card-7)" (Purple) or "var(--color-card-8)" (Pink). Any other value is stored but reads back as Blue.
     color: String
 }
 
@@ -1606,7 +1612,7 @@ structure GetColumnOutput {
     column: Column
 }
 
-/// Updates a column. Send at least one of name or color: the controller expects a `column` object, so an empty body is a 400.
+/// Updates a column. Send at least one of name or color: an empty body is a 400.
 @http(method: "PATCH", uri: "/{accountId}/boards/{boardId}/columns/{columnId}")
 @tags(["Columns"])
 @fizzyIdempotent(natural: true)
@@ -1632,7 +1638,7 @@ structure UpdateColumnInput {
 
     name: String
 
-    /// The column color, as its CSS value: "var(--color-card-default)" (Blue), "var(--color-card-1)" (Gray), "var(--color-card-2)" (Tan), "var(--color-card-3)" (Yellow), "var(--color-card-4)" (Lime), "var(--color-card-5)" (Aqua), "var(--color-card-6)" (Violet), "var(--color-card-7)" (Purple) or "var(--color-card-8)" (Pink) (Color::COLORS). Any other value is stored but reads back as Blue.
+    /// The column color, as its CSS value: "var(--color-card-default)" (Blue), "var(--color-card-1)" (Gray), "var(--color-card-2)" (Tan), "var(--color-card-3)" (Yellow), "var(--color-card-4)" (Lime), "var(--color-card-5)" (Aqua), "var(--color-card-6)" (Violet), "var(--color-card-7)" (Purple) or "var(--color-card-8)" (Pink). Any other value is stored but reads back as Blue.
     color: String
 }
 
@@ -1734,7 +1740,7 @@ structure ListCardsInput {
     @httpQuery("column_ids[]")
     column_ids: StringList
 
-    /// Which cards to list: "all" (default, open cards), "maybe" (awaiting triage), "closed", "not_now", "stalled", "postponing_soon" or "golden". Any other value lists the same cards as "all".
+    /// Which cards to list. Only published cards are ever listed, and every index but "not_now" leaves out cards postponed to Not Now (unless card_ids names them). "all" (default): open cards. "maybe": open cards awaiting triage (in no column). "closed": closed cards. "not_now": open cards postponed to Not Now, always most recently active first (sorted_by only breaks ties). "stalled", "postponing_soon" and "golden": those open cards. "draft" lists nothing, since drafts are never listed. Any other value lists the same cards as "all".
     @httpQuery("indexed_by")
     indexed_by: String
 
@@ -1746,11 +1752,11 @@ structure ListCardsInput {
     @httpQuery("assignment_status")
     assignment_status: String
 
-    /// Created within: "today", "yesterday", "thisweek", "lastweek", "thismonth", "lastmonth", "thisyear" or "lastyear" (TimeWindowParser); any other value is ignored.
+    /// Created within: "today", "yesterday", "thisweek", "lastweek", "thismonth", "lastmonth", "thisyear" or "lastyear"; any other value is ignored.
     @httpQuery("creation")
     creation: String
 
-    /// Closed within: "today", "yesterday", "thisweek", "lastweek", "thismonth", "lastmonth", "thisyear" or "lastyear" (TimeWindowParser); any other value is ignored.
+    /// Closed within: "today", "yesterday", "thisweek", "lastweek", "thismonth", "lastmonth", "thisyear" or "lastyear"; any other value is ignored.
     @httpQuery("closure")
     closure: String
 
@@ -1780,7 +1786,7 @@ structure CreateCardInput {
     @required
     title: String
 
-    /// The board to create the card on. Required: CardsController finds it unconditionally.
+    /// The board to create the card on. Required: without it the request is a 404.
     @required
     board_id: String
 
@@ -1829,7 +1835,7 @@ structure GetCardOutput {
     card: Card
 }
 
-/// Updates a card. Send at least one of title, description, image or created_at: the controller expects a `card` object, so an empty body is a 400. Moving a card between columns is TriageCard, and between boards MoveCard.
+/// Updates a card. Send at least one of title, description, image or created_at: an empty body is a 400. Moving a card between columns is TriageCard, and between boards MoveCard.
 @http(method: "PATCH", uri: "/{accountId}/cards/{cardNumber}")
 @tags(["Cards"])
 @fizzyIdempotent(natural: true)
@@ -2048,7 +2054,7 @@ operation PinCard {
     errors: [UnauthorizedError, ForbiddenError, NotFoundError]
 }
 
-/// Unpins the card for the caller. Unpinning a card the caller hasn't pinned currently fails with a 500 (Card::Pinnable#unpin_by destroys a pin it didn't find), so a retry after a success fails: not idempotent.
+/// Unpins the card for the caller. Unpinning a card the caller hasn't pinned currently fails with a 500, so a retry after a success fails: not idempotent.
 @suppress(["HttpMethodSemantics.MissingIdempotentTrait"])
 @http(method: "DELETE", uri: "/{accountId}/cards/{cardNumber}/pin.json")
 @tags(["Cards"])
@@ -2077,7 +2083,7 @@ structure MoveCardInput {
     @httpLabel
     cardNumber: CardNumber
 
-    /// The destination board. Cards::BoardsController reads no column.
+    /// The destination board. No column can be named: the card arrives there in no column, awaiting triage.
     @required
     board_id: BoardId
 }
@@ -2360,7 +2366,7 @@ structure GetStepOutput {
     step: Step
 }
 
-/// Updates a step. Send at least one of content or completed: the controller expects a `step` object, so an empty body is a 400.
+/// Updates a step. Send at least one of content or completed: an empty body is a 400.
 @http(method: "PATCH", uri: "/{accountId}/cards/{cardNumber}/steps/{stepId}")
 @tags(["Steps"])
 @fizzyIdempotent(natural: true)
@@ -2660,7 +2666,7 @@ structure BulkReadNotificationsInput {
     @httpLabel
     accountId: AccountId
 
-    /// Ignored: Notifications::BulkReadingsController reads no ids and marks every unread notification read whatever this holds.
+    /// Ignored: Fizzy reads no ids and marks every unread notification read whatever this holds.
     notification_ids: NotificationIdList
 }
 
@@ -2727,7 +2733,7 @@ structure UpdateNotificationSettingsInput {
     @httpLabel
     accountId: AccountId
 
-    /// "never", "every_few_hours", "daily" or "weekly" (User::Settings#bundle_email_frequency). Required: an empty body is a 400.
+    /// "never", "every_few_hours", "daily" or "weekly". Required: an empty body is a 400.
     @required
     bundle_email_frequency: String
 }
@@ -2891,7 +2897,7 @@ structure UpdateUserInput {
     @httpLabel
     userId: UserId
 
-    /// Required: the controller expects a `user` object, so an empty body is a 400.
+    /// The user's display name. Required: it is the one field this operation sends, and a body without it is a 400; a blank name is rejected with 422.
     @required
     name: String
 }
@@ -3037,7 +3043,7 @@ structure UpdateUserRoleInput {
     @httpLabel
     userId: UserId
 
-    /// "member" or "admin". Any other value, including "owner", sets the role to "member" (Users::RolesController#role_params), so a typo demotes.
+    /// "member" or "admin". Any other value, including "owner", sets the role to "member", so a typo demotes.
     @required
     role: String
 }
@@ -3236,7 +3242,7 @@ structure CreateWebhookInput {
     @required
     url: URL
 
-    /// The events to deliver, from: "card_assigned", "card_closed", "card_postponed", "card_auto_postponed", "card_board_changed", "card_published", "card_reopened", "card_sent_back_to_triage", "card_triaged", "card_unassigned" and "comment_created" (Webhook::PERMITTED_ACTIONS). Unknown actions are dropped silently. A webhook created without any receives no deliveries.
+    /// The events to deliver, from: "card_assigned", "card_closed", "card_postponed", "card_auto_postponed", "card_board_changed", "card_published", "card_reopened", "card_sent_back_to_triage", "card_triaged", "card_unassigned" and "comment_created". Unknown actions are dropped silently. A webhook created without any receives no deliveries.
     subscribed_actions: WebhookActions
 }
 
@@ -3275,7 +3281,7 @@ structure GetWebhookOutput {
     webhook: Webhook
 }
 
-/// Updates a webhook's name or subscribed actions. Send at least one: the controller expects a `webhook` object, so an empty body is a 400. The URL can't change after creation; delete the webhook and create a new one.
+/// Updates a webhook's name or subscribed actions. Send at least one: an empty body is a 400. The URL can't change after creation; delete the webhook and create a new one.
 @http(method: "PATCH", uri: "/{accountId}/boards/{boardId}/webhooks/{webhookId}")
 @tags(["Webhooks"])
 @fizzyIdempotent(natural: true)
@@ -3301,7 +3307,7 @@ structure UpdateWebhookInput {
 
     name: String
 
-    /// The events to deliver, from: "card_assigned", "card_closed", "card_postponed", "card_auto_postponed", "card_board_changed", "card_published", "card_reopened", "card_sent_back_to_triage", "card_triaged", "card_unassigned" and "comment_created" (Webhook::PERMITTED_ACTIONS). Unknown actions are dropped silently. The list replaces the current subscription.
+    /// The events to deliver, from: "card_assigned", "card_closed", "card_postponed", "card_auto_postponed", "card_board_changed", "card_published", "card_reopened", "card_sent_back_to_triage", "card_triaged", "card_unassigned" and "comment_created". Unknown actions are dropped silently. The list replaces the current subscription.
     subscribed_actions: WebhookActions
 }
 
