@@ -59,6 +59,7 @@ struct MagicLinkFlowTests {
         #expect(request.url?.absoluteString == "https://fizzy.do/session.json")
         #expect(try transport.json(0) as NSDictionary == ["email_address": "jane@example.com"])
         #expect(request.value(forHTTPHeaderField: "Cookie") == nil)
+        #expect(request.value(forHTTPHeaderField: "Authorization") == nil)
         #expect(pending.pendingAuthenticationToken == "pend;1")
         #expect(flow.pendingToken == "pend;1")
     }
@@ -89,6 +90,7 @@ struct MagicLinkFlowTests {
         #expect(request.url?.absoluteString == "https://fizzy.do/session/magic_link.json")
         #expect(try transport.json(1) as NSDictionary == ["code": "ABC123"])
         #expect(request.value(forHTTPHeaderField: "Cookie") == "pending_authentication_token=pend%3B1")
+        #expect(request.value(forHTTPHeaderField: "Authorization") == nil)
         #expect(request.httpShouldHandleCookies == false)
         #expect(session.sessionToken == "sess-1")
         #expect(session.requiresSignupCompletion)

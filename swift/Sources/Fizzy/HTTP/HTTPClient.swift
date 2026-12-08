@@ -117,7 +117,7 @@ package final class HTTPClient: Sendable {
         case .page:
             return try await fetchPage(
                 url: url, requestOptions: request.requestOptions, headers: request.headers,
-                cacheMissResponse: cacheMissResponse)
+                cacheMissResponse: cacheMissResponse, skipAuth: request.skipAuth)
         case .operation:
             var bodyData: Data?
             var streamBody: RequestBody?
@@ -133,7 +133,8 @@ package final class HTTPClient: Sendable {
             return try await performRequest(
                 method: request.method, url: url, body: bodyData, contentType: request.body?.contentType,
                 retryConfig: policy, requestOptions: request.requestOptions,
-                headers: request.headers, streamBody: streamBody, cacheMissResponse: cacheMissResponse)
+                headers: request.headers, streamBody: streamBody, cacheMissResponse: cacheMissResponse,
+                skipAuth: request.skipAuth)
         }
     }
 
@@ -255,6 +256,9 @@ package final class HTTPClient: Sendable {
     ///   - retryConfig: Optional per-operation retry configuration.
     ///   - requestOptions: The call's per-call options, validated once here
     ///     and handed to the transport on every attempt.
+    ///   - skipAuth: An `ExecutorRequest/skipAuth` request: no auth strategy
+    ///     on any attempt (redirect hops are rebuilt from this request, so
+    ///     none there either), no cookie store, no ETag cache.
     /// - Returns: A tuple of (data, HTTPURLResponse).
     package func performRequest(
         method: String,
@@ -265,7 +269,8 @@ package final class HTTPClient: Sendable {
         requestOptions: RequestOptions = .init(),
         headers: [String: String]? = nil,
         streamBody: RequestBody? = nil,
-        cacheMissResponse: Bool = false
+        cacheMissResponse: Bool = false,
+        skipAuth: Bool = false
     ) async throws -> (Data, HTTPURLResponse) {
         // Refused caller headers are a usage error before anything is sent.
         // Validated once here; the pages of a walk reuse the verdict.
@@ -286,7 +291,7 @@ package final class HTTPClient: Sendable {
         // Set auth and standard headers. An ExecutorRequest's headers are the
         // complete set (the SDK's and the caller's), set below, after the
         // ETag validator, so each goes out once.
-        try await authStrategy.authenticate(&request)
+        try await authenticate(&request, skipAuth: skipAuth)
         if headers == nil {
             request.setValue(config.userAgent, forHTTPHeaderField: "User-Agent")
             request.setValue("application/json", forHTTPHeaderField: "Accept")
@@ -311,7 +316,10 @@ package final class HTTPClient: Sendable {
         // credential the auth strategy put on the request (see `cacheKey`),
         // read afresh on every attempt, since a retry re-authenticates and
         // its token may be another identity's.
-        let cache = requestOptions.allowsETagCache && !Self.carriesIdentityOrValidator(headers) ? self.cache : nil
+        // Nor for a request sent without the client's auth: its entries
+        // would be keyed by no credential, shared with any other such read.
+        let cache = !skipAuth && requestOptions.allowsETagCache && !Self.carriesIdentityOrValidator(headers)
+            ? self.cache : nil
 
         // An ExecutorRequest's headers are the complete set, the SDK's and
         // the caller's, as built or as a wrapping executor left them: set
@@ -534,7 +542,7 @@ package final class HTTPClient: Sendable {
             if let delaySeconds = statusRetryDelay {
                 try await Task.sleep(nanoseconds: UInt64(delaySeconds * 1_000_000_000))
                 // Re-authenticate for retry (e.g. refresh expired token)
-                try await authStrategy.authenticate(&request)
+                try await authenticate(&request, skipAuth: skipAuth)
                 // A token provider that ignores cancellation must not let a
                 // new attempt start after it.
                 try Task.checkCancellation()
@@ -552,7 +560,7 @@ package final class HTTPClient: Sendable {
     /// transport. Validated by `performRequest` before the first page.
     package func fetchPage(
         url: String, requestOptions: RequestOptions = .init(), headers: [String: String]? = nil,
-        cacheMissResponse: Bool = false
+        cacheMissResponse: Bool = false, skipAuth: Bool = false
     ) async throws -> (Data, HTTPURLResponse) {
         guard let requestURL = URL(string: url) else {
             throw FizzyError.usage(message: "Invalid pagination URL: \(url)", hint: nil)
@@ -564,7 +572,7 @@ package final class HTTPClient: Sendable {
         request.httpMethod = "GET"
         request.timeoutInterval = config.timeoutInterval
 
-        try await authStrategy.authenticate(&request)
+        try await authenticate(&request, skipAuth: skipAuth)
         if let headers {
             Self.setHeaders(headers, on: &request)
         } else {
@@ -606,6 +614,19 @@ package final class HTTPClient: Sendable {
         }
 
         return (data, httpResponse)
+    }
+
+    /// The auth strategy over `request`, or, for a request sent without the
+    /// client's auth (`ExecutorRequest/skipAuth`), nothing of it: no strategy
+    /// call, so no token fetched or refreshed, and the cookie store kept out, so
+    /// the request's own `Cookie` is the only one sent and a `Set-Cookie` in
+    /// its answer is not stored for the app's later requests.
+    private func authenticate(_ request: inout URLRequest, skipAuth: Bool) async throws {
+        if skipAuth {
+            request.httpShouldHandleCookies = false
+        } else {
+            try await authStrategy.authenticate(&request)
+        }
     }
 
     /// Credentials go only to the API origin, and never to a URL carrying

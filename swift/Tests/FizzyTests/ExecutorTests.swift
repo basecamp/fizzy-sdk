@@ -568,12 +568,14 @@ struct ExecutorTests {
         #expect(app.requests[0].header("Cookie") == nil)
         #expect(app.requests[1].header("Cookie") == "pending_authentication_token=p%3B1")
         #expect(app.requests.allSatisfy { $0.header("Authorization") == nil })
+        #expect(app.requests.map(\.skipAuth) == [true, true], "the app executor is told to send no credential of its own")
         #expect(app.requests.map(\.operation.operation) == ["CreateSession", "RedeemMagicLink"])
 
         try await flow.completeSignup(fullName: "Jane Doe", sessionToken: "s;2")
         #expect(app.requests.count == 3)
         #expect(app.requests[2].operation.operation == "CompleteSignup")
         #expect(app.requests[2].header("Cookie") == "session_token=s%3B2")
+        #expect(app.requests[2].skipAuth)
     }
 
     // MARK: - The default stack, unchanged
