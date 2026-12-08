@@ -31,16 +31,19 @@ The call hashes the file, creates a direct upload (the generated
 `createDirect`, with your `requestOptions` and hooks), then PUTs the bytes to
 the `direct_upload.url` the create answered. That PUT carries no credential,
 even when the URL is on the API's own origin: no `Authorization`, no cookie,
-none of your `requestOptions`. It never goes through a `RequestExecutor`, fires
-no hooks and follows no redirect. It runs on the client's Ktor engine with none
-of your `HttpClient`'s plugins; under an executor, on the classpath's engine.
-An OkHttp engine built with `preconfigured = yourOkHttpClient` still brings
-that client's interceptors, cookie jar and redirect setting to the PUT, so give
-the SDK an engine without them. The PUT is resent from the first byte on a
-network error or 429, 502, 503 or 504 under the client's retry settings. Its URL
-is a signed credential, good for five minutes from the create; no error renders
-more of it than its origin. A failed PUT leaves an unattached blob, which Active
-Storage purges: start a new upload.
+none of your `requestOptions`. It never goes through your `engine`,
+`httpClient` or `RequestExecutor`, fires no hooks and follows no redirect: it
+runs on a client of the SDK's own over the classpath's Ktor engine, so an
+OkHttp client's interceptors and cookie jar never see it. To run it on an
+engine of your own, opt in with `FizzyClient { storageEngine = ... }`; that
+engine must add no credential and follow no redirect itself. The PUT is resent
+from the first byte on a network error or 429, 502, 503 or 504 under the
+client's retry settings, and every attempt is checked against the length and
+Content-MD5 hashed before the create: a source that gives other bytes fails as
+a usage error before its last bytes are sent, and is not resent. Its URL is a
+signed credential until it expires; no error renders more of it than its
+origin. A failed PUT leaves an unattached blob, which Active Storage purges:
+start a new upload.
 
 For WorkManager or your own OkHttp call, `prepareUpload(path)` makes the create
 and returns a `PreparedUpload` with the PUT unsent: send `method` to `url` with
@@ -49,4 +52,4 @@ and follows no redirect, then read the answer with
 `decode(status, responseUrl)`. Or send it in process with
 `sendPreparedUpload`. It is `@Serializable` for a worker's input, and it holds
 the signed URL: store it as a credential (its `toString` names the origin
-only), and after five minutes, or a relaunch past them, prepare a new one.
+only), and once the storage service refuses it as expired, prepare a new one.

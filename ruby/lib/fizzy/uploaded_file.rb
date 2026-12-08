@@ -11,7 +11,8 @@ module Fizzy
   # image takes +signed_id+.
   #
   # Unlike basecamp-sdk's UploadedAttachment, it carries no URL: Fizzy's
-  # direct_upload.url is a five-minute write capability, never handed out.
+  # direct_upload.url can write the file until it expires, and is never
+  # handed out.
   #
   # @!attribute [r] signed_id
   #   @return [String] the blob's signed id (a card's +image+)

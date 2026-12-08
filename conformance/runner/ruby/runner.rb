@@ -947,10 +947,9 @@ class ConformanceRunner
         end
 
       when "headerPresent"
-        # The request at index, the first when absent, as for every indexed
-        # type: a case with a create and a storage PUT reads the create's.
+        # The request at index; the last when absent, as main's runner reads it.
         header_name = path
-        index = assertion["index"] || 0
+        index = assertion["index"] || (log[:records].length - 1)
         if log[:records][index].nil?
           puts "    ASSERT FAIL [headerPresent]: no request ##{index} recorded (#{log[:records].length} recorded)"
           false
@@ -982,14 +981,15 @@ class ConformanceRunner
         end
 
       when "requestBodyField"
-        # The request at index, the first when absent: a case with a create
-        # and a storage PUT reads the create's JSON, not the file's bytes.
-        index = assertion["index"] || 0
-        if log[:records][index].nil?
+        # The request at index; when absent, the last request with a body, as
+        # main's runner reads it.
+        index = assertion["index"]
+        if log[:records].empty? || (index && log[:records][index].nil?)
           puts "    ASSERT FAIL [requestBodyField]: no request ##{index} recorded (#{log[:records].length} recorded)"
           false
         else
-          last_body = log[:records][index][:body]
+          last_body = index ? log[:records][index][:body] : \
+            log[:records].reverse.find { |r| r[:body] && !r[:body].empty? }&.dig(:body)
           last_body = nil if last_body&.empty?
           if last_body
             parsed = JSON.parse(last_body) rescue nil
@@ -1150,7 +1150,8 @@ class ConformanceRunner
         end
 
       when "headerValue"
-        index = assertion["index"] || 0
+        # The request at index; the last when absent, as main's runner reads it.
+        index = assertion["index"] || (log[:records].length - 1)
         record = log[:records][index]
         if record.nil?
           puts "    ASSERT FAIL [headerValue]: no request ##{index} recorded (#{log[:records].length} recorded)"

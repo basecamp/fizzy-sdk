@@ -25,12 +25,18 @@ client.cards.create(account_id: "12345", board_id: board_id, title: "Diagram",
   with exactly the headers the create answered and an exact Content-Length.
 - **What the PUT leaves out.** The URL authenticates itself, so the PUT carries no Authorization, Cookie or
   request-option header, even when it is on the API's own origin. It goes through no app executor, fires no
-  hooks, and follows no redirect: a 3xx is an `APIError` with its status. It runs on the API connection's
-  adapter, TLS and proxy. An adapter that follows redirects itself would still follow them here.
+  hooks, and follows no redirect: a 3xx is an `APIError` with its status. It runs on the SDK's own
+  Net::HTTP, never on the adapter you gave `faraday:`. To send it through another transport, opt in with
+  `Fizzy::Client.new(storage_faraday: ->(conn) { conn.adapter ... })`. That adapter is handed the bare PUT
+  and the signed URL, and whatever it adds or follows is yours.
 - **Resends.** A network failure or a 429, 502, 503 or 504 resends the PUT from the first byte with the same
   headers, under `Config#max_retries` and its backoff. `on_progress:` starts again from `(0, total)`
   on each resend.
-- **The URL is a credential.** It is a five-minute write capability, so no error, log or hook names more
-  than its origin.
+- **Changed sources.** The source is opened a second time before the create, and that opening feeds the
+  first PUT. Every attempt sends exactly the declared length and hashes it as it goes. If the source has
+  changed since it was hashed, even at the same length, the last bytes are held back so storage never takes
+  the request, and the upload is a `UsageError` with no resend.
+- **The URL is a credential.** It can write the file until it expires (the server sets how long), so no
+  error, log or hook names more than its origin.
 - **Failures.** A 403, 404 or 422 from the storage service carries a hint. A failed PUT leaves the created
   blob unattached, and Active Storage purges it. Start a new upload.

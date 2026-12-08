@@ -17,14 +17,15 @@ internal const val NO_ENGINE_MESSAGE: String =
         "(DefaultExecutor takes the same), or MagicLinkFlow(engine = ...)."
 
 /**
- * The usage error for an upload under an app executor with no Ktor engine on
- * the classpath: the storage PUT never goes through the executor, so the SDK
- * sends it itself, and has nothing to send it on.
+ * The usage error for an upload with no Ktor engine on the classpath and none
+ * opted in: the storage PUT runs on a client of the SDK's own, never the API's,
+ * and has nothing to run on.
  */
 internal const val NO_ENGINE_UPLOAD_MESSAGE: String =
-    "An upload's storage PUT is sent by the SDK, never through the request executor, and no Ktor HTTP " +
-        "client engine is on the classpath to send it on. Add com.basecamp:fizzy-sdk-cio or a Ktor engine " +
-        "such as io.ktor:ktor-client-okhttp, or use prepareUpload and send the PUT yourself."
+    "An upload's storage PUT is sent on a client of the SDK's own, never on the API's engine, HttpClient or " +
+        "request executor, and no Ktor HTTP client engine is on the classpath to build it on. Add " +
+        "com.basecamp:fizzy-sdk-cio or a Ktor engine such as io.ktor:ktor-client-okhttp, set " +
+        "FizzyClient { storageEngine = ... }, or use prepareUpload and send the PUT yourself."
 
 /**
  * Whether the platform can find a Ktor engine without being handed one. On the

@@ -1,6 +1,7 @@
 package fizzy
 
 import (
+	"bytes"
 	"context"
 	"crypto/md5" //nolint:gosec // Content-MD5 is a checksum the storage service compares, not a security measure
 	"encoding/base64"
@@ -32,8 +33,9 @@ import (
 //     authenticates the PUT by itself, so the PUT carries no client credential.
 //   - Content-MD5 is not optional: Active Storage takes it as blob.checksum at
 //     create, so every source is hashed before the create.
-//   - No 24-hour window and no 507 hint: the URL lasts Active Storage's
-//     service_urls_expire_in, five minutes by default.
+//   - No 24-hour window and no 507 hint. The URL lasts as long as the server's
+//     Active Storage settings say (Fizzy sets
+//     service_urls_for_direct_uploads_expire_in); the SDK assumes no lifetime.
 //   - The result is an UploadedFile, embedded as <action-text-attachment>.
 
 // UploadOptions are Upload's optional settings.
@@ -86,7 +88,7 @@ func (f *UploadedFile) RichTextTag(caption string) string {
 // The hints Upload adds to a refused storage PUT that carries none, word for
 // word in every SDK.
 const (
-	uploadForbiddenHint = "The storage service refused the upload: its URL lasts five minutes from the create, and only for the size, type and checksum it was made for. Start a new upload."
+	uploadForbiddenHint = "The storage service refused the upload: its URL has expired, or the request didn't match the size, type or checksum it was made for. Start a new upload."
 	uploadNotFoundHint  = "The upload's URL has expired or was never valid. Start a new upload."
 	uploadMismatchHint  = "The file sent didn't match the size, type or checksum its upload was created with."
 )
@@ -100,8 +102,13 @@ const (
 // Length and an Open that yields the same bytes on every call. A stream of
 // unknown length (Length zero or less) is a usage error before any request;
 // send zero bytes as BytesBody (nil or empty) or an empty file. The source is
-// read once for the Content-MD5 Active Storage requires at create, and again
-// for each PUT attempt; it is never held in memory. The source is not modified.
+// read once for the Content-MD5 Active Storage requires at create, opened a
+// second time before the create (so a source that can't be read twice is a
+// usage error before a blob is staged; that opening carries the first PUT),
+// and again for each resend; it is never held in memory. Every attempt is
+// hashed as it is sent, and its last byte withheld unless its length and MD5
+// match the create's: a source that changed is a usage error, never resent and
+// never stored. The source is not modified.
 //
 // The PUT ("storage hop") goes to the storage service, not the API: it never
 // passes through the client's executor, transport, auth strategy, cookie jar,
@@ -114,7 +121,7 @@ const (
 // log line renders more of the URL than its origin: it is a credential.
 //
 // A failure after the create leaves an unattached blob, which Active Storage
-// purges on its own. The URL lasts five minutes from the create.
+// purges on its own. The URL expires; after a refusal, start a new upload.
 func (s *UploadsService) Upload(ctx context.Context, source *RequestBody, opts *UploadOptions) (*UploadedFile, error) {
 	if opts == nil {
 		opts = &UploadOptions{}
@@ -139,7 +146,9 @@ func (s *UploadsService) Upload(ctx context.Context, source *RequestBody, opts *
 	case body.Path != "":
 		info, err := os.Stat(body.Path)
 		if err != nil {
-			return nil, err
+			// The caller's own path error: it can't carry the create's answer
+			// or the signed URL, and keeps errors.Is(err, fs.ErrNotExist).
+			return nil, &Error{Code: CodeUsage, Message: "the upload file can't be read", Cause: err}
 		}
 		if info.IsDir() {
 			return nil, ErrUsage("upload path is a directory")
@@ -178,6 +187,17 @@ func (s *UploadsService) Upload(ctx context.Context, source *RequestBody, opts *
 	if err != nil {
 		return nil, err
 	}
+	// Opened again before the create, so a source that can't be read twice
+	// is refused before a blob is staged. This opening carries the first PUT.
+	first, err := reopenUploadSource(&body, size)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if first != nil {
+			_ = first.Close()
+		}
+	}()
 
 	created, resp, err := s.CreateDirectUpload(ctx, &generated.CreateDirectUploadRequest{
 		Blob: generated.DirectUploadBlob{
@@ -191,7 +211,9 @@ func (s *UploadsService) Upload(ctx context.Context, source *RequestBody, opts *
 		var apiErr *Error
 		if resp != nil && !errors.As(err, &apiErr) {
 			// The create answered 2xx with a body that isn't a direct upload.
-			return nil, &Error{Code: CodeAPI, Message: "direct upload response is not a direct upload object", HTTPStatus: resp.StatusCode, Cause: err}
+			// The decode error can quote that body, which holds the signed
+			// URL, so none of it is kept.
+			return nil, &Error{Code: CodeAPI, Message: "direct upload response is not a direct upload object", HTTPStatus: resp.StatusCode}
 		}
 		return nil, err
 	}
@@ -201,7 +223,9 @@ func (s *UploadsService) Upload(ctx context.Context, source *RequestBody, opts *
 	}
 
 	c := s.client.parent
-	if err := c.putToStorage(ctx, target, headers, &body, size, onProgress); err != nil {
+	firstPut := first
+	first = nil // putToStorage owns it now
+	if err := c.putToStorage(ctx, target, headers, &body, firstPut, size, checksum, onProgress); err != nil {
 		return nil, err
 	}
 
@@ -243,17 +267,47 @@ func validateUploadSource(b *RequestBody) error {
 func hashUploadSource(body *RequestBody, size int64) (string, error) {
 	rc, err := body.Reader()
 	if err != nil {
-		return "", err
+		return "", sourceError(err)
 	}
 	defer func() { _ = rc.Close() }()
 	h := newContentMD5()
 	if _, err := io.Copy(h, rc); err != nil {
-		return "", err
+		return "", sourceError(err)
 	}
 	if h.Len() != size {
 		return "", ErrUsage(fmt.Sprintf("the upload source yielded %d bytes, not the %d it was measured at", h.Len(), size))
 	}
 	return h.Sum(), nil
+}
+
+// reopenUploadSource opens body a second time and reads its first byte, which
+// a one-shot factory (one that fails, or yields nothing, once its stream is
+// spent) can't give, and returns that opening whole for the first PUT. A size-0
+// source is sent as empty bytes and needs no second opening.
+func reopenUploadSource(body *RequestBody, size int64) (io.ReadCloser, error) {
+	if size == 0 {
+		return nil, nil
+	}
+	rc, err := body.Reader()
+	if err != nil {
+		return nil, &Error{Code: CodeUsage, Message: "the upload source can't be opened a second time; Upload reads it once to hash and again to send", Cause: err}
+	}
+	var head [1]byte
+	if _, err := io.ReadFull(rc, head[:]); err != nil {
+		_ = rc.Close()
+		return nil, ErrUsage("the upload source yielded nothing when opened a second time; Upload reads it once to hash and again to send, so Open must start it afresh each call")
+	}
+	return struct {
+		io.Reader
+		io.Closer
+	}{io.MultiReader(bytes.NewReader(head[:]), rc), rc}, nil
+}
+
+// sourceError is a usage error for a failure reading the caller's own source,
+// keeping its cause: the source is the caller's, never the create's answer or
+// the signed URL.
+func sourceError(err error) error {
+	return &Error{Code: CodeUsage, Message: "the upload source failed while it was read", Cause: err}
 }
 
 // contentMD5 computes a Content-MD5 (RFC 1864: the padded standard base64 of
@@ -374,7 +428,12 @@ func storageRetryable(status int) bool {
 // redirect, parses no Location, uses no cookie jar and adds no Authorization,
 // whatever the URL holds. Each attempt rebuilds the request from the same
 // headers and reopens the body from its first byte.
-func (c *Client) putToStorage(ctx context.Context, target *url.URL, headers http.Header, body *RequestBody, size int64, onProgress func(sent, total int64)) error {
+func (c *Client) putToStorage(ctx context.Context, target *url.URL, headers http.Header, body *RequestBody, first io.ReadCloser, size int64, checksum string, onProgress func(sent, total int64)) error {
+	defer func() {
+		if first != nil {
+			_ = first.Close()
+		}
+	}()
 	origin := describeOrigin(target.String())
 	maxAttempts := max(c.httpOpts.MaxRetries, 1)
 	if isNoRetry(ctx) {
@@ -384,7 +443,9 @@ func (c *Client) putToStorage(ctx context.Context, target *url.URL, headers http
 
 	for attempt := 1; ; attempt++ {
 		c.logger.Debug("upload storage PUT", "origin", origin, "attempt", attempt)
-		status, retryAfter, lastSent, err := c.putOnce(ctx, rt, target, headers, body, size, onProgress)
+		opening := first
+		first = nil
+		status, retryAfter, lastSent, err := c.putOnce(ctx, rt, target, headers, body, opening, size, checksum, onProgress)
 		if err == nil {
 			if onProgress != nil && lastSent != size {
 				onProgress(size, size)
@@ -415,7 +476,7 @@ func (c *Client) putToStorage(ctx context.Context, target *url.URL, headers http
 // putOnce makes one PUT attempt. It returns the status answered (0 when none
 // was), the Retry-After in seconds, the last progress it reported (-1 for
 // none), and the mapped error, nil on a 2xx.
-func (c *Client) putOnce(ctx context.Context, rt http.RoundTripper, target *url.URL, headers http.Header, body *RequestBody, size int64, onProgress func(sent, total int64)) (status, retryAfter int, lastSent int64, err error) {
+func (c *Client) putOnce(ctx context.Context, rt http.RoundTripper, target *url.URL, headers http.Header, body *RequestBody, opening io.ReadCloser, size int64, checksum string, onProgress func(sent, total int64)) (status, retryAfter int, lastSent int64, err error) {
 	// The transport may go on reading a body after RoundTrip returns (an
 	// early answer, a failure); progress from this attempt stops when it
 	// does, so a resend's reports start from zero and nothing reports after
@@ -425,12 +486,17 @@ func (c *Client) putOnce(ctx context.Context, rt http.RoundTripper, target *url.
 	last.Store(-1)
 	active.Store(true)
 	defer active.Store(false)
+	var sourceErr atomic.Pointer[error]
 	open := func() (io.ReadCloser, error) {
-		rc, err := body.Reader()
-		if err != nil {
-			return rc, err
+		rc := opening
+		opening = nil
+		if rc == nil {
+			var err error
+			if rc, err = body.Reader(); err != nil {
+				return nil, err
+			}
 		}
-		rc = &sizeGuard{rc: rc, size: size, changed: &changed}
+		rc = &verifyingReader{rc: rc, size: size, want: checksum, h: newContentMD5(), changed: &changed, sourceErr: &sourceErr}
 		if onProgress == nil {
 			return rc, nil
 		}
@@ -460,7 +526,7 @@ func (c *Client) putOnce(ctx context.Context, rt http.RoundTripper, target *url.
 	} else {
 		rc, err := open()
 		if err != nil {
-			return 0, 0, -1, err
+			return 0, 0, -1, sourceError(err)
 		}
 		req.Body = rc
 		req.GetBody = open
@@ -474,8 +540,12 @@ func (c *Client) putOnce(ctx context.Context, rt http.RoundTripper, target *url.
 			return 0, 0, lastSent, ctx.Err()
 		}
 		if changed.Load() {
-			// Not the network's doing, and a resend would read it again.
-			return 0, 0, lastSent, ErrUsage("the upload's source changed length after it was hashed; its bytes must stay the same until Upload returns")
+			// Not the network's doing, and a resend would read it again. Its
+			// last byte was withheld, so storage never had it whole.
+			return 0, 0, lastSent, ErrUsage("the upload's source changed after it was hashed; its bytes must stay the same until Upload returns")
+		}
+		if p := sourceErr.Load(); p != nil {
+			return 0, 0, lastSent, sourceError(*p)
 		}
 		// The transport's text can carry the URL; only its classification
 		// survives.
@@ -499,30 +569,79 @@ func (c *Client) putOnce(ctx context.Context, rt http.RoundTripper, target *url.
 	return resp.StatusCode, parseRetryAfter(resp.Header.Get("Retry-After")), lastSent, storageStatusError(resp.StatusCode, resp.Header.Get("X-Request-Id"))
 }
 
-// errSourceChanged is a sizeGuard's read error.
-var errSourceChanged = errors.New("fizzy: upload source changed length after it was hashed")
-
-// sizeGuard fails a read once its source yields more or fewer bytes than were
-// hashed, and records that it did, so a source that changed is reported as
-// such, not as a network error that every retry repeats.
-type sizeGuard struct {
-	rc      io.ReadCloser
-	size    int64
-	n       int64
-	changed *atomic.Bool
+// verifyingReader sends one PUT attempt's body, hashing it as it goes, and
+// holds back its last byte until the source has ended at exactly size bytes
+// with the create's MD5. A source that yields more, fewer or other bytes fails
+// the body there, so storage never receives the attempt whole: the Disk service
+// would otherwise write it over a file already stored before its checksum
+// check refused it. It records which failure it was, for putOnce to report.
+type verifyingReader struct {
+	rc        io.ReadCloser
+	size      int64
+	want      string
+	h         *contentMD5
+	done      bool
+	changed   *atomic.Bool
+	sourceErr *atomic.Pointer[error]
 }
 
-func (g *sizeGuard) Read(p []byte) (int, error) {
-	n, err := g.rc.Read(p)
-	g.n += int64(n)
-	if g.n > g.size || (errors.Is(err, io.EOF) && g.n != g.size) {
-		g.changed.Store(true)
-		return n, errSourceChanged
+func (v *verifyingReader) Read(p []byte) (int, error) {
+	if v.done {
+		return 0, io.EOF
 	}
-	return n, err
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if remaining := v.size - v.h.Len(); remaining > 1 {
+		p = p[:min(int64(len(p)), remaining-1)]
+		n, err := v.rc.Read(p)
+		_, _ = v.h.Write(p[:n])
+		switch {
+		case errors.Is(err, io.EOF):
+			return n, v.fail() // fewer bytes than were hashed
+		case err != nil:
+			return n, v.readFailed(err)
+		}
+		return n, nil
+	}
+	// The last byte: read it, then make sure the source ends there and the
+	// whole matches before handing it over.
+	var last, extra [1]byte
+	if _, err := io.ReadFull(v.rc, last[:]); err != nil {
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			return 0, v.fail()
+		}
+		return 0, v.readFailed(err)
+	}
+	n, err := io.ReadFull(v.rc, extra[:])
+	switch {
+	case n > 0:
+		return 0, v.fail() // more bytes than were hashed
+	case !errors.Is(err, io.EOF):
+		return 0, v.readFailed(err)
+	}
+	_, _ = v.h.Write(last[:])
+	if v.h.Sum() != v.want {
+		return 0, v.fail() // other bytes than were hashed
+	}
+	v.done = true
+	p[0] = last[0]
+	return 1, nil
 }
 
-func (g *sizeGuard) Close() error { return g.rc.Close() }
+var errSourceChanged = errors.New("fizzy: upload source changed after it was hashed")
+
+func (v *verifyingReader) fail() error {
+	v.changed.Store(true)
+	return errSourceChanged
+}
+
+func (v *verifyingReader) readFailed(err error) error {
+	v.sourceErr.CompareAndSwap(nil, &err)
+	return err
+}
+
+func (v *verifyingReader) Close() error { return v.rc.Close() }
 
 // storageStatusError maps a refused storage PUT with the SDK's status-to-code
 // mapping, a message that names no URL, and the upload hints.
