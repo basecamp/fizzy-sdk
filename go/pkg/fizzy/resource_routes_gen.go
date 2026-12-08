@@ -29,10 +29,10 @@ const (
 var resourceRoutes = []resourceRoute{
 	{kind: ResourceKindAccountExport, operation: "GetAccountExport", labels: []resourceLabel{{name: "exportId", id: true}}, paths: []string{"account/exports/{exportId}"}},
 	{kind: ResourceKindBoard, operation: "GetBoard", labels: []resourceLabel{{name: "boardId", id: true}}, paths: []string{"boards/{boardId}"}},
-	{kind: ResourceKindCard, operation: "GetCard", labels: []resourceLabel{{name: "cardNumber", max: 2147483647}}, paths: []string{"cards/{cardNumber}"}},
+	{kind: ResourceKindCard, operation: "GetCard", labels: []resourceLabel{{name: "cardNumber", max: 9223372036854775807}}, paths: []string{"cards/{cardNumber}"}},
 	{kind: ResourceKindColumn, operation: "GetColumn", labels: []resourceLabel{{name: "boardId", id: true}, {name: "columnId", id: true}}, paths: []string{"boards/{boardId}/columns/{columnId}"}},
-	{kind: ResourceKindComment, operation: "GetComment", labels: []resourceLabel{{name: "cardNumber", max: 2147483647}, {name: "commentId", id: true}}, paths: []string{"cards/{cardNumber}/comments/{commentId}"}},
-	{kind: ResourceKindStep, operation: "GetStep", labels: []resourceLabel{{name: "cardNumber", max: 2147483647}, {name: "stepId", id: true}}, paths: []string{"cards/{cardNumber}/steps/{stepId}"}},
+	{kind: ResourceKindComment, operation: "GetComment", labels: []resourceLabel{{name: "cardNumber", max: 9223372036854775807}, {name: "commentId", id: true}}, paths: []string{"cards/{cardNumber}/comments/{commentId}"}},
+	{kind: ResourceKindStep, operation: "GetStep", labels: []resourceLabel{{name: "cardNumber", max: 9223372036854775807}, {name: "stepId", id: true}}, paths: []string{"cards/{cardNumber}/steps/{stepId}"}},
 	{kind: ResourceKindUser, operation: "GetUser", labels: []resourceLabel{{name: "userId", id: true}}, paths: []string{"users/{userId}"}},
 	{kind: ResourceKindUserDataExport, operation: "GetUserDataExport", labels: []resourceLabel{{name: "userId", id: true}, {name: "exportId", id: true}}, paths: []string{"users/{userId}/data_exports/{exportId}"}},
 	{kind: ResourceKindWebhook, operation: "GetWebhook", labels: []resourceLabel{{name: "boardId", id: true}, {name: "webhookId", id: true}}, paths: []string{"boards/{boardId}/webhooks/{webhookId}"}},

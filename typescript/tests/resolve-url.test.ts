@@ -16,6 +16,8 @@ interface Vector {
     params?: [string, number | string][];
     anchor?: string;
   };
+  /** Replaces expect for TypeScript alone, past Number.MAX_SAFE_INTEGER. */
+  expect_typescript?: Vector["expect"];
 }
 
 const vectors = JSON.parse(
@@ -48,11 +50,30 @@ function expected(e: Vector["expect"]): Record<string, unknown> {
 }
 
 describe("resolveUrl conformance vectors", () => {
+  it("reads a card number up to Number.MAX_SAFE_INTEGER, and none past it", () => {
+    const client = createFizzyClient({ accessToken: "test", baseUrl: "https://app.fizzy.do/1234567" });
+    expect(client.resolveUrl("https://app.fizzy.do/1234567/cards/9007199254740991")).toMatchObject({
+      outcome: "resource",
+      params: [{ name: "cardNumber", value: Number.MAX_SAFE_INTEGER }],
+    });
+    // 2^53 would round to itself, and 2^53 + 1 to 2^53: neither is read.
+    for (const n of ["9007199254740992", "9007199254740993"]) {
+      expect(client.resolveUrl(`https://app.fizzy.do/1234567/cards/${n}`)).toStrictEqual({ outcome: "unrecognized", accountId: "1234567" });
+    }
+  });
+
+  it("only TypeScript's overrides are past Number.MAX_SAFE_INTEGER", () => {
+    for (const v of vectors.cases.filter((c) => c.expect_typescript)) {
+      expect(BigInt(v.url.split("/").pop()!)).toBeGreaterThan(BigInt(Number.MAX_SAFE_INTEGER));
+    }
+  });
+
   it("has cases", () => {
     expect(vectors.cases.length).toBeGreaterThan(0);
   });
 
-  for (const v of vectors.cases) {
+  for (const raw of vectors.cases) {
+    const v = raw.expect_typescript ? { ...raw, expect: raw.expect_typescript } : raw;
     it(v.name, () => {
       const client = clientFor(v);
       const call = () => client.resolveUrl(v.url, v.origins ? { origins: v.origins } : undefined);

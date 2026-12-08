@@ -36,8 +36,13 @@ The routing knowledge lives in the spec, once. A read a URL can address carries
 A label is one of two types, read from the operation's OpenAPI parameter:
 
 - **integer**: ASCII digits with no leading zero, from 1 to the largest value
-  the operation's parameter holds: 2^31 − 1 for an `int32` (`cardNumber`),
-  2^53 − 1 otherwise. A larger number is `Unrecognized`, never rounded.
+  the operation's parameter holds: 2^31 − 1 for an `int32`, 2^63 − 1 for an
+  `int64` (`cardNumber`), 2^53 − 1 otherwise. A larger number is
+  `Unrecognized`, never rounded. TypeScript reads to 2^53 − 1 at most
+  (`Number.MAX_SAFE_INTEGER`), since a JavaScript number holds no larger
+  integer exactly and its generated methods take a card number as a `number`:
+  past that it answers `Unrecognized`, where the other SDKs read the whole
+  `int64` range. The vectors mark those cases with `expect_typescript`.
 - **id**: a Fizzy record id, exactly 25 characters of `[0-9a-z]`. Fizzy's
   ids are UUIDv7s written in base 36 and padded to 25
   (`lib/rails_ext/active_record_uuid_type.rb`, `BASE36_LENGTH`), and that is

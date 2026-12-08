@@ -97,7 +97,7 @@ module ResourceRouteCheck
         errs << "#{name}: table labels #{k['labels'].map { |l| l['name'] }} are not the operation's #{op_labels}"
       end
       k["labels"].each do |l|
-        ok = l["type"] == "id" || (l["type"] == "integer" && l["max"].is_a?(Integer) && l["max"].positive? && l["max"] <= (2**53) - 1)
+        ok = l["type"] == "id" || (l["type"] == "integer" && l["max"].is_a?(Integer) && l["max"].positive? && l["max"] <= (2**63) - 1)
         errs << "#{name}: label #{l['name']} is neither an id nor a bounded integer" unless ok
       end
       k["paths"].each do |path|

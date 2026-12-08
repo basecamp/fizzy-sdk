@@ -61,7 +61,7 @@ pub(crate) static RESOURCE_ROUTES: &[Route] = &[
     Route {
         kind: ResourceKind::Card,
         operation: "GetCard",
-        labels: &[Label::Int32("cardNumber")],
+        labels: &[Label::Int64("cardNumber", 9223372036854775807)],
         paths: &["cards/{cardNumber}"],
     },
     Route {
@@ -73,13 +73,19 @@ pub(crate) static RESOURCE_ROUTES: &[Route] = &[
     Route {
         kind: ResourceKind::Comment,
         operation: "GetComment",
-        labels: &[Label::Int32("cardNumber"), Label::Id("commentId")],
+        labels: &[
+            Label::Int64("cardNumber", 9223372036854775807),
+            Label::Id("commentId"),
+        ],
         paths: &["cards/{cardNumber}/comments/{commentId}"],
     },
     Route {
         kind: ResourceKind::Step,
         operation: "GetStep",
-        labels: &[Label::Int32("cardNumber"), Label::Id("stepId")],
+        labels: &[
+            Label::Int64("cardNumber", 9223372036854775807),
+            Label::Id("stepId"),
+        ],
         paths: &["cards/{cardNumber}/steps/{stepId}"],
     },
     Route {
