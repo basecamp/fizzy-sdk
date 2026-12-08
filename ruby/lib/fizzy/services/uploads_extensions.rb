@@ -133,7 +133,7 @@ module Fizzy
           http.put_direct_upload(url, headers: headers, body: body, length: size, checksum: checksum,
             on_progress: progress, first_io: handed)
         ensure
-          first_io.close if first_io && body.close_after_send? && first_io.respond_to?(:close)
+          close_quietly(body, first_io) if first_io
         end
         # An empty file, or a body sent whole, still tells the caller it finished.
         callback.call(size, size) if callback && reported < size
@@ -176,7 +176,9 @@ module Fizzy
       def probe(body, size)
         io = body.open
         head = first_chunk(body, io, size)
-        size.zero? ? io : RequestBody::Prefixed.new(head, io)
+        # An empty upload's PUT sends "" and never reads its opening, so it
+        # is closed here, where a failing close can't follow storage's yes.
+        size.zero? ? close_quietly(body, io) : RequestBody::Prefixed.new(head, io)
       end
 
       def first_chunk(body, io, size)
@@ -201,10 +203,11 @@ module Fizzy
       CHANGED_HINT = "Start a new upload once the file stops changing."
       private_constant :CHANGED_HINT
 
-      # Closes a probe opening on the way out of a failure, which a close
-      # that fails too must not replace.
+      # Closes a probe opening the PUT won't send: a failing close must not
+      # replace the error on the way out, or fail an upload storage accepted.
       def close_quietly(body, io)
         io.close if body.close_after_send? && io.respond_to?(:close)
+        nil
       rescue StandardError
         nil
       end

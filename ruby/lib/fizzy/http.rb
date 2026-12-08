@@ -630,7 +630,12 @@ module Fizzy
       # alone, and not resent.
       [ Fizzy::APIError.new("The upload to #{Security.origin(url)} failed (#{e.class})"), nil ]
     ensure
-      io.close if io && body.close_after_send? && io.respond_to?(:close)
+      # A close that fails must not turn storage's answer into a raw error.
+      begin
+        io.close if io && body.close_after_send? && io.respond_to?(:close)
+      rescue StandardError
+        nil
+      end
     end
 
     # The words every SDK gives a storage refusal that carried no hint.
