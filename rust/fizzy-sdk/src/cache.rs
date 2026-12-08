@@ -195,14 +195,10 @@ impl FileCache {
 
     /// Writes an entry; the caller holds the lock.
     fn write(&self, key: &str, response: CachedResponse) {
+        // A body that wasn't written leaves the old one in place under its own validator,
+        // since the write publishes by rename: recording the new validator now would let a
+        // 304 answer the old body as current.
         if !write_private(&self.body_path(key), &response.body) {
-            // The old body may still be on disk: recording the new validator would let a
-            // 304 answer it as current, so the entry is dropped and the next read goes
-            // out unconditionally.
-            let mut etags = self.etags();
-            if etags.remove(key).is_some() {
-                self.write_etags(&etags);
-            }
             return;
         }
         if response.link.is_none() && response.total_count.is_none() {
