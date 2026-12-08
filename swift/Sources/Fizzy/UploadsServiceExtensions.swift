@@ -1080,11 +1080,16 @@ final class ExactLengthInputStream: InputStream, @unchecked Sendable {
             got += count
         }
         // Ending under the length would send a short body under a full
-        // Content-Length: the body fails instead.
-        if got == 0 {
-            return fail(.usage(
-                message: "The upload source changed after it was hashed: it ended at \(delivered) of \(length) bytes",
-                hint: "Start a new upload with the file as it is now"))
+        // Content-Length: the body fails instead. The failure is recorded as
+        // soon as the end is seen, even when this read still hands over the
+        // bytes it got: a transport that stops reading here and answers (or
+        // throws) must still find the source failure, not resend.
+        if delivered + Int64(got) < length {
+            let short = FizzyError.usage(
+                message: "The upload source changed after it was hashed: it ended at \(delivered + Int64(got)) of \(length) bytes",
+                hint: "Start a new upload with the file as it is now")
+            if got == 0 { return fail(short) }
+            failure.record(short)
         }
         delivered += Int64(got)
         return got

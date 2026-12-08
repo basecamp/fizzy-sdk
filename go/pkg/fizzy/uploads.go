@@ -502,6 +502,11 @@ func (c *Client) putOnce(ctx context.Context, rt http.RoundTripper, target *url.
 		if rc == nil {
 			var err error
 			if rc, err = body.Reader(); err != nil {
+				// Recorded like a failed read: net/http calls GetBody
+				// inside RoundTrip (rewinding on a stale pooled
+				// connection), and its error escapes RoundTrip as if the
+				// network had failed.
+				failed.CompareAndSwap(nil, &sourceFailure{err: err})
 				return nil, err
 			}
 		}

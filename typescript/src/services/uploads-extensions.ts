@@ -647,6 +647,9 @@ function exactLengthStream(
 ): ReadableStream<Uint8Array> {
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
   let sent = 0;
+  // Set by the transport's cancel before it is forwarded: a read that
+  // completes after it (a pending one resolves done) is no short source.
+  let cancelled = false;
   const fail = (controller: ReadableStreamDefaultController<Uint8Array>, error: FizzyError) => {
     // Fixed text only, never the caller's or the platform's error: one raised
     // while a PUT runs could quote its request.
@@ -668,9 +671,12 @@ function exactLengthStream(
         try {
           chunk = await reader!.read();
         } catch {
+          if (cancelled) return;
           // Whatever the stream threw, a FizzyError too: fixed text.
           return fail(controller, usage(STREAM_FAILED));
         }
+        // The transport cancelled this attempt's body: nothing is recorded, and its answer decides a resend.
+        if (cancelled) return;
         if (chunk.done) {
           return sent === size
             ? controller.close()
@@ -696,6 +702,7 @@ function exactLengthStream(
       }
     },
     cancel(reason) {
+      cancelled = true;
       return reader?.cancel(reason);
     },
   }, { highWaterMark: 0 });

@@ -49,6 +49,9 @@ final class UploadWire: Transport, @unchecked Sendable {
         case verify(expected: String? = nil)
         /// Answered whatever the body stream did, even when it failed.
         case regardless(Int, headers: [String: String] = [:])
+        /// Reads the body once (one read call), then answers: a transport
+        /// that stops reading mid-body.
+        case readOnce(Int, headers: [String: String] = [:])
         case fail(any Error)
     }
 
@@ -103,6 +106,18 @@ final class UploadWire: Transport, @unchecked Sendable {
         func data(for request: URLRequest) async throws -> (Data, URLResponse) {
             let attempt = wire.lock.withLock { wire.sentRequests.filter { $0.via == "storage" }.count } + 1
             let reply = wire.storageReplies(attempt)
+            if case .readOnce(let status, let headers) = reply {
+                var body = Data()
+                if let stream = request.httpBodyStream {
+                    stream.open()
+                    var buffer = [UInt8](repeating: 0, count: 4096)
+                    let count = stream.read(&buffer, maxLength: buffer.count)
+                    if count > 0 { body.append(contentsOf: buffer[0..<count]) }
+                    stream.close()
+                }
+                wire.lock.withLock { wire.sentRequests.append(Sent(via: "storage", request: request, body: body)) }
+                return (Data(), HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: headers)!)
+            }
             // A body stream that fails fails the send, as URLSession reports
             // it: a network error.
             let whole = wire.record("storage", request)
@@ -111,7 +126,7 @@ final class UploadWire: Transport, @unchecked Sendable {
             }
             guard whole else { throw URLError(.networkConnectionLost) }
             switch reply {
-            case .regardless:
+            case .regardless, .readOnce:
                 fatalError("answered above")
             case .verify(let expected):
                 var hasher = ContentMD5()
@@ -618,6 +633,26 @@ struct UploadsHardeningTests {
             #expect(error.message.contains("changed after it was hashed"))
         }
         #expect(answering.puts.count == 1, "not resent")
+    }
+
+    @Test("a short source read once (5 of 12 bytes, then the end) and answered 503 is a usage error, sent once")
+    func shortReadOnceThen503NotResent() async throws {
+        let calls = ProgressLog()
+        let source = UploadsService.UploadSource.stream(length: 12, open: {
+            calls.add(1, 1)
+            return InputStream(data: calls.values.count < 3 ? UploadsHardeningTests.hello : Data("hello".utf8))
+        })
+        let wire = UploadWire(createBody: directUploadAnswer(url: secretURL)) { _ in .readOnce(503, headers: ["Retry-After": "0"]) }
+        do {
+            _ = try await UploadsUploadTests.client(wire, retry: true).uploads.upload(accountId: "999", source, filename: "a.txt")
+            Issue.record("should fail")
+        } catch let error as FizzyError {
+            guard case .usage = error else { Issue.record("\(error)"); return }
+            #expect(error.message.contains("changed after it was hashed"))
+            #expect(error.message.contains("5 of 12"))
+        }
+        #expect(wire.puts.count == 1, "not resent")
+        #expect(wire.puts.first?.body == Data("hello".utf8), "the one read got the 5 bytes")
     }
 
     @Test("on the wire, storage refusing a changed stream (422) is the error, sent once; a failing read is not resent")

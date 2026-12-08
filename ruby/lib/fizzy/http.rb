@@ -610,23 +610,28 @@ module Fizzy
     # The reader's source failure is this attempt's own, and is read only
     # when the attempt failed: then it decides, however the transport carried
     # it (Faraday's Net::HTTP adapter wraps a read's IOError as a connection
-    # failure), and is never resent.
+    # failure), and is never resent. So is a reopening that raised: a
+    # resend's body.open failing is the source's failure too.
     def storage_attempt(url, headers, body, length, on_progress, io)
       reader = nil
+      opening = false
       payload = if length.zero?
         ""
       elsif body.bytes? && on_progress.nil?
         # The SDK's frozen copy: the bytes hashed, byte for byte.
         body.data
       else
+        opening = true
         io ||= body.open
+        opening = false
         reader = RequestBody::ExactReader.new(io, length: length, on_progress: on_progress)
       end
       response = @storage.run_request(:put, url, payload, headers)
       error, retry_after = storage_outcome(response.status, response.headers || {})
       error && reader&.failure ? [ source_failure(reader.failure), nil ] : [ error, retry_after ]
     rescue StandardError => e
-      [ reader&.failure ? source_failure(reader.failure) : attempt_failure(e, url), nil ]
+      failure = opening ? e : reader&.failure
+      [ failure ? source_failure(failure) : attempt_failure(e, url), nil ]
     ensure
       # A close that fails must not turn storage's answer into a raw error.
       begin

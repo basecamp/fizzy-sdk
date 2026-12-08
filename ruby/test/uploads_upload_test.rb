@@ -614,6 +614,24 @@ class UploadsUploadTest < Minitest::Test
     assert_operator server.of("PUT").size, :<=, 1
   end
 
+  def test_a_reopening_that_raises_on_a_resend_is_a_usage_error_and_not_resent
+    opens = 0
+    stream = Fizzy::RequestBody.stream(length: 12) do
+      opens += 1
+      raise Errno::ENOENT, "gone" if opens == 3
+
+      StringIO.new(DATA)
+    end
+    server = same_origin(puts: [ status(503, "Retry-After" => "0"), status(204) ])
+
+    error = assert_raises(Fizzy::UsageError) do
+      client(server).uploads.upload(stream, account_id: "999", filename: "a")
+    end
+    assert_includes error.message, "failed while it was read (Errno::ENOENT)"
+    assert_equal 3, opens, "hash, the first PUT's probe, then the resend's opening: no further resend"
+    assert_equal 1, server.of("PUT").size
+  end
+
   def test_the_probe_opening_feeds_the_first_put
     opens = 0
     stream = Fizzy::RequestBody.stream(length: 12) do

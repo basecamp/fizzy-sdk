@@ -955,6 +955,50 @@ describe("uploads.upload", () => {
       expect(puts(api).map((p) => p.body.toString())).toEqual([TEXT, TEXT]);
     });
 
+    it("resends when the transport cancels the body mid-read and the attempt answers 503", async () => {
+      let opened = 0;
+      let stalled!: () => void;
+      const reached = new Promise<void>((resolve) => { stalled = resolve; });
+      const stream = () => {
+        const n = opened++;
+        if (n !== 1) return chunkedStream(TEXT)();
+        // The first PUT's opening: one chunk, then a read that never settles until cancelled.
+        let gave = false;
+        return new ReadableStream<Uint8Array>({
+          pull(controller) {
+            if (gave) {
+              stalled();
+              return new Promise<void>(() => {});
+            }
+            gave = true;
+            controller.enqueue(new TextEncoder().encode("hello"));
+          },
+        }, { highWaterMark: 0 });
+      };
+      const platform = globalThis.fetch;
+      let attempts = 0;
+      globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (!(input instanceof Request) || input.method !== "PUT" || attempts++ > 0) return platform(input, init);
+        const reader = input.body!.getReader();
+        await reader.read();
+        const pending = reader.read();
+        // The platform's body wrapper pulls from the SDK's stream: wait until that read is pending at the source.
+        await reached;
+        await reader.cancel(new Error("transport gave up"));
+        await pending;
+        return new Response(null, { status: 503, headers: { "Retry-After": "0" } });
+      };
+      try {
+        const file = await client(api).uploads.upload({ stream, size: 12 }, { filename: "logo.png" });
+        expect(file.signedId).toBe("signed-123");
+      } finally {
+        globalThis.fetch = platform;
+      }
+      expect(attempts).toBe(2);
+      expect(opened).toBe(3);
+      expect(puts(api).map((p) => p.body.toString())).toEqual([TEXT]);
+    });
+
     it("cancels the probed opening when the create fails", async () => {
       const cancelled: number[] = [];
       let opened = 0;

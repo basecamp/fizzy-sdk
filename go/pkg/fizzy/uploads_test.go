@@ -881,6 +881,49 @@ func TestUploadSourceReadErrorIsNotResent(t *testing.T) {
 	}
 }
 
+// net/http calls GetBody inside RoundTrip to rewind a body for a stale pooled
+// connection; an open that fails there is the source's failure, not the
+// network's, and is not resent.
+func TestUploadSourceReopenFailureInsideRoundTripIsNotResent(t *testing.T) {
+	s := newUpServer(t)
+	boom := errors.New("disk on fire")
+	var opens atomic.Int32
+	source := StreamBody("", 12, func() (io.ReadCloser, error) {
+		// The hash and the first PUT's opening succeed and the rewind's
+		// fails; a resend's openings would succeed again.
+		if opens.Add(1) != 3 {
+			return io.NopCloser(strings.NewReader("hello upload")), nil
+		}
+		return nil, boom
+	})
+	var trips atomic.Int32
+	c := NewClient(&Config{BaseURL: s.srv.URL}, &StaticTokenProvider{Token: "t"},
+		WithMaxRetries(4), WithBaseDelay(time.Millisecond), WithMaxJitter(time.Millisecond))
+	c.storageTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		trips.Add(1)
+		if r.Body != nil {
+			_ = r.Body.Close()
+		}
+		if _, err := r.GetBody(); err != nil {
+			return nil, fmt.Errorf("net/http: cannot rewind body after connection loss: %w", err)
+		}
+		return nil, errors.New("connection reset")
+	})
+	_, err := c.ForAccount("999").Uploads().Upload(context.Background(), source, pngOpts())
+	if e := asError(t, err); e.Code != CodeUsage || e.Retryable {
+		t.Errorf("error = %+v", e)
+	}
+	if !errors.Is(err, boom) {
+		t.Errorf("error %v does not wrap the open error", err)
+	}
+	if n := trips.Load(); n != 1 {
+		t.Errorf("RoundTrip called %d times, want 1", n)
+	}
+	if n := opens.Load(); n != 3 {
+		t.Errorf("Open called %d times, want 3 (the hash, the PUT and its rewind)", n)
+	}
+}
+
 // checkMD5 is a storage service's own check, as the Disk service and S3 make
 // it: a body whose MD5 isn't the Content-MD5 the create named is refused (422,
 // as the Disk service answers). Otherwise it answers 204.

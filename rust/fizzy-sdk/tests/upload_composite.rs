@@ -814,6 +814,80 @@ async fn a_source_that_grew_by_a_separate_piece_sends_its_hashed_size_where_the_
     assert_eq!(*taken.lock().unwrap(), vec![b"abc".to_vec()]);
 }
 
+/// A storage client that reads a body through its end, as a transport that streams until
+/// EOF does, keeping every byte it is handed, and refuses (400) a body that ran past its
+/// `Content-Length`. Unlike [`StopsAtLength`], it would see a byte the SDK let through
+/// past the hashed size.
+struct ReadsToEof(Arc<Mutex<Vec<Vec<u8>>>>);
+
+#[async_trait]
+impl fizzy_sdk::HttpClient for ReadsToEof {
+    async fn send(
+        &self,
+        _: fizzy_sdk::http::Request<Bytes>,
+    ) -> Result<fizzy_sdk::http::Response<fizzy_sdk::http::Body>, fizzy_sdk::Error> {
+        unreachable!("the upload sends its PUT as a stream")
+    }
+
+    async fn send_stream(
+        &self,
+        request: fizzy_sdk::http::Request<fizzy_sdk::http::Body>,
+        _: &RequestOptions,
+    ) -> Result<fizzy_sdk::http::Response<fizzy_sdk::http::Body>, fizzy_sdk::Error> {
+        let length: usize = request.headers()["content-length"]
+            .to_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        let mut body = request.into_body();
+        let mut seen = Vec::new();
+        while let Some(chunk) = body.chunk().await? {
+            seen.extend_from_slice(&chunk);
+        }
+        let status = if seen.len() > length { 400 } else { 204 };
+        self.0.lock().unwrap().push(seen);
+        Ok(fizzy_sdk::http::Response::builder()
+            .status(status)
+            .body(fizzy_sdk::http::Body::empty())
+            .unwrap())
+    }
+}
+
+#[tokio::test]
+async fn a_source_that_grew_hands_a_transport_reading_to_eof_no_byte_past_its_hashed_size() {
+    let server = MockServer::start().await;
+    mount_create(&server, created(&storage_url(&server), 3, ABC_MD5)).await;
+    let taken = Arc::new(Mutex::new(Vec::new()));
+    let client = builder(&server)
+        .storage_http_client(ReadsToEof(taken.clone()))
+        .build()
+        .unwrap();
+    let opened = Arc::new(AtomicUsize::new(0));
+    let source = UploadSource::stream(Some(3), move || {
+        // Hashed as "abc"; opened for the PUT as "ab", then "cd" (past the size within a
+        // piece), then "e" in a piece of its own.
+        let pieces: Vec<Result<Bytes, std::io::Error>> =
+            if opened.fetch_add(1, Ordering::SeqCst) == 0 {
+                vec![Ok(Bytes::from_static(b"abc"))]
+            } else {
+                vec![
+                    Ok(Bytes::from_static(b"ab")),
+                    Ok(Bytes::from_static(b"cd")),
+                    Ok(Bytes::from_static(b"e")),
+                ]
+            };
+        futures_util::stream::iter(pieces)
+    });
+    client
+        .for_account(ACCOUNT)
+        .unwrap()
+        .uploads()
+        .upload(source, UploadOptions::new().filename("a.png"))
+        .await
+        .unwrap();
+    assert_eq!(*taken.lock().unwrap(), vec![b"abc".to_vec()]);
+}
+
 #[tokio::test]
 async fn an_empty_file_uploads_through_a_transport_that_never_reads_its_body() {
     let server = MockServer::start().await;
