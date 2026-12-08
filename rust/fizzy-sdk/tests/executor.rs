@@ -1207,6 +1207,111 @@ async fn a_callers_header_wins_over_the_auth_strategys_on_a_retry_and_a_redirect
     );
 }
 
+/// An auth strategy that writes credentials and also the descriptive headers the executor
+/// request already carries.
+struct DescribingAuth;
+
+#[async_trait]
+impl fizzy_sdk::AuthStrategy for DescribingAuth {
+    async fn authenticate(
+        &self,
+        request: &mut fizzy_sdk::http::Request<Bytes>,
+    ) -> Result<(), Error> {
+        let headers = request.headers_mut();
+        headers.insert("authorization", HeaderValue::from_static("Bearer token"));
+        headers.insert("cookie", HeaderValue::from_static("session_token=auth"));
+        headers.insert("accept", HeaderValue::from_static("application/xml"));
+        headers.insert("user-agent", HeaderValue::from_static("strategy/1.0"));
+        headers.insert("content-type", HeaderValue::from_static("text/plain"));
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn the_executor_requests_descriptive_headers_win_over_the_auth_strategys_and_a_303_keeps_its_dropped_type()
+ {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/999/boards.json"))
+        .respond_with(ResponseTemplate::new(303).insert_header("location", "/999/boards/b1"))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/999/boards/b1"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(BOARD))
+        .mount(&server)
+        .await;
+    let own = Client::builder(Config::default().with_base_url(server.uri()))
+        .auth_strategy(DescribingAuth)
+        .build()
+        .unwrap();
+    let account = Client::builder(Config::default().with_base_url(server.uri()))
+        .executor(own.default_executor().unwrap())
+        .user_agent("app/1.0")
+        .build()
+        .unwrap()
+        .for_account("999")
+        .unwrap();
+    let request = CreateBoardRequestContent {
+        name: "New".into(),
+        ..Default::default()
+    };
+    account.boards().create(&request).await.unwrap();
+    let received = server.received_requests().await.unwrap();
+    let values = |request: &wiremock::Request, name: &str| -> Vec<String> {
+        request
+            .headers
+            .get_all(name)
+            .iter()
+            .map(|value| value.to_str().unwrap().to_string())
+            .collect()
+    };
+    let sent: Vec<(String, String, [Vec<String>; 5])> = received
+        .iter()
+        .map(|request| {
+            (
+                request.method.to_string(),
+                request.url.path().to_string(),
+                [
+                    values(request, "accept"),
+                    values(request, "user-agent"),
+                    values(request, "content-type"),
+                    values(request, "authorization"),
+                    values(request, "cookie"),
+                ],
+            )
+        })
+        .collect();
+    let one = |value: &str| vec![value.to_string()];
+    assert_eq!(
+        sent,
+        vec![
+            (
+                "POST".to_string(),
+                "/999/boards.json".to_string(),
+                [
+                    one("application/json"),
+                    one("app/1.0"),
+                    one("application/json"),
+                    one("Bearer token"),
+                    one("session_token=auth"),
+                ],
+            ),
+            (
+                "GET".to_string(),
+                "/999/boards/b1".to_string(),
+                [
+                    one("application/json"),
+                    one("app/1.0"),
+                    vec![],
+                    one("Bearer token"),
+                    one("session_token=auth"),
+                ],
+            ),
+        ]
+    );
+}
+
 /// A read moved by a redirect and answered 504, under a policy that retries 504, with
 /// `configure` deciding per hop whether the request asks for a cache-only answer.
 async fn hop_then_504(options: RequestOptions) -> (Result<fizzy_sdk::Response, Error>, usize) {
