@@ -196,8 +196,8 @@ END
   URL's path as its parser reports it, percent-encoding kept. The path is all an SDK
   can see: two people on one account share every path, so a caller that persists
   continuations keys them by identity, operation and path parameters, as it keys the
-  pages themselves. Known limitation: a page that answered from another path after a
-  redirect hands out a continuation on that path, which the original parameters then
+  pages themselves. Known limitation: a page that answered from another path, after a
+  redirect or a request options `configure` that moved the path, hands out a continuation on that path, which the original parameters then
   refuse, so such an endpoint can be read past its first page only by its walk.
   Fizzy does not redirect API reads. Walks are unaffected: they follow their own next
   links through step 5, never step 2.
