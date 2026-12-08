@@ -225,6 +225,23 @@ class UploadsUploadTest {
     }
 
     @Test
+    fun anExecutorsOwnClassCastExceptionPropagatesAsItself() = runTest {
+        val client = FizzyClient { baseUrl = base; executor = RequestExecutor { throw ClassCastException("the app's own") } }
+        val e = assertFailsWith<ClassCastException> { client.forAccount("9").uploads.upload(data, "hello.txt") }
+        assertEquals("the app's own", e.message)
+    }
+
+    @Test
+    fun aBodyless204ReachesHooksAsTheFixedTextError() = runTest {
+        val spy = Spy()
+        val mock = MockEngine { respond("", HttpStatusCode.NoContent) }
+        val client = FizzyClient { accessToken("t"); baseUrl = base; engine = mock; storageEngine = mock; hooks = spy }
+        val e = assertFailsWith<FizzyException.Api> { client.forAccount("9").uploads.upload(data, "hello.txt") }
+        assertEquals(204, e.httpStatus)
+        assertEquals(listOf<Throwable>(e), spy.errors)
+    }
+
+    @Test
     fun aRedirectIsNotFollowed() = runTest {
         val (client, sent) = scripted(storage = listOf({
             respond("", HttpStatusCode.TemporaryRedirect, headersOf(HttpHeaders.Location, "https://elsewhere.example/x"))

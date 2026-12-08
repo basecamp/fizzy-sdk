@@ -100,8 +100,8 @@ module Fizzy
       # @param request_options [RequestOptions, nil] per-call options for the
       #   create; never sent on the PUT
       # @return [Fizzy::UploadedFile]
-      # @raise [Fizzy::UsageError] on a source it cannot hash, size or name,
-      #   or an unusable direct_upload.url
+      # @raise [Fizzy::UsageError] on a source it cannot hash, size, name or
+      #   read again, or an unusable direct_upload.url
       # @raise [Fizzy::Error] the create's or the PUT's failure
       def upload(source, account_id:, filename: nil, content_type: nil, byte_size: nil, on_progress: nil,
         request_options: nil)
@@ -183,6 +183,12 @@ module Fizzy
           "when hashed; nothing was sent", hint: "Start a new upload once the file stops changing.") if head.empty?
 
         head
+      rescue IOError, SystemCallError
+        # Most often an opener that hands back the reader the hash pass
+        # already read and closed.
+        io.close if body.close_after_send? && io.respond_to?(:close)
+        raise UsageError.new("The upload's source can't be read when opened again; nothing was sent",
+          hint: "Open the source anew on every call, rather than returning the same reader.")
       rescue StandardError
         io.close if body.close_after_send? && io.respond_to?(:close)
         raise

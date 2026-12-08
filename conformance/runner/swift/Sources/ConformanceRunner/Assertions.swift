@@ -364,10 +364,23 @@ func evaluateAssertions(
             guard let field = assertion.expected?.stringValue else {
                 return .fail("requestBodyField assertion missing expected value")
             }
+            // An explicit index reads exactly that request. Without one, the
+            // last recorded request whose raw body is non-empty (a later
+            // bodyless request, such as a retry's GET, doesn't hide it).
             let recorded: CapturedRequest
-            switch indexedOrLast(assertion) {
-            case .found(let request): recorded = request
-            case .missing(let why): return .fail("requestBodyField \(field): \(why)")
+            if assertion.index != nil {
+                switch indexedOrLast(assertion) {
+                case .found(let request): recorded = request
+                case .missing(let why): return .fail("requestBodyField \(field): \(why)")
+                }
+            } else {
+                guard !captured.isEmpty else {
+                    return .fail("requestBodyField \(field): no requests recorded")
+                }
+                guard let bodied = captured.last(where: { !($0.request.httpBody ?? Data()).isEmpty }) else {
+                    return .fail("requestBodyField \(field): request has no JSON object body")
+                }
+                recorded = bodied
             }
             guard let body = recorded.bodyJSON?.objectValue else {
                 return .fail("requestBodyField \(field): request has no JSON object body")
