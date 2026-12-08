@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1240,5 +1241,92 @@ func TestExecutor_RetryableSDKErrorPassesThroughUnchanged(t *testing.T) {
 	}
 	if n := f.count(); n != 3 {
 		t.Fatalf("%d executes, want 3", n)
+	}
+}
+
+// describingAuth writes the credentials and also the descriptive headers the
+// executor request already carries.
+type describingAuth struct{}
+
+func (describingAuth) Authenticate(_ context.Context, req *http.Request) error {
+	req.Header.Set("Authorization", "Bearer token")
+	req.Header.Set("Cookie", "session_token=auth")
+	req.Header.Set("Accept", "application/xml")
+	req.Header.Set("User-Agent", "strategy/1.0")
+	req.Header.Set("Content-Type", "text/plain")
+	return nil
+}
+
+// The executor request's Accept, User-Agent and Content-Type win over the
+// auth strategy's on every send, a retry and a 303 hop included, while the
+// credentials stay the strategy's; a 303 that turns a POST into a GET keeps
+// its Content-Type dropped.
+func TestDefaultExecutor_RequestsDescriptiveHeadersWinOverTheAuthStrategys(t *testing.T) {
+	type send struct {
+		method, path                          string
+		accept, ua, contentType, auth, cookie []string
+	}
+	for _, tc := range []struct {
+		name string
+		call func(*Client) error
+		want []send
+	}{
+		{
+			name: "POST answered 303, then GET",
+			call: func(c *Client) error {
+				_, err := c.Post(context.Background(), "/999/boards.json", map[string]string{"name": "New"})
+				return err
+			},
+			want: []send{
+				{"POST", "/999/boards.json", []string{"application/json"}, []string{"app/1.0"}, []string{"application/json"}, []string{"Bearer token"}, []string{"session_token=auth"}},
+				{"GET", "/999/boards/b1", []string{"application/json"}, []string{"app/1.0"}, nil, []string{"Bearer token"}, []string{"session_token=auth"}},
+			},
+		},
+		{
+			name: "PUT answered 503, then retried",
+			call: func(c *Client) error {
+				_, err := c.Put(context.Background(), "/999/boards/b1", map[string]string{"name": "New"})
+				return err
+			},
+			want: []send{
+				{"PUT", "/999/boards/b1", []string{"application/json"}, []string{"app/1.0"}, []string{"application/json"}, []string{"Bearer token"}, []string{"session_token=auth"}},
+				{"PUT", "/999/boards/b1", []string{"application/json"}, []string{"app/1.0"}, []string{"application/json"}, []string{"Bearer token"}, []string{"session_token=auth"}},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var sent []send
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				sent = append(sent, send{r.Method, r.URL.Path,
+					r.Header.Values("Accept"), r.Header.Values("User-Agent"), r.Header.Values("Content-Type"),
+					r.Header.Values("Authorization"), r.Header.Values("Cookie")})
+				n := len(sent)
+				mu.Unlock()
+				switch {
+				case r.Method == http.MethodPost:
+					http.Redirect(w, r, "/999/boards/b1", http.StatusSeeOther)
+				case r.Method == http.MethodPut && n == 1:
+					w.Header().Set("Retry-After", "0")
+					w.WriteHeader(http.StatusServiceUnavailable)
+				default:
+					w.Header().Set("Content-Type", "application/json")
+					fmt.Fprint(w, boardJSON)
+				}
+			}))
+			defer srv.Close()
+
+			d := NewDefaultExecutor(&Config{BaseURL: srv.URL}, nil, WithAuthStrategy(describingAuth{}),
+				WithMaxRetries(3), WithBaseDelay(time.Millisecond), WithMaxJitter(time.Millisecond))
+			client := NewClient(&Config{BaseURL: srv.URL}, nil, WithExecutor(d), WithUserAgent("app/1.0"),
+				WithMaxRetries(3), WithBaseDelay(time.Millisecond), WithMaxJitter(time.Millisecond))
+			if err := tc.call(client); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(sent, tc.want) {
+				t.Fatalf("sends:\n got %+v\nwant %+v", sent, tc.want)
+			}
+		})
 	}
 }
