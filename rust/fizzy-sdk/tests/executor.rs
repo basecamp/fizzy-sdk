@@ -169,6 +169,22 @@ async fn an_executor_that_breaks_a_rule_fails_the_case_that_names_it() {
     assert!(!report.case("revalidation").unwrap().passed(), "{report}");
 }
 
+/// A successful POST sent twice is still sent twice: sends-as-given counts the sends, not
+/// only what the first one carried, so an executor that duplicates a send only after a
+/// success, which non-idempotent-once's 503 never shows, still fails a case.
+#[tokio::test]
+async fn sends_as_given_fails_an_executor_that_sends_a_successful_post_twice() {
+    let client = quick_stack();
+    let report = executor_conformance::run(RetriesPost(client.default_executor().unwrap())).await;
+    let case = report.case("sends-as-given").unwrap();
+    assert!(
+        case.failures
+            .iter()
+            .any(|failure| failure.contains("reached the server 2 times")),
+        "{report}"
+    );
+}
+
 #[tokio::test]
 async fn each_call_is_one_execute_whatever_the_status_and_maps_it() {
     for (status, code) in [
