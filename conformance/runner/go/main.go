@@ -1633,7 +1633,7 @@ func checkAssertion(tc TestCase, a Assertion, result *ExecResult, records []Requ
 			fmt.Printf("    ASSERT FAIL [requestBodyField]: no requests recorded\n")
 			return assertFail
 		}
-		last, ok := indexedRecord("requestBodyField", a, records, len(records)-1)
+		last, ok := indexedRecord("requestBodyField", a, records, lastWithBody(records))
 		if !ok {
 			return assertFail
 		}
@@ -1652,6 +1652,18 @@ func checkAssertion(tc TestCase, a Assertion, result *ExecResult, records []Requ
 		fmt.Printf("    ASSERT SKIP [%s]: unsupported assertion type\n", a.Type)
 		return assertSkip
 	}
+}
+
+// lastWithBody is the index of the last recorded request that carried a body,
+// else the last request (conformance/schema.json: an un-indexed
+// requestBodyField reads "the last with a body").
+func lastWithBody(records []RequestRecord) int {
+	for i := len(records) - 1; i >= 0; i-- {
+		if len(records[i].Body) > 0 {
+			return i
+		}
+	}
+	return len(records) - 1
 }
 
 // indexedRecord is the recorded request an assertion's index selects (absent:
