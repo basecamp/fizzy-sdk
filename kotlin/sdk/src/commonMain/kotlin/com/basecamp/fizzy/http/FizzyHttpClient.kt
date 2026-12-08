@@ -615,20 +615,26 @@ internal class FizzyHttpClient(
                 httpClient.request(target) {
                     this.method = request.method
                     authenticate(this)
-                    // An owned header the auth strategy set (Authorization,
-                    // Cookie) wins over a same-named one the request carries (a
-                    // hand-built or wrapper's credential), as on the SDK's own
-                    // path, where a caller can't send one. Any other header the
-                    // request carries replaces the strategy's on every attempt and
-                    // hop: the SDK's own path applies the caller's headers after
-                    // auth (SPEC §13 "Order on each request").
-                    val strategyOwned = headers.names().filter { set ->
-                        RequestOptions.OWNED_HEADERS.any { it.equals(set, ignoreCase = true) }
+                    // A credential the auth strategy set (Authorization, Cookie)
+                    // wins over a same-named one the request carries (a hand-built
+                    // or wrapper's credential), as on the SDK's own path, where a
+                    // caller can't send one. Any other header the request carries,
+                    // Accept and User-Agent included, replaces the strategy's on
+                    // every attempt and hop: the request describes itself, and the
+                    // SDK's own path applies the caller's headers after auth (SPEC
+                    // §13 "Order on each request").
+                    // Transport headers (framing, routing) are the transport's,
+                    // whatever the request carries.
+                    val strategyCredentials = headers.names().filter { set ->
+                        RequestOptions.CREDENTIAL_HEADERS.any { it.equals(set, ignoreCase = true) }
                     }
                     request.headers.forEach { name, values ->
-                        // The body's own content type is set with it below.
+                        // The body's own content type is set with it below, and
+                        // Ktor sends it over any the strategy set; the request's
+                        // Content-Type header is never replayed.
                         if (!name.equals(HttpHeaders.ContentType, ignoreCase = true) &&
-                            strategyOwned.none { it.equals(name, ignoreCase = true) }
+                            strategyCredentials.none { it.equals(name, ignoreCase = true) } &&
+                            RequestOptions.TRANSPORT_HEADERS.none { it.equals(name, ignoreCase = true) }
                         ) {
                             headers.remove(name)
                             headers.appendAll(name, values)
