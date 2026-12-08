@@ -57,10 +57,11 @@ type Error struct {
 	Retryable  bool
 	RequestID  string
 	Cause      error
-	// Body is the response body of a 422, up to MaxErrorBodyBytes: Fizzy
-	// describes the fields it objected to there, as Rails' {"field":
-	// ["message", ...]}. A string, not []byte, so Error stays comparable.
-	// Empty for every other error.
+	// Body is the response body of a 422: Fizzy describes the fields it
+	// objected to there, as Rails' {"field": ["message", ...]}. Empty for
+	// every other error, and for a 422 whose body exceeds MaxErrorBodyBytes,
+	// which is not read (as the Rust SDK's Error::body is None for one). A
+	// string, not []byte, so Error stays comparable.
 	Body string
 }
 
