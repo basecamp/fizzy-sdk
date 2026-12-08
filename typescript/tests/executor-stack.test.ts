@@ -375,3 +375,84 @@ describe("a failure to send under the default executor keeps the signed URL out"
     expect(reachableText(error)).not.toContain(MARKER);
   });
 });
+
+describe("the request's Accept, User-Agent and Content-Type over the auth strategy's", () => {
+  // The default executor puts the executor request's own headers back over
+  // what the auth strategy wrote, on every attempt and every hop: only the
+  // credentials (Authorization, Cookie) stay the strategy's, and a 303 that
+  // turns a POST into a GET keeps its Content-Type dropped.
+  const describingAuth: AuthStrategy = {
+    authenticate: async (h) => {
+      h.set("Authorization", "Bearer token");
+      h.set("Cookie", "session_token=auth");
+      h.set("Accept", "application/xml");
+      h.set("User-Agent", "strategy/1.0");
+      h.set("Content-Type", "text/plain");
+    },
+  };
+  type Send = { method: string; path: string; headers: Record<string, string[]> };
+  const NAMES = ["accept", "user-agent", "content-type", "authorization", "cookie"];
+
+  async function recording(answer: (req: { method?: string }, n: number, res: import("node:http").ServerResponse) => void) {
+    const sends: Send[] = [];
+    const apiOrigin = await listen((req, res) => {
+      const headers: Record<string, string[]> = Object.fromEntries(NAMES.map((n) => [n, [] as string[]]));
+      for (let i = 0; i < req.rawHeaders.length; i += 2) {
+        const name = req.rawHeaders[i]!.toLowerCase();
+        if (NAMES.includes(name)) headers[name]!.push(req.rawHeaders[i + 1]!);
+      }
+      sends.push({ method: req.method!, path: req.url!, headers });
+      req.resume();
+      req.on("end", () => answer(req, sends.length, res));
+    });
+    return { sends, baseUrl: `${apiOrigin}/999` };
+  }
+
+  const sent = (method: string, path: string, contentType: string[]): Send => ({
+    method, path,
+    headers: {
+      accept: ["application/json"], "user-agent": ["app/1.0"], "content-type": contentType,
+      authorization: ["Bearer token"], cookie: ["session_token=auth"],
+    },
+  });
+
+  const onDefault = (baseUrl: string) => createFizzyClient({
+    baseUrl, userAgent: "app/1.0", executor: defaultExecutor({ auth: describingAuth, baseUrl }),
+  });
+
+  it("on a POST answered 303 and the GET it becomes", async () => {
+    const { sends, baseUrl } = await recording((req, _n, res) => {
+      if (req.method === "POST") {
+        res.statusCode = 303;
+        res.setHeader("Location", "/999/boards/abc123");
+        res.end();
+      } else {
+        res.setHeader("Content-Type", "application/json");
+        res.end(JSON.stringify(board));
+      }
+    });
+    await onDefault(baseUrl).boards.create({ name: "New" });
+    expect(sends).toEqual([
+      sent("POST", "/999/boards.json", ["application/json"]),
+      sent("GET", "/999/boards/abc123", []),
+    ]);
+  });
+
+  it("on an idempotent PATCH answered 503 and its retry", async () => {
+    const { sends, baseUrl } = await recording((_req, n, res) => {
+      res.setHeader("Content-Type", "application/json");
+      if (n === 1) {
+        res.statusCode = 503;
+        res.setHeader("Retry-After", "0");
+        res.end("{}");
+      } else {
+        res.end(JSON.stringify(board));
+      }
+    });
+    await onDefault(baseUrl).boards.update("abc123", { name: "Renamed" });
+    expect(sends).toEqual([
+      sent("PATCH", "/999/boards/abc123", ["application/json"]),
+      sent("PATCH", "/999/boards/abc123", ["application/json"]),
+    ]);
+  });
+});

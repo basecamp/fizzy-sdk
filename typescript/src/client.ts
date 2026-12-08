@@ -328,11 +328,12 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
     // options (headers, configure, values, signal) reach every page.
     fetchPage = async (url: string, requestOptions?: RequestOptions): Promise<Response> => {
       refuseOffApiOrigin(url, apiOrigin);
-      const headers = new Headers({
-        "User-Agent": userAgent,
-        Accept: "application/json",
-      });
+      const headers = new Headers();
       await authenticate(authStrategy, headers);
+      // The SDK's own headers go on after the strategy's, whose are the
+      // credentials.
+      headers.set("User-Agent", userAgent);
+      headers.set("Accept", "application/json");
       const request = new Request(url, { headers, signal: requestOptions?.signal });
       return sendApplied(request, requestOptions);
     };
@@ -405,11 +406,13 @@ function createAuthMiddleware(
       // Before the credential is fetched or set: a raw call's per-call baseUrl
       // can name any origin, and the credential goes to the API origin only.
       refuseOffApiOrigin(request.url, apiOrigin);
+      // The request's own Content-Type, read before the strategy can write
+      // one: the strategy's are the credentials, and the SDK's headers go on
+      // after it.
+      const contentType = request.headers.get("Content-Type");
       await authenticate(authStrategy, request.headers);
       request.headers.set("User-Agent", userAgent);
-      if (!request.headers.has("Content-Type")) {
-        request.headers.set("Content-Type", "application/json");
-      }
+      request.headers.set("Content-Type", contentType ?? "application/json");
       request.headers.set("Accept", "application/json");
 
       const controller = new AbortController();
@@ -879,6 +882,9 @@ function getRetryConfigForRequest(method: string, url: string, params?: unknown)
 
 type FailureReporter = (options: { request: Request; error: unknown }) => void;
 
+/** The owned headers that describe the request rather than carry credentials. */
+const DESCRIPTIVE_HEADERS = ["Accept", "User-Agent", "Content-Type"] as const;
+
 function createRetryMiddleware(
   sendApplied: (request: Request, requestOptions: RequestOptions | undefined) => Promise<Response>,
   hooks?: FizzyHooks,
@@ -950,6 +956,14 @@ function createRetryMiddleware(
 
           if (authStrategy) {
             await authenticate(authStrategy, retryHeaders);
+            // The re-authentication refreshes the credentials only: the
+            // SDK's Accept, User-Agent and Content-Type go back on as the
+            // first attempt sent them.
+            for (const name of DESCRIPTIVE_HEADERS) {
+              const value = request.headers.get(name);
+              if (value === null) retryHeaders.delete(name);
+              else retryHeaders.set(name, value);
+            }
           }
 
           // Rebuilt from the request the middleware built (the SDK's own
