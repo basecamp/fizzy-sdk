@@ -355,6 +355,15 @@ module Fizzy
     nil
   end
 
+  # A response body as text: a Hash or Array that a caller's Faraday
+  # middleware already parsed (conn.response :json) as its JSON, anything
+  # else as its string.
+  # @param body [String, Hash, Array, nil]
+  # @return [String]
+  def self.body_text(body)
+    body.is_a?(Hash) || body.is_a?(Array) ? JSON.generate(body) : body.to_s
+  end
+
   # Maps a 422. Fizzy answers one with {"error": "..."}, or with Rails'
   # per-field errors, {"avatar": ["must be a JPEG, PNG, GIF, or WebP image"]}
   # (Fizzy's docs/api/README.md, "Error Responses"). The error keeps the body
@@ -365,8 +374,8 @@ module Fizzy
   # @param body [String, Hash, Array, nil]
   # @return [ValidationError]
   def self.validation_error(body)
-    text = body.is_a?(Hash) || body.is_a?(Array) ? JSON.generate(body) : body
-    kept = text if text.is_a?(String) && !text.empty? && text.bytesize <= Fizzy::Security::MAX_ERROR_BODY_BYTES
+    text = body_text(body)
+    kept = text if !text.empty? && text.bytesize <= Fizzy::Security::MAX_ERROR_BODY_BYTES
     ValidationError.new(Fizzy::Security.truncate(validation_message(kept)), http_status: 422, body: kept)
   end
 

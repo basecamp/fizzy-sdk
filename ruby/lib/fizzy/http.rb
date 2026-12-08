@@ -1267,7 +1267,7 @@ module Fizzy
       # Faraday error's request carries the credential.
       if status
         err.instance_variable_set(:@executor_response, \
-          ExecutorResponse.new(status: status, headers: headers, body: body.to_s))
+          ExecutorResponse.new(status: status, headers: headers, body: Fizzy.body_text(body)))
       end
       err
     end
