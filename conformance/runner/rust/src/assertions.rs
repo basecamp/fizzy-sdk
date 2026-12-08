@@ -581,10 +581,23 @@ fn check_request_scheme(run: &Run, assertion: &Assertion) -> Result<(), String> 
     }
 }
 
-/// A top-level field of the JSON body of the request at `index` (the last when absent).
+/// A top-level field of the JSON body of the request at `index`. Without one, the last
+/// request whose raw body is non-empty (an upload's create, before a bodyless resend or
+/// PUT answer); when none has a body, the last request, which then fails to parse.
 fn check_request_body_field(run: &Run, assertion: &Assertion) -> Result<(), String> {
     let expected = expected_string(assertion)?;
-    let record = indexed_or_last(run, assertion)?;
+    let record = match assertion.index {
+        Some(_) => indexed_request(run, assertion)?,
+        None => match run
+            .recorded
+            .iter()
+            .rev()
+            .find(|record| !record.body.is_empty())
+        {
+            Some(record) => record,
+            None => run.recorded.last().ok_or_else(no_requests)?,
+        },
+    };
     let body: Value = serde_json::from_slice(&record.body)
         .map_err(|error| format!("could not parse the request body: {error}"))?;
     let Some(fields) = body.as_object() else {
