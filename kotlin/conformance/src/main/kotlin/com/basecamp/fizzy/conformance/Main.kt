@@ -435,6 +435,9 @@ fun executeOperation(tc: TestCase, engine: MockEngine): ExecResult {
         if (tc.configOverrides?.auth == "cookie") auth(CookieAuth("test-token")) else accessToken("test-token")
         this.baseUrl = baseUrl
         if (probeClient != null) httpClient = probeClient else this.engine = engine
+        // The upload's storage PUT runs on a client of the SDK's own unless an
+        // engine is opted in: the mock serves both origins.
+        storageEngine = engine
         enableRetry = true
         // The transport floors the cap at one attempt, so a 0 here is "no
         // retries, exactly one attempt" rather than "no request". enableRetry
@@ -1076,7 +1079,7 @@ fun checkAssertion(
                 println("    ASSERT FAIL [headerPresent]: no requests recorded")
                 return AssertResult.FAIL
             }
-            val index = a.index ?: 0
+            val index = a.index ?: records.lastIndex
             val last = records.getOrNull(index)
             if (last == null) {
                 println("    ASSERT FAIL [headerPresent]: no request at index $index (${records.size} recorded)")
@@ -1147,7 +1150,7 @@ fun checkAssertion(
                 println("    ASSERT FAIL [headerValue]: no requests recorded")
                 return AssertResult.FAIL
             }
-            val index = a.index ?: 0
+            val index = a.index ?: records.lastIndex
             val record = records.getOrNull(index)
             if (record == null) {
                 println("    ASSERT FAIL [headerValue]: no request at index $index (${records.size} recorded)")
@@ -1279,7 +1282,7 @@ fun checkAssertion(
                 println("    ASSERT FAIL [requestBodyField]: no requests recorded")
                 return AssertResult.FAIL
             }
-            val index = a.index ?: 0
+            val index = a.index ?: records.lastIndex
             val last = records.getOrNull(index)
             if (last == null) {
                 println("    ASSERT FAIL [requestBodyField]: no request at index $index (${records.size} recorded)")

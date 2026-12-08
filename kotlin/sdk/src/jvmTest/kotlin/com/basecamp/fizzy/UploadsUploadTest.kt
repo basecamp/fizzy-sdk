@@ -64,11 +64,18 @@ class UploadsUploadTest {
 
     private class Spy : FizzyHooks {
         val seen = mutableListOf<String>()
+        val errors = mutableListOf<Throwable>()
         override fun onOperationStart(info: OperationInfo) { seen += info.toString() }
-        override fun onOperationEnd(info: OperationInfo, result: OperationResult) { seen += "$info $result" }
+        override fun onOperationEnd(info: OperationInfo, result: OperationResult) {
+            seen += "$info $result"
+            result.error?.let { errors += it }
+        }
         override fun onRequestStart(info: RequestInfo) { seen += "start $info" }
         override fun onRequestEnd(info: RequestInfo, result: RequestResult) { seen += "end $info $result" }
-        override fun onRetry(info: RequestInfo, attempt: Int, error: Throwable, delayMs: Long) { seen += "retry $info $error" }
+        override fun onRetry(info: RequestInfo, attempt: Int, error: Throwable, delayMs: Long) {
+            seen += "retry $info $error"
+            errors += error
+        }
     }
 
     /** A client whose engine answers the create with [create], then each later request from [storage] in turn. */
@@ -80,10 +87,7 @@ class UploadsUploadTest {
     ): Pair<FizzyClient, MutableList<Sent>> {
         val sent = mutableListOf<Sent>()
         var n = 0
-        val client = FizzyClient {
-            baseUrl = base
-            this.hooks = hooks
-            engine = MockEngine { request ->
+        val mock = MockEngine { request ->
                 sent += Sent(request, request.body.toByteArray())
                 val i = n++
                 if (i == 0) {
@@ -93,6 +97,12 @@ class UploadsUploadTest {
                     answer(request)
                 }
             }
+        val client = FizzyClient {
+            baseUrl = base
+            this.hooks = hooks
+            engine = mock
+            // The PUT runs on the SDK's own client unless an engine is opted in.
+            storageEngine = mock
             block()
         }
         return client to sent
@@ -184,6 +194,23 @@ class UploadsUploadTest {
         assertEquals(1, spy.seen.count { it.startsWith("start ") }, "the create alone is a hooked request: ${spy.seen}")
         assertNoSecret(spy.seen.joinToString("\n"))
         assertNoSecret(renderings(e))
+    }
+
+    @Test
+    fun aMalformedCreateAnswerNeverRendersItsBodyToTheCallerOrHooks() = runTest {
+        val spy = Spy()
+        // Malformed JSON: the decoder's own error quotes the body it read.
+        val (client, sent) = scripted(
+            create = """{"signed_id":"s","direct_upload":{"url":"$storageUrl","headers":{}} trailing""",
+            hooks = spy,
+        )
+        val e = assertFailsWith<FizzyException.Api> { client.forAccount("9").uploads.upload(data, "hello.txt") }
+        assertEquals(1, sent.size)
+        assertNull(e.cause)
+        assertNoSecret(renderings(e))
+        assertTrue(spy.errors.isNotEmpty())
+        assertNoSecret(spy.errors.joinToString("\n") { renderings(it) })
+        assertNoSecret(spy.seen.joinToString("\n"))
     }
 
     @Test
@@ -303,6 +330,7 @@ class UploadsUploadTest {
 
     @Test
     fun theCreateIsNotRetriedByTheComposite() = runTest {
+        // No PUT is reached, so no storage engine is needed.
         var n = 0
         val client = FizzyClient {
             accessToken("t"); baseUrl = base
@@ -449,6 +477,7 @@ class UploadsUploadTest {
         assertEquals(md5, prepared.headers["Content-MD5"])
         assertEquals(FizzyConfig.DEFAULT_USER_AGENT, prepared.headers[HttpHeaders.UserAgent])
         assertEquals(12L, prepared.byteSize)
+        assertEquals(md5, prepared.checksum)
         assertNoSecret(prepared.toString())
 
         val restored = Json.decodeFromString(PreparedUpload.serializer(), Json.encodeToString(PreparedUpload.serializer(), prepared))
@@ -471,7 +500,7 @@ class UploadsUploadTest {
         val tampered = Json.decodeFromString(
             PreparedUpload.serializer(),
             """{"url":"http://evil.example/$token?X-Amz-Signature=$secret","headers":{"Content-Type":"text/plain"},""" +
-                """"file_path":"${file.path}","byte_size":12,"content_type":"text/plain","filename":"hello.txt",""" +
+                """"file_path":"${file.path}","byte_size":12,"checksum":"$md5","content_type":"text/plain","filename":"hello.txt",""" +
                 """"signed_id":"s","attachable_sgid":"g"}""",
         )
         val e = assertFailsWith<FizzyException.Usage> { client.forAccount("9").uploads.sendPreparedUpload(tampered) }
@@ -479,14 +508,14 @@ class UploadsUploadTest {
         val badHeader = Json.decodeFromString(
             PreparedUpload.serializer(),
             """{"url":"$storageUrl","headers":{"X-Bad":"a\nb"},""" +
-                """"file_path":"${file.path}","byte_size":12,"content_type":"text/plain","filename":"hello.txt",""" +
+                """"file_path":"${file.path}","byte_size":12,"checksum":"$md5","content_type":"text/plain","filename":"hello.txt",""" +
                 """"signed_id":"s","attachable_sgid":"g"}""",
         )
         assertFailsWith<FizzyException.Usage> { client.forAccount("9").uploads.sendPreparedUpload(badHeader) }
         val resized = Json.decodeFromString(
             PreparedUpload.serializer(),
             """{"url":"$storageUrl","headers":{},""" +
-                """"file_path":"${file.path}","byte_size":13,"content_type":"text/plain","filename":"hello.txt",""" +
+                """"file_path":"${file.path}","byte_size":13,"checksum":"$md5","content_type":"text/plain","filename":"hello.txt",""" +
                 """"signed_id":"s","attachable_sgid":"g"}""",
         )
         assertFailsWith<FizzyException.Usage> { client.forAccount("9").uploads.sendPreparedUpload(resized) }

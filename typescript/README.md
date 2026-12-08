@@ -20,8 +20,9 @@ await client.comments.create(cardNumber, { body: file.richTextTag("The new logo"
 The source is a `Uint8Array`, an `ArrayBuffer`, a `Blob` or `File` (a `File` names
 itself), or `{ stream: () => ReadableStream, size }`. The file is read twice: hashed
 first (Active Storage takes its MD5 at create), then sent. So a stream is a
-function that opens a fresh one each time, and a bare `ReadableStream` is refused
-before any request. Bytes are copied at the call. A stream that yields other bytes
+function that opens a fresh one each time. It is opened twice before the create
+(once to hash, and once kept for the first PUT), so a bare `ReadableStream`, or a
+function that can open only once, is refused before any blob is made. Bytes are copied at the call. A stream that yields other bytes
 than it did when hashed fails as `usage` before the storage service has the whole file.
 
 `options` takes `filename` (required unless the source is a `File`),
@@ -42,10 +43,12 @@ cancel it with the call's `signal`.
 
 The URL is `https`, or plain `http` only to a host the base URL may use plainly
 (`localhost`); anything else is `usage` before the PUT. The URL is a credential that
-lasts five minutes: no error renders more of it than its origin. A refused PUT keeps
+expires after a lifetime the server sets: no error renders more of it than its
+origin, and none carries the create's body or the caller's stream error. A refused PUT keeps
 its status's usual error code, with a hint for 403, 404 and 422. When the PUT fails,
 the blob the create made is left for Active Storage to purge; start a new upload.
 
 In a browser the platform frames the body: a `Blob` or bytes go with their length,
 but a stream body can't carry a Content-Length, which the storage service requires,
-so pass a `File` there.
+so a stream source is refused as `usage` before any request: pass a `Blob`, a
+`File` or the bytes there.

@@ -13,8 +13,9 @@
  * - `Content-MD5` is not optional: Active Storage requires the checksum at create,
  *   so every source is hashed before anything is sent, and a stream that can be
  *   read only once is refused (usage) rather than held in memory.
- * - No 24-hour window and no 507 hint: the URL lasts five minutes
- *   (ActiveStorage.service_urls_expire_in), and its refusals get their own hints.
+ * - No 24-hour window and no 507 hint. The URL expires after a lifetime the
+ *   server sets (ActiveStorage.service_urls_for_direct_uploads_expire_in), so
+ *   no hint or doc names one; its refusals get their own hints.
  * - The result is an UploadedFile, and its tag is `<action-text-attachment>`.
  *
  * The storage hop never goes through the request executor, the auth strategy,
@@ -76,7 +77,7 @@ export interface UploadOptions {
 
 /** The hints a refused storage PUT gets when it carries none, the same words in every SDK. */
 export const UPLOAD_HINTS = {
-  403: "The storage service refused the upload: its URL lasts five minutes from the create, and only for the size, type and checksum it was made for. Start a new upload.",
+  403: "The storage service refused the upload: its URL has expired, or the request didn't match the size, type or checksum it was made for. Start a new upload.",
   404: "The upload's URL has expired or was never valid. Start a new upload.",
   422: "The file sent didn't match the size, type or checksum its upload was created with.",
 } as const;
@@ -184,6 +185,12 @@ export interface StorageHopSettings {
   allowsPlainHttp: (url: URL) => boolean;
   /** The backoff base between PUT attempts, in ms. A test seam; the client leaves it at the retry policy's. */
   retryBaseDelayMs?: number;
+  /**
+   * Whether the runtime is a server one (Node, Bun, Deno), which frames a
+   * stream body with its Content-Length and sends the SDK's User-Agent. A
+   * browser does neither. A test seam; detected otherwise.
+   */
+  serverRuntime?: boolean;
 }
 
 const DEFAULT_STORAGE_HOP: StorageHopSettings = {
@@ -208,8 +215,14 @@ interface ResolvedSource {
   type?: string;
   /** The source's Content-MD5, read once before the create. */
   digest: () => Promise<string>;
-  /** A stream factory, opened again per attempt; absent for a body the platform sends whole. */
+  /**
+   * A stream factory, opened again per attempt; absent for a body the
+   * platform sends whole. Its first call after the hash hands back the
+   * opening probed before the create.
+   */
   open?: () => ReadableStream<Uint8Array>;
+  /** Cancels a probed opening no PUT took (the create failed, say). */
+  release?: () => void;
   /** The body sent whole on every attempt. */
   whole?: Uint8Array<ArrayBuffer> | Blob;
 }
@@ -229,7 +242,7 @@ function isReadableStream(value: unknown): value is ReadableStream {
 
 const ONE_SHOT_HINT = "Pass { stream: () => openStream(), size } so the file can be read once to hash it and again to send it.";
 
-function resolveSource(source: UploadSource): ResolvedSource {
+function resolveSource(source: UploadSource, serverRuntime: boolean): ResolvedSource {
   if (source instanceof Uint8Array) {
     // A private copy: the hash and every attempt read the same bytes, whatever
     // the caller does with its array meanwhile.
@@ -264,6 +277,14 @@ function resolveSource(source: UploadSource): ResolvedSource {
     if (typeof size !== "number" || !Number.isSafeInteger(size) || size < 0) {
       throw usage("uploads.upload needs a stream's exact size: pass { stream, size } with a non-negative integer size");
     }
+    if (!serverRuntime) {
+      // A browser's fetch drops a script's Content-Length, and Chromium
+      // refuses a streaming body over HTTP/1.x, so the storage service would
+      // never get the length it requires.
+      throw new FizzyError("usage", "uploads.upload can't send a stream with its Content-Length in a browser", {
+        hint: "Pass a Blob, a File or the bytes: the browser sends those with their length.",
+      });
+    }
     const open = () => {
       const opened: unknown = (stream as () => unknown)();
       if (!isReadableStream(opened)) {
@@ -271,7 +292,37 @@ function resolveSource(source: UploadSource): ResolvedSource {
       }
       return opened as ReadableStream<Uint8Array>;
     };
-    return { byteSize: size, digest: () => sizedStreamContentMD5(open(), size), open };
+    // The factory is opened twice before the create: once to hash, and once
+    // more, kept for the first PUT, so a factory that can open only once is
+    // refused before a blob is staged.
+    let first: ReadableStream<Uint8Array> | undefined;
+    let probed: ReadableStream<Uint8Array> | undefined;
+    const digest = async () => {
+      first = open();
+      const md5 = await sizedStreamContentMD5(first, size);
+      let second: ReadableStream<Uint8Array>;
+      try {
+        second = open();
+      } catch {
+        throw new FizzyError("usage", "uploads.upload's { stream } function failed when opened a second time", { hint: ONE_SHOT_HINT });
+      }
+      if (second === first || second.locked) {
+        throw new FizzyError("usage", "uploads.upload's { stream } function handed back a stream already read", { hint: ONE_SHOT_HINT });
+      }
+      probed = second;
+      return md5;
+    };
+    const openForPut = () => {
+      const kept = probed;
+      probed = undefined;
+      return kept ?? open();
+    };
+    const release = () => {
+      const kept = probed;
+      probed = undefined;
+      void kept?.cancel().catch(() => {});
+    };
+    return { byteSize: size, digest, open: openForPut, release };
   }
   throw usage("uploads.upload takes a Uint8Array, an ArrayBuffer, a Blob or File, or { stream, size }");
 }
@@ -348,7 +399,7 @@ function checkAnswer(created: unknown): CheckedAnswer {
     }
     for (const [name, value] of Object.entries(headers)) {
       if (typeof value !== "string") {
-        throw Errors.apiError(`CreateDirectUpload answered a direct_upload header that is not a string: ${JSON.stringify(name).slice(0, 64)}`);
+        throw Errors.apiError("CreateDirectUpload answered a direct_upload header that is not a string");
       }
       if (!HOP_OWNED_HEADERS.has(name.toLowerCase())) sent.push([name, value]);
     }
@@ -394,8 +445,8 @@ function storageTarget(raw: string, allowsPlainHttp: (url: URL) => boolean): URL
   return url;
 }
 
-/** Whether the runtime is a server one (Node, Bun, Deno), where the PUT carries the SDK's User-Agent. */
-function sendsUserAgent(): boolean {
+/** Whether the runtime is a server one (Node, Bun, Deno), where a stream body keeps its Content-Length and the PUT carries the SDK's User-Agent. */
+function isServerRuntime(): boolean {
   return typeof (globalThis as { process?: { versions?: { node?: string } } }).process?.versions?.node === "string";
 }
 
@@ -452,6 +503,8 @@ interface StreamState {
  * hashed fails before the storage service has the whole body, so a Content-MD5
  * that no longer names the bytes is never what saves the file.
  */
+const STREAM_FAILED = "uploads.upload's stream failed while the file was read";
+
 function checkedStream(
   open: () => ReadableStream<Uint8Array>,
   size: number,
@@ -465,7 +518,9 @@ function checkedStream(
   let read = 0;
   let sent = 0;
   const fail = (controller: ReadableStreamDefaultController<Uint8Array>, error: unknown) => {
-    state.failure = error;
+    // Fixed text only, never the caller's or the platform's error: one raised
+    // while a PUT runs could quote its request.
+    state.failure = error instanceof FizzyError ? error : usage(STREAM_FAILED);
     controller.error(error);
     void reader?.cancel(error).catch(() => {});
   };
@@ -474,7 +529,7 @@ function checkedStream(
       try {
         reader = open().getReader();
       } catch (error) {
-        fail(controller, error);
+        fail(controller, error instanceof FizzyError ? error : usage("uploads.upload's { stream } function failed when opened to resend the file"));
       }
     },
     async pull(controller) {
@@ -558,7 +613,8 @@ export class UploadsService extends GeneratedUploadsService {
    * PUT has no timeout of its own: a large file takes as long as it takes.
    *
    * When the PUT fails, the blob the create made is left for Active Storage
-   * to purge as unattached; start a new upload. Its URL lasts five minutes.
+   * to purge as unattached; start a new upload. Its URL expires, after a
+   * lifetime the server sets.
    *
    * @param source - Bytes, an ArrayBuffer, a Blob or File, or `{ stream: () => ReadableStream, size }`
    * @param options - `filename` (required unless `source` is a File), `contentType`, `onProgress`
@@ -581,7 +637,7 @@ export class UploadsService extends GeneratedUploadsService {
     // The call's options as they stand now: a caller editing them while the
     // file is hashed changes nothing either request sends.
     const call = snapshotRequestOptions(requestOptions);
-    const resolved = resolveSource(source);
+    const resolved = resolveSource(source, this.serverRuntime());
     const filename = options.filename ?? resolved.name;
     if (typeof filename !== "string" || filename === "") {
       throw usage("uploads.upload needs a filename for bytes, a Blob or a stream");
@@ -592,15 +648,38 @@ export class UploadsService extends GeneratedUploadsService {
 
     // Active Storage requires the checksum at create, so the file is read
     // before anything is sent or staged.
-    const checksum = await resolved.digest();
-    const created = await this.createDirect(
-      { blob: { filename, content_type: contentType, byte_size: byteSize, checksum } },
-      call,
-    );
-    const answer = checkAnswer(created);
-    const url = storageTarget(answer.url, this.storageHop.allowsPlainHttp);
-
-    await this.putToStorage(url, answer.headers, resolved, checksum, options.onProgress, call?.signal ?? undefined);
+    let answer: CheckedAnswer;
+    try {
+      let checksum: string;
+      try {
+        checksum = await resolved.digest();
+      } catch (error) {
+        // The source's own failure, as fixed text, like every error the upload raises.
+        throw error instanceof FizzyError ? error : usage(STREAM_FAILED);
+      }
+      let created: unknown;
+      try {
+        created = await this.createDirect(
+          { blob: { filename, content_type: contentType, byte_size: byteSize, checksum } },
+          call,
+        );
+      } catch (error) {
+        // A success body that isn't JSON fails to decode with an error that
+        // quotes it, signed URL and all: that becomes fixed text, never
+        // chained. Every other failure is the client's own, as for any call.
+        // (BaseService.request already turns one into fixed text for the hooks
+        // too; this keeps the composite safe over a service that doesn't.)
+        if (error instanceof SyntaxError) {
+          throw Errors.apiError("CreateDirectUpload answered a body that isn't JSON");
+        }
+        throw error;
+      }
+      answer = checkAnswer(created);
+      const url = storageTarget(answer.url, this.storageHop.allowsPlainHttp);
+      await this.putToStorage(url, answer.headers, resolved, checksum, options.onProgress, call?.signal ?? undefined);
+    } finally {
+      resolved.release?.();
+    }
 
     return new UploadedFile(
       answer.signedId,
@@ -609,6 +688,10 @@ export class UploadsService extends GeneratedUploadsService {
       answer.contentType ?? contentType,
       answer.byteSize ?? byteSize,
     );
+  }
+
+  private serverRuntime(): boolean {
+    return this.storageHop.serverRuntime ?? isServerRuntime();
   }
 
   /** The storage hop: the PUT, its resends, and its answer's mapping. */
@@ -642,7 +725,7 @@ export class UploadsService extends GeneratedUploadsService {
     // would make it a CORS preflight header, which a storage bucket's CORS
     // rules (Active Storage's guide allows Content-Type, Content-MD5 and
     // Content-Disposition) refuse.
-    if (sendsUserAgent()) headers.set("User-Agent", userAgent);
+    if (this.serverRuntime()) headers.set("User-Agent", userAgent);
 
     const policy = { ...DEFAULT_RETRY_CONFIG, ...(retryBaseDelayMs !== undefined ? { baseDelayMs: retryBaseDelayMs } : {}) };
     const maxAttempts = enableRetry ? policy.maxAttempts : 1;

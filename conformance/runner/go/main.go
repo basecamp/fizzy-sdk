@@ -145,9 +145,18 @@ type Assertion struct {
 	// differ from 0, and a non-integer has to fail its case rather than the
 	// whole file's decode.
 	Max any `json:"max"`
-	// Index selects the recorded request a requestPath or requestQueryParam
-	// assertion reads (default 0, the first request).
-	Index int `json:"index"`
+	// Index selects the recorded request an assertion reads. Absent, it is
+	// the first request, except for headerPresent, headerValue and
+	// requestBodyField, which read the last (conformance/schema.json).
+	Index *int `json:"index"`
+}
+
+// at is the assertion's index, or def when the case gives none.
+func (a Assertion) at(def int) int {
+	if a.Index == nil {
+		return def
+	}
+	return *a.Index
 }
 
 // ExecResult captures the result of executing a test operation.
@@ -1390,7 +1399,7 @@ func checkAssertion(tc TestCase, a Assertion, result *ExecResult, records []Requ
 			fmt.Printf("    ASSERT FAIL [headerPresent]: no requests recorded\n")
 			return assertFail
 		}
-		last, ok := indexedRecord("headerPresent", a, records)
+		last, ok := indexedRecord("headerPresent", a, records, len(records)-1)
 		if !ok {
 			return assertFail
 		}
@@ -1407,7 +1416,7 @@ func checkAssertion(tc TestCase, a Assertion, result *ExecResult, records []Requ
 			fmt.Printf("    ASSERT FAIL [headerValue]: no requests recorded\n")
 			return assertFail
 		}
-		last, ok := indexedRecord("headerValue", a, records)
+		last, ok := indexedRecord("headerValue", a, records, len(records)-1)
 		if !ok {
 			return assertFail
 		}
@@ -1425,13 +1434,13 @@ func checkAssertion(tc TestCase, a Assertion, result *ExecResult, records []Requ
 			return assertFail
 		}
 		// index selects the request (default 0: the initial request, not retries)
-		if a.Index < 0 || a.Index >= len(records) {
-			fmt.Printf("    ASSERT FAIL [requestPath]: no request at index %d (%d recorded)\n", a.Index, len(records))
+		if a.at(0) < 0 || a.at(0) >= len(records) {
+			fmt.Printf("    ASSERT FAIL [requestPath]: no request at index %d (%d recorded)\n", a.at(0), len(records))
 			return assertFail
 		}
-		got := records[a.Index]
+		got := records[a.at(0)]
 		if got.Path != expected {
-			fmt.Printf("    ASSERT FAIL [requestPath]: request %d expected %q, got %q\n", a.Index, expected, got.Path)
+			fmt.Printf("    ASSERT FAIL [requestPath]: request %d expected %q, got %q\n", a.at(0), expected, got.Path)
 			return assertFail
 		}
 		return assertPass
@@ -1443,11 +1452,11 @@ func checkAssertion(tc TestCase, a Assertion, result *ExecResult, records []Requ
 			return assertFail
 		}
 		// index selects the request (default 0: the first request)
-		if a.Index < 0 || a.Index >= len(records) {
-			fmt.Printf("    ASSERT FAIL [requestQueryParam]: no request at index %d (%d recorded)\n", a.Index, len(records))
+		if a.at(0) < 0 || a.at(0) >= len(records) {
+			fmt.Printf("    ASSERT FAIL [requestQueryParam]: no request at index %d (%d recorded)\n", a.at(0), len(records))
 			return assertFail
 		}
-		vals, _ := url.ParseQuery(records[a.Index].RawQuery)
+		vals, _ := url.ParseQuery(records[a.at(0)].RawQuery)
 		if arr, ok := a.Expected.([]any); ok {
 			expected := make([]string, len(arr))
 			for i, item := range arr {
@@ -1525,12 +1534,12 @@ func checkAssertion(tc TestCase, a Assertion, result *ExecResult, records []Requ
 
 	case "headerInjected":
 		expected := fmt.Sprint(a.Expected)
-		if a.Index < 0 || a.Index >= len(records) {
-			fmt.Printf("    ASSERT FAIL [headerInjected]: expected %s=%q on request index %d, but %d requests were recorded\n", a.Path, expected, a.Index, len(records))
+		if a.at(0) < 0 || a.at(0) >= len(records) {
+			fmt.Printf("    ASSERT FAIL [headerInjected]: expected %s=%q on request index %d, but %d requests were recorded\n", a.Path, expected, a.at(0), len(records))
 			return assertFail
 		}
-		if actual := records[a.Index].Header.Get(a.Path); actual != expected {
-			fmt.Printf("    ASSERT FAIL [headerInjected]: expected %s=%q on request index %d, got %q\n", a.Path, expected, a.Index, actual)
+		if actual := records[a.at(0)].Header.Get(a.Path); actual != expected {
+			fmt.Printf("    ASSERT FAIL [headerInjected]: expected %s=%q on request index %d, got %q\n", a.Path, expected, a.at(0), actual)
 			return assertFail
 		}
 		return assertPass
@@ -1543,24 +1552,24 @@ func checkAssertion(tc TestCase, a Assertion, result *ExecResult, records []Requ
 			fmt.Printf("    ASSERT FAIL [headerAbsent]: path must name a header\n")
 			return assertFail
 		}
-		if a.Index < 0 || a.Index >= len(records) {
-			fmt.Printf("    ASSERT FAIL [headerAbsent]: expected no %s on request index %d, but %d requests were recorded\n", a.Path, a.Index, len(records))
+		if a.at(0) < 0 || a.at(0) >= len(records) {
+			fmt.Printf("    ASSERT FAIL [headerAbsent]: expected no %s on request index %d, but %d requests were recorded\n", a.Path, a.at(0), len(records))
 			return assertFail
 		}
-		if values := records[a.Index].Header.Values(strings.TrimSpace(a.Path)); len(values) > 0 {
-			fmt.Printf("    ASSERT FAIL [headerAbsent]: expected no %s on request index %d, got %q\n", a.Path, a.Index, values)
+		if values := records[a.at(0)].Header.Values(strings.TrimSpace(a.Path)); len(values) > 0 {
+			fmt.Printf("    ASSERT FAIL [headerAbsent]: expected no %s on request index %d, got %q\n", a.Path, a.at(0), values)
 			return assertFail
 		}
 		return assertPass
 
 	case "requestMethod":
 		expected := fmt.Sprint(a.Expected)
-		got, ok := indexedRecord("requestMethod", a, records)
+		got, ok := indexedRecord("requestMethod", a, records, 0)
 		if !ok {
 			return assertFail
 		}
 		if got.Method != expected {
-			fmt.Printf("    ASSERT FAIL [requestMethod]: request %d expected %q, got %q\n", a.Index, expected, got.Method)
+			fmt.Printf("    ASSERT FAIL [requestMethod]: request %d expected %q, got %q\n", a.at(0), expected, got.Method)
 			return assertFail
 		}
 		return assertPass
@@ -1624,7 +1633,7 @@ func checkAssertion(tc TestCase, a Assertion, result *ExecResult, records []Requ
 			fmt.Printf("    ASSERT FAIL [requestBodyField]: no requests recorded\n")
 			return assertFail
 		}
-		last, ok := indexedRecord("requestBodyField", a, records)
+		last, ok := indexedRecord("requestBodyField", a, records, len(records)-1)
 		if !ok {
 			return assertFail
 		}
@@ -1646,13 +1655,14 @@ func checkAssertion(tc TestCase, a Assertion, result *ExecResult, records []Requ
 }
 
 // indexedRecord is the recorded request an assertion's index selects (absent:
-// the first), reporting a failure when there is none.
-func indexedRecord(kind string, a Assertion, records []RequestRecord) (RequestRecord, bool) {
-	if a.Index < 0 || a.Index >= len(records) {
-		fmt.Printf("    ASSERT FAIL [%s]: no request at index %d (%d recorded)\n", kind, a.Index, len(records))
+// def), reporting a failure when there is none.
+func indexedRecord(kind string, a Assertion, records []RequestRecord, def int) (RequestRecord, bool) {
+	i := a.at(def)
+	if i < 0 || i >= len(records) {
+		fmt.Printf("    ASSERT FAIL [%s]: no request at index %d (%d recorded)\n", kind, i, len(records))
 		return RequestRecord{}, false
 	}
-	return records[a.Index], true
+	return records[i], true
 }
 
 // metaEqual compares an expected responseMeta value from a fixture with the

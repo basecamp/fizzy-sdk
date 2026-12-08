@@ -551,6 +551,102 @@ describe("uploads.upload", () => {
     });
   });
 
+  it("refuses a create answer that isn't JSON with fixed text", async () => {
+    api.create = () => ({ status: 200, headers: { "Content-Type": "application/json" }, body: `<html>${api.origin}${SIGNED_PATH}</html>` });
+    const seen: unknown[] = [];
+    const hooks: FizzyHooks = { onOperationEnd: (_info, result) => seen.push(result.error), onRequestEnd: (_info, result) => seen.push(result.error) };
+    const err = await caught(client(api, { hooks }).uploads.upload(bytes(), { filename: "logo.png" }));
+    expect(err.code).toBe("api_error");
+    expect(renderings(err)).not.toContain("<html>");
+    // The hooks still see the generated layer's decode error, as for every operation.
+    expect(puts(api)).toHaveLength(0);
+  });
+
+  it("never renders a caller's stream error, while hashing or sending", async () => {
+    const hashing = await caught(client(api).uploads.upload({ stream: () => new ReadableStream({ pull() { throw new Error("CALLERTEXT"); } }), size: 12 }, { filename: "logo.png" }));
+    expect(hashing.code).toBe("usage");
+    expect(renderings(hashing)).not.toContain("CALLERTEXT");
+    let opened = 0;
+    const late = () => {
+      const n = opened++;
+      return n < 2 ? chunkedStream(TEXT)() : new ReadableStream<Uint8Array>({ pull() { throw new Error("CALLERTEXT"); } });
+    };
+    api.puts = [{ status: 503, headers: { "Retry-After": "0" } }];
+    const sending = await caught(client(api).uploads.upload({ stream: late, size: 12 }, { filename: "logo.png" }));
+    expect(sending.code).toBe("usage");
+    expect(renderings(sending)).not.toContain("CALLERTEXT");
+  });
+
+  describe("in a browser", () => {
+    const browser = (host: Host) => new UploadsService(client(host).raw, undefined, undefined, `${host.origin}/999`, { serverRuntime: false });
+
+    it("refuses a stream factory before any request, pointing to a Blob, File or bytes", async () => {
+      let opened = 0;
+      const err = await caught(browser(api).upload({ stream: () => { opened++; return chunkedStream(TEXT)(); }, size: 12 }, { filename: "logo.png" }));
+      expect(err.code).toBe("usage");
+      expect(err.hint).toContain("Blob");
+      expect(opened).toBe(0);
+      expect(api.seen).toHaveLength(0);
+    });
+
+    it("sends bytes without the SDK's User-Agent, which would need the bucket's CORS rules", async () => {
+      await browser(api).upload(bytes(), { filename: "logo.png" });
+      expect(puts(api)[0]!.headers["user-agent"]).not.toMatch(/fizzy-sdk-ts/);
+    });
+  });
+
+  describe("probes a stream factory's second opening before the create", () => {
+    it("refuses a factory that hands back the same stream", async () => {
+      const once = chunkedStream(TEXT)();
+      const err = await caught(client(api).uploads.upload({ stream: () => once, size: 12 }, { filename: "logo.png" }));
+      expect(err.code).toBe("usage");
+      expect(api.seen).toHaveLength(0);
+    });
+
+    it("refuses a factory that fails when opened again", async () => {
+      let opened = 0;
+      const stream = () => {
+        if (opened++ > 0) throw new Error("gone");
+        return chunkedStream(TEXT)();
+      };
+      const err = await caught(client(api).uploads.upload({ stream, size: 12 }, { filename: "logo.png" }));
+      expect(err.code).toBe("usage");
+      expect(api.seen).toHaveLength(0);
+    });
+
+    it("sends the probed opening as the first PUT, and opens once more per resend", async () => {
+      let opened = 0;
+      api.puts = [{ status: 503, headers: { "Retry-After": "0" } }];
+      await client(api).uploads.upload({ stream: () => { opened++; return chunkedStream(TEXT)(); }, size: 12 }, { filename: "logo.png" });
+      expect(opened).toBe(3);
+      expect(puts(api).map((p) => p.body.toString())).toEqual([TEXT, TEXT]);
+    });
+
+    it("cancels the probed opening when the create fails", async () => {
+      const cancelled: number[] = [];
+      let opened = 0;
+      const stream = () => {
+        const n = opened++;
+        const inner = chunkedStream(TEXT)();
+        const reader = inner.getReader();
+        return new ReadableStream<Uint8Array>({
+          async pull(controller) {
+            const { done, value } = await reader.read();
+            if (done) controller.close();
+            else controller.enqueue(value);
+          },
+          cancel() {
+            cancelled.push(n);
+          },
+        });
+      };
+      api.create = () => json({ error: "nope" }, 422);
+      const err = await caught(client(api).uploads.upload({ stream, size: 12 }, { filename: "logo.png" }));
+      expect(err.code).toBe("validation");
+      expect(cancelled).toEqual([1]);
+    });
+  });
+
   describe("refuses before any request", () => {
     it.each<[string, () => unknown]>([
       ["a one-shot ReadableStream", () => chunkedStream(TEXT)()],

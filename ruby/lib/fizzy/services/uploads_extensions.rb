@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "json"
 require "pathname"
 require "uri"
 
@@ -18,7 +19,8 @@ module Fizzy
     #   checksum, so every source is hashed before the create, and a stream
     #   that can be read only once is a usage error before any request rather
     #   than being buffered.
-    # - No 24-hour window and no 507 hint; the URL lasts five minutes.
+    # - No 24-hour window and no 507 hint. The URL's lifetime is the
+    #   server's (Fizzy sets 48 hours, configurable), so nothing here names one.
     # - The PUT is resent on a network failure or 429/502/503/504 under the
     #   client's retry settings (basecamp's Ruby PUT is sent once and hands
     #   back a PendingUpload): Active Storage fixed the key at create, and the
@@ -78,8 +80,8 @@ module Fizzy
       # hooks, follows no redirect (a 3xx is an {APIError} carrying its
       # status), and is resent from the first byte with the same headers on a
       # network failure or 429/502/503/504 under the client's retry settings.
-      # A 403, 404 or 422 from it gets a hint. The URL is a five-minute write
-      # credential, so no error renders more than its origin.
+      # A 403, 404 or 422 from it gets a hint. The URL is a write credential
+      # until it expires, so no error renders more than its origin.
       #
       # When the PUT fails, the blob the create made stays unattached, and
       # Active Storage purges it in time; start a new upload.
@@ -114,18 +116,24 @@ module Fizzy
         callback = on_progress || body.on_progress
         RequestOptions.check!(request_options)
         size, checksum = measure(body, byte_size)
+        # A second opening before the create, so a source that opens once
+        # and no more fails before anything is staged; the first PUT sends it.
+        first_io = body.bytes? ? nil : body.open
+        begin
+          created = create(account_id, name, size, type, checksum, request_options)
+          url, headers = direct_upload_target(created)
 
-        created = create_direct(account_id: account_id,
-          blob: { filename: name, byte_size: size, content_type: type, checksum: checksum },
-          request_options: request_options)
-        url, headers = direct_upload_target(created)
-
-        reported = -1
-        progress = callback && lambda { |sent, total|
-          reported = sent
-          callback.call(sent, total)
-        }
-        http.put_direct_upload(url, headers: headers, body: body, length: size, on_progress: progress)
+          reported = -1
+          progress = callback && lambda { |sent, total|
+            reported = sent
+            callback.call(sent, total)
+          }
+          handed, first_io = first_io, nil
+          http.put_direct_upload(url, headers: headers, body: body, length: size, checksum: checksum,
+            on_progress: progress, first_io: handed)
+        ensure
+          first_io.close if first_io && body.close_after_send? && first_io.respond_to?(:close)
+        end
         # An empty file, or a body sent whole, still tells the caller it finished.
         callback.call(size, size) if callback && reported < size
 
@@ -139,6 +147,23 @@ module Fizzy
       end
 
       private
+
+      # The generated create. An answer that isn't JSON is an APIError of
+      # fixed text, raised with no cause: the parser's message quotes the
+      # body, which carries the signed URL.
+      def create(account_id, name, size, type, checksum, request_options)
+        parsed = true
+        created = begin
+          create_direct(account_id: account_id,
+            blob: { filename: name, byte_size: size, content_type: type, checksum: checksum },
+            request_options: request_options)
+        rescue JSON::ParserError
+          parsed = false
+        end
+        raise APIError.new("CreateDirectUpload answered something other than JSON"), cause: nil unless parsed
+
+        created
+      end
 
       # The source as a RequestBody that can be read more than once, the
       # length the caller declared or the source states (nil when neither),

@@ -78,6 +78,19 @@ class FizzyClientBuilder {
      */
     var executor: RequestExecutor? = null
 
+    /**
+     * The Ktor engine an upload's storage PUT runs on, only when set: by
+     * default the SDK sends that PUT on a client of its own, over the
+     * classpath's engine and never over [engine], [httpClient] or [executor],
+     * so no interceptor, cookie jar, credential or redirect setting of the
+     * app's reaches it. Set one to opt in to your own (a test's MockEngine,
+     * say); the SDK wraps it in a client of its own, with no plugins and no
+     * redirect following, but an engine's own configuration (an OkHttp
+     * engine's `preconfigured` client and its interceptors) still applies, and
+     * must add no credential and follow no redirect. Never closed by the SDK.
+     */
+    var storageEngine: HttpClientEngine? = null
+
     /** Set a static access token. */
     fun accessToken(token: String) {
         tokenProvider = StaticTokenProvider(token)
@@ -139,7 +152,7 @@ class FizzyClientBuilder {
             }
         }
 
-        return FizzyClient(resolvedAuth, config, hooks, engine, httpClient, executor)
+        return FizzyClient(resolvedAuth, config, hooks, engine, httpClient, executor, storageEngine)
     }
 }
 
@@ -200,6 +213,8 @@ class FizzyClient internal constructor(
     externalHttpClient: HttpClient?,
     /** The app's executor, or null for the SDK's own stack. */
     executor: RequestExecutor? = null,
+    /** The caller's opted-in engine for the upload storage PUT, or null for the SDK's own. */
+    private val storageEngine: HttpClientEngine? = null,
 ) {
     /** Whether the SDK created (and therefore owns) the underlying HttpClient. */
     private val ownsHttpClient = externalHttpClient == null
@@ -269,17 +284,17 @@ class FizzyClient internal constructor(
 
     /**
      * Refuses an upload whose storage PUT could not be sent, before anything is
-     * staged: under an app executor the PUT runs on the classpath's engine, and
-     * there may be none.
+     * staged: without an opted-in [FizzyClientBuilder.storageEngine] the PUT
+     * runs on the classpath's engine, and there may be none.
      */
     internal fun requireStorageTransport() {
-        if (httpClient.executor != null && !defaultEngineAvailable()) throw FizzyException.Usage(NO_ENGINE_UPLOAD_MESSAGE)
+        if (storageEngine == null && !defaultEngineAvailable()) throw FizzyException.Usage(NO_ENGINE_UPLOAD_MESSAGE)
     }
 
     /**
-     * The storage PUT's client under an app executor: the classpath's engine,
-     * built on first use and closed by [close]. The executor never sends the
-     * PUT, whose URL is the storage service's and whose credential is the URL.
+     * The storage PUT's own client: the classpath's engine, built on first use
+     * and closed by [close]. Never the API's client, engine or executor: the
+     * PUT's URL is the storage service's, and its credential is the URL.
      */
     private val storageClientDelegate = lazy {
         requireStorageTransport()
@@ -287,17 +302,17 @@ class FizzyClient internal constructor(
     }
 
     /**
-     * Runs [block] on the upload storage hop's client: the engine alone, with
-     * no plugin of the caller's (an auth plugin, a cookie jar, default headers
-     * would add their credential), no redirect following, and no transformers
-     * (no Accept-Charset). On the SDK's own stack that is this client's engine
-     * (the caller's, for an [HttpClient] or engine they passed), in a client
-     * built for the upload and released after, which leaves the engine open.
-     * Under an app executor it is the classpath's engine.
+     * Runs [block] on the upload storage hop's client, with no plugin (an auth
+     * plugin, a cookie jar, default headers would add their credential), no
+     * redirect following, and no transformers (no Accept-Charset): the SDK's
+     * own over the classpath's engine, whatever the API calls run on, or a
+     * client built for the upload over the caller's opted-in
+     * [FizzyClientBuilder.storageEngine] and released after, leaving that
+     * engine open.
      */
     internal suspend fun <T> withStorageClient(block: suspend (HttpClient) -> T): T {
-        if (httpClient.executor != null) return block(storageClientDelegate.value)
-        val client = HttpClient(httpClient.httpClient.engine) { configureStorageClient() }
+        val engine = storageEngine ?: return block(storageClientDelegate.value)
+        val client = HttpClient(engine) { configureStorageClient() }
         try {
             return block(client)
         } finally {

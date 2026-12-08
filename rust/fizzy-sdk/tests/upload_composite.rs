@@ -368,6 +368,44 @@ async fn a_create_without_its_ids_is_an_api_error_before_any_put() {
 }
 
 #[tokio::test]
+async fn a_create_answer_that_wont_decode_never_quotes_it() {
+    let server = MockServer::start().await;
+    let mut body = created(&storage_url(&server), 3, ABC_MD5);
+    // A decoder quotes the value it could not read: here, the signed URL.
+    body["byte_size"] = Value::String(storage_url(&server));
+    Mock::given(method("POST"))
+        .and(path(CREATE))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("x-request-id", "req-1")
+                .set_body_json(body),
+        )
+        .mount(&server)
+        .await;
+
+    let (source, options) = png(b"abc");
+    let error = account(&server)
+        .uploads()
+        .upload(source, options)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), ErrorCode::ApiError);
+    assert_eq!(error.http_status(), Some(200));
+    assert_eq!(error.request_id(), Some("req-1"));
+    let mut rendered = vec![error.to_string(), format!("{error:?}")];
+    let mut cause = std::error::Error::source(&error);
+    while let Some(next) = cause {
+        rendered.push(next.to_string());
+        cause = next.source();
+    }
+    for text in rendered {
+        assert!(!text.contains("SECRETSIG"), "{text}");
+        assert!(!text.contains(STORAGE), "{text}");
+    }
+    assert!(requests(&server, "PUT").await.is_empty());
+}
+
+#[tokio::test]
 async fn storage_refusals_carry_their_hints_and_never_the_signed_query() {
     for (status, code, hint) in [
         (403, ErrorCode::Forbidden, UPLOAD_REFUSED_HINT),
