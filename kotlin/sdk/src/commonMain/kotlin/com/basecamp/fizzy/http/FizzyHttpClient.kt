@@ -230,6 +230,16 @@ internal class FizzyHttpClient(
                 message = "Network error: ${projected.message}",
                 cause = projected,
             )
+        } catch (e: Throwable) {
+            // An Error from auth, configure or the transport (a selectively
+            // implemented strategy's NotImplementedError) is no transport
+            // failure to project: it ends the attempt and passes as itself.
+            hooks.safeOnRequestEnd(info, RequestResult(
+                statusCode = 0,
+                duration = (currentTimeMillis() - startTime).millisToDuration(),
+                error = e,
+            ))
+            throw e
         }
 
         val duration = currentTimeMillis() - startTime
@@ -357,6 +367,16 @@ internal class FizzyHttpClient(
                 message = "Network error: ${projected.message}",
                 cause = projected,
             )
+        } catch (e: Throwable) {
+            // An Error from auth, configure or the transport (a selectively
+            // implemented strategy's NotImplementedError) is no transport
+            // failure to project: it ends the attempt and passes as itself.
+            hooks.safeOnRequestEnd(info, RequestResult(
+                statusCode = 0,
+                duration = (currentTimeMillis() - startTime).millisToDuration(),
+                error = e,
+            ))
+            throw e
         }
 
         val duration = currentTimeMillis() - startTime

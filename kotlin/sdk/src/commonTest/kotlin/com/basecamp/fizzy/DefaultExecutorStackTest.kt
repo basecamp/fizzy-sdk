@@ -31,6 +31,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 /**
@@ -369,6 +370,87 @@ class DefaultExecutorStackTest {
         assertEquals(listOf("start 1", "end 1", "retry", "start 2", "end 2"), hooks.events)
         assertIs<CancellationException>(hooks.endErrors.last())
         assertEquals(2, sends)
+    }
+
+    // -- An Error from auth, configure or the transport ends the attempt --
+
+    @Test
+    fun anErrorFromADelegatedDefaultExecutorsAuthEndsBothRequestHooksAndReachesTheCallerAsItself() = runTest {
+        val thrown = NotImplementedError("authenticate is not implemented")
+        val innerHooks = Paired()
+        val outerHooks = Paired()
+        var sends = 0
+        val inner = DefaultExecutor {
+            auth { _: HttpRequestBuilder -> throw thrown }
+            baseUrl = base
+            hooks = innerHooks
+            engine = MockEngine { sends++; respond("[]", HttpStatusCode.OK, json) }
+        }
+        val client = FizzyClient {
+            baseUrl = base
+            hooks = outerHooks
+            executor = RequestExecutor { inner.execute(it) }
+        }
+        val caught = assertFailsWith<NotImplementedError> { client.forAccount("12345").boards.list() }
+        client.close()
+        inner.close()
+        assertSame(thrown, caught)
+        assertEquals(0, sends)
+        assertEquals(listOf("start 1", "end 1"), innerHooks.events, "the default executor's own attempt")
+        assertSame(thrown, innerHooks.endErrors.single())
+        assertEquals(listOf("start 1", "end 1"), outerHooks.events, "the app executor's request")
+        assertSame(thrown, outerHooks.endErrors.single())
+    }
+
+    @Test
+    fun anErrorFromConfigureOrTheTransportEndsTheAttemptAndReachesTheCallerAsItself() = runTest {
+        val cases = listOf("configure", "transport")
+        for (case in cases) {
+            val thrown = NotImplementedError("$case is not implemented")
+            val hooks = Paired()
+            val inner = DefaultExecutor {
+                accessToken("t")
+                baseUrl = base
+                this.hooks = hooks
+                engine = MockEngine { if (case == "transport") throw thrown else respond("[]", HttpStatusCode.OK, json) }
+            }
+            val options = if (case == "configure") RequestOptions(configure = { throw thrown }) else RequestOptions.Default
+            val r = request()
+            val caught = assertFailsWith<NotImplementedError>(case) {
+                inner.execute(ExecutorRequest(r.operation, r.method, r.url, r.headers, null, true, options, r.retryPolicy))
+            }
+            inner.close()
+            assertEquals(listOf("start 1", "end 1"), hooks.events, case)
+            assertSame(caught, hooks.endErrors.single(), "$case: the hook and the caller see one instance")
+            if (case == "transport") {
+                // Leaving the engine's coroutine, kotlinx.coroutines' stack-trace
+                // recovery (on under -ea) may copy it, keeping the original as cause.
+                assertTrue(caught === thrown || caught.cause === thrown, case)
+            } else {
+                assertSame(thrown, caught, case)
+            }
+        }
+    }
+
+    @Test
+    fun anErrorFromAnUploadsAuthEndsItsAttemptAndReachesTheCallerAsItself() = runTest {
+        val thrown = NotImplementedError("authenticate is not implemented")
+        val hooks = Paired()
+        var sends = 0
+        val client = FizzyClient {
+            auth { _: HttpRequestBuilder -> throw thrown }
+            baseUrl = base
+            this.hooks = hooks
+            engine = MockEngine { sends++; respond("{}", HttpStatusCode.OK, json) }
+        }
+        val caught = assertFailsWith<NotImplementedError> {
+            client.httpClient.requestBinaryWithRetry(HttpMethod.Post, "$base/12345/uploads", byteArrayOf(1), "application/octet-stream")
+        }
+        client.close()
+        assertSame(thrown, caught)
+        assertEquals(0, sends)
+        assertEquals(listOf("start 1", "end 1"), hooks.events)
+        assertSame(thrown, hooks.endErrors.single())
     }
 
     @Test
