@@ -132,7 +132,7 @@ func TestRequestOptions_ReachAMutationReplayedAsIdempotent(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	})
 
-	if _, err := account.Boards().Publish(WithIdempotent(optionsContext("post")), "1"); err != nil {
+	if _, _, err := account.Boards().Publish(WithIdempotent(optionsContext("post")), "1"); err != nil {
 		t.Fatalf("Publish: %v", err)
 	}
 	got := probe.requests()

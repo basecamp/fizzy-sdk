@@ -315,7 +315,7 @@ func dispatchOperation(_ tc: TestCase, _ client: FizzyClient) async throws -> Di
             accountId: account(), boardId: boardId(),
             options: ListBoardAccessesBoardOptions(page: qp.optInt32("page")))
     case "PublishBoard":
-        try await client.boards.publishBoard(accountId: account(), boardId: boardId())
+        return try resultJSON(try await client.boards.publishBoard(accountId: account(), boardId: boardId()))
     case "UnpublishBoard":
         try await client.boards.unpublishBoard(accountId: account(), boardId: boardId())
 

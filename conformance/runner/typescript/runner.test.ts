@@ -303,7 +303,12 @@ async function dispatch(
         break;
       }
       case "CreateBoard":
-        data = await (client as any).boards.create(body, requestOptionsOf(tc));
+        data = await (client as any).boards.create({
+          name: body.name,
+          allAccess: body.all_access,
+          autoPostponePeriodInDays: body.auto_postpone_period_in_days,
+          publicDescription: body.public_description,
+        }, requestOptionsOf(tc));
         break;
       case "GetBoard":
         data = await (client as any).boards.get(p.boardId as number, requestOptionsOf(tc));
@@ -471,7 +476,7 @@ async function dispatch(
         data = await (client as any).steps.list(p.cardNumber as number);
         break;
       case "CreateStep":
-        data = await (client as any).steps.create(p.cardNumber as number, { content: body.content });
+        data = await (client as any).steps.create(p.cardNumber as number, { content: body.content, completed: body.completed });
         break;
       case "GetStep":
         data = await (client as any).steps.get(p.cardNumber as number, p.stepId as number);

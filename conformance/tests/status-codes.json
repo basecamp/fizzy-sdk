@@ -369,20 +369,20 @@
     "tags": ["status-codes"]
   },
   {
-    "name": "POST 200 publish board void",
+    "name": "POST 201 publish board",
     "operation": "PublishBoard",
     "method": "POST",
     "path": "/{accountId}/boards/{boardId}/publication.json",
     "pathParams": { "accountId": "999", "boardId": 42 },
     "mockResponses": [
       {
-        "status": 200,
+        "status": 201,
         "headers": { "Content-Type": "application/json" },
-        "body": null
+        "body": { "id": "42", "name": "Board", "all_access": true, "created_at": "2026-01-01T00:00:00Z", "url": "https://fizzy.do/999/boards/42", "public_url": "https://fizzy.do/public/boards/abc123" }
       }
     ],
     "assertions": [
-      { "type": "statusCode", "expected": 200 },
+      { "type": "statusCode", "expected": 201 },
       { "type": "noError" }
     ],
     "tags": ["status-codes"]

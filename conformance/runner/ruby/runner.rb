@@ -528,7 +528,8 @@ class ConformanceRunner
 
     # Webhooks
     when "ListWebhooks"
-      client.webhooks.list(account_id: account_id, board_id: pp["boardId"])
+      enum = client.webhooks.list(account_id: account_id, board_id: pp["boardId"])
+      dispatch_list(enum, tc)
     when "GetWebhook"
       client.webhooks.get(account_id: account_id, board_id: pp["boardId"], webhook_id: pp["webhookId"])
     when "CreateWebhook"

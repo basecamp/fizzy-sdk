@@ -340,5 +340,27 @@
     "tags": [
       "typed-values"
     ]
+  },
+  {
+    "name": "typed values: PublishBoard answers the published board",
+    "description": "Publishing a board answers 201 with the board, carrying the public URL it now has. The SDK returns it decoded, not discarded.",
+    "operation": "PublishBoard",
+    "method": "POST",
+    "path": "/{accountId}/boards/{boardId}/publication.json",
+    "pathParams": { "accountId": "999", "boardId": 42 },
+    "mockResponses": [
+      {
+        "status": 201,
+        "headers": { "Content-Type": "application/json" },
+        "body": { "id": "42", "name": "Board", "all_access": true, "created_at": "2026-01-01T00:00:00Z", "url": "https://fizzy.do/999/boards/42", "public_url": "https://fizzy.do/public/boards/abc123" }
+      }
+    ],
+    "assertions": [
+      { "type": "noError" },
+      { "type": "requestCount", "expected": 1 },
+      { "type": "responseBody", "path": "public_url", "expected": "https://fizzy.do/public/boards/abc123" },
+      { "type": "responseBody", "path": "id", "expected": "42" }
+    ],
+    "tags": ["typed-values"]
   }
 ]

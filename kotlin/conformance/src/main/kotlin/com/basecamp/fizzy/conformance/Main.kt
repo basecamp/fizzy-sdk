@@ -711,7 +711,7 @@ suspend fun dispatchOperation(tc: TestCase, account: AccountClient): Any? {
         "ListSteps" -> account.steps.list(pp.long("cardNumber"))
         "CreateStep" -> account.steps.create(
             pp.long("cardNumber"),
-            CreateStepBody(content = body?.str("content") ?: ""),
+            CreateStepBody(content = body?.str("content") ?: "", completed = body?.boolOrNull("completed")),
         )
         "GetStep" -> account.steps.get(pp.long("cardNumber"), pp.string("stepId"))
         "UpdateStep" -> account.steps.update(

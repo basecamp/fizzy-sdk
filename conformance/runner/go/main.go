@@ -1033,6 +1033,9 @@ var typedReads = map[string]func(ctx context.Context, account *fizzy.AccountClie
 		}
 		return account.Uploads().CreateDirectUpload(ctx, req.(*generated.CreateDirectUploadRequest))
 	},
+	"PublishBoard": func(ctx context.Context, account *fizzy.AccountClient, p map[string]any, _ map[string]any) (any, *fizzy.Response, error) {
+		return account.Boards().Publish(ctx, paramStr(p["boardId"]))
+	},
 	"GetJoinCode": func(ctx context.Context, account *fizzy.AccountClient, _ map[string]any, body map[string]any) (any, *fizzy.Response, error) {
 		return account.Account().GetJoinCode(ctx)
 	},
