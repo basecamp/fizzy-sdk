@@ -14,7 +14,8 @@ module Fizzy
   #   the caller's validated headers: the complete set. An executor SETS each
   #   one, replacing any value its own stack adds under the same name (an
   #   interceptor that appends a User-Agent doubles it). Never Authorization
-  #   or Cookie: the executor authenticates, adding headers of its own.
+  #   or Cookie: the executor authenticates, adding headers of its own. The
+  #   one exception is a +skip_auth+ request, which may carry its own Cookie.
   # - +body+: a {RequestBody}, or nil.
   # - +idempotent+: whether resending after a lost answer is safe: what the
   #   default stack resends, every method but POST (PATCH included, as
@@ -28,16 +29,32 @@ module Fizzy
   #   +idempotent+ (false by default), whatever policy it carries.
   # - +request_options+: the call's {RequestOptions}, values untouched (an
   #   empty RequestOptions when the call gave none).
+  # - +skip_auth+: send without the client's auth strategy. Set by
+  #   {MagicLinkFlow} on every request it builds: a sign-in is
+  #   pre-authentication bootstrap, so the only credential it sends is its
+  #   own Cookie header, carried in +headers+ (none to create the session,
+  #   the +pending_authentication_token+ cookie to redeem the code). False
+  #   for every generated operation called normally. {DefaultExecutor} runs
+  #   no auth strategy on any attempt of such a request, refreshes no token
+  #   on its 401, and sends its Cookie as given; every other protection
+  #   still applies. An app executor that does its own auth should honour
+  #   it too: add no session credentials (no Authorization, no Cookie of its
+  #   own) to a request that sets it.
   ExecutorRequest = Data.define(:operation, :operation_id, :method, :url, :headers, :body, :idempotent,
-    :retry_policy, :request_options) do
+    :retry_policy, :request_options, :skip_auth) do
     def initialize(method:, url:, operation: nil, operation_id: nil, headers: {}, body: nil, idempotent: false,
-      retry_policy: nil, request_options: RequestOptions::EMPTY)
+      retry_policy: nil, request_options: RequestOptions::EMPTY, skip_auth: false)
       super
     end
 
     # @return [Boolean]
     def idempotent?
       idempotent
+    end
+
+    # @return [Boolean]
+    def skip_auth?
+      skip_auth
     end
 
     # A header's value, looked up case-insensitively.

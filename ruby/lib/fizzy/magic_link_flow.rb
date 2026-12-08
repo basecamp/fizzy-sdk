@@ -22,10 +22,13 @@ module Fizzy
   #   client = Fizzy.client(auth: Fizzy::CookieAuth.new(session["session_token"]))
   #
   # @example Through an app executor
-  #   # The SDK authenticates nothing under an app executor, so the flow hands
-  #   # the executor its own cookie: RedeemMagicLink's ExecutorRequest carries
-  #   # Cookie: pending_authentication_token=<the pending token>. It is the
-  #   # flow's state, which the executor cannot know; CreateSession carries none.
+  #   # A sign-in is pre-authentication bootstrap: it must not carry the app's
+  #   # own credential. Every ExecutorRequest the flow builds is marked
+  #   # skip_auth, and carries the flow's own cookie as its only credential:
+  #   # RedeemMagicLink's carries Cookie: pending_authentication_token=<the
+  #   # pending token> (the flow's state, which the executor cannot know);
+  #   # CreateSession's carries none. A DefaultExecutor the app wraps runs no
+  #   # auth strategy for these; an executor doing its own auth should add none.
   #   flow = Fizzy::MagicLinkFlow.new(executor: my_executor)
   #
   # @example Finishing in another process
@@ -46,7 +49,8 @@ module Fizzy
     # @param pending_token [String, nil] the pending token of a sign-in another flow started
     # @param faraday [#call, nil] the app's transport seam, as {Client#initialize} takes it
     # @param executor [#call, nil] the app's request executor, as {Client#initialize} takes
-    #   it; the flow sets the pending cookie in the requests it hands it (see the example above)
+    #   it; the flow marks each request it hands it skip_auth and sets the pending cookie in
+    #   it (see the example above)
     def initialize(base_url: Config::DEFAULT_BASE_URL, hooks: nil, pending_token: nil, faraday: nil, executor: nil)
       @pending_token = pending_token
       @lock = Mutex.new
@@ -113,16 +117,17 @@ module Fizzy
 
     private
 
-    # On the SDK's own stack, auth_strategy sends the step's cookie; under an app executor,
-    # the executor is handed that cookie in each request's headers instead.
+    # On the SDK's own stack, auth_strategy sends the step's cookie and nothing else; under an
+    # app executor, the executor is handed each request marked skip_auth, with that cookie (or
+    # none) in its headers instead.
     def client_with(auth_strategy)
-      cookie = auth_strategy.cookie
-      executor = @executor && cookie ? FlowCookieExecutor.new(@executor, cookie) : @executor
+      executor = @executor && FlowCookieExecutor.new(@executor, auth_strategy.cookie)
       Client.new(config: @config, auth_strategy: auth_strategy, hooks: @hooks, faraday: @faraday, executor: executor)
     end
 
-    # Hands the app's executor each request with the flow's cookie as its +Cookie+ header. A
-    # caller Cookie is refused before any request, so none is replaced.
+    # Hands the app's executor each request marked +skip_auth+ (send without the client's
+    # auth strategy), with the flow's cookie, when the step has one, as its only +Cookie+
+    # header. A caller Cookie is refused before any request, so none is replaced.
     # @api private
     class FlowCookieExecutor
       def initialize(app, cookie)
@@ -132,7 +137,8 @@ module Fizzy
 
       def call(request)
         headers = request.headers.reject { |name, _| name.to_s.casecmp?("cookie") }
-        @app.call(request.with(headers: headers.merge("Cookie" => @cookie)))
+        headers = headers.merge("Cookie" => @cookie) if @cookie
+        @app.call(request.with(headers: headers.freeze, skip_auth: true))
       end
 
       def supports_upload_progress?

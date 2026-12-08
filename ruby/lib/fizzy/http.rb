@@ -209,6 +209,9 @@ module Fizzy
       # repeat.
       retried = request.idempotent? && policy.max_attempts > 1
       body = request.body
+      # A skip_auth request (MagicLinkFlow's) goes out on its own Cookie, with
+      # no strategy run on any attempt and no token refreshed on its 401.
+      skip_auth = request.skip_auth?
       response = begin
         if body.is_a?(RequestBody) && !(body.bytes? && body.on_progress.nil?)
           # A stream, a file, or bytes whose progress is reported as they go
@@ -216,17 +219,17 @@ module Fizzy
           # when it can be opened again (not an IO that cannot seek back).
           if retried && body.rereadable?
             request_with_retry(method, url, raw_body: body, request_options: options, \
-              base_headers: request.headers, policy: policy)
+              base_headers: request.headers, policy: policy, skip_auth: skip_auth)
           else
             single_request_raw(method, url, body: body, content_type: nil, attempt: 1, \
-              request_options: options, base_headers: request.headers)
+              request_options: options, base_headers: request.headers, skip_auth: skip_auth)
           end
         elsif retried
           request_with_retry(method, url, body: body&.data, request_options: options, \
-            base_headers: request.headers, policy: policy)
+            base_headers: request.headers, policy: policy, skip_auth: skip_auth)
         else
           single_request(method, url, params: {}, body: body&.data, attempt: 1, \
-            request_options: options, base_headers: request.headers)
+            request_options: options, base_headers: request.headers, skip_auth: skip_auth)
         end
       rescue Fizzy::Error => e
         # A mapped status is handed back as the response it was; anything
@@ -635,7 +638,7 @@ module Fizzy
     # raw_body: the default executor's streamed RequestBody, sent through
     # single_request_raw, which opens it afresh on each attempt.
     def request_with_retry(method, url, params: {}, body: nil, raw_body: nil, request_options: nil, base_headers: nil,
-      policy: nil)
+      policy: nil, skip_auth: false)
       # max_retries counts total attempts and is floored at one: whether a
       # request reaches the wire at all must not depend on the retry budget.
       max_attempts = [ policy ? policy.max_attempts : @config.max_retries, 1 ].max
@@ -649,9 +652,9 @@ module Fizzy
         begin
           return raw_body ? \
             single_request_raw(method, url, body: raw_body, content_type: nil, attempt: attempt, \
-              request_options: request_options, base_headers: base_headers) : \
+              request_options: request_options, base_headers: base_headers, skip_auth: skip_auth) : \
             single_request(method, url, params: params, body: body, attempt: attempt, request_options: request_options,
-              base_headers: base_headers)
+              base_headers: base_headers, skip_auth: skip_auth)
         rescue Fizzy::RateLimitError, Fizzy::NetworkError, Fizzy::APIError => e
           raise e unless retry_eligible?(e, policy)
 
@@ -686,8 +689,10 @@ module Fizzy
 
     # base_headers: the default executor's request headers, sent as given
     # (the caller's headers already among them), with only the credential
-    # added here.
-    def single_request(method, url, params:, body:, attempt:, retry_count: 0, request_options: nil, base_headers: nil)
+    # added here. skip_auth: the request's own Cookie is that credential, and
+    # a 401 refreshes nothing.
+    def single_request(method, url, params:, body:, attempt:, retry_count: 0, request_options: nil, base_headers: nil,
+      skip_auth: false)
       info = RequestInfo.new(method: method.to_s.upcase, url: url, attempt: attempt)
       pair = RequestPair.new(@hooks)
       pair.start(info)
@@ -697,7 +702,8 @@ module Fizzy
       failure = nil
       cache_only = false
       result = begin
-        headers = authenticated_headers(info, start_time, pair: pair, json_body: !body.nil?, base_headers: base_headers)
+        headers = authenticated_headers(info, start_time, pair: pair, json_body: !body.nil?, base_headers: base_headers,
+          skip_auth: skip_auth)
         response = @faraday.run_request(method, url, body, headers) do |req|
           req.params.merge!(params) if params.any?
           apply_request_options(req, request_options, merge_headers: base_headers.nil?)
@@ -726,11 +732,12 @@ module Fizzy
       if failure.nil?
         result
       else
-        error = faraday_failure(failure, info: info, start_time: start_time, pair: pair, cache_only: cache_only)
+        error = faraday_failure(failure, info: info, start_time: start_time, pair: pair, cache_only: cache_only,
+          refresh_on_401: !skip_auth)
         # After a successful token refresh on 401, retry the request once
         if retry_count < 1 && replay_after_refresh?(error)
           single_request(method, url, params: params, body: body, attempt: attempt, retry_count: retry_count + 1,
-            request_options: request_options, base_headers: base_headers)
+            request_options: request_options, base_headers: base_headers, skip_auth: skip_auth)
         else
           raise error, cause: error.cause
         end
@@ -752,8 +759,8 @@ module Fizzy
     # error (a provider fetching its token over Faraday) is left to the
     # caller's rescue, which maps, scrubs and reports it as it maps any
     # transport failure of the request.
-    def authenticated_headers(info, start_time, pair:, json_body: false, base_headers: nil)
-      base_headers ? callers_over_auth(base_headers.to_h) : request_headers(json_body: json_body)
+    def authenticated_headers(info, start_time, pair:, json_body: false, base_headers: nil, skip_auth: false)
+      base_headers ? callers_over_auth(base_headers.to_h, skip_auth: skip_auth) : request_headers(json_body: json_body)
     rescue Faraday::Error
       raise
     rescue StandardError => e
@@ -773,8 +780,15 @@ module Fizzy
     # request, and its headers are the whole set of them, so a value the
     # strategy wrote for one the request does not carry (a Content-Type on a
     # request without a body) is dropped too.
-    def callers_over_auth(base_headers)
-      headers = authenticate(base_headers.dup)
+    #
+    # skip_auth: the client's strategy is not run. The request's own Cookie
+    # (MagicLinkFlow's pending cookie, or none) is set in its place, checked
+    # as a strategy's credential is, and any Authorization it carries dropped.
+    def callers_over_auth(base_headers, skip_auth: false)
+      headers = skip_auth ? \
+        authenticate(base_headers.reject { |key, _| CREDENTIAL_HEADERS.include?(key.to_s.downcase) }, \
+          RequestCookie.new(base_headers)) : \
+        authenticate(base_headers.dup)
       headers.delete_if { |key, _| DESCRIPTIVE_HEADERS.include?(key.to_s.downcase) }
       base_headers.each do |name, value|
         unless CREDENTIAL_HEADERS.include?(name.to_s.downcase) || \
@@ -788,6 +802,21 @@ module Fizzy
 
     # The owned headers that carry credentials: the auth strategy's to set.
     CREDENTIAL_HEADERS = %w[authorization cookie].freeze
+
+    # Stands in for the auth strategy on a skip_auth request: sets the
+    # request's own Cookie, when it carries one, and nothing else.
+    # @api private
+    class RequestCookie
+      include AuthStrategy
+
+      def initialize(headers)
+        @cookie = headers.find { |key, _| key.to_s.casecmp?("cookie") }&.last
+      end
+
+      def authenticate(headers)
+        headers["Cookie"] = @cookie if @cookie
+      end
+    end
 
     # The owned headers that describe the request: the executor request's.
     DESCRIPTIVE_HEADERS = (RequestOptions::OWNED_HEADERS - CREDENTIAL_HEADERS).freeze
@@ -808,10 +837,10 @@ module Fizzy
     # Runs the auth strategy on a request's headers: the SDK's own, or the
     # default executor's request headers, which carry everything but the
     # credential.
-    def authenticate(headers)
+    def authenticate(headers, strategy = @auth_strategy)
       # Each value copied too: a strategy may append to a value in place.
       before = headers.transform_values { |value| value.dup }
-      @auth_strategy.authenticate(headers)
+      strategy.authenticate(headers)
       # Net::HTTP refuses a header value carrying CR or LF with an ArgumentError
       # that quotes the whole value, and sends a NUL as it is; a credential is
       # exactly what a strategy sets. So a value the strategy added or changed
@@ -839,7 +868,8 @@ module Fizzy
 
     # A RequestBody is read as it is sent (streamed_payload); a String or an
     # IO goes to Faraday as it always has.
-    def single_request_raw(method, url, body:, content_type:, attempt:, request_options: nil, base_headers: nil)
+    def single_request_raw(method, url, body:, content_type:, attempt:, request_options: nil, base_headers: nil,
+      skip_auth: false)
       info = RequestInfo.new(method: method.to_s.upcase, url: url, attempt: attempt)
       pair = RequestPair.new(@hooks)
       pair.start(info)
@@ -850,7 +880,7 @@ module Fizzy
       stream = nil
       cache_only = false
       result = begin
-        headers = authenticated_headers(info, start_time, pair: pair, base_headers: base_headers)
+        headers = authenticated_headers(info, start_time, pair: pair, base_headers: base_headers, skip_auth: skip_auth)
         headers["Content-Type"] = content_type || (body.content_type if body.is_a?(RequestBody)) if base_headers.nil?
         payload = body
         payload, stream = streamed_payload(body, headers) if body.is_a?(RequestBody)
@@ -884,7 +914,8 @@ module Fizzy
       if failure.nil?
         result
       else
-        error = faraday_failure(failure, info: info, start_time: start_time, pair: pair, cache_only: cache_only)
+        error = faraday_failure(failure, info: info, start_time: start_time, pair: pair, cache_only: cache_only,
+          refresh_on_401: !skip_auth)
         raise error, cause: error.cause
       end
     rescue Exception => e # rubocop:disable Lint/RescueException -- kept for the end below, then re-raised
@@ -1013,7 +1044,7 @@ module Fizzy
     # and anything raised inside that rescue would take it as Ruby's own
     # cause: the mapped error, a token provider's error from the refresh a 401
     # runs, anything the replay after that refresh raises.
-    def faraday_failure(exception, info:, start_time:, pair:, cache_only: false)
+    def faraday_failure(exception, info:, start_time:, pair:, cache_only: false, refresh_on_401: true)
       # Faraday::TimeoutError < Faraday::ServerError: named first, or a
       # stalled read classifies as a status-less api_error.
       if exception.is_a?(Faraday::TimeoutError) || \
@@ -1021,7 +1052,7 @@ module Fizzy
         transport_failure(exception, info: info, start_time: start_time, pair: pair)
       else
         duration = Process.clock_gettime(Process::CLOCK_MONOTONIC) - start_time
-        error = handle_error(exception, cache_only: cache_only)
+        error = handle_error(exception, cache_only: cache_only, refresh_on_401: refresh_on_401)
         pair.on_request_end(info, RequestResult.new(
           status_code: exception.response&.dig(:status),
           duration: duration,
@@ -1053,12 +1084,12 @@ module Fizzy
     end
 
     # cache_only: the request carried Cache-Control: only-if-cached.
-    def handle_error(error, cache_only: false)
+    def handle_error(error, cache_only: false, refresh_on_401: true)
       status = error.response&.dig(:status)
       body = error.response&.dig(:body)
       headers = error.response&.dig(:headers) || {}
 
-      err = map_status(status, body, headers, cache_only: cache_only)
+      err = map_status(status, body, headers, refresh_on_401: refresh_on_401, cache_only: cache_only)
       # Kept for DefaultExecutor, which hands the final response back as a
       # response rather than an error. Status, headers and body only: the
       # Faraday error's request carries the credential.
