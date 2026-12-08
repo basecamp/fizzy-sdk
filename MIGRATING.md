@@ -233,7 +233,8 @@ A fake of the generated Swift protocol or Kotlin interface must return a board t
 
 **Breaking in TypeScript, Swift, Kotlin and Rust types, and in Go, where the board can now be `nil`.** Fizzy answers `PATCH
 /boards/{id}.json` with 204 and no body when the update removes the caller's own access to
-the board (say, turning off `all_access` without listing themselves in `user_ids`). That
+the board (say, `all_access: false` with a `user_ids` list that leaves them out; turning
+off `all_access` alone keeps the existing memberships). That
 is a success. Ruby, Swift, Kotlin and Rust failed it as an empty or undecodable body, Go
 returned a zero-valued board, and TypeScript resolved `undefined` under a `Board` type. They now return no board for it, and the board
 as before on a 200.
