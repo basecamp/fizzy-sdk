@@ -92,19 +92,21 @@ reaches a development Fizzy by a LAN name over plain HTTP instead. Name those ho
 use fizzy_sdk::{Client, Config, MagicLinkFlow};
 
 # fn main() -> Result<(), fizzy_sdk::Error> {
-let config = Config::default().with_base_url("http://fizzy.10.0.1.1.nip.io:3006");
-let mut builder = Client::builder(config.clone());
-if cfg!(debug_assertions) {
-    builder = builder.development_http_hosts(["fizzy.10.0.1.1.nip.io"]);
+// The development Fizzy in debug builds; the default HTTPS origin, with no HTTP
+// exception, in release builds.
+fn builder() -> fizzy_sdk::ClientBuilder {
+    if cfg!(debug_assertions) {
+        Client::builder(Config::default().with_base_url("http://fizzy.10.0.1.1.nip.io:3006"))
+            .development_http_hosts(["fizzy.10.0.1.1.nip.io"])
+    } else {
+        Client::builder(Config::default())
+    }
 }
-let client = builder.access_token("token").build()?;
+
+let client = builder().access_token("token").build()?;
 
 // Signing in to the same Fizzy: the flow takes the builder, development hosts and all.
-let mut builder = Client::builder(config);
-if cfg!(debug_assertions) {
-    builder = builder.development_http_hosts(["fizzy.10.0.1.1.nip.io"]);
-}
-let flow = MagicLinkFlow::from_builder(builder)?;
+let flow = MagicLinkFlow::from_builder(builder())?;
 # let _ = (client, flow);
 # Ok(())
 # }

@@ -154,6 +154,68 @@ let boards = account.boards().list().await?;
 the [crate README](rust/fizzy-sdk/README.md) covers auth, pagination, errors, hooks and the
 develop loop.
 
+## Plain HTTP for a development host
+
+Every client sends only over HTTPS, except to this machine (`localhost`, `127.0.0.1`,
+`::1`). A phone on the LAN, or a CLI or MCP server talking to a Fizzy on another box,
+reaches a development or self-hosted Fizzy by a LAN name over plain HTTP instead. Name
+those exact hosts as development hosts, behind your application's own development flag:
+it must be false in release builds, which keep the default HTTPS origin and no HTTP
+exception. The option is read from code alone, never from the environment or a config
+file.
+
+```go
+func newFizzyClient(tokens fizzy.TokenProvider, debugBuild bool) *fizzy.Client {
+	cfg := fizzy.DefaultConfig()
+	var opts []fizzy.ClientOption
+	if debugBuild {
+		cfg.BaseURL = "http://fizzy.10.0.1.1.nip.io:3006"
+		opts = append(opts, fizzy.WithDevelopmentHTTPHosts("fizzy.10.0.1.1.nip.io"))
+	}
+	return fizzy.NewClient(cfg, tokens, opts...)
+}
+```
+
+```typescript
+const client = createFizzyClient(
+  development
+    ? { accessToken, baseUrl: "http://fizzy.10.0.1.1.nip.io:3006", developmentHttpHosts: ["fizzy.10.0.1.1.nip.io"] }
+    : { accessToken },
+);
+```
+
+```ruby
+def fizzy_client(token, development: false)
+  if development
+    Fizzy.client(access_token: token, base_url: "http://fizzy.10.0.1.1.nip.io:3006",
+      development_http_hosts: [ "fizzy.10.0.1.1.nip.io" ])
+  else
+    Fizzy.client(access_token: token)
+  end
+end
+```
+
+```kotlin
+val client = FizzyClient {
+    accessToken(token)
+    if (BuildConfig.DEBUG) {
+        baseUrl = "http://fizzy.10.0.1.1.nip.io:3006"
+        developmentHttpHosts = setOf("fizzy.10.0.1.1.nip.io")
+    }
+}
+```
+
+Swift and Rust: see [the Swift README](swift/README.md#plain-http-for-a-development-host)
+and [the crate README](rust/fizzy-sdk/README.md#local-development-over-plain-http).
+
+Each entry is a bare host (no scheme, port, path, userinfo or wildcard), matched exactly
+and case-insensitively, on any port: listing `fizzy.test` does not admit
+`storage.fizzy.test`. A malformed entry fails construction. It exempts those hosts from
+HTTPS only, never from a same-origin check: a pagination link, continuation or redirect to
+another host, listed or not, is still refused, and credentials go only to the base URL's
+origin. Every SDK's magic-link flow takes the same list, so a CLI can sign in to that Fizzy.
+See [SECURITY.md](SECURITY.md#development-hosts).
+
 ## Features
 
 | Feature | Go | TS | Ruby | Swift | Kotlin | Rust |
