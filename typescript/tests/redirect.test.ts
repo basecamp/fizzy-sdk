@@ -89,6 +89,75 @@ describe("redirects", () => {
     ]);
   });
 
+  it("runs configure on each hop of a POST's 307, 308 and 303 from the SDK's request, transforming it once", async () => {
+    // configure wraps the body and derives a header from the one it finds. Each hop
+    // is rebuilt from the SDK's own request, so no hop carries configure's output
+    // from the hop before, wrapped again.
+    const seen: { method: string; path: string; counts: string | string[] | undefined; body: string; type?: string }[] = [];
+    const hops: Record<string, [number, string]> = {
+      "/999/boards.json": [307, "/999/a"],
+      "/999/a": [308, "/999/b"],
+      "/999/b": [303, "/999/c"],
+    };
+    const apiOrigin = await listen((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (chunk: Buffer) => chunks.push(chunk));
+      req.on("end", () => {
+        seen.push({
+          method: req.method!, path: req.url!, counts: req.headers["x-hop-count"],
+          body: Buffer.concat(chunks).toString(), type: req.headers["content-type"],
+        });
+        const hop = hops[req.url!];
+        if (hop) {
+          res.statusCode = hop[0];
+          res.setHeader("Location", hop[1]);
+          res.end();
+        } else {
+          res.setHeader("Content-Type", "application/json");
+          res.end(JSON.stringify(board));
+        }
+      });
+    });
+    const entered: { method: string; count: string | null }[] = [];
+    const encoder = new TextEncoder();
+    const client = createFizzyClient({ auth: strategies.bearer!, baseUrl: `${apiOrigin}/999` });
+
+    const created = await client.boards.create({ name: "B" }, {
+      configure: (request) => {
+        // Set by configure alone, so a hop carrying configure's output shows it here.
+        const count = request.headers.get("X-Hop-Count");
+        entered.push({ method: request.method, count });
+        request.headers.set("X-Hop-Count", `${count ?? ""}+1`);
+        if (!request.body) return;
+        const wrap = new TransformStream<Uint8Array, Uint8Array>({
+          start: (c) => c.enqueue(encoder.encode("<")),
+          flush: (c) => c.enqueue(encoder.encode(">")),
+        });
+        return new Request(request, { body: request.body.pipeThrough(wrap), duplex: "half" } as RequestInit);
+      },
+    });
+
+    expect(created.id).toBe("abc123");
+    expect(entered).toEqual([
+      { method: "POST", count: null }, { method: "POST", count: null },
+      { method: "POST", count: null }, { method: "GET", count: null },
+    ]);
+    expect(seen.map((s) => [s.method, s.path, s.counts])).toEqual([
+      ["POST", "/999/boards.json", "+1"],
+      ["POST", "/999/a", "+1"],
+      ["POST", "/999/b", "+1"],
+      ["GET", "/999/c", "+1"],
+    ]);
+    // The SDK's body, wrapped exactly once on every POST hop.
+    const posted = seen.slice(0, 3).map((s) => s.body);
+    expect(new Set(posted).size).toBe(1);
+    expect(posted[0]).toMatch(/^<[^<].*[^>]>$/);
+    expect(JSON.parse(posted[0]!.slice(1, -1))).toMatchObject({ name: "B" });
+    // The 303 turned it into a GET: no body, nothing describing one.
+    expect(seen[3]!.body).toBe("");
+    expect(seen[3]!.type).toBeUndefined();
+  });
+
   it("reports the refusal to onRequestEnd", async () => {
     const foreignOrigin = await listen((_req, res) => res.end("{}"));
     const apiOrigin = await listen((_req, res) => {

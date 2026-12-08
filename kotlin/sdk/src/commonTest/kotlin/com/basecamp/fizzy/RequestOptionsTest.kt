@@ -10,6 +10,7 @@ import io.ktor.client.engine.mock.*
 import io.ktor.client.plugins.api.createClientPlugin
 import io.ktor.client.request.HttpRequestData
 import io.ktor.client.request.HttpResponseData
+import io.ktor.client.request.setBody
 import io.ktor.http.*
 import io.ktor.http.content.OutgoingContent
 import io.ktor.http.content.TextContent
@@ -19,6 +20,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
@@ -473,6 +475,104 @@ class RequestOptionsTest {
                 "injected=$injected",
             )
             assertEquals(2, runs, "configure runs on the hop too (injected=$injected)")
+        }
+    }
+
+    /**
+     * Wraps a non-empty body and derives X-Hop-Count from the one it finds, recording
+     * what it found: run on its own output, it would wrap twice and count "+1+1". Only
+     * configure sets X-Hop-Count, so a hop carrying configure's output shows it.
+     */
+    private fun transformingOptions(entered: MutableList<Pair<String, String?>>) = RequestOptions(
+        configure = {
+            val count = headers["X-Hop-Count"]
+            val text = when (val current = body) {
+                is String -> current
+                is TextContent -> current.text
+                else -> null
+            }
+            entered += (text ?: "") to count
+            headers["X-Hop-Count"] = "${count ?: ""}+1"
+            if (!text.isNullOrEmpty()) setBody("<$text>")
+        },
+    )
+
+    private fun sentText(request: HttpRequestData): String =
+        (request.body as? TextContent)?.text
+            ?: (request.body as? OutgoingContent.ByteArrayContent)?.bytes()?.decodeToString()
+            ?: ""
+
+    @Test
+    fun aPostAnsweredWithARedirectIsSentOnceTransformedOnce() = runTest {
+        // Kotlin follows only GET and HEAD (as Ktor's HttpRedirect did), so a POST's
+        // 307, 308 or 303 is never re-sent: the one request carries configure's
+        // output exactly once, and the redirect comes back to the caller.
+        for (injected in listOf(false, true)) {
+            for (status in listOf(HttpStatusCode.TemporaryRedirect, HttpStatusCode.PermanentRedirect, HttpStatusCode.SeeOther)) {
+                val label = "${status.value} injected=$injected"
+                val seen = Seen()
+                val engine = MockEngine { request ->
+                    seen.requests.add(request)
+                    if (request.url.encodedPath.endsWith("/next")) {
+                        respond(board, HttpStatusCode.Created, jsonHeaders)
+                    } else {
+                        respond("", status, headersOf(HttpHeaders.Location, "/12345/next"))
+                    }
+                }
+                val client = if (injected) appClient(seen, engine) else FizzyClient {
+                    accessToken("test-token")
+                    baseUrl = "http://localhost:3000"
+                    this.engine = engine
+                }
+                val entered = mutableListOf<Pair<String, String?>>()
+                val outcome = runCatching {
+                    client.forAccount("12345").boards.create(CreateBoardBody(name = "B"), requestOptions = transformingOptions(entered))
+                }
+                val answer = assertIs<FizzyException.Api>(outcome.exceptionOrNull(), "$label: the redirect is the answer, not a board")
+                assertEquals(status.value, answer.httpStatus, label)
+                val request = seen.requests.single()
+                assertEquals(HttpMethod.Post, request.method, label)
+                assertEquals(listOf("+1"), request.headers.getAll("X-Hop-Count"), label)
+                val sdkBody = entered.single().first
+                assertTrue(sdkBody.startsWith("{"), "$label: configure saw the SDK's body: $sdkBody")
+                assertNull(entered.single().second, label)
+                assertEquals("<$sdkBody>", sentText(request), label)
+            }
+        }
+    }
+
+    @Test
+    fun configureTransformsEachRedirectHopOfAGetOnce() = runTest {
+        // A GET through a 307, a 308 and a 303: each hop is built afresh and dressed
+        // afresh, so the derived header is derived once per hop.
+        for (injected in listOf(false, true)) {
+            val seen = Seen()
+            val hops = mapOf(
+                "/12345/a" to (HttpStatusCode.PermanentRedirect to "/12345/b"),
+                "/12345/b" to (HttpStatusCode.SeeOther to "/12345/c"),
+            )
+            val engine = MockEngine { request ->
+                seen.requests.add(request)
+                val path = request.url.encodedPath
+                val hop = if (seen.requests.size == 1) HttpStatusCode.TemporaryRedirect to "/12345/a" else hops[path]
+                if (hop != null) {
+                    respond("", hop.first, headersOf(HttpHeaders.Location, hop.second))
+                } else {
+                    respond(board, HttpStatusCode.OK, jsonHeaders)
+                }
+            }
+            val client = if (injected) appClient(seen, engine) else FizzyClient {
+                accessToken("test-token")
+                baseUrl = "http://localhost:3000"
+                this.engine = engine
+            }
+            val entered = mutableListOf<Pair<String, String?>>()
+            client.forAccount("12345").boards.get("1", requestOptions = transformingOptions(entered))
+            assertEquals(4, seen.requests.size, "injected=$injected")
+            assertEquals(listOf("/12345/a", "/12345/b", "/12345/c"), seen.requests.drop(1).map { it.url.encodedPath }, "injected=$injected")
+            assertEquals(List<List<String>?>(4) { listOf("+1") }, seen.requests.map { it.headers.getAll("X-Hop-Count") }, "injected=$injected")
+            assertEquals(List<Pair<String, String?>>(4) { "" to null }, entered, "injected=$injected")
+            assertTrue(seen.requests.all { it.method == HttpMethod.Get && sentText(it).isEmpty() }, "injected=$injected")
         }
     }
 
