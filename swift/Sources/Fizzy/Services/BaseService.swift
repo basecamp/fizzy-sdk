@@ -283,6 +283,7 @@ open class BaseService: @unchecked Sendable {
                 message: "Page continuation must be an absolute URL",
                 hint: "Pass the `next` string of a page this operation returned.")
         }
+        try Self.refuseUserinfo(continuation, "Page continuation")
         guard isSameOrigin(continuation, accountClient.baseURL) else {
             let origin = "\(scheme)://\(host)" + (url.port.map { ":\($0)" } ?? "")
             throw FizzyError.usage(
@@ -368,6 +369,10 @@ open class BaseService: @unchecked Sendable {
 
         let nextURL = resolveURL(base: response.url?.absoluteString ?? requestURL, target: rawNextURL)
 
+        // Checked on the resolved URL (a relative link inherits the base's
+        // userinfo) and before the origin check, whose message quotes it.
+        try Self.refuseUserinfo(nextURL, "Pagination Link header")
+
         // Validate same-origin to prevent SSRF / token leakage
         guard isSameOrigin(nextURL, requestURL) else {
             throw FizzyError.api(
@@ -376,6 +381,20 @@ open class BaseService: @unchecked Sendable {
             )
         }
         return nextURL
+    }
+
+    /// Refuses a next link or continuation naming a user or password, as
+    /// `usage`, before an executor, the transport or a request hook sees it.
+    /// It can pass the origin and path checks, and an app executor's HTTP
+    /// stack may turn its userinfo into credentials of its own. The refusal
+    /// names the origin only: never the userinfo, path or query.
+    private static func refuseUserinfo(_ url: String, _ what: String) throws {
+        if carriesUserinfo(url) {
+            let origin = URL(string: url).map(HTTPClient.origin(of:)) ?? "(unparseable)"
+            throw FizzyError.usage(
+                message: "\(what) carries credentials (userinfo), refused: \(origin)",
+                hint: "A page URL never carries a user or password; the client authenticates each request.")
+        }
     }
 
     private func followPagination<T: Decodable>(

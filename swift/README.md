@@ -104,6 +104,9 @@ let client = try FizzyClient(executor: AppExecutor(), userAgent: "my-app/1.0")
   retried, exit code 11), `ExecutorError.timedOut` becomes a retryable
   `FizzyError.network`, and cancellation (`CancellationError`,
   `URLError.cancelled`) becomes `CancellationError`.
+- A walk's next link or a page read's continuation that names a user or
+  password is refused as `FizzyError.usage` (naming its origin only) before
+  your executor or any hook sees it, as on a client with no executor.
 - `RequestOptions.configure` is refused (there is no `URLRequest`); its
   `headers` and values reach the executor on the request. A client on an
   executor refuses `enableCache` at construction: the ETag cache belongs to
