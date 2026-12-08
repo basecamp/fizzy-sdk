@@ -13,6 +13,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 
 /**
  * What a consumer of fizzy-sdk alone sees: no Ktor engine. The jvmTest task
@@ -27,6 +28,15 @@ class NoBundledEngineTest {
         // The premise of every other test here. If an engine reaches this
         // classpath some other way, they would pass for the wrong reason.
         assertFalse(defaultEngineAvailable(), "a Ktor engine is on the no-engine test classpath")
+    }
+
+    @Test
+    fun theMessageNamesEachWayOut() {
+        // Held apart from the constant the tests below compare against, so a
+        // generic message in its place fails here.
+        for (way in listOf("com.basecamp:fizzy-sdk-cio", "ktor-client-okhttp", "engine = ...", "httpClient = ...", "MagicLinkFlow(engine = ...)")) {
+            assertTrue(NO_ENGINE_MESSAGE.contains(way), "the no-engine message doesn't name ${way}: ${NO_ENGINE_MESSAGE}")
+        }
     }
 
     @Test
