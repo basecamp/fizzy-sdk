@@ -111,7 +111,7 @@
             "index": {
               "type": "integer",
               "minimum": 0,
-              "description": "requestPath, requestQueryParam, requestMethod, headerValue, headerPresent, requestBodyField, headerInjected and headerAbsent: which recorded request to read, zero-based. Absent means the first. (requestMethod: the method that request was sent with. errorMessageAbsent: passes when the call raised an error whose rendering does not contain expected; no error fails.)"
+              "description": "requestPath, requestQueryParam, requestMethod, headerInjected and headerAbsent: which recorded request to read, zero-based. Absent means the first. headerValue, headerPresent and requestBodyField: the same when given; absent, they read the last request (requestBodyField: the last with a body), as they did before they took an index. (requestMethod: the method that request was sent with. errorMessageAbsent: passes when the call raised an error whose rendering does not contain expected; no error fails.)"
             }
           }
         }

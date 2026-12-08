@@ -154,6 +154,8 @@ data class RequestRecord(
     val responseStatus: Int = 0,
     /** Ktor carries Content-Type on the outgoing body, not in [headers]. */
     val contentType: String? = null,
+    /** Likewise Content-Length, when the body declares one. */
+    val contentLength: Long? = null,
 )
 
 // ---------------------------------------------------------------------------
@@ -268,6 +270,26 @@ private fun resolveHeaders(headers: Map<String, String>): Map<String, String> =
         resolved
     }
 
+private const val ORIGIN_TOKEN = "{{origin}}"
+
+/**
+ * Replaces {{origin}} (the client's base URL origin) and {{foreignOrigin}} in
+ * every string of a mock body. Any other "{{" left behind is a fixture error,
+ * as in headers.
+ */
+private fun resolveBody(body: JsonElement?, origin: String): JsonElement? = when (body) {
+    null, JsonNull -> body
+    is JsonPrimitive -> if (body.isString) {
+        val resolved = body.content.replace(ORIGIN_TOKEN, origin).replace(FOREIGN_ORIGIN_TOKEN, FOREIGN_ORIGIN)
+        if ("{{" in resolved) {
+            throw FixtureError("unrecognised body token in \"${body.content}\" (only {{origin}} and {{foreignOrigin}} are defined)")
+        }
+        JsonPrimitive(resolved)
+    } else body
+    is JsonArray -> JsonArray(body.map { resolveBody(it, origin)!! })
+    is JsonObject -> JsonObject(body.mapValues { (_, v) -> resolveBody(v, origin)!! })
+}
+
 private fun isForeign(url: Url): Boolean {
     val foreign = Url(FOREIGN_ORIGIN)
     return url.protocol.name.equals(foreign.protocol.name, ignoreCase = true) &&
@@ -301,6 +323,7 @@ fun runTest(tc: TestCase): Triple<ExecResult, List<RequestRecord>, List<RequestR
     }
     // Resolved up front, so a fixture error fails the case before anything is sent.
     val mockHeaders = tc.mockResponses.map { resolveHeaders(it.headers) }
+    val mockBodies = tc.mockResponses.map { resolveBody(it.body, clientOrigin) }
 
     val mockEngine = MockEngine { request ->
         val bodyBytes = request.body.toByteArray()
@@ -311,13 +334,14 @@ fun runTest(tc: TestCase): Triple<ExecResult, List<RequestRecord>, List<RequestR
 
         if (mockIdx < tc.mockResponses.size) {
             val headers = mockHeaders[mockIdx]
+            val mockBody = mockBodies[mockIdx]
             val mock = tc.mockResponses[mockIdx++]
             if (mock.delay != null && mock.delay > 0) {
                 Thread.sleep(mock.delay.toLong())
             }
             val content = when {
-                mock.body == null || mock.body is JsonNull -> ""
-                else -> Json.encodeToString(JsonElement.serializer(), mock.body)
+                mockBody == null || mockBody is JsonNull -> ""
+                else -> Json.encodeToString(JsonElement.serializer(), mockBody)
             }
             val rewrittenHeaders = rewriteLinkHeaders(headers, fixtureOrigin, clientOrigin)
             val mockHeaders = headersOf(
@@ -333,6 +357,7 @@ fun runTest(tc: TestCase): Triple<ExecResult, List<RequestRecord>, List<RequestR
                     headers = request.headers,
                     responseStatus = mock.status,
                     contentType = request.body.contentType?.toString(),
+                    contentLength = request.body.contentLength,
                 )
             )
             respond(
@@ -353,6 +378,7 @@ fun runTest(tc: TestCase): Triple<ExecResult, List<RequestRecord>, List<RequestR
                     headers = request.headers,
                     responseStatus = overflowStatus,
                     contentType = request.body.contentType?.toString(),
+                    contentLength = request.body.contentLength,
                 )
             )
             if (hasLink) {
@@ -701,6 +727,19 @@ suspend fun dispatchOperation(tc: TestCase, account: AccountClient): Any? {
         "ListTags" -> account.tags.list()
 
         // Uploads
+        // The one-call upload composite: requestBody is its input ({filename,
+        // contentType, data}, data the file's bytes as UTF-8), its result the
+        // UploadedFile, serialized snake_case.
+        "UploadsUpload" -> {
+            val input = body ?: throw FixtureError("UploadsUpload needs a requestBody")
+            val data = input.str("data") ?: throw FixtureError("UploadsUpload's requestBody needs data")
+            account.uploads.upload(
+                data.encodeToByteArray(),
+                filename = input.str("filename") ?: "",
+                contentType = input.str("contentType"),
+                requestOptions = requestOptionsOf(tc),
+            )
+        }
         "CreateDirectUpload" -> account.uploads.createDirect(
             CreateDirectUploadBody(
                 blob = body?.get("blob")?.jsonObject.let { blob ->
@@ -1037,9 +1076,14 @@ fun checkAssertion(
                 println("    ASSERT FAIL [headerPresent]: no requests recorded")
                 return AssertResult.FAIL
             }
-            val last = records.last()
+            val index = a.index ?: 0
+            val last = records.getOrNull(index)
+            if (last == null) {
+                println("    ASSERT FAIL [headerPresent]: no request at index $index (${records.size} recorded)")
+                return AssertResult.FAIL
+            }
             if (last.headers[headerName] == null) {
-                println("    ASSERT FAIL [headerPresent]: header \"$headerName\" not present")
+                println("    ASSERT FAIL [headerPresent]: header \"$headerName\" not present on request $index")
                 return AssertResult.FAIL
             }
             return AssertResult.PASS
@@ -1103,9 +1147,20 @@ fun checkAssertion(
                 println("    ASSERT FAIL [headerValue]: no requests recorded")
                 return AssertResult.FAIL
             }
-            val actual = records.last().headers[headerName]
+            val index = a.index ?: 0
+            val record = records.getOrNull(index)
+            if (record == null) {
+                println("    ASSERT FAIL [headerValue]: no request at index $index (${records.size} recorded)")
+                return AssertResult.FAIL
+            }
+            // Ktor carries Content-Type and Content-Length on the body, not in the headers.
+            val actual = record.headers[headerName] ?: when {
+                headerName.equals("Content-Type", ignoreCase = true) -> record.contentType
+                headerName.equals("Content-Length", ignoreCase = true) -> record.contentLength?.toString()
+                else -> null
+            }
             if (actual != expected) {
-                println("    ASSERT FAIL [headerValue]: header \"$headerName\" expected \"$expected\", got \"$actual\"")
+                println("    ASSERT FAIL [headerValue]: header \"$headerName\" on request $index expected \"$expected\", got \"$actual\"")
                 return AssertResult.FAIL
             }
             return AssertResult.PASS
@@ -1224,9 +1279,14 @@ fun checkAssertion(
                 println("    ASSERT FAIL [requestBodyField]: no requests recorded")
                 return AssertResult.FAIL
             }
-            val last = records.last()
+            val index = a.index ?: 0
+            val last = records.getOrNull(index)
+            if (last == null) {
+                println("    ASSERT FAIL [requestBodyField]: no request at index $index (${records.size} recorded)")
+                return AssertResult.FAIL
+            }
             if (last.body.isNullOrBlank()) {
-                println("    ASSERT FAIL [requestBodyField]: request body is empty")
+                println("    ASSERT FAIL [requestBodyField]: request $index body is empty")
                 return AssertResult.FAIL
             }
             val bodyObj = json.parseToJsonElement(last.body).jsonObject
@@ -1269,6 +1329,49 @@ fun checkAssertion(
             return AssertResult.PASS
         }
 
+        "requestMethod" -> {
+            val expected = a.expected.asString()
+            val index = a.index ?: 0
+            val record = records.getOrNull(index)
+            if (record == null) {
+                println("    ASSERT FAIL [requestMethod]: no request at index $index (${records.size} recorded)")
+                return AssertResult.FAIL
+            }
+            if (!record.method.equals(expected, ignoreCase = true)) {
+                println("    ASSERT FAIL [requestMethod]: request $index expected $expected, got ${record.method}")
+                return AssertResult.FAIL
+            }
+            return AssertResult.PASS
+        }
+
+        "errorMessage" -> {
+            val expected = a.expected.asString()
+            val err = result.error
+            if (err == null) {
+                println("    ASSERT FAIL [errorMessage]: expected an error containing \"$expected\", got no error")
+                return AssertResult.FAIL
+            }
+            if (expected !in (err.message ?: "")) {
+                println("    ASSERT FAIL [errorMessage]: expected the message to contain \"$expected\", got \"${err.message}\"")
+                return AssertResult.FAIL
+            }
+            return AssertResult.PASS
+        }
+
+        "errorMessageAbsent" -> {
+            val forbidden = a.expected.asString()
+            val err = result.error
+            if (err == null) {
+                println("    ASSERT FAIL [errorMessageAbsent]: expected an error, got none")
+                return AssertResult.FAIL
+            }
+            if (renderings(err).any { forbidden in it }) {
+                println("    ASSERT FAIL [errorMessageAbsent]: the error's rendering contains \"$forbidden\"")
+                return AssertResult.FAIL
+            }
+            return AssertResult.PASS
+        }
+
         else -> {
             println("    ASSERT SKIP [${ a.type }]: unsupported assertion type")
             return AssertResult.SKIP
@@ -1279,6 +1382,11 @@ fun checkAssertion(
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+/** Every way an error renders: message, toString, hint and stack trace, down its cause chain. */
+private fun renderings(err: Throwable): List<String> = generateSequence(err) { it.cause }.take(16).flatMap { e ->
+    sequenceOf(e.message.orEmpty(), e.toString(), (e as? FizzyException)?.hint.orEmpty(), e.stackTraceToString())
+}.toList()
 
 /** Every member written, defaults included, so a path to one is never missing for that reason. */
 private val resultJson = Json { encodeDefaults = true }
