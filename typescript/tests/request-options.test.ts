@@ -908,3 +908,84 @@ describe("cancellation through a chain of same-origin redirects", () => {
     expect(c.held()!.signal.aborted).toBe(true);
   });
 });
+
+describe("a relative next link on a response with no url, after the path moved", () => {
+  // The same scenario over two transports: one builds its responses
+  // (Response.json, empty url), one answers as fetch does (url = the URL
+  // the request was sent to). Every request and every continuation must be
+  // the same over both.
+  type Routes = Record<string, () => Response>;
+  function transport(routes: Routes, built: boolean) {
+    const sent: string[] = [];
+    const fetch = async (request: Request) => {
+      sent.push(request.url);
+      const url = new URL(request.url);
+      const route = routes[url.pathname + url.search];
+      const response = route ? route() : Response.json({ error: "unrouted" }, { status: 404 });
+      expect(response.url).toBe("");
+      if (!built) Object.defineProperty(response, "url", { value: request.url });
+      return response;
+    };
+    return { sent, fetch };
+  }
+  const moved = "/replica/catalog/boards.json";
+  const redirected: Routes = {
+    "/999/boards.json": () => new Response(null, { status: 302, headers: { Location: moved } }),
+    [moved]: () => Response.json([board(1)], { headers: { Link: '<?page=2>; rel="next"' } }),
+    [`${moved}?page=2`]: () => Response.json([board(2)]),
+  };
+  const configured: Routes = {
+    "/999/moved/boards.json": () => Response.json([board(1)], { headers: { Link: '<?page=2>; rel="next"' } }),
+    "/999/moved/boards.json?page=2": () => Response.json([board(2)]),
+  };
+  const moveOnce: RequestOptions = {
+    // Only the first request (no query): page two must find the moved path
+    // on its own, from the URL the first page was actually sent to.
+    configure: (request) => new URL(request.url).pathname === "/999/boards.json" && !new URL(request.url).search
+      ? new Request(request.url.replace("/999/boards.json", "/999/moved/boards.json"), { headers: request.headers })
+      : undefined,
+  };
+
+  for (const built of [true, false]) {
+    const kind = built ? "built by the transport" : "carrying the URL it answered";
+    it(`a walk follows it from where a redirect moved the first page (${kind})`, async () => {
+      const t = transport(redirected, built);
+      const client = createFizzyClient({ accessToken: "t", baseUrl: BASE_URL, fetch: t.fetch, enableRetry: false });
+      expect((await client.boards.list()).map((b) => b.id)).toEqual(["1", "2"]);
+      expect(t.sent).toEqual([`${BASE_URL}/boards.json`, `${ORIGIN}${moved}`, `${ORIGIN}${moved}?page=2`]);
+    });
+
+    it(`a walk follows it from where configure moved the first page (${kind})`, async () => {
+      const t = transport(configured, built);
+      const client = createFizzyClient({ accessToken: "t", baseUrl: BASE_URL, fetch: t.fetch, enableRetry: false });
+      expect((await client.boards.list(undefined, moveOnce)).map((b) => b.id)).toEqual(["1", "2"]);
+      expect(t.sent).toEqual([`${BASE_URL}/moved/boards.json`, `${BASE_URL}/moved/boards.json?page=2`]);
+    });
+
+    it(`a page read returns the continuation where a redirect moved it (${kind})`, async () => {
+      const t = transport(redirected, built);
+      const client = createFizzyClient({ accessToken: "t", baseUrl: BASE_URL, fetch: t.fetch, enableRetry: false });
+      const page = await client.boards.listPage();
+      expect(page.next).toBe(`${ORIGIN}${moved}?page=2`);
+    });
+
+    it(`a page read returns the continuation where configure moved it (${kind})`, async () => {
+      const t = transport(configured, built);
+      const client = createFizzyClient({ accessToken: "t", baseUrl: BASE_URL, fetch: t.fetch, enableRetry: false });
+      const page = await client.boards.listPage(undefined, moveOnce);
+      expect(page.next).toBe(`${BASE_URL}/moved/boards.json?page=2`);
+    });
+
+    it(`a continuation read returns the next continuation where a redirect moved it (${kind})`, async () => {
+      const t = transport({
+        "/999/boards.json?page=2": () => new Response(null, { status: 302, headers: { Location: `${moved}?page=2` } }),
+        [`${moved}?page=2`]: () => Response.json([board(2)], { headers: { Link: '<?page=3>; rel="next"' } }),
+      }, built);
+      const client = createFizzyClient({ accessToken: "t", baseUrl: BASE_URL, fetch: t.fetch, enableRetry: false });
+      const page = await client.boards.listPage({ continuation: `${BASE_URL}/boards.json?page=2` });
+      expect(page.items.map((b) => b.id)).toEqual(["2"]);
+      expect(page.next).toBe(`${ORIGIN}${moved}?page=3`);
+    });
+  }
+});
+

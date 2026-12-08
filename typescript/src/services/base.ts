@@ -123,9 +123,14 @@ async function firstRequestPath<T>(fn: (init: PageRequestInit) => Promise<FetchR
 
 /**
  * A Request constructor for openapi-fetch that records the URL of the request
- * it builds, before any middleware runs: a response a middleware or a custom
- * transport synthesizes (new Response(...), Response.json(...)) has an empty
- * url, so a relative next link resolves against this instead.
+ * it builds, before any middleware runs. A last resort only: a response that
+ * went through a client createFizzyClient built carries the URL its request
+ * was actually sent to (redirect.ts answeredFrom), even when a custom
+ * transport built it without one. What still arrives with an empty url went
+ * through no SDK transport: a service over a bare openapi-fetch client, or a
+ * client middleware answering in place of sending. Such a response may have
+ * been redirected or moved where the SDK cannot see, so this is the best
+ * guess left.
  */
 function requestUrlRecorder(): { Request: typeof Request; url: () => string | undefined } {
   let recorded: string | undefined;
@@ -273,8 +278,8 @@ export abstract class BaseService {
   ): Promise<ListResult<T>> {
     requestOptions = snapshotRequestOptions(requestOptions);
     this.refuseUnappliedOptions(requestOptions);
-    // The URL the first page was requested at: a relative next link on a
-    // response with no url resolves against it.
+    // The URL the first page was built for: the last resort for a response
+    // with no url (see requestUrlRecorder).
     const firstRequest = requestUrlRecorder();
     const start = performance.now();
     let result: OperationResult = { durationMs: 0 };
@@ -373,9 +378,8 @@ export abstract class BaseService {
     } else if (required) {
       requireQueryParams(required);
     }
-    // The URL the request was built for, recorded as openapi-fetch constructs
-    // it, before any middleware runs: a response a middleware synthesizes
-    // (new Response(...), even in place of sending) has an empty url.
+    // The URL the request was built for: the last resort for a response with
+    // no url (see requestUrlRecorder).
     const requested = requestUrlRecorder();
     const init: PageRequestInit & RequestCallInit = {
       ...requestCallInit(requestOptions),
@@ -400,9 +404,9 @@ export abstract class BaseService {
         throw fizzyError;
       }
 
-      // A relative next link resolves against the URL the response answered;
-      // a synthesized response with no URL falls back to the URL the request
-      // was built for.
+      // A relative next link resolves against the URL the response answered,
+      // which the SDK's transport boundary gives a response built without
+      // one; only a response no SDK transport saw falls back.
       const answeredUrl = response.url || requested.url() || target?.href || "";
       // The next link must stay on the request's origin, which for every page
       // read is the configured base URL's (a continuation is checked against
@@ -459,8 +463,9 @@ export abstract class BaseService {
     const allItems = [...firstPageItems];
     let response = initialResponse;
     // The URL the current page was requested at. A relative next link resolves
-    // against the URL the response answered, or, on a response with none (one
-    // a custom transport built itself), against this, as a page read does.
+    // against the URL the response answered (which the SDK's transport
+    // boundary gives a response built without one), and against this only
+    // when no SDK transport saw the response, as a page read does.
     let requestedUrl = firstRequestedUrl ?? "";
     // Links are checked against the configured origin: fetch follows
     // redirects, so the first page's answered URL can be foreign and must not
