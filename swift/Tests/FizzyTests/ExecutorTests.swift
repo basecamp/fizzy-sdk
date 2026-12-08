@@ -237,6 +237,31 @@ struct ExecutorTests {
         #expect(app.requests.allSatisfy { $0.header("X-Request-Tag") == "tag" && $0.operation.operation == "ListBoards" })
     }
 
+    /// The whole operation record an app executor sees, every field.
+    static func record(_ request: ExecutorRequest) -> String { String(describing: request.operation) }
+
+    @Test func continuationAndWalkPagesNameTheFirstPagesOperation() async throws {
+        let next: @Sendable (Int) -> [String: String] = { page in ["Link": "<https://fizzy.do/999/boards.json?page=\(page)>; rel=\"next\""] }
+        let app = AppExecutor { n, _ in
+            switch n {
+            case 1: Self.ok(Self.boardList, headers: next(2))
+            case 3: Self.ok(Self.boardList, headers: next(2))
+            case 4: Self.ok(Self.boardList, headers: next(3))
+            default: Self.ok(Self.boardList)
+            }
+        }
+        let boards = try Self.client(app).boards
+        let first = try await boards.listPage(accountId: "999")
+        _ = try await boards.listPage(accountId: "999", continuation: first.next)
+        let walked = try await boards.list(accountId: "999")
+        #expect(walked.count == 3)
+        #expect(app.requests.map { $0.url.query } == [nil, "page=2", nil, "page=2", "page=3"])
+        let page1 = Self.record(app.requests[0])
+        #expect(app.requests[0].operation.service == "Boards")
+        #expect(app.requests[0].operation.operation == "ListBoards")
+        #expect(app.requests.map(Self.record) == Array(repeating: page1, count: 5))
+    }
+
     @Test func aWalksNextLinkOffTheOriginIsStillRefused() async throws {
         let app = AppExecutor { _, _ in
             Self.ok(Self.boardList, headers: ["Link": "<https://evil.example/999/boards.json?page=2>; rel=\"next\""])
