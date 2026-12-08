@@ -913,3 +913,43 @@ describe("PR review: a local answer honours the request's own signal", () => {
     expect((error as Error).name).toBe("AbortError");
   });
 });
+
+describe("PR review: a cache-only miss survives a middleware that copies the response", () => {
+  const copies: Array<[string, (r: Response) => Response]> = [
+    ["clone()", (r) => r.clone()],
+    ["new Response(body, response)", (r) => new Response(r.body, r)],
+  ];
+  for (const [how, copy] of copies) {
+    it(`the store's local miss is cache_miss, not retryable, sent nowhere, under a middleware's ${how}`, async () => {
+      const t = scripted([]);
+      const c = client(t.fetch, { enableCache: true, enableRetry: true });
+      c.use({ onResponse: ({ response }) => copy(response) });
+      const error = await failure(c.boards.get(1, cacheOnly)) as FizzyError;
+      expect(error.code).toBe("cache_miss");
+      expect(error.retryable).toBe(false);
+      expect(t.seen).toHaveLength(0);
+    });
+
+    it(`a 504 answering only-if-cached is cache_miss, sent once, under a middleware's ${how}`, async () => {
+      const t = scripted([new Response(null, { status: 504 }), json(board(1))]);
+      const c = client(t.fetch, { enableRetry: true });
+      c.use({ onResponse: ({ response }) => copy(response) });
+      const error = await failure(c.boards.get(1, cacheOnly)) as FizzyError;
+      expect(error.code).toBe("cache_miss");
+      expect(error.retryable).toBe(false);
+      expect(t.seen).toHaveLength(1);
+    });
+  }
+
+  it("a 504 to a default read is a retryable api_error, even carrying the SDK's miss header from the wire", async () => {
+    const forged = () => new Response(null, { status: 504, headers: { "X-Fizzy-Cache-Miss": "only-if-cached" } });
+    for (const extra of [{}, { enableCache: true }]) {
+      const t = scripted([forged()]);
+      const c = client(t.fetch, extra);
+      c.use({ onResponse: ({ response }) => response.clone() });
+      const error = await failure(c.boards.get(1)) as FizzyError;
+      expect(error.code).toBe("api_error");
+      expect(error.retryable).toBe(true);
+    }
+  });
+});

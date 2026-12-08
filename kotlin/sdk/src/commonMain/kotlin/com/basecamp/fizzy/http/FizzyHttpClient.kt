@@ -3,6 +3,7 @@ package com.basecamp.fizzy.http
 import com.basecamp.fizzy.*
 import com.basecamp.fizzy.generated.Metadata
 import io.ktor.client.*
+import io.ktor.client.call.save
 import io.ktor.client.request.*
 import io.ktor.client.statement.*
 import io.ktor.http.*
@@ -109,7 +110,11 @@ internal class FizzyHttpClient(
         return followOnOrigin(method, url) { target ->
             val firstHop = hop++ == 0
             try {
-                httpClient.request(target) {
+                // Streamed, so the status is seen before the body is read: a
+                // refusal evicts the entry even when its body then fails to
+                // arrive and settle never runs (basecamp-sdk SPEC §17). The
+                // body is then buffered as request() buffers it.
+                httpClient.prepareRequest(target) {
                     this.method = method
                     authenticate(this)
                     // Keyed on what the strategy set, so the store's validator is
@@ -140,6 +145,11 @@ internal class FizzyHttpClient(
                         cacheControlFor(requestOptions.cachePolicy)?.let { header(HttpHeaders.CacheControl, it) }
                     }
                     applyRequestOptions(this, requestOptions)
+                }.execute { response ->
+                    if (store != null && response.status.value in ETagCache.EVICTING_STATUSES) {
+                        store.key?.let { store.cache.remove(it) }
+                    }
+                    response.call.save().response
                 }
             } catch (e: ResponseException) {
                 // External HttpClient with expectSuccess=true throws on non-2xx.

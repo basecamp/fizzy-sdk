@@ -59,14 +59,23 @@ const EXIT_CODES: Record<ErrorCode, number> = {
 };
 
 /**
- * 504s that answered a request carrying `Cache-Control: only-if-cached`,
- * marked where the request goes out, from the headers actually sent (after
- * the caller's headers and `configure`): RFC 9111's "nothing stored"
- * answer, which maps to `cache_miss` and is never retried. Only a Response
- * the SDK made for that one call is ever marked (see {@link noteCacheDirective}),
- * so a mark cannot outlive its call or leak into another one.
+ * The header that marks a 504 answering a request carrying
+ * `Cache-Control: only-if-cached`: RFC 9111's "nothing stored" answer, which
+ * maps to `cache_miss` and is never retried. It is set where the request goes
+ * out, from the headers actually sent (after the caller's headers and
+ * `configure`), on a Response the SDK made for that one call (see
+ * {@link noteCacheDirective}), and removed there from every other 504, so the
+ * wire cannot set it.
+ *
+ * A header rather than the Response object's identity (basecamp-sdk keeps a
+ * WeakSet of Responses): the classification is read after the app's client
+ * middleware, which may hand on a copy (`response.clone()`,
+ * `new Response(response.body, response)`). A copy keeps status and headers,
+ * as the walk's Link and the retry's Retry-After already rely on; it keeps
+ * no identity. A middleware that builds a new Response without the headers
+ * gives up the mark with them.
  */
-const onlyIfCachedResponses = new WeakSet<Response>();
+export const CACHE_MISS_HEADER = "X-Fizzy-Cache-Miss";
 
 /** True when `headers` carries the `only-if-cached` request directive. */
 export function carriesOnlyIfCached(headers: Headers): boolean {
@@ -87,15 +96,16 @@ export function carriesOnlyIfCached(headers: Headers): boolean {
  * `new Response(null, { status: 504 })`, a replayed answer), overlapping ones
  * too. So a 504 answering only-if-cached is replaced by a copy made for this
  * call alone, and that copy is marked; a 504 answering any other request that
- * an earlier call left marked is replaced by an unmarked copy. Every other
+ * carries the mark (from the wire, or an earlier call) is replaced by an unmarked copy. Every other
  * response passes through as it is.
  */
 export function noteCacheDirective(sent: Headers, response: Response): Response {
   if (response.status !== 504) return response;
   const cacheOnly = carriesOnlyIfCached(sent);
-  if (!cacheOnly && !onlyIfCachedResponses.has(response)) return response;
+  if (!cacheOnly && !response.headers.has(CACHE_MISS_HEADER)) return response;
   const own = copyForThisCall(response);
-  if (cacheOnly) onlyIfCachedResponses.add(own);
+  if (cacheOnly) own.headers.set(CACHE_MISS_HEADER, "only-if-cached");
+  else own.headers.delete(CACHE_MISS_HEADER);
   return own;
 }
 
@@ -119,7 +129,7 @@ function copyForThisCall(response: Response): Response {
 
 /** A 504 answering an only-if-cached request: a cache miss, never retried. */
 export function isOnlyIfCachedMiss(response: Response): boolean {
-  return response.status === 504 && onlyIfCachedResponses.has(response);
+  return response.status === 504 && response.headers.has(CACHE_MISS_HEADER);
 }
 
 /**
@@ -285,7 +295,7 @@ export async function errorFromResponse(
       // A 504 answering only-if-cached is RFC 9111's "nothing stored", not a
       // gateway failure: the request asked not to reach the origin, so a
       // resend cannot change the answer.
-      if (onlyIfCachedResponses.has(response)) {
+      if (isOnlyIfCachedMiss(response)) {
         return new FizzyError("cache_miss", message, {
           httpStatus,
           retryable: false,

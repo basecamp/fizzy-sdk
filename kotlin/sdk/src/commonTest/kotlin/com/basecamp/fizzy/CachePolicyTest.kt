@@ -17,6 +17,9 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.encodedPath
 import io.ktor.http.headersOf
 import io.ktor.util.AttributeKey
+import io.ktor.utils.io.ByteChannel
+import io.ktor.utils.io.cancel
+import kotlinx.io.IOException
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.test.runTest
@@ -24,6 +27,7 @@ import kotlin.coroutines.cancellation.CancellationException
 import kotlin.test.assertIs
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFails
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
@@ -374,6 +378,36 @@ class CachePolicyTest {
             gone = true
             assertFailsWith<FizzyException> { account.boards.get("1") }
             assertFailsWith<FizzyException.CacheMiss>("after $code") { account.boards.get("1", requestOptions = cacheOnly) }
+        }
+    }
+
+    @Test
+    fun anEntryIsRemovedOn401403404And410WhoseBodyFailsToArrive() = runTest {
+        for (code in listOf(401, 403, 404, 410)) {
+            val seen = Seen()
+            var gone = false
+            val account = FizzyClient(
+                BearerAuth(StaticTokenProvider("token-a")),
+                FizzyConfig(baseUrl = base, enableCache = true, enableRetry = false),
+                NoopHooks,
+                MockEngine { request ->
+                    seen.requests += request
+                    if (gone) {
+                        // The status and headers arrive; the body stream then fails.
+                        val cut = ByteChannel(autoFlush = true).apply { cancel(IOException("connection reset")) }
+                        respond(cut, HttpStatusCode.fromValue(code), headersOf(HttpHeaders.ContentType, "application/json"))
+                    } else {
+                        respond(board(1), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType to listOf("application/json"), HttpHeaders.ETag to listOf("\"v1\"")))
+                    }
+                },
+                null,
+            ).forAccount("999")
+            account.boards.get("1")
+            gone = true
+            assertFails { account.boards.get("1") }
+            val sent = seen.requests.size
+            assertFailsWith<FizzyException.CacheMiss>("after $code") { account.boards.get("1", requestOptions = cacheOnly) }
+            assertEquals(sent, seen.requests.size)
         }
     }
 
