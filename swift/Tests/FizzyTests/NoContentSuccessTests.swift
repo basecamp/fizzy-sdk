@@ -3,7 +3,8 @@ import Foundation
 import FoundationNetworking
 #endif
 import Testing
-@testable import Fizzy
+import Fizzy
+@testable import FizzySDKCore
 @testable import FizzyGenerator
 
 // x-fizzy-no-content-success (spec/fizzy-traits.smithy): an operation that may

@@ -104,7 +104,7 @@ export interface FizzyClient extends RawClient {
    * offline: the kind, the generated operation and its params, or why it
    * addresses nothing this client can read. Bound to the origin and account
    * this client sends its requests to, which is the base URL's origin and its
-   * account path segment (`https://fizzy.do/123`). Throws a `usage`
+   * account path segment (`https://app.fizzy.do/123`). Throws a `usage`
    * FizzyError only for a malformed `origins` entry.
    */
   resolveUrl(url: string, options?: ResolveUrlOptions): ResolvedUrl;
