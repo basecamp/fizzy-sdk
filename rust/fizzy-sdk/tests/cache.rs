@@ -386,11 +386,12 @@ fn file_cache_writes_owner_only_files_and_directories() {
     let directory = temp_cache_dir("modes");
     std::fs::create_dir_all(&directory).unwrap();
     std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let cache = FileCache::new(directory.join("nested"));
+    // "missing" is made on the way to the cache directory and never holds a file itself.
+    let cache = FileCache::new(directory.join("missing").join("nested"));
     cache.set("k", CachedResponse::new("\"v1\"", "[]"));
 
     let mut seen = 0;
-    let mut stack = vec![directory.join("nested")];
+    let mut stack = vec![directory.join("missing")];
     while let Some(dir) = stack.pop() {
         assert_eq!(mode(&dir), 0o700, "{}", dir.display());
         for entry in std::fs::read_dir(&dir).unwrap() {
@@ -411,7 +412,7 @@ fn file_cache_writes_owner_only_files_and_directories() {
     assert!(seen >= 2, "expected a body and the etags file, saw {seen}");
 
     // A directory that already existed with wider permissions is narrowed on the next write.
-    let responses = std::fs::read_dir(directory.join("nested"))
+    let responses = std::fs::read_dir(directory.join("missing").join("nested"))
         .unwrap()
         .map(|e| e.unwrap().path())
         .find(|p| p.is_dir())

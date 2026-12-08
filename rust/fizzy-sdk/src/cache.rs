@@ -195,7 +195,16 @@ impl FileCache {
 
     /// Writes an entry; the caller holds the lock.
     fn write(&self, key: &str, response: CachedResponse) {
-        write_private(&self.body_path(key), &response.body);
+        let mut etags = self.etags();
+        if !write_private(&self.body_path(key), &response.body) {
+            // The old body may still be on disk: recording the new validator would let a
+            // 304 answer it as current, so the entry is dropped and the next read goes
+            // out unconditionally.
+            if etags.remove(key).is_some() {
+                self.write_etags(&etags);
+            }
+            return;
+        }
         if response.link.is_none() && response.total_count.is_none() {
             let _ = fs::remove_file(self.headers_path(key));
         } else if let Ok(json) = serde_json::to_vec(&StoredHeaders {
@@ -205,7 +214,6 @@ impl FileCache {
         }) {
             write_private(&self.headers_path(key), &json);
         }
-        let mut etags = self.etags();
         etags.insert(key.to_string(), response.etag);
         self.write_etags(&etags);
     }
@@ -283,32 +291,49 @@ impl ResponseCache for FileCache {
     }
 }
 
-fn write_private(path: &Path, bytes: &[u8]) {
+/// Writes `bytes` to `path` through a temporary file, reporting whether `path` now holds them.
+fn write_private(path: &Path, bytes: &[u8]) -> bool {
     // A temporary name of its own per write: a body and its headers file share a stem, and
     // other clients may write the same directory without this process's lock.
     static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let Some(parent) = path.parent() else { return };
+    let Some(parent) = path.parent() else {
+        return false;
+    };
     if create_private_dir_all(parent).is_err() {
-        return;
+        return false;
     }
     let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
-        return;
+        return false;
     };
-    let temporary = path.with_file_name(format!(
-        "{name}.{}.{}.tmp",
-        std::process::id(),
-        WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
     // The file is created owner-only, so no other user can open it in the window between
-    // its creation and the write, as they could when it was restricted after the write.
-    if write_new_private(&temporary, bytes).is_ok() {
-        restrict_directory(parent);
-        if fs::rename(&temporary, path).is_err() {
-            let _ = fs::remove_file(&temporary);
+    // its creation and the write, as they could when it was restricted after the write. A
+    // name already taken (a crashed writer's leftover under a reused pid) is not ours to
+    // remove: take the next one.
+    for _ in 0..8 {
+        let temporary = path.with_file_name(format!(
+            "{name}.{}.{}.tmp",
+            std::process::id(),
+            WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        match create_new_private(&temporary) {
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(_) => return false,
+            Ok(mut file) => {
+                use std::io::Write;
+                let written = file.write_all(bytes).is_ok();
+                drop(file);
+                if written {
+                    restrict_directory(parent);
+                    if fs::rename(&temporary, path).is_ok() {
+                        return true;
+                    }
+                }
+                let _ = fs::remove_file(&temporary);
+                return false;
+            }
         }
-    } else {
-        let _ = fs::remove_file(&temporary);
     }
+    false
 }
 
 /// Creates `directory` and any missing parents owner-only (0700 on Unix) from the start.
@@ -326,27 +351,31 @@ fn create_private_dir_all(directory: &Path) -> std::io::Result<()> {
     fs::create_dir_all(directory)
 }
 
-/// Creates `path`, which must not exist yet, owner-only (0600 on Unix) and writes `bytes`.
+/// Creates `path`, which must not exist yet, owner-only (0600 on Unix). The mode is set
+/// again on the open file, since a umask such as 0400 masks the creation mode below what
+/// the owner needs to read the entry back.
 #[cfg(unix)]
-fn write_new_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut file = fs::OpenOptions::new()
+fn create_new_private(path: &Path) -> std::io::Result<fs::File> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
         .open(path)?;
-    file.write_all(bytes)
+    if let Err(error) = file.set_permissions(fs::Permissions::from_mode(0o600)) {
+        drop(file);
+        let _ = fs::remove_file(path);
+        return Err(error);
+    }
+    Ok(file)
 }
 
 #[cfg(not(unix))]
-fn write_new_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    let mut file = fs::OpenOptions::new()
+fn create_new_private(path: &Path) -> std::io::Result<fs::File> {
+    fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(path)?;
-    file.write_all(bytes)
+        .open(path)
 }
 
 /// Narrows a directory that already existed, perhaps made by an older version, to owner-only.
