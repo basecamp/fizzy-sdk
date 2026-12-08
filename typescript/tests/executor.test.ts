@@ -22,6 +22,7 @@ import {
 import { BoardsService } from "../src/generated/services/boards.js";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
+import { getEventListeners } from "node:events";
 
 // A full collection on demand: cancellation tests collect garbage mid-send.
 setFlagsFromString("--expose-gc");
@@ -944,12 +945,25 @@ describe("a call's signal reaches the executor, whichever client made the call",
   }
 });
 
-describe("the default executor on a runtime without AbortSignal.any (Node 20.0 to 20.2)", () => {
+describe("the default executor joining a call's signal with its timeout", () => {
   beforeAll(() => server.listen({ onUnhandledRequest: "error" }));
   afterEach(() => server.resetHandlers());
   afterAll(() => server.close());
 
-  it("sends a raw call, which always carries its native Request's signal", async () => {
+  it("leaves no listener on a generated call's reused signal after each send, where the runtime has AbortSignal.any", async () => {
+    server.use(http.get(`${BASE_URL}/boards/1`, () => HttpResponse.json({ id: "1" })));
+    const client = createFizzyClient({ baseUrl: BASE_URL, executor: defaultExecutor({ accessToken: "t", baseUrl: BASE_URL }) });
+    const signal = new AbortController().signal;
+    const baseline = getEventListeners(signal, "abort").length;
+    for (let i = 0; i < 12; i++) {
+      await client.boards.get("1", { signal });
+    }
+    // The Requests that carried the signal hold listeners until collected.
+    await collectGarbage();
+    expect(getEventListeners(signal, "abort").length).toBeLessThanOrEqual(baseline + 1);
+  });
+
+  it("sends a raw call on a runtime without AbortSignal.any (Node 20.0 to 20.2), though every raw call carries its native Request's signal", async () => {
     let n = 0;
     server.use(http.get(`${BASE_URL}/boards/1`, () => { n++; return HttpResponse.json({ id: "1" }); }));
     const client = createFizzyClient({ baseUrl: BASE_URL, executor: defaultExecutor({ accessToken: "t", baseUrl: BASE_URL }) });

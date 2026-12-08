@@ -427,9 +427,15 @@ export function defaultExecutor(options: DefaultExecutorOptions = {}): RequestEx
     const skipAuth = request.skipAuth === true;
     const timeout = AbortSignal.timeout(requestTimeoutMs);
     // Every call has a signal now (a raw call's comes from its native
-    // Request), so this runs on every send: eitherAborts, not AbortSignal.any,
-    // which Node 20.0 to 20.2 lack.
-    const signal = request.signal ? eitherAborts(request.signal, timeout) : timeout;
+    // Request), so this runs on every send. AbortSignal.any where the runtime
+    // has it: it holds the caller's signal weakly, where a listener would stay
+    // on a reused signal after the send. Node 20.0 to 20.2 lack it, and get
+    // eitherAborts.
+    const signal = request.signal
+      ? typeof AbortSignal.any === "function"
+        ? AbortSignal.any([request.signal, timeout])
+        : eitherAborts(request.signal, timeout)
+      : timeout;
 
     const attempt = async (): Promise<Response> => {
       const headers = new Headers(request.headers);
