@@ -312,20 +312,46 @@ describe("developmentHttpHosts: MagicLinkFlow", () => {
   });
 
   it("refuses a listed http base without the option, an unlisted host, a subdomain and a malformed entry", async () => {
+    const refusal = (build: () => unknown) => {
+      try {
+        build();
+      } catch (e) {
+        return e;
+      }
+      return undefined;
+    };
     for (const options of [
       { baseUrl: DEV_ORIGIN },
       { baseUrl: "http://evil.example.com", developmentHttpHosts: [DEV_HOST] },
       { baseUrl: STORAGE_ORIGIN, developmentHttpHosts: [DEV_HOST] },
     ]) {
-      const error = await new MagicLinkFlow(options).createSession("ada@example.com").catch((e: unknown) => e);
+      // Refused by the constructor, before any step: no flow exists to send anything.
+      const error = refusal(() => new MagicLinkFlow(options));
       expect(error).toBeInstanceOf(FizzyError);
       expect((error as FizzyError).code).toBe("usage");
       expect((error as FizzyError).message).toMatch(/HTTPS/);
+      expect(refusal(() => MagicLinkFlow.resume("pend", options))).toBeInstanceOf(FizzyError);
     }
-    const malformed = await new MagicLinkFlow({ baseUrl: DEV_ORIGIN, developmentHttpHosts: [`http://${DEV_HOST}`] })
-      .createSession("ada@example.com").catch((e: unknown) => e);
-    expect((malformed as FizzyError).code).toBe("usage");
-    expect((malformed as FizzyError).message).toMatch(/development HTTP host/);
+    // An https base with a malformed entry still fails construction.
+    for (const baseUrl of [DEV_ORIGIN, "https://fizzy.do"]) {
+      const malformed = refusal(() => new MagicLinkFlow({ baseUrl, developmentHttpHosts: [`http://${DEV_HOST}`] }));
+      expect((malformed as FizzyError).code).toBe("usage");
+      expect((malformed as FizzyError).message).toMatch(/development HTTP host/);
+    }
+  });
+
+  it("keeps its own copy of the options", async () => {
+    const urls: string[] = [];
+    const sdk = defaultExecutor({
+      accessToken: "unused", baseUrl: DEV_ORIGIN, developmentHttpHosts: [DEV_HOST],
+      fetch: async (r) => { urls.push(r.url); return HttpResponse.json({ pending_authentication_token: "pend" }, { status: 201 }); },
+    });
+    const options = { baseUrl: DEV_ORIGIN, developmentHttpHosts: [DEV_HOST], executor: sdk };
+    const flow = new MagicLinkFlow(options);
+    options.baseUrl = "http://evil.example.com";
+    options.developmentHttpHosts.push("evil.example.com");
+    await flow.createSession("ada@example.com");
+    expect(urls).toEqual([`${DEV_ORIGIN}/session.json`]);
   });
 
   it("passes the option to the client it builds over an app executor", async () => {

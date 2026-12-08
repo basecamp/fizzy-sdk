@@ -282,9 +282,15 @@ const DEFAULT_USER_AGENT = `fizzy-sdk-ts/${VERSION} (api:${API_VERSION})`;
  * segment removed; the default base URL when none was configured.
  */
 function accountRoot(baseUrl: string | undefined, accountId: string | undefined): string {
-  const root = (baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, "");
+  if (baseUrl === undefined) return DEFAULT_BASE_URL;
+  // Only the path is ever trimmed, so the origin the client was built on is
+  // the origin the scoped client keeps.
+  const url = new URL(baseUrl);
+  let path = url.pathname;
+  while (path.endsWith("/")) path = path.slice(0, -1);
   const suffix = accountId ? `/${accountId}` : undefined;
-  return suffix !== undefined && baseUrl !== undefined && root.endsWith(suffix) ? root.slice(0, -suffix.length) : root;
+  if (suffix !== undefined && path.endsWith(suffix)) path = path.slice(0, -suffix.length);
+  return `${url.origin}${path}`;
 }
 
 export function createFizzyClient(options: FizzyClientOptions): FizzyClient {

@@ -1015,9 +1015,18 @@ describe("client integration", () => {
       fetch,
     });
     await scoped.forAccount("456").boards.list();
+    // An account id that spells the host is trimmed from the path alone.
+    const hostLike = createFizzyClient({
+      accessToken: "token",
+      accountId: "localhost",
+      baseUrl: "http://localhost",
+      fetch,
+    });
+    await hostLike.forAccount("789").boards.list();
     expect(seen).toEqual([
       "http://fizzy.10.0.1.1.nip.io:3006/123/boards.json",
       "http://fizzy.10.0.1.1.nip.io:3006/456/boards.json",
+      "http://localhost/789/boards.json",
     ]);
   });
 

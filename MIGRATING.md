@@ -142,8 +142,9 @@ longer fails to decode, and its number can be passed back.
 | Rust | `ActivityEventable::number` | `Option<i32>` | `Option<i64>` |
 | Rust | every `card_number` parameter of the cards, comments, reactions and steps services | `i32` | `i64` |
 
-The service parameters already took 64 bits in Go (a string), Kotlin (`Long`) and Swift
-(`Int`), so a number read off a card now passes straight back without a conversion.
+The service parameters already took 64 bits in Kotlin (`Long`) and Swift (`Int`), so a
+number read off a card now passes straight back there without a conversion; Go's take a
+string, as before (`strconv.FormatInt(card.Number, 10)`).
 Code storing one in a 32-bit variable needs widening (`int64(x)`, `x.toLong()`,
 `Int(x)`, `i64::from(x)`); a literal needs no change. Ruby's `Integer` was already wide
 enough, and TypeScript's `number` holds every card number below 2^53 exactly.
@@ -180,6 +181,10 @@ Two behaviour changes come with it:
   whatever `baseUrl` it was made with, so a client on a self-hosted or development
   Fizzy sent its token to the hosted one. It now keeps the configured server, with the
   new account in place of the old one.
+- **TypeScript.** `new MagicLinkFlow(options)` and `MagicLinkFlow.resume` now refuse an
+  `http` base URL that is neither localhost nor listed, and a malformed development host,
+  with `usage` when called, where the refusal used to come from the first step. The flow
+  keeps its own copy of the options, so changing the object afterwards changes nothing.
 
 ## Every SDK: optional request booleans send `false`
 
