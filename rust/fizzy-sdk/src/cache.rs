@@ -288,7 +288,7 @@ fn write_private(path: &Path, bytes: &[u8]) {
     // other clients may write the same directory without this process's lock.
     static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let Some(parent) = path.parent() else { return };
-    if fs::create_dir_all(parent).is_err() {
+    if create_private_dir_all(parent).is_err() {
         return;
     }
     let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
@@ -299,8 +299,10 @@ fn write_private(path: &Path, bytes: &[u8]) {
         std::process::id(),
         WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
-    if fs::write(&temporary, bytes).is_ok() {
-        restrict_permissions(parent, &temporary);
+    // The file is created owner-only, so no other user can open it in the window between
+    // its creation and the write, as they could when it was restricted after the write.
+    if write_new_private(&temporary, bytes).is_ok() {
+        restrict_directory(parent);
         if fs::rename(&temporary, path).is_err() {
             let _ = fs::remove_file(&temporary);
         }
@@ -309,15 +311,53 @@ fn write_private(path: &Path, bytes: &[u8]) {
     }
 }
 
+/// Creates `directory` and any missing parents owner-only (0700 on Unix) from the start.
 #[cfg(unix)]
-fn restrict_permissions(directory: &Path, file: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    let _ = fs::set_permissions(directory, fs::Permissions::from_mode(0o700));
-    let _ = fs::set_permissions(file, fs::Permissions::from_mode(0o600));
+fn create_private_dir_all(directory: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(directory)
 }
 
 #[cfg(not(unix))]
-fn restrict_permissions(_directory: &Path, _file: &Path) {}
+fn create_private_dir_all(directory: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(directory)
+}
+
+/// Creates `path`, which must not exist yet, owner-only (0600 on Unix) and writes `bytes`.
+#[cfg(unix)]
+fn write_new_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?;
+    file.write_all(bytes)
+}
+
+#[cfg(not(unix))]
+fn write_new_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    file.write_all(bytes)
+}
+
+/// Narrows a directory that already existed, perhaps made by an older version, to owner-only.
+#[cfg(unix)]
+fn restrict_directory(directory: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = fs::set_permissions(directory, fs::Permissions::from_mode(0o700));
+}
+
+#[cfg(not(unix))]
+fn restrict_directory(_directory: &Path) {}
 
 /// The key a URL is cached under. The credentials are folded in so one person's cached
 /// reads are never answered to another.
