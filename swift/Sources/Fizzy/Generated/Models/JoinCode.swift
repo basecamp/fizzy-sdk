@@ -5,15 +5,15 @@ public struct JoinCode: Codable, Sendable {
     public let code: String
     public let url: String
     public var active: Bool?
-    public var usageCount: Int32?
-    public var usageLimit: Int32?
+    public var usageCount: Int?
+    public var usageLimit: Int?
 
     public init(
         code: String,
         url: String,
         active: Bool? = nil,
-        usageCount: Int32? = nil,
-        usageLimit: Int32? = nil
+        usageCount: Int? = nil,
+        usageLimit: Int? = nil
     ) {
         self.code = code
         self.url = url

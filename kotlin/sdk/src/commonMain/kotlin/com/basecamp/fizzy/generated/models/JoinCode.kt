@@ -12,7 +12,7 @@ import kotlinx.serialization.Serializable
 data class JoinCode(
     val code: String,
     val url: String,
-    @SerialName("usage_count") val usageCount: Int = 0,
-    @SerialName("usage_limit") val usageLimit: Int = 0,
+    @SerialName("usage_count") val usageCount: Long = 0L,
+    @SerialName("usage_limit") val usageLimit: Long = 0L,
     val active: Boolean = false
 )

@@ -50,13 +50,15 @@ class OpenApiParser(private val root: JsonObject) {
             (schema["properties"] as? JsonObject)?.isNotEmpty() == true
 
     /**
-     * The Kotlin model name of a component, or null when it has none: its
-     * [TYPE_ALIASES] name, else its own name for any object model, the name
-     * Swift gives it too. An error body is never a model.
+     * The Kotlin model name of a component, or null when it has none: for an
+     * object model, its [TYPE_ALIASES] name, else its own name, the name Swift
+     * gives it too. An alias whose component is absent or not an object model
+     * names no model, since none would be emitted. An error body is never a model.
      */
     fun modelTypeName(schemaName: String): String? =
-        TYPE_ALIASES[schemaName]
-            ?: schemaName.takeIf { !it.endsWith("ErrorResponseContent") && isObjectModel(getSchema(it)) }
+        schemaName
+            .takeIf { !it.endsWith("ErrorResponseContent") && isObjectModel(getSchema(it)) }
+            ?.let { TYPE_ALIASES[it] ?: it }
 
     /**
      * The component a response decodes into: the entity

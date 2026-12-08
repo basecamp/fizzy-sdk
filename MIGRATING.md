@@ -54,10 +54,33 @@ operation's return type is unchanged.
   code that reads the result as `JsonElement` stops compiling.
 - A body missing `code` or `url` now fails as `FizzyException.Api` ("Malformed response
   body"), where the `JsonElement` accepted anything.
-- An absent `usage_count`, `usage_limit` or `active` reads as `0`, `0` or `false`,
+- An absent `usage_count`, `usage_limit` or `active` reads as `0L`, `0L` or `false`,
   the Kotlin models' default for an optional scalar. Swift's model reads them as `nil`.
 - The generator now refuses to emit an operation whose response resolves to no model, so
   no later spec change can bring back an untyped return.
+
+## Every typed SDK: join code counters are 64-bit
+
+**Go, Kotlin, Swift, Rust, TypeScript types (breaking where the width is spelled).**
+Fizzy stores a join code's `usage_count` and `usage_limit` as bigints and accepts a
+`usage_limit` up to 10,000,000,000, so the spec now gives both, and UpdateJoinCode's
+`usage_limit`, 64 bits. Before, a 32-bit model refused a valid read past 2,147,483,647
+(Kotlin's typed `joinCode()` would have thrown on it), and the request couldn't spell
+such a limit.
+
+| SDK | Member | Before | After |
+|---|---|---|---|
+| Go | `generated.JoinCode.UsageCount`, `.UsageLimit`, `generated.UpdateJoinCodeRequestContent.UsageLimit` | `int32` | `int64` |
+| Kotlin | `JoinCode.usageCount`, `.usageLimit` | — (was `JsonElement`) | `Long` |
+| Kotlin | `UpdateJoinCodeBody.usageLimit` | `Int` | `Long` |
+| Swift | `JoinCode.usageCount`, `.usageLimit` | `Int32?` | `Int?` (64-bit) |
+| Swift | `UpdateJoinCodeRequest.usageLimit` | `Int32` | `Int` |
+| Rust | `JoinCode::usage_count`, `::usage_limit` | `Option<i32>` | `Option<i64>` |
+| Rust | `UpdateJoinCodeRequestContent::usage_limit` | `i32` | `i64` |
+
+Code passing an `Int32`/`Int`/`i32` value needs a widening conversion (`Int(x)`,
+`x.toLong()`, `i64::from(x)`, `int64(x)`); a literal needs no change. TypeScript's
+`number` and Ruby's `Integer` were already wide enough.
 
 ## Request executor
 

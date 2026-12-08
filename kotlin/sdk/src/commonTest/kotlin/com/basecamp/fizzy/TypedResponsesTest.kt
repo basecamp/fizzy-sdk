@@ -38,13 +38,26 @@ class TypedResponsesTest {
     }
 
     @Test
+    fun theJoinCodeCountersHoldEveryLimitFizzyAccepts() = runTest {
+        // Fizzy stores both counters as bigints and accepts a usage_limit up to
+        // 10,000,000,000, past what a 32-bit member holds.
+        val client = clientAnswering(
+            """{"code": "abc123", "url": "https://fizzy.do/join/abc123", "usage_count": 2147483648, "usage_limit": 10000000000, "active": true}""",
+        )
+        val joinCode = client.forAccount("999").miscellaneous.joinCode()
+        assertEquals(2_147_483_648L, joinCode.usageCount)
+        assertEquals(10_000_000_000L, joinCode.usageLimit)
+        client.close()
+    }
+
+    @Test
     fun anAbsentOptionalMemberReadsAsItsDefault() = runTest {
         // The generator's convention for an optional scalar: a non-null default,
         // so absent and zero (or false) read alike, unlike Swift's optionals.
         val client = clientAnswering("""{"code": "abc123", "url": "https://fizzy.do/join/abc123"}""")
         val joinCode = client.forAccount("999").miscellaneous.joinCode()
-        assertEquals(0, joinCode.usageCount)
-        assertEquals(0, joinCode.usageLimit)
+        assertEquals(0L, joinCode.usageCount)
+        assertEquals(0L, joinCode.usageLimit)
         assertEquals(false, joinCode.active)
         client.close()
     }

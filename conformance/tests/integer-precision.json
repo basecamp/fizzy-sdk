@@ -38,5 +38,22 @@
       { "type": "requestPath", "expected": "/999/cards/2147483647" }
     ],
     "tags": ["integer-precision"]
+  },
+  {
+    "name": "Join code usage_limit past 32 bits is sent",
+    "description": "Fizzy accepts a usage_limit up to 10,000,000,000. An SDK whose request member is 32-bit cannot build this body, and the runner's call fails.",
+    "operation": "UpdateJoinCode",
+    "method": "PATCH",
+    "path": "/{accountId}/account/join_code.json",
+    "pathParams": { "accountId": "999" },
+    "requestBody": { "usage_limit": 10000000000 },
+    "mockResponses": [
+      { "status": 204, "headers": {}, "body": null }
+    ],
+    "assertions": [
+      { "type": "noError" },
+      { "type": "requestBodyField", "expected": "usage_limit" }
+    ],
+    "tags": ["integer-precision"]
   }
 ]

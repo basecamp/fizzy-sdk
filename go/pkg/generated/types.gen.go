@@ -656,11 +656,15 @@ type InternalServerErrorResponseContent struct {
 
 // JoinCode defines model for JoinCode.
 type JoinCode struct {
-	Active     bool   `json:"active,omitempty"`
-	Code       string `json:"code"`
-	Url        string `json:"url"`
-	UsageCount int32  `json:"usage_count,omitempty"`
-	UsageLimit int32  `json:"usage_limit,omitempty"`
+	Active bool   `json:"active,omitempty"`
+	Code   string `json:"code"`
+	Url    string `json:"url"`
+
+	// UsageCount Fizzy stores the count as a bigint.
+	UsageCount int64 `json:"usage_count,omitempty"`
+
+	// UsageLimit Fizzy stores the limit as a bigint and accepts up to 10,000,000,000.
+	UsageLimit int64 `json:"usage_limit,omitempty"`
 }
 
 // ListAccessTokensResponseContent defines model for ListAccessTokensResponseContent.
@@ -948,8 +952,8 @@ type UpdateCommentResponseContent = Comment
 
 // UpdateJoinCodeRequestContent defines model for UpdateJoinCodeRequestContent.
 type UpdateJoinCodeRequestContent struct {
-	// UsageLimit How many times the join code can be redeemed. Fizzy accepts up to 10,000,000,000, but this 32-bit field holds at most 2,147,483,647. Required: an empty body is a 400.
-	UsageLimit int32 `json:"usage_limit"`
+	// UsageLimit How many times the join code can be redeemed, up to 10,000,000,000. Required: an empty body is a 400.
+	UsageLimit int64 `json:"usage_limit"`
 }
 
 // UpdateMyTimezoneRequestContent defines model for UpdateMyTimezoneRequestContent.

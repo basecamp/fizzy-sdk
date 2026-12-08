@@ -60,6 +60,13 @@ class ResponseTypingTest {
                     put("ListBlobsResponseContent", arrayOf("GetBlobResponseContent"))
                     put("NotFoundErrorResponseContent", objectSchema("error" to buildJsonObject { put("type", "string") }))
                     put("GetMissingResponseContent", ref("NotFoundErrorResponseContent"))
+                    // Aliased names: Board an object model, Webhook a map with no
+                    // properties, Pin absent from the components.
+                    put("Board", objectSchema("id" to integer))
+                    put("Webhook", buildJsonObject { put("type", "object"); put("additionalProperties", integer) })
+                    put("GetBoardResponseContent", ref("Board"))
+                    put("GetWebhookResponseContent", ref("Webhook"))
+                    put("GetPinResponseContent", ref("Pin"))
                 }
             }
         }
@@ -141,7 +148,20 @@ class ResponseTypingTest {
         assertNull(api.modelTypeName("GetBlobResponseContent"))
         assertNull(api.responseModelSchema("GetMissingResponseContent"))
         assertNull(api.responseModelSchema("ListBlobsResponseContent"))
-        for ((schema, alias) in TYPE_ALIASES) assertEquals(alias, api.modelTypeName(schema))
+    }
+
+    @Test
+    fun `an alias names a model only when its component is an object model`() {
+        for (name in listOf("Board", "Webhook", "Pin")) assertTrue(name in TYPE_ALIASES, name)
+        assertEquals("Board", api.modelTypeName("Board"))
+        assertEquals("Board", api.responseModelSchema("GetBoardResponseContent"))
+        assertNull(api.modelTypeName("Webhook"))
+        assertNull(api.modelTypeName("Pin"))
+        for (untyped in listOf(op("GetWebhook", "GetWebhookResponseContent"), op("GetPin", "GetPinResponseContent"))) {
+            val failure = assertFailsWith<IllegalArgumentException> { ServiceEmitter(api).checkTypedResponse(untyped) }
+            assertTrue(untyped.operationId in failure.message!!, failure.message)
+        }
+        ServiceEmitter(api).checkTypedResponse(op("GetBoard", "GetBoardResponseContent"))
     }
 
     @Test
