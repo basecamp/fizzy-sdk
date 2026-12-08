@@ -729,13 +729,18 @@ describe("a service constructed over a bare openapi-fetch client", () => {
     return { sent, started, boards: new BoardsService(raw, hooks, undefined, BASE_URL) };
   }
 
-  it("refuses a call carrying headers or configure as usage, before any hook or request", async () => {
+  it("refuses a call carrying headers, configure or values as usage, before any hook or request", async () => {
     const { sent, started, boards } = bare();
+    const values = { [KEY]: "v" };
     const calls: Array<() => Promise<unknown>> = [
       () => boards.create({ name: "Seven" }, { headers: { "Idempotency-Key": "k-1" } }),
       () => boards.get("1", { configure: (request) => { request.headers.set("X-Configured", "yes"); } }),
       () => boards.list(undefined, { headers: { "X-Tag": "a" } }),
       () => boards.listPage(undefined, { headers: { "X-Tag": "a" } }),
+      () => boards.get("1", { values }),
+      () => boards.list(undefined, { values, signal: new AbortController().signal }),
+      () => boards.listPage(undefined, { values }),
+      () => boards.get("1", { values: { plain: "v" } }),
     ];
     for (const call of calls) {
       const err = await refusal(call());
@@ -746,13 +751,45 @@ describe("a service constructed over a bare openapi-fetch client", () => {
     expect(started).toEqual([]);
   });
 
-  it("still sends a call carrying only values and a signal", async () => {
+  it("refuses a two-page walk carrying values before its first send, so no page goes without them", async () => {
+    const sent: Request[] = [];
+    const raw = createClient<WirePaths>({
+      baseUrl: BASE_URL,
+      fetch: async (request: Request) => {
+        sent.push(request);
+        return Response.json([board(1)], { headers: { Link: `<${BASE_URL}/boards.json?page=2>; rel="next"` } });
+      },
+    });
+    const h = harness([json([board(2)])]);
+    const err = await refusal(new BoardsService(raw, undefined, undefined, BASE_URL).list(undefined, { values: { [KEY]: "v" } }));
+    expect(err.code).toBe("usage");
+    expect(sent).toHaveLength(0);
+    expect(h.wire).toHaveLength(0);
+  });
+
+  it("still walks two pages with only a signal (and empty headers and values)", async () => {
+    const sent: Request[] = [];
+    const raw = createClient<WirePaths>({
+      baseUrl: BASE_URL,
+      fetch: async (request: Request) => {
+        sent.push(request);
+        return Response.json([board(1)], { headers: { Link: `<${BASE_URL}/boards.json?page=2>; rel="next"` } });
+      },
+    });
+    const h = harness([json([board(2)])]);
+    const options: RequestOptions = { signal: new AbortController().signal, headers: {}, values: {} };
+    const boards = await new BoardsService(raw, undefined, undefined, BASE_URL).list(undefined, options);
+    expect(boards.map((b) => b.id)).toEqual(["1", "2"]);
+    expect(sent).toHaveLength(1);
+    expect(h.wire.map((w) => new URL(w.url).search)).toEqual(["?page=2"]);
+  });
+
+  it("still sends a single call carrying only a signal", async () => {
     const { sent, boards } = bare();
-    const options: RequestOptions = { values: { [KEY]: "v" }, signal: new AbortController().signal, headers: {} };
+    const options: RequestOptions = { signal: new AbortController().signal };
     expect((await boards.get("1", options)).id).toBe("1");
-    expect((await boards.list(undefined, options)).map((b) => b.id)).toEqual(["1"]);
     expect((await boards.listPage(undefined, options)).items.map((b) => b.id)).toEqual(["1"]);
-    expect(sent).toHaveLength(3);
+    expect(sent).toHaveLength(2);
   });
 });
 
@@ -834,5 +871,196 @@ describe("a relative redirect after configure moved the path", () => {
     });
     expect(found.id).toBe("2");
     expect(h.wire.map((w) => new URL(w.url).pathname)).toEqual(["/999/boards/moved/1", "/999/boards/moved/2"]);
+  });
+});
+
+describe("cancellation through a chain of same-origin redirects", () => {
+  /**
+   * Answers the first `redirects` requests with a 302 to the next board
+   * (recording only their URLs, never holding them), then holds the next
+   * request: collects garbage, aborts the call, and waits for that request's
+   * own signal. A request the abort never reaches resolves after 300 ms, so
+   * the assertion fails rather than the test's timeout.
+   */
+  function chain(redirects: number, abort: () => void, first = 1) {
+    const urls: string[] = [];
+    let held: Request | undefined;
+    const fetch = async (request: Request) => {
+      urls.push(request.url);
+      if (urls.length <= redirects) {
+        return new Response(null, { status: 302, headers: { Location: `${BASE_URL}/boards/${first + urls.length}` } });
+      }
+      held = request;
+      await collectGarbage();
+      abort();
+      return new Promise<Response>((resolve, reject) => {
+        if (request.signal.aborted) return reject(request.signal.reason);
+        const timer = setTimeout(() => resolve(Response.json(board(9))), 300);
+        request.signal.addEventListener("abort", () => {
+          clearTimeout(timer);
+          reject(request.signal.reason);
+        }, { once: true });
+      });
+    };
+    return { urls, fetch, held: () => held };
+  }
+
+  const configures: Array<[string, RequestOptions["configure"]]> = [
+    ["without configure", undefined],
+    ["with a configure replacement", (request) => new Request(request.url, { headers: request.headers })],
+  ];
+  for (const [label, configure] of configures) {
+    for (const redirects of [2, 3]) {
+      it(`reaches the request after ${redirects} redirects, after a collection (${label})`, async () => {
+        const controller = new AbortController();
+        const reason = new Error("cancelled");
+        const c = chain(redirects, () => controller.abort(reason));
+        const client = createFizzyClient({ accessToken: "t", baseUrl: BASE_URL, fetch: c.fetch, enableRetry: false });
+
+        const err = await client.boards.get("1", { signal: controller.signal, ...(configure ? { configure } : {}) })
+          .then(() => undefined, (e: unknown) => e);
+        expect(err).toBe(reason);
+        expect(c.urls).toEqual(Array.from({ length: redirects + 1 }, (_, i) => `${BASE_URL}/boards/${i + 1}`));
+        expect(c.held()!.signal.aborted).toBe(true);
+        expect(c.held()!.signal.reason).toBe(reason);
+      });
+    }
+  }
+
+  it("reaches a walk's follow-up page after two redirects, after a collection", async () => {
+    const controller = new AbortController();
+    const reason = new Error("cancelled");
+    const c = chain(2, () => controller.abort(reason), 101);
+    let first = true;
+    const fetch = (request: Request) => {
+      if (!first) return c.fetch(request);
+      first = false;
+      return Promise.resolve(Response.json([board(1)], { headers: { Link: `<${BASE_URL}/boards/101>; rel="next"` } }));
+    };
+    const client = createFizzyClient({ accessToken: "t", baseUrl: BASE_URL, fetch, enableRetry: false });
+
+    const err = await client.boards.list(undefined, { signal: controller.signal }).then(() => undefined, (e: unknown) => e);
+    expect(err).toBe(reason);
+    expect(c.urls).toEqual([`${BASE_URL}/boards/101`, `${BASE_URL}/boards/102`, `${BASE_URL}/boards/103`]);
+    expect(c.held()!.signal.aborted).toBe(true);
+  });
+});
+
+describe("a relative next link on a response with no url, after the path moved", () => {
+  // The same scenario over two transports: one builds its responses
+  // (Response.json, empty url), one answers as fetch does (url = the URL
+  // the request was sent to). Every request and every continuation must be
+  // the same over both.
+  type Routes = Record<string, () => Response>;
+  function transport(routes: Routes, built: boolean) {
+    const sent: string[] = [];
+    const fetch = async (request: Request) => {
+      sent.push(request.url);
+      const url = new URL(request.url);
+      const route = routes[url.pathname + url.search];
+      const response = route ? route() : Response.json({ error: "unrouted" }, { status: 404 });
+      expect(response.url).toBe("");
+      if (!built) Object.defineProperty(response, "url", { value: request.url });
+      return response;
+    };
+    return { sent, fetch };
+  }
+  const moved = "/replica/catalog/boards.json";
+  const redirected: Routes = {
+    "/999/boards.json": () => new Response(null, { status: 302, headers: { Location: moved } }),
+    [moved]: () => Response.json([board(1)], { headers: { Link: '<?page=2>; rel="next"' } }),
+    [`${moved}?page=2`]: () => Response.json([board(2)]),
+  };
+  const configured: Routes = {
+    "/999/moved/boards.json": () => Response.json([board(1)], { headers: { Link: '<?page=2>; rel="next"' } }),
+    "/999/moved/boards.json?page=2": () => Response.json([board(2)]),
+  };
+  const moveOnce: RequestOptions = {
+    // Only the first request (no query): page two must find the moved path
+    // on its own, from the URL the first page was actually sent to.
+    configure: (request) => new URL(request.url).pathname === "/999/boards.json" && !new URL(request.url).search
+      ? new Request(request.url.replace("/999/boards.json", "/999/moved/boards.json"), { headers: request.headers })
+      : undefined,
+  };
+
+  for (const built of [true, false]) {
+    const kind = built ? "built by the transport" : "carrying the URL it answered";
+    it(`a walk follows it from where a redirect moved the first page (${kind})`, async () => {
+      const t = transport(redirected, built);
+      const client = createFizzyClient({ accessToken: "t", baseUrl: BASE_URL, fetch: t.fetch, enableRetry: false });
+      expect((await client.boards.list()).map((b) => b.id)).toEqual(["1", "2"]);
+      expect(t.sent).toEqual([`${BASE_URL}/boards.json`, `${ORIGIN}${moved}`, `${ORIGIN}${moved}?page=2`]);
+    });
+
+    it(`a walk follows it from where configure moved the first page (${kind})`, async () => {
+      const t = transport(configured, built);
+      const client = createFizzyClient({ accessToken: "t", baseUrl: BASE_URL, fetch: t.fetch, enableRetry: false });
+      expect((await client.boards.list(undefined, moveOnce)).map((b) => b.id)).toEqual(["1", "2"]);
+      expect(t.sent).toEqual([`${BASE_URL}/moved/boards.json`, `${BASE_URL}/moved/boards.json?page=2`]);
+    });
+
+    it(`a walk follows it from where a redirect moved a later page (${kind})`, async () => {
+      const t = transport({
+        "/999/boards.json": () => Response.json([board(1)], { headers: { Link: '<?page=2>; rel="next"' } }),
+        "/999/boards.json?page=2": () => new Response(null, { status: 302, headers: { Location: `${moved}?page=2` } }),
+        [`${moved}?page=2`]: () => Response.json([board(2)], { headers: { Link: '<?page=3>; rel="next"' } }),
+        [`${moved}?page=3`]: () => Response.json([board(3)]),
+      }, built);
+      const client = createFizzyClient({ accessToken: "t", baseUrl: BASE_URL, fetch: t.fetch, enableRetry: false });
+      expect((await client.boards.list()).map((b) => b.id)).toEqual(["1", "2", "3"]);
+      expect(t.sent).toEqual([
+        `${BASE_URL}/boards.json`, `${BASE_URL}/boards.json?page=2`, `${ORIGIN}${moved}?page=2`, `${ORIGIN}${moved}?page=3`,
+      ]);
+    });
+
+    it(`a page read returns the continuation where a redirect moved it (${kind})`, async () => {
+      const t = transport(redirected, built);
+      const client = createFizzyClient({ accessToken: "t", baseUrl: BASE_URL, fetch: t.fetch, enableRetry: false });
+      const page = await client.boards.listPage();
+      expect(page.next).toBe(`${ORIGIN}${moved}?page=2`);
+    });
+
+    it(`a page read returns the continuation where configure moved it (${kind})`, async () => {
+      const t = transport(configured, built);
+      const client = createFizzyClient({ accessToken: "t", baseUrl: BASE_URL, fetch: t.fetch, enableRetry: false });
+      const page = await client.boards.listPage(undefined, moveOnce);
+      expect(page.next).toBe(`${BASE_URL}/moved/boards.json?page=2`);
+    });
+
+    it(`a continuation read returns the next continuation where a redirect moved it (${kind})`, async () => {
+      const t = transport({
+        "/999/boards.json?page=2": () => new Response(null, { status: 302, headers: { Location: `${moved}?page=2` } }),
+        [`${moved}?page=2`]: () => Response.json([board(2)], { headers: { Link: '<?page=3>; rel="next"' } }),
+      }, built);
+      const client = createFizzyClient({ accessToken: "t", baseUrl: BASE_URL, fetch: t.fetch, enableRetry: false });
+      const page = await client.boards.listPage({ continuation: `${BASE_URL}/boards.json?page=2` });
+      expect(page.items.map((b) => b.id)).toEqual(["2"]);
+      expect(page.next).toBe(`${ORIGIN}${moved}?page=3`);
+    });
+  }
+});
+
+describe("a configure that changes the method's case", () => {
+  it("is refused when it turns PATCH into patch, with nothing sent", async () => {
+    const h = harness([json(board(1))]);
+    const client = createFizzyClient({ accessToken: "t", baseUrl: BASE_URL, fetch: h.fetch, enableRetry: false });
+    const err = await refusal(client.boards.update("1", { name: "x" }, {
+      configure: (request) => new Request(request.url, {
+        method: "patch", headers: request.headers, body: request.body, duplex: "half",
+      } as RequestInit),
+    }));
+    expect(err.code).toBe("usage");
+    expect(h.transport).toHaveLength(0);
+    expect(h.wire).toHaveLength(0);
+  });
+
+  it("is sent when fetch normalizes it back (get on a GET)", async () => {
+    const h = harness([json(board(1))]);
+    const client = createFizzyClient({ accessToken: "t", baseUrl: BASE_URL, fetch: h.fetch, enableRetry: false });
+    const found = await client.boards.get("1", {
+      configure: (request) => new Request(request.url, { method: "get", headers: request.headers }),
+    });
+    expect(found.id).toBe("1");
+    expect(h.wire.map((w) => w.method)).toEqual(["GET"]);
   });
 });
