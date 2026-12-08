@@ -213,19 +213,22 @@ A kind is added by adding the trait to its read and regenerating.
 
 ## Surface
 
-`resolveUrl` is a method of the account-scoped client, because it needs the
-configured base URL and account id. It is pure and synchronous.
+Resolution needs the configured base URL and an account id, so it sits beside
+the services: on the account-scoped client where an SDK has one, and on the
+client with the account as an argument in Ruby, whose services take
+`account_id:` on every call. It is pure and synchronous. A malformed caller
+origin is the SDK's usage error; every URL, however malformed, is a value.
 
-| SDK | Method | Result | Kind |
-|-----|--------|--------|------|
-| Go | `(*AccountClient).ResolveURL(rawURL string, opts ...ResolveOption) (ResolvedURL, error)` (error only for a bad `WithOrigins`) | struct: `Outcome` (`ResolvedResource`, `ResolvedOtherAccount`, `ResolvedUnrecognized`, `ResolvedForeign`, `ResolvedInvalid`), `AccountID string`, `Resource *ResourceRef` | `type ResourceKind string` constants |
-| TypeScript | `client.resolveUrl(url, { origins? })` | discriminated union on `outcome` | string-literal union |
-| Ruby | `account.resolve_url(url, origins: nil)` | `Fizzy::ResolvedUrl` (frozen; `#outcome` symbol, `#account_id`, `#resource`) | symbols |
-| Kotlin | `account.resolveUrl(url, origins = emptyList())` | `sealed interface ResolvedUrl` | `enum class ResourceKind` |
-| Swift | `account.resolveURL(_:origins:) throws` | `enum ResolvedURL` with associated values | `enum ResourceKind: String` |
-| Rust | `account.resolve_url(url, origins) -> Result<ResolvedUrl, FizzyError>` | `enum ResolvedUrl` | `#[non_exhaustive] enum ResourceKind` |
+| SDK | Call | Result | Kind and params |
+|-----|------|--------|-----------------|
+| Go | `account.ResolveURL(rawURL, fizzy.WithOrigins(...)) (ResolvedURL, error)` | struct: `Outcome` (`ResolvedResource`, `ResolvedOtherAccount`, `ResolvedUnrecognized`, `ResolvedForeign`, `ResolvedInvalid`), `AccountID`, `Resource *ResourceRef` (`Kind`, `Operation`, `Params`, `Anchor`) | `type ResourceKind string` constants; params `{Name, Value string}`, as the services take them |
+| TypeScript | `account.resolveUrl(url, { origins? })` | union on `outcome`: `resource` (`accountId`, `kind`, `operation`, `params`, `anchor?`), `other_account`, `unrecognized`, `foreign`, `invalid` | `ResourceKind` string literals; `params` a tuple of `{ name, value }` typed per kind (`number` card numbers, `string` ids) |
+| Ruby | `client.resolve_url(url, account_id:, origins: nil)` | frozen `Fizzy::ResolvedUrl`: `outcome` symbol, `account_id`, `resource` (`Fizzy::ResourceRef`: `kind`, `operation`, `params`, `anchor`) | snake_case symbols (`:card`); `params` a hash keyed by the generated method's keywords, so it splats into it |
+| Kotlin | `account.resolveUrl(url, origins = emptyList())` | `sealed interface ResolvedUrl`: `Resource`, `OtherAccount`, `Unrecognized`, `Foreign`, `Invalid` | `enum class ResourceKind`; `ResourceParam.Integer` (`Long`) or `ResourceParam.Id` |
+| Swift | `client.forAccount(id).resolveURL(_:origins:) throws` | `enum ResolvedURL`: `.resource(ResourceRef)`, `.otherAccount`, `.unrecognized`, `.foreign`, `.invalid` | `enum ResourceKind: String`; `ResourceParam.Value` `.int` or `.id` |
+| Rust | `account.resolve_url(url, &[origins]) -> Result<ResolvedUrl, fizzy_sdk::Error>` | `enum ResolvedUrl`: `Resource(ResourceRef)`, `OtherAccount`, `Unrecognized`, `Foreign`, `Invalid` | `#[non_exhaustive] enum ResourceKind`; `ParamValue::Int32`, `Int64` or `Id`, typed as the generated method takes it |
 
-Each SDK's README shows the switch from a hand-written matcher.
+The root README shows each call reading what it found.
 
 ## Classification
 

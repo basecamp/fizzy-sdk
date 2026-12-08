@@ -170,6 +170,7 @@ develop loop.
 | Circuit breaker | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | Per-call request options | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | Request executor | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| URL resolution | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 
 ## Single-page reads
 
@@ -265,6 +266,63 @@ The same contract, with the same names, is in basecamp-sdk's SPEC.md §8
 record `PageRead<T>`, because its `Page<T>` is the walk's cursor. Fizzy's Rust
 `Page<T>` already was a single page, so it gains `next()` and the `*_page` siblings
 rather than a second type.
+
+## Resolving Fizzy URLs
+
+Every SDK reads a Fizzy URL from outside the program (a pasted card link, a
+notification's target) and says which read it addresses: the kind, the generated
+operation and its ids, and a `#comment_<id>` anchor, or that it is another
+account's, not one this SDK reads, not this Fizzy, or not a URL. It never
+guesses from a path's shape and sends nothing. A client on hosted Fizzy accepts
+both `https://app.fizzy.do` and `https://fizzy.do`; pass any other origin
+(`http://fizzy.localhost:3006`, a staging host) as `origins`. The contract,
+with what it leaves out, is [`spec/url-resolution.md`](spec/url-resolution.md).
+
+```go
+got, _ := account.ResolveURL(link)
+if got.Outcome == fizzy.ResolvedResource && got.Resource.Kind == fizzy.ResourceKindCard {
+	number, _ := got.Resource.Param("cardNumber")
+	card, _, err := account.Cards().Get(ctx, number)
+}
+```
+
+```ts
+const r = account.resolveUrl(link);
+if (r.outcome === "resource" && r.kind === "Card") {
+  const [{ value: cardNumber }] = r.params;
+  const card = await account.cards.get(cardNumber);
+  if (r.anchor) await account.comments.get(cardNumber, r.anchor);
+}
+```
+
+```ruby
+resolved = client.resolve_url(link, account_id: "1234567")
+if resolved.resource? && resolved.resource.kind == :card
+  card = client.cards.get(account_id: resolved.account_id, **resolved.resource.params)
+end
+```
+
+```kotlin
+val r = account.resolveUrl(link)
+if (r is ResolvedUrl.Resource && r.kind == ResourceKind.Card) {
+    val card = account.cards.get(r.integer("cardNumber")!!)
+}
+```
+
+```swift
+let account = client.forAccount("1234567")
+if case .resource(let ref) = try account.resolveURL(link), ref.kind == .card, let n = ref.int("cardNumber") {
+    let card = try await account.cards.get(accountId: ref.accountId, cardNumber: n)
+}
+```
+
+```rust
+if let ResolvedUrl::Resource(found) = account.resolve_url(link, &[])? {
+    if let Some(number) = found.param("cardNumber").and_then(|v| v.as_i32()) {
+        let card = account.cards().get(number).await?;
+    }
+}
+```
 
 ## Service test doubles (Swift, Kotlin)
 
