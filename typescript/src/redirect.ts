@@ -15,7 +15,7 @@
  */
 
 import { FizzyError } from "./errors.js";
-import { bindRequestOptions, requestOptionsFor } from "./request-options.js";
+import { bindRequestOptions, requestOptionsFor, retainSignalSources } from "./request-options.js";
 
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
@@ -26,14 +26,27 @@ export const MAX_REDIRECTS = 10;
 const BODY_HEADERS = ["content-type", "content-length", "content-encoding", "content-language", "content-location"];
 
 /**
+ * What a client does to each hop just before it goes to the transport: applies
+ * the call's options bound to the request (caller headers, then configure) and
+ * returns the request to send.
+ */
+export type PrepareHop = (request: Request) => Request;
+
+/**
  * Sends `request` and follows the redirects it is answered with, as long as each one
  * stays on `origin`. Refuses a hop anywhere else with a usage error naming only the
  * target's origin, since a redirect's path and query can be signed.
+ *
+ * `input` is the SDK's own request, before the call's options are applied:
+ * `prepare` applies them to every hop, the first included, so a configure that
+ * signs the URL signs each hop's own URL. Each next hop is built from the
+ * previous hop's SDK request, never from what configure made of it.
  */
 export async function fetchOnOrigin(
   origin: string,
   input: Request,
   fetchImpl: typeof fetch = globalThis.fetch,
+  prepare?: PrepareHop,
 ): Promise<Response> {
   // Every request handed to the transport, each hop's included, carries the
   // call's options (requestOptionsFor), as the one the SDK built did.
@@ -57,8 +70,14 @@ export async function fetchOnOrigin(
 
   /** Sends one hop: the response to hand back, or the request for the next hop. */
   async function hop(request: Request, replay: Request | null, hops: number): Promise<Response | Request> {
-    const sent = new Request(request, { redirect: "manual" });
-    bindRequestOptions(sent, options);
+    // Each request derived here follows its source's signal only weakly
+    // (retainSignalSources): `built` holds this hop's request, and the next
+    // hop holds this one, so the request in flight keeps the whole chain back
+    // to the caller's request reachable, and an abort reaches it however many
+    // hops in.
+    const built = retainSignalSources(new Request(request, { redirect: "manual" }), request);
+    bindRequestOptions(built, options);
+    const sent = manualRedirects(prepare ? prepare(built) : built);
     const response = await fetchImpl(sent);
 
     if (response.type === "opaqueredirect") {
@@ -67,15 +86,18 @@ export async function fetchOnOrigin(
         "Redirect not followed: the browser hides where it leads, so the credentials on this request could leave the Fizzy origin",
       );
     }
-    if (!REDIRECT_STATUSES.has(response.status)) return response;
+    if (!REDIRECT_STATUSES.has(response.status)) return answeredFrom(response, sent.url);
     const location = response.headers.get("Location");
-    if (!location) return response;
+    if (!location) return answeredFrom(response, sent.url);
 
     await response.body?.cancel().catch(() => {});
 
     let next: URL;
     try {
-      next = new URL(location, request.url);
+      // Against the URL this hop went to, which configure may have moved
+      // (on the origin); the next hop's headers, method and body still come
+      // from the SDK's request.
+      next = new URL(location, sent.url);
     } catch {
       throw new FizzyError("usage", "Redirect to an unparsable Location refused");
     }
@@ -102,15 +124,57 @@ export async function fetchOnOrigin(
       body: toGet || !replay ? null : await replay.arrayBuffer(),
       signal: request.signal,
     });
+    retainSignalSources(nextRequest, request);
     bindRequestOptions(nextRequest, options);
     return nextRequest;
   }
 }
 
-/** A fetch that keeps every redirect on `baseUrl`'s origin, for openapi-fetch and the SDK's own calls. */
-export function sameOriginFetch(baseUrl: string, fetchImpl?: typeof fetch): (input: Request) => Promise<Response> {
+/**
+ * `response`, with `url` the URL its hop was actually sent to when it has
+ * none. A Response a custom fetch builds (new Response(...), Response.json(...))
+ * has an empty url, and this is the one place that knows where it came from:
+ * the request handed to the transport, after configure and after every
+ * redirect, for each attempt, page and page read alike. Everything that reads
+ * the url afterwards (a walk's or a page read's relative next link, the ETag
+ * cache's copy, a client middleware) sees that URL, never the one the SDK
+ * first built. Configurable, as a reused Response may be answered again; one
+ * that cannot take the property is handed back as it is.
+ */
+function answeredFrom(response: Response, url: string): Response {
+  if (!response.url) {
+    try {
+      Object.defineProperty(response, "url", { value: url, configurable: true });
+    } catch {
+      // Frozen or sealed: left without a url.
+    }
+  }
+  return response;
+}
+
+/**
+ * `request`, sent with redirects left to the SDK. A configure replacement built
+ * afresh (new Request(url, ...)) follows redirects by default, which would let
+ * fetch follow one off the origin; it is re-made manual, bound to the same options.
+ */
+function manualRedirects(request: Request): Request {
+  if (request.redirect === "manual") return request;
+  const manual = retainSignalSources(new Request(request, { redirect: "manual" }), request);
+  bindRequestOptions(manual, requestOptionsFor(request));
+  return manual;
+}
+
+/**
+ * A fetch that keeps every redirect on `baseUrl`'s origin, for openapi-fetch and the
+ * SDK's own calls, running `prepare` on each hop (see {@link fetchOnOrigin}).
+ */
+export function sameOriginFetch(
+  baseUrl: string,
+  fetchImpl?: typeof fetch,
+  prepare?: PrepareHop,
+): (input: Request) => Promise<Response> {
   const origin = new URL(baseUrl).origin;
-  return (input) => fetchOnOrigin(origin, input, fetchImpl);
+  return (input) => fetchOnOrigin(origin, input, fetchImpl, prepare);
 }
 
 /**

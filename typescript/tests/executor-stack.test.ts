@@ -194,3 +194,184 @@ describe("a credential Headers refuses, under the default executor (#269)", () =
     expect((error as Error).message).toBe("fetch failed");
   });
 });
+
+describe("a naturally idempotent PATCH under the default executor", () => {
+  // UpdateBoard is a PATCH its metadata marks naturally idempotent, with three
+  // attempts: the default stack retries it, and so must the default executor.
+  async function updateAgainst503Then200(build: (baseUrl: string) => ReturnType<typeof createFizzyClient>) {
+    let n = 0;
+    const apiOrigin = await listen((req, res) => {
+      n++;
+      res.setHeader("Content-Type", "application/json");
+      if (n === 1) {
+        res.statusCode = 503;
+        res.end("{}");
+      } else {
+        res.end(JSON.stringify(board));
+      }
+    });
+    const updated = await build(`${apiOrigin}/999`).boards.update("abc123", { name: "Renamed" });
+    return { updated, sends: n };
+  }
+
+  it("retries UpdateBoard on 503 then 200 on the ordinary stack", async () => {
+    const { updated, sends } = await updateAgainst503Then200((baseUrl) => createFizzyClient({ baseUrl, accessToken: "t" }));
+    expect(updated.id).toBe("abc123");
+    expect(sends).toBe(2);
+  });
+
+  it("retries UpdateBoard on 503 then 200 under the default executor, the request marked idempotent", async () => {
+    const marked: boolean[] = [];
+    const { updated, sends } = await updateAgainst503Then200((baseUrl) => {
+      const sdk = defaultExecutor({ accessToken: "t", baseUrl });
+      return createFizzyClient({ baseUrl, executor: (r) => { marked.push(r.idempotent); return sdk(r); } });
+    });
+    expect(updated.id).toBe("abc123");
+    expect(sends).toBe(2);
+    expect(marked).toEqual([true]);
+  });
+});
+
+describe("caller headers over the auth strategy's, under the default executor", () => {
+  // SPEC §13 "Order on each request": the strategy authenticates, then the
+  // caller's headers replace a same-named one it set, on every attempt and
+  // every hop. Real listener: the raw header lines show a doubled value.
+  const tenantAuth: AuthStrategy = {
+    authenticate: async (h) => {
+      h.set("Authorization", "Bearer strategy");
+      h.set("X-Tenant", "from-auth");
+    },
+  };
+
+  async function sendsThrough429AndRedirect() {
+    const sends: { path: string; tenant: string[]; authorization: string[] }[] = [];
+    const apiOrigin = await listen((req, res) => {
+      const tenant: string[] = [];
+      const authorization: string[] = [];
+      for (let i = 0; i < req.rawHeaders.length; i += 2) {
+        const name = req.rawHeaders[i]!.toLowerCase();
+        if (name === "x-tenant") tenant.push(req.rawHeaders[i + 1]!);
+        if (name === "authorization") authorization.push(req.rawHeaders[i + 1]!);
+      }
+      sends.push({ path: req.url!, tenant, authorization });
+      res.setHeader("Content-Type", "application/json");
+      if (sends.length === 1) {
+        res.statusCode = 429;
+        res.setHeader("Retry-After", "0");
+        res.end("{}");
+      } else if (sends.length === 2) {
+        res.statusCode = 302;
+        res.setHeader("Location", "/999/boards/moved");
+        res.end();
+      } else {
+        res.end(JSON.stringify(board));
+      }
+    });
+    return { sends, baseUrl: `${apiOrigin}/999` };
+  }
+
+  it("sends the caller's value, once, on the first attempt, the retry and the redirect hop", async () => {
+    const { sends, baseUrl } = await sendsThrough429AndRedirect();
+    const client = onDefaultExecutor(baseUrl, { auth: tenantAuth });
+    await client.boards.get("abc123", { headers: { "X-Tenant": "from-caller" } });
+    expect(sends.map((s) => s.path)).toEqual(["/999/boards/abc123", "/999/boards/abc123", "/999/boards/moved"]);
+    expect(sends.map((s) => s.tenant)).toEqual([["from-caller"], ["from-caller"], ["from-caller"]]);
+    expect(sends.map((s) => s.authorization)).toEqual([["Bearer strategy"], ["Bearer strategy"], ["Bearer strategy"]]);
+  });
+
+  it("sends a wrapper's replacement of the request's header, and leaves the credential to the strategy", async () => {
+    const { sends, baseUrl } = await sendsThrough429AndRedirect();
+    const sdk = defaultExecutor({ auth: tenantAuth, baseUrl });
+    const client = createFizzyClient({
+      baseUrl,
+      executor: (request) => {
+        request.headers.set("X-Tenant", "from-wrapper");
+        request.headers.set("Authorization", "Bearer wrapper");
+        return sdk(request);
+      },
+    });
+    await client.boards.get("abc123", { headers: { "X-Tenant": "from-caller" } });
+    expect(sends.map((s) => s.tenant)).toEqual([["from-wrapper"], ["from-wrapper"], ["from-wrapper"]]);
+    expect(sends.map((s) => s.authorization)).toEqual([["Bearer strategy"], ["Bearer strategy"], ["Bearer strategy"]]);
+  });
+
+  it("sends the strategy's value when the caller set none", async () => {
+    const { sends, baseUrl } = await sendsThrough429AndRedirect();
+    await onDefaultExecutor(baseUrl, { auth: tenantAuth }).boards.get("abc123");
+    expect(sends.map((s) => s.tenant)).toEqual([["from-auth"], ["from-auth"], ["from-auth"]]);
+  });
+});
+
+describe("a failure to send under the default executor keeps the signed URL out", () => {
+  // A transport's failure can quote the request's URL, whose path and query
+  // can be signed: the SDK's error carries none of its text, in its message,
+  // its cause chain or what the hooks see (as fizzy #268/#269 keep a refused
+  // credential out).
+  const MARKER = "sig-MARKER-7f3a";
+  const signedUrl = `https://fizzy.example.test/999/boards/abc123?signature=${MARKER}`;
+  const failures: Array<[string, () => unknown]> = [
+    ["a full URL in the message, and in a nested cause", () => new TypeError(`fetch failed: ${signedUrl}`, {
+      cause: Object.assign(new Error(`connect ECONNREFUSED /999/boards/abc123?signature=${MARKER}`), { code: "ECONNREFUSED" }),
+    })],
+    ["a path-only string", () => new Error(`socket hang up on /999/boards/abc123/${MARKER}`)],
+    ["an AggregateError's errors", () => new AggregateError([new Error(`attempt to ${signedUrl}`)], "every address failed")],
+    ["an own property", () => Object.assign(new Error("request failed"), { request: { url: signedUrl } })],
+    ["a thrown string", () => `failed to reach ${signedUrl}`],
+  ];
+
+  /** Every string reachable from `value`: own properties, enumerable or not, symbols, prototypes skipped. */
+  function reachableText(value: unknown, seen = new Set<unknown>()): string {
+    if (typeof value === "string") return value;
+    if (value === null || (typeof value !== "object" && typeof value !== "function") || seen.has(value)) return "";
+    seen.add(value);
+    let text = "";
+    for (const key of Reflect.ownKeys(value as object)) {
+      const descriptor = Object.getOwnPropertyDescriptor(value, key);
+      text += " " + reachableText(descriptor && "value" in descriptor ? descriptor.value : undefined, seen);
+    }
+    if (value instanceof Error) text += " " + reachableText(value.cause, seen) + " " + value.message + " " + (value.stack ?? "");
+    return text;
+  }
+
+  for (const [label, failure] of failures) {
+    it(`withholds it from the caller and the hooks: ${label}`, async () => {
+      const ends: unknown[] = [];
+      const client = createFizzyClient({
+        baseUrl: "https://fizzy.example.test/999",
+        executor: defaultExecutor({
+          accessToken: "t", baseUrl: "https://fizzy.example.test/999", enableRetry: false,
+          fetch: async () => { throw failure(); },
+        }),
+        hooks: { onRequestEnd: (_info, result: RequestResult) => { ends.push(result.error); } },
+      });
+      const error = await client.boards.get("abc123").then(() => null, (e: unknown) => e);
+
+      expect(error).toBeInstanceOf(FizzyError);
+      expect((error as FizzyError).code).toBe("network");
+      expect((error as FizzyError).retryable).toBe(true);
+      expect(ends).toHaveLength(1);
+      for (const seen of [error, ends[0]]) {
+        expect(inspect(seen, { depth: null, showHidden: true })).not.toContain(MARKER);
+        expect(reachableText(seen)).not.toContain(MARKER);
+        expect(JSON.stringify(seen)).not.toContain(MARKER);
+      }
+    });
+  }
+
+  it("names the failure's kind, and its code where the transport gave one", async () => {
+    const execute = defaultExecutor({
+      accessToken: "t", baseUrl: "https://fizzy.example.test/999",
+      fetch: async () => { throw failures[0]![1](); },
+    });
+    const error = await execute({
+      operation: { service: "Board", operation: "GetBoard", resourceType: "board", isMutation: false },
+      method: "GET", url: "https://fizzy.example.test/999/boards/abc123", headers: new Headers(), body: null,
+      idempotent: false, retryPolicy: { maxAttempts: 1, retryOn: [], baseDelayMs: 0, backoff: "constant" },
+      requestOptions: {}, signal: undefined,
+    }).then(() => null, (e: unknown) => e);
+    expect((error as FizzyError).code).toBe("network");
+    expect((error as FizzyError).message).toContain("TypeError");
+    expect((error as FizzyError).message).toContain("ECONNREFUSED");
+    expect(reachableText(error)).not.toContain(MARKER);
+  });
+});

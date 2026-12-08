@@ -15,7 +15,7 @@ import { Errors, FizzyError, isOnlyIfCachedMiss, noteCacheDirective } from "./er
 import { retryConfigFor, retryDelay, sleepUnlessAborted, type RetryConfig } from "./retry.js";
 import { assertSendable, authenticate } from "./credentials.js";
 import { isLocalhost } from "./security.js";
-import { fetchOnOrigin, refuseOffApiOrigin, sameOriginFetch } from "./redirect.js";
+import { fetchOnOrigin, refuseOffApiOrigin } from "./redirect.js";
 import { parseNextLink, resolveURL, isSameOrigin, resolveNextLink } from "./pagination-utils.js";
 import { type AuthStrategy, bearerAuth } from "./auth-strategy.js";
 import { ETagCache, type CacheEntry, type CachedPageHeaders } from "./cache/etag-cache.js";
@@ -23,6 +23,7 @@ import { CONTINUED_OPERATION } from "./services/base.js";
 import {
   applyRequestOptions,
   bindRequestOptions,
+  markSdkClient,
   cacheStepsAside,
   callerHeaderNames,
   deferUntilOptions,
@@ -250,8 +251,14 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
     // (no credential), and the hooks see one attempt per execute.
     client = createClient<WirePaths>({
       baseUrl,
-      fetch: (request: Request) => executeOnce(executor, request, enableRetry, apiOrigin),
+      // A falsy rejection is boxed past openapi-fetch, which rethrows only a
+      // truthy one, and unboxed by the client's methods (unboxFalsyRejections).
+      fetch: (request: Request) =>
+        executeOnce(executor, request, enableRetry, apiOrigin).catch((error: unknown) => {
+          throw error ? error : new FalsyRejection(error);
+        }),
     });
+    unboxFalsyRejections(client);
     markExecutorClient(client);
     client.use(createDescribeMiddleware(userAgent, apiOrigin));
     if (hooksMiddleware) client.use(hooksMiddleware);
@@ -272,16 +279,22 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
     // each hop handed to the transport. globalThis.fetch is resolved per request
     // rather than captured here, so test interceptors that patch it (MSW) apply.
     const transport: (request: Request) => Promise<Response> = customFetch ?? ((request) => globalThis.fetch(request));
-    const send = sameOriginFetch(baseUrl, transport as typeof fetch);
     // The caller's headers and configure are applied to a copy of the request the
-    // middleware built, just before it is sent (per-call options, bound to it by
-    // the per-request binder): the built request keeps the SDK's own headers, so
-    // a retry rebuilds from them and configure never sees its previous edits.
-    // The response is marked from the headers actually sent, so a 504 answering
-    // a caller's only-if-cached maps to cache_miss and is never retried.
+    // middleware built, just before each hop is sent, redirect hops included
+    // (redirect.ts): the built request keeps the SDK's own headers, so a retry or
+    // a redirect hop rebuilds from them, and configure sees each hop's own URL
+    // and never its previous edits. The response is marked from the headers the
+    // last hop actually sent, so a 504 answering a caller's only-if-cached maps
+    // to cache_miss and is never retried.
     const sendApplied = async (request: Request, requestOptions: RequestOptions | undefined): Promise<Response> => {
-      const applied = applyRequestOptions(request, requestOptions, apiOrigin);
-      return noteCacheDirective(applied.headers, await send(applied));
+      bindRequestOptions(request, requestOptions);
+      let sent = request.headers;
+      const response = await fetchOnOrigin(apiOrigin, request, transport as typeof fetch, (hop) => {
+        const applied = applyRequestOptions(hop, requestOptionsFor(hop), apiOrigin);
+        sent = applied.headers;
+        return applied;
+      });
+      return noteCacheDirective(sent, response);
     };
     const sendWithOptions = (request: Request): Promise<Response> => sendApplied(request, requestOptionsFor(request));
     client = createClient<WirePaths>({ baseUrl, fetch: sendWithOptions });
@@ -360,6 +373,8 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
 
   // Expose fetchPage and hooks for service internals
   (enhancedClient as unknown as Record<string, unknown>).__fetchPage = fetchPage;
+  // A service over this client applies a call's headers and configure.
+  markSdkClient(enhancedClient);
   (enhancedClient as unknown as Record<string, unknown>).__hooks = hooks;
 
   // Register all generated services as lazy accessors
@@ -441,6 +456,37 @@ function createDescribeMiddleware(userAgent: string, apiOrigin: string): Middlew
       return undefined;
     },
   };
+}
+
+/**
+ * An app executor's falsy rejection (false, 0, "", null, undefined, NaN, 0n),
+ * carried past openapi-fetch: it rethrows a fetch rejection only when it is
+ * truthy, and otherwise reads a response that isn't there, so the caller
+ * would get a TypeError instead of the value. The client's request methods
+ * and the hooks unbox it, so a caller and the hooks get the value. An app's
+ * own `client.use({ onError })` middleware runs inside openapi-fetch, before
+ * the unboxing, and is handed the box.
+ */
+class FalsyRejection {
+  constructor(readonly value: unknown) {}
+}
+
+/** The value an app executor rejected with, unboxed. */
+function unboxed(error: unknown): unknown {
+  return error instanceof FalsyRejection ? error.value : error;
+}
+
+/** Makes each of the raw client's request methods, in place, reject with the executor's value unboxed. */
+function unboxFalsyRejections(client: RawClient): void {
+  const methods = client as unknown as Record<string, unknown>;
+  for (const name of ["request", "GET", "PUT", "POST", "DELETE", "OPTIONS", "HEAD", "PATCH", "TRACE"]) {
+    const original = methods[name];
+    if (typeof original !== "function") continue;
+    methods[name] = (...args: unknown[]) =>
+      (original as (...a: unknown[]) => Promise<unknown>).apply(client, args).catch((error: unknown) => {
+        throw unboxed(error);
+      });
+  }
 }
 
 /** A credential never reaches an app executor (none is set on its client; this is the backstop). */
@@ -553,7 +599,8 @@ function createHooksMiddleware(hooks: FizzyHooks): Middleware & { reportFailure:
 
   // A request that ended without a response (a refused redirect, a transport
   // failure) still ends: report it, and drop its timing.
-  const reportFailure: FailureReporter = ({ request, error }) => {
+  const reportFailure: FailureReporter = ({ request, error: reported }) => {
+    const error = unboxed(reported);
     const requestId = request.headers.get("X-SDK-Request-Id") ?? "";
     const timing = timings.get(requestId);
     timings.delete(requestId);

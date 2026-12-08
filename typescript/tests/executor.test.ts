@@ -410,7 +410,7 @@ describe("defaultExecutor", () => {
     expect((error as FizzyError).retryable).toBe(true);
   });
 
-  it("passes what the auth strategy throws through as the app's own; a failure to send is network, its cause kept", async () => {
+  it("passes what the auth strategy throws through as the app's own; a failure to send is network, its kind kept and its text withheld", async () => {
     const thrown = new Error("token service down");
     const failing = defaultExecutor({ auth: { authenticate: async () => { throw thrown; } }, baseUrl: BASE_URL });
     expect(await rejection(failing(hand({ url: `${BASE_URL}/boards/1` })))).toBe(thrown);
@@ -419,7 +419,9 @@ describe("defaultExecutor", () => {
     const unsent = defaultExecutor({ accessToken: "t", baseUrl: BASE_URL, fetch: async () => { throw broken; } });
     const error = await rejection(unsent(hand({ url: `${BASE_URL}/boards/1` })));
     expect((error as FizzyError).code).toBe("network");
-    expect((error as FizzyError).cause).toBe(broken);
+    expect((error as FizzyError).cause).not.toBe(broken);
+    expect((error as FizzyError).cause?.name).toBe("TypeError");
+    expect((error as FizzyError).message).not.toContain("socket hang up");
   });
 
   it("applies the call's configure and hands its transport the request bound to the call's options", async () => {
@@ -528,4 +530,186 @@ describe("a service constructed directly over an executor client's raw", () => {
       expect(request.operation.operation).toBe("ListBoards");
     }
   });
+});
+
+describe("a walk over responses with no url, under an executor", () => {
+  // Response.json() has an empty url: a relative next link resolves against
+  // the URL the SDK handed the executor for that page.
+  const pages = () => [
+    () => Response.json([board(1)], { headers: { Link: '<?page=2>; rel="next"' } }),
+    () => Response.json([board(2)], { headers: { Link: '<boards.json?page=3>; rel="next"' } }),
+    () => Response.json([board(3)]),
+  ];
+  const expectedUrls = [`${BASE_URL}/boards.json`, `${BASE_URL}/boards.json?page=2`, `${BASE_URL}/boards.json?page=3`];
+  const services: Array<[string, (client: ReturnType<typeof createFizzyClient>) => BoardsService]> = [
+    ["the client's service", (client) => client.boards],
+    ["a service constructed over client.raw", (client) => new BoardsService(client.raw)],
+  ];
+  for (const [label, serviceOf] of services) {
+    it(`an app executor's: every page, with the call's options (${label})`, async () => {
+      const answers = pages();
+      const { seen, executor } = recording((_r, n) => {
+        const response = answers[n - 1]!();
+        expect(response.url).toBe("");
+        return response;
+      });
+      const client = createFizzyClient({ baseUrl: BASE_URL, executor });
+      const boards = await serviceOf(client).list(undefined, { headers: { "X-Tag": "a" }, values: { [KEY]: "v" } });
+      expect(boards.map((b) => b.id)).toEqual(["1", "2", "3"]);
+      expect(boards.meta.truncated).toBe(false);
+      expect(seen.map((r) => r.url)).toEqual(expectedUrls);
+      for (const request of seen) {
+        expect(request.headers.get("X-Tag")).toBe("a");
+        expect(request.requestOptions).toBe(seen[0]!.requestOptions);
+      }
+    });
+
+    it(`the default executor's, over a fetch that builds its responses (${label})`, async () => {
+      const answers = pages();
+      const sent: Request[] = [];
+      const fetch = async (request: Request) => {
+        sent.push(request);
+        const response = answers[sent.length - 1]!();
+        expect(response.url).toBe("");
+        return response;
+      };
+      const client = createFizzyClient({
+        baseUrl: BASE_URL,
+        executor: defaultExecutor({ accessToken: "t", baseUrl: BASE_URL, fetch }),
+      });
+      const boards = await serviceOf(client).list(undefined, { headers: { "X-Tag": "a" }, values: { [KEY]: "v" } });
+      expect(boards.map((b) => b.id)).toEqual(["1", "2", "3"]);
+      expect(sent.map((r) => r.url)).toEqual(expectedUrls);
+      for (const request of sent) {
+        expect(request.headers.get("X-Tag")).toBe("a");
+        expect(requestOptionsFor(request)?.values?.[KEY]).toBe("v");
+      }
+    });
+  }
+});
+
+describe("a caller header named __proto__, under an executor", () => {
+  it("reaches the executor, in its headers and its options' snapshot", async () => {
+    const { seen, executor } = recording();
+    const client = createFizzyClient({ baseUrl: BASE_URL, executor });
+    const headers = JSON.parse('{"__proto__":"x"}') as Record<string, string>;
+    await client.boards.get("1", { headers });
+    expect(seen[0]!.headers.get("__proto__")).toBe("x");
+    expect(Object.entries(seen[0]!.requestOptions.headers ?? {})).toEqual([["__proto__", "x"]]);
+  });
+});
+
+describe("configure on a redirected request, under the default executor", () => {
+  it("runs again on each hop, built from the executor's request, so the hop carries its own URL's stamp", async () => {
+    const sent: Request[] = [];
+    const fetch = async (request: Request) => {
+      sent.push(request);
+      return sent.length === 1
+        ? new Response(null, { status: 302, headers: { Location: "/999/boards/2" } })
+        : json(board(2));
+    };
+    // A client refuses configure under any executor; the default executor
+    // runs it when called directly, as an app's executor wrapping it would.
+    const configured: string[] = [];
+    const execute = defaultExecutor({ accessToken: "t", baseUrl: BASE_URL, fetch });
+    const options = { headers: { "X-Tag": "a" }, configure: (request: Request) => {
+      configured.push(request.url);
+      request.headers.append("X-Signed", `${request.method} ${new URL(request.url).pathname}`);
+    } };
+    const response = await execute(hand({
+      url: `${BASE_URL}/boards/1`,
+      headers: new Headers({ "X-Tag": "a" }),
+      requestOptions: options,
+    }));
+    expect(response.status).toBe(200);
+    expect(configured).toEqual([`${BASE_URL}/boards/1`, `${BASE_URL}/boards/2`]);
+    expect(sent.map((r) => r.headers.get("X-Signed"))).toEqual(["GET /999/boards/1", "GET /999/boards/2"]);
+    expect(sent.map((r) => r.headers.get("X-Tag"))).toEqual(["a", "a"]);
+    expect(sent.map((r) => r.headers.get("Authorization"))).toEqual(["Bearer t", "Bearer t"]);
+  });
+});
+
+describe("a walk whose first page was redirected, over a fetch that builds its responses", () => {
+  // Response.json() has an empty url. The first page moved to another
+  // directory, so its relative next link resolves against the URL that hop
+  // was sent to, never the one the SDK first built.
+  function movedFetch() {
+    const sent: string[] = [];
+    const fetch = async (request: Request) => {
+      sent.push(request.url);
+      const path = new URL(request.url).pathname + new URL(request.url).search;
+      let response: Response;
+      if (path === "/999/boards.json") {
+        response = new Response(null, { status: 302, headers: { Location: "/999/archive/boards.json" } });
+      } else if (path === "/999/archive/boards.json") {
+        response = Response.json([board(1)], { headers: { Link: '<boards.json?page=2>; rel="next"' } });
+      } else {
+        response = Response.json([board(2)]);
+      }
+      expect(response.url).toBe("");
+      return response;
+    };
+    return { sent, fetch };
+  }
+  const expected = [`${BASE_URL}/boards.json`, `${BASE_URL}/archive/boards.json`, `${BASE_URL}/archive/boards.json?page=2`];
+
+  it("under the default executor", async () => {
+    const { sent, fetch } = movedFetch();
+    const client = createFizzyClient({ baseUrl: BASE_URL, executor: defaultExecutor({ accessToken: "t", baseUrl: BASE_URL, fetch }) });
+    const boards = await client.boards.list();
+    expect(boards.map((b) => b.id)).toEqual(["1", "2"]);
+    expect(sent).toEqual(expected);
+  });
+
+  it("on the default stack", async () => {
+    const { sent, fetch } = movedFetch();
+    const client = createFizzyClient({ baseUrl: BASE_URL, accessToken: "t", fetch });
+    const boards = await client.boards.list();
+    expect(boards.map((b) => b.id)).toEqual(["1", "2"]);
+    expect(sent).toEqual(expected);
+  });
+
+  it("hands back the hop's URL from the default executor called directly", async () => {
+    const { fetch } = movedFetch();
+    const execute = defaultExecutor({ accessToken: "t", baseUrl: BASE_URL, fetch });
+    const response = await execute(hand({ url: `${BASE_URL}/boards.json` }));
+    expect(response.url).toBe(`${BASE_URL}/archive/boards.json`);
+  });
+});
+
+describe("an executor rejecting with a falsy value", () => {
+  // openapi-fetch rethrows a fetch rejection only when it is truthy, and reads
+  // a response that isn't there otherwise: the caller must still get exactly
+  // the value the executor rejected with.
+  const falsy: unknown[] = [false, 0, -0, 0n, "", null, undefined, NaN];
+  for (const value of falsy) {
+    const label = typeof value === "bigint" ? "0n" : Object.is(value, -0) ? "-0" : typeof value === "string" ? '""' : String(value);
+    it(`reaches the caller as that value, and the hooks as an Error carrying it (${label})`, async () => {
+      const ends: unknown[] = [];
+      const client = createFizzyClient({
+        baseUrl: BASE_URL,
+        executor: () => Promise.reject(value),
+        hooks: { onRequestEnd: (_info, result) => { ends.push(result.error); } },
+      });
+      expect(await rejection(client.boards.get("1"))).toBe(value);
+      expect(await rejection(client.GET("/boards/{boardId}", { params: { path: { boardId: "1" } } }))).toBe(value);
+      expect(await rejection(client.raw.GET("/boards/{boardId}", { params: { path: { boardId: "1" } } }))).toBe(value);
+      expect(await rejection(new BoardsService(client.raw).get("1"))).toBe(value);
+      expect(ends).toHaveLength(4);
+      for (const end of ends) {
+        expect(end).toBeInstanceOf(Error);
+        expect((end as Error).cause).toBe(value);
+      }
+    });
+
+    it(`reaches the caller as that value from a walk's second page (${label})`, async () => {
+      const client = createFizzyClient({
+        baseUrl: BASE_URL,
+        executor: recording((_r, n) => n === 1
+          ? json([board(1)], { headers: { Link: `<${BASE_URL}/boards.json?page=2>; rel="next"` } })
+          : Promise.reject(value)).executor,
+      });
+      expect(await rejection(client.boards.list())).toBe(value);
+    });
+  }
 });

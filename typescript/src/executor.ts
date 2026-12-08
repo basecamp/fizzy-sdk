@@ -17,9 +17,9 @@ import { FizzyError, Errors, noteCacheDirective, isOnlyIfCachedMiss } from "./er
 import type { OperationInfo } from "./hooks.js";
 import { type AuthStrategy, bearerAuth } from "./auth-strategy.js";
 import { authenticate } from "./credentials.js";
-import { sameOriginFetch } from "./redirect.js";
+import { fetchOnOrigin } from "./redirect.js";
 import { isLocalhost } from "./security.js";
-import { applyConfigure, bindRequestOptions, type RequestOptions } from "./request-options.js";
+import { applyConfigure, bindRequestOptions, requestOptionsFor, type RequestOptions } from "./request-options.js";
 import { metadata, retryConfigFor, retryDelay, sleepUnlessAborted, type RetryConfig } from "./retry.js";
 
 /**
@@ -165,11 +165,14 @@ export function mapExecutorError(error: unknown, signal: AbortSignal | undefined
 
 const NATURALLY_IDEMPOTENT = new Set(["GET", "HEAD", "OPTIONS", "PUT", "DELETE"]);
 
-/** The idempotent method set, or a POST the operation declares naturally idempotent. */
+/**
+ * The idempotent method set, or an operation its metadata declares naturally
+ * idempotent, whatever its method (a PATCH such as UpdateBoard included): the
+ * default stack retries those on their declared policy, so the default
+ * executor must too.
+ */
 export function isIdempotent(method: string, operation: string): boolean {
-  const upper = method.toUpperCase();
-  if (NATURALLY_IDEMPOTENT.has(upper)) return true;
-  if (upper !== "POST") return false;
+  if (NATURALLY_IDEMPOTENT.has(method.toUpperCase())) return true;
   return metadata.operations[operation]?.idempotent?.natural === true;
 }
 
@@ -235,6 +238,42 @@ function isLocalhostUrl(url: string): boolean {
   }
 }
 
+/** An error's name or a transport's code, when it is a plain identifier (TypeError, ECONNREFUSED). */
+const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]{0,63}$/;
+
+/** The first identifier-shaped `code` on `error` or its causes (undici puts it on the cause). */
+function transportCode(error: unknown): string | undefined {
+  let current = error;
+  for (let depth = 0; depth < 5 && current !== null && typeof current === "object"; depth++) {
+    const code = (current as { code?: unknown }).code;
+    if (typeof code === "string" && IDENTIFIER.test(code)) return code;
+    current = (current as { cause?: unknown }).cause;
+  }
+  return undefined;
+}
+
+/**
+ * A transport's failure to send, as the SDK's `network` error. Its message,
+ * cause chain and properties can quote the request's URL, whose path and
+ * query can be signed, so none of its text is kept (as fizzy #268/#269 keep a
+ * refused credential out): only its kind (an Error's name) and the code a
+ * transport put on it, each only when it is a plain identifier. The cause is
+ * a fresh Error carrying the same, never the original.
+ */
+function sendFailure(error: unknown): FizzyError {
+  const kind = error instanceof Error
+    ? (IDENTIFIER.test(error.name) ? error.name : "Error")
+    : `a thrown ${error === null ? "null" : typeof error}`;
+  const code = transportCode(error);
+  const detail = code ? `${kind}, ${code}` : kind;
+  const cause = new Error(`The transport failed to send the request (${detail}); its message is withheld, as it can quote the request's URL`);
+  if (error instanceof Error) cause.name = kind;
+  return Errors.network(`The request executor failed to send the request (${detail})`, cause);
+}
+
+/** The headers the auth strategy owns: a request's own value never replaces them. */
+const CREDENTIAL_HEADERS = new Set(["authorization", "cookie"]);
+
 /** Something the app's own code threw while an attempt was prepared (its auth strategy, its configure). */
 class AppThrow {
   constructor(readonly reason: unknown) {}
@@ -277,12 +316,15 @@ function openBody(body: ExecutorRequestBody): {
  * (honouring a 429's `Retry-After`), never an `only-if-cached` 504; applies
  * the call's `configure`; opens a stream body once per attempt; and sends
  * through the transport under the SDK's redirect policy. It sends the
- * request's headers as given: they already carry the call's headers, and a
- * wrapper's change to them stands.
+ * request's headers as given, over any same-named header the auth strategy
+ * set (Authorization and Cookie excepted, which stay the strategy's): they
+ * already carry the call's headers, and a wrapper's change to them stands.
  *
  * A request that outlives `requestTimeoutMs` rejects with
- * {@link TimeoutError}, and a failure to send with the SDK's `network` error,
- * its cause kept. What the auth strategy or `configure` throws is the app's
+ * {@link TimeoutError}, and a failure to send with the SDK's `network` error
+ * naming only the failure's kind and code: no text of the transport's, whose
+ * message can quote the signed URL, in its message, its cause or what the
+ * hooks see. What the auth strategy or `configure` throws is the app's
  * own and rejects as thrown. It holds no ETag cache and fires no hooks of its
  * own: a client built on any executor fires request hooks once per execute.
  *
@@ -323,7 +365,6 @@ export function defaultExecutor(options: DefaultExecutorOptions = {}): RequestEx
     throw new FizzyError("usage", `Invalid base URL: ${baseUrl}`);
   }
   const transport = options.fetch ?? ((request: Request) => globalThis.fetch(request));
-  const send = sameOriginFetch(baseUrl, transport as typeof fetch);
 
   const execute = async (request: ExecutorRequest): Promise<Response> => {
     if (originOf(request.url) !== apiOrigin && !isLocalhostUrl(request.url)) {
@@ -352,6 +393,13 @@ export function defaultExecutor(options: DefaultExecutorOptions = {}): RequestEx
       let opened: ReturnType<typeof openBody> | undefined;
       try {
         await authenticate(authStrategy, headers);
+        // The request's own headers (the caller's, or a wrapper's replacement)
+        // win over a same-named one the strategy set, as on the default stack,
+        // where the caller's are applied after auth (SPEC §13 "Order on each
+        // request"). The credential headers stay the strategy's.
+        request.headers.forEach((value, name) => {
+          if (!CREDENTIAL_HEADERS.has(name)) headers.set(name, value);
+        });
         opened = body ? openBody(body) : undefined;
         built = new Request(request.url, {
           method: request.method,
@@ -361,13 +409,26 @@ export function defaultExecutor(options: DefaultExecutorOptions = {}): RequestEx
           ...(opened?.stream ? { duplex: "half" } : {}),
         } as RequestInit);
         bindRequestOptions(built, request.requestOptions);
-        // The request's headers are the complete set (the call's included,
-        // as the app may have changed them): only configure runs here.
-        built = applyConfigure(built, request.requestOptions);
       } catch (error) {
         throw new AppThrow(error);
       }
-      const response = noteCacheDirective(built.headers, await send(built));
+      // The request's headers are the complete set (the call's included, as
+      // the app may have changed them): only configure runs, on each hop,
+      // redirect hops included, so it sees each hop's own URL; each next hop
+      // is rebuilt from the unconfigured one (redirect.ts). A throw from it is
+      // the app's own, as from the auth strategy. The response is marked from
+      // the headers the last hop sent.
+      let sent = built.headers;
+      const answered = await fetchOnOrigin(apiOrigin, built, transport as typeof fetch, (hop) => {
+        try {
+          const configured = applyConfigure(hop, requestOptionsFor(hop));
+          sent = configured.headers;
+          return configured;
+        } catch (error) {
+          throw new AppThrow(error);
+        }
+      });
+      const response = noteCacheDirective(sent, answered);
       opened?.whole?.();
       return response;
     };
@@ -399,12 +460,11 @@ export function defaultExecutor(options: DefaultExecutorOptions = {}): RequestEx
       if (timeout.aborted && !request.signal?.aborted) throw new TimeoutError();
       // The caller's cancellation, the SDK's own errors (a refused redirect)
       // and the typed outcomes a custom fetch beneath may throw pass as they
-      // are; any other failure to send is `network`, its cause kept.
+      // are; any other failure to send is `network`, projected (sendFailure).
       if (request.signal?.aborted || error instanceof FizzyError) throw error;
       if (error instanceof CacheMissError || error instanceof TimeoutError) throw error;
       if (error instanceof DOMException && (error.name === "AbortError" || error.name === "TimeoutError")) throw error;
-      const cause = error instanceof Error ? error : new Error(String(error), { cause: error });
-      throw Errors.network(`The request executor failed to send the request: ${cause.message}`, cause);
+      throw sendFailure(error);
     }
   };
   // A stream body is reported per chunk as the platform pulls it; bytes or a

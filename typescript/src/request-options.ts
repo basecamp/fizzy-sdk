@@ -23,6 +23,14 @@ import type { OperationInfo } from "./hooks.js";
  * entry (values shallow-copied, each value by reference) and uses only that:
  * changing the object afterwards affects only calls started afterwards.
  * Options never persist past the call.
+ *
+ * Caller headers, `configure` and `values` are carried by the client
+ * createFizzyClient builds, on every request the call makes. A service
+ * constructed over any other openapi-fetch client could not carry them past
+ * the first request (a walk's later pages go out over the global fetch), so
+ * it refuses a call carrying any of them, as `usage` before anything is sent
+ * or any hook runs; only `signal` works on any client. Empty `headers` or
+ * `values` objects carry nothing and pass.
  */
 export interface RequestOptions {
   /**
@@ -44,7 +52,7 @@ export interface RequestOptions {
    */
   readonly headers?: Readonly<Record<string, string>>;
   /**
-   * Runs on every attempt, redirect-free send and page, after the SDK's last
+   * Runs on every attempt, redirect hop and page, after the SDK's last
    * word on the request (auth, User-Agent, caller headers), just before it is
    * handed to the transport. Mutate the request in place, or return a
    * replacement; a replacement to another origin or with another method, or a
@@ -171,7 +179,9 @@ function validatedSnapshot(options: RequestOptions): Readonly<Record<string, str
     throw new FizzyError("usage", "Request option headers must be an object of header names to values");
   }
   const seen = new Set<string>();
-  const snapshot: Record<string, string> = {};
+  // No prototype: a header named __proto__ (a valid token) is an own entry,
+  // where assignment on a plain object would set the prototype and drop it.
+  const snapshot: Record<string, string> = Object.create(null) as Record<string, string>;
   for (const [name, value] of Object.entries(options.headers)) {
     if (!TOKEN.test(name)) {
       throw new FizzyError("usage", `Request option header name is not a valid HTTP token: ${JSON.stringify(name)}`);
@@ -212,6 +222,22 @@ function validatedSnapshot(options: RequestOptions): Readonly<Record<string, str
   return Object.freeze(snapshot);
 }
 
+/** The openapi-fetch clients createFizzyClient built: the only ones that apply caller headers and configure. */
+const sdkClients = new WeakSet<object>();
+
+/** Marks `client` as built by createFizzyClient, whose send path applies a call's options. */
+export function markSdkClient(client: object): void {
+  sdkClients.add(client);
+}
+
+/**
+ * Whether `client` was built by createFizzyClient. A service over any other
+ * openapi-fetch client refuses a call whose options would change the request.
+ */
+export function isSdkClient(client: object): boolean {
+  return sdkClients.has(client);
+}
+
 /**
  * Refuses, with a `usage` error, caller headers the SDK owns or that the HTTP
  * stack cannot send safely. Called once per call, before any request.
@@ -239,6 +265,17 @@ export function callerHeaderNames(options: RequestOptions | undefined): string[]
  */
 export function cacheStepsAside(options: RequestOptions | undefined): boolean {
   return changesRequest(options);
+}
+
+/**
+ * Whether a call's options need the client createFizzyClient builds: caller
+ * headers or configure (which change the request), or any value (which only
+ * its transport path carries to every request, a walk's later pages
+ * included). Symbol keys count, as values are keyed by symbol. Only a signal
+ * does not.
+ */
+export function needsSdkClient(options: RequestOptions | undefined): boolean {
+  return changesRequest(options) || (options?.values !== undefined && Reflect.ownKeys(options.values).length > 0);
 }
 
 /** Whether a call's options change the request sent: caller headers or configure. */
@@ -397,14 +434,20 @@ const signalSources = new WeakMap<Request, readonly Request[]>();
  * timeout, then never reaches the request in flight.
  */
 export function retainSignalSources(derived: Request, ...sources: Request[]): Request {
-  signalSources.set(derived, sources);
+  // Added to, never replaced: a request retained by one step and retained
+  // again by another keeps both links.
+  const held = signalSources.get(derived);
+  signalSources.set(derived, held ? [...held, ...sources] : sources);
   return derived;
 }
 
 /** Runs `configure` and returns the request to send, refusing a bad return. */
 function runConfigure(request: Request, configure: (request: Request) => Request | void): Request {
   const origin = new URL(request.url).origin;
-  const method = request.method.toUpperCase();
+  // Exactly as the SDK built it: HTTP methods are case-sensitive, and fetch
+  // uppercases only DELETE, GET, HEAD, OPTIONS, POST and PUT, so a
+  // replacement built with "patch" goes out as "patch".
+  const method = request.method;
   const replaced: unknown = configure(request);
   if (replaced !== undefined && !(replaced instanceof Request)) {
     throw new FizzyError(
@@ -419,7 +462,7 @@ function runConfigure(request: Request, configure: (request: Request) => Request
   }
   // Retry eligibility and the cache were decided for this method: a GET's
   // retries applied to a write would repeat it when a response is lost.
-  if (final.method.toUpperCase() !== method) {
+  if (final.method !== method) {
     throw new FizzyError("usage", "Request option configure may not change the request's method");
   }
   // A replacement built afresh (new Request(url, { headers })) has a signal of
