@@ -692,6 +692,98 @@ async fn a_file_rewritten_after_it_is_hashed_is_never_sent_whole() {
     assert!(requests(&server, "PUT").await.is_empty());
 }
 
+/// A storage client that reads a body only up to its `Content-Length`, as a transport may,
+/// and answers 200 without looking further.
+struct StopsAtLength(Arc<Mutex<Vec<Vec<u8>>>>);
+
+#[async_trait]
+impl fizzy_sdk::HttpClient for StopsAtLength {
+    async fn send(
+        &self,
+        _: fizzy_sdk::http::Request<Bytes>,
+    ) -> Result<fizzy_sdk::http::Response<fizzy_sdk::http::Body>, fizzy_sdk::Error> {
+        unreachable!("the upload sends its PUT as a stream")
+    }
+
+    async fn send_stream(
+        &self,
+        request: fizzy_sdk::http::Request<fizzy_sdk::http::Body>,
+        _: &RequestOptions,
+    ) -> Result<fizzy_sdk::http::Response<fizzy_sdk::http::Body>, fizzy_sdk::Error> {
+        let length: usize = request.headers()["content-length"]
+            .to_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        let body = request.into_body().prefix(length).await?;
+        self.0.lock().unwrap().push(body.to_vec());
+        Ok(fizzy_sdk::http::Response::builder()
+            .status(200)
+            .body(fizzy_sdk::http::Body::empty())
+            .unwrap())
+    }
+}
+
+#[tokio::test]
+async fn a_source_that_grew_by_a_separate_piece_fails_where_the_transport_stops_at_length() {
+    let server = MockServer::start().await;
+    mount_create(&server, created(&storage_url(&server), 3, ABC_MD5)).await;
+    let taken = Arc::new(Mutex::new(Vec::new()));
+    let client = builder(&server)
+        .storage_http_client(StopsAtLength(taken.clone()))
+        .build()
+        .unwrap();
+    let opened = Arc::new(AtomicUsize::new(0));
+    let source = UploadSource::stream(Some(3), move || {
+        // Hashed as "abc"; opened for the PUT as "abc" and then, in its own piece, "d".
+        let pieces: Vec<Result<Bytes, std::io::Error>> =
+            if opened.fetch_add(1, Ordering::SeqCst) == 0 {
+                vec![Ok(Bytes::from_static(b"abc"))]
+            } else {
+                vec![Ok(Bytes::from_static(b"abc")), Ok(Bytes::from_static(b"d"))]
+            };
+        futures_util::stream::iter(pieces)
+    });
+    let error = client
+        .for_account(ACCOUNT)
+        .unwrap()
+        .uploads()
+        .upload(source, UploadOptions::new().filename("a.png"))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), ErrorCode::Usage, "{error}");
+    assert!(error.to_string().contains("hashed"), "{error}");
+    assert!(
+        taken.lock().unwrap().is_empty(),
+        "the transport took a whole body"
+    );
+
+    // The same source, unchanged, uploads through that client.
+    let server = MockServer::start().await;
+    mount_create(&server, created(&storage_url(&server), 3, ABC_MD5)).await;
+    let taken = Arc::new(Mutex::new(Vec::new()));
+    let client = builder(&server)
+        .storage_http_client(StopsAtLength(taken.clone()))
+        .build()
+        .unwrap();
+    client
+        .for_account(ACCOUNT)
+        .unwrap()
+        .uploads()
+        .upload(
+            UploadSource::stream(Some(3), || {
+                futures_util::stream::iter(vec![
+                    Ok::<_, std::io::Error>(Bytes::from_static(b"ab")),
+                    Ok(Bytes::from_static(b"c")),
+                ])
+            }),
+            UploadOptions::new().filename("a.png"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(*taken.lock().unwrap(), vec![b"abc".to_vec()]);
+}
+
 #[tokio::test]
 async fn one_attempt_when_retries_are_off() {
     let server = MockServer::start().await;

@@ -618,51 +618,89 @@ struct Checked {
     progress: Option<Progress>,
 }
 
-/// The PUT's body for one attempt, held to the bytes the create named: a piece past the
-/// declared size, a last piece that completes another digest, or an end short of the size
-/// fails the body there and sets `changed`, so the piece that would complete a wrong body
-/// is never handed to the transport. Counts and reports progress as the transport reads.
+/// The PUT's body for one attempt, held to the bytes the create named. A piece past the
+/// declared size, a piece that completes another digest, or an end short of the size fails
+/// the body there and sets `changed`. The piece that completes the size is held until the
+/// source reports its end, so a source that grew (its old bytes, then more in a later piece)
+/// fails too, even against a transport that would stop reading at `Content-Length`: the
+/// transport never has the whole body until the source has been read to its end. Counts and
+/// reports progress as pieces are handed to the transport.
 fn checked(
     body: ByteStream,
     check: Checked,
 ) -> impl Stream<Item = Result<Bytes, Error>> + Send + 'static {
-    let Checked {
-        byte_size,
-        checksum,
-        sent,
-        changed,
-        progress,
-    } = check;
-    let failed = |changed: &AtomicBool| {
-        changed.store(true, Ordering::SeqCst);
-        Error::network(std::io::Error::other(SOURCE_CHANGED))
-    };
-    let (end_sent, end_changed) = (sent.clone(), changed.clone());
-    let mut md5 = Some(crate::checksum::Md5::new());
-    let pieces = body.map(move |chunk| {
-        let chunk = chunk.map_err(Error::network)?;
+    struct State {
+        body: Option<ByteStream>,
+        check: Checked,
+        md5: Option<crate::checksum::Md5>,
+        read: u64,
+        held: Option<Bytes>,
+    }
+
+    /// The body's failure; the state, its source dropped, ends the stream after it.
+    fn failed(mut state: State) -> (Result<Bytes, Error>, State) {
+        state.check.changed.store(true, Ordering::SeqCst);
+        state.body = None;
+        (
+            Err(Error::network(std::io::Error::other(SOURCE_CHANGED))),
+            state,
+        )
+    }
+
+    fn handed(state: State, chunk: Bytes) -> (Result<Bytes, Error>, State) {
         let length = chunk.len() as u64;
-        let so_far = sent.fetch_add(length, Ordering::SeqCst) + length;
-        if so_far > byte_size {
-            return Err(failed(&changed));
-        }
-        if let Some(digest) = md5.as_mut() {
-            digest.update(&chunk);
-        }
-        if so_far == byte_size && length > 0 {
-            let digest = md5.take().map(crate::checksum::Md5::finish);
-            if digest.is_some_and(|digest| crate::checksum::content_md5(&digest) != checksum) {
-                return Err(failed(&changed));
+        let so_far = state.check.sent.fetch_add(length, Ordering::SeqCst) + length;
+        report(state.check.progress.as_ref(), so_far, state.check.byte_size);
+        (Ok(chunk), state)
+    }
+
+    let state = State {
+        body: Some(body),
+        check,
+        md5: Some(crate::checksum::Md5::new()),
+        read: 0,
+        held: None,
+    };
+    stream::unfold(state, |mut state| async move {
+        loop {
+            let body = state.body.as_mut()?;
+            match body.next().await {
+                Some(Err(error)) => {
+                    state.body = None;
+                    return Some((Err(Error::network(error)), state));
+                }
+                Some(Ok(chunk)) if chunk.is_empty() => {}
+                Some(Ok(chunk)) => {
+                    let byte_size = state.check.byte_size;
+                    state.read += chunk.len() as u64;
+                    if state.read > byte_size {
+                        return Some(failed(state));
+                    }
+                    if let Some(digest) = state.md5.as_mut() {
+                        digest.update(&chunk);
+                    }
+                    if state.read < byte_size {
+                        return Some(handed(state, chunk));
+                    }
+                    let digest = state.md5.take().map(crate::checksum::Md5::finish);
+                    if digest.is_some_and(|digest| {
+                        crate::checksum::content_md5(&digest) != state.check.checksum
+                    }) {
+                        return Some(failed(state));
+                    }
+                    // Complete: held until the source says it has nothing more.
+                    state.held = Some(chunk);
+                }
+                None => {
+                    state.body = None;
+                    if state.read < state.check.byte_size {
+                        return Some(failed(state));
+                    }
+                    return state.held.take().map(|chunk| handed(state, chunk));
+                }
             }
         }
-        report(progress.as_ref(), so_far, byte_size);
-        Ok(chunk)
-    });
-    let end = stream::once(async move {
-        (end_sent.load(Ordering::SeqCst) < byte_size).then(|| Err(failed(&end_changed)))
     })
-    .filter_map(std::future::ready);
-    pieces.chain(end)
 }
 
 /// The storage hop: the PUT of the source's bytes to `target`, on the storage client alone,
