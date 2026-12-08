@@ -53,6 +53,11 @@
         "type": "object",
         "properties": {
           "baseUrl": { "type": "string" },
+          "developmentHttpHosts": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "Hosts the client is configured to let use plain HTTP the way localhost may (exact match, case-insensitive, any port; an HTTPS exemption only, never an origin one). Each runner passes them through its SDK's own option: Go WithDevelopmentHTTPHosts, TypeScript developmentHttpHosts, Ruby development_http_hosts, Swift FizzyConfig.developmentHTTPHosts, Kotlin developmentHttpHosts, Rust ClientBuilder::development_http_hosts. Such a case's base URL can name a host that does not resolve, so the runner routes its requests to the mock whatever their host; every other listed host shares the mock queue and is counted, so a request the SDK wrongly sends to one shows up in requestCount rather than failing as an unmatched request."
+          },
           "maxPages": { "type": "integer" },
           "maxItems": { "type": "integer" },
           "auth": {
