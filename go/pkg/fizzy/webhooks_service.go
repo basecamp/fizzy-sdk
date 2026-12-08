@@ -9,13 +9,23 @@ import (
 )
 
 // Activate performs the Activate operation on a webhook.
-func (s *WebhooksService) Activate(ctx context.Context, boardID string, webhookID string) (*Response, error) {
+func (s *WebhooksService) Activate(ctx context.Context, boardID string, webhookID string) (_ *Response, err error) {
+	ctx, endOperation, err := s.client.parent.startOperation(ctx, "ActivateWebhook", OperationInfo{Service: "Webhooks", Operation: "Activate", ResourceType: "webhook", IsMutation: true})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { endOperation(err) }()
 	resp, err := s.client.Post(WithIdempotent(withOperation(ctx, "ActivateWebhook")), fmt.Sprintf("/boards/%s/webhooks/%s/activation.json", boardID, webhookID), nil)
 	return resp, err
 }
 
 // Create creates a webhook.
-func (s *WebhooksService) Create(ctx context.Context, boardID string, req *generated.CreateWebhookRequest) (*generated.Webhook, *Response, error) {
+func (s *WebhooksService) Create(ctx context.Context, boardID string, req *generated.CreateWebhookRequest) (_ *generated.Webhook, _ *Response, err error) {
+	ctx, endOperation, err := s.client.parent.startOperation(ctx, "CreateWebhook", OperationInfo{Service: "Webhooks", Operation: "Create", ResourceType: "webhook", IsMutation: true})
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { endOperation(err) }()
 	resp, err := s.client.Post(withOperation(ctx, "CreateWebhook"), fmt.Sprintf("/boards/%s/webhooks.json", boardID), req)
 	if err != nil {
 		return nil, nil, err
@@ -28,12 +38,22 @@ func (s *WebhooksService) Create(ctx context.Context, boardID string, req *gener
 }
 
 // Delete deletes a webhook.
-func (s *WebhooksService) Delete(ctx context.Context, boardID string, webhookID string) (*Response, error) {
+func (s *WebhooksService) Delete(ctx context.Context, boardID string, webhookID string) (_ *Response, err error) {
+	ctx, endOperation, err := s.client.parent.startOperation(ctx, "DeleteWebhook", OperationInfo{Service: "Webhooks", Operation: "Delete", ResourceType: "webhook", IsMutation: true})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { endOperation(err) }()
 	return s.client.Delete(withOperation(ctx, "DeleteWebhook"), fmt.Sprintf("/boards/%s/webhooks/%s", boardID, webhookID))
 }
 
 // Get returns a webhook.
-func (s *WebhooksService) Get(ctx context.Context, boardID string, webhookID string) (*generated.Webhook, *Response, error) {
+func (s *WebhooksService) Get(ctx context.Context, boardID string, webhookID string) (_ *generated.Webhook, _ *Response, err error) {
+	ctx, endOperation, err := s.client.parent.startOperation(ctx, "GetWebhook", OperationInfo{Service: "Webhooks", Operation: "Get", ResourceType: "webhook", IsMutation: false})
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { endOperation(err) }()
 	resp, err := s.client.Get(withOperation(ctx, "GetWebhook"), fmt.Sprintf("/boards/%s/webhooks/%s", boardID, webhookID))
 	if err != nil {
 		return nil, nil, err
@@ -46,7 +66,18 @@ func (s *WebhooksService) Get(ctx context.Context, boardID string, webhookID str
 }
 
 // ListWebhookDeliveries returns webhook deliveries.
-func (s *WebhooksService) ListWebhookDeliveries(ctx context.Context, boardID string, webhookID string, path string) ([]generated.WebhookDelivery, *Response, error) {
+func (s *WebhooksService) ListWebhookDeliveries(ctx context.Context, boardID string, webhookID string, path string) (_ []generated.WebhookDelivery, _ *Response, err error) {
+	ctx, endOperation, err := s.client.parent.startOperation(ctx, "ListWebhookDeliveries", OperationInfo{Service: "Webhooks", Operation: "ListWebhookDeliveries", ResourceType: "webhook_deliveries", IsMutation: false})
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { endOperation(err) }()
+	return s.listWebhookDeliveries(ctx, boardID, webhookID, path)
+}
+
+// listWebhookDeliveries is ListWebhookDeliveries without its operation hooks, for ListWebhookDeliveriesPage, which runs it
+// inside its own operation.
+func (s *WebhooksService) listWebhookDeliveries(ctx context.Context, boardID string, webhookID string, path string) ([]generated.WebhookDelivery, *Response, error) {
 	if path == "" {
 		path = fmt.Sprintf("/boards/%s/webhooks/%s/deliveries.json", boardID, webhookID)
 	}
@@ -73,17 +104,27 @@ func (s *WebhooksService) ListWebhookDeliveries(ctx context.Context, boardID str
 // usage error before any request.
 // path must be an API path, not an absolute URL, continuation or not: a URL
 // is read only as a continuation, whose origin and path are checked.
-func (s *WebhooksService) ListWebhookDeliveriesPage(ctx context.Context, boardID string, webhookID string, path string, continuation string) (*Page[generated.WebhookDelivery], error) {
+func (s *WebhooksService) ListWebhookDeliveriesPage(ctx context.Context, boardID string, webhookID string, path string, continuation string) (_ *Page[generated.WebhookDelivery], err error) {
+	ctx, endOperation, err := s.client.parent.startOperation(ctx, "ListWebhookDeliveries", OperationInfo{Service: "Webhooks", Operation: "ListWebhookDeliveries", ResourceType: "webhook_deliveries", IsMutation: false})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { endOperation(err) }()
 	if err := checkPagePath(path); err != nil {
 		return nil, err
 	}
 	return readPage(withOperation(ctx, "ListWebhookDeliveries"), s.client.parent, continuation, func(ctx context.Context) ([]generated.WebhookDelivery, *Response, error) {
-		return s.ListWebhookDeliveries(ctx, boardID, webhookID, path)
+		return s.listWebhookDeliveries(ctx, boardID, webhookID, path)
 	})
 }
 
 // List returns webhooks.
-func (s *WebhooksService) List(ctx context.Context, boardID string) ([]generated.Webhook, *Response, error) {
+func (s *WebhooksService) List(ctx context.Context, boardID string) (_ []generated.Webhook, _ *Response, err error) {
+	ctx, endOperation, err := s.client.parent.startOperation(ctx, "ListWebhooks", OperationInfo{Service: "Webhooks", Operation: "List", ResourceType: "webhooks", IsMutation: false})
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { endOperation(err) }()
 	resp, err := s.client.Get(withOperation(ctx, "ListWebhooks"), fmt.Sprintf("/boards/%s/webhooks.json", boardID))
 	if err != nil {
 		return nil, nil, err
@@ -96,7 +137,12 @@ func (s *WebhooksService) List(ctx context.Context, boardID string) ([]generated
 }
 
 // Update updates a webhook.
-func (s *WebhooksService) Update(ctx context.Context, boardID string, webhookID string, req *generated.UpdateWebhookRequest) (*generated.Webhook, *Response, error) {
+func (s *WebhooksService) Update(ctx context.Context, boardID string, webhookID string, req *generated.UpdateWebhookRequest) (_ *generated.Webhook, _ *Response, err error) {
+	ctx, endOperation, err := s.client.parent.startOperation(ctx, "UpdateWebhook", OperationInfo{Service: "Webhooks", Operation: "Update", ResourceType: "webhook", IsMutation: true})
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { endOperation(err) }()
 	resp, err := s.client.Patch(withOperation(ctx, "UpdateWebhook"), fmt.Sprintf("/boards/%s/webhooks/%s", boardID, webhookID), req)
 	if err != nil {
 		return nil, nil, err

@@ -58,7 +58,13 @@ func shouldTripCircuit(err error) bool {
 		return false
 	}
 
-	if e, ok := err.(*Error); ok {
+	var e *Error
+	if errors.As(err, &e) {
+		// A cache-only read that found nothing says nothing of the server,
+		// though it arrives as a 504.
+		if e.Code == CodeCacheMiss {
+			return false
+		}
 		if e.Code == CodeNetwork {
 			return true
 		}

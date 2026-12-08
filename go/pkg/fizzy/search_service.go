@@ -10,7 +10,18 @@ import (
 )
 
 // Search performs the Search operation on a search.
-func (s *SearchService) Search(ctx context.Context, q *string) ([]generated.Card, *Response, error) {
+func (s *SearchService) Search(ctx context.Context, q *string) (_ []generated.Card, _ *Response, err error) {
+	ctx, endOperation, err := s.client.parent.startOperation(ctx, "SearchCards", OperationInfo{Service: "Search", Operation: "Search", ResourceType: "searchcards", IsMutation: false})
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { endOperation(err) }()
+	return s.search(ctx, q)
+}
+
+// search is Search without its operation hooks, for SearchPage, which runs it
+// inside its own operation.
+func (s *SearchService) search(ctx context.Context, q *string) ([]generated.Card, *Response, error) {
 	path := "/search.json"
 	sep := "?"
 	if q != nil {
@@ -40,11 +51,16 @@ func (s *SearchService) Search(ctx context.Context, q *string) ([]generated.Card
 // usage error before any request.
 // q is required only without a continuation: nil there is a usage error
 // before any request; with a continuation it is ignored.
-func (s *SearchService) SearchPage(ctx context.Context, q *string, continuation string) (*Page[generated.Card], error) {
+func (s *SearchService) SearchPage(ctx context.Context, q *string, continuation string) (_ *Page[generated.Card], err error) {
+	ctx, endOperation, err := s.client.parent.startOperation(ctx, "SearchCards", OperationInfo{Service: "Search", Operation: "Search", ResourceType: "searchcards", IsMutation: false})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { endOperation(err) }()
 	if continuation == "" && q == nil {
 		return nil, ErrUsage("SearchPage: q is required without a continuation")
 	}
 	return readPage(withOperation(ctx, "SearchCards"), s.client.parent, continuation, func(ctx context.Context) ([]generated.Card, *Response, error) {
-		return s.Search(ctx, q)
+		return s.search(ctx, q)
 	})
 }

@@ -9,13 +9,23 @@ import (
 )
 
 // BulkRead performs the BulkRead operation on a notification.
-func (s *NotificationsService) BulkRead(ctx context.Context, req *generated.BulkReadNotificationsRequest) (*Response, error) {
+func (s *NotificationsService) BulkRead(ctx context.Context, req *generated.BulkReadNotificationsRequest) (_ *Response, err error) {
+	ctx, endOperation, err := s.client.parent.startOperation(ctx, "BulkReadNotifications", OperationInfo{Service: "Notifications", Operation: "BulkRead", ResourceType: "read_notifications", IsMutation: true})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { endOperation(err) }()
 	resp, err := s.client.Post(withOperation(ctx, "BulkReadNotifications"), "/notifications/bulk_reading.json", req)
 	return resp, err
 }
 
 // GetSettings returns settings.
-func (s *NotificationsService) GetSettings(ctx context.Context) (*generated.NotificationSettings, *Response, error) {
+func (s *NotificationsService) GetSettings(ctx context.Context) (_ *generated.NotificationSettings, _ *Response, err error) {
+	ctx, endOperation, err := s.client.parent.startOperation(ctx, "GetNotificationSettings", OperationInfo{Service: "Notifications", Operation: "GetSettings", ResourceType: "notification_settings", IsMutation: false})
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { endOperation(err) }()
 	resp, err := s.client.Get(withOperation(ctx, "GetNotificationSettings"), "/notifications/settings.json")
 	if err != nil {
 		return nil, nil, err
@@ -28,7 +38,12 @@ func (s *NotificationsService) GetSettings(ctx context.Context) (*generated.Noti
 }
 
 // GetTray returns a tray.
-func (s *NotificationsService) GetTray(ctx context.Context, includeRead *bool) ([]generated.Notification, *Response, error) {
+func (s *NotificationsService) GetTray(ctx context.Context, includeRead *bool) (_ []generated.Notification, _ *Response, err error) {
+	ctx, endOperation, err := s.client.parent.startOperation(ctx, "GetNotificationTray", OperationInfo{Service: "Notifications", Operation: "GetTray", ResourceType: "notification_tray", IsMutation: false})
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { endOperation(err) }()
 	path := "/notifications/tray.json"
 	sep := "?"
 	if includeRead != nil {
@@ -47,7 +62,18 @@ func (s *NotificationsService) GetTray(ctx context.Context, includeRead *bool) (
 }
 
 // List returns notifications.
-func (s *NotificationsService) List(ctx context.Context, path string) ([]generated.Notification, *Response, error) {
+func (s *NotificationsService) List(ctx context.Context, path string) (_ []generated.Notification, _ *Response, err error) {
+	ctx, endOperation, err := s.client.parent.startOperation(ctx, "ListNotifications", OperationInfo{Service: "Notifications", Operation: "List", ResourceType: "notifications", IsMutation: false})
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { endOperation(err) }()
+	return s.list(ctx, path)
+}
+
+// list is List without its operation hooks, for ListPage, which runs it
+// inside its own operation.
+func (s *NotificationsService) list(ctx context.Context, path string) ([]generated.Notification, *Response, error) {
 	if path == "" {
 		path = "/notifications.json"
 	}
@@ -74,28 +100,48 @@ func (s *NotificationsService) List(ctx context.Context, path string) ([]generat
 // usage error before any request.
 // path must be an API path, not an absolute URL, continuation or not: a URL
 // is read only as a continuation, whose origin and path are checked.
-func (s *NotificationsService) ListPage(ctx context.Context, path string, continuation string) (*Page[generated.Notification], error) {
+func (s *NotificationsService) ListPage(ctx context.Context, path string, continuation string) (_ *Page[generated.Notification], err error) {
+	ctx, endOperation, err := s.client.parent.startOperation(ctx, "ListNotifications", OperationInfo{Service: "Notifications", Operation: "List", ResourceType: "notifications", IsMutation: false})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { endOperation(err) }()
 	if err := checkPagePath(path); err != nil {
 		return nil, err
 	}
 	return readPage(withOperation(ctx, "ListNotifications"), s.client.parent, continuation, func(ctx context.Context) ([]generated.Notification, *Response, error) {
-		return s.List(ctx, path)
+		return s.list(ctx, path)
 	})
 }
 
 // Read performs the Read operation on a notification.
-func (s *NotificationsService) Read(ctx context.Context, notificationID string) (*Response, error) {
+func (s *NotificationsService) Read(ctx context.Context, notificationID string) (_ *Response, err error) {
+	ctx, endOperation, err := s.client.parent.startOperation(ctx, "ReadNotification", OperationInfo{Service: "Notifications", Operation: "Read", ResourceType: "notification", IsMutation: true})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { endOperation(err) }()
 	resp, err := s.client.Post(WithIdempotent(withOperation(ctx, "ReadNotification")), fmt.Sprintf("/notifications/%s/reading.json", notificationID), nil)
 	return resp, err
 }
 
 // Unread performs the Unread operation on a notification.
-func (s *NotificationsService) Unread(ctx context.Context, notificationID string) (*Response, error) {
+func (s *NotificationsService) Unread(ctx context.Context, notificationID string) (_ *Response, err error) {
+	ctx, endOperation, err := s.client.parent.startOperation(ctx, "UnreadNotification", OperationInfo{Service: "Notifications", Operation: "Unread", ResourceType: "notification", IsMutation: true})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { endOperation(err) }()
 	return s.client.Delete(withOperation(ctx, "UnreadNotification"), fmt.Sprintf("/notifications/%s/reading.json", notificationID))
 }
 
 // UpdateSettings updates settings.
-func (s *NotificationsService) UpdateSettings(ctx context.Context, req *generated.UpdateNotificationSettingsRequest) (*Response, error) {
+func (s *NotificationsService) UpdateSettings(ctx context.Context, req *generated.UpdateNotificationSettingsRequest) (_ *Response, err error) {
+	ctx, endOperation, err := s.client.parent.startOperation(ctx, "UpdateNotificationSettings", OperationInfo{Service: "Notifications", Operation: "UpdateSettings", ResourceType: "notification_settings", IsMutation: true})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { endOperation(err) }()
 	resp, err := s.client.Patch(withOperation(ctx, "UpdateNotificationSettings"), "/notifications/settings.json", req)
 	return resp, err
 }

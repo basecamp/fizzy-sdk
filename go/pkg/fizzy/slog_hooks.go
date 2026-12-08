@@ -66,7 +66,7 @@ func (h *SlogHooks) OnOperationEnd(ctx context.Context, op OperationInfo, err er
 	}
 
 	if err != nil {
-		attrs = append(attrs, slog.Any("error", err))
+		attrs = append(attrs, operationErrorAttrs(err)...)
 		h.logger.LogAttrs(ctx, h.level, "fizzy operation failed", attrs...)
 	} else {
 		h.logger.LogAttrs(ctx, h.level, "fizzy operation complete", attrs...)
@@ -146,4 +146,24 @@ func logError(err error) error {
 		return err
 	}
 	return errors.New(msg)
+}
+
+// operationErrorAttrs is an operation's error as SlogHooks logs it. An SDK
+// error is logged by its code, status and request id, never its message: the
+// message can name a request's URL (a caller's absolute URL may be signed in
+// its path) or carry the API's own text (a 422's validation message), and the
+// request hooks log neither. Any other error is logged as logError reduces it.
+func operationErrorAttrs(err error) []slog.Attr {
+	var e *Error
+	if !errors.As(err, &e) {
+		return []slog.Attr{slog.Any("error", logError(err))}
+	}
+	attrs := []slog.Attr{slog.String("code", e.Code)}
+	if e.HTTPStatus != 0 {
+		attrs = append(attrs, slog.Int("status", e.HTTPStatus))
+	}
+	if e.RequestID != "" {
+		attrs = append(attrs, slog.String("request_id", e.RequestID))
+	}
+	return attrs
 }

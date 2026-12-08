@@ -299,6 +299,11 @@ func operationFromContext(ctx context.Context) (string, OperationInfo) {
 	if id == "" {
 		return "", OperationInfo{}
 	}
+	if active, ok := ctx.Value(activeOperationKey{}).(activeOperation); ok && active.id == id {
+		// The OperationInfo the operation's hooks were given, resource type
+		// and mutation included.
+		return id, active.info
+	}
 	info := OperationInfo{}
 	if method, ok := OperationRegistry[id]; ok {
 		service, op, _ := strings.Cut(method, ".")

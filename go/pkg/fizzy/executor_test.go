@@ -320,7 +320,7 @@ func TestExecutor_RequestShape(t *testing.T) {
 	}
 	list, create := f.reqs[0], f.reqs[1]
 
-	if list.OperationID != "ListBoards" || list.Operation.Service != "Boards" || list.Operation.Operation != "List" || list.Operation.IsMutation {
+	if list.OperationID != "ListBoards" || list.Operation.Service != "Boards" || list.Operation.Operation != "List" || list.Operation.IsMutation || list.Operation.ResourceType != "boards" {
 		t.Fatalf("list operation: %q %+v", list.OperationID, list.Operation)
 	}
 	if list.Method != "GET" || list.URL.String() != execBase+"/999/boards.json" || list.Body != nil || !list.Idempotent {

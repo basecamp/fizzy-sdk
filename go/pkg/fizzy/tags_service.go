@@ -8,7 +8,18 @@ import (
 )
 
 // List returns tags.
-func (s *TagsService) List(ctx context.Context, path string) ([]generated.Tag, *Response, error) {
+func (s *TagsService) List(ctx context.Context, path string) (_ []generated.Tag, _ *Response, err error) {
+	ctx, endOperation, err := s.client.parent.startOperation(ctx, "ListTags", OperationInfo{Service: "Tags", Operation: "List", ResourceType: "tags", IsMutation: false})
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { endOperation(err) }()
+	return s.list(ctx, path)
+}
+
+// list is List without its operation hooks, for ListPage, which runs it
+// inside its own operation.
+func (s *TagsService) list(ctx context.Context, path string) ([]generated.Tag, *Response, error) {
 	if path == "" {
 		path = "/tags.json"
 	}
@@ -35,11 +46,16 @@ func (s *TagsService) List(ctx context.Context, path string) ([]generated.Tag, *
 // usage error before any request.
 // path must be an API path, not an absolute URL, continuation or not: a URL
 // is read only as a continuation, whose origin and path are checked.
-func (s *TagsService) ListPage(ctx context.Context, path string, continuation string) (*Page[generated.Tag], error) {
+func (s *TagsService) ListPage(ctx context.Context, path string, continuation string) (_ *Page[generated.Tag], err error) {
+	ctx, endOperation, err := s.client.parent.startOperation(ctx, "ListTags", OperationInfo{Service: "Tags", Operation: "List", ResourceType: "tags", IsMutation: false})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { endOperation(err) }()
 	if err := checkPagePath(path); err != nil {
 		return nil, err
 	}
 	return readPage(withOperation(ctx, "ListTags"), s.client.parent, continuation, func(ctx context.Context) ([]generated.Tag, *Response, error) {
-		return s.List(ctx, path)
+		return s.list(ctx, path)
 	})
 }

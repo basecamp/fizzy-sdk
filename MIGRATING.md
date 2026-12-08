@@ -8,6 +8,23 @@ you upgrade, not after.
 
 # Unreleased
 
+## Operation hooks (executor follow-ups)
+
+- **Go: every generated operation now fires the operation hooks.** `OnOperationGate`
+  (for `GatingHooks`), `OnOperationStart` and `OnOperationEnd` used to fire for no
+  operation at all, so `WithResilience`'s circuit breaker, bulkhead and rate limiter never
+  engaged. Each call is one operation. A page sibling (`ListPage`, first page or
+  continuation) reports its list operation once, as basecamp-sdk's do. A refusing gate ends
+  the call with its error and nothing sent. Generated methods name their error result
+  (`err error`), and their types are unchanged.
+- **Go: what engages with them.** The resilience options run their own gate in place of
+  the `OnOperationGate` of the hooks they wrap, which they don't call, as basecamp-sdk's
+  don't. A `cache_miss` (wrapped or not) no longer counts toward opening the circuit.
+  `SlogHooks` logs a failed operation's SDK error by its code, status and request id, not
+  its message. A 404's message and a refused next link's no longer carry the URL's query,
+  and the refused link names only its origin.
+
+
 ## Cancellation, construction and cookies (executor follow-ups)
 
 - **TypeScript.** A `client.raw` call's `signal` reaches an app executor as

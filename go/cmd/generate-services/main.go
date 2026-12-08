@@ -632,17 +632,19 @@ func generateMethod(serviceName string, op ParsedOp) string {
 	}
 	isPaginatedList := isPaginatedListMethod(serviceName, op)
 
+	// The error result is named, so the deferred end of the operation's hooks
+	// sees the error the method returns.
 	var returnType string
 	if returnsData && op.ResponseGoType != "" {
 		if op.ResponseIsList {
-			returnType = fmt.Sprintf("([]%s, *Response, error)", op.ResponseGoType)
+			returnType = fmt.Sprintf("(_ []%s, _ *Response, err error)", op.ResponseGoType)
 		} else {
-			returnType = fmt.Sprintf("(*%s, *Response, error)", op.ResponseGoType)
+			returnType = fmt.Sprintf("(_ *%s, _ *Response, err error)", op.ResponseGoType)
 		}
 	} else if returnsData {
-		returnType = "(json.RawMessage, *Response, error)"
+		returnType = "(_ json.RawMessage, _ *Response, err error)"
 	} else {
-		returnType = "(*Response, error)"
+		returnType = "(_ *Response, err error)"
 	}
 
 	receiver := "s *" + serviceName + "Service"
@@ -653,6 +655,26 @@ func generateMethod(serviceName string, op ParsedOp) string {
 	// Method signature
 	fmt.Fprintf(&buf, "func (%s) %s(%s) %s {\n",
 		receiver, methodName, strings.Join(sigParams, ", "), returnType)
+	failReturn := "return nil, err"
+	if returnsData {
+		failReturn = "return nil, nil, err"
+	}
+	buf.WriteString(operationHooksPrelude(serviceName, methodName, op, failReturn))
+
+	// A list with a page sibling keeps its request in an unhooked private
+	// method, which the sibling reads its first page through inside its own
+	// operation (upstream's ListPage calls listFirst the same way).
+	if hasPageSibling(op) {
+		private := unhookedName(methodName)
+		callArgs := make([]string, 0, 1+len(params))
+		callArgs = append(callArgs, "ctx")
+		for _, p := range params {
+			callArgs = append(callArgs, p.Name)
+		}
+		fmt.Fprintf(&buf, "\treturn s.%s(%s)\n}\n\n", private, strings.Join(callArgs, ", "))
+		fmt.Fprintf(&buf, "// %s is %s without its operation hooks, for %s, which runs it\n// inside its own operation.\n", private, methodName, pageSiblingName(serviceName, op))
+		fmt.Fprintf(&buf, "func (%s) %s(%s) %s {\n", receiver, private, strings.Join(sigParams, ", "), strings.NewReplacer("_ ", "", "err error", "error").Replace(returnType))
+	}
 
 	// Method body
 	if isPaginatedList {
@@ -663,6 +685,12 @@ func generateMethod(serviceName string, op ParsedOp) string {
 
 	buf.WriteString("}\n")
 	return buf.String()
+}
+
+// unhookedName is the private method holding a list's request without its
+// operation hooks: "List" is "list", "ListClosed" is "listClosed".
+func unhookedName(methodName string) string {
+	return strings.ToLower(methodName[:1]) + methodName[1:]
 }
 
 // goParam is one parameter of a generated method, after ctx.
@@ -850,8 +878,11 @@ func generatePageSibling(serviceName string, op ParsedOp) string {
 	}
 	itemType := op.ResponseGoType
 
-	fmt.Fprintf(&buf, "func (s *%sService) %s(%s) (*Page[%s], error) {\n",
+	fmt.Fprintf(&buf, "func (s *%sService) %s(%s) (_ *Page[%s], err error) {\n",
 		serviceName, sibling, strings.Join(sigParams, ", "), itemType)
+	// One operation, the list's, whichever page is read: the first page is
+	// read through the list's unhooked request, which fires no pair of its own.
+	buf.WriteString(operationHooksPrelude(serviceName, methodName, op, "return nil, err"))
 	if hasPath {
 		buf.WriteString("\tif err := checkPagePath(path); err != nil {\n\t\treturn nil, err\n\t}\n")
 	}
@@ -867,10 +898,65 @@ func generatePageSibling(serviceName string, op ParsedOp) string {
 	// names it to hooks and an executor as the first page's request does.
 	fmt.Fprintf(&buf, "\treturn readPage(withOperation(ctx, %q), %s, continuation, func(ctx context.Context) ([]%s, *Response, error) {\n",
 		op.OperationID, clientExpr, itemType)
-	fmt.Fprintf(&buf, "\t\treturn s.%s(%s)\n", methodName, strings.Join(callArgs, ", "))
+	fmt.Fprintf(&buf, "\t\treturn s.%s(%s)\n", unhookedName(methodName), strings.Join(callArgs, ", "))
 	buf.WriteString("\t})\n")
 	buf.WriteString("}\n")
 	return buf.String()
+}
+
+// operationHooksPrelude opens a generated method: the operation hooks
+// (gate, start, and a deferred end that sees the method's named error), with
+// every request the method sends going out on the context the start hook
+// returned. clientExpr is the *Client the hooks live on.
+func operationHooksPrelude(serviceName, methodName string, op ParsedOp, failReturn string) string {
+	clientExpr := "s.client"
+	if isAccountScoped(serviceName) {
+		clientExpr = "s.client.parent"
+	}
+	var buf strings.Builder
+	fmt.Fprintf(&buf, "\tctx, endOperation, err := %s.startOperation(ctx, %q, OperationInfo{Service: %q, Operation: %q, ResourceType: %q, IsMutation: %t})\n",
+		clientExpr, op.OperationID, serviceName, methodName, operationResourceType(op.OperationID), op.HTTPMethod != "GET")
+	fmt.Fprintf(&buf, "\tif err != nil {\n\t\t%s\n\t}\n", failReturn)
+	buf.WriteString("\tdefer func() { endOperation(err) }()\n")
+	return buf.String()
+}
+
+// operationVerbs are the operationId verb prefixes, in the order
+// TypeScript's generator (VERB_PATTERNS) tries them, so both SDKs name the
+// same resource type.
+var operationVerbs = []string{
+	"List", "Get", "Create", "Update", "Delete", "Close", "Reopen", "Postpone",
+	"Triage", "UnTriage", "Gold", "Ungold", "Assign", "SelfAssign", "Tag",
+	"Watch", "Unwatch", "Pin", "Unpin", "Move", "Read", "Unread", "Bulk",
+	"Activate", "Deactivate", "Register", "Unregister", "Redeem", "Destroy",
+	"Complete",
+}
+
+// operationResourceType is OperationInfo.ResourceType for an operation: the
+// operationId after its verb, in snake case ("ListBoards" is "boards",
+// "CreateCardReaction" is "card_reaction"), as TypeScript's
+// extractResourceType derives it.
+func operationResourceType(operationID string) string {
+	for _, verb := range operationVerbs {
+		if strings.HasPrefix(operationID, verb) {
+			rest := strings.TrimPrefix(operationID, verb)
+			if rest == "" {
+				return "resource"
+			}
+			var b strings.Builder
+			for i, r := range rest {
+				if r >= 'A' && r <= 'Z' {
+					if i > 0 {
+						b.WriteByte('_')
+					}
+					r += 'a' - 'A'
+				}
+				b.WriteRune(r)
+			}
+			return b.String()
+		}
+	}
+	return strings.ToLower(operationID)
 }
 
 // joinWords joins names as prose: "a", "a and b", "a, b and c".
