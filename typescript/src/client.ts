@@ -276,6 +276,17 @@ const DEFAULT_USER_AGENT = `fizzy-sdk-ts/${VERSION} (api:${API_VERSION})`;
  * const { data, error } = await client.GET("/boards.json");
  * ```
  */
+/**
+ * The server root a client's accounts hang off: the configured base URL with a
+ * trailing slash and, when the client was scoped by `accountId`, that account's
+ * segment removed; the default base URL when none was configured.
+ */
+function accountRoot(baseUrl: string | undefined, accountId: string | undefined): string {
+  const root = (baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, "");
+  const suffix = accountId ? `/${accountId}` : undefined;
+  return suffix !== undefined && baseUrl !== undefined && root.endsWith(suffix) ? root.slice(0, -suffix.length) : root;
+}
+
 export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
   const {
     accountId,
@@ -475,14 +486,16 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
     enumerable: false,
   });
 
-  // forAccount: creates a new client scoped to a different account
+  // forAccount: creates a new client scoped to a different account, on the
+  // same server. The root is the configured base URL (less the account it was
+  // scoped to), so a client on a development or self-hosted Fizzy never sends
+  // its credential to the default host.
   Object.defineProperty(enhancedClient, "forAccount", {
     value: (newAccountId: string) => {
       return createFizzyClient({
         ...options,
         accountId: newAccountId,
-        // The same deployment: a self-hosted or staging client stays on its origin.
-        baseUrl: `${baseUrlOption ? new URL(baseUrl).origin : DEFAULT_BASE_URL}/${pathParam("accountId", newAccountId)}`,
+        baseUrl: `${accountRoot(baseUrlOption, accountId)}/${pathParam("accountId", newAccountId)}`,
       });
     },
     writable: false,

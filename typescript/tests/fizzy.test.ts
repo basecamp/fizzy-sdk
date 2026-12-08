@@ -994,6 +994,33 @@ describe("client integration", () => {
     expect(scoped.forAccount).toBeDefined();
   });
 
+  it("forAccount keeps the configured server, never the default host", async () => {
+    const seen: string[] = [];
+    const fetch = async (request: Request) => {
+      seen.push(request.url);
+      return new Response("[]", { status: 200, headers: { "Content-Type": "application/json" } });
+    };
+    const root = createFizzyClient({
+      accessToken: "token",
+      baseUrl: "http://fizzy.10.0.1.1.nip.io:3006/",
+      developmentHttpHosts: ["fizzy.10.0.1.1.nip.io"],
+      fetch,
+    });
+    await root.forAccount("123").boards.list();
+    const scoped = createFizzyClient({
+      accessToken: "token",
+      accountId: "999",
+      baseUrl: "http://fizzy.10.0.1.1.nip.io:3006/999",
+      developmentHttpHosts: ["fizzy.10.0.1.1.nip.io"],
+      fetch,
+    });
+    await scoped.forAccount("456").boards.list();
+    expect(seen).toEqual([
+      "http://fizzy.10.0.1.1.nip.io:3006/123/boards.json",
+      "http://fizzy.10.0.1.1.nip.io:3006/456/boards.json",
+    ]);
+  });
+
   it("supports async token provider", async () => {
     let capturedAuth: string | null = null;
     server.use(
