@@ -480,8 +480,9 @@ impl ClientBuilder {
     ///
     /// Credentials given beside an executor are accepted and never used: the executor
     /// authenticates. [`ClientBuilder::http_client`] or [`ClientBuilder::cache`] beside one
-    /// is refused at [`ClientBuilder::build`], since both belong to the default stack, and
-    /// `config.cache_enabled` is not read. To keep the SDK's own stack and wrap it, take it
+    /// is refused at [`ClientBuilder::build`], since both belong to the default stack, and so
+    /// is `config.cache_enabled` set to `true` (`FIZZY_CACHE_ENABLED` through
+    /// [`Config::with_env`](crate::Config::with_env) included). To keep the SDK's own stack and wrap it, take it
     /// from another client with [`Client::default_executor`].
     pub fn executor(mut self, executor: impl RequestExecutor + 'static) -> ClientBuilder {
         self.executor = Some(Arc::new(executor));
@@ -551,6 +552,11 @@ impl ClientBuilder {
         if self.cache.is_some() {
             return Err(Error::usage(
                 "a client with a request executor takes no response cache: the cache belongs to the default executor",
+            ));
+        }
+        if self.config.cache_enabled {
+            return Err(Error::usage(
+                "a client with a request executor takes no response cache: config.cache_enabled turns on the default executor's cache; leave it off beside an executor",
             ));
         }
         let base_url = parse_base_url(&self.config.base_url)?;
@@ -1157,7 +1163,6 @@ impl Client {
             built.body().clone(),
         );
         let request = dressed(operation, caller, built)?;
-        let only_if_cached = only_if_cached(request.headers());
         let target = moved_to(operation, url, &request)?;
         let info = RequestInfo {
             method: operation.method.clone(),
@@ -1172,7 +1177,9 @@ impl Client {
             Box::pin(self.transmit(operation, caller, target, (base, validated), request)).await;
         let duration = started.elapsed();
 
-        let (final_url, response) = match sent {
+        // Whether the request that drew the answer asked for a cache-only one: the one sent
+        // on the final hop, since `configure` runs again on each.
+        let (final_url, response, only_if_cached) = match sent {
             Err(error) => {
                 let again = error.is_retryable() && attempt < policy.attempts;
                 hooks.on_request_end(
@@ -1411,7 +1418,8 @@ impl Client {
 
     /// Sends one request and follows the redirects it is answered with, up to
     /// [`MAX_REDIRECTS`] hops, as long as they stay on the Fizzy origin. Hands back the
-    /// URL the answer came from along with the answer.
+    /// URL the answer came from along with the answer, and whether the request that drew
+    /// it carried `Cache-Control: only-if-cached`.
     ///
     /// A hop off the origin is refused rather than followed: Fizzy's API never sends one,
     /// and following it would carry the credentials — the ones the client puts on, and any
@@ -1431,12 +1439,13 @@ impl Client {
         mut url: Url,
         (mut base, mut validated): (Outgoing, bool),
         mut request: Request<Bytes>,
-    ) -> Result<(Url, HttpResponse<Body>), Error> {
+    ) -> Result<(Url, HttpResponse<Body>, bool), Error> {
         let mut hops = 0;
         // A default executor's body: a file or stream goes out through `send_stream`, opened
         // afresh for each request that carries it, a redirect that keeps the body included.
         let mut upload = operation.upload.as_ref();
         loop {
+            let cache_only = only_if_cached(request.headers());
             let response = match upload {
                 Some(body) if body.as_bytes().is_none() => {
                     Box::pin(self.send_upload(operation, request, body)).await?
@@ -1459,7 +1468,7 @@ impl Client {
             };
             let status = response.status();
             match redirect_target(&url, &response) {
-                None => return Ok((url, response)),
+                None => return Ok((url, response, cache_only)),
                 Some(next) => {
                     require_secure_endpoint(&next)?;
                     if !next.username().is_empty() || next.password().is_some() {
@@ -1866,10 +1875,33 @@ fn dressed(
     caller: &[(HeaderName, HeaderValue)],
     mut request: Request<Bytes>,
 ) -> Result<Request<Bytes>, Error> {
+    if operation.as_given {
+        given_over_credentials(&operation.headers, request.headers_mut());
+    }
     if let Some(options) = operation.options.get() {
         options.apply(caller, &mut request)?;
     }
     Ok(request)
+}
+
+/// The default executor's half of SPEC §13's order: the request it was handed already
+/// carries the caller's headers, so they go on after the credentials, as the ordinary stack
+/// puts them on after its auth, and a same-named header the auth strategy set gives way.
+/// Every value of a given name is kept, so a repeated field goes out as it was handed. The
+/// headers the SDK sets or the transport manages stay as the stack built them: the stack
+/// authenticates what it sends, and a hop that drops its body drops its framing with it.
+fn given_over_credentials(given: &[(HeaderName, HeaderValue)], headers: &mut HeaderMap) {
+    let mut replaced: Vec<&HeaderName> = Vec::new();
+    for (name, value) in given {
+        if crate::request_options::owned_or_transport(name) {
+            continue;
+        }
+        if !replaced.contains(&name) {
+            headers.remove(name);
+            replaced.push(name);
+        }
+        headers.append(name.clone(), value.clone());
+    }
 }
 
 /// Where a request is going: a `configure` hook may have moved it within the origin, and

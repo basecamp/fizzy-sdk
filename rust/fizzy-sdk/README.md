@@ -332,7 +332,7 @@ sends it.
 | `ExecutorRequest` | `operation`, `method`, `url`, `headers` (`User-Agent`, `Accept`, `Content-Type`, the caller's; no `Authorization`), `body`, `idempotent`, `request_options`, and `retry_policy()` / `with_retry_policy()`. |
 | `ExecutorResponse` | `status`, `headers`, `body`, and `url` (`with_url`) when it followed a redirect. |
 | `RequestBody` | `bytes`, `file` or `stream`, with `with_length` and `on_progress`; `open` / `open_with_progress` read it. |
-| `ExecutorError` | `CacheMiss` (`cache_miss`), `Timeout` (a retryable `network` error, `is_timeout()`), `Other(box)` (a retryable `network` error whose `executor_error()` is that same box). |
+| `ExecutorError` | `CacheMiss` (`cache_miss`), `Timeout` (a retryable `network` error, `is_timeout()`), `Other(box)` (a `network` error, not retryable, whose `executor_error()` is that same box: the app's error gains no classification from the SDK; an SDK `Error` boxed here surfaces as itself). |
 | `DefaultExecutor` | The SDK's own stack, from `Client::default_executor()`, to wrap. |
 | `executor_conformance::run` | The suite to run an executor against (feature `executor-conformance`). |
 
@@ -343,7 +343,8 @@ the SDK maps its own. A status outside 200–599 is refused as `usage`. A 304 yo
 `api_error`, because the client sent no validator; an executor that revalidates answers with
 its stored 200. A request options `configure` hook is refused, since the executor builds its own
 request. Cancellation is dropping the future. `ClientBuilder::http_client` or
-`ClientBuilder::cache` beside an executor is refused at `build`.
+`ClientBuilder::cache` beside an executor is refused at `build`, and so is
+`Config::cache_enabled` set to `true` (`FIZZY_CACHE_ENABLED` through `Config::with_env` too).
 
 `Client::default_executor()` hands out a client's own stack (credentials, retries, redirects,
 `ETag` cache, `HttpClient`), with none of its hooks, so an executor can wrap it. The resilience

@@ -320,6 +320,21 @@ fn construction_refuses_an_http_client_or_a_cache_beside_an_executor_and_needs_n
 }
 
 #[test]
+fn construction_refuses_config_cache_enabled_beside_an_executor() {
+    let executor = AppExecutor::answering(vec![]);
+    let error = Client::builder(config().with_cache_enabled(true))
+        .executor(executor.clone())
+        .build()
+        .unwrap_err();
+    assert_eq!(error.code(), ErrorCode::Usage);
+    assert!(error.message().contains("cache_enabled"), "{error}");
+    let client = Client::builder(config().with_cache_enabled(false))
+        .executor(executor)
+        .build();
+    assert!(client.is_ok());
+}
+
+#[test]
 fn upload_progress_is_the_executors_declaration_and_the_default_stacks_true() {
     let quiet = Client::builder(config())
         .executor(AppExecutor::answering(vec![]))
@@ -563,7 +578,9 @@ async fn an_executors_own_error_reaches_the_caller_as_the_same_box_unrendered() 
     let executor = AppExecutor::answering(vec![Outcome::Fail(ExecutorError::Other(own))]);
     let error = account_on(executor).boards().get("b1").await.unwrap_err();
     assert_eq!(error.code(), ErrorCode::Network);
-    assert!(error.is_retryable());
+    // The app's error gains no retry classification from the SDK: the app reads its own.
+    assert!(!error.is_retryable());
+    assert!(!error.is_timeout());
     let carried = error.executor_error().unwrap();
     assert_eq!(std::ptr::from_ref(carried).cast::<()>().addr(), address);
     assert_eq!(
@@ -1094,4 +1111,157 @@ async fn configure_runs_on_each_redirect_hop_a_default_executor_follows() {
         *hops.lock().unwrap(),
         vec!["/999/boards/b1", "/999/boards/b2"]
     );
+}
+
+/// An auth strategy that also sets a header a caller may set: the default executor's
+/// credentials go on first, and the caller's same-named header replaces its value.
+struct TenantAuth;
+
+#[async_trait]
+impl fizzy_sdk::AuthStrategy for TenantAuth {
+    async fn authenticate(
+        &self,
+        request: &mut fizzy_sdk::http::Request<Bytes>,
+    ) -> Result<(), Error> {
+        let headers = request.headers_mut();
+        headers.insert("authorization", HeaderValue::from_static("Bearer token"));
+        headers.insert("x-tenant", HeaderValue::from_static("auth"));
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn a_callers_header_wins_over_the_auth_strategys_on_a_retry_and_a_redirect_hop() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/999/boards/b1"))
+        .respond_with(ResponseTemplate::new(503))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/999/boards/b1"))
+        .respond_with(ResponseTemplate::new(302).insert_header("location", "/999/boards/b2"))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/999/boards/b2"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(BOARD))
+        .mount(&server)
+        .await;
+    let own = Client::builder(Config::default().with_base_url(server.uri()))
+        .auth_strategy(TenantAuth)
+        .max_jitter(std::time::Duration::ZERO)
+        .base_delay(std::time::Duration::from_millis(1))
+        .build()
+        .unwrap();
+    let account = Client::builder(Config::default().with_base_url(server.uri()))
+        .executor(own.default_executor().unwrap())
+        .build()
+        .unwrap()
+        .for_account("999")
+        .unwrap()
+        .with_request_options(RequestOptions::new().header("X-Tenant", "caller"));
+    let board = account.boards().get("b1").await.unwrap();
+    assert_eq!(board.name, "Board");
+    let received = server.received_requests().await.unwrap();
+    let sent: Vec<(String, Vec<String>, usize)> = received
+        .iter()
+        .map(|request| {
+            let tenants = request
+                .headers
+                .get_all("x-tenant")
+                .iter()
+                .map(|value| value.to_str().unwrap().to_string())
+                .collect();
+            let authorizations = request.headers.get_all("authorization").iter().count();
+            (request.url.path().to_string(), tenants, authorizations)
+        })
+        .collect();
+    let caller = || vec!["caller".to_string()];
+    assert_eq!(
+        sent,
+        vec![
+            ("/999/boards/b1".to_string(), caller(), 1),
+            ("/999/boards/b1".to_string(), caller(), 1),
+            ("/999/boards/b2".to_string(), caller(), 1),
+        ]
+    );
+}
+
+/// A read moved by a redirect and answered 504, under a policy that retries 504, with
+/// `configure` deciding per hop whether the request asks for a cache-only answer.
+async fn hop_then_504(options: RequestOptions) -> (Result<fizzy_sdk::Response, Error>, usize) {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/999/boards/b1"))
+        .respond_with(ResponseTemplate::new(302).insert_header("location", "/999/boards/b2"))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/999/boards/b2"))
+        .respond_with(ResponseTemplate::new(504))
+        .mount(&server)
+        .await;
+    let client = quick_builder(&server.uri())
+        .build()
+        .unwrap()
+        .with_request_options(options);
+    let mut operation = client.request(Method::GET, "/999/boards/b1");
+    let mut policy = fizzy_sdk::operation::RetryPolicy::none();
+    policy.attempts = 3;
+    policy.base_delay = std::time::Duration::from_millis(1);
+    policy.retry_on = std::borrow::Cow::Owned(vec![504]);
+    operation.retry(policy);
+    let outcome = client.execute(operation).await;
+    (outcome, server.received_requests().await.unwrap().len())
+}
+
+fn on_the_moved_hop(request: &fizzy_sdk::http::Request<Bytes>) -> bool {
+    request.uri().path() == "/999/boards/b2"
+}
+
+#[tokio::test]
+async fn only_if_cached_added_on_the_final_hop_makes_its_504_a_cache_miss_sent_once() {
+    let options = RequestOptions::new().configure(|request| {
+        if on_the_moved_hop(request) {
+            request
+                .headers_mut()
+                .insert("cache-control", HeaderValue::from_static("only-if-cached"));
+        }
+    });
+    let (outcome, sent) = hop_then_504(options).await;
+    let error = outcome.unwrap_err();
+    assert_eq!(sent, 2, "one attempt: the redirect and its hop");
+    assert_eq!(error.code(), ErrorCode::CacheMiss);
+    assert_eq!(error.exit_code(), EXIT_CACHE_MISS);
+    assert_eq!(error.exit_code(), 11);
+    assert!(!error.is_retryable());
+}
+
+#[tokio::test]
+async fn only_if_cached_taken_off_the_final_hop_leaves_its_504_retried_as_api_error() {
+    let options = RequestOptions::new()
+        .header("Cache-Control", "only-if-cached")
+        .configure(|request| {
+            if on_the_moved_hop(request) {
+                request.headers_mut().remove("cache-control");
+            }
+        });
+    let (outcome, sent) = hop_then_504(options).await;
+    let error = outcome.unwrap_err();
+    assert_eq!(sent, 6, "three attempts of the redirect and its hop");
+    assert_eq!(error.code(), ErrorCode::ApiError);
+    assert_eq!(error.http_status(), Some(504));
+}
+
+#[tokio::test]
+async fn an_sdk_error_an_executor_returns_keeps_its_own_classification() {
+    let busy = Error::api(503, "busy").retryable();
+    let executor = AppExecutor::answering(vec![Outcome::Fail(ExecutorError::from(busy))]);
+    let error = account_on(executor).boards().get("b1").await.unwrap_err();
+    assert_eq!(error.code(), ErrorCode::ApiError);
+    assert_eq!(error.message(), "busy");
+    assert!(error.is_retryable());
+    assert!(error.executor_error().is_none());
 }

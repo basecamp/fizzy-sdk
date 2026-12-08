@@ -276,6 +276,14 @@ const TRANSPORT: [&str; 9] = [
     "trailer",
 ];
 
+/// Whether a header is one the SDK sets or the transport manages, and so not a caller's
+/// to set through request options: the default executor leaves these as its stack built
+/// them when it layers a request's given headers back over its credentials.
+pub(crate) fn owned_or_transport(name: &HeaderName) -> bool {
+    let name = name.as_str();
+    OWNED.contains(&name) || TRANSPORT.contains(&name)
+}
+
 /// RFC 9110 §5.6.2 `token`: one or more `tchar`.
 fn is_token(name: &str) -> bool {
     !name.is_empty()

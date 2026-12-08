@@ -406,10 +406,12 @@ pub enum ExecutorError {
     /// The executor gave up waiting: surfaces as a retryable `network` error (the caller's
     /// to retry; the SDK never resends).
     Timeout,
-    /// Any other failure, the app's own networking error: surfaces as a retryable
-    /// `network` error that owns this same box as its cause, rendered without its message,
-    /// and returned by [`Error::executor_error`] for `downcast_ref` to the executor's own
-    /// type. An SDK [`Error`] carried here (see `From<Error>`) surfaces as itself.
+    /// Any other failure, the app's own error: surfaces as a `network` error that owns this
+    /// same box as its cause, rendered without its message, and returned by
+    /// [`Error::executor_error`] for `downcast_ref` to the executor's own type. It is not
+    /// retryable: the SDK adds no classification to the app's error, so whether to try
+    /// again is read off the box. An SDK [`Error`] carried here (see `From<Error>`)
+    /// surfaces as itself, its classification kept.
     Other(Box<dyn std::error::Error + Send + Sync>),
 }
 

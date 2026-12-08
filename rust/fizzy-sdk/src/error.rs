@@ -273,14 +273,19 @@ impl Error {
         )
     }
 
-    /// What a request executor's `ExecutorError::Other` surfaces as: a retryable `network`
-    /// error that owns the executor's box, unopened, as its cause. Neither `Display` nor
-    /// `Debug` renders the cause: its message is the app's, and may name a credential.
+    /// What a request executor's `ExecutorError::Other` surfaces as: a `network` error
+    /// that owns the executor's box, unopened, as its cause. Neither `Display` nor `Debug`
+    /// renders the cause: its message is the app's, and may name a credential.
+    ///
+    /// Not retryable: the error is the app's, and whether its own failure is worth another
+    /// try is the app's to say, through the box it gets back from [`Error::executor_error`].
+    /// The `network` code is only the slot Rust's one error type has for it; the SDK adds
+    /// no classification of its own.
     pub(crate) fn from_executor(cause: Box<dyn std::error::Error + Send + Sync>) -> Error {
         Error {
             executor_cause: true,
             source: Some(cause),
-            ..Error::new(ErrorCode::Network, "Network error").retryable()
+            ..Error::new(ErrorCode::Network, "Network error")
         }
     }
 
