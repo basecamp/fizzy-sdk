@@ -82,7 +82,7 @@ export interface AssignCardRequest {
 }
 
 export interface MoveCardRequest {
-  /** The destination board. No column can be named: the card arrives there in no column, awaiting triage. */
+  /** The destination board. No column can be named: a card moved to another board arrives there in no column, awaiting triage. Naming the board the card is already on changes nothing. */
   boardId: string;
 }
 

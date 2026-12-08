@@ -1679,7 +1679,7 @@ export interface components {
         ListWebhookDeliveriesResponseContent: components["schemas"]["WebhookDelivery"][];
         ListWebhooksResponseContent: components["schemas"]["Webhook"][];
         MoveCardRequestContent: {
-            /** @description The destination board. No column can be named: the card arrives there in no column, awaiting triage. */
+            /** @description The destination board. No column can be named: a card moved to another board arrives there in no column, awaiting triage. Naming the board the card is already on changes nothing. */
             board_id: string;
         };
         MoveCardResponseContent: components["schemas"]["Card"];
@@ -4960,8 +4960,8 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description PublishBoard 200 response */
-            200: {
+            /** @description PublishBoard 201 response */
+            201: {
                 headers: {
                     [name: string]: unknown;
                 };
