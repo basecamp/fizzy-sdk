@@ -590,7 +590,9 @@ mod tests {
             "{refused}"
         );
         for operation in TYPED_READS {
-            assert!(validate(&case(operation)).is_ok(), "{operation}");
+            let mut typed = case(operation);
+            typed.method = route(&typed).unwrap().method.as_str().to_string();
+            assert!(validate(&typed).is_ok(), "{operation}");
         }
     }
 
