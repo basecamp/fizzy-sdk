@@ -151,6 +151,46 @@ struct ExecutorTests {
         #expect(report.cases.filter { !$0.passed }.map(\.name) == ["cancellation"], "\(report)")
     }
 
+    /// An executor that hedges the held GET, sending it twice at once, and on
+    /// cancellation cancels only the send it awaits, leaving the other running
+    /// detached, fails cancellation: one exchange closing is not enough.
+    @Test func anExecutorThatCancelsOnlyOneOfTwoHeldSendsFailsCancellation() async throws {
+        let hedging = Hedging()
+        let report = await ExecutorConformance.run(hedging)
+        // The suite released its holds: every hedge has ended, so none
+        // outlives the test.
+        await hedging.drain()
+        let cancellation = try #require(report["cancellation"])
+        #expect(cancellation.failures == [
+            "cancelling the execute left the request open at the server",
+            "client: cancelling the call left the request open at the server",
+        ])
+        #expect(report.cases.filter { !$0.passed }.map(\.name) == ["cancellation"], "\(report)")
+    }
+
+    /// Sends each held GET twice through the default executor: a hedge in a
+    /// detached task the caller's cancellation never reaches, and the send it
+    /// awaits, which that cancellation does end.
+    final class Hedging: RequestExecutor, @unchecked Sendable {
+        let inner = DefaultExecutor(accessToken: "token", userAgent: "fizzy-executor-conformance/1")
+        private let lock = NSLock()
+        private var hedges: [Task<Void, Never>] = []
+
+        func execute(_ request: ExecutorRequest) async throws -> ExecutorResponse {
+            guard ["/hold", "/7777/boards.json"].contains(request.url.path) else {
+                return try await inner.execute(request)
+            }
+            let inner = self.inner
+            let hedge = Task.detached { _ = try? await inner.execute(request) }
+            lock.withLock { hedges.append(hedge) }
+            return try await inner.execute(request)
+        }
+
+        func drain() async {
+            for hedge in lock.withLock({ hedges }) { await hedge.value }
+        }
+    }
+
     /// Sends through the default executor in a detached task the caller's
     /// cancellation never reaches, and throws CancellationError as soon as the
     /// caller is cancelled.

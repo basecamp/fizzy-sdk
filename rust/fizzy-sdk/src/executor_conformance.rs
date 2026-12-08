@@ -722,11 +722,12 @@ async fn cancellation(
                 failures.push(format!("{label}: the request never reached the server"));
             }
             Ok(()) => {
-                // Dropping the call must abandon the request: the server sees its
-                // connection close while it still holds the answer.
+                // Dropping the call must abandon the request: the server sees every
+                // connection that reached it close while it still holds the answer, so an
+                // executor that sent it twice and abandoned only one send fails here.
                 let mut closed = false;
                 for _ in 0..200 {
-                    if server.closed_early(path) {
+                    if server.closed_early(path) >= server.received(path).len() {
                         closed = true;
                         break;
                     }
@@ -955,10 +956,15 @@ impl Server {
             .unwrap_or_default()
     }
 
-    fn closed_early(&self, path: &str) -> bool {
-        self.state
-            .lock()
-            .is_ok_and(|state| state.closed_early.iter().any(|closed| closed == path))
+    /// How many held exchanges for `path` closed before their answer: one per arrival.
+    fn closed_early(&self, path: &str) -> usize {
+        self.state.lock().map_or(0, |state| {
+            state
+                .closed_early
+                .iter()
+                .filter(|closed| *closed == path)
+                .count()
+        })
     }
 }
 

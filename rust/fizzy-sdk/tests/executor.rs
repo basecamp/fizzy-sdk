@@ -169,6 +169,61 @@ async fn an_executor_that_breaks_a_rule_fails_the_case_that_names_it() {
     assert!(!report.case("revalidation").unwrap().passed(), "{report}");
 }
 
+/// Hedges the cancellation case's held GET: sends it twice at once and, when the call is
+/// dropped, abandons only the first send, leaving the second running detached. Only the
+/// held boards paths are hedged, so every other case sees one send.
+struct HedgesHeldGet {
+    inner: Arc<fizzy_sdk::DefaultExecutor>,
+    detached: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+}
+
+#[async_trait]
+impl RequestExecutor for HedgesHeldGet {
+    async fn execute(&self, request: ExecutorRequest) -> Result<ExecutorResponse, ExecutorError> {
+        if request.method == Method::GET && request.url.path().starts_with("/999/boards/400") {
+            let inner = self.inner.clone();
+            let hedge = request.clone();
+            self.detached.lock().unwrap().push(tokio::spawn(async move {
+                let _ = inner.execute(hedge).await;
+            }));
+        }
+        self.inner.execute(request).await
+    }
+}
+
+/// Every held exchange must close, not just one: an executor that abandons one send of two
+/// and leaves the other open at the server fails cancellation, and only cancellation.
+#[tokio::test]
+async fn cancellation_fails_an_executor_that_leaves_a_hedged_send_open() {
+    let client = quick_stack();
+    let executor = Arc::new(HedgesHeldGet {
+        inner: Arc::new(client.default_executor().unwrap()),
+        detached: Mutex::new(Vec::new()),
+    });
+    let report = executor_conformance::run(executor.clone()).await;
+    let failing: Vec<&str> = report
+        .cases
+        .iter()
+        .filter(|case| !case.passed())
+        .map(|case| case.name)
+        .collect();
+    assert_eq!(failing, ["cancellation"], "{report}");
+    let failures = &report.case("cancellation").unwrap().failures;
+    assert!(
+        failures
+            .iter()
+            .any(|failure| failure == "executor: dropping the call left the request open"),
+        "{report}"
+    );
+    // The held reply outlives the run: reap the detached sends rather than leave them to
+    // the runtime.
+    let detached: Vec<_> = executor.detached.lock().unwrap().drain(..).collect();
+    for send in detached {
+        send.abort();
+        let _ = send.await;
+    }
+}
+
 /// A successful POST sent twice is still sent twice: sends-as-given counts the sends, not
 /// only what the first one carried, so an executor that duplicates a send only after a
 /// success, which non-idempotent-once's 503 never shows, still fails a case.

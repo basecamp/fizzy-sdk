@@ -809,6 +809,39 @@ class FizzyExecutorTest < Minitest::Test
     detached&.each { |sender| sender.join(15) || sender.kill }
   end
 
+  def test_an_executor_that_cancels_one_of_two_held_sends_fails_conformance
+    default = default_executor
+    detached = []
+    # Sends the held GET twice at once (a hedge) and, cancelled, cancels only
+    # the first send: the second runs on in a thread of its own, holding its
+    # exchange. Every other request passes straight to the default executor.
+    hedging = lambda do |request|
+      next default.call(request) unless request.url.split("?", 2).first.end_with?("/hold")
+
+      Thread.handle_interrupt(Exception => :never) do
+        first, second = Array.new(2) { Thread.new { default.call(request) }.tap { |t| t.report_on_exception = false } }
+        detached << second
+        begin
+          Thread.handle_interrupt(Exception => :immediate) { first.value }
+        rescue Exception # rubocop:disable Lint/RescueException -- the cancellation, re-raised
+          # Gives the second send time to reach the server, as a hedge already
+          # in flight would have, before the first one ends.
+          sleep 0.2
+          first.kill.join(5)
+          raise
+        end
+      end
+    end
+
+    report = Fizzy::ExecutorConformance.run(hedging)
+
+    assert_equal %w[cancellation], report.results.reject(&:passed?).map(&:name), report.to_s
+    assert_match(/cancelling a call held by the server left the request open at the server/,
+      report["cancellation"].message)
+  ensure
+    detached&.each { |sender| sender.join(15) || sender.kill }
+  end
+
   def test_an_executor_that_sends_a_cache_only_request_without_only_if_cached_fails_conformance
     default = default_executor
     report = Fizzy::ExecutorConformance.run(stripping_cache_control(default), cases: %w[cache-miss])

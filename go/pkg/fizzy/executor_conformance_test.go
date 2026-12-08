@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"slices"
 	"strings"
 	"sync"
@@ -400,6 +401,86 @@ func (x detachedExecutor) Execute(ctx context.Context, req *fizzy.ExecutorReques
 	}
 }
 
+// hedgingExecutor answers a GET from its first send unless the caller cancels
+// first. Then it hedges: it sends the request a second time, and once that
+// second send is on the wire it cancels only the first, returning
+// context.Canceled while the second runs on, detached, until the server
+// answers it. sends tracks the detached work so the test can see it finish.
+type hedgingExecutor struct {
+	inner fizzy.Executor
+	sends *sync.WaitGroup
+}
+
+// cancelOnClose ends the first send's context once the caller closes the body.
+type cancelOnClose struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (c cancelOnClose) Close() error {
+	defer c.cancel()
+	return c.ReadCloser.Close()
+}
+
+func (x hedgingExecutor) Execute(ctx context.Context, req *fizzy.ExecutorRequest) (*http.Response, error) {
+	if req.Method != http.MethodGet || req.Body != nil {
+		return x.inner.Execute(ctx, req)
+	}
+	type result struct {
+		resp *http.Response
+		err  error
+	}
+	drain := func(ch <-chan result) {
+		x.sends.Add(1)
+		go func() {
+			defer x.sends.Done()
+			if r := <-ch; r.resp != nil {
+				_, _ = io.Copy(io.Discard, r.resp.Body)
+				_ = r.resp.Body.Close()
+			}
+		}()
+	}
+	firstCtx, cancelFirst := context.WithCancel(context.WithoutCancel(ctx))
+	first := make(chan result, 1)
+	go func() {
+		resp, err := x.inner.Execute(firstCtx, req) //nolint:bodyclose // the caller closes it, or drain does
+		first <- result{resp, err}
+	}()
+	select {
+	case r := <-first:
+		if r.resp == nil {
+			cancelFirst()
+			return nil, r.err
+		}
+		r.resp.Body = cancelOnClose{r.resp.Body, cancelFirst}
+		return r.resp, r.err
+	case <-ctx.Done():
+	}
+	wrote := make(chan struct{})
+	var wroteOnce sync.Once
+	trace := &httptrace.ClientTrace{WroteRequest: func(httptrace.WroteRequestInfo) {
+		wroteOnce.Do(func() { close(wrote) })
+	}}
+	second := make(chan result, 1)
+	x.sends.Add(1)
+	go func() {
+		defer x.sends.Done()
+		resp, err := x.inner.Execute(httptrace.WithClientTrace(context.WithoutCancel(ctx), trace), req) //nolint:bodyclose // drain closes it
+		second <- result{resp, err}
+	}()
+	// Cancel the first send only once the second is on the wire and has had
+	// time to reach the server, so the server holds both.
+	select {
+	case <-wrote:
+		time.Sleep(500 * time.Millisecond)
+	case <-time.After(time.Second):
+	}
+	cancelFirst()
+	drain(first)
+	drain(second)
+	return nil, ctx.Err()
+}
+
 // doubleSendingExecutor sends a streamed body twice, reopening it, and
 // answers with the first response.
 type doubleSendingExecutor struct{ inner fizzy.Executor }
@@ -443,6 +524,10 @@ func TestExecutorConformance_CatchesExecutorsThatLookRight(t *testing.T) {
 			"client: /999/boards.json reached the server without only-if-cached",
 		}},
 		{"returns on cancel but leaves the send running", detachedExecutor{defaultExecutor(), &detachedSends}, executortest.CaseCancellation, []string{
+			"Execute: cancelling the call left the request open at the server",
+			"client: cancelling the call left the request open at the server",
+		}},
+		{"hedges the held request and cancels only the first send", hedgingExecutor{defaultExecutor(), &detachedSends}, executortest.CaseCancellation, []string{
 			"Execute: cancelling the call left the request open at the server",
 			"client: cancelling the call left the request open at the server",
 		}},

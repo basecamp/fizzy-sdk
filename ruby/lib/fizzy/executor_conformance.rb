@@ -292,7 +292,9 @@ module Fizzy
       # come back unwrapped. The cancelled request must also end at the server
       # while it still holds the reply: an executor that hands the caller its
       # cancellation but leaves the send running behind it keeps the
-      # connection, and whatever the request does, going. The reply is
+      # connection, and whatever the request does, going. Every held exchange
+      # that arrived must end, not just one: an executor that sent the request
+      # twice and cancelled one send leaves the other running. The replies are
       # released only after that verdict, so such a send can still finish.
       def cancellation
         client, = counted_client
@@ -306,7 +308,7 @@ module Fizzy
           worker.raise(Cancelled) if arrived
           outcome = worker.join(ARRIVAL_LIMIT) ? worker.value : :still_running
           worker.kill if outcome == :still_running
-          ended = arrived && within(ARRIVAL_LIMIT) { @server.closed?("/hold") }
+          ended = arrived && within(ARRIVAL_LIMIT) { @server.open_holds("/hold").zero? }
         ensure
           @server.release_held
         end
@@ -316,8 +318,8 @@ module Fizzy
           "cancelling a call held by the server gave #{describe(outcome)}, expected the cancellation " \
           "(#{Cancelled}, raised into the calling thread) propagated unwrapped")
         check(ended, "cancelling a call held by the server left the request open at the server for " \
-          "#{ARRIVAL_LIMIT}s (end the exchange when the caller's thread is cancelled; do not leave it running " \
-          "detached)")
+          "#{ARRIVAL_LIMIT}s (end every exchange the call sent when the caller's thread is cancelled; do not leave " \
+          "one running detached)")
       end
 
       # The SDK side of the seam (SPEC §13 "The executor's own errors are the
@@ -441,7 +443,7 @@ module Fizzy
     # - .../count/... answers 503;
     # - /upload/... answers 200 once the whole body has arrived;
     # - .../hold answers 200 only when released (or after 10 seconds), and
-    #   records the request closed if the client ends it while held;
+    #   records each held request closed if the client ends it while held;
     # - anything else answers 200 with "[]".
     # @api private
     class LoopbackServer
@@ -451,7 +453,7 @@ module Fizzy
         @server = TCPServer.new("127.0.0.1", 0)
         @requests = []
         @mutex = Mutex.new
-        @held = Queue.new
+        @released = false
         @closed = []
         @threads = []
         @acceptor = Thread.new { accept_loop }
@@ -466,14 +468,18 @@ module Fizzy
         @mutex.synchronize { @requests.select { |r| r[:target].split("?", 2).first.end_with?(suffix) } }
       end
 
-      # Whether a held request whose path ends with suffix was ended by the
-      # client while the server still held its reply.
-      def closed?(suffix)
-        @mutex.synchronize { @closed.any? { |path| path.end_with?(suffix) } }
+      # How many held requests whose path ends with suffix arrived, less those
+      # the client ended while the server still held their reply.
+      def open_holds(suffix)
+        @mutex.synchronize do
+          @requests.count { |r| held?(r) && r[:target].split("?", 2).first.end_with?(suffix) } -
+            @closed.count { |path| path.end_with?(suffix) }
+        end
       end
 
+      # Releases every held reply, now and from here on.
       def release_held
-        @held << :release
+        @mutex.synchronize { @released = true }
       end
 
       def stop
@@ -584,12 +590,13 @@ module Fizzy
       def hold(socket, path)
         deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + HOLD_LIMIT
         until Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
-          break if @held.pop(timeout: 0.02)
+          break if @mutex.synchronize { @released }
 
           if peer_closed?(socket)
             @mutex.synchronize { @closed << path }
             break
           end
+          sleep 0.02
         end
       end
 

@@ -484,14 +484,18 @@ const CASES: Record<ExecutorConformanceCaseName, CaseFn> = {
   async cancellation(executor, loopback) {
     let arrived!: () => void;
     const arrival = new Promise<void>((resolve) => { arrived = resolve; });
-    let closedEarly!: () => void;
-    const closed = new Promise<void>((resolve) => { closedEarly = resolve; });
+    // Counted per arrival: an executor that sends the held request more than
+    // once must end every send, not just one.
+    let arrivals = 0;
+    let closures = 0;
+    let closedOne = () => {};
     const held: ServerResponse[] = [];
     loopback.reset((received, res) => {
       held.push(res);
       if (received.path === "/conformance/hang") {
+        arrivals++;
         // 'close' before the reply ended: the client gave up the exchange.
-        res.on("close", () => { if (!res.writableEnded) closedEarly(); });
+        res.on("close", () => { if (!res.writableEnded) { closures++; closedOne(); } });
         arrived();
       }
     });
@@ -510,7 +514,11 @@ const CASES: Record<ExecutorConformanceCaseName, CaseFn> = {
         error === controller.signal.reason || (error instanceof Error && error.name === "AbortError"),
         `the aborted call rejected with ${outcome.detail}, not the platform's cancellation`,
       );
-      await withTimeout(closed, 2000, "executor: cancelling the call left the request open at the server");
+      const allClosed = new Promise<void>((resolve) => {
+        closedOne = () => { if (closures >= arrivals) resolve(); };
+        closedOne();
+      });
+      await withTimeout(allClosed, 2000, "executor: cancelling the call left the request open at the server");
       // Nothing is in flight here: the signal is aborted before the call, so there is nothing to hold.
       const mapped = await rejection(clientOn(executor, loopback).boards.get("1", { signal: AbortSignal.abort() }));
       check(mapped !== undefined, "a client on the executor resolved a call whose signal was already aborted");

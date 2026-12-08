@@ -517,9 +517,10 @@ private struct Suite {
     /// A call cancelled while the server holds its answer back, direct and
     /// through a client, must end promptly as cancellation and must abandon
     /// the exchange: the server sees the connection close while it still
-    /// holds the reply. An executor that only stops waiting, leaving the send
-    /// running, would keep a connection (and, for a mutation, its effect)
-    /// alive behind a call the app believes is over.
+    /// holds the reply, for every exchange the call sent. An executor that
+    /// only stops waiting, leaving a send running, would keep a connection
+    /// (and, for a mutation, its effect) alive behind a call the app believes
+    /// is over.
     func cancellation() async -> [String] {
         var failures: [String] = []
         let request = ExecutorRequest(
@@ -626,14 +627,15 @@ private struct Suite {
         return server.count(path: path) >= count
     }
 
-    /// Whether the server saw the held exchange for `path` closed by the
-    /// client within `cancellationBound` seconds.
+    /// Whether the server saw every held exchange that arrived for `path`
+    /// closed by the client within `cancellationBound` seconds: one closed
+    /// while another (a hedge, a resend) runs on is still a request left open.
     func waitForClose(path: String) async -> Bool {
         let deadline = Date().addingTimeInterval(ExecutorConformance.cancellationBound)
-        while !server.closedEarly(path: path), Date() < deadline {
+        while server.closedEarly(path: path) < server.count(path: path), Date() < deadline {
             try? await Task.sleep(nanoseconds: 10_000_000)
         }
-        return server.closedEarly(path: path)
+        return server.closedEarly(path: path) >= server.count(path: path)
     }
 
     func isCancellation(_ error: any Error) -> Bool {

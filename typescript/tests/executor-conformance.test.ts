@@ -196,6 +196,30 @@ describe("runExecutorConformance", () => {
     expect(await Promise.all(detachedSends)).toEqual([200]);
   }, 30_000);
 
+  it("cancellation fails an executor that sends the held request twice and cancels only the first", async () => {
+    const detachedSends: Promise<unknown>[] = [];
+    // Hedges: two concurrent sends of the same request. The first carries the
+    // caller's signal; the second runs on its own and is left open on abort.
+    const hedging: RequestExecutor = (r) => {
+      const signal = r.signal;
+      if (!signal || signal.aborted) return base(r);
+      // The first send's abort lags the caller's by 500 ms, so the second has
+      // reached the server before the first closes, as a hedge in flight has.
+      const lagging = new AbortController();
+      signal.addEventListener("abort", () => setTimeout(() => lagging.abort(signal.reason), 500), { once: true });
+      const { signal: _dropped, ...requestOptions } = r.requestOptions;
+      const first = base({ ...r, signal: lagging.signal, requestOptions: { ...requestOptions, signal: lagging.signal } });
+      const second = base({ ...r, signal: undefined, requestOptions });
+      detachedSends.push(second.then(async (response) => { await response.body?.cancel(); return response.status; }, () => "failed"));
+      return first;
+    };
+    const report = await runExecutorConformance(hedging, { only: ["cancellation"], caseTimeoutMs: 20_000 });
+    expect(report.failed).toEqual(["cancellation"]);
+    expect(report.cases[0]?.detail).toBe("executor: cancelling the call left the request open at the server");
+    // The suite released the held reply after its verdict, so the detached send got its answer.
+    expect(await Promise.all(detachedSends)).toEqual([200]);
+  }, 30_000);
+
   it("an executor that replaces User-Agent with the app's own passes sends-as-given", async () => {
     const replacing: RequestExecutor = (r) => {
       const headers = new Headers(r.headers);

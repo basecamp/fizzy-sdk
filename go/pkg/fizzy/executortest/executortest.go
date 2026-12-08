@@ -691,26 +691,34 @@ func (s *suite) streamingBody() {
 
 // cancellation checks a call cancelled while the server holds its answer
 // returns context.Canceled promptly, and that the request itself ends: the
-// server sees the exchange closed while it still holds the reply. An executor
-// that answers the caller but leaves its send running holds a connection, and
-// whatever the request does, past the cancel.
+// server sees every exchange the call opened closed while it still holds the
+// reply. An executor that answers the caller but leaves a send running holds
+// a connection, and whatever the request does, past the cancel.
 func (s *suite) cancellation() {
-	received := make(chan struct{}, 4)
 	release := make(chan struct{})
-	// ended is the current run's: each exchange takes it as it arrives, so an
-	// earlier run's late close cannot answer for a later one.
-	var ended atomic.Pointer[chan struct{}]
+	// heldRun is one run's tally: each exchange takes the current run as it
+	// arrives, so an earlier run's late arrival or close cannot answer for a
+	// later one, and every exchange that arrived must close, not just one.
+	type heldRun struct {
+		received, ended chan struct{}
+		arrived, closed atomic.Int32
+	}
+	var current atomic.Pointer[heldRun]
 	s.serve(func(w http.ResponseWriter, r *http.Request) {
-		runEnded := ended.Load()
-		select {
-		case received <- struct{}{}:
-		default:
+		run := current.Load()
+		if run != nil {
+			run.arrived.Add(1)
+			select {
+			case run.received <- struct{}{}:
+			default:
+			}
 		}
 		select {
 		case <-r.Context().Done():
-			if runEnded != nil {
+			if run != nil {
+				run.closed.Add(1)
 				select {
-				case *runEnded <- struct{}{}:
+				case run.ended <- struct{}{}:
 				default:
 				}
 			}
@@ -729,8 +737,8 @@ func (s *suite) cancellation() {
 	defer close(release)
 
 	run := func(label string, call func(ctx context.Context) error) {
-		runEnded := make(chan struct{}, 1)
-		ended.Store(&runEnded)
+		held := &heldRun{received: make(chan struct{}, 1), ended: make(chan struct{}, 1)}
+		current.Store(held)
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan error, 1)
 		go func() {
@@ -744,7 +752,7 @@ func (s *suite) cancellation() {
 			done <- call(ctx)
 		}()
 		select {
-		case <-received:
+		case <-held.received:
 		case err := <-done:
 			cancel()
 			s.failf("%s: returned before the server answered: %v", label, err)
@@ -767,11 +775,16 @@ func (s *suite) cancellation() {
 		case <-time.After(cancelGrace):
 			s.failf("%s: did not return within %s of its context being cancelled", label, cancelGrace)
 		}
-		// Returning is not enough: the exchange must end at the server too.
-		select {
-		case <-runEnded:
-		case <-time.After(cancelGrace):
-			s.failf("%s: cancelling the call left the request open at the server", label)
+		// Returning is not enough: every exchange the call opened must end at
+		// the server too, counted against the arrivals at the verdict.
+		deadline := time.After(cancelGrace)
+		for open := true; open && held.closed.Load() < held.arrived.Load(); {
+			select {
+			case <-held.ended:
+			case <-deadline:
+				s.failf("%s: cancelling the call left the request open at the server", label)
+				open = false
+			}
 		}
 	}
 

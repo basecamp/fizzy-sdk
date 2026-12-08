@@ -17,10 +17,12 @@ import io.ktor.http.Headers
 import io.ktor.http.HttpMethod
 import io.ktor.utils.io.ByteReadChannel
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
@@ -81,8 +83,9 @@ import java.util.concurrent.atomic.AtomicReference
  * - **cancellation**: cancelling the caller while the server stalls ends
  *   [RequestExecutor.execute] with cancellation, promptly: execute itself
  *   ends by throwing it, never by returning or swallowing it, and the request
- *   it abandoned ends at the server too: the connection closes while the
- *   server still holds the reply, never left running detached from the caller.
+ *   it abandoned ends at the server too: every connection it opened for the
+ *   held request closes while the server still holds the reply, none left
+ *   running detached from the caller.
  * - **errors-pass-through**: a client on an executor the suite supplies, which
  *   throws an exception of a suite-private type, surfaces that same instance,
  *   unwrapped ("The executor's own errors are the app's"). It checks
@@ -502,7 +505,7 @@ object ExecutorConformance {
             }
         }
         try {
-            withTimeout(5_000) { server.stallReached.await() }
+            withTimeout(5_000) { server.stalls.first { it.arrived > 0 } }
         } catch (e: TimeoutCancellationException) {
             call.cancel()
             throw Failure("the stalled request never reached the server")
@@ -521,10 +524,15 @@ object ExecutorConformance {
             }
             // Ending the caller is not enough: a send left running detached
             // still holds a connection and still reaches the app's handlers.
-            // The stall server watches the held connection by reading it, and
-            // has written nothing, so only the client can have closed it.
-            val closed = withTimeoutOrNull(PROBE_MILLIS) { server.stallClosed.await() } == true
-            expect(closed) { "cancelling the call left the request open at the server" }
+            // The stall server watches each held connection by reading it, and
+            // has written nothing, so only the client can have closed it. Every
+            // one that arrived must close: an executor that sent the request
+            // twice and cancelled one send leaves the other running.
+            val closed = withTimeoutOrNull(PROBE_MILLIS) { server.stalls.first { it.closed == it.arrived } } != null
+            expect(closed) {
+                val stalls = server.stalls.value
+                "cancelling the call left the request open at the server (${stalls.closed} of ${stalls.arrived} held exchanges closed)"
+            }
         } finally {
             server.releaseStall()
         }
@@ -589,6 +597,8 @@ object ExecutorConformance {
             .any { it.trim().equals(CACHE_ONLY, ignoreCase = true) }
     }
 
+    private data class Stalls(val arrived: Int, val closed: Int)
+
     /** The loopback server: 127.0.0.1 on an ephemeral port. */
     private class Loopback {
         private val server: HttpServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
@@ -605,8 +615,9 @@ object ExecutorConformance {
         // connection the server only reads (having written nothing) can be
         // closed by nobody but the client.
         private val stallListener = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
-        val stallClosed = CompletableDeferred<Boolean>()
-        val stallReached = CompletableDeferred<Unit>()
+        // Held exchanges that arrived (a whole request head read) and, of
+        // those, the ones the client closed.
+        val stalls = MutableStateFlow(Stalls(0, 0))
         val baseUrl: String
         val stallUrl: String
 
@@ -688,7 +699,7 @@ object ExecutorConformance {
         /**
          * Reads a request head, then holds the reply until released, reading
          * the connection meanwhile: end of stream or a reset is the client
-         * closing it, which completes [stallClosed]. Released, it answers 200.
+         * closing it, counted in [stalls]. Released, it answers 200.
          */
         private fun stall(socket: Socket) {
             val input = socket.getInputStream()
@@ -698,7 +709,7 @@ object ExecutorConformance {
                 if (byte < 0) return
                 tail = (tail shl 8) or byte
             }
-            stallReached.complete(Unit)
+            stalls.update { it.copy(arrived = it.arrived + 1) }
             socket.soTimeout = 50
             val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(CASE_TIMEOUT_MILLIS)
             while (System.nanoTime() < deadline && release.count > 0) {
@@ -706,13 +717,13 @@ object ExecutorConformance {
                     // A GET carries no body, so nothing more is due: end of
                     // stream is the close, and stray bytes are only skipped.
                     if (input.read() < 0) {
-                        stallClosed.complete(true)
+                        stalls.update { it.copy(closed = it.closed + 1) }
                         return
                     }
                 } catch (e: SocketTimeoutException) {
                     continue
                 } catch (e: IOException) {
-                    stallClosed.complete(true)
+                    stalls.update { it.copy(closed = it.closed + 1) }
                     return
                 }
             }

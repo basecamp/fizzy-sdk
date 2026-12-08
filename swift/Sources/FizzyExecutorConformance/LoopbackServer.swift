@@ -37,7 +37,7 @@ final class LoopbackServer: @unchecked Sendable {
         case respond(status: Int, headers: [(String, String)], body: Data)
         /// Hold the response back for up to this many seconds, then answer 200.
         /// The hold ends early on `stop()`, on `release(path:)`, or when the
-        /// client closes the connection, which `closedEarly(path:)` then reports.
+        /// client closes the connection, which `closedEarly(path:)` then counts.
         case hold(seconds: Double)
     }
 
@@ -99,9 +99,9 @@ final class LoopbackServer: @unchecked Sendable {
 
     func count(path: String) -> Int { requests.filter { $0.path == path }.count }
 
-    /// Whether the client ended a held exchange for `path` (closed or reset
-    /// the connection) while the server still held its answer back.
-    func closedEarly(path: String) -> Bool { lock.withLock { closedEarlyPaths.contains(path) } }
+    /// How many held exchanges for `path` the client ended (closed or reset
+    /// the connection) while the server still held their answers back.
+    func closedEarly(path: String) -> Int { lock.withLock { closedEarlyPaths.filter { $0 == path }.count } }
 
     /// Ends every hold for `path`, now and later: each answers its 200.
     func release(path: String) { lock.withLock { _ = releasedPaths.insert(path) } }

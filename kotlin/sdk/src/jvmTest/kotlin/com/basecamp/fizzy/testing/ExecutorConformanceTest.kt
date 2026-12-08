@@ -16,6 +16,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -129,6 +130,44 @@ class ExecutorConformanceTest {
         }
         assertEquals(setOf("cancellation"), failed(report), report.toString())
         assertTrue(detail(report, "cancellation").contains("cancelling the call left the request open at the server"), report.toString())
+    }
+
+    @Test
+    fun anExecutorThatCancelsOnlyOneOfTwoSendsIsCaught() {
+        // Hedges the held GET: a second send in a scope of its own, beside the
+        // first in the caller's. Cancelled, it ends the first send (whose
+        // connection closes) and leaves the second running detached.
+        val detached = CoroutineScope(Dispatchers.IO + SupervisorJob())
+        val sends = Collections.synchronizedList(mutableListOf<Deferred<ExecutorResponse>>())
+        val report = try {
+            ExecutorConformance.check { baseUrl ->
+                val inner = default(baseUrl)
+                RequestExecutor { request ->
+                    if (request.url.endsWith("/stall")) {
+                        sends.add(detached.async { inner.execute(request) })
+                        try {
+                            inner.execute(request)
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            // Lets the second send reach the server before
+                            // execute ends, so the case's verdict sees it.
+                            withContext(NonCancellable) { delay(500) }
+                            throw e
+                        }
+                    } else {
+                        inner.execute(request)
+                    }
+                }
+            }
+        } finally {
+            // The suite released the stall, so the detached send finishes.
+            runBlocking { withTimeoutOrNull(5_000) { sends.toList().forEach { runCatching { it.join() } } } }
+            detached.cancel()
+            defaults.forEach { it.close() }
+            defaults.clear()
+        }
+        assertEquals(setOf("cancellation"), failed(report), report.toString())
+        assertTrue(detail(report, "cancellation").contains("cancelling the call left the request open at the server"), report.toString())
+        assertTrue(detail(report, "cancellation").contains("1 of 2 held exchanges closed"), report.toString())
     }
 
     @Test
