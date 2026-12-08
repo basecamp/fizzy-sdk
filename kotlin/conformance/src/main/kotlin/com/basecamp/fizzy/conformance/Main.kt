@@ -759,7 +759,7 @@ suspend fun dispatchOperation(tc: TestCase, account: AccountClient): Any? {
         "GetJoinCode" -> account.miscellaneous.joinCode()
         "UpdateJoinCode" -> account.miscellaneous.updateJoinCode(
             UpdateJoinCodeBody(
-                usageLimit = body?.longOrNull("usage_limit")?.toInt() ?: 0,
+                usageLimit = body?.longOrNull("usage_limit") ?: 0L,
             )
         )
         "ResetJoinCode" -> account.miscellaneous.resetJoinCode()

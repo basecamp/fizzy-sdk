@@ -24,6 +24,29 @@ you upgrade, not after.
   its message. A 404's message and a refused next link's no longer carry the URL's query,
   and the refused link names only its origin.
 
+
+## Cancellation, construction and cookies (executor follow-ups)
+
+- **TypeScript.** A `client.raw` call's `signal` reaches an app executor as
+  `ExecutorRequest.signal`, so aborting it cancels as a generated call's does.
+  `ExecutorRequest.signal` is the request's signal when the call passed none in its
+  request options (one that never aborts, for a call with no signal at all).
+- **Ruby.** `MagicLinkFlow.new(executor:)` refuses a non-callable executor, or one beside
+  `faraday:`, with `UsageError` when it is built, as `Client` does, rather than with a
+  `NoMethodError` on the first send. A 401's token refresh now belongs to the request
+  that refreshed: concurrent requests on one default executor no longer cancel or take
+  each other's replay.
+- **Swift.** `URLSessionTransport()` (the default transport) sends over the SDK's own
+  session instead of `URLSession.shared`: no cookie store (a cookie in
+  `HTTPCookieStorage.shared` no longer rides beside the auth strategy's credential, and a
+  `Set-Cookie` is not stored), no credential storage (a credential in
+  `URLCredentialStorage.shared` no longer answers an auth challenge) and no `URLCache`, so SDK requests no longer read or fill
+  `URLCache.shared`, and a `URLProtocol` registered with `URLProtocol.registerClass` (a test
+  stub, a network inspector) no longer sees them. `URLSessionTransport(session:)` keeps the
+  session you pass as it is; pass `.shared` for the old behavior. It no longer has a
+  default argument, so an initializer stored as a value (`URLSessionTransport.init`) is
+  ambiguous: write `URLSessionTransport.init(session:)`.
+
 ## Kotlin: the CIO engine is a separate artifact
 
 `com.basecamp:fizzy-sdk` no longer depends on Ktor's CIO engine. It depends on the Ktor
@@ -51,6 +74,51 @@ its tested floors, and depends on the `io.ktor:ktor-bom` platform at that floor.
 own versions at or above those win; an app upgrading Ktor past the floor declares
 `platform("io.ktor:ktor-bom:<version>")` at its own version so the modules move together.
 Its classes are Java 17 bytecode whatever JDK builds them.
+
+## Kotlin: every response is typed
+
+**Kotlin (breaking).** `miscellaneous.joinCode()` (GetJoinCode) returns the generated
+`JoinCode` model instead of `JsonElement`, as Swift's `joinCode(accountId:)` already
+does. It was the one Kotlin operation with a response body that wasn't typed. Every other
+operation's return type is unchanged.
+
+| Method | Before | After |
+|---|---|---|
+| `MiscellaneousService.joinCode()` | `JsonElement` | `JoinCode` |
+
+- Read the members instead of navigating JSON: `joinCode.code`, `.url`, `.usageCount`,
+  `.usageLimit`, `.active`. Kotlin can't overload on return type, so there is no shim;
+  code that reads the result as `JsonElement` stops compiling.
+- A body missing `code` or `url` now fails as `FizzyException.Api` ("Malformed response
+  body"), where the `JsonElement` accepted anything.
+- An absent `usage_count`, `usage_limit` or `active` reads as `0L`, `0L` or `false`,
+  the Kotlin models' default for an optional scalar. Swift's model reads them as `nil`.
+- The generator now refuses to emit an operation whose response resolves to no model, so
+  no later spec change can bring back an untyped return.
+
+## Every typed SDK: join code counters are 64-bit
+
+**Go, Kotlin, Swift, Rust, TypeScript types (breaking where the width is spelled).**
+Fizzy stores a join code's `usage_count` and `usage_limit` as bigints and accepts a
+`usage_limit` up to 10,000,000,000, so the spec now gives both, and UpdateJoinCode's
+`usage_limit`, 64 bits. Before, a 32-bit model refused a valid read past 2,147,483,647
+(Kotlin's typed `joinCode()` would have thrown on it), and the request couldn't spell
+such a limit.
+
+| SDK | Member | Before | After |
+|---|---|---|---|
+| Go | `generated.JoinCode.UsageCount`, `.UsageLimit`, `generated.UpdateJoinCodeRequestContent.UsageLimit` | `int32` | `int64` |
+| Kotlin | `JoinCode.usageCount`, `.usageLimit` | — (was `JsonElement`) | `Long` |
+| Kotlin | `UpdateJoinCodeBody.usageLimit` | `Int` | `Long` |
+| Swift | `JoinCode.usageCount`, `.usageLimit` | `Int32?` | `Int?` (64-bit) |
+| Swift | `UpdateJoinCodeRequest.usageLimit` | `Int32` | `Int` |
+| Rust | `JoinCode::usage_count`, `::usage_limit` | `Option<i32>` | `Option<i64>` |
+| Rust | `UpdateJoinCodeRequestContent::usage_limit` | `i32` | `i64` |
+
+Code passing an `Int32`/`Int`/`i32` value needs a widening conversion (`Int(x)`,
+`x.toLong()`, `i64::from(x)`, `int64(x)`); a literal needs no change. Ruby's `Integer`
+was already wide enough. TypeScript's `number` holds any `usage_limit` Fizzy accepts exactly;
+like every integer the TypeScript SDK decodes, a count past 2^53 loses precision.
 
 ## Request executor
 

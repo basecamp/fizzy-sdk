@@ -1531,10 +1531,10 @@ pub struct JoinCode {
     pub url: String,
     /// `usage_count`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub usage_count: Option<i32>,
+    pub usage_count: Option<i64>,
     /// `usage_limit`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub usage_limit: Option<i32>,
+    pub usage_limit: Option<i64>,
     /// `active`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active: Option<bool>,
@@ -2093,7 +2093,7 @@ pub struct UpdateJoinCodeRequestContent {
         default,
         deserialize_with = "crate::types::null_as_default::deserialize"
     )]
-    pub usage_limit: i32,
+    pub usage_limit: i64,
 }
 
 /// `UpdateMyTimezoneRequestContent`. Built by hand, so it derives `Default` and takes `..Default::default()`.

@@ -282,5 +282,63 @@
     "tags": [
       "typed-values"
     ]
+  },
+  {
+    "name": "typed values: the join code read decodes every member",
+    "description": "GetJoinCode decodes into the JoinCode model in every typed SDK. Every member the schema lists is in the body, so responseBody, which reads the SDK's decoded result re-serialized to JSON, fails for an SDK whose model drops or renames one, and both counters sit past 32 bits (Fizzy stores them as bigints and accepts a usage_limit up to 10,000,000,000), so it fails for one that holds them narrower. That the Kotlin method returns the model rather than JSON is pinned by the Kotlin SDK's own test, not here: a runner that passes raw JSON through would pass this case too.",
+    "operation": "GetJoinCode",
+    "method": "GET",
+    "path": "/{accountId}/account/join_code.json",
+    "pathParams": {
+      "accountId": "999"
+    },
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "code": "abc123",
+          "url": "https://fizzy.do/join/abc123",
+          "usage_count": 2147483648,
+          "usage_limit": 10000000000,
+          "active": true
+        }
+      }
+    ],
+    "assertions": [
+      {
+        "type": "noError"
+      },
+      {
+        "type": "responseBody",
+        "path": "code",
+        "expected": "abc123"
+      },
+      {
+        "type": "responseBody",
+        "path": "url",
+        "expected": "https://fizzy.do/join/abc123"
+      },
+      {
+        "type": "responseBody",
+        "path": "usage_count",
+        "expected": 2147483648
+      },
+      {
+        "type": "responseBody",
+        "path": "usage_limit",
+        "expected": 10000000000
+      },
+      {
+        "type": "responseBody",
+        "path": "active",
+        "expected": true
+      }
+    ],
+    "tags": [
+      "typed-values"
+    ]
   }
 ]
