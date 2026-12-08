@@ -33,9 +33,10 @@ client.cards.create(account_id: "12345", board_id: board_id, title: "Diagram",
   headers, under `Config#max_retries` and its backoff. `on_progress:` starts again from `(0, total)`
   on each resend.
 - **Changed sources.** The source is opened a second time before the create, and that opening feeds the
-  first PUT. Every attempt sends exactly the declared length and hashes it as it goes. If the source has
-  changed since it was hashed, even at the same length, the last bytes are held back so storage never takes
-  the request, and the upload is a `UsageError` with no resend.
+  first PUT. Every attempt reopens the source and sends at most the declared length, and a 2xx from storage
+  is the upload's success. Storage checks the bytes against the Content-MD5 and length the create fixed, so
+  a source changed since it was hashed, even at the same length, is refused there (a 422 or 400 with a hint)
+  and not resent. A source that ends early or fails to read is a `UsageError`, also not resent.
 - **The URL is a credential.** It can write the file until it expires (the server sets how long), so no
   error, log or hook names more than its origin.
 - **Failures.** A 403, 404 or 422 from the storage service carries a hint. A failed PUT leaves the created

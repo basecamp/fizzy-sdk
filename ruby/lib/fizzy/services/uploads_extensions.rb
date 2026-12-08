@@ -131,8 +131,8 @@ module Fizzy
             callback.call(sent, total)
           }
           handed, first_io = first_io, nil
-          http.put_direct_upload(url, headers: headers, body: body, length: size, checksum: checksum,
-            on_progress: progress, first_io: handed)
+          http.put_direct_upload(url, headers: headers, body: body, length: size, on_progress: progress,
+            first_io: handed)
         ensure
           close_quietly(body, first_io) if first_io
         end

@@ -252,46 +252,47 @@ module Fizzy
       end
     end
 
-    # A reader over an opened body that yields exactly +length+ bytes whose
-    # MD5 is +checksum+, for the upload's storage PUT. Its Content-Length is
-    # the size the create declared, and Net::HTTP copies a body_stream to its
-    # end whatever the header says, so a source that grew would put bytes past
-    # the request on the wire; and a resend reopens the source, which may have
-    # changed at the same length. So it hashes what it yields, and holds back
-    # the chunk that would complete the body until the source is at its end
-    # and everything read hashes to +checksum+: a changed source raises
-    # {SourceChanged} with the request still short, and storage never takes
-    # it. Reports progress as {ProgressReader} does.
+    # A reader over an opened body that yields at most +length+ bytes (the
+    # size the create declared and the PUT's Content-Length), for the
+    # upload's storage PUT. Net::HTTP copies a body_stream to its end whatever
+    # the header says, so a source that grew is cut at +length+: storage
+    # checks those bytes against the Content-MD5 the create fixed. A source
+    # that ends early, or whose read raises, fails the body and is recorded as
+    # {#failure}, which the attempt reads only when it failed. Storage
+    # verifies the bytes it takes, so nothing here hashes them. Reports
+    # progress as {ProgressReader} does.
     # @api private
     class ExactReader
-      # The source differs from the bytes it was hashed at.
-      class SourceChanged < StandardError; end
+      # The source ended before the length it was hashed at.
+      class SourceShort < StandardError; end
 
-      def initialize(io, length:, checksum:, on_progress:)
+      def initialize(io, length:, on_progress:)
         @io = io
         @length = length
-        @checksum = checksum
         @on_progress = on_progress
-        @md5 = ContentMD5.new
         @sent = 0
-        @refusal = nil
-        @verified = false
+        @failure = nil
       end
 
-      # The source's refusal, once raised: it decides the attempt as itself,
-      # whatever the transport did with it or answered.
-      attr_reader :refusal
+      # The source's own failure (a {SourceShort}, or what its read raised),
+      # once one happened; nil otherwise.
+      attr_reader :failure
 
-      # Every byte read matched the length and MD5, checked before the last
-      # chunk is handed out. A 2xx counts only once this is true.
-      def verified? = @verified
-
+      # IO#read's contract: with no length, every byte left up to +length+
+      # ("" once all are read); with one, at most that many (nil once all are
+      # read, "" for zero).
       def read(length = nil, outbuf = nil)
         remaining = @length - @sent
-        chunk = remaining.zero? ? nil : next_chunk(length.nil? ? remaining : [ length, remaining ].min)
+        chunk = if length.nil?
+          rest(remaining)
+        elsif remaining.zero? && length.positive?
+          nil
+        else
+          next_chunk([ length, remaining ].min)
+        end
         if chunk.nil?
           outbuf&.clear
-          length.nil? || length.zero? ? "".b : nil
+          nil
         else
           outbuf ? outbuf.replace(chunk) : chunk
         end
@@ -310,28 +311,29 @@ module Fizzy
 
       private
 
-      def next_chunk(want)
-        chunk = want.zero? ? "".b : @io.read(want).to_s.b
-        raise SourceChanged, "is shorter" if want.positive? && chunk.empty?
+      # Every byte left, read chunk by chunk: one read of the source can
+      # answer fewer bytes than asked ({Prefixed} answers its head alone).
+      def rest(remaining)
+        result = "".b
+        result << next_chunk(remaining - result.bytesize) while result.bytesize < remaining
+        result
+      end
 
-        @md5 << chunk
-        verify_complete if @sent + chunk.bytesize == @length
+      def next_chunk(want)
+        chunk = want.zero? ? "".b : read_source(want)
         @sent += chunk.bytesize
         @on_progress&.call(@sent, @length) unless chunk.empty?
         chunk
-      rescue SourceChanged => e
-        @refusal = e
-        raise
       end
 
-      # Before the last chunk goes out: the source ends here, and every byte
-      # read hashes to the checksum the create declared.
-      def verify_complete
-        extra = @io.read(1)
-        raise SourceChanged, "is longer" unless extra.nil? || extra.empty?
-        raise SourceChanged, "has changed" unless @md5.base64digest == @checksum
+      def read_source(want)
+        chunk = @io.read(want).to_s.b
+        raise SourceShort, "ended after #{@sent} of its #{@length} bytes" if chunk.empty?
 
-        @verified = true
+        chunk
+      rescue StandardError => e
+        @failure ||= e
+        raise
       end
     end
   end
