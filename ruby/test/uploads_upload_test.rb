@@ -637,6 +637,18 @@ class UploadsUploadTest < Minitest::Test
     assert_empty server.requests
   end
 
+  def test_an_opener_that_returns_the_same_reader_twice_is_a_usage_error_before_the_create
+    io = StringIO.new(DATA.dup)
+    stream = Fizzy::RequestBody.stream(length: 12) { io }
+    server = same_origin
+
+    error = assert_raises(Fizzy::UsageError) do
+      client(server).uploads.upload(stream, account_id: "999", filename: "a")
+    end
+    assert_includes error.message, "can't be read when opened again"
+    assert_empty server.requests
+  end
+
   def test_the_probe_chunk_is_sent_first_and_once_with_progress
     big = Random.new(7).bytes(150 * 1024)
     opens = 0
