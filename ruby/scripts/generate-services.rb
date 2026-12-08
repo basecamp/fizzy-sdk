@@ -285,7 +285,8 @@ class ServiceGenerator
     returns_void = response_schema.nil?
     returns_array = response_schema&.dig('type') == 'array'
     no_content_when = no_content_success(operation, returns_void: returns_void,
-                                         paginated: returns_array || !!operation['x-fizzy-pagination'])
+                                         paginated: returns_array || !!operation['x-fizzy-pagination'] ||
+                                                    resolved_type(response_schema) == 'array')
 
     # Check behavior model for retry overrides
     no_retry = false
@@ -343,6 +344,17 @@ class ServiceGenerator
     else
       condition
     end
+  end
+
+  # A response schema's type once its $ref chain is followed, so a list behind a
+  # *ResponseContent alias reads as the array it is.
+  def resolved_type(schema)
+    seen = 0
+    while schema && schema['$ref'] && seen < 8
+      schema = resolve_schema_ref(schema)
+      seen += 1
+    end
+    schema&.dig('type')
   end
 
   # The result's name for the 204 doc line: the resource a *ResponseContent

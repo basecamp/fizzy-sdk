@@ -244,6 +244,29 @@ export abstract class BaseService {
     fn: (init?: RequestCallInit) => Promise<FetchResponse<T>>,
     requestOptions?: RequestOptions,
   ): Promise<T> {
+    return this.execute(info, fn, requestOptions, false);
+  }
+
+  /**
+   * An operation whose spec marks a 204 as a success with no result
+   * (x-fizzy-no-content-success): undefined on the 204 only. Any other
+   * success must carry a body, so an empty 200 is an error, never a missing
+   * result.
+   */
+  protected async requestOrNoContent<T>(
+    info: OperationInfo,
+    fn: (init?: RequestCallInit) => Promise<FetchResponse<T>>,
+    requestOptions?: RequestOptions,
+  ): Promise<T | undefined> {
+    return this.execute(info, fn, requestOptions, true);
+  }
+
+  private async execute<T>(
+    info: OperationInfo,
+    fn: (init?: RequestCallInit) => Promise<FetchResponse<T>>,
+    requestOptions: RequestOptions | undefined,
+    bodyRequiredUnless204: boolean,
+  ): Promise<T> {
     requestOptions = snapshotRequestOptions(requestOptions);
     this.refuseUnappliedOptions(requestOptions);
     const start = performance.now();
@@ -261,7 +284,13 @@ export abstract class BaseService {
         throw fizzyError;
       }
 
-      if (response.status === 204 || data === undefined) {
+      if (response.status === 204) {
+        return undefined as T;
+      }
+      if (data === undefined) {
+        if (bodyRequiredUnless204) {
+          throw new FizzyError("api_error", `${info.operation} answered ${response.status} with no body`);
+        }
         return undefined as T;
       }
 

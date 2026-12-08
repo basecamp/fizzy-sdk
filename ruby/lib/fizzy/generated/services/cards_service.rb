@@ -301,7 +301,7 @@ module Fizzy
       # move operation
       # @param account_id [String] account id ID
       # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy stores it as a 64-bit integer.
-      # @param board_id [String] The destination board. No column can be named: a card moved to another board arrives there in no column. An open card that isn't postponed then awaits triage; a closed or postponed card keeps its state. Naming the board the card is already on changes nothing.
+      # @param board_id [String] The destination board. No column can be named: a card moved to another board arrives there in no column. A published, open card that isn't postponed then awaits triage; a draft, closed or postponed card keeps its state. Naming the board the card is already on changes nothing.
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Hash] response data
       def move(account_id:, card_number:, board_id:, request_options: nil)

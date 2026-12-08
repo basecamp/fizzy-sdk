@@ -67,4 +67,20 @@ describe("BoardsService.update", () => {
     });
     await expect(client.boards.update("42", { allAccess: false })).resolves.toBeUndefined();
   });
+
+  it("refuses a 200 with an empty body rather than resolving to no board", async () => {
+    const { client } = await answering((res) => {
+      res.setHeader("Content-Type", "application/json");
+      res.setHeader("Content-Length", "0");
+      res.end();
+    });
+    await expect(client.boards.update("42", { name: "Renamed" })).rejects.toMatchObject({ code: "api_error" });
+  });
+
+  it("refuses a 200 with no body and no length", async () => {
+    const { client } = await answering((res) => {
+      res.end();
+    });
+    await expect(client.boards.update("42", { name: "Renamed" })).rejects.toMatchObject({ code: "api_error" });
+  });
 });

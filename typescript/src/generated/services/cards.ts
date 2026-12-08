@@ -82,7 +82,7 @@ export interface AssignCardRequest {
 }
 
 export interface MoveCardRequest {
-  /** The destination board. No column can be named: a card moved to another board arrives there in no column. An open card that isn't postponed then awaits triage; a closed or postponed card keeps its state. Naming the board the card is already on changes nothing. */
+  /** The destination board. No column can be named: a card moved to another board arrives there in no column. A published, open card that isn't postponed then awaits triage; a draft, closed or postponed card keeps its state. Naming the board the card is already on changes nothing. */
   boardId: string;
 }
 

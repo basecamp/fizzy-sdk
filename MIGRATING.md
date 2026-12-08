@@ -231,23 +231,24 @@ A fake of the generated Swift protocol or Kotlin interface must return a board t
 
 ## Every SDK: updating a board can return no board
 
-**Breaking in TypeScript, Swift, Kotlin and Rust types.** Fizzy answers `PATCH
+**Breaking in TypeScript, Swift, Kotlin and Rust types, and in Go, where the board can now be `nil`.** Fizzy answers `PATCH
 /boards/{id}.json` with 204 and no body when the update removes the caller's own access to
 the board (say, turning off `all_access` without listing themselves in `user_ids`). That
-is a success, and the SDKs failed it as an empty or undecodable body. They now return
-no board for it, and the board as before on a 200.
+is a success. Ruby, Swift, Kotlin and Rust failed it as an empty or undecodable body, Go
+returned a zero-valued board, and TypeScript resolved `undefined` under a `Board` type. They now return no board for it, and the board
+as before on a 200.
 
 | SDK | Before | After |
 |---|---|---|
-| Go | `Boards().Update(...)` failed on the 204 | same signature; the `*generated.Board` is `nil` with a nil error |
-| TypeScript | `boards.update(...): Promise<Board>` | `Promise<Board \| undefined>` |
+| Go | `Boards().Update(...)` returned a zero-valued `*generated.Board` on the 204 | same signature; the board is `nil`, with a nil error. Check it before use |
+| TypeScript | `boards.update(...): Promise<Board>`, resolving `undefined` on the 204 and on an empty 200 | `Promise<Board \| undefined>`, `undefined` on the 204 only; an empty 200 is an `api_error` |
 | Ruby | `boards.update` raised on the empty body | returns `nil` |
 | Swift | `boards.update(...) -> Board` | `-> Board?` |
 | Kotlin | `boards.update(...): Board` | `Board?` |
 | Rust | `boards().update(...) -> Result<Board, Error>` | `Result<Option<Board>, Error>` |
 
 A fake of the generated Swift protocol or Kotlin interface returns `Board?` too. A 200
-with an empty body is still an error everywhere. The spec marks the operation with
+with an empty body is an error everywhere. The spec marks the operation with
 `x-fizzy-no-content-success`, and a conformance case holds all six to it.
 
 ## Every SDK: webhooks list pages

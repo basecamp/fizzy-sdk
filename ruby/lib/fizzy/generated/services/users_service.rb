@@ -51,7 +51,7 @@ module Fizzy
       # update operation
       # @param account_id [String] account id ID
       # @param user_id [String] user id ID
-      # @param name [String] The user's display name. Required by this operation, which sends JSON and carries only this field: a JSON body without it is a 400, and a blank name is rejected with 422. (The endpoint also takes an avatar-only multipart form, which this operation doesn't model.)
+      # @param name [String] The user's display name. Required by this operation, which carries only this field. Fizzy answers 400 to a body with neither name nor avatar, and 422 to a blank name. (The endpoint also takes avatar, as a multipart upload or in JSON, which this operation doesn't model.)
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Hash] response data
       def update(account_id:, user_id:, name:, request_options: nil)

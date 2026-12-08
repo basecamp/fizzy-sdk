@@ -55,8 +55,10 @@ class GenerateServicesNoContentSuccessTest < Minitest::Test
     void["responses"] = { "204" => { "description" => "no content" } }
     list = update_op("x-fizzy-no-content-success" => { "when" => WHEN })
     list["responses"]["200"]["content"]["application/json"]["schema"] = { "type" => "array" }
+    list_ref = update_op("x-fizzy-no-content-success" => { "when" => WHEN })
+    list_ref["responses"]["200"]["content"]["application/json"]["schema"] = { "$ref" => "#/components/schemas/ListWidgetsResponseContent" }
 
-    [ void, list ].each do |op|
+    [ void, list, list_ref ].each do |op|
       error = assert_raises(ArgumentError) { generate(widget_path(op)) }
       assert_match(/UpdateWidget: x-fizzy-no-content-success needs a single JSON result/, error.message)
     end
@@ -87,7 +89,8 @@ class GenerateServicesNoContentSuccessTest < Minitest::Test
     schemas = {
       "Widget" => { "type" => "object", "properties" => { "name" => { "type" => "string" } } },
       "UpdateWidgetRequestContent" => { "type" => "object", "properties" => { "name" => { "type" => "string" } } },
-      "UpdateWidgetResponseContent" => { "$ref" => "#/components/schemas/Widget" }
+      "UpdateWidgetResponseContent" => { "$ref" => "#/components/schemas/Widget" },
+      "ListWidgetsResponseContent" => { "type" => "array", "items" => { "$ref" => "#/components/schemas/Widget" } }
     }
     Dir.mktmpdir("fizzy-gen-test") do |dir|
       openapi = File.join(dir, "openapi.json")

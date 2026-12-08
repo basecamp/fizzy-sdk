@@ -2092,7 +2092,7 @@ structure MoveCardInput {
     @httpLabel
     cardNumber: CardNumber
 
-    /// The destination board. No column can be named: a card moved to another board arrives there in no column. An open card that isn't postponed then awaits triage; a closed or postponed card keeps its state. Naming the board the card is already on changes nothing.
+    /// The destination board. No column can be named: a card moved to another board arrives there in no column. A published, open card that isn't postponed then awaits triage; a draft, closed or postponed card keeps its state. Naming the board the card is already on changes nothing.
     @required
     board_id: BoardId
 }
@@ -2906,7 +2906,7 @@ structure UpdateUserInput {
     @httpLabel
     userId: UserId
 
-    /// The user's display name. Required by this operation, which sends JSON and carries only this field: a JSON body without it is a 400, and a blank name is rejected with 422. (The endpoint also takes an avatar-only multipart form, which this operation doesn't model.)
+    /// The user's display name. Required by this operation, which carries only this field. Fizzy answers 400 to a body with neither name nor avatar, and 422 to a blank name. (The endpoint also takes avatar, as a multipart upload or in JSON, which this operation doesn't model.)
     @required
     name: String
 }

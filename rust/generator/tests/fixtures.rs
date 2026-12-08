@@ -368,6 +368,22 @@ fn a_malformed_no_content_success_fails_generation() {
     );
     let error = build(&empty, WIDGET_BEHAVIOR, WIDGET_NAMES).err().unwrap();
     assert!(error.contains("answers no body already"), "{error}");
+    let mut listed: serde_json::Value =
+        serde_json::from_str(&with(r#"{"when": "it is gone"}"#)).unwrap();
+    listed["components"]["schemas"]["GetWidgetResponseContent"] = serde_json::json!(
+        {"type": "array", "items": {"$ref": "#/components/schemas/Widget"}}
+    );
+    for item in listed["paths"].as_object_mut().unwrap().values_mut() {
+        item["get"]["responses"]["200"]["content"]["application/json"]["schema"]["$ref"] =
+            serde_json::json!("#/components/schemas/GetWidgetResponseContent");
+    }
+    let error = build(&listed.to_string(), WIDGET_BEHAVIOR, WIDGET_NAMES)
+        .err()
+        .unwrap();
+    assert!(
+        error.contains("GetWidget: x-fizzy-no-content-success on a list"),
+        "{error}"
+    );
     let paged = with_paged_list(true).replace(
         r#""operationId":"ListWidgets","#,
         r#""operationId":"ListWidgets","x-fizzy-no-content-success":{"when":"it is gone"},"#,

@@ -1031,7 +1031,9 @@ function generateMethodBody(op: ParsedOperation, pageRead?: "requestPage"): stri
   const opName = capitalize(op.methodName);
 
   // Determine request method
-  const methodFn = pageRead ?? (op.returnsArray && op.hasPagination ? "requestPaginated" : "request");
+  const methodFn = pageRead
+    ?? (op.returnsArray && op.hasPagination ? "requestPaginated"
+      : op.noContentSuccessWhen !== undefined ? "requestOrNoContent" : "request");
 
   lines.push(`${indent}return this.${methodFn}(`);
   lines.push(`${indent}  {`);

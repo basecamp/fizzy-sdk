@@ -46,6 +46,8 @@ describe("x-fizzy-no-content-success", () => {
     expect(source).toContain(
       "   * Updates a widget.\n   *\n   * Returns no widget (undefined) when the update hides the widget from the caller.\n   */",
     );
+    expect(source).toContain("return this.requestOrNoContent(");
+    expect(source).not.toContain("return this.request(");
   });
 
   it("leaves an operation without it as it was", () => {
@@ -55,6 +57,8 @@ describe("x-fizzy-no-content-success", () => {
     expect(source).toContain('Promise<components["schemas"]["Widget"]> {');
     expect(source).not.toContain("| undefined>");
     expect(source).not.toContain("Returns no");
+    expect(source).toContain("return this.request(");
+    expect(source).not.toContain("requestOrNoContent");
   });
 
   it("refuses it on an operation with no single entity to make optional", () => {

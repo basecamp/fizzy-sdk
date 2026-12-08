@@ -635,10 +635,18 @@ fn build_services(
                         "{id}: {NO_CONTENT_SUCCESS} on a paginated read is not supported"
                     ));
                 }
-                if !matches!(operation.response, Response::Json(_)) {
-                    return Err(format!(
-                        "{id}: {NO_CONTENT_SUCCESS} on an operation that answers no body already"
-                    ));
+                match &operation.response {
+                    Response::Empty => {
+                        return Err(format!(
+                            "{id}: {NO_CONTENT_SUCCESS} on an operation that answers no body already"
+                        ));
+                    }
+                    Response::Json(answer) if answer.rust_type.starts_with("Vec<") => {
+                        return Err(format!(
+                            "{id}: {NO_CONTENT_SUCCESS} on a list is not supported"
+                        ));
+                    }
+                    Response::Json(_) => {}
                 }
             }
             services.entry(service).or_default().push(operation);
