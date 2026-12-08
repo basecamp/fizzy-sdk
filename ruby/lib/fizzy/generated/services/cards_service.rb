@@ -11,11 +11,12 @@ module Fizzy
       # @param account_id [String] account id ID
       # @param creator_ids [Array, nil] creator ids
       # @param board_ids [Array, nil] board ids
+      # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Enumerator<Hash>] paginated results
-      def list_activities(account_id:, creator_ids: nil, board_ids: nil)
+      def list_activities(account_id:, creator_ids: nil, board_ids: nil, request_options: nil)
         wrap_paginated(service: "cards", operation: "ListActivities", is_mutation: false, resource_id: account_id) do
           params = compact_params(creator_ids: creator_ids, board_ids: board_ids)
-          paginate("/#{account_id}/activities.json", params: params)
+          paginate("/#{account_id}/activities.json", params: params, request_options: request_options)
         end
       end
 
@@ -33,21 +34,23 @@ module Fizzy
       # @param continuation [String, nil] a previous page's #next from this method; nil or empty
       #   reads the first page. It must be an absolute URL on the configured base URL's origin,
       #   on the path these path parameters build, or Fizzy::UsageError is raised before any request.
+      # @param request_options [Fizzy::RequestOptions, nil] per-call options for the one request
       # @return [Fizzy::Page] this page's items and the continuation for the next one
-      def list_activities_page(account_id:, creator_ids: nil, board_ids: nil, continuation: nil)
+      def list_activities_page(account_id:, creator_ids: nil, board_ids: nil, continuation: nil, request_options: nil)
         with_operation(service: "cards", operation: "ListActivities", is_mutation: false, resource_id: account_id) do
           params = compact_params(creator_ids: creator_ids, board_ids: board_ids)
-          read_page("/#{account_id}/activities.json", params: params, continuation: continuation)
+          read_page("/#{account_id}/activities.json", params: params, continuation: continuation, request_options: request_options)
         end
       end
 
       # list_closed_cards operation
       # @param account_id [String] account id ID
       # @param board_id [String] board id ID
+      # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Enumerator<Hash>] paginated results
-      def list_closed_cards(account_id:, board_id:)
+      def list_closed_cards(account_id:, board_id:, request_options: nil)
         wrap_paginated(service: "cards", operation: "ListClosedCards", is_mutation: false, resource_id: board_id) do
-          paginate("/#{account_id}/boards/#{board_id}/columns/closed.json")
+          paginate("/#{account_id}/boards/#{board_id}/columns/closed.json", request_options: request_options)
         end
       end
 
@@ -64,20 +67,22 @@ module Fizzy
       # @param continuation [String, nil] a previous page's #next from this method; nil or empty
       #   reads the first page. It must be an absolute URL on the configured base URL's origin,
       #   on the path these path parameters build, or Fizzy::UsageError is raised before any request.
+      # @param request_options [Fizzy::RequestOptions, nil] per-call options for the one request
       # @return [Fizzy::Page] this page's items and the continuation for the next one
-      def list_closed_cards_page(account_id:, board_id:, continuation: nil)
+      def list_closed_cards_page(account_id:, board_id:, continuation: nil, request_options: nil)
         with_operation(service: "cards", operation: "ListClosedCards", is_mutation: false, resource_id: board_id) do
-          read_page("/#{account_id}/boards/#{board_id}/columns/closed.json", continuation: continuation)
+          read_page("/#{account_id}/boards/#{board_id}/columns/closed.json", continuation: continuation, request_options: request_options)
         end
       end
 
       # list_postponed_cards operation
       # @param account_id [String] account id ID
       # @param board_id [String] board id ID
+      # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Enumerator<Hash>] paginated results
-      def list_postponed_cards(account_id:, board_id:)
+      def list_postponed_cards(account_id:, board_id:, request_options: nil)
         wrap_paginated(service: "cards", operation: "ListPostponedCards", is_mutation: false, resource_id: board_id) do
-          paginate("/#{account_id}/boards/#{board_id}/columns/not_now.json")
+          paginate("/#{account_id}/boards/#{board_id}/columns/not_now.json", request_options: request_options)
         end
       end
 
@@ -94,20 +99,22 @@ module Fizzy
       # @param continuation [String, nil] a previous page's #next from this method; nil or empty
       #   reads the first page. It must be an absolute URL on the configured base URL's origin,
       #   on the path these path parameters build, or Fizzy::UsageError is raised before any request.
+      # @param request_options [Fizzy::RequestOptions, nil] per-call options for the one request
       # @return [Fizzy::Page] this page's items and the continuation for the next one
-      def list_postponed_cards_page(account_id:, board_id:, continuation: nil)
+      def list_postponed_cards_page(account_id:, board_id:, continuation: nil, request_options: nil)
         with_operation(service: "cards", operation: "ListPostponedCards", is_mutation: false, resource_id: board_id) do
-          read_page("/#{account_id}/boards/#{board_id}/columns/not_now.json", continuation: continuation)
+          read_page("/#{account_id}/boards/#{board_id}/columns/not_now.json", continuation: continuation, request_options: request_options)
         end
       end
 
       # list_stream_cards operation
       # @param account_id [String] account id ID
       # @param board_id [String] board id ID
+      # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Enumerator<Hash>] paginated results
-      def list_stream_cards(account_id:, board_id:)
+      def list_stream_cards(account_id:, board_id:, request_options: nil)
         wrap_paginated(service: "cards", operation: "ListStreamCards", is_mutation: false, resource_id: board_id) do
-          paginate("/#{account_id}/boards/#{board_id}/columns/stream.json")
+          paginate("/#{account_id}/boards/#{board_id}/columns/stream.json", request_options: request_options)
         end
       end
 
@@ -124,10 +131,11 @@ module Fizzy
       # @param continuation [String, nil] a previous page's #next from this method; nil or empty
       #   reads the first page. It must be an absolute URL on the configured base URL's origin,
       #   on the path these path parameters build, or Fizzy::UsageError is raised before any request.
+      # @param request_options [Fizzy::RequestOptions, nil] per-call options for the one request
       # @return [Fizzy::Page] this page's items and the continuation for the next one
-      def list_stream_cards_page(account_id:, board_id:, continuation: nil)
+      def list_stream_cards_page(account_id:, board_id:, continuation: nil, request_options: nil)
         with_operation(service: "cards", operation: "ListStreamCards", is_mutation: false, resource_id: board_id) do
-          read_page("/#{account_id}/boards/#{board_id}/columns/stream.json", continuation: continuation)
+          read_page("/#{account_id}/boards/#{board_id}/columns/stream.json", continuation: continuation, request_options: request_options)
         end
       end
 
@@ -135,10 +143,11 @@ module Fizzy
       # @param account_id [String] account id ID
       # @param board_id [String] board id ID
       # @param column_id [String] column id ID
+      # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Enumerator<Hash>] paginated results
-      def list_column_cards(account_id:, board_id:, column_id:)
+      def list_column_cards(account_id:, board_id:, column_id:, request_options: nil)
         wrap_paginated(service: "cards", operation: "ListColumnCards", is_mutation: false, resource_id: column_id) do
-          paginate("/#{account_id}/boards/#{board_id}/columns/#{column_id}/cards.json")
+          paginate("/#{account_id}/boards/#{board_id}/columns/#{column_id}/cards.json", request_options: request_options)
         end
       end
 
@@ -156,10 +165,11 @@ module Fizzy
       # @param continuation [String, nil] a previous page's #next from this method; nil or empty
       #   reads the first page. It must be an absolute URL on the configured base URL's origin,
       #   on the path these path parameters build, or Fizzy::UsageError is raised before any request.
+      # @param request_options [Fizzy::RequestOptions, nil] per-call options for the one request
       # @return [Fizzy::Page] this page's items and the continuation for the next one
-      def list_column_cards_page(account_id:, board_id:, column_id:, continuation: nil)
+      def list_column_cards_page(account_id:, board_id:, column_id:, continuation: nil, request_options: nil)
         with_operation(service: "cards", operation: "ListColumnCards", is_mutation: false, resource_id: column_id) do
-          read_page("/#{account_id}/boards/#{board_id}/columns/#{column_id}/cards.json", continuation: continuation)
+          read_page("/#{account_id}/boards/#{board_id}/columns/#{column_id}/cards.json", continuation: continuation, request_options: request_options)
         end
       end
 
@@ -178,11 +188,12 @@ module Fizzy
       # @param creation [String, nil] Created within: "today", "yesterday", "thisweek", "lastweek", "thismonth", "lastmonth", "thisyear" or "lastyear" (TimeWindowParser); any other value is ignored.
       # @param closure [String, nil] Closed within: "today", "yesterday", "thisweek", "lastweek", "thismonth", "lastmonth", "thisyear" or "lastyear" (TimeWindowParser); any other value is ignored.
       # @param terms [Array, nil] terms
+      # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Enumerator<Hash>] paginated results
-      def list(account_id:, board_ids: nil, tag_ids: nil, assignee_ids: nil, creator_ids: nil, closer_ids: nil, card_ids: nil, column_ids: nil, indexed_by: nil, sorted_by: nil, assignment_status: nil, creation: nil, closure: nil, terms: nil)
+      def list(account_id:, board_ids: nil, tag_ids: nil, assignee_ids: nil, creator_ids: nil, closer_ids: nil, card_ids: nil, column_ids: nil, indexed_by: nil, sorted_by: nil, assignment_status: nil, creation: nil, closure: nil, terms: nil, request_options: nil)
         wrap_paginated(service: "cards", operation: "ListCards", is_mutation: false, resource_id: account_id) do
           params = compact_params(board_ids: board_ids, tag_ids: tag_ids, assignee_ids: assignee_ids, creator_ids: creator_ids, closer_ids: closer_ids, card_ids: card_ids, column_ids: column_ids, indexed_by: indexed_by, sorted_by: sorted_by, assignment_status: assignment_status, creation: creation, closure: closure, terms: terms)
-          paginate("/#{account_id}/cards.json", params: params)
+          paginate("/#{account_id}/cards.json", params: params, request_options: request_options)
         end
       end
 
@@ -211,11 +222,12 @@ module Fizzy
       # @param continuation [String, nil] a previous page's #next from this method; nil or empty
       #   reads the first page. It must be an absolute URL on the configured base URL's origin,
       #   on the path these path parameters build, or Fizzy::UsageError is raised before any request.
+      # @param request_options [Fizzy::RequestOptions, nil] per-call options for the one request
       # @return [Fizzy::Page] this page's items and the continuation for the next one
-      def list_page(account_id:, board_ids: nil, tag_ids: nil, assignee_ids: nil, creator_ids: nil, closer_ids: nil, card_ids: nil, column_ids: nil, indexed_by: nil, sorted_by: nil, assignment_status: nil, creation: nil, closure: nil, terms: nil, continuation: nil)
+      def list_page(account_id:, board_ids: nil, tag_ids: nil, assignee_ids: nil, creator_ids: nil, closer_ids: nil, card_ids: nil, column_ids: nil, indexed_by: nil, sorted_by: nil, assignment_status: nil, creation: nil, closure: nil, terms: nil, continuation: nil, request_options: nil)
         with_operation(service: "cards", operation: "ListCards", is_mutation: false, resource_id: account_id) do
           params = compact_params(board_ids: board_ids, tag_ids: tag_ids, assignee_ids: assignee_ids, creator_ids: creator_ids, closer_ids: closer_ids, card_ids: card_ids, column_ids: column_ids, indexed_by: indexed_by, sorted_by: sorted_by, assignment_status: assignment_status, creation: creation, closure: closure, terms: terms)
-          read_page("/#{account_id}/cards.json", params: params, continuation: continuation)
+          read_page("/#{account_id}/cards.json", params: params, continuation: continuation, request_options: request_options)
         end
       end
 
@@ -227,20 +239,22 @@ module Fizzy
       # @param image [String, nil] The signed blob id of an image uploaded with CreateDirectUpload. A caller that can't make the upload has no value to send here.
       # @param created_at [String, nil] created at (RFC3339 (e.g., 2024-12-15T09:00:00Z))
       # @param last_active_at [String, nil] last active at (RFC3339 (e.g., 2024-12-15T09:00:00Z))
+      # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Hash] response data
-      def create(account_id:, title:, board_id:, description: nil, image: nil, created_at: nil, last_active_at: nil)
+      def create(account_id:, title:, board_id:, description: nil, image: nil, created_at: nil, last_active_at: nil, request_options: nil)
         with_operation(service: "cards", operation: "CreateCard", is_mutation: true, resource_id: account_id) do
-          http_post("/#{account_id}/cards.json", body: compact_params(title: title, board_id: board_id, description: description, image: image, created_at: created_at, last_active_at: last_active_at)).json
+          http_post("/#{account_id}/cards.json", body: compact_params(title: title, board_id: board_id, description: description, image: image, created_at: created_at, last_active_at: last_active_at), request_options: request_options).json
         end
       end
 
       # get operation
       # @param account_id [String] account id ID
       # @param card_number [Integer] card number ID
+      # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Hash] response data
-      def get(account_id:, card_number:)
+      def get(account_id:, card_number:, request_options: nil)
         with_operation(service: "cards", operation: "GetCard", is_mutation: false, resource_id: card_number) do
-          http_get("/#{account_id}/cards/#{card_number}").json
+          http_get("/#{account_id}/cards/#{card_number}", request_options: request_options).json
         end
       end
 
@@ -251,20 +265,22 @@ module Fizzy
       # @param description [String, nil] description
       # @param image [String, nil] The signed blob id of an image uploaded with CreateDirectUpload. A caller that can't make the upload has no value to send here.
       # @param created_at [String, nil] created at (RFC3339 (e.g., 2024-12-15T09:00:00Z))
+      # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Hash] response data
-      def update(account_id:, card_number:, title: nil, description: nil, image: nil, created_at: nil)
+      def update(account_id:, card_number:, title: nil, description: nil, image: nil, created_at: nil, request_options: nil)
         with_operation(service: "cards", operation: "UpdateCard", is_mutation: true, resource_id: card_number) do
-          http_patch("/#{account_id}/cards/#{card_number}", body: compact_params(title: title, description: description, image: image, created_at: created_at)).json
+          http_patch("/#{account_id}/cards/#{card_number}", body: compact_params(title: title, description: description, image: image, created_at: created_at), request_options: request_options).json
         end
       end
 
       # delete operation
       # @param account_id [String] account id ID
       # @param card_number [Integer] card number ID
+      # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
-      def delete(account_id:, card_number:)
+      def delete(account_id:, card_number:, request_options: nil)
         with_operation(service: "cards", operation: "DeleteCard", is_mutation: true, resource_id: card_number) do
-          http_delete("/#{account_id}/cards/#{card_number}")
+          http_delete("/#{account_id}/cards/#{card_number}", request_options: request_options)
           nil
         end
       end
@@ -273,10 +289,11 @@ module Fizzy
       # @param account_id [String] account id ID
       # @param card_number [Integer] card number ID
       # @param assignee_id [String] assignee id
+      # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
-      def assign(account_id:, card_number:, assignee_id:)
+      def assign(account_id:, card_number:, assignee_id:, request_options: nil)
         with_operation(service: "cards", operation: "AssignCard", is_mutation: true, resource_id: card_number) do
-          http_post("/#{account_id}/cards/#{card_number}/assignments.json", body: compact_params(assignee_id: assignee_id))
+          http_post("/#{account_id}/cards/#{card_number}/assignments.json", body: compact_params(assignee_id: assignee_id), request_options: request_options)
           nil
         end
       end
@@ -285,20 +302,22 @@ module Fizzy
       # @param account_id [String] account id ID
       # @param card_number [Integer] card number ID
       # @param board_id [String] The destination board. Cards::BoardsController reads no column.
+      # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Hash] response data
-      def move(account_id:, card_number:, board_id:)
+      def move(account_id:, card_number:, board_id:, request_options: nil)
         with_operation(service: "cards", operation: "MoveCard", is_mutation: true, resource_id: card_number) do
-          http_patch("/#{account_id}/cards/#{card_number}/board.json", body: compact_params(board_id: board_id)).json
+          http_patch("/#{account_id}/cards/#{card_number}/board.json", body: compact_params(board_id: board_id), request_options: request_options).json
         end
       end
 
       # close operation
       # @param account_id [String] account id ID
       # @param card_number [Integer] card number ID
+      # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
-      def close(account_id:, card_number:)
+      def close(account_id:, card_number:, request_options: nil)
         with_operation(service: "cards", operation: "CloseCard", is_mutation: true, resource_id: card_number) do
-          http_post("/#{account_id}/cards/#{card_number}/closure.json", retryable: true)
+          http_post("/#{account_id}/cards/#{card_number}/closure.json", retryable: true, request_options: request_options)
           nil
         end
       end
@@ -306,10 +325,11 @@ module Fizzy
       # reopen operation
       # @param account_id [String] account id ID
       # @param card_number [Integer] card number ID
+      # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
-      def reopen(account_id:, card_number:)
+      def reopen(account_id:, card_number:, request_options: nil)
         with_operation(service: "cards", operation: "ReopenCard", is_mutation: true, resource_id: card_number) do
-          http_delete("/#{account_id}/cards/#{card_number}/closure.json")
+          http_delete("/#{account_id}/cards/#{card_number}/closure.json", request_options: request_options)
           nil
         end
       end
@@ -317,10 +337,11 @@ module Fizzy
       # gold operation
       # @param account_id [String] account id ID
       # @param card_number [Integer] card number ID
+      # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
-      def gold(account_id:, card_number:)
+      def gold(account_id:, card_number:, request_options: nil)
         with_operation(service: "cards", operation: "GoldCard", is_mutation: true, resource_id: card_number) do
-          http_post("/#{account_id}/cards/#{card_number}/goldness.json", retryable: true)
+          http_post("/#{account_id}/cards/#{card_number}/goldness.json", retryable: true, request_options: request_options)
           nil
         end
       end
@@ -328,10 +349,11 @@ module Fizzy
       # ungold operation
       # @param account_id [String] account id ID
       # @param card_number [Integer] card number ID
+      # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
-      def ungold(account_id:, card_number:)
+      def ungold(account_id:, card_number:, request_options: nil)
         with_operation(service: "cards", operation: "UngoldCard", is_mutation: true, resource_id: card_number) do
-          http_delete("/#{account_id}/cards/#{card_number}/goldness.json")
+          http_delete("/#{account_id}/cards/#{card_number}/goldness.json", request_options: request_options)
           nil
         end
       end
@@ -339,10 +361,11 @@ module Fizzy
       # delete_image operation
       # @param account_id [String] account id ID
       # @param card_number [Integer] card number ID
+      # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
-      def delete_image(account_id:, card_number:)
+      def delete_image(account_id:, card_number:, request_options: nil)
         with_operation(service: "cards", operation: "DeleteCardImage", is_mutation: true, resource_id: card_number) do
-          http_delete("/#{account_id}/cards/#{card_number}/image.json")
+          http_delete("/#{account_id}/cards/#{card_number}/image.json", request_options: request_options)
           nil
         end
       end
@@ -350,10 +373,11 @@ module Fizzy
       # Moves the card to Not Now. Each call records an event, which notifies webhooks and adds a system comment to the card, even when the card's state doesn't change, so it is not safe to retry.
       # @param account_id [String] account id ID
       # @param card_number [Integer] card number ID
+      # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
-      def postpone(account_id:, card_number:)
+      def postpone(account_id:, card_number:, request_options: nil)
         with_operation(service: "cards", operation: "PostponeCard", is_mutation: true, resource_id: card_number) do
-          http_post("/#{account_id}/cards/#{card_number}/not_now.json")
+          http_post("/#{account_id}/cards/#{card_number}/not_now.json", request_options: request_options)
           nil
         end
       end
@@ -361,10 +385,11 @@ module Fizzy
       # pin operation
       # @param account_id [String] account id ID
       # @param card_number [Integer] card number ID
+      # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
-      def pin(account_id:, card_number:)
+      def pin(account_id:, card_number:, request_options: nil)
         with_operation(service: "cards", operation: "PinCard", is_mutation: true, resource_id: card_number) do
-          http_post("/#{account_id}/cards/#{card_number}/pin.json", retryable: true)
+          http_post("/#{account_id}/cards/#{card_number}/pin.json", retryable: true, request_options: request_options)
           nil
         end
       end
@@ -372,10 +397,11 @@ module Fizzy
       # Unpins the card for the caller. Unpinning a card the caller hasn't pinned currently fails with a 500 (Card::Pinnable#unpin_by destroys a pin it didn't find), so a retry after a success fails: not idempotent.
       # @param account_id [String] account id ID
       # @param card_number [Integer] card number ID
+      # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
-      def unpin(account_id:, card_number:)
+      def unpin(account_id:, card_number:, request_options: nil)
         with_operation(service: "cards", operation: "UnpinCard", is_mutation: true, resource_id: card_number) do
-          http_delete("/#{account_id}/cards/#{card_number}/pin.json", retryable: false)
+          http_delete("/#{account_id}/cards/#{card_number}/pin.json", retryable: false, request_options: request_options)
           nil
         end
       end
@@ -383,10 +409,11 @@ module Fizzy
       # publish_card operation
       # @param account_id [String] account id ID
       # @param card_number [Integer] card number ID
+      # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
-      def publish_card(account_id:, card_number:)
+      def publish_card(account_id:, card_number:, request_options: nil)
         with_operation(service: "cards", operation: "PublishCard", is_mutation: true, resource_id: card_number) do
-          http_post("/#{account_id}/cards/#{card_number}/publish.json")
+          http_post("/#{account_id}/cards/#{card_number}/publish.json", request_options: request_options)
           nil
         end
       end
@@ -394,10 +421,11 @@ module Fizzy
       # Assigns the caller to the card, or unassigns them if they are already assigned. This is a toggle: calling it again undoes it, and both outcomes return 204, so a retry or a repeat reverses the first call. Check the card first when the outcome matters.
       # @param account_id [String] account id ID
       # @param card_number [Integer] card number ID
+      # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
-      def self_assign(account_id:, card_number:)
+      def self_assign(account_id:, card_number:, request_options: nil)
         with_operation(service: "cards", operation: "SelfAssignCard", is_mutation: true, resource_id: card_number) do
-          http_post("/#{account_id}/cards/#{card_number}/self_assignment.json")
+          http_post("/#{account_id}/cards/#{card_number}/self_assignment.json", request_options: request_options)
           nil
         end
       end
@@ -406,10 +434,11 @@ module Fizzy
       # @param account_id [String] account id ID
       # @param card_number [Integer] card number ID
       # @param tag_title [String] The tag's title; surrounding whitespace and a leading "#" are stripped.
+      # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
-      def tag(account_id:, card_number:, tag_title:)
+      def tag(account_id:, card_number:, tag_title:, request_options: nil)
         with_operation(service: "cards", operation: "TagCard", is_mutation: true, resource_id: card_number) do
-          http_post("/#{account_id}/cards/#{card_number}/taggings.json", body: compact_params(tag_title: tag_title))
+          http_post("/#{account_id}/cards/#{card_number}/taggings.json", body: compact_params(tag_title: tag_title), request_options: request_options)
           nil
         end
       end
@@ -418,10 +447,11 @@ module Fizzy
       # @param account_id [String] account id ID
       # @param card_number [Integer] card number ID
       # @param column_id [String] A column on the card's board. Required: the controller finds it unconditionally.
+      # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
-      def triage(account_id:, card_number:, column_id:)
+      def triage(account_id:, card_number:, column_id:, request_options: nil)
         with_operation(service: "cards", operation: "TriageCard", is_mutation: true, resource_id: card_number) do
-          http_post("/#{account_id}/cards/#{card_number}/triage.json", body: compact_params(column_id: column_id))
+          http_post("/#{account_id}/cards/#{card_number}/triage.json", body: compact_params(column_id: column_id), request_options: request_options)
           nil
         end
       end
@@ -429,10 +459,11 @@ module Fizzy
       # Sends the card back to triage (Maybe?). Each call records an event, which notifies webhooks and adds a system comment to the card, even when the card's state doesn't change, so it is not safe to retry.
       # @param account_id [String] account id ID
       # @param card_number [Integer] card number ID
+      # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
-      def untriage(account_id:, card_number:)
+      def untriage(account_id:, card_number:, request_options: nil)
         with_operation(service: "cards", operation: "UnTriageCard", is_mutation: true, resource_id: card_number) do
-          http_delete("/#{account_id}/cards/#{card_number}/triage.json", retryable: false)
+          http_delete("/#{account_id}/cards/#{card_number}/triage.json", retryable: false, request_options: request_options)
           nil
         end
       end
@@ -440,10 +471,11 @@ module Fizzy
       # watch operation
       # @param account_id [String] account id ID
       # @param card_number [Integer] card number ID
+      # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
-      def watch(account_id:, card_number:)
+      def watch(account_id:, card_number:, request_options: nil)
         with_operation(service: "cards", operation: "WatchCard", is_mutation: true, resource_id: card_number) do
-          http_post("/#{account_id}/cards/#{card_number}/watch.json", retryable: true)
+          http_post("/#{account_id}/cards/#{card_number}/watch.json", retryable: true, request_options: request_options)
           nil
         end
       end
@@ -451,10 +483,11 @@ module Fizzy
       # unwatch operation
       # @param account_id [String] account id ID
       # @param card_number [Integer] card number ID
+      # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
-      def unwatch(account_id:, card_number:)
+      def unwatch(account_id:, card_number:, request_options: nil)
         with_operation(service: "cards", operation: "UnwatchCard", is_mutation: true, resource_id: card_number) do
-          http_delete("/#{account_id}/cards/#{card_number}/watch.json")
+          http_delete("/#{account_id}/cards/#{card_number}/watch.json", request_options: request_options)
           nil
         end
       end
@@ -462,11 +495,12 @@ module Fizzy
       # search_cards operation
       # @param account_id [String] account id ID
       # @param q [String] q
+      # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Enumerator<Hash>] paginated results
-      def search_cards(account_id:, q:)
+      def search_cards(account_id:, q:, request_options: nil)
         wrap_paginated(service: "cards", operation: "SearchCards", is_mutation: false, resource_id: account_id) do
           params = compact_params(q: q)
-          paginate("/#{account_id}/search.json", params: params)
+          paginate("/#{account_id}/search.json", params: params, request_options: request_options)
         end
       end
 
@@ -483,12 +517,13 @@ module Fizzy
       # @param continuation [String, nil] a previous page's #next from this method; nil or empty
       #   reads the first page. It must be an absolute URL on the configured base URL's origin,
       #   on the path these path parameters build, or Fizzy::UsageError is raised before any request.
+      # @param request_options [Fizzy::RequestOptions, nil] per-call options for the one request
       # @return [Fizzy::Page] this page's items and the continuation for the next one
-      def search_cards_page(account_id:, q: nil, continuation: nil)
+      def search_cards_page(account_id:, q: nil, continuation: nil, request_options: nil)
         with_operation(service: "cards", operation: "SearchCards", is_mutation: false, resource_id: account_id) do
           require_first_page_params!(continuation, q: q)
           params = compact_params(q: q)
-          read_page("/#{account_id}/search.json", params: params, continuation: continuation)
+          read_page("/#{account_id}/search.json", params: params, continuation: continuation, request_options: request_options)
         end
       end
     end

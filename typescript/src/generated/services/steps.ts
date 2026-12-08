@@ -7,6 +7,7 @@
 
 import { BaseService, type FetchResponse } from "../../services/base.js";
 import { ListResult, type PaginationOptions } from "../../pagination.js";
+import type { RequestOptions } from "../../request-options.js";
 import type { components } from "../schema.js";
 
 export type Step = components["schemas"]["Step"];
@@ -28,7 +29,7 @@ export class StepsService extends BaseService {
   /**
    * ListSteps
    */
-  async list(cardNumber: number): Promise<ListResult<Step>> {
+  async list(cardNumber: number, requestOptions?: RequestOptions): Promise<ListResult<Step>> {
     return this.request(
       {
         service: "Steps",
@@ -36,16 +37,18 @@ export class StepsService extends BaseService {
         resourceType: "steps",
         isMutation: false,
       },
-      () => this.client.GET("/cards/{cardNumber}/steps.json" as never, {
+      (init) => this.client.GET("/cards/{cardNumber}/steps.json" as never, {
         params: { path: { cardNumber } },
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * CreateStep
    */
-  async create(cardNumber: number, body: CreateStepRequest): Promise<Step> {
+  async create(cardNumber: number, body: CreateStepRequest, requestOptions?: RequestOptions): Promise<Step> {
     return this.request(
       {
         service: "Step",
@@ -53,17 +56,19 @@ export class StepsService extends BaseService {
         resourceType: "step",
         isMutation: true,
       },
-      () => this.client.POST("/cards/{cardNumber}/steps.json" as never, {
+      (init) => this.client.POST("/cards/{cardNumber}/steps.json" as never, {
         params: { path: { cardNumber } },
         body: { content: body.content, completed: body.completed } as never,
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * DeleteStep
    */
-  async delete(cardNumber: number, stepId: string): Promise<void> {
+  async delete(cardNumber: number, stepId: string, requestOptions?: RequestOptions): Promise<void> {
     return this.request(
       {
         service: "Step",
@@ -71,16 +76,18 @@ export class StepsService extends BaseService {
         resourceType: "step",
         isMutation: true,
       },
-      () => this.client.DELETE("/cards/{cardNumber}/steps/{stepId}" as never, {
+      (init) => this.client.DELETE("/cards/{cardNumber}/steps/{stepId}" as never, {
         params: { path: { cardNumber, stepId } },
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * GetStep
    */
-  async get(cardNumber: number, stepId: string): Promise<Step> {
+  async get(cardNumber: number, stepId: string, requestOptions?: RequestOptions): Promise<Step> {
     return this.request(
       {
         service: "Step",
@@ -88,16 +95,18 @@ export class StepsService extends BaseService {
         resourceType: "step",
         isMutation: false,
       },
-      () => this.client.GET("/cards/{cardNumber}/steps/{stepId}" as never, {
+      (init) => this.client.GET("/cards/{cardNumber}/steps/{stepId}" as never, {
         params: { path: { cardNumber, stepId } },
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 
   /**
    * Updates a step. Send at least one of content or completed: the controller expects a `step` object, so an empty body is a 400.
    */
-  async update(cardNumber: number, stepId: string, body?: UpdateStepRequest): Promise<Step> {
+  async update(cardNumber: number, stepId: string, body?: UpdateStepRequest, requestOptions?: RequestOptions): Promise<Step> {
     return this.request(
       {
         service: "Step",
@@ -105,10 +114,12 @@ export class StepsService extends BaseService {
         resourceType: "step",
         isMutation: true,
       },
-      () => this.client.PATCH("/cards/{cardNumber}/steps/{stepId}" as never, {
+      (init) => this.client.PATCH("/cards/{cardNumber}/steps/{stepId}" as never, {
         params: { path: { cardNumber, stepId } },
         body: { content: body?.content, completed: body?.completed } as never,
+        ...init,
       } as never),
+      requestOptions,
     );
   }
 }

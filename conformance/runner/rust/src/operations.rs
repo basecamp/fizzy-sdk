@@ -7,15 +7,16 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use fizzy_sdk::http::Method;
+use fizzy_sdk::models::CreateBoardRequestContent;
 use fizzy_sdk::routes::{Pagination, Route};
 use fizzy_sdk::{
     AccountClient, Client, ClientBuilder, Config, Error, Page, RequestOptions, Response,
-    StaticTokenProvider, routes,
+    RetryOptions, StaticTokenProvider, routes,
 };
 use serde_json::Value;
 
 use crate::fixtures::TestCase;
-use crate::transport::Intercept;
+use crate::transport::{Intercept, Probe};
 
 pub type SdkError = Error;
 
@@ -119,6 +120,12 @@ pub fn validate(case: &TestCase) -> Result<(), String> {
             case.operation
         ));
     }
+    if case.request_options.is_some() && !OPTIONS_DISPATCH.contains(&case.operation.as_str()) {
+        return Err(format!(
+            "requestOptions are dispatched through generated methods, and {} has none in this runner",
+            case.operation
+        ));
+    }
     if case.config_overrides.max_pages.is_some() || case.config_overrides.max_items.is_some() {
         return Err("configOverrides.maxPages/maxItems are not supported by this runner".into());
     }
@@ -219,6 +226,9 @@ async fn dispatch(client: &Client, case: &TestCase) -> Result<Outcome, Error> {
     if page_read_route(case).is_some() {
         return page_read(client, case).await;
     }
+    if let Some(options) = request_options(case) {
+        return with_options(client, case, options).await;
+    }
     if case.has_assertion("responseBody") {
         return typed_read(client, case).await;
     }
@@ -228,7 +238,7 @@ async fn dispatch(client: &Client, case: &TestCase) -> Result<Outcome, Error> {
 
     // The behavior model's contract exceptions, as the Go runner applies them: a
     // non-POST with no retry policy opts out, an idempotent POST opts in.
-    let mut options = RequestOptions::new();
+    let mut options = RetryOptions::new();
     if route.retry.is_none() && method != Method::POST {
         options = options.no_retry();
     }
@@ -281,6 +291,95 @@ async fn dispatch(client: &Client, case: &TestCase) -> Result<Outcome, Error> {
     Ok(outcome(&response))
 }
 
+/// The case's `requestOptions` as the SDK's: its headers, and the probe as an opaque value
+/// under the runner's own key. `None` when the case carries none.
+fn request_options(case: &TestCase) -> Option<RequestOptions> {
+    let given = case.request_options.as_ref()?;
+    let mut options = RequestOptions::new();
+    for (name, value) in &given.headers {
+        options = options.header(name, value);
+    }
+    if let Some(probe) = &given.probe {
+        options = options.value(Probe(probe.clone()));
+    }
+    Some(options)
+}
+
+/// The operations a request-options case is dispatched through, each by its generated
+/// service method on a scope carrying the options: the proof is that generated operations,
+/// not the raw verbs, take them. Validation refuses a request-options case naming any other.
+const OPTIONS_DISPATCH: [&str; 6] = [
+    "GetMyIdentity",
+    "ListBoards",
+    "ListBoardsPage",
+    "GetBoard",
+    "CreateBoard",
+    "DeleteBoard",
+];
+
+async fn with_options(
+    client: &Client,
+    case: &TestCase,
+    options: RequestOptions,
+) -> Result<Outcome, Error> {
+    let scoped = client.with_request_options(options);
+    if case.operation == "GetMyIdentity" {
+        return decoded(scoped.identity().get_my_identity().await?);
+    }
+    let account_id = case
+        .account_id()
+        .ok_or_else(|| Error::usage("a request-options case needs an accountId"))?;
+    let account = scoped.for_account(account_id.clone())?;
+    let param = |name: &str| {
+        case.path_params
+            .get(name)
+            .map(crate::fixtures::param_string)
+            .ok_or_else(|| Error::usage(format!("a request-options case needs {name}")))
+    };
+    match case.operation.as_str() {
+        // The walk's later pages are read by the client WITHOUT the options: they must come
+        // from the first page, or the probe on every page after it is missing.
+        "ListBoards" => {
+            let unscoped = client.for_account(account_id)?;
+            let mut page = account.boards().list().await?;
+            let mut items = page.value().clone();
+            let mut pages = 1;
+            while let Some(next) = unscoped.client().next_page(&page).await? {
+                items.extend(next.value().iter().cloned());
+                page = next;
+                pages += 1;
+                if pages > 100 {
+                    return Err(Error::usage("walk did not end within 100 pages"));
+                }
+            }
+            decoded(items).map(|outcome| match outcome {
+                Outcome::Decoded(items) => Outcome::Items(items),
+                other => other,
+            })
+        }
+        "GetBoard" => decoded(account.boards().get(&param("boardId")?).await?),
+        "CreateBoard" => {
+            let body: CreateBoardRequestContent =
+                serde_json::from_value(case.request_body.clone().unwrap_or(Value::Null))
+                    .map_err(|error| Error::usage(format!("requestBody: {error}")))?;
+            decoded(account.boards().create(&body).await?)
+        }
+        "DeleteBoard" => {
+            account.boards().delete(&param("boardId")?).await?;
+            Ok(Outcome::Decoded(Value::Null))
+        }
+        other => Err(Error::usage(format!(
+            "no request-options dispatch for {other}"
+        ))),
+    }
+}
+
+fn decoded(value: impl serde::Serialize) -> Result<Outcome, Error> {
+    serde_json::to_value(value)
+        .map(Outcome::Decoded)
+        .map_err(|error| Error::usage(format!("could not re-serialize the result: {error}")))
+}
+
 /// The case's continuation with `{origin}` written as the client's configured origin, the
 /// mock server's: the inverse of what `responseMeta` does to `next`.
 fn continuation_with_origin(account: &AccountClient, case: &TestCase) -> Option<String> {
@@ -294,6 +393,10 @@ fn continuation_with_origin(account: &AccountClient, case: &TestCase) -> Option<
 /// continuation, then follows `followNext` times with the previous page's `next` passed
 /// through its string form, stopping early on the last page. The last page is the outcome.
 async fn page_read(client: &Client, case: &TestCase) -> Result<Outcome, Error> {
+    // Every call in a followNext chain carries the case's options, through the page
+    // sibling's own scope.
+    let scoped = request_options(case).map(|options| client.with_request_options(options));
+    let client = scoped.as_ref().unwrap_or(client);
     let account = client.for_account(
         case.account_id()
             .ok_or_else(|| Error::usage("a page-read case needs an accountId"))?,
@@ -424,7 +527,7 @@ async fn bodiless(
     client: &Client,
     method: Method,
     full_path: &str,
-    options: &RequestOptions,
+    options: &RetryOptions,
 ) -> Result<Response, Error> {
     let mut operation = client.request(method, full_path);
     if options.idempotent {

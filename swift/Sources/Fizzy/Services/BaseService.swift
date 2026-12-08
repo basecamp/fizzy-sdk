@@ -33,6 +33,8 @@ open class BaseService: @unchecked Sendable {
     ///   - path: URL path relative to the base (e.g., "/boards.json").
     ///   - body: Optional encodable request body.
     ///   - retryConfig: Optional per-operation retry configuration.
+    ///   - requestOptions: The call's per-call options, carried to the
+    ///     transport on every request the call makes.
     /// - Returns: The decoded response.
     public func request<T: Decodable & Sendable>(
         _ info: OperationInfo,
@@ -40,7 +42,8 @@ open class BaseService: @unchecked Sendable {
         path: String,
         body: (any Encodable & Sendable)? = nil,
         contentType: String? = nil,
-        retryConfig: RetryConfig? = nil
+        retryConfig: RetryConfig? = nil,
+        requestOptions: RequestOptions = .init()
     ) async throws -> T {
         let startTime = CFAbsoluteTimeGetCurrent()
 
@@ -56,7 +59,8 @@ open class BaseService: @unchecked Sendable {
             let url = accountClient.baseURL + path
 
             let (data, response) = try await accountClient.httpClient.performRequest(
-                method: method, url: url, body: bodyData, contentType: contentType, retryConfig: retryConfig
+                method: method, url: url, body: bodyData, contentType: contentType, retryConfig: retryConfig,
+                requestOptions: requestOptions
             )
 
             let durationMs = millisSince(startTime)
@@ -87,13 +91,16 @@ open class BaseService: @unchecked Sendable {
     ///   - path: URL path relative to the base.
     ///   - body: Optional encodable request body.
     ///   - retryConfig: Optional per-operation retry configuration.
+    ///   - requestOptions: The call's per-call options, carried to the
+    ///     transport on every request the call makes.
     public func requestVoid(
         _ info: OperationInfo,
         method: String,
         path: String,
         body: (any Encodable & Sendable)? = nil,
         contentType: String? = nil,
-        retryConfig: RetryConfig? = nil
+        retryConfig: RetryConfig? = nil,
+        requestOptions: RequestOptions = .init()
     ) async throws {
         let startTime = CFAbsoluteTimeGetCurrent()
 
@@ -109,7 +116,8 @@ open class BaseService: @unchecked Sendable {
             let url = accountClient.baseURL + path
 
             let (data, response) = try await accountClient.httpClient.performRequest(
-                method: method, url: url, body: bodyData, contentType: contentType, retryConfig: retryConfig
+                method: method, url: url, body: bodyData, contentType: contentType, retryConfig: retryConfig,
+                requestOptions: requestOptions
             )
 
             let durationMs = millisSince(startTime)
@@ -140,13 +148,16 @@ open class BaseService: @unchecked Sendable {
     ///   - queryItems: Optional query parameters.
     ///   - paginationOpts: Optional pagination control.
     ///   - retryConfig: Optional per-operation retry configuration.
+    ///   - requestOptions: The call's per-call options, carried to the
+    ///     transport on every request the call makes.
     /// - Returns: A `ListResult` containing all items across pages.
     public func requestPaginated<T: Decodable & Sendable>(
         _ info: OperationInfo,
         path: String,
         queryItems: [URLQueryItem]? = nil,
         paginationOpts: PaginationOptions? = nil,
-        retryConfig: RetryConfig? = nil
+        retryConfig: RetryConfig? = nil,
+        requestOptions: RequestOptions = .init()
     ) async throws -> ListResult<T> {
         let startTime = CFAbsoluteTimeGetCurrent()
 
@@ -154,7 +165,7 @@ open class BaseService: @unchecked Sendable {
 
         do {
             let urlString = firstPageURL(path, queryItems: queryItems)
-            let (data, response) = try await getPage(url: urlString, retryConfig: retryConfig)
+            let (data, response) = try await getPage(url: urlString, retryConfig: retryConfig, requestOptions: requestOptions)
 
             let firstPageItems = try Self.decoder.decode([T].self, from: data)
             let maxItems = paginationOpts?.maxItems
@@ -176,7 +187,8 @@ open class BaseService: @unchecked Sendable {
                 initialURL: urlString,
                 initialResponse: response,
                 firstPageItems: firstPageItems,
-                maxItems: maxItems
+                maxItems: maxItems,
+                requestOptions: requestOptions
             )
 
             let durationMs = millisSince(startTime)
@@ -218,6 +230,8 @@ open class BaseService: @unchecked Sendable {
     ///     origin whose path is the one `path` builds, or the read fails with
     ///     `.usage` before any request is sent.
     ///   - retryConfig: Optional per-operation retry configuration.
+    ///   - requestOptions: The call's per-call options, carried to the
+    ///     transport on every request the call makes.
     /// - Returns: The page's items, its continuation and `X-Total-Count`.
     public func requestPage<T: Decodable & Sendable>(
         _ info: OperationInfo,
@@ -225,7 +239,8 @@ open class BaseService: @unchecked Sendable {
         queryItems: [URLQueryItem]? = nil,
         requiredQueryParams: [String] = [],
         continuation: String? = nil,
-        retryConfig: RetryConfig? = nil
+        retryConfig: RetryConfig? = nil,
+        requestOptions: RequestOptions = .init()
     ) async throws -> Page<T> {
         let startTime = CFAbsoluteTimeGetCurrent()
 
@@ -244,7 +259,7 @@ open class BaseService: @unchecked Sendable {
                 }
                 url = firstPageURL(path, queryItems: queryItems)
             }
-            let (data, response) = try await getPage(url: url, retryConfig: retryConfig)
+            let (data, response) = try await getPage(url: url, retryConfig: retryConfig, requestOptions: requestOptions)
             let items = try Self.decoder.decode([T].self, from: data)
             let page = Page(
                 items,
@@ -328,9 +343,11 @@ open class BaseService: @unchecked Sendable {
     /// One GET through the operation's ordinary request path (authentication,
     /// request hooks, the operation's retry policy) with the non-2xx mapping
     /// applied. Shared by the walk's first page and every page read.
-    private func getPage(url: String, retryConfig: RetryConfig?) async throws -> (Data, HTTPURLResponse) {
+    private func getPage(
+        url: String, retryConfig: RetryConfig?, requestOptions: RequestOptions
+    ) async throws -> (Data, HTTPURLResponse) {
         let (data, response) = try await accountClient.httpClient.performRequest(
-            method: "GET", url: url, retryConfig: retryConfig
+            method: "GET", url: url, retryConfig: retryConfig, requestOptions: requestOptions
         )
 
         guard response.statusCode >= 200 && response.statusCode < 300 else {
@@ -372,7 +389,8 @@ open class BaseService: @unchecked Sendable {
         initialURL: String,
         initialResponse: HTTPURLResponse,
         firstPageItems: [T],
-        maxItems: Int?
+        maxItems: Int?,
+        requestOptions: RequestOptions
     ) async throws -> (items: [T], truncated: Bool) {
         var allItems = firstPageItems
         var response = initialResponse
@@ -383,7 +401,7 @@ open class BaseService: @unchecked Sendable {
                 break
             }
 
-            let (data, nextResponse) = try await accountClient.httpClient.fetchPage(url: nextURL)
+            let (data, nextResponse) = try await accountClient.httpClient.fetchPage(url: nextURL, requestOptions: requestOptions)
 
             guard nextResponse.statusCode >= 200 && nextResponse.statusCode < 300 else {
                 throw FizzyError.fromHTTPResponse(

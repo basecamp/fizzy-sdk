@@ -15,8 +15,9 @@ class SessionsService(client: AccountClient) : BaseService(client) {
     /**
      * Starts a magic-link sign-in and answers the pending authentication token.
      * @param body Request body
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun create(body: CreateSessionBody): PendingAuthentication {
+    suspend fun create(body: CreateSessionBody, requestOptions: RequestOptions = RequestOptions.Default): PendingAuthentication {
         val info = OperationInfo(
             service = "Sessions",
             operation = "CreateSession",
@@ -25,7 +26,7 @@ class SessionsService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = null,
         )
-        return request(info, {
+        return request(info, requestOptions, {
             httpPostRoot("/session.json", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
                 put("email_address", kotlinx.serialization.json.JsonPrimitive(body.emailAddress))
             }), operationName = info.operation)
@@ -36,8 +37,9 @@ class SessionsService(client: AccountClient) : BaseService(client) {
 
     /**
      * destroy operation
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun destroy(): Unit {
+    suspend fun destroy(requestOptions: RequestOptions = RequestOptions.Default): Unit {
         val info = OperationInfo(
             service = "Sessions",
             operation = "DestroySession",
@@ -46,7 +48,7 @@ class SessionsService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = null,
         )
-        request(info, {
+        request(info, requestOptions, {
             httpDeleteRoot("/session.json", operationName = info.operation)
         }) { Unit }
     }
@@ -54,8 +56,9 @@ class SessionsService(client: AccountClient) : BaseService(client) {
     /**
      * Redeems the code from a magic-link email for a session token.
      * @param body Request body
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun redeemMagicLink(body: RedeemMagicLinkBody): SessionAuthorization {
+    suspend fun redeemMagicLink(body: RedeemMagicLinkBody, requestOptions: RequestOptions = RequestOptions.Default): SessionAuthorization {
         val info = OperationInfo(
             service = "Sessions",
             operation = "RedeemMagicLink",
@@ -64,7 +67,7 @@ class SessionsService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = null,
         )
-        return request(info, {
+        return request(info, requestOptions, {
             httpPostRoot("/session/magic_link.json", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
                 put("code", kotlinx.serialization.json.JsonPrimitive(body.code))
             }), operationName = info.operation)
@@ -76,8 +79,9 @@ class SessionsService(client: AccountClient) : BaseService(client) {
     /**
      * completeSignup operation
      * @param body Request body
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun completeSignup(body: CompleteSignupBody): Unit {
+    suspend fun completeSignup(body: CompleteSignupBody, requestOptions: RequestOptions = RequestOptions.Default): Unit {
         val info = OperationInfo(
             service = "Sessions",
             operation = "CompleteSignup",
@@ -86,7 +90,7 @@ class SessionsService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = null,
         )
-        request(info, {
+        request(info, requestOptions, {
             httpPostRoot("/signup/completion.json", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
                 put("full_name", kotlinx.serialization.json.JsonPrimitive(body.fullName))
             }), operationName = info.operation)
@@ -96,8 +100,9 @@ class SessionsService(client: AccountClient) : BaseService(client) {
     /**
      * completeJoin operation
      * @param body Request body
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun completeJoin(body: CompleteJoinBody): Unit {
+    suspend fun completeJoin(body: CompleteJoinBody, requestOptions: RequestOptions = RequestOptions.Default): Unit {
         val info = OperationInfo(
             service = "Sessions",
             operation = "CompleteJoin",
@@ -106,7 +111,7 @@ class SessionsService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = null,
         )
-        request(info, {
+        request(info, requestOptions, {
             httpPostRoot("/users/joins.json", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
                 put("name", kotlinx.serialization.json.JsonPrimitive(body.name))
             }), operationName = info.operation)

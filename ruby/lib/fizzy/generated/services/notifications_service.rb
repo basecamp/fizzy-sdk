@@ -9,10 +9,11 @@ module Fizzy
 
       # Lists the caller's notifications. It takes no read/unread filter: the first page holds up to 100 unread notifications followed by a page of read ones, and later pages hold read ones only.
       # @param account_id [String] account id ID
+      # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Enumerator<Hash>] paginated results
-      def list(account_id:)
+      def list(account_id:, request_options: nil)
         wrap_paginated(service: "notifications", operation: "ListNotifications", is_mutation: false, resource_id: account_id) do
-          paginate("/#{account_id}/notifications.json")
+          paginate("/#{account_id}/notifications.json", request_options: request_options)
         end
       end
 
@@ -28,20 +29,22 @@ module Fizzy
       # @param continuation [String, nil] a previous page's #next from this method; nil or empty
       #   reads the first page. It must be an absolute URL on the configured base URL's origin,
       #   on the path these path parameters build, or Fizzy::UsageError is raised before any request.
+      # @param request_options [Fizzy::RequestOptions, nil] per-call options for the one request
       # @return [Fizzy::Page] this page's items and the continuation for the next one
-      def list_page(account_id:, continuation: nil)
+      def list_page(account_id:, continuation: nil, request_options: nil)
         with_operation(service: "notifications", operation: "ListNotifications", is_mutation: false, resource_id: account_id) do
-          read_page("/#{account_id}/notifications.json", continuation: continuation)
+          read_page("/#{account_id}/notifications.json", continuation: continuation, request_options: request_options)
         end
       end
 
       # Marks every unread notification of the caller read. It takes no selection.
       # @param account_id [String] account id ID
       # @param notification_ids [Array, nil] Ignored: Notifications::BulkReadingsController reads no ids and marks every unread notification read whatever this holds.
+      # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
-      def bulk_read(account_id:, notification_ids: nil)
+      def bulk_read(account_id:, notification_ids: nil, request_options: nil)
         with_operation(service: "notifications", operation: "BulkReadNotifications", is_mutation: true, resource_id: account_id) do
-          http_post("/#{account_id}/notifications/bulk_reading.json", body: compact_params(notification_ids: notification_ids))
+          http_post("/#{account_id}/notifications/bulk_reading.json", body: compact_params(notification_ids: notification_ids), request_options: request_options)
           nil
         end
       end
@@ -49,20 +52,22 @@ module Fizzy
       # tray operation
       # @param account_id [String] account id ID
       # @param include_read [Boolean, nil] include read
+      # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Hash] response data
-      def tray(account_id:, include_read: nil)
+      def tray(account_id:, include_read: nil, request_options: nil)
         with_operation(service: "notifications", operation: "GetNotificationTray", is_mutation: false, resource_id: account_id) do
-          http_get("/#{account_id}/notifications/tray.json", params: compact_params(include_read: include_read)).json
+          http_get("/#{account_id}/notifications/tray.json", params: compact_params(include_read: include_read), request_options: request_options).json
         end
       end
 
       # read operation
       # @param account_id [String] account id ID
       # @param notification_id [String] notification id ID
+      # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
-      def read(account_id:, notification_id:)
+      def read(account_id:, notification_id:, request_options: nil)
         with_operation(service: "notifications", operation: "ReadNotification", is_mutation: true, resource_id: notification_id) do
-          http_post("/#{account_id}/notifications/#{notification_id}/reading.json", retryable: true)
+          http_post("/#{account_id}/notifications/#{notification_id}/reading.json", retryable: true, request_options: request_options)
           nil
         end
       end
@@ -70,10 +75,11 @@ module Fizzy
       # unread operation
       # @param account_id [String] account id ID
       # @param notification_id [String] notification id ID
+      # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
-      def unread(account_id:, notification_id:)
+      def unread(account_id:, notification_id:, request_options: nil)
         with_operation(service: "notifications", operation: "UnreadNotification", is_mutation: true, resource_id: notification_id) do
-          http_delete("/#{account_id}/notifications/#{notification_id}/reading.json")
+          http_delete("/#{account_id}/notifications/#{notification_id}/reading.json", request_options: request_options)
           nil
         end
       end

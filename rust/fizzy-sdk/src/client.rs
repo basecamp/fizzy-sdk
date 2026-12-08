@@ -26,6 +26,7 @@ use crate::observability::{
 };
 use crate::operation::{DEFAULT_RETRY_ON, Operation, RetryPolicy};
 use crate::pagination::Page;
+use crate::request_options::{Carried, RequestOptions};
 use crate::route::Route;
 use crate::security::{is_same_origin, require_secure_endpoint};
 use crate::version::default_user_agent;
@@ -65,6 +66,9 @@ const MAX_REDIRECTS: usize = 10;
 #[derive(Clone)]
 pub struct Client {
     pub(crate) shared: Arc<Shared>,
+    /// The request options every call made through this copy carries; `None` for the
+    /// empty default. Set with [`Client::with_request_options`].
+    pub(crate) options: Option<Arc<RequestOptions>>,
 }
 
 pub(crate) struct Shared {
@@ -97,6 +101,7 @@ impl std::fmt::Debug for Client {
         f.debug_struct("Client")
             .field("base_url", &self.shared.base_url.as_str())
             .field("user_agent", &self.shared.user_agent)
+            .field("request_options", &self.options)
             .finish_non_exhaustive()
     }
 }
@@ -127,6 +132,43 @@ impl AccountClient {
             client: &self.client,
             account_id: Some(&self.account_id),
         }
+    }
+
+    /// A copy of this client whose every call carries `options`: every generated
+    /// operation, every page a walk from it fetches, and the raw verbs. Each request such a
+    /// call makes — each retry attempt, each same-origin redirect hop, each page — gets the
+    /// caller's headers, then the `configure` hook, and goes to
+    /// [`HttpClient::send_with_options`] with
+    /// the options. This client is unchanged, and the copy replaces any options it carried;
+    /// empty options give a copy that behaves as an unscoped client does.
+    ///
+    /// ```no_run
+    /// # async fn run(account: fizzy_sdk::AccountClient) -> Result<(), fizzy_sdk::Error> {
+    /// use fizzy_sdk::RequestOptions;
+    ///
+    /// // A type the application owns; its transport reads it back from the options.
+    /// #[derive(Clone)]
+    /// enum CachePolicy { CacheThenNetwork }
+    ///
+    /// let options = RequestOptions::new()
+    ///     .value(CachePolicy::CacheThenNetwork)
+    ///     .header("X-Request-Tag", "home-screen");
+    /// let board = account.with_request_options(options).boards().get("42").await?;
+    /// # let _ = board;
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn with_request_options(&self, options: RequestOptions) -> AccountClient {
+        AccountClient {
+            client: self.client.with_request_options(options),
+            account_id: self.account_id.clone(),
+        }
+    }
+
+    /// The request options this client's calls carry, when it carries any.
+    pub fn request_options(&self) -> Option<&RequestOptions> {
+        self.client.request_options()
     }
 }
 
@@ -166,7 +208,9 @@ impl<'a> Scope<'a> {
         } else {
             None
         };
-        Operation::for_route(route, account_id, params)
+        let mut operation = Operation::for_route(route, account_id, params)?;
+        operation.options = Carried(self.client.options.clone());
+        Ok(operation)
     }
 }
 
@@ -229,29 +273,31 @@ impl Response {
     }
 }
 
-/// How a raw call is sent, where the defaults are not what the caller wants.
+/// How a raw call is retried, where the defaults are not what the caller wants. These are
+/// the SDK's own retry knobs for the raw verbs (`get_with`, `post_with`, ...), read by its
+/// retry loop; per-call options for the transport are [`crate::RequestOptions`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct RequestOptions {
+pub struct RetryOptions {
     /// Send once, whatever the method.
     pub no_retry: bool,
     /// Resend a POST the way a GET is resent.
     pub idempotent: bool,
 }
 
-impl RequestOptions {
+impl RetryOptions {
     /// The defaults: everything but a POST is retried.
-    pub fn new() -> RequestOptions {
-        RequestOptions::default()
+    pub fn new() -> RetryOptions {
+        RetryOptions::default()
     }
 
     /// Send once.
-    pub fn no_retry(mut self) -> RequestOptions {
+    pub fn no_retry(mut self) -> RetryOptions {
         self.no_retry = true;
         self
     }
 
     /// Treat the call as safe to resend.
-    pub fn idempotent(mut self) -> RequestOptions {
+    pub fn idempotent(mut self) -> RetryOptions {
         self.idempotent = true;
         self
     }
@@ -455,6 +501,7 @@ impl ClientBuilder {
         };
         Ok(Client {
             shared: Arc::new(shared),
+            options: None,
         })
     }
 }
@@ -487,6 +534,24 @@ impl Client {
     /// How many pages a walk reads before stopping.
     pub fn max_pages(&self) -> usize {
         self.shared.max_pages
+    }
+
+    /// A copy of this client whose every call carries `options`, as
+    /// [`AccountClient::with_request_options`] does for an account: the account-free
+    /// services (identity, sessions, access tokens, ...), the raw verbs, and any
+    /// [`AccountClient`] made from the copy with [`Client::for_account`]. This client is
+    /// unchanged, and the copy replaces any options it carried.
+    #[must_use]
+    pub fn with_request_options(&self, options: RequestOptions) -> Client {
+        Client {
+            shared: self.shared.clone(),
+            options: (!options.is_empty()).then(|| Arc::new(options)),
+        }
+    }
+
+    /// The request options this client's calls carry, when it carries any.
+    pub fn request_options(&self) -> Option<&RequestOptions> {
+        self.options.as_deref()
     }
 
     /// A client scoped to one account. The id is checked for shape here — it goes into
@@ -542,7 +607,9 @@ impl Client {
     /// Starts a request for a path the model does not cover. The path is relative to the
     /// base URL and gets the same credentials and retry treatment as a modelled one.
     pub fn request(&self, method: Method, path: impl Into<String>) -> Operation {
-        Operation::raw(method, path.into())
+        let mut operation = Operation::raw(method, path.into());
+        operation.options = Carried(self.options.clone());
+        operation
     }
 
     /// Sends an operation and decodes its JSON body.
@@ -562,8 +629,9 @@ impl Client {
     ) -> Result<Page<T>, Error> {
         let info = operation.info.clone();
         let retry = Some(self.policy_for(&operation));
+        let options = operation.options.clone();
         let response = self.execute(operation).await?;
-        Ok(Page::new(response.json()?, &response, info, retry))
+        Ok(Page::new(response.json::<T>()?, &response, info, retry).carrying(options))
     }
 
     /// Sends an operation: asks the hooks whether it may run, applies credentials, retries
@@ -637,7 +705,9 @@ impl Client {
     /// once its body has been dealt with.
     async fn dispatch(&self, operation: &Operation) -> Result<Response, Error> {
         let url = self.url_for(operation)?;
-        let answered = self.attempt(operation, &url).await?;
+        // Refused here, before any request, never dropped or let through.
+        let caller = operation.options.validated_headers()?;
+        let answered = self.attempt(operation, &url, &caller).await?;
         let status = answered.status;
         let finished = self
             .finish(
@@ -686,7 +756,12 @@ impl Client {
 
     /// Sends the operation as many times as its retry budget and Fizzy's answers call for,
     /// and hands back the answer it stopped on with the body still unread.
-    async fn attempt(&self, operation: &Operation, url: &Url) -> Result<Answered, Error> {
+    async fn attempt(
+        &self,
+        operation: &Operation,
+        url: &Url,
+        caller: &[(HeaderName, HeaderValue)],
+    ) -> Result<Answered, Error> {
         let policy = self.policy_for(operation);
         let mut backoff = Backoff {
             attempt: 1,
@@ -697,7 +772,8 @@ impl Client {
         let mut cached = None;
 
         loop {
-            let once = self.attempt_once(operation, url, &policy, &mut backoff, &mut cached);
+            let once =
+                self.attempt_once(operation, url, caller, &policy, &mut backoff, &mut cached);
             if let Some(answered) = once.await? {
                 return Ok(answered);
             }
@@ -710,21 +786,36 @@ impl Client {
         &self,
         operation: &Operation,
         url: &Url,
+        caller: &[(HeaderName, HeaderValue)],
         policy: &RetryPolicy,
         backoff: &mut Backoff,
         cached: &mut Option<(String, CachedResponse)>,
     ) -> Result<Option<Answered>, Error> {
         let hooks = &self.shared.hooks;
         let attempt = backoff.attempt;
-        let request = self.prepare(operation, url, cached).await?;
+        let built = self.prepare(operation, url, cached).await?;
+        // Whether the `If-None-Match` on it is the cache's, which a redirect leaves behind.
+        let validated = cached
+            .as_ref()
+            .is_some_and(|(_, entry)| !entry.etag.is_empty());
+        let base = (
+            built.method().clone(),
+            built.headers().clone(),
+            built.body().clone(),
+        );
+        let request = dressed(operation, caller, built)?;
+        let target = moved_to(operation, url, &request)?;
         let info = RequestInfo {
             method: operation.method.clone(),
-            url: url.clone(),
+            url: target.clone(),
             attempt,
         };
         hooks.on_request_start(&info);
         let started = Instant::now();
-        let sent = self.transmit(operation, url.clone(), request).await;
+        // Boxed: the hop state it carries would grow every call's future past what the
+        // callers hold comfortably.
+        let sent =
+            Box::pin(self.transmit(operation, caller, target, (base, validated), request)).await;
         let duration = started.elapsed();
 
         let (final_url, response) = match sent {
@@ -936,7 +1027,10 @@ impl Client {
     /// are held per identity, so a request that goes out without credentials is not
     /// cached: there would be nothing to tell one caller's copy from another's.
     fn cacheable(&self, operation: &Operation) -> Option<&Arc<dyn ResponseCache>> {
-        if operation.no_cache || operation.method != Method::GET {
+        if operation.no_cache
+            || operation.method != Method::GET
+            || operation.options.steps_aside_cache()
+        {
             None
         } else {
             self.shared.cache.as_ref()
@@ -952,20 +1046,27 @@ impl Client {
     /// the transport adds of its own — somewhere they were never meant to go. A 301, 302
     /// or 303 turns anything but a GET or HEAD into a GET without its body; a 307 or 308
     /// keeps both.
+    ///
+    /// `base` is the request as the SDK built it, before the caller's options, and
+    /// whether its `If-None-Match` is the cache's. Each hop is built from it, then gets
+    /// the caller's headers and `configure` as the first did, so a caller's own
+    /// validator goes along, and the cache's, which belonged to the URL the request left,
+    /// does not.
     async fn transmit(
         &self,
         operation: &Operation,
+        caller: &[(HeaderName, HeaderValue)],
         mut url: Url,
+        (mut base, mut validated): (Outgoing, bool),
         mut request: Request<Bytes>,
     ) -> Result<(Url, HttpResponse<Body>), Error> {
         let mut hops = 0;
         loop {
-            let outgoing = (
-                request.method().clone(),
-                request.headers().clone(),
-                request.body().clone(),
-            );
-            let response = self.shared.http.send(request).await?;
+            // Empty options take the entry point the call always took.
+            let response = match operation.options.get() {
+                Some(options) => self.shared.http.send_with_options(request, options).await?,
+                None => self.shared.http.send(request).await?,
+            };
             match redirect_target(&url, &response) {
                 None => return Ok((url, response)),
                 Some(next) => {
@@ -995,8 +1096,15 @@ impl Client {
                         )
                         .retryable());
                     }
-                    request = redirected(outgoing, response.status(), &next)?;
-                    url = next;
+                    let hop = redirected(base, validated, response.status(), &next)?;
+                    validated = false;
+                    base = (
+                        hop.method().clone(),
+                        hop.headers().clone(),
+                        hop.body().clone(),
+                    );
+                    request = dressed(operation, caller, hop)?;
+                    url = moved_to(operation, &next, &request)?;
                     hops += 1;
                 }
             }
@@ -1271,14 +1379,45 @@ fn redirect_target(url: &Url, response: &HttpResponse<Body>) -> Option<Url> {
     }
 }
 
-/// The request to send to `next`: the same one, reduced to a GET when the status asks for
-/// it, and without the cache validator, which belonged to the URL the request left.
+/// A request as the SDK built it, before the caller's options: method, headers and body.
+type Outgoing = (Method, HeaderMap, Bytes);
+
+/// The request with the caller's headers, then its `configure` hook, after the SDK's last
+/// word on it — SPEC §13's order, on every request the call sends.
+fn dressed(
+    operation: &Operation,
+    caller: &[(HeaderName, HeaderValue)],
+    mut request: Request<Bytes>,
+) -> Result<Request<Bytes>, Error> {
+    if let Some(options) = operation.options.get() {
+        options.apply(caller, &mut request)?;
+    }
+    Ok(request)
+}
+
+/// Where a request is going: a `configure` hook may have moved it within the origin, and
+/// the answer is read, its `Link` and any `Location` resolved, against where it went.
+fn moved_to(operation: &Operation, url: &Url, request: &Request<Bytes>) -> Result<Url, Error> {
+    if operation.options.has_configure() {
+        Ok(Url::parse(&request.uri().to_string())?)
+    } else {
+        Ok(url.clone())
+    }
+}
+
+/// The request to send to `next`, from the one the SDK built for the hop before: the same,
+/// reduced to a GET when the status asks for it, and without the cache's validator
+/// (`validated`), which belonged to the URL the request left. A validator that is not the
+/// cache's is the caller's own and goes along.
 fn redirected(
-    (method, mut headers, body): (Method, HeaderMap, Bytes),
+    (method, mut headers, body): Outgoing,
+    validated: bool,
     status: StatusCode,
     next: &Url,
 ) -> Result<Request<Bytes>, Error> {
-    headers.remove(IF_NONE_MATCH);
+    if validated {
+        headers.remove(IF_NONE_MATCH);
+    }
     let keeps_method = method == Method::GET
         || method == Method::HEAD
         || status == StatusCode::TEMPORARY_REDIRECT
@@ -1451,6 +1590,22 @@ mod tests {
         assert_eq!(sent[0].0, Method::GET);
         assert_eq!(sent[0].1, "https://fizzy.test/my/identity.json");
         assert_eq!(sent[0].2[AUTHORIZATION], "Bearer secret");
+    }
+
+    #[test]
+    fn a_redirect_leaves_the_caches_validator_behind_and_keeps_anyone_elses() {
+        let next = Url::parse("https://fizzy.test/999/boards/2").unwrap();
+        let outgoing = || {
+            let mut headers = HeaderMap::new();
+            headers.insert(IF_NONE_MATCH, HeaderValue::from_static("\"v1\""));
+            (Method::GET, headers, Bytes::new())
+        };
+        // Not the cache's (a caller's, or one a default executor was handed): it goes along.
+        let kept = redirected(outgoing(), false, StatusCode::FOUND, &next).unwrap();
+        assert_eq!(kept.headers().get(IF_NONE_MATCH).unwrap(), "\"v1\"");
+        // The cache's belonged to the URL the request left.
+        let dropped = redirected(outgoing(), true, StatusCode::FOUND, &next).unwrap();
+        assert!(dropped.headers().get(IF_NONE_MATCH).is_none());
     }
 
     #[tokio::test]

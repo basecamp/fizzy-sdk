@@ -47,6 +47,9 @@ export { MagicLinkFlow, type MagicLinkFlowOptions, type MagicLinkRequestResult, 
 // Pagination helpers
 export { fetchAllPages, paginateAll } from "./client.js";
 
+// Per-call request options
+export { requestOptionsFor, type RequestOptions } from "./request-options.js";
+
 // Pagination types and utilities
 export { ListResult, type ListMeta, type PaginationOptions, type Page, type PageReadOptions } from "./pagination.js";
 export { parseNextLink, resolveURL, isSameOrigin } from "./pagination-utils.js";

@@ -4,6 +4,7 @@ import com.basecamp.fizzy.AuthStrategy
 import com.basecamp.fizzy.FizzyClient
 import com.basecamp.fizzy.FizzyConfig
 import com.basecamp.fizzy.FizzyException
+import com.basecamp.fizzy.RequestOptions
 import com.basecamp.fizzy.generated.services.CompleteSignupBody
 import com.basecamp.fizzy.generated.services.CreateSessionBody
 import com.basecamp.fizzy.generated.services.RedeemMagicLinkBody
@@ -79,9 +80,11 @@ class MagicLinkFlow(
      * Starts a sign-in: Fizzy emails [emailAddress] a code and answers the pending token,
      * which this flow keeps for [redeemMagicLink]. Fizzy answers the same for an address it
      * does not know, so the answer says nothing about whether the account exists.
+     *
+     * @param requestOptions Per-call options for the CreateSession call this makes.
      */
-    suspend fun requestMagicLink(emailAddress: String): MagicLinkRequest {
-        val pending = client.forAccount(ROOT).sessions.create(CreateSessionBody(emailAddress = emailAddress))
+    suspend fun requestMagicLink(emailAddress: String, requestOptions: RequestOptions = RequestOptions.Default): MagicLinkRequest {
+        val pending = client.forAccount(ROOT).sessions.create(CreateSessionBody(emailAddress = emailAddress), requestOptions)
         this.pending.store(pending.pendingAuthenticationToken)
         return MagicLinkRequest(pendingAuthenticationToken = pending.pendingAuthenticationToken)
     }
@@ -97,8 +100,10 @@ class MagicLinkFlow(
      *
      * @throws FizzyException.Usage when no sign-in is pending: call [requestMagicLink] or [resume] first.
      * @throws FizzyException.Auth when Fizzy refuses the code or the pending sign-in.
+     * @param requestOptions Per-call options for the RedeemMagicLink call this makes. A
+     *   caller `Cookie` is refused as for any call: the flow sends the pending cookie itself.
      */
-    suspend fun redeemMagicLink(code: String): MagicLinkSession {
+    suspend fun redeemMagicLink(code: String, requestOptions: RequestOptions = RequestOptions.Default): MagicLinkSession {
         val redeeming = pending.load()
             ?: throw FizzyException.Usage(
                 "No sign-in is pending",
@@ -108,7 +113,7 @@ class MagicLinkFlow(
         // this one is under way cannot pair this code with another's pending token.
         val redeemer = client { request -> request.header(HttpHeaders.Cookie, cookie(PENDING_COOKIE, redeeming)) }
         val session = try {
-            redeemer.forAccount(ROOT).sessions.redeemMagicLink(RedeemMagicLinkBody(code = code))
+            redeemer.forAccount(ROOT).sessions.redeemMagicLink(RedeemMagicLinkBody(code = code), requestOptions)
         } finally {
             redeemer.close()
         }
@@ -124,11 +129,12 @@ class MagicLinkFlow(
      * Completes signup for a new user, signed in with the [sessionToken] [redeemMagicLink] answered.
      *
      * @param fullName The user's full name.
+     * @param requestOptions Per-call options for the CompleteSignup call this makes.
      */
-    suspend fun completeSignup(sessionToken: String, fullName: String) {
+    suspend fun completeSignup(sessionToken: String, fullName: String, requestOptions: RequestOptions = RequestOptions.Default) {
         val signedIn = client(CookieAuth(sessionToken))
         try {
-            signedIn.forAccount(ROOT).sessions.completeSignup(CompleteSignupBody(fullName = fullName))
+            signedIn.forAccount(ROOT).sessions.completeSignup(CompleteSignupBody(fullName = fullName), requestOptions)
         } finally {
             signedIn.close()
         }

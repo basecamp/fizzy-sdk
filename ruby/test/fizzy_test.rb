@@ -587,12 +587,12 @@ class FizzyGeneratedServicePathTest < Minitest::Test
       def json = payload
     end
 
-    def get(path, params: {})
+    def get(path, params: {}, request_options: nil)
       calls << [ :get, path, params ]
       Response.new(payload: [])
     end
 
-    def patch(path, body: nil)
+    def patch(path, body: nil, request_options: nil)
       calls << [ :patch, path, body ]
       Response.new(payload: nil)
     end

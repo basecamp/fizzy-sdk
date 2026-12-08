@@ -44,6 +44,49 @@ type TestCase struct {
 	// first, each with the previous page's continuation, stopping early on the
 	// last page. Assertions read the last page.
 	FollowNext int `json:"followNext"`
+	// RequestOptions are the case's per-call request options; nil means the
+	// call is made with none.
+	RequestOptions *RequestOptionsCase `json:"requestOptions"`
+}
+
+// RequestOptionsCase is a fixture's per-call request options (README,
+// "Request options"). Headers ride fizzy.WithRequestOptions; Probe rides the
+// call's context under a key this runner owns, and probeTransport (standing in
+// for an app's RoundTripper) reflects it into X-Conformance-Probe so the mock
+// server can see that it reached the transport.
+type RequestOptionsCase struct {
+	Headers map[string]string `json:"headers"`
+	Probe   string            `json:"probe"`
+}
+
+type conformanceProbeKey struct{}
+
+type probeTransport struct{ inner http.RoundTripper }
+
+func (p probeTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if v, ok := req.Context().Value(conformanceProbeKey{}).(string); ok {
+		req = req.Clone(req.Context())
+		req.Header.Set("X-Conformance-Probe", v)
+	}
+	return p.inner.RoundTrip(req)
+}
+
+// requestOptionsContext attaches a case's request options to ctx.
+func requestOptionsContext(ctx context.Context, ro *RequestOptionsCase) context.Context {
+	if ro == nil {
+		return ctx
+	}
+	if ro.Probe != "" {
+		ctx = context.WithValue(ctx, conformanceProbeKey{}, ro.Probe)
+	}
+	if len(ro.Headers) > 0 {
+		h := http.Header{}
+		for k, v := range ro.Headers {
+			h[k] = []string{v} // as written: the SDK, not the runner, canonicalizes
+		}
+		ctx = fizzy.WithRequestOptions(ctx, fizzy.RequestOptions{Header: h})
+	}
+	return ctx
 }
 
 // ConfigOverrides allows test cases to override client configuration.
@@ -561,9 +604,13 @@ func executeOperation(tc TestCase, serverURL string) *ExecResult {
 		opts = append(opts, fizzy.WithAuthStrategy(&fizzy.CookieAuth{TokenProvider: tokenProvider}))
 	}
 
+	if tc.RequestOptions != nil {
+		opts = append(opts, fizzy.WithTransport(probeTransport{inner: http.DefaultTransport}))
+	}
+
 	client := fizzy.NewClient(cfg, tokenProvider, opts...)
 
-	ctx := context.Background()
+	ctx := requestOptionsContext(context.Background(), tc.RequestOptions)
 	path := expandPath(tc.Path, tc.PathParams)
 
 	// Append query params from fixture to path
@@ -597,6 +644,14 @@ func executeOperation(tc TestCase, serverURL string) *ExecResult {
 		return result
 	}
 
+	// A request-options case goes through the operation's generated method, so
+	// the probe proves the options reach the wire from the entry point an app
+	// calls, not only from the raw verbs. A walk stays on GetAll: the
+	// generated List methods read one page.
+	if call, ok := generatedCalls[tc.Operation]; ok && tc.RequestOptions != nil && !needsWalk(tc) {
+		return executeGenerated(ctx, client, tc, accountID, call)
+	}
+
 	isList := strings.HasPrefix(tc.Operation, "List")
 
 	if isList {
@@ -608,26 +663,7 @@ func executeOperation(tc TestCase, serverURL string) *ExecResult {
 
 // executeList handles list operations that may involve pagination.
 func executeList(ctx context.Context, client *fizzy.Client, tc TestCase, path string, accountID string) *ExecResult {
-	// Use GetAll when:
-	// 1. Multiple mock responses with Link headers (actual pagination), OR
-	// 2. Test has urlOrigin assertions (testing cross-origin Link rejection)
-	hasPagination := false
-	if len(tc.MockResponses) > 1 {
-		for _, m := range tc.MockResponses {
-			if _, ok := m.Headers["Link"]; ok {
-				hasPagination = true
-				break
-			}
-		}
-	}
-	for _, a := range tc.Assertions {
-		if a.Type == "urlOrigin" {
-			hasPagination = true
-			break
-		}
-	}
-
-	if hasPagination {
+	if needsWalk(tc) {
 		// Use GetAll to exercise pagination
 		if accountID != "" {
 			account := client.ForAccount(accountID)
@@ -653,6 +689,78 @@ func executeList(ctx context.Context, client *fizzy.Client, tc TestCase, path st
 		return &ExecResult{resp: resp, err: err}
 	}
 	resp, err := client.Get(ctx, path)
+	return &ExecResult{resp: resp, err: err}
+}
+
+// needsWalk reports whether a list case needs GetAll's walk: multiple mock
+// responses with Link headers (actual pagination), or urlOrigin assertions
+// (cross-origin Link rejection).
+func needsWalk(tc TestCase) bool {
+	hasPagination := false
+	if len(tc.MockResponses) > 1 {
+		for _, m := range tc.MockResponses {
+			if _, ok := m.Headers["Link"]; ok {
+				hasPagination = true
+				break
+			}
+		}
+	}
+	for _, a := range tc.Assertions {
+		if a.Type == "urlOrigin" {
+			hasPagination = true
+			break
+		}
+	}
+
+	return hasPagination
+}
+
+// generatedCall runs one operation through its generated service method. It
+// returns the operation's *fizzy.Response, which the assertions read.
+type generatedCall func(ctx context.Context, client *fizzy.Client, account *fizzy.AccountClient, tc TestCase) (*fizzy.Response, error)
+
+// generatedCalls are the operations the request-options cases name, each
+// through its generated method.
+var generatedCalls = map[string]generatedCall{
+	"GetMyIdentity": func(ctx context.Context, client *fizzy.Client, _ *fizzy.AccountClient, _ TestCase) (*fizzy.Response, error) {
+		_, resp, err := client.Identity().GetMyIdentity(ctx)
+		return resp, err
+	},
+	"ListBoards": func(ctx context.Context, _ *fizzy.Client, account *fizzy.AccountClient, _ TestCase) (*fizzy.Response, error) {
+		_, resp, err := account.Boards().List(ctx, "")
+		return resp, err
+	},
+	"GetBoard": func(ctx context.Context, _ *fizzy.Client, account *fizzy.AccountClient, tc TestCase) (*fizzy.Response, error) {
+		_, resp, err := account.Boards().Get(ctx, paramStr(tc.PathParams["boardId"]))
+		return resp, err
+	},
+	"CreateBoard": func(ctx context.Context, _ *fizzy.Client, account *fizzy.AccountClient, tc TestCase) (*fizzy.Response, error) {
+		body, err := typedBody(tc.RequestBody, new(generated.CreateBoardRequest))
+		if err != nil {
+			return nil, err
+		}
+		_, resp, err := account.Boards().Create(ctx, body.(*generated.CreateBoardRequest))
+		return resp, err
+	},
+	"DeleteBoard": func(ctx context.Context, _ *fizzy.Client, account *fizzy.AccountClient, tc TestCase) (*fizzy.Response, error) {
+		return account.Boards().Delete(ctx, paramStr(tc.PathParams["boardId"]))
+	},
+}
+
+// executeGenerated runs a case through generatedCalls, with the retry
+// markers executeSingle applies.
+func executeGenerated(ctx context.Context, client *fizzy.Client, tc TestCase, accountID string, call generatedCall) *ExecResult {
+	if noRetryOps[tc.Operation] {
+		ctx = fizzy.WithNoRetry(ctx)
+	}
+	if idempotentPostOps[tc.Operation] {
+		ctx = fizzy.WithIdempotent(ctx)
+	}
+	var account *fizzy.AccountClient
+	if accountID != "" {
+		account = client.ForAccount(accountID)
+	}
+	resp, err := call(ctx, client, account, tc)
 	return &ExecResult{resp: resp, err: err}
 }
 
@@ -1258,6 +1366,15 @@ func checkAssertion(tc TestCase, a Assertion, result *ExecResult, records []Requ
 		return assertPass
 
 	case "headerInjected":
+		expected := fmt.Sprint(a.Expected)
+		if a.Index < 0 || a.Index >= len(records) {
+			fmt.Printf("    ASSERT FAIL [headerInjected]: expected %s=%q on request index %d, but %d requests were recorded\n", a.Path, expected, a.Index, len(records))
+			return assertFail
+		}
+		if actual := records[a.Index].Header.Get(a.Path); actual != expected {
+			fmt.Printf("    ASSERT FAIL [headerInjected]: expected %s=%q on request index %d, got %q\n", a.Path, expected, a.Index, actual)
+			return assertFail
+		}
 		return assertPass
 
 	case "requestScheme":

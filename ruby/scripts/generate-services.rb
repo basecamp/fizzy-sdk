@@ -494,6 +494,8 @@ class ServiceGenerator
       lines << "      # @param #{ruby_name} [#{type}] #{desc}"
     end
 
+    lines << '      # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport'
+
     # Add @return tag
     if op[:returns_void]
       lines << '      # @return [void]'
@@ -591,9 +593,11 @@ class ServiceGenerator
     lines << "      # @param continuation [String, nil] a previous page's #next from this method; nil or empty"
     lines << '      #   reads the first page. It must be an absolute URL on the configured base URL\'s origin,'
     lines << '      #   on the path these path parameters build, or Fizzy::UsageError is raised before any request.'
+    lines << '      # @param request_options [Fizzy::RequestOptions, nil] per-call options for the one request'
     lines << "      # @return [Fizzy::Page] this page's items and the continuation for the next one"
 
-    params = [ build_page_params(op), 'continuation: nil' ].reject(&:empty?).join(', ')
+    # continuation before request_options, which stays last as on every method
+    params = [ build_page_params(op), 'continuation: nil', 'request_options: nil' ].reject(&:empty?).join(', ')
     lines << "      def #{page_method_name(op)}(#{params})"
     lines << "        with_operation(#{build_hook_kwargs(op, service_name)}) do"
 
@@ -607,9 +611,9 @@ class ServiceGenerator
     if op[:query_params].any?
       param_names = op[:query_params].map { |q| "#{to_snake_case(q[:name])}: #{to_snake_case(q[:name])}" }
       lines << "          params = compact_params(#{param_names.join(', ')})"
-      lines << "          read_page(#{path_expr}, params: params, continuation: continuation)"
+      lines << "          read_page(#{path_expr}, params: params, continuation: continuation, request_options: request_options)"
     else
-      lines << "          read_page(#{path_expr}, continuation: continuation)"
+      lines << "          read_page(#{path_expr}, continuation: continuation, request_options: request_options)"
     end
 
     lines << '        end'
@@ -681,6 +685,9 @@ class ServiceGenerator
       params << "#{to_snake_case(q[:name])}: nil"
     end
 
+    # Every generated operation takes per-call request options, last.
+    params << 'request_options: nil'
+
     params.join(', ')
   end
 
@@ -717,9 +724,9 @@ class ServiceGenerator
 
     if op[:has_body]
       body_expr = build_body_expression(op)
-      lines << "        http_#{http_method}(#{path_expr}, body: #{body_expr}#{retryable_kwarg})"
+      lines << "        http_#{http_method}(#{path_expr}, body: #{body_expr}#{retryable_kwarg}, request_options: request_options)"
     else
-      lines << "        http_#{http_method}(#{path_expr}#{retryable_kwarg})"
+      lines << "        http_#{http_method}(#{path_expr}#{retryable_kwarg}, request_options: request_options)"
     end
     lines << '        nil'
     lines
@@ -731,9 +738,9 @@ class ServiceGenerator
     if op[:query_params].any?
       param_names = op[:query_params].map { |q| "#{to_snake_case(q[:name])}: #{to_snake_case(q[:name])}" }
       lines << "        params = compact_params(#{param_names.join(', ')})"
-      lines << "        paginate(#{path_expr}, params: params)"
+      lines << "        paginate(#{path_expr}, params: params, request_options: request_options)"
     else
-      lines << "        paginate(#{path_expr})"
+      lines << "        paginate(#{path_expr}, request_options: request_options)"
     end
 
     lines
@@ -751,18 +758,21 @@ class ServiceGenerator
         end
         query_string = query_parts.join('&')
         path_expr_with_query = path_expr.sub(/"$/, "?#{query_string}\"")
-        lines << "        http_#{http_method}_raw(#{path_expr_with_query}, body: data, content_type: content_type).json"
+        lines << "        http_#{http_method}_raw(#{path_expr_with_query}, body: data, content_type: content_type, " \
+                 'request_options: request_options).json'
       else
-        lines << "        http_#{http_method}_raw(#{path_expr}, body: data, content_type: content_type).json"
+        lines << "        http_#{http_method}_raw(#{path_expr}, body: data, content_type: content_type, " \
+                 'request_options: request_options).json'
       end
     elsif op[:has_body]
       body_expr = build_body_expression(op)
-      lines << "        http_#{http_method}(#{path_expr}, body: #{body_expr}#{retryable_kwarg}).json"
+      lines << "        http_#{http_method}(#{path_expr}, body: #{body_expr}#{retryable_kwarg}, request_options: request_options).json"
     elsif op[:query_params].any?
       param_names = op[:query_params].map { |q| "#{to_snake_case(q[:name])}: #{to_snake_case(q[:name])}" }
-      lines << "        http_#{http_method}(#{path_expr}, params: compact_params(#{param_names.join(', ')})#{retryable_kwarg}).json"
+      lines << "        http_#{http_method}(#{path_expr}, params: compact_params(#{param_names.join(', ')})#{retryable_kwarg}, " \
+               'request_options: request_options).json'
     else
-      lines << "        http_#{http_method}(#{path_expr}#{retryable_kwarg}).json"
+      lines << "        http_#{http_method}(#{path_expr}#{retryable_kwarg}, request_options: request_options).json"
     end
 
     lines

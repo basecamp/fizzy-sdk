@@ -10,9 +10,18 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use fizzy_sdk::Error;
-use fizzy_sdk::http::{Body, HttpClient, Request, ReqwestClient, Response};
+use fizzy_sdk::http::{Body, HeaderValue, HttpClient, Request, ReqwestClient, Response};
+use fizzy_sdk::{Error, RequestOptions};
 use url::Url;
+
+/// The runner's own request-option key: an opaque value only this transport reads. The SDK
+/// carries it unread; it reaches the wire solely because [`Intercept::send_with_options`]
+/// reflects it into `X-Conformance-Probe`, which is how a fixture sees that the value
+/// reached the transport on each request.
+#[derive(Debug, Clone)]
+pub struct Probe(pub String);
+
+pub const PROBE_HEADER: &str = "x-conformance-probe";
 
 pub struct Intercept {
     inner: ReqwestClient,
@@ -68,5 +77,20 @@ impl HttpClient for Intercept {
             }
             Err(Error::network(ForeignOrigin(target)))
         }
+    }
+
+    /// The probe: the value, read from the options the SDK handed over with this very
+    /// request, becomes a header. Nothing else in the runner sets it.
+    async fn send_with_options(
+        &self,
+        mut request: Request<Bytes>,
+        options: &RequestOptions,
+    ) -> Result<Response<Body>, Error> {
+        if let Some(Probe(value)) = options.get::<Probe>() {
+            let value = HeaderValue::from_str(value)
+                .map_err(|_| Error::usage(format!("probe {value:?} is not a header value")))?;
+            request.headers_mut().insert(PROBE_HEADER, value);
+        }
+        self.send(request).await
     }
 }

@@ -15,8 +15,9 @@ class CardsService(client: AccountClient) : BaseService(client) {
     /**
      * listActivities operation
      * @param options Optional query parameters and pagination control
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun listActivities(options: ListActivitiesOptions? = null): ListResult<Activity> {
+    suspend fun listActivities(options: ListActivitiesOptions? = null, requestOptions: RequestOptions = RequestOptions.Default): ListResult<Activity> {
         val info = OperationInfo(
             service = "Cards",
             operation = "ListActivities",
@@ -29,7 +30,7 @@ class CardsService(client: AccountClient) : BaseService(client) {
             "creator_ids[]" to options?.creatorIds,
             "board_ids[]" to options?.boardIds,
         )
-        return requestPaginated(info, options?.toPaginationOptions(), {
+        return requestPaginated(info, options?.toPaginationOptions(), requestOptions, {
             httpGet("/activities.json" + qs, operationName = info.operation)
         }) { body ->
             json.decodeFromString<List<Activity>>(body)
@@ -50,8 +51,9 @@ class CardsService(client: AccountClient) : BaseService(client) {
      *   an absolute URL on the configured base URL's origin whose path is the one
      *   this call's path parameters build: a continuation saved from another list,
      *   operation or account is refused, not read as this one.
+     * @param requestOptions Per-call options carried to the transport on the request this call makes
      */
-    suspend fun listActivitiesPage(options: ListActivitiesPageOptions? = null, continuation: String? = null): Page<Activity> {
+    suspend fun listActivitiesPage(options: ListActivitiesPageOptions? = null, continuation: String? = null, requestOptions: RequestOptions = RequestOptions.Default): Page<Activity> {
         val info = OperationInfo(
             service = "Cards",
             operation = "ListActivities",
@@ -64,7 +66,7 @@ class CardsService(client: AccountClient) : BaseService(client) {
             "creator_ids[]" to options?.creatorIds,
             "board_ids[]" to options?.boardIds,
         )
-        return requestPage(info, continuation, accountUrl("/activities.json"), {
+        return requestPage(info, continuation, accountUrl("/activities.json"), requestOptions, {
             httpGet("/activities.json" + qs, operationName = info.operation)
         }) { body ->
             json.decodeFromString<List<Activity>>(body)
@@ -75,8 +77,9 @@ class CardsService(client: AccountClient) : BaseService(client) {
      * listClosedCards operation
      * @param boardId The board ID
      * @param options Optional query parameters and pagination control
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun listClosedCards(boardId: String, options: PaginationOptions? = null): ListResult<Card> {
+    suspend fun listClosedCards(boardId: String, options: PaginationOptions? = null, requestOptions: RequestOptions = RequestOptions.Default): ListResult<Card> {
         val info = OperationInfo(
             service = "Cards",
             operation = "ListClosedCards",
@@ -85,7 +88,7 @@ class CardsService(client: AccountClient) : BaseService(client) {
             boardId = boardId,
             resourceId = null,
         )
-        return requestPaginated(info, options, {
+        return requestPaginated(info, options, requestOptions, {
             httpGet("/boards/${boardId}/columns/closed.json", operationName = info.operation)
         }) { body ->
             json.decodeFromString<List<Card>>(body)
@@ -104,8 +107,9 @@ class CardsService(client: AccountClient) : BaseService(client) {
      *   an absolute URL on the configured base URL's origin whose path is the one
      *   this call's path parameters build: a continuation saved from another list,
      *   operation or account is refused, not read as this one.
+     * @param requestOptions Per-call options carried to the transport on the request this call makes
      */
-    suspend fun listClosedCardsPage(boardId: String, continuation: String? = null): Page<Card> {
+    suspend fun listClosedCardsPage(boardId: String, continuation: String? = null, requestOptions: RequestOptions = RequestOptions.Default): Page<Card> {
         val info = OperationInfo(
             service = "Cards",
             operation = "ListClosedCards",
@@ -114,7 +118,7 @@ class CardsService(client: AccountClient) : BaseService(client) {
             boardId = boardId,
             resourceId = null,
         )
-        return requestPage(info, continuation, accountUrl("/boards/${boardId}/columns/closed.json"), {
+        return requestPage(info, continuation, accountUrl("/boards/${boardId}/columns/closed.json"), requestOptions, {
             httpGet("/boards/${boardId}/columns/closed.json", operationName = info.operation)
         }) { body ->
             json.decodeFromString<List<Card>>(body)
@@ -125,8 +129,9 @@ class CardsService(client: AccountClient) : BaseService(client) {
      * listPostponedCards operation
      * @param boardId The board ID
      * @param options Optional query parameters and pagination control
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun listPostponedCards(boardId: String, options: PaginationOptions? = null): ListResult<Card> {
+    suspend fun listPostponedCards(boardId: String, options: PaginationOptions? = null, requestOptions: RequestOptions = RequestOptions.Default): ListResult<Card> {
         val info = OperationInfo(
             service = "Cards",
             operation = "ListPostponedCards",
@@ -135,7 +140,7 @@ class CardsService(client: AccountClient) : BaseService(client) {
             boardId = boardId,
             resourceId = null,
         )
-        return requestPaginated(info, options, {
+        return requestPaginated(info, options, requestOptions, {
             httpGet("/boards/${boardId}/columns/not_now.json", operationName = info.operation)
         }) { body ->
             json.decodeFromString<List<Card>>(body)
@@ -154,8 +159,9 @@ class CardsService(client: AccountClient) : BaseService(client) {
      *   an absolute URL on the configured base URL's origin whose path is the one
      *   this call's path parameters build: a continuation saved from another list,
      *   operation or account is refused, not read as this one.
+     * @param requestOptions Per-call options carried to the transport on the request this call makes
      */
-    suspend fun listPostponedCardsPage(boardId: String, continuation: String? = null): Page<Card> {
+    suspend fun listPostponedCardsPage(boardId: String, continuation: String? = null, requestOptions: RequestOptions = RequestOptions.Default): Page<Card> {
         val info = OperationInfo(
             service = "Cards",
             operation = "ListPostponedCards",
@@ -164,7 +170,7 @@ class CardsService(client: AccountClient) : BaseService(client) {
             boardId = boardId,
             resourceId = null,
         )
-        return requestPage(info, continuation, accountUrl("/boards/${boardId}/columns/not_now.json"), {
+        return requestPage(info, continuation, accountUrl("/boards/${boardId}/columns/not_now.json"), requestOptions, {
             httpGet("/boards/${boardId}/columns/not_now.json", operationName = info.operation)
         }) { body ->
             json.decodeFromString<List<Card>>(body)
@@ -175,8 +181,9 @@ class CardsService(client: AccountClient) : BaseService(client) {
      * listStreamCards operation
      * @param boardId The board ID
      * @param options Optional query parameters and pagination control
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun listStreamCards(boardId: String, options: PaginationOptions? = null): ListResult<Card> {
+    suspend fun listStreamCards(boardId: String, options: PaginationOptions? = null, requestOptions: RequestOptions = RequestOptions.Default): ListResult<Card> {
         val info = OperationInfo(
             service = "Cards",
             operation = "ListStreamCards",
@@ -185,7 +192,7 @@ class CardsService(client: AccountClient) : BaseService(client) {
             boardId = boardId,
             resourceId = null,
         )
-        return requestPaginated(info, options, {
+        return requestPaginated(info, options, requestOptions, {
             httpGet("/boards/${boardId}/columns/stream.json", operationName = info.operation)
         }) { body ->
             json.decodeFromString<List<Card>>(body)
@@ -204,8 +211,9 @@ class CardsService(client: AccountClient) : BaseService(client) {
      *   an absolute URL on the configured base URL's origin whose path is the one
      *   this call's path parameters build: a continuation saved from another list,
      *   operation or account is refused, not read as this one.
+     * @param requestOptions Per-call options carried to the transport on the request this call makes
      */
-    suspend fun listStreamCardsPage(boardId: String, continuation: String? = null): Page<Card> {
+    suspend fun listStreamCardsPage(boardId: String, continuation: String? = null, requestOptions: RequestOptions = RequestOptions.Default): Page<Card> {
         val info = OperationInfo(
             service = "Cards",
             operation = "ListStreamCards",
@@ -214,7 +222,7 @@ class CardsService(client: AccountClient) : BaseService(client) {
             boardId = boardId,
             resourceId = null,
         )
-        return requestPage(info, continuation, accountUrl("/boards/${boardId}/columns/stream.json"), {
+        return requestPage(info, continuation, accountUrl("/boards/${boardId}/columns/stream.json"), requestOptions, {
             httpGet("/boards/${boardId}/columns/stream.json", operationName = info.operation)
         }) { body ->
             json.decodeFromString<List<Card>>(body)
@@ -226,8 +234,9 @@ class CardsService(client: AccountClient) : BaseService(client) {
      * @param boardId The board ID
      * @param columnId The column ID
      * @param options Optional query parameters and pagination control
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun listColumnCards(boardId: String, columnId: String, options: PaginationOptions? = null): ListResult<Card> {
+    suspend fun listColumnCards(boardId: String, columnId: String, options: PaginationOptions? = null, requestOptions: RequestOptions = RequestOptions.Default): ListResult<Card> {
         val info = OperationInfo(
             service = "Cards",
             operation = "ListColumnCards",
@@ -236,7 +245,7 @@ class CardsService(client: AccountClient) : BaseService(client) {
             boardId = boardId,
             resourceId = columnId,
         )
-        return requestPaginated(info, options, {
+        return requestPaginated(info, options, requestOptions, {
             httpGet("/boards/${boardId}/columns/${columnId}/cards.json", operationName = info.operation)
         }) { body ->
             json.decodeFromString<List<Card>>(body)
@@ -256,8 +265,9 @@ class CardsService(client: AccountClient) : BaseService(client) {
      *   an absolute URL on the configured base URL's origin whose path is the one
      *   this call's path parameters build: a continuation saved from another list,
      *   operation or account is refused, not read as this one.
+     * @param requestOptions Per-call options carried to the transport on the request this call makes
      */
-    suspend fun listColumnCardsPage(boardId: String, columnId: String, continuation: String? = null): Page<Card> {
+    suspend fun listColumnCardsPage(boardId: String, columnId: String, continuation: String? = null, requestOptions: RequestOptions = RequestOptions.Default): Page<Card> {
         val info = OperationInfo(
             service = "Cards",
             operation = "ListColumnCards",
@@ -266,7 +276,7 @@ class CardsService(client: AccountClient) : BaseService(client) {
             boardId = boardId,
             resourceId = columnId,
         )
-        return requestPage(info, continuation, accountUrl("/boards/${boardId}/columns/${columnId}/cards.json"), {
+        return requestPage(info, continuation, accountUrl("/boards/${boardId}/columns/${columnId}/cards.json"), requestOptions, {
             httpGet("/boards/${boardId}/columns/${columnId}/cards.json", operationName = info.operation)
         }) { body ->
             json.decodeFromString<List<Card>>(body)
@@ -276,8 +286,9 @@ class CardsService(client: AccountClient) : BaseService(client) {
     /**
      * list operation
      * @param options Optional query parameters and pagination control
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun list(options: ListCardsOptions? = null): ListResult<Card> {
+    suspend fun list(options: ListCardsOptions? = null, requestOptions: RequestOptions = RequestOptions.Default): ListResult<Card> {
         val info = OperationInfo(
             service = "Cards",
             operation = "ListCards",
@@ -301,7 +312,7 @@ class CardsService(client: AccountClient) : BaseService(client) {
             "closure" to options?.closure,
             "terms[]" to options?.terms,
         )
-        return requestPaginated(info, options?.toPaginationOptions(), {
+        return requestPaginated(info, options?.toPaginationOptions(), requestOptions, {
             httpGet("/cards.json" + qs, operationName = info.operation)
         }) { body ->
             json.decodeFromString<List<Card>>(body)
@@ -322,8 +333,9 @@ class CardsService(client: AccountClient) : BaseService(client) {
      *   an absolute URL on the configured base URL's origin whose path is the one
      *   this call's path parameters build: a continuation saved from another list,
      *   operation or account is refused, not read as this one.
+     * @param requestOptions Per-call options carried to the transport on the request this call makes
      */
-    suspend fun listPage(options: ListCardsPageOptions? = null, continuation: String? = null): Page<Card> {
+    suspend fun listPage(options: ListCardsPageOptions? = null, continuation: String? = null, requestOptions: RequestOptions = RequestOptions.Default): Page<Card> {
         val info = OperationInfo(
             service = "Cards",
             operation = "ListCards",
@@ -347,7 +359,7 @@ class CardsService(client: AccountClient) : BaseService(client) {
             "closure" to options?.closure,
             "terms[]" to options?.terms,
         )
-        return requestPage(info, continuation, accountUrl("/cards.json"), {
+        return requestPage(info, continuation, accountUrl("/cards.json"), requestOptions, {
             httpGet("/cards.json" + qs, operationName = info.operation)
         }) { body ->
             json.decodeFromString<List<Card>>(body)
@@ -357,8 +369,9 @@ class CardsService(client: AccountClient) : BaseService(client) {
     /**
      * create operation
      * @param body Request body
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun create(body: CreateCardBody): Card {
+    suspend fun create(body: CreateCardBody, requestOptions: RequestOptions = RequestOptions.Default): Card {
         val info = OperationInfo(
             service = "Cards",
             operation = "CreateCard",
@@ -367,7 +380,7 @@ class CardsService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = null,
         )
-        return request(info, {
+        return request(info, requestOptions, {
             httpPost("/cards.json", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
                 put("title", kotlinx.serialization.json.JsonPrimitive(body.title))
                 put("board_id", kotlinx.serialization.json.JsonPrimitive(body.boardId))
@@ -384,8 +397,9 @@ class CardsService(client: AccountClient) : BaseService(client) {
     /**
      * get operation
      * @param cardNumber The card number
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun get(cardNumber: Long): Card {
+    suspend fun get(cardNumber: Long, requestOptions: RequestOptions = RequestOptions.Default): Card {
         val info = OperationInfo(
             service = "Cards",
             operation = "GetCard",
@@ -394,7 +408,7 @@ class CardsService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = cardNumber,
         )
-        return request(info, {
+        return request(info, requestOptions, {
             httpGet("/cards/${cardNumber}", operationName = info.operation)
         }) { body ->
             json.decodeFromString<Card>(body)
@@ -405,8 +419,9 @@ class CardsService(client: AccountClient) : BaseService(client) {
      * Updates a card. Send at least one of title, description, image or created_at: the controller expects a `card` object, so an empty body is a 400. Moving a card between columns is TriageCard, and between boards MoveCard.
      * @param cardNumber The card number
      * @param body Request body
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun update(cardNumber: Long, body: UpdateCardBody): Card {
+    suspend fun update(cardNumber: Long, body: UpdateCardBody, requestOptions: RequestOptions = RequestOptions.Default): Card {
         val info = OperationInfo(
             service = "Cards",
             operation = "UpdateCard",
@@ -415,7 +430,7 @@ class CardsService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = cardNumber,
         )
-        return request(info, {
+        return request(info, requestOptions, {
             httpPatch("/cards/${cardNumber}", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
                 body.title?.let { put("title", kotlinx.serialization.json.JsonPrimitive(it)) }
                 body.description?.let { put("description", kotlinx.serialization.json.JsonPrimitive(it)) }
@@ -430,8 +445,9 @@ class CardsService(client: AccountClient) : BaseService(client) {
     /**
      * delete operation
      * @param cardNumber The card number
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun delete(cardNumber: Long): Unit {
+    suspend fun delete(cardNumber: Long, requestOptions: RequestOptions = RequestOptions.Default): Unit {
         val info = OperationInfo(
             service = "Cards",
             operation = "DeleteCard",
@@ -440,7 +456,7 @@ class CardsService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = cardNumber,
         )
-        request(info, {
+        request(info, requestOptions, {
             httpDelete("/cards/${cardNumber}", operationName = info.operation)
         }) { Unit }
     }
@@ -449,8 +465,9 @@ class CardsService(client: AccountClient) : BaseService(client) {
      * Assigns the user to the card, or unassigns them if they are already assigned. This is a toggle: calling it again undoes it, and both outcomes return 204, so a retry or a repeat reverses the first call. Check the card first when the outcome matters.
      * @param cardNumber The card number
      * @param body Request body
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun assign(cardNumber: Long, body: AssignCardBody): Unit {
+    suspend fun assign(cardNumber: Long, body: AssignCardBody, requestOptions: RequestOptions = RequestOptions.Default): Unit {
         val info = OperationInfo(
             service = "Cards",
             operation = "AssignCard",
@@ -459,7 +476,7 @@ class CardsService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = cardNumber,
         )
-        request(info, {
+        request(info, requestOptions, {
             httpPost("/cards/${cardNumber}/assignments.json", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
                 put("assignee_id", kotlinx.serialization.json.JsonPrimitive(body.assigneeId))
             }), operationName = info.operation)
@@ -470,8 +487,9 @@ class CardsService(client: AccountClient) : BaseService(client) {
      * move operation
      * @param cardNumber The card number
      * @param body Request body
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun move(cardNumber: Long, body: MoveCardBody): Card {
+    suspend fun move(cardNumber: Long, body: MoveCardBody, requestOptions: RequestOptions = RequestOptions.Default): Card {
         val info = OperationInfo(
             service = "Cards",
             operation = "MoveCard",
@@ -480,7 +498,7 @@ class CardsService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = cardNumber,
         )
-        return request(info, {
+        return request(info, requestOptions, {
             httpPatch("/cards/${cardNumber}/board.json", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
                 put("board_id", kotlinx.serialization.json.JsonPrimitive(body.boardId))
             }), operationName = info.operation)
@@ -492,8 +510,9 @@ class CardsService(client: AccountClient) : BaseService(client) {
     /**
      * close operation
      * @param cardNumber The card number
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun close(cardNumber: Long): Unit {
+    suspend fun close(cardNumber: Long, requestOptions: RequestOptions = RequestOptions.Default): Unit {
         val info = OperationInfo(
             service = "Cards",
             operation = "CloseCard",
@@ -502,7 +521,7 @@ class CardsService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = cardNumber,
         )
-        request(info, {
+        request(info, requestOptions, {
             httpPost("/cards/${cardNumber}/closure.json", operationName = info.operation)
         }) { Unit }
     }
@@ -510,8 +529,9 @@ class CardsService(client: AccountClient) : BaseService(client) {
     /**
      * reopen operation
      * @param cardNumber The card number
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun reopen(cardNumber: Long): Unit {
+    suspend fun reopen(cardNumber: Long, requestOptions: RequestOptions = RequestOptions.Default): Unit {
         val info = OperationInfo(
             service = "Cards",
             operation = "ReopenCard",
@@ -520,7 +540,7 @@ class CardsService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = cardNumber,
         )
-        request(info, {
+        request(info, requestOptions, {
             httpDelete("/cards/${cardNumber}/closure.json", operationName = info.operation)
         }) { Unit }
     }
@@ -528,8 +548,9 @@ class CardsService(client: AccountClient) : BaseService(client) {
     /**
      * gold operation
      * @param cardNumber The card number
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun gold(cardNumber: Long): Unit {
+    suspend fun gold(cardNumber: Long, requestOptions: RequestOptions = RequestOptions.Default): Unit {
         val info = OperationInfo(
             service = "Cards",
             operation = "GoldCard",
@@ -538,7 +559,7 @@ class CardsService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = cardNumber,
         )
-        request(info, {
+        request(info, requestOptions, {
             httpPost("/cards/${cardNumber}/goldness.json", operationName = info.operation)
         }) { Unit }
     }
@@ -546,8 +567,9 @@ class CardsService(client: AccountClient) : BaseService(client) {
     /**
      * ungold operation
      * @param cardNumber The card number
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun ungold(cardNumber: Long): Unit {
+    suspend fun ungold(cardNumber: Long, requestOptions: RequestOptions = RequestOptions.Default): Unit {
         val info = OperationInfo(
             service = "Cards",
             operation = "UngoldCard",
@@ -556,7 +578,7 @@ class CardsService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = cardNumber,
         )
-        request(info, {
+        request(info, requestOptions, {
             httpDelete("/cards/${cardNumber}/goldness.json", operationName = info.operation)
         }) { Unit }
     }
@@ -564,8 +586,9 @@ class CardsService(client: AccountClient) : BaseService(client) {
     /**
      * deleteImage operation
      * @param cardNumber The card number
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun deleteImage(cardNumber: Long): Unit {
+    suspend fun deleteImage(cardNumber: Long, requestOptions: RequestOptions = RequestOptions.Default): Unit {
         val info = OperationInfo(
             service = "Cards",
             operation = "DeleteCardImage",
@@ -574,7 +597,7 @@ class CardsService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = cardNumber,
         )
-        request(info, {
+        request(info, requestOptions, {
             httpDelete("/cards/${cardNumber}/image.json", operationName = info.operation)
         }) { Unit }
     }
@@ -582,8 +605,9 @@ class CardsService(client: AccountClient) : BaseService(client) {
     /**
      * Moves the card to Not Now. Each call records an event, which notifies webhooks and adds a system comment to the card, even when the card's state doesn't change, so it is not safe to retry.
      * @param cardNumber The card number
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun postpone(cardNumber: Long): Unit {
+    suspend fun postpone(cardNumber: Long, requestOptions: RequestOptions = RequestOptions.Default): Unit {
         val info = OperationInfo(
             service = "Cards",
             operation = "PostponeCard",
@@ -592,7 +616,7 @@ class CardsService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = cardNumber,
         )
-        request(info, {
+        request(info, requestOptions, {
             httpPost("/cards/${cardNumber}/not_now.json", operationName = info.operation)
         }) { Unit }
     }
@@ -600,8 +624,9 @@ class CardsService(client: AccountClient) : BaseService(client) {
     /**
      * pin operation
      * @param cardNumber The card number
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun pin(cardNumber: Long): Unit {
+    suspend fun pin(cardNumber: Long, requestOptions: RequestOptions = RequestOptions.Default): Unit {
         val info = OperationInfo(
             service = "Cards",
             operation = "PinCard",
@@ -610,7 +635,7 @@ class CardsService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = cardNumber,
         )
-        request(info, {
+        request(info, requestOptions, {
             httpPost("/cards/${cardNumber}/pin.json", operationName = info.operation)
         }) { Unit }
     }
@@ -618,8 +643,9 @@ class CardsService(client: AccountClient) : BaseService(client) {
     /**
      * Unpins the card for the caller. Unpinning a card the caller hasn't pinned currently fails with a 500 (Card::Pinnable#unpin_by destroys a pin it didn't find), so a retry after a success fails: not idempotent.
      * @param cardNumber The card number
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun unpin(cardNumber: Long): Unit {
+    suspend fun unpin(cardNumber: Long, requestOptions: RequestOptions = RequestOptions.Default): Unit {
         val info = OperationInfo(
             service = "Cards",
             operation = "UnpinCard",
@@ -628,7 +654,7 @@ class CardsService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = cardNumber,
         )
-        request(info, {
+        request(info, requestOptions, {
             httpDelete("/cards/${cardNumber}/pin.json", operationName = info.operation)
         }) { Unit }
     }
@@ -636,8 +662,9 @@ class CardsService(client: AccountClient) : BaseService(client) {
     /**
      * publishCard operation
      * @param cardNumber The card number
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun publishCard(cardNumber: Long): Unit {
+    suspend fun publishCard(cardNumber: Long, requestOptions: RequestOptions = RequestOptions.Default): Unit {
         val info = OperationInfo(
             service = "Cards",
             operation = "PublishCard",
@@ -646,7 +673,7 @@ class CardsService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = cardNumber,
         )
-        request(info, {
+        request(info, requestOptions, {
             httpPost("/cards/${cardNumber}/publish.json", operationName = info.operation)
         }) { Unit }
     }
@@ -654,8 +681,9 @@ class CardsService(client: AccountClient) : BaseService(client) {
     /**
      * Assigns the caller to the card, or unassigns them if they are already assigned. This is a toggle: calling it again undoes it, and both outcomes return 204, so a retry or a repeat reverses the first call. Check the card first when the outcome matters.
      * @param cardNumber The card number
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun selfAssign(cardNumber: Long): Unit {
+    suspend fun selfAssign(cardNumber: Long, requestOptions: RequestOptions = RequestOptions.Default): Unit {
         val info = OperationInfo(
             service = "Cards",
             operation = "SelfAssignCard",
@@ -664,7 +692,7 @@ class CardsService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = cardNumber,
         )
-        request(info, {
+        request(info, requestOptions, {
             httpPost("/cards/${cardNumber}/self_assignment.json", operationName = info.operation)
         }) { Unit }
     }
@@ -673,8 +701,9 @@ class CardsService(client: AccountClient) : BaseService(client) {
      * Tags the card, or untags it if it already has the tag. The tag is created when the account has none with that title. This is a toggle: calling it again undoes it, and both outcomes return 204, so a retry or a repeat reverses the first call. Check the card first when the outcome matters.
      * @param cardNumber The card number
      * @param body Request body
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun tag(cardNumber: Long, body: TagCardBody): Unit {
+    suspend fun tag(cardNumber: Long, body: TagCardBody, requestOptions: RequestOptions = RequestOptions.Default): Unit {
         val info = OperationInfo(
             service = "Cards",
             operation = "TagCard",
@@ -683,7 +712,7 @@ class CardsService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = cardNumber,
         )
-        request(info, {
+        request(info, requestOptions, {
             httpPost("/cards/${cardNumber}/taggings.json", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
                 put("tag_title", kotlinx.serialization.json.JsonPrimitive(body.tagTitle))
             }), operationName = info.operation)
@@ -694,8 +723,9 @@ class CardsService(client: AccountClient) : BaseService(client) {
      * Triages the card into a column of its board. Each call records an event, which notifies webhooks and adds a system comment to the card, even when the card's state doesn't change, so it is not safe to retry.
      * @param cardNumber The card number
      * @param body Request body
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun triage(cardNumber: Long, body: TriageCardBody): Unit {
+    suspend fun triage(cardNumber: Long, body: TriageCardBody, requestOptions: RequestOptions = RequestOptions.Default): Unit {
         val info = OperationInfo(
             service = "Cards",
             operation = "TriageCard",
@@ -704,7 +734,7 @@ class CardsService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = cardNumber,
         )
-        request(info, {
+        request(info, requestOptions, {
             httpPost("/cards/${cardNumber}/triage.json", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
                 put("column_id", kotlinx.serialization.json.JsonPrimitive(body.columnId))
             }), operationName = info.operation)
@@ -714,8 +744,9 @@ class CardsService(client: AccountClient) : BaseService(client) {
     /**
      * Sends the card back to triage (Maybe?). Each call records an event, which notifies webhooks and adds a system comment to the card, even when the card's state doesn't change, so it is not safe to retry.
      * @param cardNumber The card number
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun untriage(cardNumber: Long): Unit {
+    suspend fun untriage(cardNumber: Long, requestOptions: RequestOptions = RequestOptions.Default): Unit {
         val info = OperationInfo(
             service = "Cards",
             operation = "UnTriageCard",
@@ -724,7 +755,7 @@ class CardsService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = cardNumber,
         )
-        request(info, {
+        request(info, requestOptions, {
             httpDelete("/cards/${cardNumber}/triage.json", operationName = info.operation)
         }) { Unit }
     }
@@ -732,8 +763,9 @@ class CardsService(client: AccountClient) : BaseService(client) {
     /**
      * watch operation
      * @param cardNumber The card number
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun watch(cardNumber: Long): Unit {
+    suspend fun watch(cardNumber: Long, requestOptions: RequestOptions = RequestOptions.Default): Unit {
         val info = OperationInfo(
             service = "Cards",
             operation = "WatchCard",
@@ -742,7 +774,7 @@ class CardsService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = cardNumber,
         )
-        request(info, {
+        request(info, requestOptions, {
             httpPost("/cards/${cardNumber}/watch.json", operationName = info.operation)
         }) { Unit }
     }
@@ -750,8 +782,9 @@ class CardsService(client: AccountClient) : BaseService(client) {
     /**
      * unwatch operation
      * @param cardNumber The card number
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun unwatch(cardNumber: Long): Unit {
+    suspend fun unwatch(cardNumber: Long, requestOptions: RequestOptions = RequestOptions.Default): Unit {
         val info = OperationInfo(
             service = "Cards",
             operation = "UnwatchCard",
@@ -760,7 +793,7 @@ class CardsService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = cardNumber,
         )
-        request(info, {
+        request(info, requestOptions, {
             httpDelete("/cards/${cardNumber}/watch.json", operationName = info.operation)
         }) { Unit }
     }
@@ -769,8 +802,9 @@ class CardsService(client: AccountClient) : BaseService(client) {
      * search operation
      * @param q q
      * @param options Optional query parameters and pagination control
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun search(q: String, options: PaginationOptions? = null): ListResult<Card> {
+    suspend fun search(q: String, options: PaginationOptions? = null, requestOptions: RequestOptions = RequestOptions.Default): ListResult<Card> {
         val info = OperationInfo(
             service = "Cards",
             operation = "SearchCards",
@@ -782,7 +816,7 @@ class CardsService(client: AccountClient) : BaseService(client) {
         val qs = buildQueryString(
             "q" to q,
         )
-        return requestPaginated(info, options, {
+        return requestPaginated(info, options, requestOptions, {
             httpGet("/search.json" + qs, operationName = info.operation)
         }) { body ->
             json.decodeFromString<List<Card>>(body)
@@ -804,8 +838,9 @@ class CardsService(client: AccountClient) : BaseService(client) {
      *   an absolute URL on the configured base URL's origin whose path is the one
      *   this call's path parameters build: a continuation saved from another list,
      *   operation or account is refused, not read as this one.
+     * @param requestOptions Per-call options carried to the transport on the request this call makes
      */
-    suspend fun searchPage(q: String? = null, continuation: String? = null): Page<Card> {
+    suspend fun searchPage(q: String? = null, continuation: String? = null, requestOptions: RequestOptions = RequestOptions.Default): Page<Card> {
         val info = OperationInfo(
             service = "Cards",
             operation = "SearchCards",
@@ -817,7 +852,7 @@ class CardsService(client: AccountClient) : BaseService(client) {
         val qs = buildQueryString(
             "q" to q,
         )
-        return requestPage(info, continuation, accountUrl("/search.json"), {
+        return requestPage(info, continuation, accountUrl("/search.json"), requestOptions, {
             if (q == null) {
                 throw FizzyException.Usage("searchPage requires q unless a continuation is given")
             }

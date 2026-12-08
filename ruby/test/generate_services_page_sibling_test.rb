@@ -16,11 +16,11 @@ class GenerateServicesPageSiblingTest < Minitest::Test
       "/{accountId}/gadgets.json" => { "get" => list_op("ListGadgets", paginated: false) }
     )
 
-    assert_includes code, "def list_widgets_page(account_id:, continuation: nil)"
+    assert_includes code, "def list_widgets_page(account_id:, continuation: nil, request_options: nil)"
     assert_includes code, 'with_operation(service: "boards", operation: "ListWidgets", is_mutation: false, ' \
                           "resource_id: account_id) do"
-    assert_includes code, 'read_page("/#{account_id}/widgets.json", continuation: continuation)'
-    assert_includes code, "def list_gadgets(account_id:)"
+    assert_includes code, 'read_page("/#{account_id}/widgets.json", continuation: continuation, request_options: request_options)'
+    assert_includes code, "def list_gadgets(account_id:, request_options: nil)"
     refute_includes code, "list_gadgets_page"
     RubyVM::InstructionSequence.compile(code)
   end
@@ -30,9 +30,9 @@ class GenerateServicesPageSiblingTest < Minitest::Test
     op["parameters"] << { "name" => "tag_ids[]", "in" => "query", "schema" => { "type" => "array" } }
     code = generate("/{accountId}/widgets.json" => { "get" => op })
 
-    assert_includes code, "def list_widgets_page(account_id:, tag_ids: nil, continuation: nil)"
+    assert_includes code, "def list_widgets_page(account_id:, tag_ids: nil, continuation: nil, request_options: nil)"
     assert_includes code, "params = compact_params(tag_ids: tag_ids)"
-    assert_includes code, 'read_page("/#{account_id}/widgets.json", params: params, continuation: continuation)'
+    assert_includes code, 'read_page("/#{account_id}/widgets.json", params: params, continuation: continuation, request_options: request_options)'
   end
 
   def test_sibling_makes_required_query_params_optional_and_checks_them_without_a_continuation
@@ -41,8 +41,8 @@ class GenerateServicesPageSiblingTest < Minitest::Test
     op["parameters"] << { "name" => "tag_ids[]", "in" => "query", "schema" => { "type" => "array" } }
     code = generate("/{accountId}/widgets.json" => { "get" => op })
 
-    assert_includes code, "def search_widgets(account_id:, q:, tag_ids: nil)"
-    assert_includes code, "def search_widgets_page(account_id:, q: nil, tag_ids: nil, continuation: nil)"
+    assert_includes code, "def search_widgets(account_id:, q:, tag_ids: nil, request_options: nil)"
+    assert_includes code, "def search_widgets_page(account_id:, q: nil, tag_ids: nil, continuation: nil, request_options: nil)"
     assert_includes code, "require_first_page_params!(continuation, q: q)"
     assert_includes code, "# @param q [String, nil] q (required without a continuation; ignored with one)"
     assert_equal 1, code.scan("require_first_page_params!").length

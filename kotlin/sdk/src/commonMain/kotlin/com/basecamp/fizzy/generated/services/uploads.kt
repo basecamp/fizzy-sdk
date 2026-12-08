@@ -15,8 +15,9 @@ class UploadsService(client: AccountClient) : BaseService(client) {
     /**
      * createDirect operation
      * @param body Request body
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun createDirect(body: CreateDirectUploadBody): DirectUpload {
+    suspend fun createDirect(body: CreateDirectUploadBody, requestOptions: RequestOptions = RequestOptions.Default): DirectUpload {
         val info = OperationInfo(
             service = "Uploads",
             operation = "CreateDirectUpload",
@@ -25,7 +26,7 @@ class UploadsService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = null,
         )
-        return request(info, {
+        return request(info, requestOptions, {
             httpPost("/rails/active_storage/direct_uploads", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
                 put("filename", kotlinx.serialization.json.JsonPrimitive(body.filename))
                 put("content_type", kotlinx.serialization.json.JsonPrimitive(body.contentType))

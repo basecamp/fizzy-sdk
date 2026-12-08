@@ -217,10 +217,21 @@ func evaluateAssertions(
             guard let expected = assertion.expected?.stringValue else {
                 return .fail("\(assertion.type) assertion missing expected value")
             }
-            guard let last = captured.last else {
-                return .fail("\(assertion.type) \(headerName): no requests recorded")
+            // The request at `index` when the fixture names one (a retry, a
+            // walk's later page); otherwise the last request, as before.
+            let recorded: CapturedRequest
+            if let index = assertion.index {
+                guard index >= 0, index < captured.count else {
+                    return .fail("\(assertion.type) \(headerName): no request at index \(index) (\(captured.count) recorded)")
+                }
+                recorded = captured[index]
+            } else {
+                guard let last = captured.last else {
+                    return .fail("\(assertion.type) \(headerName): no requests recorded")
+                }
+                recorded = last
             }
-            let actual = last.header(headerName)
+            let actual = recorded.header(headerName)
             // Content-Type may carry a charset parameter.
             let matches: Bool = if headerName.lowercased() == "content-type" {
                 actual?.lowercased().hasPrefix(expected.lowercased()) ?? false

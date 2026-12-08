@@ -160,72 +160,79 @@ public struct SearchCardOptions: Sendable {
 
 
 public final class CardsService: BaseService, @unchecked Sendable {
-    public func assign(accountId: String, cardNumber: Int, req: AssignCardRequest) async throws {
+    public func assign(accountId: String, cardNumber: Int, req: AssignCardRequest, requestOptions: RequestOptions = .init()) async throws {
         try await requestVoid(
             OperationInfo(service: "Cards", operation: "AssignCard", resourceType: "card", isMutation: true),
             method: "POST",
             path: "/\(accountId)/cards/\(cardNumber)/assignments.json",
             body: req,
-            retryConfig: Metadata.retryConfig(for: "AssignCard")
+            retryConfig: Metadata.retryConfig(for: "AssignCard"),
+            requestOptions: requestOptions
         )
     }
 
-    public func close(accountId: String, cardNumber: Int) async throws {
+    public func close(accountId: String, cardNumber: Int, requestOptions: RequestOptions = .init()) async throws {
         try await requestVoid(
             OperationInfo(service: "Cards", operation: "CloseCard", resourceType: "card", isMutation: true),
             method: "POST",
             path: "/\(accountId)/cards/\(cardNumber)/closure.json",
-            retryConfig: Metadata.retryConfig(for: "CloseCard")
+            retryConfig: Metadata.retryConfig(for: "CloseCard"),
+            requestOptions: requestOptions
         )
     }
 
-    public func create(accountId: String, req: CreateCardRequest) async throws -> Card {
+    public func create(accountId: String, req: CreateCardRequest, requestOptions: RequestOptions = .init()) async throws -> Card {
         return try await request(
             OperationInfo(service: "Cards", operation: "CreateCard", resourceType: "card", isMutation: true),
             method: "POST",
             path: "/\(accountId)/cards.json",
             body: req,
-            retryConfig: Metadata.retryConfig(for: "CreateCard")
+            retryConfig: Metadata.retryConfig(for: "CreateCard"),
+            requestOptions: requestOptions
         )
     }
 
-    public func delete(accountId: String, cardNumber: Int) async throws {
+    public func delete(accountId: String, cardNumber: Int, requestOptions: RequestOptions = .init()) async throws {
         try await requestVoid(
             OperationInfo(service: "Cards", operation: "DeleteCard", resourceType: "card", isMutation: true),
             method: "DELETE",
             path: "/\(accountId)/cards/\(cardNumber)",
-            retryConfig: Metadata.retryConfig(for: "DeleteCard")
+            retryConfig: Metadata.retryConfig(for: "DeleteCard"),
+            requestOptions: requestOptions
         )
     }
 
-    public func deleteImage(accountId: String, cardNumber: Int) async throws {
+    public func deleteImage(accountId: String, cardNumber: Int, requestOptions: RequestOptions = .init()) async throws {
         try await requestVoid(
             OperationInfo(service: "Cards", operation: "DeleteCardImage", resourceType: "card_image", isMutation: true),
             method: "DELETE",
             path: "/\(accountId)/cards/\(cardNumber)/image.json",
-            retryConfig: Metadata.retryConfig(for: "DeleteCardImage")
+            retryConfig: Metadata.retryConfig(for: "DeleteCardImage"),
+            requestOptions: requestOptions
         )
     }
 
-    public func get(accountId: String, cardNumber: Int) async throws -> Card {
+    public func get(accountId: String, cardNumber: Int, requestOptions: RequestOptions = .init()) async throws -> Card {
         return try await request(
             OperationInfo(service: "Cards", operation: "GetCard", resourceType: "card", isMutation: false),
             method: "GET",
             path: "/\(accountId)/cards/\(cardNumber)",
-            retryConfig: Metadata.retryConfig(for: "GetCard")
+            retryConfig: Metadata.retryConfig(for: "GetCard"),
+            requestOptions: requestOptions
         )
     }
 
-    public func gold(accountId: String, cardNumber: Int) async throws {
+    public func gold(accountId: String, cardNumber: Int, requestOptions: RequestOptions = .init()) async throws {
         try await requestVoid(
             OperationInfo(service: "Cards", operation: "GoldCard", resourceType: "card", isMutation: true),
             method: "POST",
             path: "/\(accountId)/cards/\(cardNumber)/goldness.json",
-            retryConfig: Metadata.retryConfig(for: "GoldCard")
+            retryConfig: Metadata.retryConfig(for: "GoldCard"),
+            requestOptions: requestOptions
         )
     }
 
-    public func listActivities(accountId: String, options: ListActivitiesCardOptions? = nil) async throws -> ListResult<Activity> {
+    public func listActivities(accountId: String, options: ListActivitiesCardOptions? = nil, requestOptions: RequestOptions = .init()) async throws -> ListResult<Activity> {
         var queryItems: [URLQueryItem] = []
         if let creatorIds = options?.creatorIds {
             for value in creatorIds {
@@ -242,7 +249,8 @@ public final class CardsService: BaseService, @unchecked Sendable {
             path: "/\(accountId)/activities.json",
             queryItems: queryItems.isEmpty ? nil : queryItems,
             paginationOpts: options.flatMap { PaginationOptions(maxItems: $0.maxItems) },
-            retryConfig: Metadata.retryConfig(for: "ListActivities")
+            retryConfig: Metadata.retryConfig(for: "ListActivities"),
+            requestOptions: requestOptions
         )
     }
 
@@ -256,7 +264,7 @@ public final class CardsService: BaseService, @unchecked Sendable {
     /// the one these path parameters build, or that is not an absolute URL on
     /// the configured base URL's origin, fails with `FizzyError.usage` before
     /// any request is sent.
-    public func listActivitiesPage(accountId: String, options: ListActivitiesPageCardOptions? = nil, continuation: String? = nil) async throws -> Page<Activity> {
+    public func listActivitiesPage(accountId: String, options: ListActivitiesPageCardOptions? = nil, continuation: String? = nil, requestOptions: RequestOptions = .init()) async throws -> Page<Activity> {
         var queryItems: [URLQueryItem] = []
         if let creatorIds = options?.creatorIds {
             for value in creatorIds {
@@ -273,11 +281,12 @@ public final class CardsService: BaseService, @unchecked Sendable {
             path: "/\(accountId)/activities.json",
             queryItems: queryItems.isEmpty ? nil : queryItems,
             continuation: continuation,
-            retryConfig: Metadata.retryConfig(for: "ListActivities")
+            retryConfig: Metadata.retryConfig(for: "ListActivities"),
+            requestOptions: requestOptions
         )
     }
 
-    public func list(accountId: String, options: ListCardOptions? = nil) async throws -> ListResult<Card> {
+    public func list(accountId: String, options: ListCardOptions? = nil, requestOptions: RequestOptions = .init()) async throws -> ListResult<Card> {
         var queryItems: [URLQueryItem] = []
         if let boardIds = options?.boardIds {
             for value in boardIds {
@@ -339,7 +348,8 @@ public final class CardsService: BaseService, @unchecked Sendable {
             path: "/\(accountId)/cards.json",
             queryItems: queryItems.isEmpty ? nil : queryItems,
             paginationOpts: options.flatMap { PaginationOptions(maxItems: $0.maxItems) },
-            retryConfig: Metadata.retryConfig(for: "ListCards")
+            retryConfig: Metadata.retryConfig(for: "ListCards"),
+            requestOptions: requestOptions
         )
     }
 
@@ -353,7 +363,7 @@ public final class CardsService: BaseService, @unchecked Sendable {
     /// the one these path parameters build, or that is not an absolute URL on
     /// the configured base URL's origin, fails with `FizzyError.usage` before
     /// any request is sent.
-    public func listPage(accountId: String, options: ListPageCardOptions? = nil, continuation: String? = nil) async throws -> Page<Card> {
+    public func listPage(accountId: String, options: ListPageCardOptions? = nil, continuation: String? = nil, requestOptions: RequestOptions = .init()) async throws -> Page<Card> {
         var queryItems: [URLQueryItem] = []
         if let boardIds = options?.boardIds {
             for value in boardIds {
@@ -415,16 +425,18 @@ public final class CardsService: BaseService, @unchecked Sendable {
             path: "/\(accountId)/cards.json",
             queryItems: queryItems.isEmpty ? nil : queryItems,
             continuation: continuation,
-            retryConfig: Metadata.retryConfig(for: "ListCards")
+            retryConfig: Metadata.retryConfig(for: "ListCards"),
+            requestOptions: requestOptions
         )
     }
 
-    public func listClosedCards(accountId: String, boardId: String, options: ListClosedCardsCardOptions? = nil) async throws -> ListResult<Card> {
+    public func listClosedCards(accountId: String, boardId: String, options: ListClosedCardsCardOptions? = nil, requestOptions: RequestOptions = .init()) async throws -> ListResult<Card> {
         return try await requestPaginated(
             OperationInfo(service: "Cards", operation: "ListClosedCards", resourceType: "closed_card", isMutation: false),
             path: "/\(accountId)/boards/\(boardId)/columns/closed.json",
             paginationOpts: options.flatMap { PaginationOptions(maxItems: $0.maxItems) },
-            retryConfig: Metadata.retryConfig(for: "ListClosedCards")
+            retryConfig: Metadata.retryConfig(for: "ListClosedCards"),
+            requestOptions: requestOptions
         )
     }
 
@@ -438,21 +450,23 @@ public final class CardsService: BaseService, @unchecked Sendable {
     /// the one these path parameters build, or that is not an absolute URL on
     /// the configured base URL's origin, fails with `FizzyError.usage` before
     /// any request is sent.
-    public func listClosedCardsPage(accountId: String, boardId: String, continuation: String? = nil) async throws -> Page<Card> {
+    public func listClosedCardsPage(accountId: String, boardId: String, continuation: String? = nil, requestOptions: RequestOptions = .init()) async throws -> Page<Card> {
         return try await requestPage(
             OperationInfo(service: "Cards", operation: "ListClosedCards", resourceType: "closed_card", isMutation: false),
             path: "/\(accountId)/boards/\(boardId)/columns/closed.json",
             continuation: continuation,
-            retryConfig: Metadata.retryConfig(for: "ListClosedCards")
+            retryConfig: Metadata.retryConfig(for: "ListClosedCards"),
+            requestOptions: requestOptions
         )
     }
 
-    public func listColumnCards(accountId: String, boardId: String, columnId: String, options: ListColumnCardsCardOptions? = nil) async throws -> ListResult<Card> {
+    public func listColumnCards(accountId: String, boardId: String, columnId: String, options: ListColumnCardsCardOptions? = nil, requestOptions: RequestOptions = .init()) async throws -> ListResult<Card> {
         return try await requestPaginated(
             OperationInfo(service: "Cards", operation: "ListColumnCards", resourceType: "column_card", isMutation: false),
             path: "/\(accountId)/boards/\(boardId)/columns/\(columnId)/cards.json",
             paginationOpts: options.flatMap { PaginationOptions(maxItems: $0.maxItems) },
-            retryConfig: Metadata.retryConfig(for: "ListColumnCards")
+            retryConfig: Metadata.retryConfig(for: "ListColumnCards"),
+            requestOptions: requestOptions
         )
     }
 
@@ -466,21 +480,23 @@ public final class CardsService: BaseService, @unchecked Sendable {
     /// the one these path parameters build, or that is not an absolute URL on
     /// the configured base URL's origin, fails with `FizzyError.usage` before
     /// any request is sent.
-    public func listColumnCardsPage(accountId: String, boardId: String, columnId: String, continuation: String? = nil) async throws -> Page<Card> {
+    public func listColumnCardsPage(accountId: String, boardId: String, columnId: String, continuation: String? = nil, requestOptions: RequestOptions = .init()) async throws -> Page<Card> {
         return try await requestPage(
             OperationInfo(service: "Cards", operation: "ListColumnCards", resourceType: "column_card", isMutation: false),
             path: "/\(accountId)/boards/\(boardId)/columns/\(columnId)/cards.json",
             continuation: continuation,
-            retryConfig: Metadata.retryConfig(for: "ListColumnCards")
+            retryConfig: Metadata.retryConfig(for: "ListColumnCards"),
+            requestOptions: requestOptions
         )
     }
 
-    public func listPostponedCards(accountId: String, boardId: String, options: ListPostponedCardsCardOptions? = nil) async throws -> ListResult<Card> {
+    public func listPostponedCards(accountId: String, boardId: String, options: ListPostponedCardsCardOptions? = nil, requestOptions: RequestOptions = .init()) async throws -> ListResult<Card> {
         return try await requestPaginated(
             OperationInfo(service: "Cards", operation: "ListPostponedCards", resourceType: "postponed_card", isMutation: false),
             path: "/\(accountId)/boards/\(boardId)/columns/not_now.json",
             paginationOpts: options.flatMap { PaginationOptions(maxItems: $0.maxItems) },
-            retryConfig: Metadata.retryConfig(for: "ListPostponedCards")
+            retryConfig: Metadata.retryConfig(for: "ListPostponedCards"),
+            requestOptions: requestOptions
         )
     }
 
@@ -494,21 +510,23 @@ public final class CardsService: BaseService, @unchecked Sendable {
     /// the one these path parameters build, or that is not an absolute URL on
     /// the configured base URL's origin, fails with `FizzyError.usage` before
     /// any request is sent.
-    public func listPostponedCardsPage(accountId: String, boardId: String, continuation: String? = nil) async throws -> Page<Card> {
+    public func listPostponedCardsPage(accountId: String, boardId: String, continuation: String? = nil, requestOptions: RequestOptions = .init()) async throws -> Page<Card> {
         return try await requestPage(
             OperationInfo(service: "Cards", operation: "ListPostponedCards", resourceType: "postponed_card", isMutation: false),
             path: "/\(accountId)/boards/\(boardId)/columns/not_now.json",
             continuation: continuation,
-            retryConfig: Metadata.retryConfig(for: "ListPostponedCards")
+            retryConfig: Metadata.retryConfig(for: "ListPostponedCards"),
+            requestOptions: requestOptions
         )
     }
 
-    public func listStreamCards(accountId: String, boardId: String, options: ListStreamCardsCardOptions? = nil) async throws -> ListResult<Card> {
+    public func listStreamCards(accountId: String, boardId: String, options: ListStreamCardsCardOptions? = nil, requestOptions: RequestOptions = .init()) async throws -> ListResult<Card> {
         return try await requestPaginated(
             OperationInfo(service: "Cards", operation: "ListStreamCards", resourceType: "stream_card", isMutation: false),
             path: "/\(accountId)/boards/\(boardId)/columns/stream.json",
             paginationOpts: options.flatMap { PaginationOptions(maxItems: $0.maxItems) },
-            retryConfig: Metadata.retryConfig(for: "ListStreamCards")
+            retryConfig: Metadata.retryConfig(for: "ListStreamCards"),
+            requestOptions: requestOptions
         )
     }
 
@@ -522,62 +540,68 @@ public final class CardsService: BaseService, @unchecked Sendable {
     /// the one these path parameters build, or that is not an absolute URL on
     /// the configured base URL's origin, fails with `FizzyError.usage` before
     /// any request is sent.
-    public func listStreamCardsPage(accountId: String, boardId: String, continuation: String? = nil) async throws -> Page<Card> {
+    public func listStreamCardsPage(accountId: String, boardId: String, continuation: String? = nil, requestOptions: RequestOptions = .init()) async throws -> Page<Card> {
         return try await requestPage(
             OperationInfo(service: "Cards", operation: "ListStreamCards", resourceType: "stream_card", isMutation: false),
             path: "/\(accountId)/boards/\(boardId)/columns/stream.json",
             continuation: continuation,
-            retryConfig: Metadata.retryConfig(for: "ListStreamCards")
+            retryConfig: Metadata.retryConfig(for: "ListStreamCards"),
+            requestOptions: requestOptions
         )
     }
 
-    public func move(accountId: String, cardNumber: Int, req: MoveCardRequest) async throws -> Card {
+    public func move(accountId: String, cardNumber: Int, req: MoveCardRequest, requestOptions: RequestOptions = .init()) async throws -> Card {
         return try await request(
             OperationInfo(service: "Cards", operation: "MoveCard", resourceType: "card", isMutation: true),
             method: "PATCH",
             path: "/\(accountId)/cards/\(cardNumber)/board.json",
             body: req,
-            retryConfig: Metadata.retryConfig(for: "MoveCard")
+            retryConfig: Metadata.retryConfig(for: "MoveCard"),
+            requestOptions: requestOptions
         )
     }
 
-    public func pin(accountId: String, cardNumber: Int) async throws {
+    public func pin(accountId: String, cardNumber: Int, requestOptions: RequestOptions = .init()) async throws {
         try await requestVoid(
             OperationInfo(service: "Cards", operation: "PinCard", resourceType: "card", isMutation: true),
             method: "POST",
             path: "/\(accountId)/cards/\(cardNumber)/pin.json",
-            retryConfig: Metadata.retryConfig(for: "PinCard")
+            retryConfig: Metadata.retryConfig(for: "PinCard"),
+            requestOptions: requestOptions
         )
     }
 
-    public func postpone(accountId: String, cardNumber: Int) async throws {
+    public func postpone(accountId: String, cardNumber: Int, requestOptions: RequestOptions = .init()) async throws {
         try await requestVoid(
             OperationInfo(service: "Cards", operation: "PostponeCard", resourceType: "card", isMutation: true),
             method: "POST",
             path: "/\(accountId)/cards/\(cardNumber)/not_now.json",
-            retryConfig: Metadata.retryConfig(for: "PostponeCard")
+            retryConfig: Metadata.retryConfig(for: "PostponeCard"),
+            requestOptions: requestOptions
         )
     }
 
-    public func publishCard(accountId: String, cardNumber: Int) async throws {
+    public func publishCard(accountId: String, cardNumber: Int, requestOptions: RequestOptions = .init()) async throws {
         try await requestVoid(
             OperationInfo(service: "Cards", operation: "PublishCard", resourceType: "resource", isMutation: true),
             method: "POST",
             path: "/\(accountId)/cards/\(cardNumber)/publish.json",
-            retryConfig: Metadata.retryConfig(for: "PublishCard")
+            retryConfig: Metadata.retryConfig(for: "PublishCard"),
+            requestOptions: requestOptions
         )
     }
 
-    public func reopen(accountId: String, cardNumber: Int) async throws {
+    public func reopen(accountId: String, cardNumber: Int, requestOptions: RequestOptions = .init()) async throws {
         try await requestVoid(
             OperationInfo(service: "Cards", operation: "ReopenCard", resourceType: "card", isMutation: true),
             method: "DELETE",
             path: "/\(accountId)/cards/\(cardNumber)/closure.json",
-            retryConfig: Metadata.retryConfig(for: "ReopenCard")
+            retryConfig: Metadata.retryConfig(for: "ReopenCard"),
+            requestOptions: requestOptions
         )
     }
 
-    public func search(accountId: String, q: String, options: SearchCardOptions? = nil) async throws -> ListResult<Card> {
+    public func search(accountId: String, q: String, options: SearchCardOptions? = nil, requestOptions: RequestOptions = .init()) async throws -> ListResult<Card> {
         var queryItems: [URLQueryItem] = []
         queryItems.append(URLQueryItem(name: "q", value: q))
         return try await requestPaginated(
@@ -585,7 +609,8 @@ public final class CardsService: BaseService, @unchecked Sendable {
             path: "/\(accountId)/search.json",
             queryItems: queryItems.isEmpty ? nil : queryItems,
             paginationOpts: options.flatMap { PaginationOptions(maxItems: $0.maxItems) },
-            retryConfig: Metadata.retryConfig(for: "SearchCards")
+            retryConfig: Metadata.retryConfig(for: "SearchCards"),
+            requestOptions: requestOptions
         )
     }
 
@@ -602,7 +627,7 @@ public final class CardsService: BaseService, @unchecked Sendable {
     /// the one these path parameters build, or that is not an absolute URL on
     /// the configured base URL's origin, fails with `FizzyError.usage` before
     /// any request is sent.
-    public func searchPage(accountId: String, q: String? = nil, continuation: String? = nil) async throws -> Page<Card> {
+    public func searchPage(accountId: String, q: String? = nil, continuation: String? = nil, requestOptions: RequestOptions = .init()) async throws -> Page<Card> {
         var queryItems: [URLQueryItem] = []
         if let q {
             queryItems.append(URLQueryItem(name: "q", value: q))
@@ -613,91 +638,101 @@ public final class CardsService: BaseService, @unchecked Sendable {
             queryItems: queryItems.isEmpty ? nil : queryItems,
             requiredQueryParams: ["q"],
             continuation: continuation,
-            retryConfig: Metadata.retryConfig(for: "SearchCards")
+            retryConfig: Metadata.retryConfig(for: "SearchCards"),
+            requestOptions: requestOptions
         )
     }
 
-    public func selfAssign(accountId: String, cardNumber: Int) async throws {
+    public func selfAssign(accountId: String, cardNumber: Int, requestOptions: RequestOptions = .init()) async throws {
         try await requestVoid(
             OperationInfo(service: "Cards", operation: "SelfAssignCard", resourceType: "card", isMutation: true),
             method: "POST",
             path: "/\(accountId)/cards/\(cardNumber)/self_assignment.json",
-            retryConfig: Metadata.retryConfig(for: "SelfAssignCard")
+            retryConfig: Metadata.retryConfig(for: "SelfAssignCard"),
+            requestOptions: requestOptions
         )
     }
 
-    public func tag(accountId: String, cardNumber: Int, req: TagCardRequest) async throws {
+    public func tag(accountId: String, cardNumber: Int, req: TagCardRequest, requestOptions: RequestOptions = .init()) async throws {
         try await requestVoid(
             OperationInfo(service: "Cards", operation: "TagCard", resourceType: "card", isMutation: true),
             method: "POST",
             path: "/\(accountId)/cards/\(cardNumber)/taggings.json",
             body: req,
-            retryConfig: Metadata.retryConfig(for: "TagCard")
+            retryConfig: Metadata.retryConfig(for: "TagCard"),
+            requestOptions: requestOptions
         )
     }
 
-    public func triage(accountId: String, cardNumber: Int, req: TriageCardRequest) async throws {
+    public func triage(accountId: String, cardNumber: Int, req: TriageCardRequest, requestOptions: RequestOptions = .init()) async throws {
         try await requestVoid(
             OperationInfo(service: "Cards", operation: "TriageCard", resourceType: "card", isMutation: true),
             method: "POST",
             path: "/\(accountId)/cards/\(cardNumber)/triage.json",
             body: req,
-            retryConfig: Metadata.retryConfig(for: "TriageCard")
+            retryConfig: Metadata.retryConfig(for: "TriageCard"),
+            requestOptions: requestOptions
         )
     }
 
-    public func untriage(accountId: String, cardNumber: Int) async throws {
+    public func untriage(accountId: String, cardNumber: Int, requestOptions: RequestOptions = .init()) async throws {
         try await requestVoid(
             OperationInfo(service: "Cards", operation: "UnTriageCard", resourceType: "resource", isMutation: true),
             method: "DELETE",
             path: "/\(accountId)/cards/\(cardNumber)/triage.json",
-            retryConfig: Metadata.retryConfig(for: "UnTriageCard")
+            retryConfig: Metadata.retryConfig(for: "UnTriageCard"),
+            requestOptions: requestOptions
         )
     }
 
-    public func ungold(accountId: String, cardNumber: Int) async throws {
+    public func ungold(accountId: String, cardNumber: Int, requestOptions: RequestOptions = .init()) async throws {
         try await requestVoid(
             OperationInfo(service: "Cards", operation: "UngoldCard", resourceType: "resource", isMutation: true),
             method: "DELETE",
             path: "/\(accountId)/cards/\(cardNumber)/goldness.json",
-            retryConfig: Metadata.retryConfig(for: "UngoldCard")
+            retryConfig: Metadata.retryConfig(for: "UngoldCard"),
+            requestOptions: requestOptions
         )
     }
 
-    public func unpin(accountId: String, cardNumber: Int) async throws {
+    public func unpin(accountId: String, cardNumber: Int, requestOptions: RequestOptions = .init()) async throws {
         try await requestVoid(
             OperationInfo(service: "Cards", operation: "UnpinCard", resourceType: "card", isMutation: true),
             method: "DELETE",
             path: "/\(accountId)/cards/\(cardNumber)/pin.json",
-            retryConfig: Metadata.retryConfig(for: "UnpinCard")
+            retryConfig: Metadata.retryConfig(for: "UnpinCard"),
+            requestOptions: requestOptions
         )
     }
 
-    public func unwatch(accountId: String, cardNumber: Int) async throws {
+    public func unwatch(accountId: String, cardNumber: Int, requestOptions: RequestOptions = .init()) async throws {
         try await requestVoid(
             OperationInfo(service: "Cards", operation: "UnwatchCard", resourceType: "card", isMutation: true),
             method: "DELETE",
             path: "/\(accountId)/cards/\(cardNumber)/watch.json",
-            retryConfig: Metadata.retryConfig(for: "UnwatchCard")
+            retryConfig: Metadata.retryConfig(for: "UnwatchCard"),
+            requestOptions: requestOptions
         )
     }
 
-    public func update(accountId: String, cardNumber: Int, req: UpdateCardRequest) async throws -> Card {
+    public func update(accountId: String, cardNumber: Int, req: UpdateCardRequest, requestOptions: RequestOptions = .init()) async throws -> Card {
         return try await request(
             OperationInfo(service: "Cards", operation: "UpdateCard", resourceType: "card", isMutation: true),
             method: "PATCH",
             path: "/\(accountId)/cards/\(cardNumber)",
             body: req,
-            retryConfig: Metadata.retryConfig(for: "UpdateCard")
+            retryConfig: Metadata.retryConfig(for: "UpdateCard"),
+            requestOptions: requestOptions
         )
     }
 
-    public func watch(accountId: String, cardNumber: Int) async throws {
+    public func watch(accountId: String, cardNumber: Int, requestOptions: RequestOptions = .init()) async throws {
         try await requestVoid(
             OperationInfo(service: "Cards", operation: "WatchCard", resourceType: "card", isMutation: true),
             method: "POST",
             path: "/\(accountId)/cards/\(cardNumber)/watch.json",
-            retryConfig: Metadata.retryConfig(for: "WatchCard")
+            retryConfig: Metadata.retryConfig(for: "WatchCard"),
+            requestOptions: requestOptions
         )
     }
 }

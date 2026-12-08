@@ -12,6 +12,24 @@ public protocol Transport: Sendable {
     /// - Parameter request: The URL request to execute.
     /// - Returns: A tuple of the response data and URL response.
     func data(for request: URLRequest) async throws -> (Data, URLResponse)
+
+    /// Loads data for the given request, with the call's per-call
+    /// ``RequestOptions``: the values the caller attached, unread by the SDK.
+    /// Called on every request an operation sends — each retry attempt and
+    /// every page of a walk. The default forwards to `data(for:)`, so a
+    /// transport that has no use for options needs nothing new.
+    ///
+    /// - Parameters:
+    ///   - request: The request, already carrying the caller's headers and
+    ///     after `RequestOptions/configure` ran.
+    ///   - requestOptions: The call's options, values untouched.
+    func data(for request: URLRequest, requestOptions: RequestOptions) async throws -> (Data, URLResponse)
+}
+
+extension Transport {
+    public func data(for request: URLRequest, requestOptions: RequestOptions) async throws -> (Data, URLResponse) {
+        try await data(for: request)
+    }
 }
 
 /// Production transport that delegates to `URLSession`.
@@ -23,6 +41,25 @@ public struct URLSessionTransport: Transport, Sendable {
     }
 
     public func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+        try await data(for: request, requestOptions: RequestOptions())
+    }
+
+    /// Loads an API request, following a redirect only while it stays on the
+    /// request's origin, and sending each followed hop as the SDK sends the first:
+    /// rebuilt from the SDK's request (its credential, body and every other
+    /// property; a 303's GET goes without the body), then the caller's
+    /// ``RequestOptions/headers``, then ``RequestOptions/configure`` with its
+    /// origin and method checks. A `configure` that signs or derives a header
+    /// from the URL so signs each hop's own URL. A hop `configure` moves off its
+    /// origin or method is not followed, and its `usage` error is thrown.
+    public func data(for request: URLRequest, requestOptions: RequestOptions) async throws -> (Data, URLResponse) {
+        let delegate = SameOriginRedirectDelegate(requestOptions: requestOptions)
+        let result = try await load(request, delegate: delegate)
+        if let refusal = delegate.refusal { throw refusal }
+        return result
+    }
+
+    private func load(_ request: URLRequest, delegate: SameOriginRedirectDelegate) async throws -> (Data, URLResponse) {
         // A task-level delegate refuses a redirect that leaves the request's origin, or
         // carries userinfo, so the redirect response comes back as the answer and
         // HTTPClient refuses it. URLSession would otherwise follow it stripping only
@@ -48,14 +85,14 @@ public struct URLSessionTransport: Transport, Sendable {
                         continuation.resume(throwing: URLError(.badServerResponse))
                     }
                 }
-                task.delegate = SameOriginRedirectDelegate()
+                task.delegate = delegate
                 pending.resume(task)
             }
         } onCancel: {
             pending.cancel()
         }
         #else
-        return try await session.data(for: request, delegate: SameOriginRedirectDelegate())
+        return try await session.data(for: request, delegate: delegate)
         #endif
     }
 }
@@ -88,8 +125,26 @@ private final class PendingTask: @unchecked Sendable {
 #endif
 
 /// Follows a redirect only while it stays on the origin of the task's first request
-/// and carries no userinfo.
+/// and carries no userinfo, applying the call's request options to each hop it follows.
 private final class SameOriginRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    private let requestOptions: RequestOptions
+    private let lock = NSLock()
+    // Guarded by `lock`: the callback runs on the session's delegate queue.
+    private var storedRefusal: (any Error)?
+    // Guarded by `lock`: the SDK's request the next hop is rebuilt from,
+    // advanced on each hop followed, so every hop of a chain starts from the
+    // SDK's request, never from what the caller's headers or `configure` made
+    // of the hop before.
+    private var base: URLRequest?
+
+    init(requestOptions: RequestOptions) {
+        self.requestOptions = requestOptions
+        self.base = requestOptions.redirectBase
+    }
+
+    /// Why a hop was not followed, when `configure` refused it.
+    var refusal: (any Error)? { lock.withLock { storedRefusal } }
+
     func urlSession(
         _ session: URLSession,
         task: URLSessionTask,
@@ -104,6 +159,22 @@ private final class SameOriginRedirectDelegate: NSObject, URLSessionTaskDelegate
         } else {
             false
         }
-        completionHandler(follows ? request : nil)
+        // The origin checks come first, so `configure` never sees a URL off the origin.
+        guard follows else {
+            completionHandler(nil)
+            return
+        }
+        let hop: URLRequest?
+        do {
+            hop = try lock.withLock {
+                let (next, nextBase) = try requestOptions.redirectHop(request, from: base)
+                base = nextBase
+                return next
+            }
+        } catch {
+            lock.withLock { storedRefusal = error }
+            hop = nil
+        }
+        completionHandler(hop)
     }
 }

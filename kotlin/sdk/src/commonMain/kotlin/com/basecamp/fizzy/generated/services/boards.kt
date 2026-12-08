@@ -15,8 +15,9 @@ class BoardsService(client: AccountClient) : BaseService(client) {
     /**
      * list operation
      * @param options Optional query parameters and pagination control
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun list(options: PaginationOptions? = null): ListResult<Board> {
+    suspend fun list(options: PaginationOptions? = null, requestOptions: RequestOptions = RequestOptions.Default): ListResult<Board> {
         val info = OperationInfo(
             service = "Boards",
             operation = "ListBoards",
@@ -25,7 +26,7 @@ class BoardsService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = null,
         )
-        return requestPaginated(info, options, {
+        return requestPaginated(info, options, requestOptions, {
             httpGet("/boards.json", operationName = info.operation)
         }) { body ->
             json.decodeFromString<List<Board>>(body)
@@ -43,8 +44,9 @@ class BoardsService(client: AccountClient) : BaseService(client) {
      *   an absolute URL on the configured base URL's origin whose path is the one
      *   this call's path parameters build: a continuation saved from another list,
      *   operation or account is refused, not read as this one.
+     * @param requestOptions Per-call options carried to the transport on the request this call makes
      */
-    suspend fun listPage(continuation: String? = null): Page<Board> {
+    suspend fun listPage(continuation: String? = null, requestOptions: RequestOptions = RequestOptions.Default): Page<Board> {
         val info = OperationInfo(
             service = "Boards",
             operation = "ListBoards",
@@ -53,7 +55,7 @@ class BoardsService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = null,
         )
-        return requestPage(info, continuation, accountUrl("/boards.json"), {
+        return requestPage(info, continuation, accountUrl("/boards.json"), requestOptions, {
             httpGet("/boards.json", operationName = info.operation)
         }) { body ->
             json.decodeFromString<List<Board>>(body)
@@ -63,8 +65,9 @@ class BoardsService(client: AccountClient) : BaseService(client) {
     /**
      * create operation
      * @param body Request body
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun create(body: CreateBoardBody): Board {
+    suspend fun create(body: CreateBoardBody, requestOptions: RequestOptions = RequestOptions.Default): Board {
         val info = OperationInfo(
             service = "Boards",
             operation = "CreateBoard",
@@ -73,7 +76,7 @@ class BoardsService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = null,
         )
-        return request(info, {
+        return request(info, requestOptions, {
             httpPost("/boards.json", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
                 put("name", kotlinx.serialization.json.JsonPrimitive(body.name))
                 body.allAccess?.let { put("all_access", kotlinx.serialization.json.JsonPrimitive(it)) }
@@ -88,8 +91,9 @@ class BoardsService(client: AccountClient) : BaseService(client) {
     /**
      * get operation
      * @param boardId The board ID
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun get(boardId: String): Board {
+    suspend fun get(boardId: String, requestOptions: RequestOptions = RequestOptions.Default): Board {
         val info = OperationInfo(
             service = "Boards",
             operation = "GetBoard",
@@ -98,7 +102,7 @@ class BoardsService(client: AccountClient) : BaseService(client) {
             boardId = boardId,
             resourceId = null,
         )
-        return request(info, {
+        return request(info, requestOptions, {
             httpGet("/boards/${boardId}", operationName = info.operation)
         }) { body ->
             json.decodeFromString<Board>(body)
@@ -109,8 +113,9 @@ class BoardsService(client: AccountClient) : BaseService(client) {
      * Updates a board. Send at least one of name, all_access, auto_postpone_period_in_days or public_description: the controller expects a `board` object, so a body without any of them (including one carrying only user_ids) is a 400.
      * @param boardId The board ID
      * @param body Request body
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun update(boardId: String, body: UpdateBoardBody): Board {
+    suspend fun update(boardId: String, body: UpdateBoardBody, requestOptions: RequestOptions = RequestOptions.Default): Board {
         val info = OperationInfo(
             service = "Boards",
             operation = "UpdateBoard",
@@ -119,7 +124,7 @@ class BoardsService(client: AccountClient) : BaseService(client) {
             boardId = boardId,
             resourceId = null,
         )
-        return request(info, {
+        return request(info, requestOptions, {
             httpPatch("/boards/${boardId}", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
                 body.name?.let { put("name", kotlinx.serialization.json.JsonPrimitive(it)) }
                 body.allAccess?.let { put("all_access", kotlinx.serialization.json.JsonPrimitive(it)) }
@@ -135,8 +140,9 @@ class BoardsService(client: AccountClient) : BaseService(client) {
     /**
      * delete operation
      * @param boardId The board ID
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun delete(boardId: String): Unit {
+    suspend fun delete(boardId: String, requestOptions: RequestOptions = RequestOptions.Default): Unit {
         val info = OperationInfo(
             service = "Boards",
             operation = "DeleteBoard",
@@ -145,7 +151,7 @@ class BoardsService(client: AccountClient) : BaseService(client) {
             boardId = boardId,
             resourceId = null,
         )
-        request(info, {
+        request(info, requestOptions, {
             httpDelete("/boards/${boardId}", operationName = info.operation)
         }) { Unit }
     }
@@ -154,8 +160,9 @@ class BoardsService(client: AccountClient) : BaseService(client) {
      * listBoardAccesses operation
      * @param boardId The board ID
      * @param options Optional query parameters and pagination control
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun listBoardAccesses(boardId: String, options: ListBoardAccessesOptions? = null): BoardAccesses {
+    suspend fun listBoardAccesses(boardId: String, options: ListBoardAccessesOptions? = null, requestOptions: RequestOptions = RequestOptions.Default): BoardAccesses {
         val info = OperationInfo(
             service = "Boards",
             operation = "ListBoardAccesses",
@@ -167,7 +174,7 @@ class BoardsService(client: AccountClient) : BaseService(client) {
         val qs = buildQueryString(
             "page" to options?.page,
         )
-        return request(info, {
+        return request(info, requestOptions, {
             httpGet("/boards/${boardId}/accesses.json" + qs, operationName = info.operation)
         }) { body ->
             json.decodeFromString<BoardAccesses>(body)
@@ -177,8 +184,9 @@ class BoardsService(client: AccountClient) : BaseService(client) {
     /**
      * publishBoard operation
      * @param boardId The board ID
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun publishBoard(boardId: String): Unit {
+    suspend fun publishBoard(boardId: String, requestOptions: RequestOptions = RequestOptions.Default): Unit {
         val info = OperationInfo(
             service = "Boards",
             operation = "PublishBoard",
@@ -187,7 +195,7 @@ class BoardsService(client: AccountClient) : BaseService(client) {
             boardId = boardId,
             resourceId = null,
         )
-        request(info, {
+        request(info, requestOptions, {
             httpPost("/boards/${boardId}/publication.json", operationName = info.operation)
         }) { Unit }
     }
@@ -195,8 +203,9 @@ class BoardsService(client: AccountClient) : BaseService(client) {
     /**
      * unpublishBoard operation
      * @param boardId The board ID
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun unpublishBoard(boardId: String): Unit {
+    suspend fun unpublishBoard(boardId: String, requestOptions: RequestOptions = RequestOptions.Default): Unit {
         val info = OperationInfo(
             service = "Boards",
             operation = "UnpublishBoard",
@@ -205,7 +214,7 @@ class BoardsService(client: AccountClient) : BaseService(client) {
             boardId = boardId,
             resourceId = null,
         )
-        request(info, {
+        request(info, requestOptions, {
             httpDelete("/boards/${boardId}/publication.json", operationName = info.operation)
         }) { Unit }
     }

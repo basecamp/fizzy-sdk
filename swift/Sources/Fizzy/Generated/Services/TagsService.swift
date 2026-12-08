@@ -11,12 +11,13 @@ public struct ListTagOptions: Sendable {
 
 
 public final class TagsService: BaseService, @unchecked Sendable {
-    public func list(accountId: String, options: ListTagOptions? = nil) async throws -> ListResult<Tag> {
+    public func list(accountId: String, options: ListTagOptions? = nil, requestOptions: RequestOptions = .init()) async throws -> ListResult<Tag> {
         return try await requestPaginated(
             OperationInfo(service: "Tags", operation: "ListTags", resourceType: "tag", isMutation: false),
             path: "/\(accountId)/tags.json",
             paginationOpts: options.flatMap { PaginationOptions(maxItems: $0.maxItems) },
-            retryConfig: Metadata.retryConfig(for: "ListTags")
+            retryConfig: Metadata.retryConfig(for: "ListTags"),
+            requestOptions: requestOptions
         )
     }
 
@@ -30,12 +31,13 @@ public final class TagsService: BaseService, @unchecked Sendable {
     /// the one these path parameters build, or that is not an absolute URL on
     /// the configured base URL's origin, fails with `FizzyError.usage` before
     /// any request is sent.
-    public func listPage(accountId: String, continuation: String? = nil) async throws -> Page<Tag> {
+    public func listPage(accountId: String, continuation: String? = nil, requestOptions: RequestOptions = .init()) async throws -> Page<Tag> {
         return try await requestPage(
             OperationInfo(service: "Tags", operation: "ListTags", resourceType: "tag", isMutation: false),
             path: "/\(accountId)/tags.json",
             continuation: continuation,
-            retryConfig: Metadata.retryConfig(for: "ListTags")
+            retryConfig: Metadata.retryConfig(for: "ListTags"),
+            requestOptions: requestOptions
         )
     }
 }

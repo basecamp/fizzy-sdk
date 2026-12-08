@@ -15,8 +15,9 @@ class UsersService(client: AccountClient) : BaseService(client) {
     /**
      * list operation
      * @param options Optional query parameters and pagination control
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun list(options: PaginationOptions? = null): ListResult<User> {
+    suspend fun list(options: PaginationOptions? = null, requestOptions: RequestOptions = RequestOptions.Default): ListResult<User> {
         val info = OperationInfo(
             service = "Users",
             operation = "ListUsers",
@@ -25,7 +26,7 @@ class UsersService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = null,
         )
-        return requestPaginated(info, options, {
+        return requestPaginated(info, options, requestOptions, {
             httpGet("/users.json", operationName = info.operation)
         }) { body ->
             json.decodeFromString<List<User>>(body)
@@ -43,8 +44,9 @@ class UsersService(client: AccountClient) : BaseService(client) {
      *   an absolute URL on the configured base URL's origin whose path is the one
      *   this call's path parameters build: a continuation saved from another list,
      *   operation or account is refused, not read as this one.
+     * @param requestOptions Per-call options carried to the transport on the request this call makes
      */
-    suspend fun listPage(continuation: String? = null): Page<User> {
+    suspend fun listPage(continuation: String? = null, requestOptions: RequestOptions = RequestOptions.Default): Page<User> {
         val info = OperationInfo(
             service = "Users",
             operation = "ListUsers",
@@ -53,7 +55,7 @@ class UsersService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = null,
         )
-        return requestPage(info, continuation, accountUrl("/users.json"), {
+        return requestPage(info, continuation, accountUrl("/users.json"), requestOptions, {
             httpGet("/users.json", operationName = info.operation)
         }) { body ->
             json.decodeFromString<List<User>>(body)
@@ -63,8 +65,9 @@ class UsersService(client: AccountClient) : BaseService(client) {
     /**
      * get operation
      * @param userId The user ID
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun get(userId: String): User {
+    suspend fun get(userId: String, requestOptions: RequestOptions = RequestOptions.Default): User {
         val info = OperationInfo(
             service = "Users",
             operation = "GetUser",
@@ -73,7 +76,7 @@ class UsersService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = userId,
         )
-        return request(info, {
+        return request(info, requestOptions, {
             httpGet("/users/${userId}", operationName = info.operation)
         }) { body ->
             json.decodeFromString<User>(body)
@@ -84,8 +87,9 @@ class UsersService(client: AccountClient) : BaseService(client) {
      * update operation
      * @param userId The user ID
      * @param body Request body
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun update(userId: String, body: UpdateUserBody): User {
+    suspend fun update(userId: String, body: UpdateUserBody, requestOptions: RequestOptions = RequestOptions.Default): User {
         val info = OperationInfo(
             service = "Users",
             operation = "UpdateUser",
@@ -94,7 +98,7 @@ class UsersService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = userId,
         )
-        return request(info, {
+        return request(info, requestOptions, {
             httpPatch("/users/${userId}", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
                 put("name", kotlinx.serialization.json.JsonPrimitive(body.name))
             }), operationName = info.operation)
@@ -106,8 +110,9 @@ class UsersService(client: AccountClient) : BaseService(client) {
     /**
      * deactivate operation
      * @param userId The user ID
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun deactivate(userId: String): Unit {
+    suspend fun deactivate(userId: String, requestOptions: RequestOptions = RequestOptions.Default): Unit {
         val info = OperationInfo(
             service = "Users",
             operation = "DeactivateUser",
@@ -116,7 +121,7 @@ class UsersService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = userId,
         )
-        request(info, {
+        request(info, requestOptions, {
             httpDelete("/users/${userId}", operationName = info.operation)
         }) { Unit }
     }
@@ -124,8 +129,9 @@ class UsersService(client: AccountClient) : BaseService(client) {
     /**
      * createUserDataExport operation
      * @param userId The user ID
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun createUserDataExport(userId: String): DataExport {
+    suspend fun createUserDataExport(userId: String, requestOptions: RequestOptions = RequestOptions.Default): DataExport {
         val info = OperationInfo(
             service = "Users",
             operation = "CreateUserDataExport",
@@ -134,7 +140,7 @@ class UsersService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = userId,
         )
-        return request(info, {
+        return request(info, requestOptions, {
             httpPost("/users/${userId}/data_exports.json", operationName = info.operation)
         }) { body ->
             json.decodeFromString<DataExport>(body)
@@ -145,8 +151,9 @@ class UsersService(client: AccountClient) : BaseService(client) {
      * userDataExport operation
      * @param userId The user ID
      * @param exportId The export ID
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun userDataExport(userId: String, exportId: String): DataExport {
+    suspend fun userDataExport(userId: String, exportId: String, requestOptions: RequestOptions = RequestOptions.Default): DataExport {
         val info = OperationInfo(
             service = "Users",
             operation = "GetUserDataExport",
@@ -155,7 +162,7 @@ class UsersService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = userId,
         )
-        return request(info, {
+        return request(info, requestOptions, {
             httpGet("/users/${userId}/data_exports/${exportId}", operationName = info.operation)
         }) { body ->
             json.decodeFromString<DataExport>(body)
@@ -166,8 +173,9 @@ class UsersService(client: AccountClient) : BaseService(client) {
      * requestEmailAddressChange operation
      * @param userId The user ID
      * @param body Request body
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun requestEmailAddressChange(userId: String, body: RequestEmailAddressChangeBody): Unit {
+    suspend fun requestEmailAddressChange(userId: String, body: RequestEmailAddressChangeBody, requestOptions: RequestOptions = RequestOptions.Default): Unit {
         val info = OperationInfo(
             service = "Users",
             operation = "RequestEmailAddressChange",
@@ -176,7 +184,7 @@ class UsersService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = userId,
         )
-        request(info, {
+        request(info, requestOptions, {
             httpPost("/users/${userId}/email_addresses.json", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
                 put("email_address", kotlinx.serialization.json.JsonPrimitive(body.emailAddress))
             }), operationName = info.operation)
@@ -187,8 +195,9 @@ class UsersService(client: AccountClient) : BaseService(client) {
      * confirmEmailAddressChange operation
      * @param userId The user ID
      * @param emailAddressToken The email address token
+     * @param requestOptions Per-call options carried to the transport on every request this call makes
      */
-    suspend fun confirmEmailAddressChange(userId: String, emailAddressToken: String): Unit {
+    suspend fun confirmEmailAddressChange(userId: String, emailAddressToken: String, requestOptions: RequestOptions = RequestOptions.Default): Unit {
         val info = OperationInfo(
             service = "Users",
             operation = "ConfirmEmailAddressChange",
@@ -197,7 +206,7 @@ class UsersService(client: AccountClient) : BaseService(client) {
             boardId = null,
             resourceId = userId,
         )
-        request(info, {
+        request(info, requestOptions, {
             httpPost("/users/${userId}/email_addresses/${emailAddressToken}/confirmation.json", operationName = info.operation)
         }) { Unit }
     }

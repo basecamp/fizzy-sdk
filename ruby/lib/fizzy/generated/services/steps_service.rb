@@ -10,10 +10,11 @@ module Fizzy
       # list operation
       # @param account_id [String] account id ID
       # @param card_number [Integer] card number ID
+      # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Hash] response data
-      def list(account_id:, card_number:)
+      def list(account_id:, card_number:, request_options: nil)
         with_operation(service: "steps", operation: "ListSteps", is_mutation: false, resource_id: card_number) do
-          http_get("/#{account_id}/cards/#{card_number}/steps.json").json
+          http_get("/#{account_id}/cards/#{card_number}/steps.json", request_options: request_options).json
         end
       end
 
@@ -22,10 +23,11 @@ module Fizzy
       # @param card_number [Integer] card number ID
       # @param content [String] content
       # @param completed [Boolean, nil] completed
+      # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Hash] response data
-      def create(account_id:, card_number:, content:, completed: nil)
+      def create(account_id:, card_number:, content:, completed: nil, request_options: nil)
         with_operation(service: "steps", operation: "CreateStep", is_mutation: true, resource_id: card_number) do
-          http_post("/#{account_id}/cards/#{card_number}/steps.json", body: compact_params(content: content, completed: completed)).json
+          http_post("/#{account_id}/cards/#{card_number}/steps.json", body: compact_params(content: content, completed: completed), request_options: request_options).json
         end
       end
 
@@ -33,10 +35,11 @@ module Fizzy
       # @param account_id [String] account id ID
       # @param card_number [Integer] card number ID
       # @param step_id [String] step id ID
+      # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Hash] response data
-      def get(account_id:, card_number:, step_id:)
+      def get(account_id:, card_number:, step_id:, request_options: nil)
         with_operation(service: "steps", operation: "GetStep", is_mutation: false, resource_id: step_id) do
-          http_get("/#{account_id}/cards/#{card_number}/steps/#{step_id}").json
+          http_get("/#{account_id}/cards/#{card_number}/steps/#{step_id}", request_options: request_options).json
         end
       end
 
@@ -46,10 +49,11 @@ module Fizzy
       # @param step_id [String] step id ID
       # @param content [String, nil] content
       # @param completed [Boolean, nil] completed
+      # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [Hash] response data
-      def update(account_id:, card_number:, step_id:, content: nil, completed: nil)
+      def update(account_id:, card_number:, step_id:, content: nil, completed: nil, request_options: nil)
         with_operation(service: "steps", operation: "UpdateStep", is_mutation: true, resource_id: step_id) do
-          http_patch("/#{account_id}/cards/#{card_number}/steps/#{step_id}", body: compact_params(content: content, completed: completed)).json
+          http_patch("/#{account_id}/cards/#{card_number}/steps/#{step_id}", body: compact_params(content: content, completed: completed), request_options: request_options).json
         end
       end
 
@@ -57,10 +61,11 @@ module Fizzy
       # @param account_id [String] account id ID
       # @param card_number [Integer] card number ID
       # @param step_id [String] step id ID
+      # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
       # @return [void]
-      def delete(account_id:, card_number:, step_id:)
+      def delete(account_id:, card_number:, step_id:, request_options: nil)
         with_operation(service: "steps", operation: "DeleteStep", is_mutation: true, resource_id: step_id) do
-          http_delete("/#{account_id}/cards/#{card_number}/steps/#{step_id}")
+          http_delete("/#{account_id}/cards/#{card_number}/steps/#{step_id}", request_options: request_options)
           nil
         end
       end

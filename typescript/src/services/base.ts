@@ -14,6 +14,14 @@ import { ListResult, makePage, parseOptionalTotalCount, type Page, type Paginati
 import { parseNextLink, resolveNextLink, isSameOrigin } from "../pagination-utils.js";
 import type { WirePaths } from "../wire-paths.js";
 import type createClient from "openapi-fetch";
+import {
+  isSdkClient,
+  needsSdkClient,
+  requestCallInit,
+  snapshotRequestOptions,
+  type RequestCallInit,
+  type RequestOptions,
+} from "../request-options.js";
 
 /**
  * Raw client type from openapi-fetch, over WirePaths (see wire-paths.ts for why
@@ -114,6 +122,36 @@ async function firstRequestPath<T>(fn: (init: PageRequestInit) => Promise<FetchR
 }
 
 /**
+ * A Request constructor for openapi-fetch that records the URL of the request
+ * it builds, before any middleware runs. A last resort only: a response that
+ * went through a client createFizzyClient built carries the URL its request
+ * was actually sent to (redirect.ts answeredFrom), even when a custom
+ * transport built it without one. What still arrives with an empty url went
+ * through no SDK transport: a service over a bare openapi-fetch client, or a
+ * client middleware answering in place of sending. Such a response may have
+ * been redirected or moved where the SDK cannot see, so this is the best
+ * guess left.
+ */
+function requestUrlRecorder(): { Request: typeof Request; url: () => string | undefined } {
+  let recorded: string | undefined;
+  return {
+    Request: class extends Request {
+      constructor(...args: ConstructorParameters<typeof Request>) {
+        super(...args);
+        recorded = this.url;
+      }
+
+      // openapi-fetch checks what a middleware returns with `instanceof`
+      // this constructor; a middleware's plain new Request(...) must pass.
+      static override [Symbol.hasInstance](value: unknown): boolean {
+        return value instanceof globalThis.Request;
+      }
+    },
+    url: () => recorded,
+  };
+}
+
+/**
  * Refuses a first-page read that leaves out a query parameter its walk
  * requires (README "Single-page reads", step 1). Only a read with no
  * continuation is checked: a continuation carries its own query.
@@ -138,10 +176,13 @@ export abstract class BaseService {
   protected readonly hooks?: FizzyHooks;
 
   /**
-   * Authenticated fetch for pagination follow-up requests.
-   * Provided by createFizzyClient; falls back to unauthenticated fetch.
+   * Authenticated fetch for pagination follow-up requests, carrying the
+   * call's options. Provided by createFizzyClient; a service constructed
+   * directly over `client.raw` uses that client's, and one over a bare
+   * openapi-fetch client the global fetch with the call's signal (the only
+   * option such a client accepts).
    */
-  protected readonly fetchPage: (url: string) => Promise<Response>;
+  protected readonly fetchPage: (url: string, requestOptions?: RequestOptions) => Promise<Response>;
 
   /**
    * The client's configured base URL. A page sibling checks a caller-held
@@ -153,29 +194,56 @@ export abstract class BaseService {
   constructor(
     client: RawClient,
     hooks?: FizzyHooks,
-    fetchPage?: (url: string) => Promise<Response>,
+    fetchPage?: (url: string, requestOptions?: RequestOptions) => Promise<Response>,
     baseUrl?: string,
   ) {
     this.client = client;
     this.hooks = hooks;
-    this.fetchPage = fetchPage ?? ((url) => fetch(url, { headers: { Accept: "application/json" } }));
+    this.fetchPage = fetchPage ?? clientFetchPage(client) ?? bareFetchPage;
     this.baseUrl = baseUrl;
   }
 
   /**
+   * Refuses, as `usage` before any hook fires or anything is sent, a call
+   * carrying caller headers, configure or values on a client createFizzyClient
+   * did not build: only its client applies headers and configure, so a bare
+   * openapi-fetch client would send the call without them (an
+   * Idempotency-Key silently dropped), and only its transport path carries
+   * values to every request, where a bare client's walk sends its later
+   * pages over the global fetch without them (a transport policy changing
+   * mid-walk). A signal needs neither, and passes.
+   */
+  private refuseUnappliedOptions(requestOptions: RequestOptions | undefined): void {
+    if (needsSdkClient(requestOptions) && !isSdkClient(this.client)) {
+      throw new FizzyError(
+        "usage",
+        "Request options with headers, configure or values need a client createFizzyClient built; this service's client would send the call, or its later pages, without them",
+        { hint: "Construct the service over createFizzyClient(...).raw, or pass only a signal." },
+      );
+    }
+  }
+
+  /**
    * Executes an API request with error handling and hooks integration.
+   *
+   * @param requestOptions - Per-call request options, carried to every attempt.
+   * Refused (`usage`) before any hook fires or anything is sent when a
+   * caller header is one the SDK or the transport owns.
    */
   protected async request<T>(
     info: OperationInfo,
-    fn: () => Promise<FetchResponse<T>>
+    fn: (init?: RequestCallInit) => Promise<FetchResponse<T>>,
+    requestOptions?: RequestOptions,
   ): Promise<T> {
+    requestOptions = snapshotRequestOptions(requestOptions);
+    this.refuseUnappliedOptions(requestOptions);
     const start = performance.now();
     let result: OperationResult = { durationMs: 0 };
 
     try { this.hooks?.onOperationStart?.(info); } catch { /* hooks must not interrupt */ }
 
     try {
-      const { data, error, response } = await fn();
+      const { data, error, response } = await fn(requestCallInit(requestOptions));
       result.durationMs = Math.round(performance.now() - start);
 
       if (!response.ok || error) {
@@ -207,16 +275,22 @@ export abstract class BaseService {
    */
   protected async requestPaginated<T>(
     info: OperationInfo,
-    fn: () => Promise<FetchResponse<T[]>>,
+    fn: (init?: RequestCallInit & PageRequestInit) => Promise<FetchResponse<T[]>>,
     paginationOpts?: PaginationOptions,
+    requestOptions?: RequestOptions,
   ): Promise<ListResult<T>> {
+    requestOptions = snapshotRequestOptions(requestOptions);
+    this.refuseUnappliedOptions(requestOptions);
+    // The URL the first page was built for: the last resort for a response
+    // with no url (see requestUrlRecorder).
+    const firstRequest = requestUrlRecorder();
     const start = performance.now();
     let result: OperationResult = { durationMs: 0 };
 
     try { this.hooks?.onOperationStart?.(info); } catch { /* hooks must not interrupt */ }
 
     try {
-      const { data, error, response } = await fn();
+      const { data, error, response } = await fn({ ...requestCallInit(requestOptions), Request: firstRequest.Request });
       result.durationMs = Math.round(performance.now() - start);
 
       if (!response.ok || error) {
@@ -237,8 +311,10 @@ export abstract class BaseService {
 
       const { items: allItems, truncated } = await this.followPagination(
         response,
+        firstRequest.url(),
         firstPageItems,
         maxItems,
+        requestOptions,
       );
 
       result.durationMs = Math.round(performance.now() - start);
@@ -272,10 +348,13 @@ export abstract class BaseService {
    */
   protected async requestPage<T>(
     info: OperationInfo,
-    fn: (init: PageRequestInit) => Promise<FetchResponse<T[]>>,
+    fn: (init: PageRequestInit & RequestCallInit) => Promise<FetchResponse<T[]>>,
     continuation?: string,
     required?: Record<string, unknown>,
+    requestOptions?: RequestOptions,
   ): Promise<Page<T>> {
+    requestOptions = snapshotRequestOptions(requestOptions);
+    this.refuseUnappliedOptions(requestOptions);
     if (!this.baseUrl) {
       // The issued next is checked against the configured origin; without one
       // there is nothing to check it against.
@@ -302,23 +381,12 @@ export abstract class BaseService {
     } else if (required) {
       requireQueryParams(required);
     }
-    // The URL the request was built for, recorded as openapi-fetch constructs
-    // it, before any middleware runs: a response a middleware synthesizes
-    // (new Response(...), even in place of sending) has an empty url.
-    let requestedUrl: string | undefined;
-    const init: PageRequestInit = {
-      Request: class extends Request {
-        constructor(...args: ConstructorParameters<typeof Request>) {
-          super(...args);
-          requestedUrl = this.url;
-        }
-
-        // openapi-fetch checks what a middleware returns with `instanceof`
-        // this constructor; a middleware's plain new Request(...) must pass.
-        static override [Symbol.hasInstance](value: unknown): boolean {
-          return value instanceof globalThis.Request;
-        }
-      },
+    // The URL the request was built for: the last resort for a response with
+    // no url (see requestUrlRecorder).
+    const requested = requestUrlRecorder();
+    const init: PageRequestInit & RequestCallInit = {
+      ...requestCallInit(requestOptions),
+      Request: requested.Request,
     };
     const send = target
       ? () => this.getContinuation<T[]>(target, info.operation, init)
@@ -339,10 +407,10 @@ export abstract class BaseService {
         throw fizzyError;
       }
 
-      // A relative next link resolves against the URL the response answered;
-      // a synthesized response with no URL falls back to the URL the request
-      // was built for.
-      const answeredUrl = response.url || requestedUrl || target?.href || "";
+      // A relative next link resolves against the URL the response answered,
+      // which the SDK's transport boundary gives a response built without
+      // one; only a response no SDK transport saw falls back.
+      const answeredUrl = response.url || requested.url() || target?.href || "";
       // The next link must stay on the request's origin, which for every page
       // read is the configured base URL's (a continuation is checked against
       // it above). Never the answered URL: fetch follows redirects, so a
@@ -376,10 +444,10 @@ export abstract class BaseService {
    * continuation. The params carry only the continued operation's name
    * (CONTINUED_OPERATION), so the retry policy is that operation's.
    */
-  private getContinuation<D>(target: URL, operation: string, init: PageRequestInit): Promise<FetchResponse<D>> {
+  private getContinuation<D>(target: URL, operation: string, init: PageRequestInit & RequestCallInit): Promise<FetchResponse<D>> {
     const get = this.client.GET as unknown as (
       path: string,
-      init: PageRequestInit & { baseUrl: string; params: { [CONTINUED_OPERATION]: string } },
+      init: PageRequestInit & RequestCallInit & { baseUrl: string; params: { [CONTINUED_OPERATION]: string } },
     ) => Promise<FetchResponse<D>>;
     return get(`${target.pathname}${target.search}`, {
       ...init,
@@ -390,23 +458,34 @@ export abstract class BaseService {
 
   private async followPagination<T>(
     initialResponse: Response,
+    firstRequestedUrl: string | undefined,
     firstPageItems: T[],
     maxItems: number | undefined,
+    requestOptions: RequestOptions | undefined,
   ): Promise<{ items: T[]; truncated: boolean }> {
     const allItems = [...firstPageItems];
     let response = initialResponse;
+    // The URL the current page was requested at. A relative next link resolves
+    // against the URL the response answered (which the SDK's transport
+    // boundary gives a response built without one), and against this only
+    // when no SDK transport saw the response, as a page read does.
+    let requestedUrl = firstRequestedUrl ?? "";
     // Links are checked against the configured origin: fetch follows
     // redirects, so the first page's answered URL can be foreign and must not
-    // vouch for a foreign Link. Only a service with no base URL falls back to it.
-    const origin = this.baseUrl ?? initialResponse.url;
+    // vouch for a foreign Link. Only a service with no base URL falls back to
+    // it, or to the URL the first page was requested at.
+    const origin = this.baseUrl ?? (initialResponse.url || requestedUrl);
 
     for (let page = 1; page < MAX_PAGES; page++) {
       // A next link off that origin is not followed: the walk stops there,
       // reporting the list as truncated.
-      const link = resolveNextLink(response.headers.get("Link"), response.url, origin);
+      const link = resolveNextLink(response.headers.get("Link"), response.url || requestedUrl, origin);
       if (!link || !link.sameOrigin) break;
+      requestedUrl = link.url;
 
-      response = await this.fetchPage(link.url);
+      // Each page carries the call's options (an option-less call passes none,
+      // so a fetchPage of one argument is still called as it always was).
+      response = requestOptions ? await this.fetchPage(link.url, requestOptions) : await this.fetchPage(link.url);
 
       if (!response.ok) {
         throw await errorFromResponse(response, response.headers.get("X-Request-Id") ?? undefined);
@@ -431,4 +510,30 @@ export abstract class BaseService {
     const requestId = response.headers.get("X-Request-Id") ?? undefined;
     return errorFromResponse(response, requestId);
   }
+}
+
+type FetchPage = (url: string, requestOptions?: RequestOptions) => Promise<Response>;
+
+/**
+ * The follow-up page fetch of the client `client` belongs to, for a service
+ * constructed directly over `client.raw` (the same object createFizzyClient
+ * returns): its auth, its configured transport, and the call's full options
+ * (headers, configure, values, signal) on every page, exactly as on a
+ * service the client built.
+ */
+function clientFetchPage(client: RawClient): FetchPage | undefined {
+  const fetchPage = (client as unknown as { __fetchPage?: unknown }).__fetchPage;
+  return typeof fetchPage === "function" ? (fetchPage as FetchPage) : undefined;
+}
+
+/**
+ * The follow-up page fetch of a service over a bare openapi-fetch client (not
+ * one createFizzyClient built), which has no credential, transport or
+ * request-options path to lend: the global fetch, with the call's signal.
+ * A call carrying caller headers, configure or values is refused before it
+ * starts on such a client (BaseService.refuseUnappliedOptions), so only a
+ * signal reaches here.
+ */
+function bareFetchPage(url: string, requestOptions?: RequestOptions): Promise<Response> {
+  return fetch(url, { headers: { Accept: "application/json" }, signal: requestOptions?.signal });
 }

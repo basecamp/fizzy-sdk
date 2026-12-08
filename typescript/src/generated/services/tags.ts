@@ -8,6 +8,7 @@
 import { BaseService, type FetchResponse } from "../../services/base.js";
 import { ListResult, type PaginationOptions } from "../../pagination.js";
 import type { Page, PageReadOptions } from "../../pagination.js";
+import type { RequestOptions } from "../../request-options.js";
 import type { components } from "../schema.js";
 
 export type Tag = components["schemas"]["Tag"];
@@ -17,7 +18,7 @@ export class TagsService extends BaseService {
   /**
    * ListTags
    */
-  async list(options?: PaginationOptions): Promise<ListResult<Tag>> {
+  async list(options?: PaginationOptions, requestOptions?: RequestOptions): Promise<ListResult<Tag>> {
     return this.requestPaginated(
       {
         service: "Tags",
@@ -25,9 +26,11 @@ export class TagsService extends BaseService {
         resourceType: "tags",
         isMutation: false,
       },
-      () => this.client.GET("/tags.json" as never, {
+      (init) => this.client.GET("/tags.json" as never, {
+        ...init,
       } as never),
       options,
+      requestOptions,
     );
   }
 
@@ -43,7 +46,7 @@ export class TagsService extends BaseService {
    * that is not an absolute URL on the configured origin or whose path is not
    * the one this call's path parameters build (the account's included)
    */
-  async listPage(options?: PageReadOptions): Promise<Page<Tag>> {
+  async listPage(options?: PageReadOptions, requestOptions?: RequestOptions): Promise<Page<Tag>> {
     return this.requestPage(
       {
         service: "Tags",
@@ -55,6 +58,8 @@ export class TagsService extends BaseService {
         ...init,
       } as never),
       options?.continuation,
+      undefined,
+      requestOptions,
     );
   }
 }
