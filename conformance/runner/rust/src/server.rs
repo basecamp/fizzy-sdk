@@ -102,7 +102,7 @@ impl MockServer {
         let responses = responses
             .iter()
             .map(|mock| {
-                resolve_tokens(mock, &foreign_url)
+                resolve_tokens(mock, &base_url, &foreign_url)
                     .map(|mock| rewrite_link(&mock, link_origin, &base_url))
             })
             .collect::<Result<Vec<_>, _>>()?;
@@ -182,8 +182,19 @@ fn serve_origin(
 /// other `{{` left in a value is a fixture error, not a literal: a typo'd token served as
 /// written would resolve as a same-origin path, and a case counting foreign requests would
 /// pass having never named the foreign origin.
-fn resolve_tokens(mock: &MockResponse, foreign_origin: &str) -> Result<MockResponse, String> {
+///
+/// In the body, every string value has `{{origin}}` replaced by the server's own origin and
+/// `{{foreignOrigin}}` by the second (conformance/schema.json): an upload's create answers
+/// the URL its PUT goes to, and a test names the server it runs against that way.
+fn resolve_tokens(
+    mock: &MockResponse,
+    origin: &str,
+    foreign_origin: &str,
+) -> Result<MockResponse, String> {
     let mut resolved = mock.clone();
+    if let Some(body) = &mut resolved.body {
+        resolve_body(body, origin, foreign_origin);
+    }
     for (name, value) in &mut resolved.headers {
         *value = value.replace(FOREIGN_ORIGIN, foreign_origin);
         if value.contains("{{") {
@@ -193,6 +204,29 @@ fn resolve_tokens(mock: &MockResponse, foreign_origin: &str) -> Result<MockRespo
         }
     }
     Ok(resolved)
+}
+
+const ORIGIN: &str = "{{origin}}";
+
+fn resolve_body(value: &mut Value, origin: &str, foreign_origin: &str) {
+    match value {
+        Value::String(text) if text.contains("{{") => {
+            *text = text
+                .replace(ORIGIN, origin)
+                .replace(FOREIGN_ORIGIN, foreign_origin);
+        }
+        Value::Array(items) => {
+            for item in items {
+                resolve_body(item, origin, foreign_origin);
+            }
+        }
+        Value::Object(fields) => {
+            for field in fields.values_mut() {
+                resolve_body(field, origin, foreign_origin);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Rewrites a `Link` header's targets whose origin is exactly the fixture origin to the
@@ -456,7 +490,8 @@ mod tests {
         let mut mock = MockResponse::default();
         mock.headers
             .insert("Location".into(), "{{foreignOrigin}}/collect?sig=1".into());
-        let resolved = resolve_tokens(&mock, "http://127.0.0.1:5555").unwrap();
+        let resolved =
+            resolve_tokens(&mock, "http://127.0.0.1:4444", "http://127.0.0.1:5555").unwrap();
         assert_eq!(
             resolved.headers["Location"],
             "http://127.0.0.1:5555/collect?sig=1"
@@ -468,8 +503,31 @@ mod tests {
         ] {
             let mut mock = MockResponse::default();
             mock.headers.insert("Link".into(), stray.into());
-            assert!(resolve_tokens(&mock, "http://127.0.0.1:5555").is_err());
+            assert!(
+                resolve_tokens(&mock, "http://127.0.0.1:4444", "http://127.0.0.1:5555").is_err()
+            );
         }
+    }
+
+    #[test]
+    fn resolves_both_origins_in_body_strings_at_any_depth() {
+        let mock = MockResponse {
+            body: Some(serde_json::json!({
+                "direct_upload": {"url": "{{origin}}/disk/t?x=1", "headers": {"A": "b"}},
+                "list": ["{{foreignOrigin}}/a", 3, null],
+                "plain": "{{other}}",
+            })),
+            ..MockResponse::default()
+        };
+        let resolved =
+            resolve_tokens(&mock, "http://127.0.0.1:4444", "http://127.0.0.1:5555").unwrap();
+        let body = resolved.body.unwrap();
+        assert_eq!(
+            body["direct_upload"]["url"],
+            "http://127.0.0.1:4444/disk/t?x=1"
+        );
+        assert_eq!(body["list"][0], "http://127.0.0.1:5555/a");
+        assert_eq!(body["plain"], "{{other}}");
     }
 
     fn page(link: &str) -> MockResponse {
