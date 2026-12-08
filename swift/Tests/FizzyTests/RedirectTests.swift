@@ -851,4 +851,32 @@ struct RedirectTests {
         #expect(second.status == 304, "the target's 304 is the caller's answer")
         #expect(second.body.isEmpty)
     }
+
+    @Test("Every hop after a 303 is a GET without the body's framing, through the default executor")
+    func aRedirectChainAfterA303KeepsTheBodysFramingOff() async throws {
+        let api = try Listener { head in
+            if head.hasPrefix("POST /999/boards.json ") { return "HTTP/1.1 303 See Other\r\nLocation: /999/step\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" }
+            if head.hasPrefix("GET /999/step ") { return Self.found("/999/final") }
+            return Self.ok(Self.board)
+        }
+        defer { api.stop() }
+        let executor = DefaultExecutor(
+            accessToken: "secret", userAgent: "redirect-tests/1.0",
+            config: FizzyConfig(baseURL: api.origin), transport: Self.uncachedTransport())
+        let body = Data(#"{"board":{"name":"New"}}"#.utf8)
+        let response = try await executor.execute(ExecutorRequest(
+            operation: OperationInfo(service: "Boards", operation: "CreateBoard", resourceType: "board", isMutation: true),
+            method: "POST", url: URL(string: "\(api.origin)/999/boards.json")!,
+            headers: ["User-Agent": "redirect-tests/1.0", "Accept": "application/json", "Content-Type": "application/json"],
+            body: .data(body, contentType: "application/json"), idempotent: false))
+        #expect(response.status == 200)
+        let requests = api.requests
+        try #require(requests.count == 3, "\(requests)")
+        #expect(requests[1].hasPrefix("GET /999/step ") && requests[2].hasPrefix("GET /999/final "))
+        for hop in requests.dropFirst() {
+            #expect(Self.header("Content-Type", in: hop) == nil, "\(hop)")
+            #expect(Self.header("Content-Length", in: hop) == nil || Self.header("Content-Length", in: hop) == "0", "\(hop)")
+            #expect(Self.header("Authorization", in: hop) == "Bearer secret", "the SDK's credential rides each hop")
+        }
+    }
 }

@@ -243,11 +243,16 @@ public struct RequestOptions: Sendable {
         }
         dropBodyFraming(&hop)
         let rebuilt = hop
-        for (name, value) in base.callerHeaders {
+        // Filtered from the set carried on too, so a later hop of the chain,
+        // whose method no longer changes, does not put the framing back.
+        let callerHeaders = methodChanged
+            ? base.callerHeaders.filter { !["content-type", "content-length"].contains($0.key.lowercased()) }
+            : base.callerHeaders
+        for (name, value) in callerHeaders {
             hop.setValue(value, forHTTPHeaderField: name)
         }
         dropBodyFraming(&hop)
-        return (try configured(hop), RedirectBase(sdkRequest: rebuilt, callerHeaders: base.callerHeaders))
+        return (try configured(hop), RedirectBase(sdkRequest: rebuilt, callerHeaders: callerHeaders))
     }
 
     /// `configure`, with its origin and method checks, over a request that
