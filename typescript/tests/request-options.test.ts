@@ -836,3 +836,75 @@ describe("a relative redirect after configure moved the path", () => {
     expect(h.wire.map((w) => new URL(w.url).pathname)).toEqual(["/999/boards/moved/1", "/999/boards/moved/2"]);
   });
 });
+
+describe("cancellation through a chain of same-origin redirects", () => {
+  /**
+   * Answers the first `redirects` requests with a 302 to the next board
+   * (recording only their URLs, never holding them), then holds the next
+   * request: collects garbage, aborts the call, and waits for that request's
+   * own signal. A request the abort never reaches resolves after 300 ms, so
+   * the assertion fails rather than the test's timeout.
+   */
+  function chain(redirects: number, abort: () => void, first = 1) {
+    const urls: string[] = [];
+    let held: Request | undefined;
+    const fetch = async (request: Request) => {
+      urls.push(request.url);
+      if (urls.length <= redirects) {
+        return new Response(null, { status: 302, headers: { Location: `${BASE_URL}/boards/${first + urls.length}` } });
+      }
+      held = request;
+      await collectGarbage();
+      abort();
+      return new Promise<Response>((resolve, reject) => {
+        if (request.signal.aborted) return reject(request.signal.reason);
+        const timer = setTimeout(() => resolve(Response.json(board(9))), 300);
+        request.signal.addEventListener("abort", () => {
+          clearTimeout(timer);
+          reject(request.signal.reason);
+        }, { once: true });
+      });
+    };
+    return { urls, fetch, held: () => held };
+  }
+
+  const configures: Array<[string, RequestOptions["configure"]]> = [
+    ["without configure", undefined],
+    ["with a configure replacement", (request) => new Request(request.url, { headers: request.headers })],
+  ];
+  for (const [label, configure] of configures) {
+    for (const redirects of [2, 3]) {
+      it(`reaches the request after ${redirects} redirects, after a collection (${label})`, async () => {
+        const controller = new AbortController();
+        const reason = new Error("cancelled");
+        const c = chain(redirects, () => controller.abort(reason));
+        const client = createFizzyClient({ accessToken: "t", baseUrl: BASE_URL, fetch: c.fetch, enableRetry: false });
+
+        const err = await client.boards.get("1", { signal: controller.signal, ...(configure ? { configure } : {}) })
+          .then(() => undefined, (e: unknown) => e);
+        expect(err).toBe(reason);
+        expect(c.urls).toEqual(Array.from({ length: redirects + 1 }, (_, i) => `${BASE_URL}/boards/${i + 1}`));
+        expect(c.held()!.signal.aborted).toBe(true);
+        expect(c.held()!.signal.reason).toBe(reason);
+      });
+    }
+  }
+
+  it("reaches a walk's follow-up page after two redirects, after a collection", async () => {
+    const controller = new AbortController();
+    const reason = new Error("cancelled");
+    const c = chain(2, () => controller.abort(reason), 101);
+    let first = true;
+    const fetch = (request: Request) => {
+      if (!first) return c.fetch(request);
+      first = false;
+      return Promise.resolve(Response.json([board(1)], { headers: { Link: `<${BASE_URL}/boards/101>; rel="next"` } }));
+    };
+    const client = createFizzyClient({ accessToken: "t", baseUrl: BASE_URL, fetch, enableRetry: false });
+
+    const err = await client.boards.list(undefined, { signal: controller.signal }).then(() => undefined, (e: unknown) => e);
+    expect(err).toBe(reason);
+    expect(c.urls).toEqual([`${BASE_URL}/boards/101`, `${BASE_URL}/boards/102`, `${BASE_URL}/boards/103`]);
+    expect(c.held()!.signal.aborted).toBe(true);
+  });
+});

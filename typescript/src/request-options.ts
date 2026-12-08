@@ -374,7 +374,10 @@ const signalSources = new WeakMap<Request, readonly Request[]>();
  * timeout, then never reaches the request in flight.
  */
 export function retainSignalSources(derived: Request, ...sources: Request[]): Request {
-  signalSources.set(derived, sources);
+  // Added to, never replaced: a request retained by one step and retained
+  // again by another keeps both links.
+  const held = signalSources.get(derived);
+  signalSources.set(derived, held ? [...held, ...sources] : sources);
   return derived;
 }
 
