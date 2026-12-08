@@ -175,8 +175,9 @@ slug, so for such a client every account path is `OtherAccount`.
 
 The one origin family is hosted Fizzy (`spec/resource-route-origins.json`,
 which records the evidence for each origin): `https://app.fizzy.do`, where
-Fizzy writes every URL, and `https://fizzy.do`, the SDKs' default base URL,
-so that a client left on the default accepts the URLs `app.fizzy.do` writes.
+Fizzy writes every URL, and `https://fizzy.do`, the marketing site, which was
+the SDKs' default base URL before it became `https://app.fizzy.do`: a client
+still configured with it accepts the URLs `app.fizzy.do` writes.
 A self-hosted Fizzy is its base URL's origin alone, and a development or
 staging host comes in through `origins`.
 
