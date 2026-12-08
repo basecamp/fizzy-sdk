@@ -378,12 +378,12 @@ func matchResourcePath(pattern string, segments []string, labels []resourceLabel
 }
 
 // isResolvedInt reads an integer label: ASCII digits, no leading zero, 1 to max.
-func isResolvedInt(s string, max int64) bool {
+func isResolvedInt(s string, limit int64) bool {
 	if s == "" || len(s) > 19 || s[0] == '0' || !isDigits(s) {
 		return false
 	}
 	n, err := strconv.ParseInt(s, 10, 64)
-	return err == nil && n <= max
+	return err == nil && n <= limit
 }
 
 // isFizzyID reads an id label: exactly 25 characters of [0-9a-z].
@@ -392,7 +392,7 @@ func isFizzyID(s string) bool {
 		return false
 	}
 	for i := 0; i < len(s); i++ {
-		if c := s[i]; !(c >= '0' && c <= '9' || c >= 'a' && c <= 'z') {
+		if c := s[i]; (c < '0' || c > '9') && (c < 'a' || c > 'z') {
 			return false
 		}
 	}
