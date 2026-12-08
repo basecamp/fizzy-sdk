@@ -46,7 +46,9 @@ fun interface RequestExecutor {
  *
  * [headers] carries User-Agent, Accept, Content-Type (when there is a body)
  * and the caller's validated headers. Never Authorization or the session
- * Cookie: the executor authenticates.
+ * Cookie: the executor authenticates. The one exception is a request marked
+ * [skipAuth] (a MagicLinkFlow's), whose Cookie, when present, is the flow's own
+ * credential and is sent as given, with no other.
  *
  * [headers] is the complete set: set each one on the outgoing request,
  * replacing any value your own stack would add under the same name (an
@@ -78,6 +80,21 @@ class ExecutorRequest(
      * none. To send once, pass a policy with maxAttempts 1.
      */
     val retryPolicy: RetryPolicy = RetryPolicy.OPERATION_DEFAULT,
+    /**
+     * Send without the client's auth strategy: no Authorization and no session
+     * Cookie of the client's, on any attempt or redirect hop. The request's
+     * own Cookie (in [headers]) is sent as given. False for every generated
+     * operation called normally; [com.basecamp.fizzy.auth.MagicLinkFlow] sets
+     * it on every request it builds, since a sign-in is pre-authentication
+     * and its only credential is the flow's own cookie.
+     *
+     * [DefaultExecutor] honours it and still applies everything else: the
+     * origin check, credential refusal, retries, redirect guards, hooks. An
+     * app executor that does its own auth should honour it too: send no
+     * session credentials of its own. A wrapper that rebuilds a request must
+     * carry it over, or the rebuilt request is authenticated again.
+     */
+    val skipAuth: Boolean = false,
 ) {
     /** Names the method and the URL's origin and path only: a query can carry a signature. */
     override fun toString(): String = "ExecutorRequest(${operation.operation}, ${method.value} ${displayUrl(url)})"

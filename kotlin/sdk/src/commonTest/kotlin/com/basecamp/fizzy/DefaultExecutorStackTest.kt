@@ -160,8 +160,9 @@ class DefaultExecutorStackTest {
 
     @Test
     fun aRequestCookieRidesWhenTheStrategySetsNone() = runTest {
-        // A bearer strategy sets no Cookie, so the request's own (a MagicLinkFlow's
-        // pending token, say) reaches the server as given.
+        // A bearer strategy sets no Cookie, so a request's own Cookie rides
+        // beside its Authorization. (A MagicLinkFlow's request skips auth
+        // altogether: see MagicLinkFlowAmbientAuthTest.)
         val sent = mutableListOf<HttpRequestData>()
         stack(sent = sent) { respond("[]", HttpStatusCode.OK, json) }.use {
             it.execute(request(headers = headersOf(HttpHeaders.Cookie, "pending_authentication_token=p")))
