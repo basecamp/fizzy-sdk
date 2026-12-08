@@ -294,8 +294,12 @@ function accountRoot(baseUrl: string | undefined, accountId: string | undefined)
   let path = url.pathname;
   while (path.endsWith("/")) path = path.slice(0, -1);
   const last = path.slice(path.lastIndexOf("/") + 1);
+  // The segment as written may be escaped (forAccount escapes the id it
+  // appends), so it is compared decoded and removed as written.
+  let segment = last;
+  try { segment = decodeURIComponent(last); } catch { /* not an escaped id */ }
   const scopedTo = accountId ?? (/^[0-9]+$/.test(last) ? last : undefined);
-  if (scopedTo !== undefined && last === scopedTo) path = path.slice(0, -(scopedTo.length + 1));
+  if (scopedTo !== undefined && segment === scopedTo) path = path.slice(0, -(last.length + 1));
   return `${url.origin}${path}`;
 }
 

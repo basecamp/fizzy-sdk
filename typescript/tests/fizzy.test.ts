@@ -1032,12 +1032,15 @@ describe("client integration", () => {
     });
     await byBaseUrl.forAccount("456").boards.list();
     await byBaseUrl.forAccount("456").forAccount("789").boards.list();
+    // An escaped account segment is replaced too, not kept beside the new one.
+    await scoped.forAccount("a/b").forAccount("456").boards.list();
     expect(seen).toEqual([
       "http://fizzy.10.0.1.1.nip.io:3006/123/boards.json",
       "http://fizzy.10.0.1.1.nip.io:3006/456/boards.json",
       "http://localhost/789/boards.json",
       "http://fizzy.10.0.1.1.nip.io:3006/456/boards.json",
       "http://fizzy.10.0.1.1.nip.io:3006/789/boards.json",
+      "http://fizzy.10.0.1.1.nip.io:3006/456/boards.json",
     ]);
   });
 
