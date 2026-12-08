@@ -153,6 +153,38 @@ func TestDevelopmentHTTPHosts_LoopbackAbsoluteHTTPURLHeldToOrigin(t *testing.T) 
 	}
 }
 
+// A LAN self-host, as fizzy-cli or fizzy-mcp-server would list one: a bare
+// name (dotted or single-label) or an IPv4 literal, listed without a port and
+// reached on any. Each base sends its request over plain http with the bearer.
+// A port belongs on the base URL, never on the entry (see
+// TestDevelopmentHTTPHosts_MalformedEntriesRefused).
+func TestDevelopmentHTTPHosts_LANSelfHost(t *testing.T) {
+	for _, c := range []struct{ base, listed, host string }{
+		{"http://fizzy.lan", "fizzy.lan", "fizzy.lan"},
+		{"http://fizzy.lan:3006", "fizzy.lan", "fizzy.lan"},
+		{"http://fizzybox:3006", "fizzybox", "fizzybox"},
+		{"http://192.168.1.20", "192.168.1.20", "192.168.1.20"},
+		{"http://192.168.1.20:3006", "192.168.1.20", "192.168.1.20"},
+	} {
+		srv := newDevHostServer(t, false, nil)
+		client := NewClient(&Config{BaseURL: c.base}, &StaticTokenProvider{Token: "secret"},
+			WithDevelopmentHTTPHosts(c.listed),
+			WithTransport(devHostRoutes(map[string]*httptest.Server{c.host: srv.Server})),
+			WithMaxRetries(1))
+		if _, err := client.ForAccount("999").Get(context.Background(), "/boards.json"); err != nil {
+			t.Errorf("base %q listing %q: %v", c.base, c.listed, err)
+			continue
+		}
+		if got := srv.requests(); len(got) != 1 || got[0] != "Bearer secret" {
+			t.Errorf("base %q listing %q: requests = %q, want one carrying the bearer", c.base, c.listed, got)
+		}
+	}
+	// Listing the name doesn't list the address it resolves to, or the reverse.
+	if r := constructionPanicWith("http://192.168.1.20:3006", WithDevelopmentHTTPHosts("fizzy.lan")); !isHTTPSRefusal(r) {
+		t.Errorf("an unlisted LAN address: panic %v, want the HTTPS refusal", r)
+	}
+}
+
 func TestDevelopmentHTTPHosts_BaseURLMatching(t *testing.T) {
 	accepted := []struct{ base, listed string }{
 		{"http://dev.test", "dev.test"},
