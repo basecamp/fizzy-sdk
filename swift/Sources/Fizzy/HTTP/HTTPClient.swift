@@ -22,6 +22,16 @@ package final class HTTPClient: Sendable {
     /// The app's executor, when the client was built on one: every API
     /// request goes there, and this stack steps aside.
     package let appExecutor: (any RequestExecutor)?
+    /// The transport an upload's storage hop rides: the one named at
+    /// construction, else the API transport's `Transport/storageTransport`.
+    /// Never the API transport itself, the auth strategy or an app executor.
+    /// Read when an upload sends, not at construction: a
+    /// `URLSessionTransport(session:)` builds its storage session on first
+    /// read, so a client that never uploads builds none.
+    package var storageTransport: any Transport {
+        namedStorageTransport ?? transport.storageTransport
+    }
+    private let namedStorageTransport: (any Transport)?
 
     private static let maxJitterMs: UInt64 = 100
     private static let defaultBaseDelayMs: UInt64 = 1_000
@@ -35,8 +45,10 @@ package final class HTTPClient: Sendable {
         config: FizzyConfig,
         hooks: any FizzyHooks,
         cache: ETagCache?,
-        appExecutor: (any RequestExecutor)? = nil
+        appExecutor: (any RequestExecutor)? = nil,
+        storageTransport: (any Transport)? = nil
     ) {
+        self.namedStorageTransport = storageTransport
         self.transport = transport
         self.authStrategy = authStrategy
         self.config = config
@@ -967,7 +979,7 @@ package final class HTTPClient: Sendable {
     }
 
     /// A URL's scheme, host and any non-default port.
-    static func origin(of url: URL) -> String {
+    package static func origin(of url: URL) -> String {
         let scheme = url.scheme?.lowercased() ?? ""
         let name = url.host?.lowercased() ?? ""
         // An IPv6 literal is bracketed, or its colons read as the port's.
@@ -983,7 +995,7 @@ package final class HTTPClient: Sendable {
     /// `CancellationError`, or `URLError(.cancelled)` (how URLSession reports
     /// a cancelled task), raw or as a `.network` cause. The walk is bounded,
     /// since the cause chain is caller-supplied.
-    static func isCancellation(_ error: any Error) -> Bool {
+    package static func isCancellation(_ error: any Error) -> Bool {
         var current: (any Error)? = error
         for _ in 0..<maxCauseChainDepth {
             guard let candidate = current else { return false }
@@ -1111,7 +1123,7 @@ package final class HTTPClient: Sendable {
     ///   - developmentHosts: `FizzyConfig.developmentHTTPHosts` (lowercased):
     ///     hosts that may use plain HTTP, matched exactly on the host
     ///     `URL` parses, any port.
-    static func requireSecureTransport(
+    package static func requireSecureTransport(
         _ url: URL, allowInsecure: Bool = false, developmentHosts: Set<String> = []
     ) throws {
         if allowInsecure { return }

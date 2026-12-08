@@ -106,6 +106,14 @@ class ConformanceRunner
   FOREIGN_ORIGIN_TOKEN = "{{foreignOrigin}}"
 
   AUTH_STRATEGIES = %w[bearer cookie].freeze
+
+  # The mock server's base URL when a case doesn't override it.
+  DEFAULT_BASE_URL = "http://localhost:9876"
+
+  # The tokens a mock response body string may carry (conformance/schema.json
+  # mockResponses): {{origin}} is the mock server's origin, {{foreignOrigin}}
+  # the foreign recorder's.
+  ORIGIN_TOKEN = "{{origin}}"
   def initialize(tests_dir)
     @tests_dir = tests_dir
     @passed = 0
@@ -142,7 +150,8 @@ class ConformanceRunner
     # a same-origin path, and a case counting foreign requests passes having
     # never named the foreign origin), and an unknown auth would quietly run as
     # bearer.
-    mock_responses, fixture_error = resolve_mock_responses(tc["mockResponses"] || [])
+    origin = self.class.mock_origin(tc.dig("configOverrides", "baseUrl") || DEFAULT_BASE_URL)
+    mock_responses, fixture_error = resolve_mock_responses(tc["mockResponses"] || [], origin)
     auth = tc.dig("configOverrides", "auth")
     auth = "bearer" if auth.nil?
     fixture_error ||= "configOverrides.auth #{auth.inspect} is not one of #{AUTH_STRATEGIES.inspect}" unless AUTH_STRATEGIES.include?(auth)
@@ -164,7 +173,7 @@ class ConformanceRunner
     mock_idx = 0
 
     override_url = tc.dig("configOverrides", "baseUrl")
-    base_url = override_url || "http://localhost:9876"
+    base_url = override_url || DEFAULT_BASE_URL
     @base_url = base_url
 
     WebMock.reset!
@@ -288,10 +297,12 @@ class ConformanceRunner
   end
 
   # The fixture's mock responses with {{foreignOrigin}} resolved in every header
-  # value, and an error when any other "{{" is left in one.
-  def resolve_mock_responses(mocks)
+  # value, and {{origin}} and {{foreignOrigin}} in every body string, and an
+  # error when any other "{{" is left in one.
+  def resolve_mock_responses(mocks, origin)
     error = nil
     resolved = mocks.each_with_index.map do |mock, i|
+      resolved_mock = mock
       if mock["headers"]
         headers = mock["headers"].to_h do |key, value|
           value = value.to_s.gsub(FOREIGN_ORIGIN_TOKEN, FOREIGN_ORIGIN)
@@ -300,12 +311,45 @@ class ConformanceRunner
           end
           [ key, value ]
         end
-        mock.merge("headers" => headers)
-      else
-        mock
+        resolved_mock = resolved_mock.merge("headers" => headers)
       end
+      if mock.key?("body")
+        body, body_error = resolve_body_tokens(mock["body"], origin, "mockResponses[#{i}].body")
+        error ||= body_error
+        resolved_mock = resolved_mock.merge("body" => body)
+      end
+      resolved_mock
     end
     [ resolved, error ]
+  end
+
+  # +node+ with {{origin}} and {{foreignOrigin}} resolved in every string
+  # inside it, and an error naming the first other "{{" left in one.
+  def resolve_body_tokens(node, origin, where)
+    case node
+    when String
+      value = node.gsub(ORIGIN_TOKEN, origin).gsub(FOREIGN_ORIGIN_TOKEN, FOREIGN_ORIGIN)
+      error = "#{where}: unrecognised body token in #{node.inspect}; only {{origin}} and {{foreignOrigin}} are defined (conformance/schema.json)" if value.include?("{{")
+      [ value, error ]
+    when Hash
+      error = nil
+      resolved = node.to_h do |key, value|
+        value, value_error = resolve_body_tokens(value, origin, "#{where}.#{key}")
+        error ||= value_error
+        [ key, value ]
+      end
+      [ resolved, error ]
+    when Array
+      error = nil
+      resolved = node.each_with_index.map do |value, i|
+        value, value_error = resolve_body_tokens(value, origin, "#{where}[#{i}]")
+        error ||= value_error
+        value
+      end
+      [ resolved, error ]
+    else
+      [ node, nil ]
+    end
   end
 
   def should_paginate?(tc)
@@ -525,6 +569,13 @@ class ConformanceRunner
     # Uploads
     when "CreateDirectUpload"
       client.uploads.create_direct(account_id: account_id, **symbolize_body(body))
+    when "UploadsUpload"
+      # The composite's input (conformance/schema.json requestBody); its result
+      # is the UploadedFile with the wire's snake_case keys.
+      uploaded = client.uploads.upload(body["data"].to_s, account_id: account_id, filename: body["filename"],
+        content_type: body["contentType"])
+      { "signed_id" => uploaded.signed_id, "attachable_sgid" => uploaded.attachable_sgid,
+        "filename" => uploaded.filename, "content_type" => uploaded.content_type, "byte_size" => uploaded.byte_size }
 
     # Webhooks
     when "ListWebhooks"
@@ -737,11 +788,21 @@ class ConformanceRunner
   # it (false is false: absent, null and true all fail); else the failure. The
   # gate is the key, never the value's truthiness, or value: false would fall
   # back to the presence check.
+  # The request at assertion["index"] when given; absent, the last request
+  # whose raw body is non-empty.
   def self.request_body_field_failure(records, field, assertion)
-    body = records.reverse.find { |r| r[:body] && !r[:body].empty? }&.dig(:body)
+    index = assertion["index"]
+    body = if index
+      records[index]&.dig(:body)
+    else
+      records.reverse.find { |r| r[:body] && !r[:body].empty? }&.dig(:body)
+    end
+    body = nil if body&.empty?
     parsed = body && (JSON.parse(body) rescue nil)
     if records.empty?
       "no requests recorded"
+    elsif index && records[index].nil?
+      "no request ##{index} recorded (#{records.length} recorded)"
     elsif body.nil?
       "no request body found"
     elsif !parsed.is_a?(Hash)
@@ -810,7 +871,12 @@ class ConformanceRunner
       [ body_records, "name", { "value" => false }, true ], [ body_records, "name", { "value" => nil }, false ],
       [ body_records, "missing", { "value" => false }, true ], [ body_records, "missing", {}, true ],
       [ body_records, "ids", { "value" => [ "7" ] }, false ], [ body_records, "ids", { "value" => [ 7 ] }, true ],
-      [ [], "all_access", { "value" => false }, true ], [ [ { body: "" } ], "all_access", {}, true ] ].each do |recs, field, assertion, fails|
+      [ [], "all_access", { "value" => false }, true ], [ [ { body: "" } ], "all_access", {}, true ],
+      [ [ { body: JSON.generate("a" => 1) }, { body: "" } ], "a", {}, false ],
+      [ [ { body: JSON.generate("a" => 1) }, { body: "" } ], "a", { "index" => 1 }, true ],
+      [ [ { body: JSON.generate("a" => 1) }, { body: JSON.generate("b" => 2) } ], "a", { "index" => 0 }, false ],
+      [ [ { body: JSON.generate("a" => 1) }, { body: JSON.generate("b" => 2) } ], "a", {}, true ],
+      [ body_records, "all_access", { "index" => 1 }, true ] ].each do |recs, field, assertion, fails|
       failure = request_body_field_failure(recs, field, assertion)
       abort "runner self-check: requestBodyField(#{field}, #{assertion}) #{failure.inspect}" unless failure.nil? != fails
     end
@@ -827,6 +893,25 @@ class ConformanceRunner
       failure = header_absent_failure(records, name, index)
       abort "runner self-check: headerAbsent(#{name}, #{index}) #{failure.inspect}" unless failure.nil? != fails
     end
+  end
+
+  # Every way an error renders: its message, hint, inspect and full message
+  # (backtrace and Ruby's cause chain included), and the same for each error
+  # down its cause chain, the SDK's own and Ruby's.
+  def self.error_renderings(error)
+    seen = []
+    texts = []
+    current = error
+    while current && !seen.include?(current.object_id)
+      seen << current.object_id
+      texts << current.message.to_s << current.inspect << current.full_message(highlight: false)
+      texts << current.hint.to_s if current.respond_to?(:hint)
+      own = current.respond_to?(:cause) ? current.cause : nil
+      ruby = Exception.instance_method(:cause).bind_call(current)
+      texts << ruby.full_message(highlight: false) if ruby && ruby != own
+      current = own || ruby
+    end
+    texts
   end
 
   def symbolize_body(body)
@@ -961,13 +1046,14 @@ class ConformanceRunner
         end
 
       when "headerPresent"
+        # The request at index; the last when absent, as main's runner reads it.
         header_name = path
-        if log[:records].empty?
-          puts "    ASSERT FAIL [headerPresent]: no requests recorded"
+        index = assertion["index"] || (log[:records].length - 1)
+        if log[:records][index].nil?
+          puts "    ASSERT FAIL [headerPresent]: no request ##{index} recorded (#{log[:records].length} recorded)"
           false
         else
-          last = log[:records].last
-          headers = last[:headers]
+          headers = log[:records][index][:headers]
           found = headers.any? { |k, _| k.downcase == header_name.downcase }
           if found
             true
@@ -1146,17 +1232,46 @@ class ConformanceRunner
         end
 
       when "headerValue"
-        if log[:records].empty?
-          puts "    ASSERT FAIL [headerValue]: no requests recorded"
+        # The request at index; the last when absent, as main's runner reads it.
+        index = assertion["index"] || (log[:records].length - 1)
+        record = log[:records][index]
+        if record.nil?
+          puts "    ASSERT FAIL [headerValue]: no request ##{index} recorded (#{log[:records].length} recorded)"
           false
         else
-          last = log[:records].last
-          actual = last[:headers].find { |k, _| k.downcase == path.downcase }&.last
+          actual = record[:headers].find { |k, _| k.downcase == path.downcase }&.last
           if actual == expected
             true
           else
-            puts "    ASSERT FAIL [headerValue]: header #{path.inspect} expected #{expected.inspect}, got #{actual.inspect}"
+            puts "    ASSERT FAIL [headerValue]: request ##{index} header #{path.inspect} expected #{expected.inspect}, got #{actual.inspect}"
             false
+          end
+        end
+
+      when "requestMethod"
+        index = assertion["index"] || 0
+        record = log[:records][index]
+        if record.nil?
+          puts "    ASSERT FAIL [requestMethod]: no request ##{index} recorded (#{log[:records].length} recorded)"
+          false
+        elsif record[:method].to_s.upcase != expected.to_s
+          puts "    ASSERT FAIL [requestMethod]: request ##{index} expected #{expected.inspect}, got #{record[:method].to_s.upcase.inspect}"
+          false
+        else
+          true
+        end
+
+      when "errorMessageAbsent"
+        if error.nil?
+          puts "    ASSERT FAIL [errorMessageAbsent]: expected an error, got none"
+          false
+        else
+          rendering = self.class.error_renderings(error).find { |text| text.include?(expected.to_s) }
+          if rendering
+            puts "    ASSERT FAIL [errorMessageAbsent]: the error's rendering contains #{expected.inspect}"
+            false
+          else
+            true
           end
         end
 

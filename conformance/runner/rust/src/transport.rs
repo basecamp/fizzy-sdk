@@ -26,6 +26,9 @@ pub struct Probe(pub String);
 
 pub const PROBE_HEADER: &str = "x-conformance-probe";
 
+/// Cloned to be the client's storage client too (an upload's PUT), sharing the refusal
+/// count, so a PUT bound off the mock server's two origins is refused and counted the same.
+#[derive(Clone)]
 pub struct Intercept {
     inner: ReqwestClient,
     allowed: Vec<Url>,
@@ -40,6 +43,7 @@ pub struct Intercept {
 /// request a refusal case could be read as passing on. The base host on another scheme or
 /// port is not routed, so it is refused and fails the case: the positive case pins the
 /// origin the SDK dialed.
+#[derive(Clone)]
 pub struct Routing {
     /// The configured base URL.
     pub base: Url,

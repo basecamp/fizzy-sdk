@@ -225,6 +225,7 @@ let operationsHonoringMaxItems: Set<String> = [
 /// probe value.
 let operationsHonoringRequestOptions: Set<String> = [
     "ListBoards", "ListBoardsPage", "GetBoard", "CreateBoard", "DeleteBoard", "GetMyIdentity",
+    "UploadsUpload",
 ]
 
 /// The item cap handed to a paginating operation.
@@ -580,6 +581,16 @@ func dispatchOperation(_ tc: TestCase, _ client: FizzyClient) async throws -> Di
             req: UpdateNotificationSettingsRequest(bundleEmailFrequency: rb.stringParam("bundle_email_frequency")))
 
     // Uploads
+    case "UploadsUpload":
+        // The one-call upload composite: requestBody is its input, the file's
+        // bytes as a UTF-8 string. The PUT reaches the scripted transport as
+        // its storage transport, recorded with the API's requests.
+        return try resultJSON(try await client.uploads.upload(
+            accountId: account(),
+            .data(Data(try rb.stringParam("data").utf8)),
+            filename: try rb.stringParam("filename"),
+            contentType: try rb.optString("contentType"),
+            requestOptions: ro))
     case "CreateDirectUpload":
         let blob = try rb.objectParam("blob")
         return try resultJSON(try await client.uploads.createDirect(

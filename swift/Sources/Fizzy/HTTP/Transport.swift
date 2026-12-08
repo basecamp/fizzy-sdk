@@ -24,12 +24,38 @@ public protocol Transport: Sendable {
     ///     after `RequestOptions/configure` ran.
     ///   - requestOptions: The call's options, values untouched.
     func data(for request: URLRequest, requestOptions: RequestOptions) async throws -> (Data, URLResponse)
+
+    /// The transport an upload's storage hop rides: the PUT of a file's bytes
+    /// to the `direct_upload.url` Active Storage answered a create with
+    /// (`UploadsService/upload(accountId:file:filename:contentType:progress:requestOptions:)`).
+    ///
+    /// That PUT is not an API request. Its URL authenticates it (a presigned
+    /// query, or a Disk service token), and it must carry no client
+    /// credential, even on the API's own origin. So by default it does not go
+    /// through this transport at all: whatever this transport adds to a
+    /// request (an `Authorization` header, a cookie, a session's default
+    /// headers) would reach the storage host. The default returns a transport
+    /// the SDK owns, on a `URLSession` with no default headers, no cookie or
+    /// credential storage, no `URLCache` and no app `URLProtocol`s, which
+    /// follows no redirect. `URLSessionTransport(session:)` returns one derived
+    /// from its session's configuration (see there).
+    ///
+    /// Return your own only when the storage hop must ride your networking
+    /// stack (a pinned or mTLS session, a proxy, a test double), and then one
+    /// that adds nothing to a request and follows no redirect: the SDK calls
+    /// only its `data(for:)`, with the PUT exactly as it should be sent.
+    /// Returning `self` is right only for a transport that adds nothing itself.
+    var storageTransport: any Transport { get }
 }
 
 extension Transport {
     public func data(for request: URLRequest, requestOptions: RequestOptions) async throws -> (Data, URLResponse) {
         try await data(for: request)
     }
+
+    /// The SDK's own bare storage transport, shared by every client; see the
+    /// requirement.
+    public var storageTransport: any Transport { StorageTransport.shared }
 }
 
 /// Production transport that delegates to `URLSession`.
@@ -41,14 +67,35 @@ extension Transport {
 /// pass keeps its own configuration, cookie store included.
 public struct URLSessionTransport: Transport, Sendable {
     private let session: URLSession
+    /// The storage hop's transport derived from `session`, built on first
+    /// use; nil for `init()`, whose storage hop rides the SDK's shared bare
+    /// session. A reference, so copies of this transport share one.
+    let derivedStorage: DerivedStorageTransport?
 
     /// Sends over the SDK's own session (`defaultSession`).
     public init() {
         self.session = Self.defaultSession
+        self.derivedStorage = nil
     }
 
     public init(session: URLSession) {
         self.session = session
+        self.derivedStorage = DerivedStorageTransport(from: session)
+    }
+
+    /// An upload's storage hop (`Transport/storageTransport`): a session built
+    /// from this transport's session's configuration with its request-level
+    /// layers removed (no `httpAdditionalHeaders`, no cookie storage, no
+    /// credential storage, no `URLCache`, no app `URLProtocol`s) and no
+    /// delegate, following no redirect. Proxy, TLS settings and timeouts carry
+    /// over. The session's delegate does not: a session that pins certificates
+    /// or presents a client identity loses that on the storage hop. To keep
+    /// it, wrap this transport in your own conformer and return a transport
+    /// over a session with your delegate that adds nothing to a request.
+    ///
+    /// `URLSessionTransport()` returns the SDK's shared bare session.
+    public var storageTransport: any Transport {
+        derivedStorage?.transport ?? StorageTransport.shared
     }
 
     /// One session for every `URLSessionTransport()` (a session per transport

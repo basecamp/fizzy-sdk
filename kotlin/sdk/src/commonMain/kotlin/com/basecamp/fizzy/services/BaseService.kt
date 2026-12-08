@@ -34,8 +34,24 @@ import kotlinx.serialization.json.jsonPrimitive
  * }
  * ```
  */
+/**
+ * Operations whose successful response body is itself a credential:
+ * CreateDirectUpload answers the storage service's signed upload URL. A body
+ * the models cannot read fails without the decoder's error as its cause, since
+ * that error quotes the body, and the failure reaches hooks as well as the caller.
+ */
+internal val CREDENTIAL_RESPONSES: Set<String> = setOf("CreateDirectUpload")
+
+/**
+ * Operations whose answer the SDK needs a body from: a 204 fails as
+ * `api_error` (and reaches onOperationEnd as one) instead of taking the
+ * no-content path, whose Unit the generated call cannot cast to its model.
+ */
+internal val BODY_REQUIRED_RESPONSES: Set<String> = setOf("CreateDirectUpload")
+
 abstract class BaseService(
-    private val accountClient: AccountClient,
+    /** The client this service calls through; internal, for the hand-written composites on generated services (Uploads.kt). */
+    internal val accountClient: AccountClient,
 ) {
     private val http: FizzyHttpClient get() = accountClient.httpClient
     private val hooks: FizzyHooks get() = accountClient.parent.hooks
@@ -268,6 +284,18 @@ abstract class BaseService(
                 throw error
             }
 
+            // An operation whose answer must carry a body, answered without one:
+            // a fixed-text error rather than Unit cast to its model.
+            if (response.status.value == 204 && info.operation in BODY_REQUIRED_RESPONSES) {
+                throw FizzyException.Api(
+                    message = "${info.operation} answered without a body (HTTP 204)",
+                    httpStatus = 204,
+                    hint = "The response did not match the SDK's models",
+                    retryable = false,
+                    requestId = response.headers["X-Request-Id"],
+                )
+            }
+
             // 204 No Content
             if (response.status.value == 204) {
                 hooks.safeOnOperationEnd(info, OperationResult(duration))
@@ -275,7 +303,7 @@ abstract class BaseService(
             }
 
             val bodyText = response.bodyAsText()
-            val result = decoding(response) { parse(bodyText) }
+            val result = decoding(response, keepCause = info.operation !in CREDENTIAL_RESPONSES) { parse(bodyText) }
             hooks.safeOnOperationEnd(info, OperationResult(duration))
             return result
         } catch (e: FizzyException) {
@@ -622,9 +650,11 @@ abstract class BaseService(
      * every generated decoder, WireInstantSerializer included, fails that way,
      * and mapping its supertype IllegalArgumentException would swallow every
      * `require()` in reach. The message is fixed, so no body text lands in it;
-     * the decoder's own failure is the cause.
+     * the decoder's own failure is the cause, unless [keepCause] is false: the
+     * decoder's message quotes the body it read, and some bodies are a
+     * credential ([CREDENTIAL_RESPONSES]).
      */
-    private inline fun <R> decoding(response: HttpResponse, decode: () -> R): R =
+    private inline fun <R> decoding(response: HttpResponse, keepCause: Boolean = true, decode: () -> R): R =
         try {
             decode()
         } catch (e: SerializationException) {
@@ -634,7 +664,7 @@ abstract class BaseService(
                 hint = "The response did not match the SDK's models",
                 retryable = false,
                 requestId = response.headers["X-Request-Id"],
-                cause = e,
+                cause = if (keepCause) e else null,
             )
         }
 

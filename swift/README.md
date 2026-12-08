@@ -284,6 +284,66 @@ the first 200 itself and answer the origin's 304 with it, so the ETag cache (and
 skips the URLCache of a session you pass to `URLSessionTransport(session:)` too;
 any other request is that session's to cache.
 
+## Uploads
+
+`client.uploads.upload` uploads a file in one call and returns an
+`UploadedFile`: its `signedId` sets a card's image, and `richTextTag` (or
+`richTextTag(caption:)`) is the `<action-text-attachment>` tag to put in a
+description or comment body.
+
+```swift
+let file = try await client.uploads.upload(accountId: account, file: photoURL)
+let tagged = try await client.uploads.upload(
+    accountId: account, .data(pngData), filename: "chart.png",
+    progress: { sent, total in print(sent, total) })
+_ = try await client.comments.create(
+    accountId: account, cardNumber: card,
+    req: CreateCommentRequest(body: "See \(tagged.richTextTag(caption: "Q3"))"))
+```
+
+The source is `.data`, `.file` (streamed, never read whole), or
+`.stream(length:open:)`, whose `open` must return a fresh stream over the same
+bytes on every call: a one-shot stream is refused before any request, since the
+SDK reads the source once for its `Content-MD5`, opens it once more to check it
+can, and again for each send. Each send reads the source from byte zero and
+sends exactly the length hashed (a longer source is cut there); the storage
+service checks those bytes against the length and checksum the create was made
+for and refuses others, with the error and its hint surfaced. A source that
+ends short of the length, or fails a read, is a usage error and is not resent.
+The content type defaults by the filename's extension.
+
+The call hashes the file, creates a direct upload (the generated
+`createDirect`, with your `requestOptions` and hooks), then PUTs the bytes to the
+`direct_upload.url` the create answered. That PUT carries no credential, even
+when the URL is on the API's own origin: no `Authorization`, no cookie, none of
+your `requestOptions` headers. It never goes through a `RequestExecutor`, fires
+no hooks and follows no redirect, and it rides `Transport.storageTransport`: by
+default a bare session of the SDK's own, or for `URLSessionTransport(session:)`
+one derived from your session's configuration without its default headers,
+cookies, credential storage or cache. A client built with `executor:` takes
+`storageTransport:` for it. The PUT is resent from the first byte on a network
+error or 429, 502, 503 or 504 under the client's retry setting. Its URL is a
+signed credential until the server's direct-upload expiry; no error renders
+more of it than its origin, and errors carry fixed text, not the storage
+service's or the transport's. A failed PUT leaves an unattached blob, which
+Active Storage purges.
+
+For a background `URLSession`, `prepareUpload` makes the create and returns a
+`PreparedUpload` with the PUT unsent (`urlRequest` for
+`uploadTask(with:fromFile:)`); `decode(response:request:)` reads the finished
+task's answer, and `sendPreparedUpload` sends it in process instead, under the
+composite's rules. It holds the signed URL: store a serialized one as a
+credential, and prepare again once the storage service refuses it as expired.
+The no-redirect rule holds only for the SDK's own sends and for a foreground
+session that answers its delegate with
+`DirectUploadRedirects.request(_:redirectedFrom:)`. A background session
+follows redirects without asking: `decode` rejects a redirected answer, but
+only after the bytes have gone. The storage service checks the bytes against
+the checksum prepared (`Content-MD5` on S3, the Disk service's signed token)
+and rejects a changed file. The blob's `signedId` exists before the PUT: don't
+change the file until the send has finished, and don't send a prepared upload
+again once it has succeeded.
+
 ## Request executor
 
 To own how requests are sent (your own auth, retry, cache, a shared

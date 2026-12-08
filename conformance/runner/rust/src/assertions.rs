@@ -60,6 +60,8 @@ fn check(run: &Run, assertion: &Assertion) -> Result<(), String> {
         "errorCode" => check_error_code(run, assertion),
         "errorField" => check_error_field(run, assertion),
         "headerPresent" => check_header_present(run, assertion),
+        "requestMethod" => check_request_method(run, assertion),
+        "errorMessageAbsent" => check_error_message_absent(run, assertion),
         "headerValue" => check_header_value(run, assertion),
         "requestPath" => check_request_path(run, assertion),
         "urlOrigin" => check_url_origin(run, assertion),
@@ -77,14 +79,20 @@ fn check(run: &Run, assertion: &Assertion) -> Result<(), String> {
 }
 
 /// Every request the server saw — the first, a retry, a next page — must use the method
-/// the case names; a paginated case follows its links with GET.
+/// the case names; a paginated case follows its links with GET. An upload's requests after
+/// its create are its storage PUTs, which `requestMethod` reads by index.
 fn check_request_methods(run: &Run) -> Result<(), String> {
     let expected = if run.case.method.is_empty() {
         "GET"
     } else {
         run.case.method.as_str()
     };
-    match run.recorded.iter().find(|record| record.method != expected) {
+    let checked = if run.case.operation == "UploadsUpload" {
+        &run.recorded[..run.recorded.len().min(1)]
+    } else {
+        run.recorded
+    };
+    match checked.iter().find(|record| record.method != expected) {
         Some(record) => Err(format!(
             "[requestMethod] expected every request to be {expected}, got {} for {}",
             record.method, record.path
@@ -277,8 +285,50 @@ fn check_error_field(run: &Run, assertion: &Assertion) -> Result<(), String> {
     }
 }
 
+/// The method of the request at `index` (the first when absent).
+fn check_request_method(run: &Run, assertion: &Assertion) -> Result<(), String> {
+    let expected = expected_string(assertion)?;
+    let record = indexed_request(run, assertion)?;
+    if record.method.eq_ignore_ascii_case(expected) {
+        Ok(())
+    } else {
+        Err(format!(
+            "request {} expected method {expected}, got {}",
+            assertion.index.unwrap_or(0),
+            record.method
+        ))
+    }
+}
+
+/// The error's every rendering (its message, hint and debug form) never contains
+/// `expected`: a signed URL's query, say. Success is a failure: there is nothing to read.
+fn check_error_message_absent(run: &Run, assertion: &Assertion) -> Result<(), String> {
+    let expected = expected_string(assertion)?;
+    if expected.is_empty() {
+        return Err("errorMessageAbsent needs a non-empty expected".to_string());
+    }
+    let error =
+        run.outcome.as_ref().err().ok_or_else(|| {
+            "expected an error whose message lacks a value, got success".to_string()
+        })?;
+    let mut renderings = vec![error.to_string(), format!("{error:?}")];
+    let mut cause = std::error::Error::source(error);
+    while let Some(next) = cause {
+        renderings.push(next.to_string());
+        cause = next.source();
+    }
+    match renderings.iter().find(|text| text.contains(expected)) {
+        Some(_) => Err(format!(
+            "the error renders {expected:?}, which it must not (message len={})",
+            error.to_string().len()
+        )),
+        None => Ok(()),
+    }
+}
+
+/// A header on the request at `index` (the last when absent).
 fn check_header_present(run: &Run, assertion: &Assertion) -> Result<(), String> {
-    let record = last_request(run)?;
+    let record = indexed_or_last(run, assertion)?;
     if header(&record.headers, &assertion.path).is_empty() {
         Err(format!("header {:?} not present", assertion.path))
     } else {
@@ -286,9 +336,10 @@ fn check_header_present(run: &Run, assertion: &Assertion) -> Result<(), String> 
     }
 }
 
+/// A header's value on the request at `index` (the last when absent).
 fn check_header_value(run: &Run, assertion: &Assertion) -> Result<(), String> {
     let expected = expected_string(assertion)?;
-    let record = last_request(run)?;
+    let record = indexed_or_last(run, assertion)?;
     let actual = header(&record.headers, &assertion.path);
     if actual == expected {
         Ok(())
@@ -559,11 +610,25 @@ fn check_request_scheme(run: &Run, assertion: &Assertion) -> Result<(), String> 
     }
 }
 
-/// The named field is in the recorded request body; with a `value`, it holds exactly that
-/// JSON (`false` is `false`, not absent, `null` or `true`).
+/// A top-level field of the JSON body of the request at `index`. Without one, the last
+/// request whose raw body is non-empty (an upload's create, before a bodyless resend or
+/// PUT answer); when none has a body, the last request, which then fails to parse. With a
+/// `value`, the field holds exactly that JSON (`false` is `false`, not absent, `null`
+/// or `true`).
 fn check_request_body_field(run: &Run, assertion: &Assertion) -> Result<(), String> {
     let expected = expected_string(assertion)?;
-    let record = last_request(run)?;
+    let record = match assertion.index {
+        Some(_) => indexed_request(run, assertion)?,
+        None => match run
+            .recorded
+            .iter()
+            .rev()
+            .find(|record| !record.body.is_empty())
+        {
+            Some(record) => record,
+            None => run.recorded.last().ok_or_else(no_requests)?,
+        },
+    };
     let body: Value = serde_json::from_slice(&record.body)
         .map_err(|error| format!("could not parse the request body: {error}"))?;
     let Some(fields) = body.as_object() else {
@@ -628,8 +693,25 @@ fn first_request<'a>(run: &Run<'a>) -> Result<&'a RequestRecord, String> {
     run.recorded.first().ok_or_else(no_requests)
 }
 
-fn last_request<'a>(run: &Run<'a>) -> Result<&'a RequestRecord, String> {
-    run.recorded.last().ok_or_else(no_requests)
+/// The request at the assertion's `index`, the last when it names none: main's reading for
+/// `headerValue`, `headerPresent` and `requestBodyField`, so a retry's last attempt is the
+/// one an un-indexed assertion holds to.
+fn indexed_or_last<'a>(run: &Run<'a>, assertion: &Assertion) -> Result<&'a RequestRecord, String> {
+    match assertion.index {
+        Some(_) => indexed_request(run, assertion),
+        None => run.recorded.last().ok_or_else(no_requests),
+    }
+}
+
+/// The request at the assertion's `index`, the first when it names none.
+fn indexed_request<'a>(run: &Run<'a>, assertion: &Assertion) -> Result<&'a RequestRecord, String> {
+    let index = assertion.index.unwrap_or(0);
+    run.recorded.get(index).ok_or_else(|| {
+        format!(
+            "expected a request at index {index}, got {} request(s)",
+            run.recorded.len()
+        )
+    })
 }
 
 fn no_requests() -> String {

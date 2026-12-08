@@ -225,5 +225,116 @@ module Fizzy
         @io.close if @io.respond_to?(:close)
       end
     end
+
+    # An opened source whose first chunk was already read: yields that chunk,
+    # then the rest of the source.
+    class Prefixed
+      CHUNK = 64 * 1024
+
+      def initialize(head, io)
+        @head = head
+        @io = io
+      end
+
+      def read(length = nil, outbuf = nil)
+        chunk = if @head.empty?
+          @io.read(length)
+        elsif length.nil?
+          (@head + @io.read.to_s.b).tap { @head = "".b }
+        else
+          @head.byteslice(0, length).tap { @head = @head.byteslice(length..) || "".b }
+        end
+        outbuf && chunk ? outbuf.replace(chunk) : chunk
+      end
+
+      def close
+        @io.close if @io.respond_to?(:close)
+      end
+    end
+
+    # A reader over an opened body that yields at most +length+ bytes (the
+    # size the create declared and the PUT's Content-Length), for the
+    # upload's storage PUT. Net::HTTP copies a body_stream to its end whatever
+    # the header says, so a source that grew is cut at +length+: storage
+    # checks those bytes against the Content-MD5 the create fixed. A source
+    # that ends early, or whose read raises, fails the body and is recorded as
+    # {#failure}, which the attempt reads only when it failed. Storage
+    # verifies the bytes it takes, so nothing here hashes them. Reports
+    # progress as {ProgressReader} does.
+    # @api private
+    class ExactReader
+      # The source ended before the length it was hashed at.
+      class SourceShort < StandardError; end
+
+      def initialize(io, length:, on_progress:)
+        @io = io
+        @length = length
+        @on_progress = on_progress
+        @sent = 0
+        @failure = nil
+      end
+
+      # The source's own failure (a {SourceShort}, or what its read raised),
+      # once one happened; nil otherwise.
+      attr_reader :failure
+
+      # IO#read's contract: with no length, every byte left up to +length+
+      # ("" once all are read); with one, at most that many (nil once all are
+      # read, "" for zero).
+      def read(length = nil, outbuf = nil)
+        remaining = @length - @sent
+        chunk = if length.nil?
+          rest(remaining)
+        elsif remaining.zero? && length.positive?
+          nil
+        else
+          next_chunk([ length, remaining ].min)
+        end
+        if chunk.nil?
+          outbuf&.clear
+          nil
+        else
+          outbuf ? outbuf.replace(chunk) : chunk
+        end
+      end
+
+      def readpartial(length, outbuf = nil)
+        chunk = read(length, outbuf)
+        raise EOFError if chunk.nil? || (length&.positive? && chunk.empty?)
+
+        chunk
+      end
+
+      def close
+        @io.close if @io.respond_to?(:close)
+      end
+
+      private
+
+      # Every byte left, read chunk by chunk: one read of the source can
+      # answer fewer bytes than asked ({Prefixed} answers its head alone).
+      def rest(remaining)
+        result = "".b
+        result << next_chunk(remaining - result.bytesize) while result.bytesize < remaining
+        result
+      end
+
+      def next_chunk(want)
+        chunk = want.zero? ? "".b : read_source(want)
+        @sent += chunk.bytesize
+        @on_progress&.call(@sent, @length) unless chunk.empty?
+        chunk
+      end
+
+      def read_source(want)
+        chunk = @io.read(want).to_s.b
+        raise SourceShort, "ended after #{@sent} of its #{@length} bytes" if chunk.empty?
+
+        chunk
+      rescue StandardError => e
+        @failure ||= e
+        raise
+      end
+    end
   end
 end

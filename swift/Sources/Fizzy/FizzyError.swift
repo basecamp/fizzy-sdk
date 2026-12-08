@@ -175,7 +175,7 @@ public enum FizzyError: Error, Sendable, LocalizedError {
     // MARK: - Factory Methods
 
     /// Creates an appropriate error from an HTTP response.
-    static func fromHTTPResponse(
+    package static func fromHTTPResponse(
         status: Int,
         data: Data?,
         headers: [String: String],
@@ -300,7 +300,7 @@ public enum FizzyError: Error, Sendable, LocalizedError {
     }
 
     /// Parses a Retry-After header value (seconds or HTTP-date).
-    static func parseRetryAfter(_ value: String?) -> Int? {
+    package static func parseRetryAfter(_ value: String?) -> Int? {
         guard let value, !value.isEmpty else { return nil }
         if let seconds = Int(value), seconds > 0 {
             return seconds

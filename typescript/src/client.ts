@@ -14,7 +14,7 @@ import type { FizzyHooks, OperationInfo, RequestInfo, RequestResult } from "./ho
 import { Errors, FizzyError, isOnlyIfCachedMiss, noteCacheDirective } from "./errors.js";
 import { retryConfigFor, retryDelay, sleepUnlessAborted, type RetryConfig } from "./retry.js";
 import { assertSendable, authenticate } from "./credentials.js";
-import { assertCredentialBaseUrl, normalizeDevelopmentHttpHosts } from "./security.js";
+import { assertCredentialBaseUrl, normalizeDevelopmentHttpHosts, permitsCleartext } from "./security.js";
 import { resolveFizzyUrl, resolverBinding, type ResolvedUrl, type ResolveUrlOptions } from "./resolve-url.js";
 import { fetchOnOrigin, hasStoreValidator, markStoreValidator, refuseOffApiOrigin, wasRedirected } from "./redirect.js";
 import { parseNextLink, resolveURL, isSameOrigin, resolveNextLink } from "./pagination-utils.js";
@@ -71,7 +71,8 @@ import { ReactionsService } from "./generated/services/reactions.js";
 import { SessionsService } from "./generated/services/sessions.js";
 import { StepsService } from "./generated/services/steps.js";
 import { TagsService } from "./generated/services/tags.js";
-import { UploadsService } from "./generated/services/uploads.js";
+// The generated UploadsService plus the hand-written one-call upload composite.
+import { UploadsService, STORAGE_HOP, type StorageHopSettings } from "./services/uploads-extensions.js";
 import { UsersService } from "./generated/services/users.js";
 import { WebhooksService } from "./generated/services/webhooks.js";
 import { MiscellaneousService } from "./generated/services/miscellaneous.js";
@@ -573,6 +574,16 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
   // A service over this client applies a call's headers and configure.
   markSdkClient(enhancedClient);
   (enhancedClient as unknown as Record<string, unknown>).__hooks = hooks;
+  // What uploads.upload's storage PUT needs: it goes on no transport of this
+  // client's, so it takes the User-Agent, the retry setting and the plain-HTTP
+  // policy from here: the cleartext predicate the base URL was checked with
+  // (assertCredentialBaseUrl), over this client's development hosts.
+  const storageHop: StorageHopSettings = {
+    userAgent,
+    enableRetry,
+    allowsPlainHttp: (url) => permitsCleartext(url, developmentHosts),
+  };
+  Object.defineProperty(enhancedClient, STORAGE_HOP, { value: storageHop, writable: false, enumerable: false });
 
   // Register all generated services as lazy accessors
   // Every service receives baseUrl: a page sibling checks a caller-held

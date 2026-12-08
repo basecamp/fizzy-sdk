@@ -80,9 +80,18 @@ module Fizzy
     # @example A client with the ETag store
     #   client = Fizzy::Client.new(config: config, token_provider: provider,
     #     cache: Fizzy::Cache.new(dir: File.join(Dir.home, ".cache", "fizzy", "ruby")))
+    # @param storage_faraday [#call, nil] opt-in transport for the one-call
+    #   upload's storage PUT ({Services::UploadsExtensions#upload}): called
+    #   with that PUT's own Faraday::Connection, after the SDK's Net::HTTP
+    #   adapter, to replace it. By default the PUT runs on the SDK's own
+    #   Net::HTTP and nothing of +faraday:+ (adapter, middleware, TLS) or of
+    #   an executor reaches it. What an adapter given here does (add a
+    #   credential, log the signed URL, follow a redirect) is the app's: it
+    #   is handed the bare PUT and the signed URL.
+    #   Works with +executor:+ too.
     # @raise [UsageError] when executor does not respond to #call, or is given with faraday: or cache:
     def initialize(config:, token_provider: nil, auth_strategy: nil, hooks: nil, faraday: nil, executor: nil,
-      cache: nil)
+      cache: nil, storage_faraday: nil)
       raise ArgumentError, "provide either token_provider or auth_strategy, not both" if token_provider && auth_strategy
       if executor
         Executor.check!(executor, faraday: faraday)
@@ -98,7 +107,7 @@ module Fizzy
       @hooks = hooks || NoopHooks.new
       @executor = executor
       @http = Http.new(config: config, token_provider: token_provider, auth_strategy: auth_strategy, hooks: @hooks,
-        faraday: faraday, executor: executor, cache: cache)
+        faraday: faraday, executor: executor, cache: cache, storage_faraday: storage_faraday)
       @services = {}
       @mutex = Mutex.new
     end

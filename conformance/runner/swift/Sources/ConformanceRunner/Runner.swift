@@ -272,3 +272,9 @@ private func describeDecodingError(_ error: DecodingError) -> String {
         return "\(error)"
     }
 }
+
+/// scheme://host[:port] of a base URL: what `{{origin}}` in a mock body names.
+func originOf(_ baseURL: String) -> String {
+    guard let url = URL(string: baseURL), let scheme = url.scheme, let host = url.host else { return baseURL }
+    return url.port.map { "\(scheme)://\(host):\($0)" } ?? "\(scheme)://\(host)"
+}

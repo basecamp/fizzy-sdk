@@ -50,6 +50,11 @@ type Client struct {
 	// nil for none. A pointer keeps Client comparable.
 	devHosts *devHostSet
 
+	// storageTransport, when set, carries Upload's storage PUT in place of the
+	// shared one (uploads.go); unexported, a test seam. Never the transport
+	// WithTransport or WithHTTPClient gave.
+	storageTransport http.RoundTripper
+
 	// credentials records every header the auth strategy has set, so the
 	// ETag cache's key covers each credential a request carries
 	// (basecamp-sdk SPEC §17 "Cache Key").

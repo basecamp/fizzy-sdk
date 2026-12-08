@@ -209,12 +209,21 @@ type Assertion struct {
 	// differ from 0, and a non-integer has to fail its case rather than the
 	// whole file's decode.
 	Max any `json:"max"`
-	// Index selects the recorded request a requestPath or requestQueryParam
-	// assertion reads (default 0, the first request).
-	Index int `json:"index"`
+	// Index selects the recorded request an assertion reads. Absent, it is
+	// the first request, except for headerPresent, headerValue and
+	// requestBodyField, which read the last (conformance/schema.json).
+	Index *int `json:"index"`
 	// Value is requestBodyField's expected JSON value for the field. Raw, so
 	// an absent value (presence check only) differs from false or null.
 	Value json.RawMessage `json:"value"`
+}
+
+// at is the assertion's index, or def when the case gives none.
+func (a Assertion) at(def int) int {
+	if a.Index == nil {
+		return def
+	}
+	return *a.Index
 }
 
 // ExecResult captures the result of executing a test operation.
@@ -542,6 +551,65 @@ func resolveMockHeaders(mocks []MockResponse, foreignOrigin string) ([]MockRespo
 	return resolved, nil
 }
 
+// originToken, in a string anywhere in a mock response body, is replaced by
+// the mock server's origin, and foreignOriginToken by the foreign recorder's
+// (conformance/schema.json).
+const originToken = "{{origin}}"
+
+// resolveMockBodies returns mocks with {{origin}} and {{foreignOrigin}}
+// replaced in every string of every body. As in headers, any other "{{" left
+// in a body string is a fixture error.
+func resolveMockBodies(mocks []MockResponse, origin, foreignOrigin string) ([]MockResponse, error) {
+	resolved := make([]MockResponse, len(mocks))
+	for i, mock := range mocks {
+		resolved[i] = mock
+		if len(mock.Body) == 0 || !strings.Contains(string(mock.Body), "{{") {
+			continue
+		}
+		dec := json.NewDecoder(strings.NewReader(string(mock.Body)))
+		dec.UseNumber()
+		var body any
+		if err := dec.Decode(&body); err != nil {
+			return nil, fmt.Errorf("mockResponses[%d].body: %w", i, err)
+		}
+		var bad error
+		var walk func(v any) any
+		walk = func(v any) any {
+			switch x := v.(type) {
+			case string:
+				s := strings.ReplaceAll(x, originToken, origin)
+				s = strings.ReplaceAll(s, foreignOriginToken, foreignOrigin)
+				if strings.Contains(s, "{{") && bad == nil {
+					bad = fmt.Errorf("mockResponses[%d].body: unrecognised token in %q; only {{origin}} and {{foreignOrigin}} are defined (conformance/schema.json)", i, x)
+				}
+				return s
+			case map[string]any:
+				for k, e := range x {
+					x[k] = walk(e)
+				}
+				return x
+			case []any:
+				for j, e := range x {
+					x[j] = walk(e)
+				}
+				return x
+			default:
+				return v
+			}
+		}
+		body = walk(body)
+		if bad != nil {
+			return nil, bad
+		}
+		encoded, err := json.Marshal(body)
+		if err != nil {
+			return nil, err
+		}
+		resolved[i].Body = encoded
+	}
+	return resolved, nil
+}
+
 // runTest executes a single test case and returns the result and request records.
 // The records are the API origin's alone; the second (foreign) origin's count
 // rides on the result.
@@ -588,6 +656,7 @@ func runTest(tc TestCase) (*ExecResult, []RequestRecord) {
 		})
 		idx := mockIdx
 		mockIdx++
+		mockResponses := mockResponses
 		mu.Unlock()
 
 		if idx < len(mockResponses) {
@@ -633,16 +702,23 @@ func runTest(tc TestCase) (*ExecResult, []RequestRecord) {
 	}))
 	defer foreign.Close()
 
-	resolved, err := resolveMockHeaders(tc.MockResponses, foreign.URL)
-	if err != nil {
-		return &ExecResult{fixtureErr: err}, nil
-	}
-	mockResponses = resolved
-
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		serve(&records, w, r)
 	}))
 	defer server.Close()
+
+	// Resolved before the case runs, so before either listener is asked anything.
+	resolved, err := resolveMockHeaders(tc.MockResponses, foreign.URL)
+	if err != nil {
+		return &ExecResult{fixtureErr: err}, nil
+	}
+	resolved, err = resolveMockBodies(resolved, server.URL, foreign.URL)
+	if err != nil {
+		return &ExecResult{fixtureErr: err}, nil
+	}
+	mu.Lock()
+	mockResponses = resolved
+	mu.Unlock()
 
 	result := safeExecute(tc, server.URL)
 	mu.Lock()
@@ -746,6 +822,12 @@ func executeOperation(tc TestCase, serverURL string) *ExecResult {
 	accountID := ""
 	if v, ok := tc.PathParams["accountId"]; ok {
 		accountID = paramStr(v)
+	}
+
+	// The one-call upload composite (README "Uploads"): requestBody is its
+	// input, and its result is the UploadedFile, re-serialized snake_case.
+	if tc.Operation == "UploadsUpload" {
+		return executeUpload(ctx, client, tc, accountID)
 	}
 
 	if hasResponseBodyAssertions(tc) {
@@ -1060,6 +1142,33 @@ var typedReads = map[string]func(ctx context.Context, account *fizzy.AccountClie
 		}
 		return account.Boards().Update(ctx, paramStr(p["boardId"]), req.(*generated.UpdateBoardRequest))
 	},
+}
+
+// executeUpload runs a case through UploadsService.Upload with requestBody's
+// filename, contentType and data (the file's bytes as a UTF-8 string). Any
+// other key is a fixture error.
+func executeUpload(ctx context.Context, client *fizzy.Client, tc TestCase, accountID string) *ExecResult {
+	if accountID == "" {
+		return &ExecResult{fixtureErr: fmt.Errorf("UploadsUpload needs an accountId path parameter")}
+	}
+	var input struct {
+		Filename    string  `json:"filename"`
+		ContentType string  `json:"contentType"`
+		Data        *string `json:"data"`
+	}
+	if _, err := typedBody(tc.RequestBody, &input); err != nil {
+		return &ExecResult{fixtureErr: err}
+	}
+	if input.Data == nil {
+		return &ExecResult{fixtureErr: fmt.Errorf("UploadsUpload's requestBody needs data")}
+	}
+	uploaded, err := client.ForAccount(accountID).Uploads().Upload(ctx,
+		fizzy.BytesBody("", []byte(*input.Data)),
+		&fizzy.UploadOptions{Filename: input.Filename, ContentType: input.ContentType})
+	if err != nil {
+		return &ExecResult{err: err}
+	}
+	return &ExecResult{decoded: uploaded, typed: true}
 }
 
 // executeTyped runs a case through typedReads and keeps the decoded model.
@@ -1409,7 +1518,10 @@ func checkAssertion(tc TestCase, a Assertion, result *ExecResult, records []Requ
 			fmt.Printf("    ASSERT FAIL [headerPresent]: no requests recorded\n")
 			return assertFail
 		}
-		last := records[len(records)-1]
+		last, ok := indexedRecord("headerPresent", a, records, len(records)-1)
+		if !ok {
+			return assertFail
+		}
 		if last.Header.Get(headerName) == "" {
 			fmt.Printf("    ASSERT FAIL [headerPresent]: header %q not present\n", headerName)
 			return assertFail
@@ -1423,7 +1535,10 @@ func checkAssertion(tc TestCase, a Assertion, result *ExecResult, records []Requ
 			fmt.Printf("    ASSERT FAIL [headerValue]: no requests recorded\n")
 			return assertFail
 		}
-		last := records[len(records)-1]
+		last, ok := indexedRecord("headerValue", a, records, len(records)-1)
+		if !ok {
+			return assertFail
+		}
 		actual := last.Header.Get(headerName)
 		if actual != expected {
 			fmt.Printf("    ASSERT FAIL [headerValue]: header %q expected %q, got mismatch (len=%d)\n", headerName, expected, len(actual))
@@ -1438,13 +1553,13 @@ func checkAssertion(tc TestCase, a Assertion, result *ExecResult, records []Requ
 			return assertFail
 		}
 		// index selects the request (default 0: the initial request, not retries)
-		if a.Index < 0 || a.Index >= len(records) {
-			fmt.Printf("    ASSERT FAIL [requestPath]: no request at index %d (%d recorded)\n", a.Index, len(records))
+		if a.at(0) < 0 || a.at(0) >= len(records) {
+			fmt.Printf("    ASSERT FAIL [requestPath]: no request at index %d (%d recorded)\n", a.at(0), len(records))
 			return assertFail
 		}
-		got := records[a.Index]
+		got := records[a.at(0)]
 		if got.Path != expected {
-			fmt.Printf("    ASSERT FAIL [requestPath]: request %d expected %q, got %q\n", a.Index, expected, got.Path)
+			fmt.Printf("    ASSERT FAIL [requestPath]: request %d expected %q, got %q\n", a.at(0), expected, got.Path)
 			return assertFail
 		}
 		return assertPass
@@ -1456,11 +1571,11 @@ func checkAssertion(tc TestCase, a Assertion, result *ExecResult, records []Requ
 			return assertFail
 		}
 		// index selects the request (default 0: the first request)
-		if a.Index < 0 || a.Index >= len(records) {
-			fmt.Printf("    ASSERT FAIL [requestQueryParam]: no request at index %d (%d recorded)\n", a.Index, len(records))
+		if a.at(0) < 0 || a.at(0) >= len(records) {
+			fmt.Printf("    ASSERT FAIL [requestQueryParam]: no request at index %d (%d recorded)\n", a.at(0), len(records))
 			return assertFail
 		}
-		vals, _ := url.ParseQuery(records[a.Index].RawQuery)
+		vals, _ := url.ParseQuery(records[a.at(0)].RawQuery)
 		if arr, ok := a.Expected.([]any); ok {
 			expected := make([]string, len(arr))
 			for i, item := range arr {
@@ -1551,12 +1666,12 @@ func checkAssertion(tc TestCase, a Assertion, result *ExecResult, records []Requ
 
 	case "headerInjected":
 		expected := fmt.Sprint(a.Expected)
-		if a.Index < 0 || a.Index >= len(records) {
-			fmt.Printf("    ASSERT FAIL [headerInjected]: expected %s=%q on request index %d, but %d requests were recorded\n", a.Path, expected, a.Index, len(records))
+		if a.at(0) < 0 || a.at(0) >= len(records) {
+			fmt.Printf("    ASSERT FAIL [headerInjected]: expected %s=%q on request index %d, but %d requests were recorded\n", a.Path, expected, a.at(0), len(records))
 			return assertFail
 		}
-		if actual := records[a.Index].Header.Get(a.Path); actual != expected {
-			fmt.Printf("    ASSERT FAIL [headerInjected]: expected %s=%q on request index %d, got %q\n", a.Path, expected, a.Index, actual)
+		if actual := records[a.at(0)].Header.Get(a.Path); actual != expected {
+			fmt.Printf("    ASSERT FAIL [headerInjected]: expected %s=%q on request index %d, got %q\n", a.Path, expected, a.at(0), actual)
 			return assertFail
 		}
 		return assertPass
@@ -1569,13 +1684,46 @@ func checkAssertion(tc TestCase, a Assertion, result *ExecResult, records []Requ
 			fmt.Printf("    ASSERT FAIL [headerAbsent]: path must name a header\n")
 			return assertFail
 		}
-		if a.Index < 0 || a.Index >= len(records) {
-			fmt.Printf("    ASSERT FAIL [headerAbsent]: expected no %s on request index %d, but %d requests were recorded\n", a.Path, a.Index, len(records))
+		if a.at(0) < 0 || a.at(0) >= len(records) {
+			fmt.Printf("    ASSERT FAIL [headerAbsent]: expected no %s on request index %d, but %d requests were recorded\n", a.Path, a.at(0), len(records))
 			return assertFail
 		}
-		if values := records[a.Index].Header.Values(strings.TrimSpace(a.Path)); len(values) > 0 {
-			fmt.Printf("    ASSERT FAIL [headerAbsent]: expected no %s on request index %d, got %q\n", a.Path, a.Index, values)
+		if values := records[a.at(0)].Header.Values(strings.TrimSpace(a.Path)); len(values) > 0 {
+			fmt.Printf("    ASSERT FAIL [headerAbsent]: expected no %s on request index %d, got %q\n", a.Path, a.at(0), values)
 			return assertFail
+		}
+		return assertPass
+
+	case "requestMethod":
+		expected := fmt.Sprint(a.Expected)
+		got, ok := indexedRecord("requestMethod", a, records, 0)
+		if !ok {
+			return assertFail
+		}
+		if got.Method != expected {
+			fmt.Printf("    ASSERT FAIL [requestMethod]: request %d expected %q, got %q\n", a.at(0), expected, got.Method)
+			return assertFail
+		}
+		return assertPass
+
+	case "errorMessageAbsent":
+		expected := fmt.Sprint(a.Expected)
+		if expected == "" {
+			fmt.Printf("    ASSERT FAIL [errorMessageAbsent]: expected must name the text\n")
+			return assertFail
+		}
+		if result.err == nil {
+			fmt.Printf("    ASSERT FAIL [errorMessageAbsent]: expected an error, got none\n")
+			return assertFail
+		}
+		// Every rendering: the error's text, %+v, and each link of its chain.
+		for e := result.err; e != nil; e = errors.Unwrap(e) {
+			for _, text := range []string{e.Error(), fmt.Sprintf("%+v", e)} {
+				if strings.Contains(text, expected) {
+					fmt.Printf("    ASSERT FAIL [errorMessageAbsent]: the error renders %q\n", expected)
+					return assertFail
+				}
+			}
 		}
 		return assertPass
 
@@ -1617,7 +1765,10 @@ func checkAssertion(tc TestCase, a Assertion, result *ExecResult, records []Requ
 			fmt.Printf("    ASSERT FAIL [requestBodyField]: no requests recorded\n")
 			return assertFail
 		}
-		last := records[len(records)-1]
+		last, ok := indexedRecord("requestBodyField", a, records, lastWithBody(records))
+		if !ok {
+			return assertFail
+		}
 		var bodyMap map[string]any
 		if err := json.Unmarshal(last.Body, &bodyMap); err != nil {
 			fmt.Printf("    ASSERT FAIL [requestBodyField]: could not parse request body: %v\n", err)
@@ -1645,6 +1796,29 @@ func checkAssertion(tc TestCase, a Assertion, result *ExecResult, records []Requ
 		fmt.Printf("    ASSERT SKIP [%s]: unsupported assertion type\n", a.Type)
 		return assertSkip
 	}
+}
+
+// lastWithBody is the index of the last recorded request that carried a body,
+// else the last request (conformance/schema.json: an un-indexed
+// requestBodyField reads "the last with a body").
+func lastWithBody(records []RequestRecord) int {
+	for i := len(records) - 1; i >= 0; i-- {
+		if len(records[i].Body) > 0 {
+			return i
+		}
+	}
+	return len(records) - 1
+}
+
+// indexedRecord is the recorded request an assertion's index selects (absent:
+// def), reporting a failure when there is none.
+func indexedRecord(kind string, a Assertion, records []RequestRecord, def int) (RequestRecord, bool) {
+	i := a.at(def)
+	if i < 0 || i >= len(records) {
+		fmt.Printf("    ASSERT FAIL [%s]: no request at index %d (%d recorded)\n", kind, i, len(records))
+		return RequestRecord{}, false
+	}
+	return records[i], true
 }
 
 // metaEqual compares an expected responseMeta value from a fixture with the
