@@ -19,7 +19,12 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.encodedPath
 import io.ktor.http.headersOf
 import io.ktor.utils.io.ByteReadChannel
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -165,6 +170,31 @@ class DefaultExecutorStackTest {
     }
 
     @Test
+    fun aRequestHeaderReplacesTheStrategysNonOwnedHeaderOnEveryAttemptAndHop() = runTest {
+        // A custom strategy setting a header no SDK owns: the request's value
+        // (the caller's, or a wrapper's replacement) is the one sent, alone, on
+        // the retry and on the same-origin redirect hop, as the SDK's own path
+        // applies caller headers after auth.
+        val sent = mutableListOf<HttpRequestData>()
+        val policy = RetryPolicy(3, setOf(503), 1, RetryPolicy.Backoff.Constant)
+        stack(sent = sent, block = { auth { r: HttpRequestBuilder -> r.header("X-Tenant", "from-auth"); r.header(HttpHeaders.Authorization, "Bearer a") } }) { n ->
+            when (n) {
+                1 -> respond("", HttpStatusCode.ServiceUnavailable, json)
+                2 -> respond("", HttpStatusCode.Found, headersOf(HttpHeaders.Location, "$base/12345/boards/all.json"))
+                else -> respond("[]", HttpStatusCode.OK, json)
+            }
+        }.use {
+            it.execute(request(headers = headersOf("X-Tenant", "from-caller"), policy = policy))
+        }
+        assertEquals(3, sent.size)
+        assertEquals(listOf("/12345/boards.json", "/12345/boards.json", "/12345/boards/all.json"), sent.map { it.url.encodedPath })
+        sent.forEachIndexed { i, req ->
+            assertEquals(listOf("from-caller"), req.headers.getAll("X-Tenant"), "send ${i + 1}")
+            assertEquals(listOf("Bearer a"), req.headers.getAll(HttpHeaders.Authorization), "send ${i + 1}")
+        }
+    }
+
+    @Test
     fun aBodyContentTypeThatDoesNotParseIsUsageAndNeverSent() = runTest {
         val sent = mutableListOf<HttpRequestData>()
         val e = assertFailsWith<FizzyException.Usage> {
@@ -232,6 +262,72 @@ class DefaultExecutorStackTest {
         }
         assertEquals(listOf("/12345/moved/boards.json", "/12345/moved/next.json"), sent.map { it.url.encodedPath })
         assertEquals("$base/12345/moved/next.json", response.url)
+    }
+
+    // -- Cancellation ends the attempt it interrupts --
+
+    private class Paired : FizzyHooks {
+        val events = mutableListOf<String>()
+        val endErrors = mutableListOf<Throwable?>()
+        override fun onRequestStart(info: RequestInfo) { events += "start ${info.attempt}" }
+        override fun onRequestEnd(info: RequestInfo, result: RequestResult) {
+            events += "end ${info.attempt}"
+            endErrors += result.error
+        }
+        override fun onRetry(info: RequestInfo, attempt: Int, error: Throwable, delayMs: Long) { events += "retry" }
+    }
+
+    @Test
+    fun cancellingASuspendedTransportEndsTheAttemptOnceAndStartsNoOther() = runTest {
+        // The first attempt answers 503 and is retried; the second suspends in
+        // the transport until the caller cancels. Each start has one end, the
+        // cancelled one carrying the cancellation, and nothing starts after it.
+        val hooks = Paired()
+        val entered = CompletableDeferred<Unit>()
+        var sends = 0
+        val inner = DefaultExecutor {
+            accessToken("t")
+            baseUrl = base
+            this.hooks = hooks
+            engine = MockEngine {
+                if (++sends == 1) {
+                    respond("", HttpStatusCode.ServiceUnavailable, json)
+                } else {
+                    entered.complete(Unit)
+                    awaitCancellation()
+                }
+            }
+        }
+        val job = launch { inner.execute(request(policy = RetryPolicy(3, setOf(503), 1, RetryPolicy.Backoff.Constant))) }
+        entered.await()
+        job.cancelAndJoin()
+        inner.close()
+        assertEquals(listOf("start 1", "end 1", "retry", "start 2", "end 2"), hooks.events)
+        assertIs<CancellationException>(hooks.endErrors.last())
+        assertEquals(2, sends)
+    }
+
+    @Test
+    fun cancellingASuspendedUploadEndsItsAttempt() = runTest {
+        val hooks = Paired()
+        val entered = CompletableDeferred<Unit>()
+        val client = FizzyClient {
+            accessToken("t")
+            baseUrl = base
+            this.hooks = hooks
+            engine = MockEngine {
+                entered.complete(Unit)
+                awaitCancellation()
+            }
+        }
+        val job = launch {
+            client.httpClient.requestBinaryWithRetry(HttpMethod.Post, "$base/12345/uploads", byteArrayOf(1), "application/octet-stream")
+        }
+        entered.await()
+        job.cancelAndJoin()
+        client.close()
+        assertEquals(listOf("start 1", "end 1"), hooks.events)
+        assertIs<CancellationException>(hooks.endErrors.single())
     }
 
     @Test
