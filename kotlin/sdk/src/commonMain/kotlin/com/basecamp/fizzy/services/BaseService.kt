@@ -42,6 +42,13 @@ import kotlinx.serialization.json.jsonPrimitive
  */
 internal val CREDENTIAL_RESPONSES: Set<String> = setOf("CreateDirectUpload")
 
+/**
+ * Operations whose answer the SDK needs a body from: a 204 fails as
+ * `api_error` (and reaches onOperationEnd as one) instead of taking the
+ * no-content path, whose Unit the generated call cannot cast to its model.
+ */
+internal val BODY_REQUIRED_RESPONSES: Set<String> = setOf("CreateDirectUpload")
+
 abstract class BaseService(
     /** The client this service calls through; internal, for the hand-written composites on generated services (Uploads.kt). */
     internal val accountClient: AccountClient,
@@ -241,6 +248,18 @@ abstract class BaseService(
                 val error = errorFromResponse(response)
                 hooks.safeOnOperationEnd(info, OperationResult(duration, error))
                 throw error
+            }
+
+            // An operation whose answer must carry a body, answered without one:
+            // a fixed-text error rather than Unit cast to its model.
+            if (response.status.value == 204 && info.operation in BODY_REQUIRED_RESPONSES) {
+                throw FizzyException.Api(
+                    message = "${info.operation} answered without a body (HTTP 204)",
+                    httpStatus = 204,
+                    hint = "The response did not match the SDK's models",
+                    retryable = false,
+                    requestId = response.headers["X-Request-Id"],
+                )
             }
 
             // 204 No Content
