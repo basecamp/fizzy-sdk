@@ -1,5 +1,7 @@
 // @generated from OpenAPI spec — do not edit directly
 import Foundation
+import FizzySDKCore
+import FizzySharedStringMap
 
 /// The `UploadsService` surface as a protocol, for injecting a test double.
 ///

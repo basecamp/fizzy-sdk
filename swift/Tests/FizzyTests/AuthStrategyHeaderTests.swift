@@ -3,7 +3,8 @@ import Foundation
 import FoundationNetworking
 #endif
 import Testing
-@testable import Fizzy
+import Fizzy
+@testable import FizzySDKCore
 
 /// The request's own Accept, User-Agent and Content-Type go out over whatever the
 /// auth strategy wrote, on every send, a retry and a 303 hop included, through the

@@ -1,5 +1,8 @@
 // @generated from OpenAPI spec — do not edit directly
 import Foundation
+import FizzySDKCore
+import FizzySharedBoard
+import FizzySharedUser
 
 public struct CreateBoardRequest: Codable, Sendable {
     public var allAccess: Bool?

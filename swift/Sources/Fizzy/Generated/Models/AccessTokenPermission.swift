@@ -1,5 +1,9 @@
 // @generated from OpenAPI spec — do not edit directly
 import Foundation
+import FizzySDKCore
+import FizzySharedBoard
+import FizzySharedExportStatus
+import FizzySharedUser
 
 /// What an access token may do. Values from fizzy
 /// app/models/identity/access_token.rb (`enum :permission`).

@@ -1,5 +1,9 @@
 // @generated from OpenAPI spec — do not edit directly
 import Foundation
+import FizzySDKCore
+import FizzySharedBoard
+import FizzySharedStringMap
+import FizzySharedUser
 
 public struct WebhookDelivery: Codable, Sendable {
     public let createdAt: Date

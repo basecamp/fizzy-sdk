@@ -3,7 +3,8 @@ import Foundation
 import FoundationNetworking
 #endif
 import Testing
-@testable import Fizzy
+import Fizzy
+@testable import FizzySDKCore
 
 // "Single-page reads" in the README: the page siblings of the link-paginated
 // operations, exercised through boards.listPage (no path parameters past the

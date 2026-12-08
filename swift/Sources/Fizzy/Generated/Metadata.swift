@@ -1,7 +1,7 @@
 // @generated from behavior-model.json — do not edit directly
 import Foundation
 
-enum Metadata {
+package enum Metadata {
     private static let configs: [String: RetryConfig] = [
         "ActivateWebhook": RetryConfig(maxAttempts: 3, baseDelayMs: 1000, backoff: .exponential, retryOn: [429, 500, 503]),
         "AssignCard": RetryConfig(maxAttempts: 1, baseDelayMs: 1000, backoff: .exponential, retryOn: [429, 503]),
@@ -117,7 +117,7 @@ enum Metadata {
         "WatchCard": RetryConfig(maxAttempts: 3, baseDelayMs: 1000, backoff: .exponential, retryOn: [429, 500, 503]),
     ]
 
-    static func retryConfig(for operationId: String) -> RetryConfig? {
+    package static func retryConfig(for operationId: String) -> RetryConfig? {
         configs[operationId]
     }
 
@@ -171,7 +171,7 @@ enum Metadata {
 
     /// Whether the behavior model marks the operation idempotent, so a
     /// resend after a lost answer is safe whatever its method.
-    static func isIdempotent(for operationId: String) -> Bool {
+    package static func isIdempotent(for operationId: String) -> Bool {
         idempotentOperations.contains(operationId)
     }
 }

@@ -1,5 +1,8 @@
 // @generated from OpenAPI spec — do not edit directly
 import Foundation
+import FizzySDKCore
+import FizzySharedCardRef
+import FizzySharedUser
 
 public struct ListCommentOptions: Sendable {
     public var maxItems: Int?

@@ -3,7 +3,8 @@ import Foundation
 import FoundationNetworking
 #endif
 import Testing
-@testable import Fizzy
+import Fizzy
+@testable import FizzySDKCore
 
 // Typed values: the seven open enums and the instants decode themselves,
 // whatever decoder a caller hands them to. Ported from basecamp-sdk's
@@ -343,19 +344,21 @@ struct InstantTests {
         for (name, value) in try openAPISchemas() where !name.hasSuffix("RequestContent") {
             let properties = (value as? [String: Any])?["properties"] as? [String: Any] ?? [:]
             if properties.values.contains(where: { ($0 as? [String: Any])?["format"] as? String == "date-time" }) {
-                specInstants.insert(name)
+                // Notification's Swift name is FizzyNotification (FizzyGenerator's
+                // swiftRenames: Foundation has a Notification).
+                specInstants.insert(name == "Notification" ? "FizzyNotification" : name)
             }
         }
         #expect(withInstants == specInstants)
         #expect(withInstants.count == 18)
     }
 
-    /// Optional and absent: Notification.read_at is nil when absent or null.
+    /// Optional and absent: FizzyNotification.read_at is nil when absent or null.
     @Test func optionalInstantIsNilWhenAbsentOrNull() throws {
         let base = #""id":"n1","unread_count":0,"read":false,"created_at":"2026-01-01T00:00:00Z","source_type":"Card","url":"u","creator":{"id":"u1","name":"J","role":"member","active":true,"email_address":"e","created_at":"2026-01-01T00:00:00Z","url":"u"}"#
-        #expect(try BaseService.decoder.decode(Notification.self, from: Data("{\(base)}".utf8)).readAt == nil)
-        #expect(try BaseService.decoder.decode(Notification.self, from: Data("{\(base),\"read_at\":null}".utf8)).readAt == nil)
-        let read = try BaseService.decoder.decode(Notification.self, from: Data("{\(base),\"read_at\":\"2026-01-02T03:04:05.678-01:00\"}".utf8))
+        #expect(try BaseService.decoder.decode(FizzyNotification.self, from: Data("{\(base)}".utf8)).readAt == nil)
+        #expect(try BaseService.decoder.decode(FizzyNotification.self, from: Data("{\(base),\"read_at\":null}".utf8)).readAt == nil)
+        let read = try BaseService.decoder.decode(FizzyNotification.self, from: Data("{\(base),\"read_at\":\"2026-01-02T03:04:05.678-01:00\"}".utf8))
         #expect(read.readAt.flatMap(WireInstant.format) == "2026-01-02T04:04:05.678Z")
     }
 

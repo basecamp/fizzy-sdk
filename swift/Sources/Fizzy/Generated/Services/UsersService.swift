@@ -1,5 +1,8 @@
 // @generated from OpenAPI spec — do not edit directly
 import Foundation
+import FizzySDKCore
+import FizzySharedExportStatus
+import FizzySharedUser
 
 public struct ListUserOptions: Sendable {
     public var maxItems: Int?

@@ -132,12 +132,17 @@ jobs:
         run: ./scripts/check-swift-service-drift.sh
       - name: Check service freshness
         run: |
-          cd swift && swift run FizzyGenerator --openapi ../openapi.json --behavior ../behavior-model.json --output Sources/Fizzy/Generated
-          cd ..
-          test -z "$(git status --porcelain swift/Sources/Fizzy/Generated/)" || \
-            (echo "ERROR: Swift generated services are stale. Run 'make swift-generate'" && git status --porcelain swift/Sources/Fizzy/Generated/ && exit 1)
+          make swift-generate
+          test -z "$(git status --porcelain swift/Sources/Fizzy/Generated/ swift/Package.swift)" || \
+            (echo "ERROR: Swift generated services are stale. Run 'make swift-generate'" && git status --porcelain swift/Sources/Fizzy/Generated/ swift/Package.swift && exit 1)
       - name: Test
         run: cd swift && swift test
+      # The package is one target per service over a shared FizzySDKCore, and
+      # what lands in core is decided by generated code. A one-operation iOS
+      # app's linked size against a recorded budget turns a change that drags a
+      # service's models into core into a failure instead of a silent cost.
+      - name: Swift size budget
+        run: make swift-size-check
 
   test-kotlin:
     name: Kotlin

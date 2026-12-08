@@ -1,5 +1,8 @@
 // @generated from OpenAPI spec — do not edit directly
 import Foundation
+import FizzySDKCore
+import FizzySharedBoard
+import FizzySharedUser
 
 /// How a user follows a board they can access. Values from fizzy
 /// app/models/access.rb (`enum :involvement`).

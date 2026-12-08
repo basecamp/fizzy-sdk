@@ -51,7 +51,7 @@ let propertyHints: [String: String] = [
 /// from `format`, never from a member name's suffix.
 func schemaToSwiftType(_ schema: [String: Any], typedDates: Bool = false) -> String {
     if let ref = schema["$ref"] as? String {
-        return resolveRef(ref)
+        return swiftTypeName(resolveRef(ref))
     }
     let type = schema["type"] as? String ?? "String"
     switch type {
@@ -117,12 +117,12 @@ func wireFormatProblems(document: [String: Any]) -> [String] {
 func getEntityTypeName(_ schemaRef: String, schemas: [String: Any]) -> String? {
     // Direct entity reference
     if typeAliases[schemaRef] != nil {
-        return typeAliases[schemaRef]!.name
+        return swiftTypeName(schemaRef)
     }
 
     // ResponseContent types -- resolve to underlying entity
     if let entitySchema = findUnderlyingEntitySchema(schemaRef, schemas: schemas) {
-        return typeAliases[entitySchema]?.name
+        return typeAliases[entitySchema] != nil ? swiftTypeName(entitySchema) : nil
     }
 
     return nil

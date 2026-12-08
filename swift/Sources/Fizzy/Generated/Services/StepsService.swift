@@ -1,5 +1,7 @@
 // @generated from OpenAPI spec — do not edit directly
 import Foundation
+import FizzySDKCore
+import FizzySharedStep
 
 /// The `StepsService` surface as a protocol, for injecting a test double.
 ///

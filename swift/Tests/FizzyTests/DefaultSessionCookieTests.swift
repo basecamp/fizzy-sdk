@@ -1,6 +1,7 @@
 import Foundation
 import Testing
-@testable import Fizzy
+import Fizzy
+@testable import FizzySDKCore
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif

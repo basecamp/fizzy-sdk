@@ -3,7 +3,8 @@ import Foundation
 import FoundationNetworking
 #endif
 import Testing
-@testable import Fizzy
+import Fizzy
+@testable import FizzySDKCore
 
 /// CreateDirectUpload's wire contract, from Rails' DirectUploadsController: the
 /// file's fields go under `blob` (`params.expect(blob: [...])`), and the

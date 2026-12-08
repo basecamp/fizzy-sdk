@@ -1,5 +1,6 @@
 // @generated from OpenAPI spec — do not edit directly
 import Foundation
+import FizzySDKCore
 
 /// A user's role in the account. Values from fizzy app/models/user/role.rb
 /// (`enum :role`).
