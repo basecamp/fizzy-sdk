@@ -258,7 +258,7 @@ class ServiceGenerator
     # Extract path parameters
     path_params = (operation['parameters'] || [])
                   .select { |p| p['in'] == 'path' }
-                  .map { |p| { name: p['name'], type: schema_to_ruby_type(p['schema']), description: p['description'] } }
+                  .map { |p| { name: p['name'], type: schema_to_ruby_type(p['schema']), description: doc_line(p['description']) } }
 
     # Extract query parameters
     query_params = (operation['parameters'] || [])
@@ -268,7 +268,7 @@ class ServiceGenerator
         name: p['name'],
         type: schema_to_ruby_type(p['schema']),
         required: p['required'] || false,
-        description: p['description']
+        description: doc_line(p['description'])
       }
     end
 
@@ -336,7 +336,7 @@ class ServiceGenerator
         name: name,
         type: type,
         required: required_fields.include?(name),
-        description: prop['description'],
+        description: doc_line(prop['description']),
         format_hint: format_hint
       }
     end
@@ -408,6 +408,13 @@ class ServiceGenerator
     when 'array' then 'Array'
     else 'String'
     end
+  end
+
+  # A spec description as one comment line: the spec wraps long ones, and a
+  # raw newline in a YARD @param would end the comment and leave the rest of
+  # the sentence as code.
+  def doc_line(text)
+    text&.split&.join(' ')
   end
 
   def to_snake_case(str)
