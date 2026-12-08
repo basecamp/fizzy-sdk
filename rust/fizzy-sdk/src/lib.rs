@@ -27,6 +27,7 @@
 
 pub mod auth;
 pub mod cache;
+mod checksum;
 pub mod client;
 pub mod config;
 pub mod error;
@@ -47,6 +48,7 @@ pub mod route;
 pub mod security;
 mod trace;
 pub mod types;
+pub mod uploads;
 pub mod url;
 pub mod version;
 pub mod webhooks;

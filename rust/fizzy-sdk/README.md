@@ -180,6 +180,45 @@ let saved: Option<String> = page.next().map(str::to_string);   // persist, resum
 # }
 ```
 
+## Uploads
+
+`account.uploads().upload(source, options)` puts a file into Fizzy in one call: it hashes
+the file, creates the direct upload, then PUTs the bytes to the storage URL Fizzy answered.
+The `UploadedFile` it returns carries the `signed_id` a card's image takes, and
+`rich_text_tag(caption)` renders the `<action-text-attachment>` that embeds the file in a
+description or comment.
+
+```rust,no_run
+use fizzy_sdk::uploads::{UploadOptions, UploadSource};
+
+# async fn run(account: fizzy_sdk::AccountClient) -> Result<(), fizzy_sdk::Error> {
+let uploaded = account
+    .uploads()
+    .upload(
+        UploadSource::file("chart.png"),
+        UploadOptions::new().on_progress(|sent, total| eprintln!("{sent}/{total}")),
+    )
+    .await?;
+let body = format!("<p>Q3</p>{}", uploaded.rich_text_tag(Some("Q3 chart")));
+# let _ = body;
+# Ok(())
+# }
+```
+
+A source is bytes (`UploadSource::bytes`, with a filename), a file, or a stream factory with
+its exact length (`UploadSource::stream`). Each is read once to hash it before anything is
+sent and again for each attempt of the PUT, so a stream that can be read only once is refused
+up front. The content type defaults to the one the filename's extension names.
+
+The PUT carries only the headers Fizzy answered with and an exact `Content-Length`: never
+the client's credentials, request options, executor or hooks, even when the storage URL is on
+Fizzy's own origin. It follows no redirect, is resent from the first byte on a network
+failure or 429/502/503/504 under the client's retry settings, and no error names more of the
+signed URL than its origin. A 403, 404 or 422 from storage carries a hint (the URL lasts five
+minutes; start a new upload). The PUT goes out on `ClientBuilder::storage_http_client`'s
+client when one is named, else on the shipped client, bounded by `ClientBuilder::timeout` for
+the whole transfer; without the `reqwest` feature, name one.
+
 ## Errors
 
 Every call answers `Result<_, fizzy_sdk::Error>`. An error carries a code, a message, a hint
