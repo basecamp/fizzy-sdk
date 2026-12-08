@@ -22,7 +22,10 @@ description := "<p>Our logo</p>" + uploaded.RichTextTag("The logo") // embeds At
 
 The source is a `RequestBody`: `FileBody`, `BytesBody` (give `UploadOptions.Filename`), or
 `StreamBody` with its exact length and an `Open` that yields the same bytes each time it
-is called. A stream of unknown length is refused before anything is sent. The content
+is called. A stream of unknown length, or one that can't be opened a second time, is
+refused before anything is sent. Each PUT attempt is checked against the length and MD5
+taken before the create, and a source that changed is a usage error that storage never
+receives whole. The content
 type defaults to the one the filename's extension names, else
 `application/octet-stream`; `UploadOptions.OnProgress` reports the bytes sent.
 
@@ -33,7 +36,7 @@ SaaS, the Disk service on the API's own origin when self-hosted. That PUT carrie
 credential of the client's, none of ctx's request-option headers, and no hook fires for
 it; it never goes through `WithTransport`, `WithHTTPClient` or an executor, and follows
 no redirect. It is resent from the first byte on a network error or a 429, 502, 503 or
-504, under the client's retry settings. The URL is a five-minute credential, so errors
-and logs name only its origin; a 403, 404 or 422 from storage carries a hint. A failed
+504, under the client's retry settings. The URL is a credential until it expires (when is
+the server's setting), so errors and logs name only its origin; a 403, 404 or 422 from storage carries a hint. A failed
 upload leaves an unattached blob, which Active Storage purges on its own: start a new
 upload.
