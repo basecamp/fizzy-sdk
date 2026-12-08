@@ -55,6 +55,7 @@ class UploadsWireTest {
                                 val body = input.readNBytes(length)
                                 val i = synchronized(received) { received += Received(head, body); received.size - 1 }
                                 val answer = answers.getOrNull(i)?.invoke(i) ?: status(500)
+                                if (answer == HANG_UP) break
                                 c.getOutputStream().apply { write(answer.encodeToByteArray()); flush() }
                             }
                         }
@@ -67,6 +68,9 @@ class UploadsWireTest {
     }
 
     private val servers = mutableListOf<Server>()
+
+    /** An answer that closes the connection instead. */
+    private val HANG_UP = "<hang up>"
 
     @AfterTest
     fun closeServers() = servers.forEach { it.close() }
@@ -168,6 +172,45 @@ class UploadsWireTest {
             val puts = api.received.drop(1)
             assertTrue(puts.none { it.body.size == 12 }, "$replacement: a whole body reached storage")
         }
+    }
+
+    private fun renderings(e: Throwable): String = generateSequence(e) { it.cause }.joinToString("\n") {
+        "${it.message}\n$it\n${(it as? FizzyException)?.hint}\n${it.stackTraceToString()}"
+    }
+
+    @Test
+    fun realTransportFailuresAreNetworkErrorsThatNeverRenderTheUrl() = runBlocking {
+        val closed = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).let { val port = it.localPort; it.close(); port }
+        lateinit var api: Server
+        api = server(
+            { json(created("http://127.0.0.1:$closed/storage/TOKEN?sig=SECRET")) },
+            { json(created("${api.origin}/storage/TOKEN?sig=SECRET")) },
+            { HANG_UP },
+            { HANG_UP },
+        )
+        // Refused, then a server that hangs up on the PUT mid-request.
+        for (round in 0..1) {
+            val client = FizzyClient { accessToken("api-token"); baseUrl = api.origin; engine = CIO.create(); maxRetries = 2 }
+            val e = runCatching { client.forAccount("9").uploads.upload(data, "hello.txt") }.exceptionOrNull()
+            client.close()
+            assertTrue(e is FizzyException.Network, "round $round: got $e")
+            val text = renderings(e!!)
+            assertFalse("TOKEN" in text || "SECRET" in text, "round $round rendered the URL: $text")
+        }
+    }
+
+    @Test
+    fun aThrowingProgressCallbackEndsTheUploadAsItself() = runBlocking {
+        lateinit var api: Server
+        api = server({ json(created("${api.origin}/storage/TOKEN?sig=SECRET")) }, { status(204) }, { status(204) })
+        class Stop : RuntimeException("stop")
+        val client = FizzyClient { accessToken("api-token"); baseUrl = api.origin; engine = CIO.create() }
+        val e = runCatching {
+            client.forAccount("9").uploads.upload(data, "hello.txt", onProgress = { sent, _ -> if (sent > 0) throw Stop() })
+        }.exceptionOrNull()
+        client.close()
+        assertTrue(e is Stop, "got $e")
+        assertTrue(api.received.size <= 2, "resent after the caller's own failure: ${api.received.size}")
     }
 
     @Test

@@ -290,6 +290,29 @@ class UploadsUploadTest {
     }
 
     @Test
+    fun aRetryAfterReplacesTheComputedWait() = runTest {
+        val (client, sent) = scripted(storage = listOf(
+            { respond("", HttpStatusCode.ServiceUnavailable, headersOf(HttpHeaders.RetryAfter, "7")) },
+            { respond("", HttpStatusCode.NoContent) },
+        ))
+        val start = testScheduler.currentTime
+        client.forAccount("9").uploads.upload(data, "hello.txt")
+        assertEquals(7000L, testScheduler.currentTime - start)
+        assertEquals(3, sent.size)
+    }
+
+    @Test
+    fun theCreateIsNotRetriedByTheComposite() = runTest {
+        var n = 0
+        val client = FizzyClient {
+            accessToken("t"); baseUrl = base
+            engine = MockEngine { n++; respond("", HttpStatusCode.ServiceUnavailable, headersOf(HttpHeaders.RetryAfter, "0")) }
+        }
+        assertFailsWith<FizzyException> { client.forAccount("9").uploads.upload(data, "hello.txt") }
+        assertEquals(1, n)
+    }
+
+    @Test
     fun withRetryDisabledThereIsExactlyOnePut() = runTest {
         val (client, sent) = scripted(storage = listOf(
             { respond("", HttpStatusCode.ServiceUnavailable, headersOf(HttpHeaders.RetryAfter, "0")) },
