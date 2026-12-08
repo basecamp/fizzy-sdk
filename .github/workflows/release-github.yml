@@ -186,8 +186,9 @@ jobs:
             echo ""
             echo "**Kotlin**"
             echo '```kotlin'
-            echo "implementation(\"com.basecamp:fizzy-sdk:${SEMVER}\")"
+            echo "implementation(\"com.basecamp:fizzy-sdk-cio:${SEMVER}\")"
             echo '```'
+            echo "An app with its own Ktor engine depends on \`com.basecamp:fizzy-sdk\` instead — see [Kotlin HTTP engine](https://github.com/basecamp/fizzy-sdk/blob/${VERSION}/README.md#kotlin-http-engine)."
             echo ""
             echo "**Rust**"
             echo '```'

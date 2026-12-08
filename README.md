@@ -84,6 +84,11 @@ val account = client.forAccount("12345")
 val boards = account.boards.list()
 ```
 
+Depend on `com.basecamp:fizzy-sdk-cio` (GitHub Packages), which is the SDK plus Ktor's CIO
+engine. An app with its own Ktor engine depends on `com.basecamp:fizzy-sdk` alone; see
+[Kotlin HTTP engine](#kotlin-http-engine). Maven reads no Gradle module metadata, so it names
+the JVM variants, `fizzy-sdk-cio-jvm` or `fizzy-sdk-jvm`.
+
 One page at a time (`Page<T>`; a null or empty `continuation` reads the first page):
 
 ```kotlin
@@ -91,6 +96,47 @@ val page = account.boards.listPage()
 page.forEach { println(it.name) }
 val later = page.next?.let { account.boards.listPage(continuation = it) }
 ```
+
+#### Kotlin HTTP engine
+
+`fizzy-sdk` depends on the Ktor client API and bundles no engine, so it never puts a second
+HTTP stack beside your app's. The engine comes from one of these:
+
+| You have | Depend on | Build the client with |
+|---|---|---|
+| A JVM app with no Ktor engine | `fizzy-sdk-cio` | nothing extra: Ktor finds CIO on the classpath |
+| An Android app on OkHttp | `fizzy-sdk` and `io.ktor:ktor-client-okhttp` | `engine = OkHttp.create()` (see below before passing `preconfigured`) |
+| A configured Ktor `HttpClient` | `fizzy-sdk` | `httpClient = yourClient` (the SDK doesn't close it) |
+| A request executor | `fizzy-sdk` | `executor = ...`: the executor sends every request, and no engine is needed |
+
+With no `engine`, `httpClient` or `executor` set, the SDK takes the engine Ktor's own
+lookup picks from the classpath: the highest-priority one, with classpath order breaking
+ties. With none there, building the client fails at once with an
+`IllegalStateException` that says what to add; so does a `DefaultExecutor` or a
+`MagicLinkFlow` built without an engine. With more than one engine on the classpath, set
+`engine` to say which.
+
+Prefer an engine of the SDK's own, `OkHttp.create()`, over `OkHttp.create { preconfigured =
+appClient }`. A `preconfigured` client brings its interceptors, `Authenticator` and
+`CookieJar` along, and they act on every request the SDK sends: an interceptor that adds
+your app's credential to every request adds it to the SDK's too, and an authenticator can
+answer a Fizzy 401 with it. The engine also shares that client's dispatcher and connection
+pool, so closing the engine shuts down the dispatcher your app's client still uses.
+
+An engine or `httpClient` you pass stays yours: `client.close()` leaves it open, so close
+it yourself once you are done with the client.
+
+The JVM artifact is Java 17 bytecode.
+
+**Dependency versions.** The SDK's POM asks for Ktor 3.6.1 and kotlinx.serialization 1.12.0
+as floors: the versions it builds and passes its tests against in CI. Gradle resolves each
+library to the highest version anything in the build asks for, so an app at or above a
+floor keeps its own version. The SDK also depends on `io.ktor:ktor-bom` at the floor as a
+platform, which gives every Ktor module in your build, your engine included, that floor.
+It is a floor, not an alignment: when you upgrade Ktor past it, declare
+`implementation(platform("io.ktor:ktor-bom:<your version>"))` yourself so every module moves
+together. Maven doesn't read Gradle's platform metadata, so a Maven build aligns Ktor by
+importing `io.ktor:ktor-bom` in its own `<dependencyManagement>`.
 
 ### Rust
 
