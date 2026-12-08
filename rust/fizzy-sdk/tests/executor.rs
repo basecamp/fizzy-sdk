@@ -721,6 +721,24 @@ async fn a_magic_link_redeem_hands_its_pending_cookie_to_the_executor() {
 }
 
 #[tokio::test]
+async fn a_magic_link_resumed_from_a_persisted_token_redeems_through_the_executor() {
+    let executor = AppExecutor::answering(vec![answer(200, r#"{"session_token":"sess-2"}"#)]);
+    let flow = fizzy_sdk::MagicLinkFlow::resume_from_builder(
+        Client::builder(config()).executor(executor.clone()),
+        "pend-persisted",
+    )
+    .unwrap();
+    let session = flow.redeem("123456").await.unwrap();
+    assert_eq!(session.session_token.expose(), "sess-2");
+    assert_eq!(executor.calls(), 1);
+    let sent = executor.last();
+    assert_eq!(sent.operation.operation, "MagicLinkRedeem");
+    let cookies: Vec<_> = sent.headers.get_all("cookie").iter().collect();
+    assert_eq!(cookies, ["pending_authentication_token=pend-persisted"]);
+    assert_eq!(flow.pending_token(), None);
+}
+
+#[tokio::test]
 async fn the_default_executor_with_its_cache_passes_and_answers_a_304_with_the_stored_200() {
     let cached = quick_builder("http://127.0.0.1:9")
         .cache(InMemoryCache::new())

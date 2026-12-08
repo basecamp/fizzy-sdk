@@ -79,7 +79,19 @@ impl MagicLinkFlow {
         config: Config,
         pending_token: impl Into<SensitiveString>,
     ) -> Result<MagicLinkFlow, Error> {
-        let flow = MagicLinkFlow::new(config)?;
+        MagicLinkFlow::resume_from_builder(Client::builder(config), pending_token)
+    }
+
+    /// [`MagicLinkFlow::resume`] over a builder of the caller's own, as
+    /// [`MagicLinkFlow::from_builder`] is to [`MagicLinkFlow::new`]: a sign-in that finishes
+    /// after a restart keeps its custom HTTP client, hooks or request executor. Under an
+    /// executor, the redeem's `ExecutorRequest` carries the pending cookie from the token
+    /// given here.
+    pub fn resume_from_builder(
+        builder: ClientBuilder,
+        pending_token: impl Into<SensitiveString>,
+    ) -> Result<MagicLinkFlow, Error> {
+        let flow = MagicLinkFlow::from_builder(builder)?;
         *flow
             .pending
             .lock()
