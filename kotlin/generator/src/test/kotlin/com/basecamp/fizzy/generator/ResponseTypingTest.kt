@@ -39,6 +39,9 @@ class ResponseTypingTest {
                     put("Widget", objectSchema("id" to integer, "gadget" to ref("Gadget")))
                     put("Gadget", objectSchema("id" to integer))
                     put("Sprocket", objectSchema("id" to integer))
+                    // Gizmo is reachable only through Shelf's array items.
+                    put("Shelf", objectSchema("gizmos" to arrayOf("Gizmo")))
+                    put("Gizmo", objectSchema("id" to integer))
                     put(
                         "Holder",
                         objectSchema(
@@ -186,8 +189,8 @@ class ResponseTypingTest {
 
     @Test
     fun `supporting models follow refs, array items and anyOf unions`() {
-        val found = findSupportingModels(api, listOf("Widget", "Holder")).keys
-        assertEquals(setOf("Gadget", "Sprocket"), found)
+        val found = findSupportingModels(api, listOf("Widget", "Holder", "Shelf")).keys
+        assertEquals(setOf("Gadget", "Sprocket", "Gizmo"), found)
     }
 
     @Test
