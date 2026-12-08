@@ -16,6 +16,7 @@
  */
 
 import { snapshotRequestOptions, withCachePolicyValue, withSignal, type RequestOptions } from "../request-options.js";
+import type { Middleware } from "openapi-fetch";
 import type { Page } from "../pagination.js";
 
 /**
@@ -101,29 +102,55 @@ export function noteRevalidation(options: RequestOptions | undefined, request: R
 }
 
 /**
- * The GET answers the recording point handed back (the ETag store's send, or
- * an app executor's execute), each one whose answer it recorded.
+ * Each GET call's own token, on the request its last middleware handed on
+ * (a retry finds its first attempt's, through continuesCall).
  */
-const recorded = new WeakSet<Response>();
+const callTokens = new WeakMap<Request, object>();
 
-/** Marks `response` as a GET answer the recording point recorded, and returns it. */
-export function recordedAnswer(response: Response): Response {
-  recorded.add(response);
+/** The call each answer was handed back for, by its token, and whether it was a revalidation. */
+const answeredFor = new WeakMap<Response, { token: object; revalidated: boolean }>();
+
+/**
+ * Marks `response` as the answer the recording point (the ETag store's send,
+ * or an app executor's execute) handed back for `request`'s call, with
+ * whether it was a revalidation, and returns it.
+ */
+export function recordedAnswer(request: Request, response: Response, revalidated: boolean): Response {
+  const token = callTokens.get(firstAttempts.get(request) ?? request);
+  if (token) answeredFor.set(response, { token, revalidated });
   return response;
 }
 
 /**
- * Counts a GET made through the client's request methods toward the network
- * pass its signal keys, as no revalidation, when the answer it got is not one
- * the recording point handed back, or when it threw. A `client.use()`
- * middleware can answer a GET in place of sending it, which skips the fetch
- * the recording point sits in (and every `onResponse`), or replace the answer
- * on its way back; either way the pass never saw what the caller got. A
- * revalidation, when the answer was one, is already recorded per attempt.
+ * One GET made through the client's request methods during the network pass
+ * its signal keys (undefined outside a pass): `middleware`, appended last to
+ * the call's own, gives the request it hands on this call's token, and
+ * `settle` counts the call, as a revalidation only when the answer the
+ * caller got is the one the recording point handed back for this very call
+ * and recorded as one. A
+ * `client.use()` middleware can answer a GET in place of sending it, which
+ * skips the fetch the recording point sits in (and every `onResponse`), or
+ * replace the answer on its way back, with a new response or one handed back
+ * for another call; either way the pass never saw what the caller got. The
+ * verdict is the call's own, keyed on its token, whatever request objects
+ * its middleware handed on and whatever options they carry.
  */
-export function noteSettledGet(signal: AbortSignal | undefined, response: Response | undefined): void {
+export function talliedGet(signal: AbortSignal | undefined): { middleware: Middleware; settle(response: Response | undefined): void } | undefined {
   const pass = signal ? passes.get(signal) : undefined;
-  if (pass && !(response && recorded.has(response))) pass.answers.set({}, false);
+  if (!pass) return undefined;
+  const token = {};
+  return {
+    middleware: {
+      onRequest({ request }) {
+        callTokens.set(request, token);
+        return undefined;
+      },
+    },
+    settle(response) {
+      const answer = response ? answeredFor.get(response) : undefined;
+      pass.answers.set(token, answer?.token === token && answer.revalidated);
+    },
+  };
 }
 
 /**

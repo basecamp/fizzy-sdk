@@ -7,6 +7,7 @@ import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.MockRequestHandleScope
 import io.ktor.client.engine.mock.respond
 import io.ktor.client.plugins.api.createClientPlugin
+import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.client.request.HttpRequestData
 import io.ktor.client.request.HttpResponseData
 import io.ktor.http.Headers
@@ -440,6 +441,34 @@ class ObserveTest {
         assertEquals(2, seen.size)
         assertEquals("\"v1\"", seen.last().headers[HttpHeaders.IfNoneMatch])
         assertEquals("no-cache", seen.last().headers[HttpHeaders.CacheControl])
+    }
+
+    @Test
+    fun aGetTheAuthStrategyMakesOnAnotherClientDoesNotCountTowardThePass() = runTest {
+        // The strategy's token lookup is a fresh GET on another store client;
+        // the outer GET is a genuine 304. Only the outer GET is the pass's.
+        var version = 0
+        val inner = storeClient { ok("[$board]", HttpHeaders.ETag to "\"t${++version}\"") }
+        val auth = object : AuthStrategy {
+            override suspend fun authenticate(request: HttpRequestBuilder) {
+                inner.forAccount("12345").boards.list()
+                request.headers[HttpHeaders.Authorization] = "Bearer token-a"
+            }
+        }
+        val seen = mutableListOf<HttpRequestData>()
+        val c = FizzyClient(
+            auth,
+            FizzyConfig(baseUrl = base, enableCache = true, enableRetry = false),
+            NoopHooks, null,
+            HttpClient(MockEngine { request -> seen += request; validating(request) }),
+        )
+        c.forAccount("12345").boards.list()
+        val before = version
+
+        val emitted = c.observe { o -> c.forAccount("12345").boards.list(requestOptions = o) }.toList()
+        assertEquals(listOf(false, true), emitted.map { it.notModified })
+        assertTrue(version > before, "the strategy sent its GET during the observation")
+        assertEquals("\"v1\"", seen.last().headers[HttpHeaders.IfNoneMatch], "the outer GET revalidated")
     }
 
     @Test

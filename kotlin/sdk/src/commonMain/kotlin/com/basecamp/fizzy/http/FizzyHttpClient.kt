@@ -92,6 +92,19 @@ internal class FizzyHttpClient(
      */
     private suspend fun authenticate(request: HttpRequestBuilder) {
         val strategy = authStrategy
+        // Detached, as an app executor's execute is (see executeOnce): a GET
+        // the strategy or its token provider makes on another client is not
+        // one of an observe pass's reads (basecamp-sdk SPEC §13 "Reactive reads").
+        // Caught inside and rethrown outside, as executeOnce does: what the
+        // strategy throws reaches the caller as itself, not a recovered copy.
+        if (currentCoroutineContext()[ObserveRecorder] != null) {
+            withContext(ObserveRecorder.Detached) { runCatching { authenticateAs(strategy, request) } }.getOrThrow()
+        } else {
+            authenticateAs(strategy, request)
+        }
+    }
+
+    private suspend fun authenticateAs(strategy: AuthStrategy, request: HttpRequestBuilder) {
         if (strategy is BearerAuth) strategy.authenticate(request)
         else refusingUnsendableValue { strategy.authenticate(request) }
     }

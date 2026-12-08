@@ -558,7 +558,9 @@ a non-idempotent request is sent once; cache miss; revalidation; a streaming bod
 cancellation; the app's own errors pass through; and `not-modified`. That one checks
 only the flags an executor sets: a flag passes only when the suite's server really
 answered that request 304 and the stored 200 came back. It also reads a primed resource
-under cacheOnly and networkOnly, and a cacheOnly hit must never be flagged. An executor
+under cacheOnly and networkOnly, and a cacheOnly hit must never be flagged. Then it
+changes that resource on the server and reads it networkOnly again: the answer is a
+fresh 200, so a flag on it fails, even when the request carried the old validator. An executor
 that never sets the flag passes. TypeScript runs the policy probes as cases of their own
 (`not-modified-cache-only`, `not-modified-network-only`), Kotlin as
 `not-modified-cache-only`, Ruby and Rust inside `not-modified`, and Swift inside

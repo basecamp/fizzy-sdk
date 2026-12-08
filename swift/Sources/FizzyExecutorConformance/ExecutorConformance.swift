@@ -36,23 +36,24 @@ public enum ExecutorConformance {
 
     /// Runs every case against `executor` and reports each.
     public static func run(_ executor: any RequestExecutor) async -> ExecutorConformanceReport {
+        let changed = ChangedProbe()
         let server: LoopbackServer
         do {
-            server = try LoopbackServer(handler: route)
+            server = try LoopbackServer { request in changed.reply(request) ?? route(request) }
         } catch {
             return ExecutorConformanceReport(cases: [
                 .init(name: "setup", failures: ["could not start the loopback server: \(error)"])
             ])
         }
         defer { server.stop() }
-        let suite = Suite(server: server, executor: executor)
+        let suite = Suite(server: server, executor: executor, changed: changed)
         var cases: [ExecutorConformanceReport.Case] = []
         cases.append(.init(name: "sends-as-given", failures: await suite.sendsAsGiven()))
         cases.append(.init(name: "statuses-pass-through", failures: await suite.statusesPassThrough()))
         cases.append(.init(name: "non-idempotent-once", failures: await suite.nonIdempotentOnce()))
         cases.append(.init(name: "cache-miss", failures: await suite.cacheMiss()))
         cases.append(.init(name: "revalidation", failures: await suite.revalidation() + suite.revalidationFlag()
-            + suite.revalidationFlagUnderPolicy()))
+            + suite.revalidationFlagUnderPolicy() + suite.revalidationFlagWhenChanged()))
         cases.append(.init(name: "streaming-body", failures: await suite.streamingBody()))
         cases.append(.init(name: "cancellation", failures: await suite.cancellation()))
         cases.append(.init(name: "errors-pass-through", failures: await suite.errorsPassThrough()))
@@ -210,6 +211,7 @@ private final class ProgressLog: @unchecked Sendable {
 private struct Suite {
     let server: LoopbackServer
     let executor: any RequestExecutor
+    let changed: ChangedProbe
 
     static let userAgent = "fizzy-executor-conformance/1"
     static let onlyIfCached = ["Cache-Control": "only-if-cached"]
@@ -831,6 +833,110 @@ extension Suite {
             if response.status != 200 || response.body != Data(ExecutorConformance.policyProbeBody.utf8) {
                 failures.append("policy probe, \(read.label): notModified set on HTTP \(response.status) without the stored body; a revalidation returns the stored 200")
             }
+        }
+        return failures
+    }
+}
+
+// MARK: - revalidation: the notModified probe after the resource changed
+
+/// The fourth resource, whose representation the revalidation case changes
+/// between two reads, to check that `ExecutorResponse/notModified` is not
+/// set on a fresh 200 answering a stale validator (basecamp-sdk SPEC §13
+/// "Revalidated responses"). One per run, so concurrent runs don't share it.
+final class ChangedProbe: @unchecked Sendable {
+    static let boardId = 10
+    static var path: String { "/1/boards/\(boardId)" }
+
+    private let lock = NSLock()
+    // Guarded by lock.
+    private var version = "a"
+    private var statuses: [Int] = []
+
+    /// Moves the representation from version a to version b.
+    func change() { lock.withLock { version = "b" } }
+
+    static func etag(_ version: String) -> String { "\"v10\(version)\"" }
+
+    static func body(_ version: String) -> String {
+        """
+        {"id": "10", "name": "Changed \(version)", "all_access": true, \
+        "created_at": "2025-01-01T00:00:00Z", "url": "https://fizzy.do/1/boards/10"}
+        """
+    }
+
+    /// The statuses this resource has answered, in order.
+    var replies: [Int] { lock.withLock { statuses } }
+
+    /// The current version: 200 with its ETag, or 304 to a request carrying
+    /// that ETag as If-None-Match. An only-if-cached request is a 504, as on
+    /// every route.
+    func reply(_ request: LoopbackServer.Request) -> LoopbackServer.Reply? {
+        let segments = request.path.split(separator: "/").map(String.init)
+        guard segments.count == 3, segments[1] == "boards",
+              ["\(Self.boardId)", "\(Self.boardId).json"].contains(segments[2]) else { return nil }
+        return lock.withLock {
+            let etag = Self.etag(version)
+            let reply: LoopbackServer.Reply
+            if let cacheControl = request.combined("Cache-Control"),
+               cacheControl.lowercased().contains("only-if-cached") {
+                reply = .respond(status: 504, headers: [], body: Data())
+            } else if request.header("If-None-Match") == etag {
+                reply = .respond(status: 304, headers: [("ETag", etag)], body: Data())
+            } else {
+                reply = .respond(
+                    status: 200, headers: [("Content-Type", "application/json"), ("ETag", etag)],
+                    body: Data(Self.body(version).utf8))
+            }
+            if case .respond(let status, _, _) = reply { statuses.append(status) }
+            return reply
+        }
+    }
+}
+
+extension Suite {
+    /// Part of the revalidation case: the changed probe board read plainly
+    /// (version a, which an executor may store with its ETag), then changed to
+    /// version b, then read under `.networkOnly` (`no-cache`). The server
+    /// answers that read 200 with b, whether or not it carried a's ETag as
+    /// If-None-Match, so a flag on it fails unless the server's last reply
+    /// during that execute was a 304. An executor that sends its stored
+    /// validator and flags every network-only success passes the policy
+    /// probe, whose resource never changes; it fails here. A throw or an
+    /// unflagged answer passes: the flag is never required.
+    func revalidationFlagWhenChanged() async -> [String] {
+        var failures: [String] = []
+        let url = server.url(ChangedProbe.path)
+        let base = ["User-Agent": Self.userAgent, "Accept": "application/json"]
+        let prime = ExecutorRequest(operation: operation("GetBoard"), method: "GET", url: url, headers: base, idempotent: true)
+        do {
+            _ = try await executor.execute(prime)
+        } catch {
+            return ["changed probe, the first read: execute threw \(error)"]
+        }
+        changed.change()
+        let request = ExecutorRequest(
+            operation: operation("GetBoard"), method: "GET", url: url,
+            headers: base.merging(["Cache-Control": "no-cache"]) { $1 }, idempotent: true,
+            requestOptions: RequestOptions().with(CachePolicy.Key.self, .networkOnly))
+        let before = changed.replies.count
+        let response: ExecutorResponse
+        do {
+            response = try await executor.execute(request)
+        } catch {
+            // Only the flag is judged here; what an executor throws is the
+            // other cases' to check.
+            return failures
+        }
+        guard response.notModified else { return failures }
+        let replies = changed.replies.dropFirst(before)
+        let sent = server.requests.filter { $0.path == ChangedProbe.path }
+        guard let last = replies.last else {
+            failures.append("changed probe, the network-only read: notModified set, but the server received no request during that execute; an answer from the executor's own cache is not a revalidation")
+            return failures
+        }
+        if last != 304 {
+            failures.append("changed probe, the network-only read: notModified set, but the representation had changed and the server answered the last request \(last), not 304 (it carried If-None-Match \(sent.last?.header("If-None-Match") ?? "none") and Cache-Control \(sent.last?.combined("Cache-Control") ?? "none"))")
         }
         return failures
     }

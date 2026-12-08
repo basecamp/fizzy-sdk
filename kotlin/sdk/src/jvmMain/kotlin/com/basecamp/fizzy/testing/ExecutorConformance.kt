@@ -105,6 +105,9 @@ import java.util.concurrent.atomic.AtomicReference
  *   cache, is executed under [CachePolicy.CacheOnly] (`only-if-cached`) and
  *   [CachePolicy.NetworkOnly] (`no-cache`): a cache-only answer, hit or miss,
  *   never carries the flag, and a network-only one carries it only as above.
+ *   Then a fourth resource, read once with one ETag, changes to a new body
+ *   and ETag and is executed network-only: the server answers it 200, so a
+ *   flagged response fails.
  */
 object ExecutorConformance {
 
@@ -152,6 +155,13 @@ object ExecutorConformance {
     private const val POLICY_ETAG = "\"v9\""
     private const val POLICY_BOARD = """{"id":"9","name":"Policies","all_access":true,""" +
         """"created_at":"2026-01-01T00:00:00Z","url":"https://fizzy.do/1/boards/9"}"""
+    private const val CHANGED_PATH = "/1/boards/10.json"
+    private const val CHANGED_ETAG_BEFORE = "\"v10a\""
+    private const val CHANGED_ETAG_AFTER = "\"v10b\""
+    private const val CHANGED_BOARD_BEFORE = """{"id":"10","name":"Before","all_access":true,""" +
+        """"created_at":"2026-01-01T00:00:00Z","url":"https://fizzy.do/1/boards/10"}"""
+    private const val CHANGED_BOARD_AFTER = """{"id":"10","name":"After","all_access":true,""" +
+        """"created_at":"2026-01-01T00:00:00Z","url":"https://fizzy.do/1/boards/10"}"""
 
     /** How long the case waits, once cancelled, for the server to see the held connection close. */
     private const val PROBE_MILLIS = 3_000L
@@ -568,8 +578,37 @@ object ExecutorConformance {
         if (network.notModified) {
             expectRevalidated("network-only", network, server, before, POLICY_PATH, POLICY_ETAG, POLICY_BOARD)
         }
+        val changed = networkOnlyAfterAChange(executor, server)
         return "cache-only $cacheOnly, unflagged; network-only " +
-            if (network.notModified) "flagged, a 304-confirmed 200" else "unflagged"
+            (if (network.notModified) "flagged, a 304-confirmed 200" else "unflagged") + "; $changed"
+    }
+
+    /**
+     * A resource read once with ETag A, then changed by the server to a body
+     * and ETag B, then executed under [CachePolicy.NetworkOnly]: the server
+     * answers 200 B, whatever validator the request carried, so nothing
+     * confirmed what any cache held and a flagged response fails. Catches an
+     * executor that sends its stored validator and flags every network-only
+     * success, which the unchanged resource above answers with a real 304.
+     */
+    private suspend fun networkOnlyAfterAChange(executor: RequestExecutor, server: Loopback): String {
+        executor.execute(request(server, HttpMethod.Get, CHANGED_PATH, Headers.build { append("Accept", "application/json") }))
+        server.changed = true
+        val response = executor.execute(
+            request(
+                server, HttpMethod.Get, CHANGED_PATH,
+                Headers.build {
+                    append("Accept", "application/json")
+                    append("Cache-Control", "no-cache")
+                },
+                options = RequestOptions.Default.with(CachePolicy.Key, CachePolicy.NetworkOnly),
+            ),
+        )
+        expect(!response.notModified) {
+            "a network-only read of a changed resource carried notModified: the server answered it " +
+                "${server.last(CHANGED_PATH)?.answered} with a new ETag, confirming nothing a cache held"
+        }
+        return "a changed resource's network-only answer (${response.status}) unflagged"
     }
 
     private suspend fun streamingBody(executor: RequestExecutor, server: Loopback): String {
@@ -731,6 +770,9 @@ object ExecutorConformance {
         private val arrived = Collections.synchronizedList(mutableListOf<Pair<String, Seen>>())
         private val release = CountDownLatch(1)
 
+        /** Whether [CHANGED_PATH] now serves its second representation. */
+        @Volatile var changed = false
+
         // The cancellation case's /stall is served over a raw socket of its
         // own: com.sun.net.httpserver gives no disconnect signal, and a
         // connection the server only reads (having written nothing) can be
@@ -799,6 +841,8 @@ object ExecutorConformance {
                     REVALIDATED_PATH.matches(path) -> revalidate(exchange, REVALIDATED_ETAG, REVALIDATED_BOARD)
                     path == PROBED_PATH -> revalidate(exchange, PROBED_ETAG, PROBED_BOARD)
                     path == POLICY_PATH -> revalidate(exchange, POLICY_ETAG, POLICY_BOARD)
+                    path == CHANGED_PATH && changed -> revalidate(exchange, CHANGED_ETAG_AFTER, CHANGED_BOARD_AFTER)
+                    path == CHANGED_PATH -> revalidate(exchange, CHANGED_ETAG_BEFORE, CHANGED_BOARD_BEFORE)
                     path == "/sends" -> {
                         exchange.responseHeaders.add("X-Conformance-Reply", "as-given")
                         reply(exchange, 200, SENDS_REPLY)

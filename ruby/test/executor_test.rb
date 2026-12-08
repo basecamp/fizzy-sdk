@@ -1124,6 +1124,30 @@ class FizzyExecutorTest < Minitest::Test
       report["not-modified"].message)
   end
 
+  # Honest about what it stores and sends (it sends its stored validator
+  # under no-cache too), but marks every network-only success, the origin's
+  # fresh 200 for a changed resource included.
+  class FlagsEveryNetworkOnlySuccess
+    def initialize(wire)
+      @inner = RevalidatingExecutor.new(wire, flag: true)
+    end
+
+    def call(request)
+      response = @inner.call(request)
+      network_only = request.header("Cache-Control") == "no-cache"
+      network_only && response.status == 200 ? response.with(not_modified: true) : response
+    end
+  end
+
+  def test_an_executor_that_flags_a_changed_network_only_read_fails_not_modified
+    report = Fizzy::ExecutorConformance.run(FlagsEveryNetworkOnlySuccess.new(default_executor),
+      cases: %w[not-modified])
+
+    refute report.passed?
+    assert_match(/the changed network-only probe came back not_modified, but the server answered its last request 200/,
+      report["not-modified"].message)
+  end
+
   def test_an_executor_that_flags_a_304_with_another_body_fails_not_modified
     inner = RevalidatingExecutor.new(default_executor, flag: true)
     changed = lambda do |request|

@@ -598,6 +598,13 @@ const PROBED_ETAG: &str = "\"v2\"";
 /// network-only.
 const CACHE_ONLY_PROBED: &str = r#"{"id": "6002", "name": "Probed cache-only"}"#;
 
+/// What the not-modified case's changed probe reads: primed as the first, then changed at the
+/// server to the second (with another entity tag) and read network-only.
+const CHANGED_PROBED: [&str; 2] = [
+    r#"{"id": "6003", "name": "Before the change"}"#,
+    r#"{"id": "6003", "name": "After the change"}"#,
+];
+
 /// basecamp-sdk SPEC §13 "Revalidated responses": one resource, executed twice directly. The
 /// flag is never required; a response that carries it must be the stored 200 for a request
 /// the origin answered 304 during that execute, since a flag set on anything else hides a
@@ -612,6 +619,11 @@ const CACHE_ONLY_PROBED: &str = r#"{"id": "6002", "name": "Probed cache-only"}"#
 /// [`CachePolicy::NetworkOnly`](crate::CachePolicy::NetworkOnly) call (the policy an observing
 /// app's network pass uses): that read must ask the origin, so a marked answer must be the stored
 /// 200 for a 304 the server sent during it, never a local hit or a fresh 200.
+///
+/// Then a third resource is primed with one entity tag, changed at the server to another body
+/// and tag, and read network-only. The server answers that read 200 with the new body, whatever
+/// `If-None-Match` it carries, so an executor that sends its stored validator and marks every
+/// network-only success (passing the read above on a genuine 304) fails here.
 async fn not_modified(server: &Server, executor: &Arc<dyn RequestExecutor>) -> CaseReport {
     let mut failures = Vec::new();
     let path = "/999/boards/6001";
@@ -637,6 +649,29 @@ async fn not_modified(server: &Server, executor: &Arc<dyn RequestExecutor>) -> C
         )
         .await;
     }
+    let path = "/999/boards/6003";
+    server.script(path, Reply::new(200).etag("\"v4\"").body(CHANGED_PROBED[0]));
+    probe_revalidation(
+        server,
+        executor,
+        "changed probe's priming read",
+        path,
+        CHANGED_PROBED[0],
+        None,
+        &mut failures,
+    )
+    .await;
+    server.script(path, Reply::new(200).etag("\"v5\"").body(CHANGED_PROBED[1]));
+    probe_revalidation(
+        server,
+        executor,
+        "changed network-only probe",
+        path,
+        CHANGED_PROBED[1],
+        Some(crate::CachePolicy::NetworkOnly),
+        &mut failures,
+    )
+    .await;
     report("not-modified", failures)
 }
 

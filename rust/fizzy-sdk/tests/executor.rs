@@ -2428,3 +2428,42 @@ async fn the_suite_catches_an_executor_that_marks_a_network_only_fresh_200() {
         "{report}"
     );
 }
+
+/// Honest about what it stores and sends (it sends its stored validator under `no-cache`
+/// too), but marks every network-only success, the origin's fresh 200 for a changed resource
+/// included.
+struct MarksEveryNetworkOnlySuccess {
+    inner: Revalidates,
+}
+
+#[async_trait]
+impl RequestExecutor for MarksEveryNetworkOnlySuccess {
+    async fn execute(&self, request: ExecutorRequest) -> Result<ExecutorResponse, ExecutorError> {
+        let network_only = request
+            .headers
+            .get("cache-control")
+            .is_some_and(|value| value.to_str().unwrap().contains("no-cache"));
+        let answer = self.inner.execute(request).await?;
+        Ok(if network_only && answer.status.is_success() {
+            answer.with_not_modified()
+        } else {
+            answer
+        })
+    }
+}
+
+#[tokio::test]
+async fn the_suite_catches_an_executor_that_marks_a_changed_network_only_read() {
+    let executor = MarksEveryNetworkOnlySuccess {
+        inner: Revalidates::new(true, true),
+    };
+    let report = executor_conformance::run(executor).await;
+    let case = report.case("not-modified").unwrap();
+    assert!(!case.passed(), "{report}");
+    assert!(
+        case.failures.iter().any(|failure| failure.contains(
+            "the changed network-only probe was marked not_modified, but the server answered its last request 200, not 304"
+        )),
+        "{report}"
+    );
+}

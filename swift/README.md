@@ -320,5 +320,7 @@ returned the stored 200. Then it reads a third board plainly, under
 `.cacheOnly` and under `.networkOnly`: a flag fails unless the server's
 actual reply to that execute's last request was a 304 and the stored 200 came
 back, so an answer from the executor's own cache, or one to an
-`only-if-cached` the server answered 504, is never a revalidation. The flag
-is never required.
+`only-if-cached` the server answered 504, is never a revalidation. Last it
+reads a fourth board plainly, changes it, and reads it under `.networkOnly`:
+the server answers 200 with the new body whatever validator the read
+carried, so a flag there fails. The flag is never required.

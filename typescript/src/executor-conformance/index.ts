@@ -662,60 +662,70 @@ const CASES: Record<ExecutorConformanceCaseName, CaseFn> = {
    * `markNotModified`, the server must have answered this execute's last
    * request for the resource 304 (as the server routed it, not as its headers
    * suggest), and the answer must be the stored 200 with the stored body. A
-   * local hit or a fresh 200 flagged here fails. An executor that never marks
-   * passes, as does one that keeps no cache.
+   * local hit or a fresh 200 flagged here fails. Then the resource changes
+   * (body B, ETag "v10b") and is read network-only again: an executor that
+   * sends its stored validator gets a 200 with B, and flagging that fails by
+   * the same rule. An executor that never marks passes, as does one that
+   * keeps no cache.
    */
   async "not-modified-network-only"(executor, loopback) {
     const primed = { id: "10", name: "Network", all_access: true, created_at: "2025-01-01T00:00:00Z", url: loopback.url("/999/boards/10") };
+    const changed = { ...primed, name: "Network, changed" };
     const PRIMED_PATH = "/999/boards/10.json";
-    // The status the server answered each request with, by arrival.
+    // What the server holds now, and the status it answered each request with, by arrival.
+    let current = { etag: '"v10"', body: JSON.stringify(primed) };
     const answered: number[] = [];
     loopback.reset((received, res) => {
       if (carriesOnlyIfCached(received)) {
         answered.push(504);
         res.writeHead(504);
         res.end();
-      } else if (received.headers["if-none-match"] === '"v10"') {
+      } else if (received.headers["if-none-match"] === current.etag) {
         answered.push(304);
-        res.writeHead(304, { ETag: '"v10"' });
+        res.writeHead(304, { ETag: current.etag });
         res.end();
       } else {
         answered.push(200);
-        res.writeHead(200, { "Content-Type": "application/json", ETag: '"v10"' });
-        res.end(JSON.stringify(primed));
+        res.writeHead(200, { "Content-Type": "application/json", ETag: current.etag });
+        res.end(current.body);
       }
     });
+    const networkOnly = async (probe: string): Promise<void> => {
+      const before = loopback.received.length;
+      const response = await executor(
+        request(loopback, {
+          method: "GET",
+          path: PRIMED_PATH,
+          headers: { "Cache-Control": "no-cache" },
+          values: { [CACHE_POLICY]: "network-only" },
+        }),
+      );
+      if (!isNotModified(response)) {
+        await response.arrayBuffer().catch(() => undefined);
+        return;
+      }
+      const during = loopback.received
+        .map((received, i) => ({ received, status: answered[i] }))
+        .slice(before)
+        .filter(({ received }) => received.method === "GET" && received.path === PRIMED_PATH);
+      check(during.length > 0, `a network-only read${probe} was flagged notModified, but no request reached the server during it`);
+      const last = during.at(-1)!;
+      check(
+        last.status === 304,
+        `a network-only read${probe} was flagged notModified, but the server answered its last request ${last.status}, not 304`,
+      );
+      check(response.status === 200, `a network-only read${probe} was flagged notModified with status ${response.status}, not the stored 200`);
+      const text = await response.text();
+      check(
+        text === current.body,
+        `a network-only read${probe} was flagged notModified, but came back with ${JSON.stringify(text.slice(0, 200))}, not the stored body`,
+      );
+    };
     const first = await executor(request(loopback, { method: "GET", path: PRIMED_PATH }));
     await first.arrayBuffer();
-    const before = loopback.received.length;
-    const response = await executor(
-      request(loopback, {
-        method: "GET",
-        path: PRIMED_PATH,
-        headers: { "Cache-Control": "no-cache" },
-        values: { [CACHE_POLICY]: "network-only" },
-      }),
-    );
-    if (!isNotModified(response)) {
-      await response.arrayBuffer().catch(() => undefined);
-      return;
-    }
-    const during = loopback.received
-      .map((received, i) => ({ received, status: answered[i] }))
-      .slice(before)
-      .filter(({ received }) => received.method === "GET" && received.path === PRIMED_PATH);
-    check(during.length > 0, "a network-only read was flagged notModified, but no request reached the server during it");
-    const last = during.at(-1)!;
-    check(
-      last.status === 304,
-      `a network-only read was flagged notModified, but the server answered its last request ${last.status}, not 304`,
-    );
-    check(response.status === 200, `a network-only read was flagged notModified with status ${response.status}, not the stored 200`);
-    const text = await response.text();
-    check(
-      text === JSON.stringify(primed),
-      `a network-only read was flagged notModified, but came back with ${JSON.stringify(text.slice(0, 200))}, not the stored body`,
-    );
+    await networkOnly("");
+    current = { etag: '"v10b"', body: JSON.stringify(changed) };
+    await networkOnly(" of a changed resource");
   },
 };
 

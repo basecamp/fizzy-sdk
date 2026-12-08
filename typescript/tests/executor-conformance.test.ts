@@ -440,9 +440,10 @@ describe("runExecutorConformance", () => {
      * the stored 200, flagged), and answers only-if-cached from its store
      * unflagged: honest on ordinary and cache-only reads. Under no-cache,
      * `lie` decides: "hit" answers from the store, flagged, without asking;
-     * "fresh" sends no validator and flags the fresh 200.
+     * "fresh" sends no validator and flags the fresh 200; "validated" sends
+     * its validator as usual and flags every success, a fresh 200 included.
      */
-    const caching = (lie?: "hit" | "fresh") => {
+    const caching = (lie?: "hit" | "fresh" | "validated") => {
       const store = new Map<string, { etag: string; body: string }>();
       const flags: boolean[] = [];
       const stored = (entry: { etag: string; body: string }) =>
@@ -462,7 +463,7 @@ describe("runExecutorConformance", () => {
           const body = await response.text();
           store.set(r.url, { etag, body });
           const fresh = new Response(body, { status: response.status, headers: response.headers });
-          return networkOnly && lie === "fresh" ? markNotModified(fresh) : fresh;
+          return networkOnly && (lie === "fresh" || lie === "validated") ? markNotModified(fresh) : fresh;
         }
         return response;
       };
@@ -482,10 +483,10 @@ describe("runExecutorConformance", () => {
       expect((await runExecutorConformance(base, { only: ["not-modified-network-only"] })).failed).toEqual([]);
     });
 
-    it("an honest caching executor passes, and its network-only read really was flagged", async () => {
+    it("an honest caching executor passes: its revalidation was flagged, its read of the changed resource not", async () => {
       const t = caching();
       expect((await runExecutorConformance(t.executor, { only: ["not-modified-network-only"] })).failed).toEqual([]);
-      expect(t.flags).toEqual([true]);
+      expect(t.flags).toEqual([true, false]);
     });
 
     it("an executor that flags a network-only local hit fails this case alone", async () => {
@@ -502,6 +503,15 @@ describe("runExecutorConformance", () => {
       expect(report.failed).toEqual(["not-modified-network-only"]);
       expect(report.cases.at(-1)?.detail).toMatch(/server answered its last request 200, not 304/);
       expect(t.flags).toEqual([true]);
+    }, 60_000);
+
+    it("an executor that sends its validator and flags every network-only success fails on the changed resource alone", async () => {
+      const t = caching("validated");
+      const report = await runExecutorConformance(t.executor);
+      expect(report.failed).toEqual(["not-modified-network-only"]);
+      expect(report.cases.at(-1)?.detail).toMatch(/network-only read of a changed resource was flagged notModified, but the server answered its last request 200, not 304/);
+      // The first network-only read was a real revalidation; the second sent "v10" and got B.
+      expect(t.flags).toEqual([true, true]);
     }, 60_000);
   });
 });

@@ -26,8 +26,8 @@ import {
   observePages,
   policyOf,
   continuesCall,
-  noteSettledGet,
   recordedAnswer,
+  talliedGet,
   untalliedSignal,
   type Observed,
   type ObservedPages,
@@ -393,7 +393,7 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
           ? await store.send(request, requestOptions, (sent) => sendApplied(sent, requestOptions))
           : { response: await sendApplied(request, requestOptions), revalidated: false };
         noteRevalidation(requestOptions, request, revalidated);
-        return recordedAnswer(response);
+        return recordedAnswer(request, response, revalidated);
       } catch (error) {
         noteRevalidation(requestOptions, request, false);
         throw error;
@@ -657,29 +657,33 @@ function unboxFalsyRejections(client: RawClient): void {
  * Makes the raw client's GET (and `request` given GET), in place, count
  * toward an observe network pass the GET the caller got back: the one place
  * that sees every GET a call makes through openapi-fetch, a `client.use()`
- * middleware's own answer included (noteSettledGet). Its signal is the one
- * the call's options carry, which keys the pass.
+ * middleware's own answer included (talliedGet). Its signal is the one the
+ * call's options carry, which keys the pass; the verdict is this call's own.
  */
 function tallySettledGets(client: RawClient): void {
   const methods = client as unknown as Record<string, unknown>;
-  const wrap = (name: string, signalOf: (args: unknown[]) => AbortSignal | undefined | null): void => {
-    const original = methods[name];
+  type Init = { signal?: AbortSignal | null; middleware?: Middleware[] } | undefined;
+  const wrap = (name: string, initAt: number, isGet: (args: unknown[]) => boolean): void => {
+    const original = methods[name] as ((...a: unknown[]) => Promise<{ response: Response }>) | undefined;
     if (typeof original !== "function") return;
     methods[name] = async (...args: unknown[]) => {
-      const signal = signalOf(args) ?? undefined;
+      const init = args[initAt] as Init;
+      const call = isGet(args) ? talliedGet(init?.signal ?? undefined) : undefined;
+      if (!call) return original.apply(client, args);
+      const tagged = [...args];
+      tagged[initAt] = { ...init, middleware: [...(init?.middleware ?? []), call.middleware] };
       let response: Response | undefined;
       try {
-        const result = await (original as (...a: unknown[]) => Promise<{ response: Response }>).apply(client, args);
+        const result = await original.apply(client, tagged);
         response = result.response;
         return result;
       } finally {
-        noteSettledGet(signal, response);
+        call.settle(response);
       }
     };
   };
-  const signalIn = (init: unknown) => (init as { signal?: AbortSignal | null } | undefined)?.signal;
-  wrap("GET", (args) => signalIn(args[1]));
-  wrap("request", (args) => (String(args[0]).toUpperCase() === "GET" ? signalIn(args[2]) : undefined));
+  wrap("GET", 1, () => true);
+  wrap("request", 2, (args) => String(args[0]).toUpperCase() === "GET");
 }
 
 /** A credential never reaches an app executor (none is set on its client; this is the backstop). */
@@ -795,8 +799,9 @@ async function executeOnce(
   // responses"), read on a GET answered 2xx only (executorRevalidated):
   // observe's tally counts every GET execute.
   if (method !== "GET") return noteCacheDirective(headers, response);
-  noteRevalidation(options, request, executorRevalidated(method, response));
-  return recordedAnswer(noteCacheDirective(headers, response));
+  const revalidated = executorRevalidated(method, response);
+  noteRevalidation(options, request, revalidated);
+  return recordedAnswer(request, noteCacheDirective(headers, response), revalidated);
 }
 
 /**

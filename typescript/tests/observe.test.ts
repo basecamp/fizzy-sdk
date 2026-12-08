@@ -1159,6 +1159,111 @@ describe("observe counts a GET a client middleware answered, or whose answer it 
     expect(out).toEqual([["cache", false, 2], ["network", false, 2]]);
     expect(t.seen).toHaveLength(3);
   });
+  describe("a middleware that answers with a response handed back for another call", () => {
+    /**
+     * Answers board 2 itself: the cache pass's GET with a new response, the
+     * network pass's with `saved`, the response an earlier call got.
+     */
+    const answersBoard2With = (saved: Response) => {
+      let n = 0;
+      return {
+        onRequest({ request }: { request: Request }) {
+          if (!/\/boards\/2(\.json)?$/.test(new URL(request.url).pathname)) return undefined;
+          return ++n === 1 ? json(board(2, "cached")) : saved;
+        },
+      };
+    };
+    /** An earlier raw GET's response, its body left unread for the middleware to hand on. */
+    const earlierRawGet = async (c: FizzyClient) =>
+      (await c.raw.GET("/boards/{boardId}.json" as never, { params: { path: { boardId: "2" } }, parseAs: "stream" } as never) as { response: Response }).response;
+
+    it("on the default stack: the changed value is no revalidation", async () => {
+      const t = scripted([
+        json(board(1), { headers: { ETag: '"a"' } }),
+        json(board(2, "changed"), { headers: { ETag: '"b"' } }),
+        new Response(null, { status: 304, headers: { ETag: '"a"' } }),
+      ]);
+      const c = onFetch(t.fetch, { enableCache: true });
+      await c.boards.get(1);
+      const saved = await earlierRawGet(c);
+      c.use(answersBoard2With(saved));
+      const network = await networkOf(c.observe(read(c)));
+      expect(network.map(([s, nm, v]) => [s, nm, v[1]!.name])).toEqual([["network", false, "changed"]]);
+      // The store did revalidate board 1: the false comes from board 2 alone.
+      expect(t.seen).toHaveLength(3);
+      expect(t.seen[2]!.headers["if-none-match"]).toBe('"a"');
+    });
+
+    it("on an executor client: the changed value is no revalidation", async () => {
+      const t = cachingExecutor((request) =>
+        /\/boards\/2(\.json)?$/.test(new URL(request.url).pathname) ? markNotModified(json(board(2, "changed"))) : markNotModified(json(board(1))));
+      const c = onExecutor(t.executor);
+      await c.boards.get(1, { values: { [CACHE_POLICY]: "network-only" } });
+      const saved = await earlierRawGet(c);
+      c.use(answersBoard2With(saved));
+      const network = await networkOf(c.observe(read(c)));
+      expect(network.map(([s, nm, v]) => [s, nm, v[1]!.name])).toEqual([["network", false, "changed"]]);
+    });
+  });
+
+  describe("the verdict is each call's own, whatever request objects or options it carries", () => {
+    const board2Changed = () => scripted([
+      json(board(1), { headers: { ETag: '"a"' } }),
+      json(board(2), { headers: { ETag: '"b"' } }),
+      new Response(null, { status: 304, headers: { ETag: '"a"' } }),
+      json(board(2, "changed"), { headers: { ETag: '"b2"' } }),
+    ]);
+
+    it("a raw GET in the read, carrying only the pass's signal", async () => {
+      const t = board2Changed();
+      const c = onFetch(t.fetch, { enableCache: true });
+      await c.boards.get(1);
+      await c.boards.get(2);
+      const rawBoard2 = (signal?: AbortSignal) =>
+        c.raw.GET("/boards/{boardId}.json" as never, { params: { path: { boardId: "2" } }, signal } as never) as Promise<{ data: { name: string } }>;
+      let n = 0;
+      const network: Array<[string, boolean, string]> = [];
+      for await (const e of c.observe(async (o) => [await c.boards.get(1, o), (++n === 1 ? { data: { name: "skipped" } } : await rawBoard2(o.signal)).data])) {
+        network.push([e.source, e.notModified, e.value[1]!.name]);
+      }
+      expect(network.filter(([s]) => s === "network")).toEqual([["network", false, "changed"]]);
+      expect(t.seen.at(-1)!.url).toMatch(/\/boards\/2/);
+    });
+
+    it("a middleware that hands on one Request per URL, for two GETs of the same board", async () => {
+      const t = scripted([
+        json(board(1), { headers: { ETag: '"a"' } }),
+        json(board(1, "changed"), { headers: { ETag: '"a2"' } }),
+        new Response(null, { status: 304, headers: { ETag: '"a2"' } }),
+      ]);
+      const c = onFetch(t.fetch, { enableCache: true });
+      await c.boards.get(1);
+      // GETs 1 and 2 are the cache pass's; the network pass's second GET is
+      // handed on as the very Request its first was.
+      let gets = 0;
+      let first: Request | undefined;
+      c.use({ onRequest({ request }) {
+        if (++gets === 3) first = request;
+        return gets === 4 ? first : undefined;
+      } });
+      const pass = await networkOf(c.observe(async (o) => [await c.boards.get(1, o), await c.boards.get(1, o)]));
+      expect(pass.map(([s, nm, v]) => [s, nm, v[0]!.name, v[1]!.name])).toEqual([["network", false, "changed", "changed"]]);
+      expect(t.seen).toHaveLength(3);
+      expect(t.seen[2]!.headers["if-none-match"]).toBe('"a2"');
+    });
+
+    it("a middleware that hands on a new Request for each GET", async () => {
+      const t = scripted([
+        json(board(1), { headers: { ETag: '"a"' } }),
+        json(board(1, "changed"), { headers: { ETag: '"a2"' } }),
+      ]);
+      const c = onFetch(t.fetch, { enableCache: true });
+      await c.boards.get(1);
+      c.use({ onRequest: ({ request }) => new Request(request) });
+      const pass = await networkOf(c.observe(getBoard(c)));
+      expect(pass.map(([s, nm, v]) => [s, nm, v.name])).toEqual([["network", false, "changed"]]);
+    });
+  });
 });
 
 // ---------------------------------------------------------------------------

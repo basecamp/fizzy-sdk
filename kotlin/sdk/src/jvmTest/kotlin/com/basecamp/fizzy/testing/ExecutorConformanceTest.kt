@@ -450,6 +450,25 @@ class ExecutorConformanceTest {
     }
 
     @Test
+    fun anExecutorThatFlagsEveryNetworkOnlySuccessIsCaughtOnAChangedResource() {
+        // Sends its stored validator, so the unchanged resource's network-only
+        // probe gets a real 304; it flags the fresh 200 of a changed one too.
+        val report = run { baseUrl ->
+            val inner = revalidating(default(baseUrl), resolve304 = true, flag = true)
+            RequestExecutor { request ->
+                val response = inner.execute(request)
+                if (request.requestOptions[CachePolicy.Key] == CachePolicy.NetworkOnly && response.status == 200) {
+                    ExecutorResponse(response.status, response.headers, response.body, response.url, notModified = true)
+                } else {
+                    response
+                }
+            }
+        }
+        assertEquals(setOf("not-modified-cache-only"), failed(report), report.toString())
+        assertTrue(detail(report, "not-modified-cache-only").contains("changed resource"), report.toString())
+    }
+
+    @Test
     fun theDefaultExecutorNeverFlagsTheProbe() {
         // DefaultExecutor's execute sends on the stack without the ETag store,
         // with enableCache or without: nothing it returns was revalidated.

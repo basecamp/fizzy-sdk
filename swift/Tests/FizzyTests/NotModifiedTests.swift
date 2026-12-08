@@ -181,6 +181,7 @@ struct NotModifiedTests {
         let report = await ExecutorConformance.run(executor)
         #expect(report["revalidation"]?.passed == true, "\(report)")
         #expect(executor.flags(path: Self.probePath) == [false, true], "the second probe was its store's 304")
+        #expect(executor.flags(path: ChangedProbe.path) == [false, false], "the changed board's network-only read was a fresh 200")
     }
 
     @Test func theDefaultExecutorWithoutItsCacheNeverSetsNotModified() async throws {
@@ -216,6 +217,22 @@ struct NotModifiedTests {
             "\(report)")
     }
 
+    // A probe whose resource never changes answers the stored validator 304,
+    // so flagging every network-only success passes it; the changed probe's
+    // 200 does not.
+    @Test func anExecutorThatSendsItsValidatorAndFlagsEveryNetworkOnlySuccessFailsRevalidation() async throws {
+        let report = await ExecutorConformance.run(ETagExecutor(mode: .flagsEveryNetworkOnlySuccess))
+        #expect(report["revalidation"]?.passed == false, "\(report)")
+        let failures = report["revalidation"]?.failures ?? []
+        #expect(failures.count == 1, "only the changed probe catches it: \(failures)")
+        #expect(
+            failures.contains {
+                $0.hasPrefix("changed probe") && $0.contains("answered the last request 200")
+                    && $0.contains("If-None-Match \(ChangedProbe.etag("a"))")
+            },
+            "it sent version a's ETag and got b's 200: \(failures)")
+    }
+
     @Test func aCachingExecutorThatSaysItRevalidatedPassesRevalidation() async throws {
         let executor = ETagExecutor(mode: .resolves304AndSaysSo)
         let report = await ExecutorConformance.run(executor)
@@ -227,9 +244,11 @@ struct NotModifiedTests {
 /// A plain executor over an uncached session that adds If-None-Match from
 /// its store: `.resolves304AndSaysSo` answers a 304 with the stored 200 and
 /// sets notModified; `.servesStoredAndSaysSo` answers a stored GET without
-/// sending it and sets notModified anyway.
+/// sending it and sets notModified anyway; `.flagsEveryNetworkOnlySuccess`
+/// sends its stored validator and flags every network-only 2xx, a 200 the
+/// server gave fresh included.
 final class ETagExecutor: RequestExecutor, @unchecked Sendable {
-    enum Mode { case resolves304AndSaysSo, servesStoredAndSaysSo }
+    enum Mode { case resolves304AndSaysSo, servesStoredAndSaysSo, flagsEveryNetworkOnlySuccess }
     let mode: Mode
     private let session: URLSession
     private let lock = NSLock()
@@ -268,6 +287,10 @@ final class ETagExecutor: RequestExecutor, @unchecked Sendable {
         var headers: [String: String] = [:]
         for (name, value) in http.allHeaderFields { headers[String(describing: name)] = String(describing: value) }
         let result = ExecutorResponse(status: http.statusCode, headers: headers, body: data, url: http.url)
+        if mode == .flagsEveryNetworkOnlySuccess, request.requestOptions[CachePolicy.Key.self] == .networkOnly,
+           (200..<300).contains(http.statusCode) {
+            return Self.saysNotModified(result)
+        }
         if http.statusCode == 304, urlRequest.value(forHTTPHeaderField: "If-None-Match") != nil {
             lock.withLock { notModified += 1 }
             if let entry { return Self.saysNotModified(entry.response) }
