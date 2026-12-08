@@ -174,9 +174,9 @@ Responses are `#[non_exhaustive]`: a field Fizzy adds later is not a breaking ch
 
 ### Pages and streams
 
-A paginated list operation — the thirteen the model marks `Link`-paginated, `boards().list()`
+A paginated list operation — the fourteen the model marks `Link`-paginated, `boards().list()`
 among them — answers a `Page<T>`: the decoded body, plus the `Link` header Fizzy sent. A list
-the API serves whole (`columns().list()`, `webhooks().list()`, …) answers its `Vec` directly.
+the API serves whole (`columns().list()`, `steps().list()`, …) answers its `Vec` directly.
 Walk pages one at a time, or as a `Stream` of pages or items that reads lazily as it is polled
 (`cargo add futures-util` for the stream adapters).
 
@@ -205,7 +205,7 @@ A `Link` pointing off the configured origin is refused as a usage error rather t
 and a walk stops at the client's page limit (10,000 by default). For a path the model does not
 cover, `get_all` reads every page as raw JSON.
 
-Each of those thirteen also has a page sibling, named with `_page` (`boards().list_page`,
+Each of those fourteen also has a page sibling, named with `_page` (`boards().list_page`,
 `cards().list_column_cards_page`, …), that sends exactly one request and never follows.
 `Page::next()` is the continuation: the next page's absolute URL as a plain string, to store
 and hand back later; it is `None` on the last page, which is where a caller stops. An absent or

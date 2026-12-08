@@ -238,7 +238,7 @@ See [SECURITY.md](SECURITY.md#development-hosts).
 ## Single-page reads
 
 Every list operation the spec marks `Link`-paginated (`x-fizzy-pagination` style
-`link`, thirteen today) has a way to read every page: the list method walks them in
+`link`, fourteen today) has a way to read every page: the list method walks them in
 TypeScript, Ruby, Swift and Kotlin, while Go's list method reads one page and
 `GetAll` / `FollowPagination` walk, and Rust's `list()` returns the first `Page`
 for `next_page`, `pages` or `items` to walk on. Each also has a **page sibling** that
