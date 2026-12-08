@@ -43,6 +43,11 @@ import { DEFAULT_RETRY_CONFIG, calculateBackoffDelay, sleepUnlessAborted } from 
  * per PUT attempt, each from byte zero. Every opening must yield the same
  * bytes; one that doesn't is refused (usage) before the storage service has
  * the whole file.
+ *
+ * A chunk the stream has handed over (enqueued) must stay unchanged until it
+ * is read: a producer that rewrites one buffer on each pull must enqueue a
+ * copy, `controller.enqueue(buffer.slice())` for a Uint8Array (a Node Buffer:
+ * `new Uint8Array(buffer)`, since its slice() shares memory).
  */
 export interface UploadStreamSource {
   stream: () => ReadableStream<Uint8Array>;
@@ -214,7 +219,7 @@ interface ResolvedSource {
   name?: string;
   type?: string;
   /** The source's Content-MD5, read once before the create. */
-  digest: () => Promise<string>;
+  digest: (signal?: AbortSignal) => Promise<string>;
   /**
    * A stream factory, opened again per attempt; absent for a body the
    * platform sends whole. Its first call after the hash hands back the
@@ -297,9 +302,9 @@ function resolveSource(source: UploadSource, serverRuntime: boolean): ResolvedSo
     // refused before a blob is staged.
     let first: ReadableStream<Uint8Array> | undefined;
     let probed: ReadableStream<Uint8Array> | undefined;
-    const digest = async () => {
+    const digest = async (signal?: AbortSignal) => {
       first = open();
-      const md5 = await sizedStreamContentMD5(first, size);
+      const md5 = await sizedStreamContentMD5(first, size, signal);
       let second: ReadableStream<Uint8Array>;
       try {
         second = open();
@@ -309,7 +314,7 @@ function resolveSource(source: UploadSource, serverRuntime: boolean): ResolvedSo
       if (second === first || second.locked) {
         throw new FizzyError("usage", "uploads.upload's { stream } function handed back a stream already read", { hint: ONE_SHOT_HINT });
       }
-      probed = size === 0 ? second : await primed(second);
+      probed = size === 0 ? second : await primed(second, signal);
       return md5;
     };
     const openForPut = () => {
@@ -333,12 +338,12 @@ function resolveSource(source: UploadSource, serverRuntime: boolean): ResolvedSo
  * and handed back ahead of the rest. One already at its end, like a factory
  * that returns a drained stream, is refused.
  */
-async function primed(stream: ReadableStream<Uint8Array>): Promise<ReadableStream<Uint8Array>> {
+async function primed(stream: ReadableStream<Uint8Array>, signal?: AbortSignal): Promise<ReadableStream<Uint8Array>> {
   const reader = stream.getReader();
   let first: Uint8Array;
   try {
     for (;;) {
-      const { done, value } = await reader.read();
+      const { done, value } = await readUnlessAborted(reader, signal);
       if (done) {
         throw new FizzyError("usage", "uploads.upload's { stream } function handed back a stream with nothing left to read", { hint: ONE_SHOT_HINT });
       }
@@ -350,6 +355,7 @@ async function primed(stream: ReadableStream<Uint8Array>): Promise<ReadableStrea
     }
   } catch (error) {
     void reader.cancel().catch(() => {});
+    if (signal?.aborted) throw signal.reason;
     throw error instanceof FizzyError ? error : usage(STREAM_FAILED);
   }
   let pending: Uint8Array | undefined = first;
@@ -372,17 +378,49 @@ async function primed(stream: ReadableStream<Uint8Array>): Promise<ReadableStrea
 }
 
 /**
+ * One read, given up when the signal aborts: the reader is cancelled and the
+ * signal's reason raised, so a stalled stream doesn't hold the call open.
+ */
+function readUnlessAborted(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  signal: AbortSignal | undefined,
+): Promise<Awaited<ReturnType<ReadableStreamDefaultReader<Uint8Array>["read"]>>> {
+  if (!signal) return reader.read();
+  if (signal.aborted) {
+    void reader.cancel(signal.reason).catch(() => {});
+    return Promise.reject(signal.reason);
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      void reader.cancel(signal.reason).catch(() => {});
+      reject(signal.reason);
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    reader.read().then(
+      (result) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(result);
+      },
+      (error: unknown) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
+/**
  * A stream factory's first opening, hashed: it must yield exactly `size`
  * bytes, or the create would stage a blob of the wrong size (usage, before
  * the create).
  */
-async function sizedStreamContentMD5(stream: ReadableStream<Uint8Array>, size: number): Promise<string> {
+async function sizedStreamContentMD5(stream: ReadableStream<Uint8Array>, size: number, signal?: AbortSignal): Promise<string> {
   const hash = await createMd5();
   const reader = stream.getReader();
   let read = 0;
   try {
     for (;;) {
-      const { done, value } = await reader.read();
+      const { done, value } = await readUnlessAborted(reader, signal);
       if (done) break;
       if (!(value instanceof Uint8Array)) {
         throw usage("uploads.upload's stream yielded a chunk that is not a Uint8Array");
@@ -696,9 +734,12 @@ export class UploadsService extends GeneratedUploadsService {
     let answer: CheckedAnswer;
     try {
       let checksum: string;
+      const signal = call?.signal ?? undefined;
       try {
-        checksum = await resolved.digest();
+        checksum = await resolved.digest(signal);
       } catch (error) {
+        // The caller's abort, as its reason, as during either request.
+        if (signal?.aborted) throw signal.reason;
         // The source's own failure, as fixed text, like every error the upload raises.
         throw error instanceof FizzyError ? error : usage(STREAM_FAILED);
       }

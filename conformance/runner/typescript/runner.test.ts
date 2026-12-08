@@ -125,6 +125,8 @@ interface RequestLog {
   times: number[];
   lastRequest: Request | null;
   bodies: (Record<string, unknown> | null)[];
+  /** Each request's body as sent, "" when it had none. */
+  rawBodies: string[];
   paths: string[];
   /** Every request's method, in order, for requestMethod. */
   methods: string[];
@@ -135,7 +137,7 @@ interface RequestLog {
 }
 
 function freshLog(): RequestLog {
-  return { count: 0, times: [], lastRequest: null, bodies: [], paths: [], methods: [], urls: [], headers: [] };
+  return { count: 0, times: [], lastRequest: null, bodies: [], rawBodies: [], paths: [], methods: [], urls: [], headers: [] };
 }
 
 /** The mock server's origin: the configured base URL's, which `{origin}` in a case stands for. */
@@ -862,12 +864,14 @@ for (const file of testFiles) {
           // Parse body
           try {
             const text = await request.clone().text();
+            into.rawBodies.push(text);
             if (text) {
               into.bodies.push(JSON.parse(text));
             } else {
               into.bodies.push(null);
             }
           } catch {
+            if (into.rawBodies.length < into.bodies.length + 1) into.rawBodies.push("");
             into.bodies.push(null);
           }
 
@@ -1165,9 +1169,26 @@ function checkAssertion(
 
     case "requestBodyField": {
       const fieldName = assertion.expected as string;
-      // Un-indexed: the last request with a body (schema.json); indexed: that request's.
-      const lastBody =
-        assertion.index === undefined ? log.bodies.findLast((b) => b !== null) : (log.bodies[assertion.index] ?? undefined);
+      // Un-indexed: the last request whose raw body is non-empty (schema.json),
+      // parsed; indexed: exactly that request's.
+      let at = assertion.index;
+      if (at === undefined) {
+        for (let i = log.rawBodies.length - 1; i >= 0; i--) {
+          if (log.rawBodies[i] !== "") {
+            at = i;
+            break;
+          }
+        }
+      }
+      const raw = at === undefined ? undefined : log.rawBodies[at];
+      let lastBody: Record<string, unknown> | undefined;
+      if (raw) {
+        try {
+          lastBody = JSON.parse(raw) as Record<string, unknown>;
+        } catch {
+          lastBody = undefined;
+        }
+      }
       expect(lastBody, `requestBodyField: no request body captured${assertion.index === undefined ? "" : ` at index ${assertion.index}`}`).toBeDefined();
       expect(
         fieldName in lastBody!,

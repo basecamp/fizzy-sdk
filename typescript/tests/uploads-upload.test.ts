@@ -612,6 +612,48 @@ describe("uploads.upload", () => {
     expect(api.seen).toHaveLength(0);
   });
 
+  it("is cancelled by the caller's signal while the second opening stalls before the create", async () => {
+    const controller = new AbortController();
+    let opened = 0;
+    let cancelled = false;
+    const stream = () => {
+      if (opened++ === 0) return chunkedStream(TEXT)();
+      // The probe's opening never yields; the hash is done, so abort now.
+      setTimeout(() => controller.abort(new Error("stop")), 10);
+      return new ReadableStream<Uint8Array>({
+        pull: () => new Promise<void>(() => {}),
+        cancel() {
+          cancelled = true;
+        },
+      });
+    };
+    const err = await client(api)
+      .uploads.upload({ stream, size: 12 }, { filename: "logo.png" }, { signal: controller.signal })
+      .catch((e: unknown) => e);
+    expect(err).toBe(controller.signal.reason);
+    expect(cancelled).toBe(true);
+    expect(api.seen).toHaveLength(0);
+  });
+
+  it("is cancelled by the caller's signal while hashing a stalled stream", async () => {
+    const controller = new AbortController();
+    let cancelled = false;
+    const stream = () =>
+      new ReadableStream<Uint8Array>({
+        start: () => void setTimeout(() => controller.abort(new Error("stop")), 10),
+        pull: () => new Promise<void>(() => {}),
+        cancel() {
+          cancelled = true;
+        },
+      });
+    const err = await client(api)
+      .uploads.upload({ stream, size: 12 }, { filename: "logo.png" }, { signal: controller.signal })
+      .catch((e: unknown) => e);
+    expect(err).toBe(controller.signal.reason);
+    expect(cancelled).toBe(true);
+    expect(api.seen).toHaveLength(0);
+  });
+
   describe("in a browser", () => {
     const browser = (host: Host) => new UploadsService(client(host).raw, undefined, undefined, `${host.origin}/999`, { serverRuntime: false });
 
