@@ -316,7 +316,9 @@ END
   where an SDK's default executor takes a cache).
 - **What the SDK maps.** A timeout, a cache miss, cancellation, and every HTTP status
   the executor returns become the SDK's usual errors. Anything else the executor throws
-  is the app's own error and **passes through unchanged**, not wrapped.
+  is the app's own error and **passes through unchanged**, not wrapped. Rust, whose
+  calls return one error type, hands it back inside a non-retryable `network` error;
+  `executor_error()` returns it as the app raised it.
 - **Cache miss.** A read sent with `Cache-Control: only-if-cached` that finds nothing
   is `cache_miss` (exit code 11). That is either the executor's own cache-miss error,
   or a 504 answering a request that carried `only-if-cached`. It is never retried.

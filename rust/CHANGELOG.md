@@ -29,6 +29,12 @@ what a Rust consumer needs to know before upgrading.
   adds `executor_conformance::run`, the suite an executor is checked against. A call dropped while
   its executor is running (a `tokio::time::timeout` or `select!`) still fires `on_request_end`,
   with a cancelled error, so every request start has its end.
+- **Breaking:** an app executor's own error (`ExecutorError::Other`) comes back as a
+  non-retryable `network` error; `Error::executor_error()` returns it as the app raised it.
+- `build` refuses `Config::cache_enabled` beside an executor.
+- The default executor applies the request's own headers after auth, on every attempt and
+  same-origin redirect hop.
+- A 504 is `cache_miss` when the final hop's request carried `only-if-cached`.
 - `ErrorCode::CacheMiss` (`cache_miss`, exit 11, `EXIT_CACHE_MISS`): a cache-only read
   (`Cache-Control: only-if-cached`) that nothing stored could answer. The SDK's own stack sends
   such a request once, and its 504 is `cache_miss` with the status kept and not retryable.
