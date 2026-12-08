@@ -70,7 +70,12 @@ export async function fetchOnOrigin(
 
   /** Sends one hop: the response to hand back, or the request for the next hop. */
   async function hop(request: Request, replay: Request | null, hops: number): Promise<Response | Request> {
-    const built = new Request(request, { redirect: "manual" });
+    // Each request derived here follows its source's signal only weakly
+    // (retainSignalSources): `built` holds this hop's request, and the next
+    // hop holds this one, so the request in flight keeps the whole chain back
+    // to the caller's request reachable, and an abort reaches it however many
+    // hops in.
+    const built = retainSignalSources(new Request(request, { redirect: "manual" }), request);
     bindRequestOptions(built, options);
     const sent = manualRedirects(prepare ? prepare(built) : built);
     const response = await fetchImpl(sent);
@@ -81,9 +86,9 @@ export async function fetchOnOrigin(
         "Redirect not followed: the browser hides where it leads, so the credentials on this request could leave the Fizzy origin",
       );
     }
-    if (!REDIRECT_STATUSES.has(response.status)) return response;
+    if (!REDIRECT_STATUSES.has(response.status)) return answeredFrom(response, sent.url);
     const location = response.headers.get("Location");
-    if (!location) return response;
+    if (!location) return answeredFrom(response, sent.url);
 
     await response.body?.cancel().catch(() => {});
 
@@ -119,9 +124,32 @@ export async function fetchOnOrigin(
       body: toGet || !replay ? null : await replay.arrayBuffer(),
       signal: request.signal,
     });
+    retainSignalSources(nextRequest, request);
     bindRequestOptions(nextRequest, options);
     return nextRequest;
   }
+}
+
+/**
+ * `response`, with `url` the URL its hop was actually sent to when it has
+ * none. A Response a custom fetch builds (new Response(...), Response.json(...))
+ * has an empty url, and this is the one place that knows where it came from:
+ * the request handed to the transport, after configure and after every
+ * redirect, for each attempt, page and page read alike. Everything that reads
+ * the url afterwards (a walk's or a page read's relative next link, the ETag
+ * cache's copy, a client middleware) sees that URL, never the one the SDK
+ * first built. Configurable, as a reused Response may be answered again; one
+ * that cannot take the property is handed back as it is.
+ */
+function answeredFrom(response: Response, url: string): Response {
+  if (!response.url) {
+    try {
+      Object.defineProperty(response, "url", { value: url, configurable: true });
+    } catch {
+      // Frozen or sealed: left without a url.
+    }
+  }
+  return response;
 }
 
 /**
