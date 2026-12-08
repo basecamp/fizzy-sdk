@@ -4,9 +4,9 @@ module Fizzy
   # Main client for the Fizzy API.
   #
   # Client holds shared resources and provides service accessors for all
-  # 15 Fizzy services. Unlike Basecamp's Client -> AccountClient pattern,
-  # Fizzy does not require an account ID -- all services are available
-  # directly on the Client.
+  # 15 Fizzy services. The services are available directly on the Client and
+  # take +account_id:+ on each call; {#for_account} returns an {AccountClient}
+  # for account-scoped acts such as URL resolution.
   #
   # @example Basic usage
   #   config = Fizzy::Config.from_env
@@ -165,6 +165,15 @@ module Fizzy
     def read_page(path, params: {}, continuation: nil, operation: nil, request_options: nil)
       @http.read_page(path, params: params, continuation: continuation, operation: operation,
         request_options: request_options)
+    end
+
+    # Returns a client bound to one account, for account-scoped acts such as
+    # {AccountClient#resolve_url}. The services stay here and take
+    # +account_id:+ on each call.
+    # @param account_id [String, Integer] the account id
+    # @return [AccountClient]
+    def for_account(account_id)
+      AccountClient.new(client: self, account_id: account_id)
     end
 
     # @!group Services
