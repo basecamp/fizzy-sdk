@@ -525,6 +525,68 @@ async fn each_page_of_a_walk_is_one_execute_carrying_the_options() {
     assert!(seen.iter().all(|request| request.headers["x-walk"] == "1"));
 }
 
+fn linking(next: &'static str) -> Outcome {
+    let mut headers = HeaderMap::new();
+    headers.insert("link", HeaderValue::from_static(next));
+    Outcome::Answer(ExecutorResponse::new(
+        StatusCode::OK,
+        headers,
+        format!("[{BOARD}]"),
+    ))
+}
+
+#[tokio::test]
+async fn continuation_pages_name_their_operation_to_the_executor() {
+    let executor = AppExecutor::answering(vec![
+        linking("<https://fizzy.example/999/boards.json?page=2>; rel=\"next\""),
+        answer(200, "[]"),
+        linking("<https://fizzy.example/999/boards.json?page=2>; rel=\"next\""),
+        linking("<https://fizzy.example/999/boards.json?page=3>; rel=\"next\""),
+        answer(200, "[]"),
+    ]);
+    let account = account_on(executor.clone());
+
+    // A page sibling given page 1's continuation.
+    let first = account.boards().list_page(None).await.unwrap();
+    let continuation = first.next().unwrap().to_string();
+    account
+        .boards()
+        .list_page(Some(&continuation))
+        .await
+        .unwrap();
+
+    // A walk over three pages.
+    let first = account.boards().list().await.unwrap();
+    let pages: Vec<_> = account.client().pages(first).collect().await;
+    assert_eq!(pages.len(), 3);
+    assert!(pages.iter().all(Result::is_ok));
+
+    let seen = executor.seen.lock().unwrap();
+    assert_eq!(seen.len(), 5);
+    assert_eq!(
+        seen[1].url.as_str(),
+        "https://fizzy.example/999/boards.json?page=2"
+    );
+    assert_eq!(
+        seen[4].url.as_str(),
+        "https://fizzy.example/999/boards.json?page=3"
+    );
+    let expected = OperationInfo {
+        service: "Boards".into(),
+        operation: "ListBoards".into(),
+        resource_type: "board".into(),
+        is_mutation: false,
+        resource_id: None,
+    };
+    for (index, request) in seen.iter().enumerate() {
+        assert_eq!(
+            request.operation, expected,
+            "request {index}: {}",
+            request.url
+        );
+    }
+}
+
 #[tokio::test]
 async fn the_typed_outcomes_map_to_cache_miss_and_network() {
     let executor = AppExecutor::answering(vec![
