@@ -120,11 +120,12 @@ module Fizzy
         # and no more, or opens again empty, fails before anything is staged;
         # the first PUT sends it, its first chunk included.
         first_io = body.bytes? ? nil : probe(body, size)
+        created = nil
+        reported = -1
         begin
           created = create(account_id, name, size, type, checksum, request_options)
           url, headers = direct_upload_target(created)
 
-          reported = -1
           progress = callback && lambda { |sent, total|
             reported = sent
             callback.call(sent, total)
@@ -281,7 +282,7 @@ module Fizzy
         end
 
         target = created["direct_upload"]
-        url = target["url"] if target.is_a?(Hash)
+        url = target.is_a?(Hash) ? target["url"] : nil
         raise APIError.new("CreateDirectUpload answered no direct_upload.url") unless url.is_a?(String) && !url.empty?
 
         [ storage_url!(url), storage_headers!(target["headers"]) ]
