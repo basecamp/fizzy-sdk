@@ -214,6 +214,17 @@ class UploadsUploadTest {
     }
 
     @Test
+    fun aBodylessCreateAnswerIsAnApiErrorBeforeAnyPut() = runTest {
+        var n = 0
+        val mock = MockEngine { n++; respond("", HttpStatusCode.NoContent) }
+        val client = FizzyClient { accessToken("t"); baseUrl = base; engine = mock; storageEngine = mock }
+        val e = assertFailsWith<FizzyException.Api> { client.forAccount("9").uploads.upload(data, "hello.txt") }
+        assertEquals("api_error", e.code)
+        assertNull(e.cause)
+        assertEquals(1, n)
+    }
+
+    @Test
     fun aRedirectIsNotFollowed() = runTest {
         val (client, sent) = scripted(storage = listOf({
             respond("", HttpStatusCode.TemporaryRedirect, headersOf(HttpHeaders.Location, "https://elsewhere.example/x"))
@@ -534,5 +545,14 @@ class UploadsUploadTest {
         val elsewhere = assertFailsWith<FizzyException.Api> { prepared.decode(200, "https://elsewhere.example/$token?X-Amz-Signature=$secret") }
         assertNoSecret(renderings(elsewhere))
         assertFailsWith<FizzyException.Api> { prepared.decode(200, storageUrl.replace(secret, "OTHER")) }
+        // Percent escapes are compared as written: an escaped slash names another path.
+        val escaped = Json.decodeFromString(
+            PreparedUpload.serializer(),
+            Json.encodeToString(PreparedUpload.serializer(), prepared).replace("/$token/key", "/$token%2Fkey"),
+        )
+        assertEquals("sgid-1", escaped.decode(204, escaped.url).attachableSgid)
+        assertFailsWith<FizzyException.Api> { escaped.decode(204, storageUrl) }
+        assertFailsWith<FizzyException.Api> { prepared.decode(204, escaped.url) }
+        assertFailsWith<FizzyException.Api> { prepared.decode(204, storageUrl.replace("/key", "/%6Bey")) }
     }
 }

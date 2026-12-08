@@ -12,7 +12,6 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
 import io.ktor.http.Url
 import io.ktor.http.content.OutgoingContent
-import io.ktor.http.decodeURLPart
 import io.ktor.utils.io.ByteReadChannel
 import io.ktor.utils.io.ByteWriteChannel
 import io.ktor.utils.io.readAvailable
@@ -149,7 +148,7 @@ suspend fun UploadsService.prepareUpload(
     val size = requireReadableFile(path)
     val type = uploadTypeOr(contentType, name)
     val md5 = hashForUpload(RequestBody.file(path, type), size)
-    val created = createDirect(CreateDirectUploadBody(DirectUploadBlob(name, type, size, md5)), requestOptions)
+    val created = createDirectUpload(CreateDirectUploadBody(DirectUploadBlob(name, type, size, md5)), requestOptions)
     val target = storageTarget(created)
     val file = uploadedFile(created, name, type, size)
     return PreparedUpload(
@@ -307,7 +306,7 @@ private suspend fun UploadsService.uploadBody(
     // A PUT that cannot be sent is refused before a blob is staged for it.
     client.requireStorageTransport()
     val md5 = hashForUpload(body, size)
-    val created = createDirect(CreateDirectUploadBody(DirectUploadBlob(filename, type, size, md5)), requestOptions)
+    val created = createDirectUpload(CreateDirectUploadBody(DirectUploadBlob(filename, type, size, md5)), requestOptions)
     val target = storageTarget(created)
     client.putToStorage(target.url, target.headers, body, size, md5, onProgress)
     return uploadedFile(created, filename, type, size)
@@ -380,6 +379,25 @@ private suspend fun requireReopenable(body: RequestBody, first: ByteReadChannel)
 private fun sourceName(body: RequestBody): String = when (body.source) {
     is RequestBody.Source.File -> "file"
     else -> "stream"
+}
+
+/**
+ * The generated create, with a bodyless answer (a 204, which the generated
+ * call cannot cast to its model) failing as the fixed-text `api_error` a
+ * malformed answer does, before any PUT.
+ */
+private suspend fun UploadsService.createDirectUpload(
+    body: CreateDirectUploadBody,
+    requestOptions: RequestOptions,
+): DirectUpload = try {
+    createDirect(body, requestOptions)
+} catch (e: ClassCastException) {
+    throw FizzyException.Api(
+        "CreateDirectUpload answered without a body; nothing was sent to storage",
+        204,
+        hint = "Start a new upload",
+        retryable = false,
+    )
 }
 
 /** Where the PUT goes and what it carries besides the body. */
@@ -695,24 +713,26 @@ private class StorageBody(
 
 /**
  * Whether two URLs name the same resource: the same origin (scheme, host and
- * port, in any case), the same path once percent-decoded, and the same query
- * as written. A prepared upload's answer is compared this way with its URL.
+ * port, in any case), and the same path and query exactly as written, percent
+ * escapes included: `/a%2Fb` is not `/a/b`, which a storage service can route
+ * elsewhere. A prepared upload's answer is compared this way with its URL.
  */
 internal fun isSameResource(answered: String, sent: String): Boolean {
     val a = parseAbsoluteUrl(answered) ?: return false
     val s = parseAbsoluteUrl(sent) ?: return false
-    return runCatching {
-        a.protocol.name.equals(s.protocol.name, ignoreCase = true) &&
-            a.port == s.port &&
-            a.host.decodeURLPart().equals(s.host.decodeURLPart(), ignoreCase = true) &&
-            a.encodedPath.decodeURLPart() == s.encodedPath.decodeURLPart() &&
-            rawQuery(answered) == rawQuery(sent)
-    }.getOrDefault(false)
+    return a.protocol.name.equals(s.protocol.name, ignoreCase = true) &&
+        a.port == s.port &&
+        a.host.equals(s.host, ignoreCase = true) &&
+        rawPathAndQuery(answered) == rawPathAndQuery(sent)
 }
 
-private fun rawQuery(url: String): String? {
-    val beforeFragment = url.substringBefore('#')
-    return if ('?' in beforeFragment) beforeFragment.substringAfter('?') else null
+/** The path and query of an absolute [url] as written: from the first '/' or '?' after the authority, up to any fragment. */
+private fun rawPathAndQuery(url: String): String {
+    val rest = url.substringBefore('#').substringAfter("://")
+    val start = rest.indexOfAny(charArrayOf('/', '?'))
+    val tail = if (start < 0) "" else rest.substring(start)
+    // An empty path is the root, as HTTP sends it.
+    return if (tail.startsWith("?") || tail.isEmpty()) "/$tail" else tail
 }
 
 // ---------------------------------------------------------------------------
