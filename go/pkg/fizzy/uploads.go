@@ -585,8 +585,14 @@ func (c *Client) putOnce(ctx context.Context, rt http.RoundTripper, target *url.
 		return &stallSource{rc: rc, w: watchdog}, nil
 	}
 	trace := &httptrace.ClientTrace{
-		GotConn:      func(httptrace.GotConnInfo) { watchdog.enter(phaseSending) },
-		WroteRequest: func(httptrace.WroteRequestInfo) { watchdog.enter(phaseAwaiting) },
+		GotConn: func(httptrace.GotConnInfo) { watchdog.enter(phaseSending) },
+		// A failed write stays in the sending phase, so its timeout is
+		// named "sending the file", not a wait for the answer.
+		WroteRequest: func(info httptrace.WroteRequestInfo) {
+			if info.Err == nil {
+				watchdog.enter(phaseAwaiting)
+			}
+		},
 	}
 
 	u := *target
