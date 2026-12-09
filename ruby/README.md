@@ -32,6 +32,14 @@ client.cards.create(account_id: "12345", board_id: board_id, title: "Diagram",
 - **Resends.** A network failure or a 429, 502, 503 or 504 resends the PUT from the first byte with the same
   headers, under `Config#max_retries` and its backoff. `on_progress:` starts again from `(0, total)`
   on each resend.
+- **Bounds.** The PUT is bounded wherever no bytes move, never as a whole, so a large file on a slow link
+  still goes: 30 seconds to connect, 10 for each TLS handshake, and two minutes in which a proxy doesn't answer
+  its `CONNECT`, the storage service takes no byte of the file, or it doesn't answer once the file is sent.
+  These are Net::HTTP's per-wait timers, so each byte that moves restarts the clock, and time spent reading
+  your source isn't counted. A lapse is a retryable `Fizzy::NetworkError` naming the phase ("timed out while
+  sending the file"), resent like any network failure. Once storage's status has arrived, a body that stalls
+  after it doesn't fail the upload: the status is the result. `Config#timeout` bounds API requests, not this
+  PUT. `storage_faraday:` is called after these are set; an adapter it installs applies them as it does.
 - **Changed sources.** The source is opened a second time before the create, and that opening feeds the
   first PUT. Every attempt reopens the source and sends at most the declared length, and a 2xx from storage
   is the upload's success. Storage checks the bytes against the Content-MD5 and length the create fixed, so
