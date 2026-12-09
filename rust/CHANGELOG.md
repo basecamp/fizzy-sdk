@@ -4,7 +4,7 @@ Rust-specific notes for the `fizzy-sdk` crate. Release notes for every language 
 the [GitHub releases](https://github.com/basecamp/fizzy-sdk/releases); this file carries
 what a Rust consumer needs to know before upgrading.
 
-## Unreleased
+## 0.4.1
 
 - The upload's storage PUT is no longer capped as a whole: the shipped storage client had
   `ClientBuilder::timeout` (30 s by default) as a whole-request timeout, so any upload that
