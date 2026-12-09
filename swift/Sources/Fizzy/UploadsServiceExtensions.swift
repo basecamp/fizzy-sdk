@@ -1142,8 +1142,15 @@ final class ExactLengthInputStream: InputStream, @unchecked Sendable {
         set { assignedDelegate = newValue }
     }
 
+    // swift-corelibs-foundation types a stream property as AnyObject, where
+    // Darwin's Foundation has Any.
+    #if canImport(FoundationNetworking)
+    override func property(forKey key: Stream.PropertyKey) -> AnyObject? { nil }
+    override func setProperty(_ property: AnyObject?, forKey key: Stream.PropertyKey) -> Bool { false }
+    #else
     override func property(forKey key: Stream.PropertyKey) -> Any? { nil }
     override func setProperty(_ property: Any?, forKey key: Stream.PropertyKey) -> Bool { false }
+    #endif
     override func schedule(in aRunLoop: RunLoop, forMode mode: RunLoop.Mode) {}
     override func remove(from aRunLoop: RunLoop, forMode mode: RunLoop.Mode) {}
 

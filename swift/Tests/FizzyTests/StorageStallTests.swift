@@ -158,7 +158,13 @@ final class RawServer: @unchecked Sendable {
         let data = Array(text.utf8)
         var offset = 0
         while offset < data.count {
+            // Linux has no SO_NOSIGPIPE: a write to a peer that has gone
+            // asks not to raise SIGPIPE instead.
+            #if canImport(Darwin)
             let count = data[offset...].withUnsafeBytes { Darwin.send(connection, $0.baseAddress, $0.count, 0) }
+            #else
+            let count = data[offset...].withUnsafeBytes { Glibc.send(connection, $0.baseAddress, $0.count, Int32(MSG_NOSIGNAL)) }
+            #endif
             guard count > 0 else { return }
             offset += count
         }
