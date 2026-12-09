@@ -16,7 +16,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createFizzyClient, type FizzyClientOptions } from "../src/client.js";
 import { FizzyError } from "../src/errors.js";
 import { UploadsService, type UploadSource } from "../src/services/uploads-extensions.js";
-import { StallWatchdog, platformDispatcher, watchedDispatcher } from "../src/services/storage-stall.js";
+import { StallWatchdog, isNodeFetch, storageRoute, watchedDispatcher } from "../src/services/storage-stall.js";
 
 const SECRET = "SECRETSIG";
 const MD5_OF = async (bytes: Uint8Array) => {
@@ -161,7 +161,7 @@ describe("the storage hop's bounds", () => {
   it("watches the attempt at Node's transport: connected, each chunk taken, the body sent", async () => {
     // The seam under every test below: the dispatcher the SDK wraps is
     // undici's global one, and its events reach the watchdog.
-    const dispatcher = platformDispatcher();
+    const dispatcher = storageRoute(globalThis.fetch)?.dispatcher;
     expect(dispatcher, "Node's fetch has a global dispatcher to watch").toBeDefined();
     const store = await storage((req, res) => {
       req.resume();
@@ -180,27 +180,15 @@ describe("the storage hop's bounds", () => {
     expect(watchdog.current()).toBe(2);
   });
 
-  it("sends the PUT through the watched dispatcher", async () => {
-    // Pulls stand in for transport events where the dispatcher is dropped,
-    // so a stall test alone can't tell the two apart.
-    const store = await storage((req, res) => {
-      req.resume();
-      req.on("end", () => res.writeHead(204).end());
-    });
-    const { service } = await hop(() => store.url, TEXT);
-    const platform = globalThis.fetch;
-    const dispatchers: unknown[] = [];
-    globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
-      if (input instanceof Request && input.method === "PUT") dispatchers.push((init as { dispatcher?: unknown } | undefined)?.dispatcher);
-      return platform(input, init);
-    }) as typeof fetch;
-    try {
-      await service(60_000).upload(TEXT, { filename: "big.bin" });
-    } finally {
-      globalThis.fetch = platform;
-    }
-    expect(dispatchers).toHaveLength(1);
-    expect(typeof (dispatchers[0] as { dispatch?: unknown } | undefined)?.dispatch).toBe("function");
+  it("watches through a dispatcher only where the global fetch is Node's own", () => {
+    // Node's fetch takes the dispatcher the SDK wraps; any other fetch is
+    // the app's, and is called with no dispatcher of the SDK's choosing.
+    expect(isNodeFetch(globalThis.fetch)).toBe(true);
+    const route = storageRoute(globalThis.fetch);
+    expect(typeof route?.dispatcher?.dispatch).toBe("function");
+    const replaced = ((input: RequestInfo | URL, init?: RequestInit) => fetch(input, init)) as typeof fetch;
+    expect(isNodeFetch(replaced)).toBe(false);
+    expect(storageRoute(replaced)).toEqual({});
   });
 
   it("fails a PUT the storage service takes and never answers, as a retryable network error naming the wait", async () => {
@@ -548,17 +536,22 @@ describe("the storage hop's bounds", () => {
     }
   });
 
-  it("still bounds the PUT where the global fetch drops the dispatcher, by the body's pulls", async () => {
+  it("hands an app's own global fetch no dispatcher, and still bounds the PUT by the body's pulls", async () => {
     const store = await storage((req) => req.resume());
     const { service } = await hop(() => store.url, TEXT);
     const platform = globalThis.fetch;
-    globalThis.fetch = ((input: RequestInfo | URL) => platform(input)) as typeof fetch;
+    const given: unknown[] = [];
+    globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+      if (input instanceof Request && input.method === "PUT") given.push(init);
+      return platform(input, init);
+    }) as typeof fetch;
     try {
       const err = await caught(service(300, { enableRetry: false }).upload(TEXT, { filename: "big.bin" }));
       expectStall(err, "waiting for the storage service to answer");
     } finally {
       globalThis.fetch = platform;
     }
+    expect(given).toEqual([undefined]);
   });
 
   it("names undici's own connect bound as the same timeout", async () => {
@@ -585,17 +578,19 @@ describe("the storage hop's bounds", () => {
     }
   });
 
-  it("leaves an undici MockAgent installed as the global dispatcher unwrapped", async () => {
-    // An app's tests match a mocked PUT by its body: wrapped, the mock would
-    // see the watched stream rather than the bytes the app gave.
-    const real = platformDispatcher();
+  it("leaves an undici MockAgent that Node's fetch uses unwrapped", async () => {
+    // Node's fetch hands a MockAgent the request's bytes only when the
+    // dispatcher it is given says isMockActive: wrapped, an app's body
+    // matcher would see a stream rather than the bytes the app gave.
+    const real = storageRoute(globalThis.fetch)?.dispatcher;
     expect(real).toBeDefined();
-    const key = Symbol.for(Number.parseInt(process.versions.undici!, 10) >= 8 ? "undici.globalDispatcher.2" : "undici.globalDispatcher.1");
+    const major = Number.parseInt(process.versions.undici!, 10);
+    const key = Symbol.for(major >= 8 ? "undici.globalDispatcher.2" : "undici.globalDispatcher.1");
     const descriptor = Object.getOwnPropertyDescriptor(globalThis, key)!;
     const mock = { isMockActive: true, dispatch: (options: unknown, handler: object) => real!.dispatch(options, handler) };
     Object.defineProperty(globalThis, key, { ...descriptor, value: mock });
     try {
-      expect(platformDispatcher()).toBeUndefined();
+      expect(storageRoute(globalThis.fetch)).toBeUndefined();
       const store = await storage((req, res) => {
         req.resume();
         req.on("end", () => res.writeHead(204).end());
@@ -606,20 +601,20 @@ describe("the storage hop's bounds", () => {
     } finally {
       Object.defineProperty(globalThis, key, descriptor);
     }
-    expect(platformDispatcher()).toBe(real);
+    expect(storageRoute(globalThis.fetch)?.dispatcher).toBe(real);
 
-    // An npm undici of another major installs its MockAgent in its own slot,
-    // leaving Node's slot a wrapper that hides the flag.
-    const other = Symbol.for(Number.parseInt(process.versions.undici!, 10) >= 8 ? "undici.globalDispatcher.1" : "undici.globalDispatcher.2");
+    // A MockAgent in the slot Node's fetch doesn't read (an npm undici of
+    // another major, which leaves Node's slot a wrapper hiding the flag) is
+    // not the one fetch asks: the PUT is still watched through Node's slot.
+    const other = Symbol.for(major >= 8 ? "undici.globalDispatcher.1" : "undici.globalDispatcher.2");
     const otherDescriptor = Object.getOwnPropertyDescriptor(globalThis, other);
     Object.defineProperty(globalThis, other, otherDescriptor ? { ...otherDescriptor, value: mock } : { value: mock, configurable: true, writable: true });
     try {
-      expect(platformDispatcher()).toBeUndefined();
+      expect(storageRoute(globalThis.fetch)?.dispatcher).toBe(real);
     } finally {
       if (otherDescriptor) Object.defineProperty(globalThis, other, otherDescriptor);
       else delete (globalThis as Record<symbol, unknown>)[other];
     }
-    expect(platformDispatcher()).toBe(real);
   });
 
   it("finds the dispatcher in a fresh process that has not used fetch yet", async () => {

@@ -52,17 +52,19 @@ func (e *storageTimeoutError) Error() string {
 func (e *storageTimeoutError) Timeout() bool   { return true }
 func (e *storageTimeoutError) Temporary() bool { return true }
 
-// stallWatchdog fails one storage PUT attempt when no bytes move for limit: it
-// cancels the attempt's context with a *storageTimeoutError naming the phase.
+// stallWatchdog fails one storage PUT attempt when no bytes move for limit, or
+// for connect while it has no connection yet: it cancels the attempt's context
+// with a *storageTimeoutError naming the phase.
 // Progress re-arms it. Time spent reading the caller's source is not counted
 // (pause/resume), so a slow source is never taken for a stalled network: what
 // it times is the transport holding bytes without asking for more, or the
 // storage service not answering. It runs from before the connection is made
 // until the answer's body is closed, and bounds no phase as a whole.
 type stallWatchdog struct {
-	parent context.Context
-	limit  time.Duration
-	cancel context.CancelCauseFunc
+	parent  context.Context
+	limit   time.Duration
+	connect time.Duration
+	cancel  context.CancelCauseFunc
 
 	mu       sync.Mutex
 	timer    *time.Timer
@@ -72,13 +74,23 @@ type stallWatchdog struct {
 	stopped  bool
 }
 
-func startStallWatchdog(ctx context.Context, limit time.Duration) (context.Context, *stallWatchdog) {
+func startStallWatchdog(ctx context.Context, limit, connect time.Duration) (context.Context, *stallWatchdog) {
 	hop, cancel := context.WithCancelCause(ctx)
-	w := &stallWatchdog{parent: ctx, limit: limit, cancel: cancel, last: time.Now()}
+	w := &stallWatchdog{parent: ctx, limit: limit, connect: connect, cancel: cancel, last: time.Now()}
 	w.mu.Lock()
-	w.timer = time.AfterFunc(limit, w.fire)
+	w.timer = time.AfterFunc(w.limitLocked(), w.fire)
 	w.mu.Unlock()
 	return hop, w
+}
+
+// limitLocked is the bound in the current phase: the connect budget, or the
+// stall bound if that is shorter, until the attempt has a connection; the
+// stall bound after. Called with mu held.
+func (w *stallWatchdog) limitLocked() time.Duration {
+	if w.phase == phaseConnecting && w.connect > 0 {
+		return min(w.limit, w.connect)
+	}
+	return w.limit
 }
 
 // fire runs when the timer lapses. Progress only moves last, so the timer is
@@ -90,12 +102,13 @@ func (w *stallWatchdog) fire() {
 	if w.stopped || !w.pausedAt.IsZero() || w.parent.Err() != nil {
 		return
 	}
-	if remaining := w.limit - time.Since(w.last); remaining > 0 {
+	limit := w.limitLocked()
+	if remaining := limit - time.Since(w.last); remaining > 0 {
 		w.timer.Reset(remaining)
 		return
 	}
 	w.stopped = true
-	w.cancel(&storageTimeoutError{phase: w.phase, after: w.limit})
+	w.cancel(&storageTimeoutError{phase: w.phase, after: limit})
 }
 
 // progress records bytes moving.
@@ -161,7 +174,7 @@ func (w *stallWatchdog) resume(yielded bool) {
 	}
 	w.pausedAt = time.Time{}
 	if !w.stopped {
-		w.timer.Reset(max(w.limit-time.Since(w.last), 0))
+		w.timer.Reset(max(w.limitLocked()-time.Since(w.last), 0))
 	}
 }
 

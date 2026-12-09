@@ -26,10 +26,12 @@
  * answer's status has come the watchdog stops: the status is the upload's
  * result, and its body is never read.
  *
- * Where no transport event arrives (a global fetch replaced by one that drops
- * the dispatcher option, or an interceptor such as MSW), the body stream's
- * pulls stand in for the transport's progress, and the stream's end for the
- * body sent. They run a chunk or two ahead of the socket.
+ * Where the global fetch isn't Node's own (an app's own fetch, an npm undici's,
+ * an interceptor such as MSW), it is called as it is, with no dispatcher: the
+ * SDK can't know which one it would use. The body stream's pulls then stand
+ * in for the transport's progress, and the stream's end for the body sent.
+ * They run a chunk or two ahead of the socket. The same holds where a fetch
+ * drops the dispatcher it was given.
  *
  * Browsers, Bun and Deno have no such dispatcher, and the body can't be
  * watched there without changing how the platform frames it, so the hop runs
@@ -297,37 +299,44 @@ export interface FetchDispatcher {
   dispatch(options: unknown, handler: object): boolean;
 }
 
+/** Whether `fetch` is Node's own global fetch: its lazy loader of the undici bundled in Node (Node 20 to 26). */
+export function isNodeFetch(fetch: unknown): boolean {
+  return typeof fetch === "function" &&
+    Function.prototype.toString.call(fetch).includes("internal/deps/undici/undici");
+}
+
 /**
- * The dispatcher Node's fetch would use for a request given none: undici's
- * global one, which Node installs when fetch loads (the symbol is
- * undici.globalDispatcher.1 through undici 7, Node 24, and .2 from undici 8,
- * Node 26). Undefined outside Node (a browser, Bun, Deno), where it isn't
- * found, or where it is an undici MockAgent: the hop then goes without one.
+ * How the storage PUT is watched on this runtime. Undefined where it runs on
+ * the platform's own bounds: outside Node (a browser, Bun, Deno), or where
+ * Node's fetch goes through an undici MockAgent (an app's tests), whose body
+ * matchers see the bytes the SDK hands fetch, as they did before. Otherwise
+ * watched: through `dispatcher`, the global one Node's fetch would use, where
+ * `fetch` is Node's own; and by the body's reads alone where it isn't (an
+ * app's own fetch, an npm undici's, an interceptor such as MSW), which is
+ * then called as it is, with no dispatcher of the SDK's choosing.
  */
-export function platformDispatcher(): FetchDispatcher | undefined {
+export function storageRoute(fetch: unknown): { dispatcher?: FetchDispatcher } | undefined {
   const process = (globalThis as { process?: { versions?: Record<string, string | undefined> } }).process;
   const versions = process?.versions;
   const undici = versions?.undici;
   if (typeof undici !== "string" || versions?.bun !== undefined || "Deno" in globalThis) return undefined;
+  if (!isNodeFetch(fetch)) return {};
   // Node's fetch global is a stub that loads undici only when called, so a
   // process whose API calls went through an app's own transport hasn't loaded
   // it yet. Its interface globals (Headers, Request) load undici, which
   // installs the global dispatcher, on first access.
   void globalThis.Headers;
-  const major = Number.parseInt(undici, 10);
-  const key = Symbol.for(major >= 8 ? "undici.globalDispatcher.2" : "undici.globalDispatcher.1");
-  const slots = globalThis as Record<symbol, { isMockActive?: unknown } | undefined>;
-  // An undici MockAgent installed as the global dispatcher (an app's tests)
-  // matches the request's body as it was given: wrapped, it would see the
-  // watched stream instead. Such a PUT goes unwatched, as it did before. An
-  // npm undici of another major than Node's installs its MockAgent in its own
-  // slot and a compatibility wrapper, which hides the flag, in the other, so
-  // both slots are read.
-  for (const slot of ["undici.globalDispatcher.1", "undici.globalDispatcher.2"]) {
-    if (slots[Symbol.for(slot)]?.isMockActive === true) return undefined;
-  }
-  const found = slots[key] as Partial<FetchDispatcher> | undefined;
-  return typeof found?.dispatch === "function" ? (found as FetchDispatcher) : undefined;
+  // The slot is undici.globalDispatcher.1 through undici 7 (Node 24) and .2
+  // from undici 8 (Node 26).
+  const key = Symbol.for(Number.parseInt(undici, 10) >= 8 ? "undici.globalDispatcher.2" : "undici.globalDispatcher.1");
+  const found = (globalThis as Record<symbol, (Partial<FetchDispatcher> & { isMockActive?: unknown }) | undefined>)[key];
+  // Node's fetch hands a MockAgent the request's source (the bytes) only
+  // when the dispatcher it is given says isMockActive; wrapped, the mock
+  // would see a stream. An npm undici of another major leaves a wrapper here
+  // that hides the flag, and there Node's fetch hands the mock a stream
+  // whether or not the SDK wraps it.
+  if (found?.isMockActive === true) return undefined;
+  return typeof found?.dispatch === "function" ? { dispatcher: found as FetchDispatcher } : {};
 }
 
 type HandlerMethod = (...args: unknown[]) => unknown;

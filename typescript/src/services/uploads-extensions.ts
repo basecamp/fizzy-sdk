@@ -43,7 +43,7 @@ import {
   StorageTimeoutError,
   chunkedBody,
   isPlatformTimeout,
-  platformDispatcher,
+  storageRoute,
   watchedDispatcher,
 } from "./storage-stall.js";
 
@@ -784,8 +784,11 @@ export class UploadsService extends GeneratedUploadsService {
    * bound lapsing, is a retryable `network` error naming the phase (its
    * cause a `TimeoutError`, never an `AbortError`: the caller cancelled
    * nothing), resent like any network error. The answer's status is the
-   * result; its body is not read. In a browser, Bun or Deno the PUT runs on
-   * the platform's own bounds only.
+   * result; its body is not read. Where the global fetch isn't Node's own (an
+   * app's, or an interceptor's), the SDK hands it no dispatcher and times the
+   * body's reads instead, a chunk or two ahead of the socket; under an undici
+   * MockAgent the PUT goes unwatched. In a browser, Bun or Deno the PUT runs
+   * on the platform's own bounds only.
    *
    * When the PUT fails, the blob the create made is left for Active Storage
    * to purge as unattached; start a new upload. Its URL expires, after a
@@ -920,11 +923,14 @@ export class UploadsService extends GeneratedUploadsService {
       if (attempt > 0 && lastSent !== 0) report(0);
       lastSent = 0;
       const record: SourceFailure = {};
-      // Node's fetch: the attempt is watched at its transport, wherever no
-      // bytes move (storage-stall.ts). Elsewhere it runs on the platform's
-      // own bounds.
-      const dispatcher = this.serverRuntime() ? platformDispatcher() : undefined;
-      const watchdog = dispatcher ? new StallWatchdog(stallLimit, signal) : undefined;
+      // The platform fetch, resolved per attempt: never the client's `fetch`
+      // or executor, where an app adds credentials. On Node the attempt is
+      // watched wherever no bytes move (storage-stall.ts): at the transport
+      // where the global fetch is Node's own, else by the body's reads.
+      // Elsewhere it runs on the platform's own bounds.
+      const platformFetch = globalThis.fetch;
+      const route = this.serverRuntime() ? storageRoute(platformFetch) : undefined;
+      const watchdog = route ? new StallWatchdog(stallLimit, signal) : undefined;
       // A whole body goes as chunks where it is watched, so the transport
       // reports taking it as it goes; the Content-Length set above frames it.
       const chunked = watchdog !== undefined && !streaming && resolved.whole !== undefined && total > 0;
@@ -951,11 +957,11 @@ export class UploadsService extends GeneratedUploadsService {
 
       let response: Response;
       try {
-        // The platform fetch, called as a method of its global, resolved per
-        // attempt: never the client's `fetch` or executor, where an app adds credentials.
-        response = await (watchdog
-          ? globalThis.fetch(request, { dispatcher: watchedDispatcher(dispatcher!, watchdog) } as RequestInit)
-          : globalThis.fetch(request));
+        // Called as a method of its global. Only Node's own fetch is given a
+        // dispatcher: another fetch is the app's, and sends as it would.
+        response = await (route?.dispatcher && watchdog
+          ? platformFetch.call(globalThis, request, { dispatcher: watchedDispatcher(route.dispatcher, watchdog) } as RequestInit)
+          : platformFetch.call(globalThis, request));
       } catch (error) {
         // The caller's abort is the caller's, even one that lands after the
         // watchdog fired: they cancelled, and a stall never stands in for it.

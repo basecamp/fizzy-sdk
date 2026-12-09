@@ -10,7 +10,6 @@ import (
 	"hash"
 	"io"
 	"mime"
-	"net"
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
@@ -126,12 +125,12 @@ const (
 // log line renders more of the URL than its origin: it is a credential.
 //
 // The PUT is bounded wherever no bytes move, never as a whole, so a large file
-// on a slow link still goes: 30 seconds to connect, 10 for the TLS handshake,
-// net/http's minute for a proxy's CONNECT, and two minutes in which the
-// transport takes no byte of the file, the storage service doesn't answer once
-// the file is sent, or its answer delivers no byte. A stall, or any of those
-// bounds lapsing, fails the attempt as a retryable CodeNetwork error naming
-// the phase, whose cause is a net.Error with Timeout true (neither
+// on a slow link still goes: 40 seconds to have a connection (dial, TLS
+// handshake and a proxy's CONNECT as one budget, under whatever dialer the
+// process installed), and two minutes in which the transport takes no byte of
+// the file, the storage service doesn't answer once the file is sent, or its
+// answer delivers no byte. A stall, or a bound of the transport's own lapsing,
+// fails the attempt as a retryable CodeNetwork error naming the phase, whose cause is a net.Error with Timeout true (neither
 // context.Canceled nor context.DeadlineExceeded: the caller cancelled nothing
 // and set no deadline), and is resent like any network failure, so a storage
 // host that never answers costs a stall per attempt plus backoff: about six
@@ -416,15 +415,17 @@ func validateDirectUpload(d *generated.DirectUpload, devHosts *devHostSet) (*url
 	return u, headers, nil
 }
 
-// The storage hop's bounds. Every phase in which no bytes move is bounded; the
-// transfer as a whole is not, so a large file on a slow link still goes. The
-// connect and TLS bounds are the transport's (proxy CONNECT is net/http's own
-// minute); the stall bound is putOnce's watchdog, which covers the rest: the
-// request body, the wait for the answer once the body is sent, and the answer's
-// body.
+// The storage hop's bounds, both putOnce's watchdog's. Every phase in which no
+// bytes move is bounded; the transfer as a whole is not, so a large file on a
+// slow link still goes.
 const (
-	storageConnectTimeout      = 30 * time.Second
-	storageTLSHandshakeTimeout = 10 * time.Second
+	// storageConnectTimeout bounds everything before the attempt has a
+	// connection (httptrace's GotConn): dial, TLS handshake and a proxy's
+	// CONNECT, as one budget. The watchdog ends it through the request's
+	// context, so it holds whatever dialer the process installed; a tighter
+	// bound of the transport's own (http.DefaultTransport's 30 s dial and
+	// 10 s handshake) still lapses first.
+	storageConnectTimeout = 40 * time.Second
 	// storageStallTimeout is how long the PUT may go with no bytes moving
 	// before it fails as a network timeout: no request-body bytes taken by
 	// the transport, no answer once the body is sent, or no answer-body
@@ -437,29 +438,15 @@ const (
 // transport, never WithTransport's or WithHTTPClient's, since a caller's
 // transport may add a credential to every request it sends. It asks for no
 // compression, so the PUT carries no header the direct upload didn't name
-// beyond Content-Length and User-Agent. Its dial and TLS bounds are set here
-// rather than inherited from http.DefaultTransport, so they can't move under
-// it; it sets no ResponseHeaderTimeout, since that clock starts only once the
-// body is flushed, and a final write that never completes would leave the hop
-// unbounded: the watchdog covers that wait instead.
+// beyond Content-Length and User-Agent. Every other field is left as the
+// process has it (its dialer, proxy, TLS settings and timers): the hop's
+// bounds are the watchdog's, through the request's context, not the
+// transport's.
 var defaultStorageTransport = sync.OnceValue(newStorageTransport)
 
 func newStorageTransport() http.RoundTripper {
 	t := newDefaultTransport().(*http.Transport)
 	t.DisableCompression = true
-	t.DialContext = (&net.Dialer{Timeout: storageConnectTimeout, KeepAlive: 30 * time.Second}).DialContext
-	t.TLSHandshakeTimeout = storageTLSHandshakeTimeout
-	// http.DefaultTransport is cloned, and an application may have set its
-	// ResponseHeaderTimeout for its own traffic; the watchdog bounds this wait.
-	t.ResponseHeaderTimeout = 0
-	// An application's own TLS dial would take over the dial and handshake
-	// from the bounds above.
-	t.DialTLSContext = nil
-	t.DialTLS = nil //nolint:staticcheck // cleared, not used: the deprecated hook is inherited too
-	// HTTP/2 shares a connection between uploads to one host, and a write
-	// blocked on it holds up every stream's frames, including the ones that
-	// end a stalled stream; this closes a connection whose writes stop.
-	t.HTTP2 = &http.HTTP2Config{WriteByteTimeout: storageStallTimeout}
 	return t
 }
 
@@ -557,7 +544,7 @@ func (c *Client) putOnce(ctx context.Context, rt http.RoundTripper, target *url.
 	// This attempt's source failure, read only when the attempt failed.
 	var failed atomic.Pointer[sourceFailure]
 	// Fails the attempt when no bytes move for the stall bound, in any phase.
-	hop, watchdog := startStallWatchdog(ctx, c.storageStallLimit())
+	hop, watchdog := startStallWatchdog(ctx, c.storageStallLimit(), storageConnectTimeout)
 	defer watchdog.stop()
 	open := func() (io.ReadCloser, error) {
 		rc := opening

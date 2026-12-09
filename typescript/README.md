@@ -49,8 +49,14 @@ doesn't answer once the file is sent. Time spent reading your source doesn't cou
 stall, or the connect bound lapsing, is a retryable `network` error naming the phase (its
 `cause` a `TimeoutError`, never an `AbortError`: you cancelled nothing), resent like any
 network error; `requestTimeoutMs` bounds API requests, not this PUT. The answer's status
-is the result; its body isn't read. In a browser, Bun or Deno the PUT runs on the
-platform's own bounds only. Cancel it with the call's `signal`.
+is the result; its body isn't read. Those bounds are timed at Node's transport where
+the global `fetch` is Node's own. Where you've replaced it (your own `fetch`, an npm
+undici's, an interceptor such as MSW), the SDK calls yours with no dispatcher of its
+own and times the reads of the body it hands over instead, which run a chunk or two
+ahead of the socket; the connect bound is then your fetch's. Under an undici
+`MockAgent` the PUT goes unwatched, so the mock's body matchers see the bytes. In a
+browser, Bun or Deno the PUT runs on the platform's own bounds only. Cancel it with the
+call's `signal`.
 
 The URL is `https`, or plain `http` only to a host the base URL may use plainly
 (`localhost`); anything else is `usage` before the PUT. The URL is a credential that

@@ -125,46 +125,57 @@ func assertStall(t *testing.T, err error, phase storagePhase) {
 	}
 }
 
-func TestDefaultStorageTransportBoundsTheConnection(t *testing.T) {
+// TestStorageTransportIsTheProcesssOwnWithoutCompression: the storage
+// transport is a clone of the process's default one, left as the process has
+// it but for compression, and the API transport is untouched.
+func TestStorageTransportIsTheProcesssOwnWithoutCompression(t *testing.T) {
 	tr, ok := defaultStorageTransport().(*http.Transport)
 	if !ok {
 		t.Fatalf("default storage transport is %T", defaultStorageTransport())
 	}
-	if tr.TLSHandshakeTimeout != storageTLSHandshakeTimeout || tr.DialContext == nil {
-		t.Errorf("TLS handshake %s, dialer set %v", tr.TLSHandshakeTimeout, tr.DialContext != nil)
+	if !tr.DisableCompression {
+		t.Error("the storage transport asks for compression")
 	}
-	// The watchdog bounds the answer; a transport timer would race it and
-	// name no phase.
-	if tr.ResponseHeaderTimeout != 0 {
-		t.Errorf("ResponseHeaderTimeout = %s", tr.ResponseHeaderTimeout)
-	}
-	if tr.HTTP2 == nil || tr.HTTP2.WriteByteTimeout != storageStallTimeout {
-		t.Errorf("HTTP/2 write bound = %+v", tr.HTTP2)
-	}
-	if api := newDefaultTransport().(*http.Transport); api.TLSHandshakeTimeout != 10*time.Second || api.ResponseHeaderTimeout != 0 {
-		t.Errorf("the API transport changed: TLS %s, headers %s", api.TLSHandshakeTimeout, api.ResponseHeaderTimeout)
+	if api := newDefaultTransport().(*http.Transport); api.DisableCompression {
+		t.Error("the API transport changed")
 	}
 }
 
-// An application's ResponseHeaderTimeout or TLS dial hooks on
-// http.DefaultTransport, which the storage transport clones, are for its own
-// traffic: the storage hop's connection and answer wait stay the SDK's bounds.
-func TestStorageTransportClearsInheritedTimersAndDialHooks(t *testing.T) {
+// TestUploadUnderADialerThatNeverReturnsIsANetworkTimeout: the connect budget
+// is the watchdog's, through the request's context, so it holds whatever
+// dialer the process installed on http.DefaultTransport, even one that never
+// returns.
+func TestUploadUnderADialerThatNeverReturnsIsANetworkTimeout(t *testing.T) {
+	const stall = 300 * time.Millisecond
 	def := http.DefaultTransport.(*http.Transport)
-	savedHeader, savedTLS, savedTLSOld := def.ResponseHeaderTimeout, def.DialTLSContext, def.DialTLS //nolint:staticcheck // restoring the deprecated hook too
-	def.ResponseHeaderTimeout = time.Second
-	def.DialTLSContext = func(context.Context, string, string) (net.Conn, error) { return nil, errors.New("app dial") }
-	def.DialTLS = func(string, string) (net.Conn, error) { return nil, errors.New("app dial") } //nolint:staticcheck // the deprecated hook is inherited too
-	t.Cleanup(func() {
-		def.ResponseHeaderTimeout, def.DialTLSContext, def.DialTLS = savedHeader, savedTLS, savedTLSOld //nolint:staticcheck // restoring the deprecated hook
-	})
-
-	tr := newStorageTransport().(*http.Transport)
-	if tr.ResponseHeaderTimeout != 0 {
-		t.Errorf("ResponseHeaderTimeout = %s, want 0", tr.ResponseHeaderTimeout)
+	saved := def.DialContext
+	release := make(chan struct{})
+	var dials atomic.Int32
+	def.DialContext = func(context.Context, string, string) (net.Conn, error) {
+		dials.Add(1)
+		<-release
+		return nil, errors.New("released")
 	}
-	if tr.DialTLSContext != nil || tr.DialTLS != nil { //nolint:staticcheck // checking the deprecated hook too
-		t.Errorf("inherited TLS dial hooks: DialTLSContext set %v, DialTLS set %v", tr.DialTLSContext != nil, tr.DialTLS != nil) //nolint:staticcheck // as above
+	tr := newStorageTransport()
+	def.DialContext = saved
+	t.Cleanup(func() { close(release) })
+
+	s := newUpServer(t)
+	s.putURL = func(string) string {
+		return "http://127.0.0.1:1/bucket/key?X-Amz-Signature=" + uploadSecret
+	}
+	c := NewClient(&Config{BaseURL: s.srv.URL}, &StaticTokenProvider{Token: "t"},
+		WithBaseDelay(time.Millisecond), WithMaxJitter(time.Millisecond), WithMaxRetries(1))
+	c.storageStall = stall
+	c.storageTransport = tr
+	start := time.Now()
+	_, err := c.ForAccount("999").Uploads().Upload(context.Background(), hello(), pngOpts())
+	assertStall(t, err, phaseConnecting)
+	if elapsed := time.Since(start); elapsed > 10*stall {
+		t.Errorf("took %s", elapsed)
+	}
+	if n := dials.Load(); n != 1 {
+		t.Errorf("%d dials; want one", n)
 	}
 }
 
@@ -269,28 +280,21 @@ func TestUploadOverHTTP2ThatNeverAnswersIsANetworkTimeout(t *testing.T) {
 	}
 }
 
-// TestUploadTLSHandshakeTimeoutNamesThePhase: a host that takes the
-// connection and never speaks TLS fails at the transport's own 10 seconds,
-// not the stall bound, as the same timeout naming the phase rather than as a
-// deadline the caller never set.
-func TestUploadTLSHandshakeTimeoutNamesThePhase(t *testing.T) {
-	if testing.Short() {
-		t.Skip("waits out the 10 s TLS handshake bound")
-	}
+// TestUploadTLSHandshakeStallNamesThePhase: a host that takes the connection
+// and never speaks TLS fails within the connect budget, naming the phase
+// rather than a deadline the caller never set.
+func TestUploadTLSHandshakeStallNamesThePhase(t *testing.T) {
+	const stall = 500 * time.Millisecond
 	storage := newBlackHole(t, readsAndNeverAnswers)
 	s := newUpServer(t)
 	s.putURL = func(string) string {
 		return "https://" + storage.ln.Addr().String() + "/bucket/key?X-Amz-Signature=" + uploadSecret
 	}
 	start := time.Now()
-	_, err := stallClient(s, time.Minute, WithMaxRetries(1)).Uploads().Upload(context.Background(), hello(), pngOpts())
-	elapsed := time.Since(start)
+	_, err := stallClient(s, stall, WithMaxRetries(1)).Uploads().Upload(context.Background(), hello(), pngOpts())
 	assertStall(t, err, phaseConnecting)
-	if !strings.Contains(err.Error(), "timed out while") {
-		t.Errorf("not the transport's bound: %v", err)
-	}
-	if elapsed < storageTLSHandshakeTimeout || elapsed > storageTLSHandshakeTimeout+5*time.Second {
-		t.Errorf("took %s; want the %s TLS bound", elapsed, storageTLSHandshakeTimeout)
+	if elapsed := time.Since(start); elapsed > 10*stall {
+		t.Errorf("took %s", elapsed)
 	}
 }
 

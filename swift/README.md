@@ -342,8 +342,9 @@ storage session is timed that way too, since swift-corelibs-foundation tells
 the session's delegate, not the task's, when the answer comes and the task
 ends: each read of a streamed body re-arms the two minutes, an in-memory
 `.data` body (sent with its length, not as a stream, which corelibs would send
-chunked) is bounded at two minutes from the handover to the answer, there is
-no separate 40-second connect bound, and a stall in the answer's body after its status fails the attempt
+chunked) reports no progress to the SDK, so it is bounded by URLSession's own idle
+timer alone (`timeoutInterval`, two minutes, re-armed by the task's activity),
+never a cap from the handover, there is no separate 40-second connect bound, and a stall in the answer's body after its status fails the attempt
 rather than leaving the status standing. On every platform URLSession's
 `timeoutIntervalForResource` stays a whole-task cap, set to seven days, since
 URLSession can't turn it off. Its URL is a

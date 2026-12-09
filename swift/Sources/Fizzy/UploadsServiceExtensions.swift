@@ -746,9 +746,6 @@ extension UploadsService {
             if attempt > 1 { reporter?.restart(attempt: attempt) }
             var request = URLRequest(url: hop.url)
             request.httpMethod = "PUT"
-            // URLSession's idle timer is a backstop past the stall bound,
-            // never config.timeoutInterval: that bounds API requests.
-            request.timeoutInterval = stallLimit + StorageBounds.idleBackstop
             request.httpShouldHandleCookies = false
             request.cachePolicy = .reloadIgnoringLocalCacheData
             for (name, value) in hop.headers { request.setValue(value, forHTTPHeaderField: name) }
@@ -766,11 +763,19 @@ extension UploadsService {
             // Where the SDK's own session can't tell its task delegate the
             // answer apart from the task's end (corelibs), it is timed as an
             // app's transport is, by its reads of a streamed body. An
-            // in-memory body stays `httpBody` there, timed from the handover:
-            // corelibs gives a body stream no length, and libcurl then sends
-            // it chunked on HTTP/1.1, which a storage service can refuse.
+            // in-memory body stays `httpBody` there (corelibs gives a body
+            // stream no length, and libcurl then sends it chunked on
+            // HTTP/1.1, which a storage service can refuse), and the SDK sees
+            // none of its progress: no watchdog times it, which could only
+            // cap it as a whole. URLSession's idle timer, re-armed by the
+            // task's own activity, is its bound.
             let delegated = own?.delegatesAnswer == true
             let streamed = total > 0 && { if case .data = body.kind { false } else { true } }()
+            let idleTimed = own != nil && !delegated && !streamed
+            // URLSession's idle timer: the bound where it alone times the
+            // attempt, else a backstop past the stall bound. Never
+            // config.timeoutInterval: that bounds API requests.
+            request.timeoutInterval = idleTimed ? stallLimit : stallLimit + StorageBounds.idleBackstop
             let watchdog = StorageWatchdog(
                 limit: stallLimit, connectLimit: total > 0 ? StorageBounds.connect : nil, expected: total,
                 observesSends: delegated,
@@ -811,6 +816,8 @@ extension UploadsService {
                     if let reporter { onSent = { bytes in reporter.sent(bytes, attempt: attempt) } } else { onSent = nil }
                     if delegated {
                         (data, response) = try await own.sendWatched(request, watchdog: watchdog, onSent: onSent, reopen: reopen)
+                    } else if idleTimed {
+                        (data, response) = try await own.send(request, onSent: onSent, reopen: nil)
                     } else {
                         // A fresh body stream is made with the clock stopped,
                         // as `WatchedStorageDelegate` makes one.

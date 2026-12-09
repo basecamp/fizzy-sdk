@@ -437,7 +437,14 @@ struct StorageStallTests {
         try await Self.slowTransfer(storage: Self.readTimedStorage(), streamed: true)
     }
 
-    @Test("read-timed: a storage host that never answers fails within the stall bound, naming the wait")
+    @Test("read-timed: a slow but progressing in-memory upload longer than the stall bound succeeds")
+    func idleTimedSlowTransferSucceeds() async throws {
+        // No watchdog times it: URLSession's idle timer, re-armed by the
+        // send, is the bound, never a cap from the handover.
+        try await Self.slowTransfer(storage: Self.readTimedStorage(), streamed: false)
+    }
+
+    @Test("read-timed: an in-memory upload nobody answers fails on URLSession's idle timer at the stall bound")
     func readTimedNeverAnswers() async throws {
         let server = try RawServer { connection, _, server in
             _ = RawServer.take(connection, server)
