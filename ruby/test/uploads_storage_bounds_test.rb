@@ -259,6 +259,18 @@ class UploadsStorageBoundsTest < Minitest::Test
     assert_operator elapsed, :>=, 0.3, "the body was read until it stalled"
   end
 
+  # The test above holds for the adapter the bundle resolved; the gemspec
+  # holds an app's to the same: faraday-net_http 2.x saved the status only
+  # after the body, so a stalled 201 would have been resent.
+  def test_the_gemspec_admits_only_an_adapter_that_saves_the_status_before_the_body
+    spec = Gem::Specification.load(File.expand_path("../fizzy-sdk.gemspec", __dir__))
+    adapter = spec.runtime_dependencies.find { |dependency| dependency.name == "faraday-net_http" }
+
+    refute_nil adapter, "fizzy-sdk declares faraday-net_http"
+    refute adapter.match?("faraday-net_http", "2.1.0"), "2.x saves the status after the body"
+    assert adapter.match?("faraday-net_http", "3.0.0")
+  end
+
   # What separates the stall bound from a cap on the whole send (Go's
   # TestUploadSlowButProgressingStorageSucceeds): storage reads the body in
   # bursts with a pause after each, shorter than the bound, so the PUT takes

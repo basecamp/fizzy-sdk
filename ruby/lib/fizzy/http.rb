@@ -676,8 +676,8 @@ module Fizzy
     # The storage answer's status is the upload's result: once it has
     # arrived, a body that then stalls (Net::ReadTimeout while it is read)
     # ends the read and the status stands, as storage has decided.
-    # faraday-net_http saves the status and headers on the env before it
-    # reads the body.
+    # faraday-net_http 3.x (the gemspec's floor) saves the status and
+    # headers on the env before it reads the body; 2.x saved them after.
     class StorageAnswered < Faraday::Middleware
       def call(env)
         @app.call(env)
