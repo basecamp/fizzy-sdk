@@ -10,7 +10,9 @@ import (
 	"hash"
 	"io"
 	"mime"
+	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -122,6 +124,21 @@ const (
 // (WithMaxRetries, WithBaseDelay; Retry-After honoured); a cap of 0 or 1 is one
 // attempt, as is ctx marked WithNoRetry. The create is never resent. No error or
 // log line renders more of the URL than its origin: it is a credential.
+//
+// The PUT is bounded wherever no bytes move, never as a whole, so a large file
+// on a slow link still goes: 30 seconds to connect, 10 for the TLS handshake,
+// net/http's minute for a proxy's CONNECT, and two minutes in which the
+// transport takes no byte of the file, the storage service doesn't answer once
+// the file is sent, or its answer delivers no byte. A stall, or any of those
+// bounds lapsing, fails the attempt as a retryable CodeNetwork error naming
+// the phase, whose cause is a net.Error with Timeout true (neither
+// context.Canceled nor context.DeadlineExceeded: the caller cancelled nothing
+// and set no deadline), and is resent like any network failure, so a storage
+// host that never answers costs a stall per attempt plus backoff: about six
+// minutes at the default three attempts. A stall in the answer's body, once
+// its status has come, ends the read and leaves the status standing. Time
+// spent reading the caller's source is not counted. WithTimeout bounds API
+// requests, not this PUT; a deadline on ctx bounds both.
 //
 // A failure after the create leaves an unattached blob, which Active Storage
 // purges on its own. The URL expires; after a refusal, start a new upload.
@@ -399,17 +416,50 @@ func validateDirectUpload(d *generated.DirectUpload, devHosts *devHostSet) (*url
 	return u, headers, nil
 }
 
+// The storage hop's bounds. Every phase in which no bytes move is bounded; the
+// transfer as a whole is not, so a large file on a slow link still goes. The
+// connect and TLS bounds are the transport's (proxy CONNECT is net/http's own
+// minute); the stall bound is putOnce's watchdog, which covers the rest: the
+// request body, the wait for the answer once the body is sent, and the answer's
+// body.
+const (
+	storageConnectTimeout      = 30 * time.Second
+	storageTLSHandshakeTimeout = 10 * time.Second
+	// storageStallTimeout is how long the PUT may go with no bytes moving
+	// before it fails as a network timeout: no request-body bytes taken by
+	// the transport, no answer once the body is sent, or no answer-body
+	// bytes delivered.
+	storageStallTimeout = 2 * time.Minute
+)
+
 // defaultStorageTransport is the transport every client's storage PUT goes through
 // unless the client has its own (a test seam): a clone of the SDK's default
 // transport, never WithTransport's or WithHTTPClient's, since a caller's
 // transport may add a credential to every request it sends. It asks for no
 // compression, so the PUT carries no header the direct upload didn't name
-// beyond Content-Length and User-Agent.
+// beyond Content-Length and User-Agent. Its dial and TLS bounds are set here
+// rather than inherited from http.DefaultTransport, so they can't move under
+// it; it sets no ResponseHeaderTimeout, since that clock starts only once the
+// body is flushed, and a final write that never completes would leave the hop
+// unbounded: the watchdog covers that wait instead.
 var defaultStorageTransport = sync.OnceValue(func() http.RoundTripper {
 	t := newDefaultTransport().(*http.Transport)
 	t.DisableCompression = true
+	t.DialContext = (&net.Dialer{Timeout: storageConnectTimeout, KeepAlive: 30 * time.Second}).DialContext
+	t.TLSHandshakeTimeout = storageTLSHandshakeTimeout
+	// HTTP/2 shares a connection between uploads to one host, and a write
+	// blocked on it holds up every stream's frames, including the ones that
+	// end a stalled stream; this closes a connection whose writes stop.
+	t.HTTP2 = &http.HTTP2Config{WriteByteTimeout: storageStallTimeout}
 	return t
 })
+
+func (c *Client) storageStallLimit() time.Duration {
+	if c.storageStall > 0 {
+		return c.storageStall
+	}
+	return storageStallTimeout
+}
 
 func (c *Client) storageRoundTripper() http.RoundTripper {
 	if c.storageTransport != nil {
@@ -497,6 +547,9 @@ func (c *Client) putOnce(ctx context.Context, rt http.RoundTripper, target *url.
 	defer active.Store(false)
 	// This attempt's source failure, read only when the attempt failed.
 	var failed atomic.Pointer[sourceFailure]
+	// Fails the attempt when no bytes move for the stall bound, in any phase.
+	hop, watchdog := startStallWatchdog(ctx, c.storageStallLimit())
+	defer watchdog.stop()
 	open := func() (io.ReadCloser, error) {
 		rc := opening
 		opening = nil
@@ -512,19 +565,23 @@ func (c *Client) putOnce(ctx context.Context, rt http.RoundTripper, target *url.
 			}
 		}
 		rc = &exactReader{rc: rc, remaining: size, failed: &failed}
-		if onProgress == nil {
-			return rc, nil
+		if onProgress != nil {
+			rc = &progressReader{rc: rc, total: size, report: func(sent, total int64) {
+				if active.Load() {
+					last.Store(sent)
+					onProgress(sent, total)
+				}
+			}}
 		}
-		return &progressReader{rc: rc, total: size, report: func(sent, total int64) {
-			if active.Load() {
-				last.Store(sent)
-				onProgress(sent, total)
-			}
-		}}, nil
+		return &stallSource{rc: rc, w: watchdog}, nil
+	}
+	trace := &httptrace.ClientTrace{
+		GotConn:      func(httptrace.GotConnInfo) { watchdog.enter(phaseSending) },
+		WroteRequest: func(httptrace.WroteRequestInfo) { watchdog.enter(phaseAwaiting) },
 	}
 
 	u := *target
-	req, err := http.NewRequestWithContext(ctx, http.MethodPut, "", nil)
+	req, err := http.NewRequestWithContext(httptrace.WithClientTrace(hop, trace), http.MethodPut, "", nil)
 	if err != nil {
 		return 0, 0, -1, errors.New("fizzy: failed to build the upload request")
 	}
@@ -562,6 +619,23 @@ func (c *Client) putOnce(ctx context.Context, rt http.RoundTripper, target *url.
 		// The transport's text can carry the URL; only its classification
 		// survives.
 		stand, _ := classifyFailure(err)
+		// A stall is checked before the transport's error, which reads as a
+		// cancellation: the watchdog ended the attempt through its context.
+		// A bound of the transport's own (dial, TLS, proxy CONNECT) is named
+		// the same way, rather than as the deadline the caller didn't set.
+		timeout := stalled(hop)
+		if timeout == nil && (stand.timeout || errors.Is(err, context.DeadlineExceeded)) {
+			timeout = &storageTimeoutError{phase: watchdog.current()}
+		}
+		if timeout != nil {
+			return 0, 0, lastSent, &Error{
+				Code:      CodeNetwork,
+				Message:   "Network timeout",
+				Hint:      "The upload to " + describeOrigin(u.String()) + " " + timeout.Error(),
+				Retryable: true,
+				Cause:     timeout,
+			}
+		}
 		return 0, 0, lastSent, &Error{
 			Code:      CodeNetwork,
 			Message:   "Network error",
@@ -571,8 +645,15 @@ func (c *Client) putOnce(ctx context.Context, rt http.RoundTripper, target *url.
 		}
 	}
 	// The body is never read into the error: a storage service's error
-	// document can restate the signed request.
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, MaxErrorBodyBytes))
+	// document can restate the signed request. It is drained under the
+	// watchdog; a stall here ends the drain, not the answer the status gave.
+	// A 101 hands over the connection itself, which no context reaches, so
+	// it isn't read. A stall in the drain ends it and the status stands: the
+	// answer is the status, and a 2xx means storage has the file.
+	watchdog.enter(phaseReceiving)
+	if resp.StatusCode != http.StatusSwitchingProtocols {
+		_, _ = io.Copy(io.Discard, io.LimitReader(&stallAnswer{r: resp.Body, w: watchdog}, MaxErrorBodyBytes))
+	}
 	_ = resp.Body.Close()
 
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
