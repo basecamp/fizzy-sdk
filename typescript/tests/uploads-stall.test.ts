@@ -179,6 +179,29 @@ describe("the storage hop's bounds", () => {
     expect(watchdog.current()).toBe(2);
   });
 
+  it("sends the PUT through the watched dispatcher", async () => {
+    // Pulls stand in for transport events where the dispatcher is dropped,
+    // so a stall test alone can't tell the two apart.
+    const store = await storage((req, res) => {
+      req.resume();
+      req.on("end", () => res.writeHead(204).end());
+    });
+    const { service } = await hop(() => store.url, TEXT);
+    const platform = globalThis.fetch;
+    const dispatchers: unknown[] = [];
+    globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+      if (input instanceof Request && input.method === "PUT") dispatchers.push((init as { dispatcher?: unknown } | undefined)?.dispatcher);
+      return platform(input, init);
+    }) as typeof fetch;
+    try {
+      await service(60_000).upload(TEXT, { filename: "big.bin" });
+    } finally {
+      globalThis.fetch = platform;
+    }
+    expect(dispatchers).toHaveLength(1);
+    expect(typeof (dispatchers[0] as { dispatch?: unknown } | undefined)?.dispatch).toBe("function");
+  });
+
   it("fails a PUT the storage service takes and never answers, as a retryable network error naming the wait", async () => {
     const store = await storage((req) => req.resume());
     const { service } = await hop(() => store.url, TEXT);
@@ -235,10 +258,15 @@ describe("the storage hop's bounds", () => {
     // Storage reads a burst, then rests for 200 ms, under the bound, again and
     // again, for several bounds in all: a whole-transfer cap of the bound
     // would fail it, and so would a body handed to the transport whole,
-    // which reports nothing until the socket has drained it.
+    // which reports nothing until the socket has drained it. It reads the
+    // last half without resting, more than the socket buffers in between
+    // can hold (Linux autotunes a receive buffer up to tcp_rmem's max), so
+    // what is still in flight once the body is sent drains well inside the
+    // bound and the wait for the answer stays under it.
     const stall = 500;
     const burst = 4 * 1024 * 1024;
-    const big = new Uint8Array(10 * burst);
+    const rests = 9;
+    const big = new Uint8Array(2 * rests * burst);
     let reading = 0;
     const store = await storage((req, res) => {
       const started = Date.now();
@@ -247,7 +275,7 @@ describe("the storage hop's bounds", () => {
       req.on("data", (c: Buffer) => {
         got += c.length;
         sinceRest += c.length;
-        if (sinceRest >= burst) {
+        if (sinceRest >= burst && got <= rests * burst) {
           sinceRest = 0;
           req.pause();
           setTimeout(() => req.resume(), 200);
@@ -268,7 +296,7 @@ describe("the storage hop's bounds", () => {
   }, 30_000);
 
   it("doesn't count time spent reading the caller's source", async () => {
-    const stall = 150;
+    const stall = 300;
     const store = await storage((req, res) => {
       req.resume();
       req.on("end", () => res.writeHead(204).end());

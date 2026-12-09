@@ -177,10 +177,14 @@ export class StallWatchdog {
 
   // Body events (the body stream the SDK hands the platform).
 
-  /** A read of the caller's source starts: paused unless the transport still holds bytes of ours. */
+  /**
+   * A read of the caller's source starts: paused unless the transport still
+   * holds bytes of ours (undici reads a chunk or two ahead). Until the
+   * request reaches the dispatcher, every read pauses.
+   */
   sourceReadStarted(): void {
     this.reading = true;
-    if (!this.transportCounts || this.outstanding === 0) this.pause();
+    if ((!this.transportCounts && !this.dispatched) || this.outstanding === 0) this.pause();
   }
 
   sourceReadEnded(): void {
