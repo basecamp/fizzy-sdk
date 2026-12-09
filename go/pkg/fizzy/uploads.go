@@ -442,7 +442,9 @@ const (
 // it; it sets no ResponseHeaderTimeout, since that clock starts only once the
 // body is flushed, and a final write that never completes would leave the hop
 // unbounded: the watchdog covers that wait instead.
-var defaultStorageTransport = sync.OnceValue(func() http.RoundTripper {
+var defaultStorageTransport = sync.OnceValue(newStorageTransport)
+
+func newStorageTransport() http.RoundTripper {
 	t := newDefaultTransport().(*http.Transport)
 	t.DisableCompression = true
 	t.DialContext = (&net.Dialer{Timeout: storageConnectTimeout, KeepAlive: 30 * time.Second}).DialContext
@@ -455,7 +457,7 @@ var defaultStorageTransport = sync.OnceValue(func() http.RoundTripper {
 	// end a stalled stream; this closes a connection whose writes stop.
 	t.HTTP2 = &http.HTTP2Config{WriteByteTimeout: storageStallTimeout}
 	return t
-})
+}
 
 func (c *Client) storageStallLimit() time.Duration {
 	if c.storageStall > 0 {

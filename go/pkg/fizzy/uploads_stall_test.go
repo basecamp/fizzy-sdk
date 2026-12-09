@@ -146,6 +146,20 @@ func TestDefaultStorageTransportBoundsTheConnection(t *testing.T) {
 	}
 }
 
+// An application's ResponseHeaderTimeout on http.DefaultTransport, which the
+// storage transport clones, is for its own traffic: the storage hop's answer
+// wait stays the watchdog's.
+func TestStorageTransportClearsAnInheritedResponseHeaderTimeout(t *testing.T) {
+	def := http.DefaultTransport.(*http.Transport)
+	saved := def.ResponseHeaderTimeout
+	def.ResponseHeaderTimeout = time.Second
+	t.Cleanup(func() { def.ResponseHeaderTimeout = saved })
+
+	if got := newStorageTransport().(*http.Transport).ResponseHeaderTimeout; got != 0 {
+		t.Errorf("ResponseHeaderTimeout = %s, want 0", got)
+	}
+}
+
 func TestUploadStorageThatNeverAnswersIsANetworkTimeout(t *testing.T) {
 	const stall = 300 * time.Millisecond
 	storage := newBlackHole(t, readsAndNeverAnswers)
