@@ -16,6 +16,7 @@ import {
   type Page,
   type UpdateBoardRequest,
   type RequestOptions,
+  UploadsService,
 } from "@37signals/fizzy";
 
 // ---------------------------------------------------------------------------
@@ -26,6 +27,8 @@ interface MockResponse {
   status: number;
   headers?: Record<string, string>;
   body?: unknown;
+  /** Milliseconds the mock holds its answer (see mockDelay). */
+  delay?: number;
 }
 
 interface Assertion {
@@ -56,6 +59,8 @@ interface TestCase {
     maxRetries?: number;
     auth?: string;
     developmentHttpHosts?: string[];
+    /** The storage hop's stall bound, in ms: see the UploadsUpload arm of dispatch. */
+    storageStallTimeoutMs?: number;
   };
   mockResponses: MockResponse[];
   assertions: Assertion[];
@@ -272,6 +277,34 @@ const server = setupServer();
 beforeAll(() => server.listen({ onUnhandledRequest: "bypass" }));
 afterEach(() => server.resetHandlers());
 afterAll(() => server.close());
+
+/** The ends of mock delays still pending; each case's are ended after it, so none outlives it. */
+const pendingDelays = new Set<() => void>();
+afterEach(() => {
+  for (const end of [...pendingDelays]) end();
+});
+
+/**
+ * A mock's `delay`: the answer is held for `ms`, or until the request is
+ * aborted (the SDK gave up on it: a caller's signal, or the storage hop's
+ * stall bound), whichever comes first, so an abandoned answer never leaks
+ * into the next case or holds up teardown. MSW rejects the aborted fetch
+ * itself; the handler's answer then goes nowhere.
+ */
+function mockDelay(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const end = () => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", end);
+      pendingDelays.delete(end);
+      resolve();
+    };
+    const timer = setTimeout(end, ms);
+    pendingDelays.add(end);
+    if (signal.aborted) end();
+    else signal.addEventListener("abort", end, { once: true });
+  });
+}
 
 // ---------------------------------------------------------------------------
 // Operation dispatcher
@@ -771,7 +804,18 @@ async function dispatch(
       // Uploads — the one-call composite (README "Uploads"): requestBody is its
       // input, and its result is the UploadedFile in the wire's snake_case.
       case "UploadsUpload": {
-        const file = await client.uploads.upload(
+        // configOverrides.storageStallTimeoutMs shortens the storage hop's
+        // stall bound through the SDK's private test seam: UploadsService's
+        // storage-hop settings (StorageHopSettings.stallTimeoutMs), passed to
+        // a service built over this client's raw client, which carries the
+        // client's own storage-hop settings (User-Agent, retry, plain-HTTP
+        // policy) beneath it. It is not client configuration: the bound is a
+        // constant. Without the override the client's own service is used.
+        const stall = tc.configOverrides?.storageStallTimeoutMs;
+        const uploads = stall !== undefined
+          ? new UploadsService(client.raw, undefined, undefined, undefined, { stallTimeoutMs: stall })
+          : client.uploads;
+        const file = await uploads.upload(
           new TextEncoder().encode(String(body.data)),
           { filename: body.filename as string, contentType: body.contentType as string | undefined },
           requestOptionsOf(tc),
@@ -885,6 +929,10 @@ for (const file of testFiles) {
 
         // One queue, answered by whichever origin is asked next.
         const recordAndRespond = async (request: Request, into: RequestLog, overflow: () => Response) => {
+          // The queue slot is taken as the request arrives, before anything
+          // is awaited, so a request arriving while an earlier one is still
+          // held (a delayed mock) gets the next mock, not the same one.
+          const mock = mockIdx < mockResponses.length ? mockResponses[mockIdx++]! : undefined;
           into.count++;
           into.times.push(Date.now());
           into.lastRequest = request.clone();
@@ -907,8 +955,11 @@ for (const file of testFiles) {
             into.bodies.push(null);
           }
 
-          if (mockIdx < mockResponses.length) {
-            const mock = mockResponses[mockIdx++]!;
+          if (mock) {
+            if (mock.delay !== undefined && mock.delay > 0) {
+              await mockDelay(mock.delay, request.signal);
+              if (request.signal.aborted) return Response.error();
+            }
             const headers = new Headers(mock.headers);
             const responseBody =
               mock.body !== null && mock.body !== undefined

@@ -36,6 +36,15 @@ import { snapshotRequestOptions, type RequestOptions } from "../request-options.
 import { base64, blobContentMD5, contentMD5, createMd5, readUnlessAborted } from "../md5.js";
 import { permitsCleartext } from "../security.js";
 import { DEFAULT_RETRY_CONFIG, calculateBackoffDelay, sleepUnlessAborted } from "../retry.js";
+import {
+  STORAGE_STALL_TIMEOUT_MS,
+  StallWatchdog,
+  StorageTimeoutError,
+  chunkedBody,
+  isPlatformTimeout,
+  platformDispatcher,
+  watchedDispatcher,
+} from "./storage-stall.js";
 
 /**
  * A stream of a file's bytes, with its exact length. `stream` opens a fresh stream
@@ -199,6 +208,12 @@ export interface StorageHopSettings {
    * browser does neither. A test seam; detected otherwise.
    */
   serverRuntime?: boolean;
+  /**
+   * The storage hop's stall bound, in ms: how long its PUT may go with no
+   * bytes moving. A test seam (the conformance runner's
+   * storageStallTimeoutMs); the client leaves it at two minutes.
+   */
+  stallTimeoutMs?: number;
 }
 
 const DEFAULT_STORAGE_HOP: StorageHopSettings = {
@@ -644,6 +659,7 @@ function exactLengthStream(
   size: number,
   record: SourceFailure,
   progress: (sent: number) => void,
+  watchdog?: StallWatchdog,
 ): ReadableStream<Uint8Array> {
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
   let sent = 0;
@@ -668,12 +684,16 @@ function exactLengthStream(
     async pull(controller) {
       for (;;) {
         let chunk: Awaited<ReturnType<ReadableStreamDefaultReader<Uint8Array>["read"]>>;
+        // The caller's source is read: time the storage service isn't held to.
+        watchdog?.sourceReadStarted();
         try {
           chunk = await reader!.read();
         } catch {
           if (cancelled) return;
           // Whatever the stream threw, a FizzyError too: fixed text.
           return fail(controller, usage(STREAM_FAILED));
+        } finally {
+          watchdog?.sourceReadEnded();
         }
         // The transport cancelled this attempt's body: nothing is recorded, and its answer decides a resend.
         if (cancelled) return;
@@ -691,11 +711,13 @@ function exactLengthStream(
         // after it is handed over, and nothing past `size` is sent.
         // new Uint8Array, not slice(): a Node Buffer's slice() shares the producer's memory.
         const copy = new Uint8Array(value.subarray(0, size - sent));
+        watchdog?.enqueued(copy.byteLength);
         controller.enqueue(copy);
         sent += copy.byteLength;
         progress(sent);
         if (sent === size) {
           controller.close();
+          watchdog?.bodyEnded();
           void reader!.cancel().catch(() => {});
         }
         return;
@@ -734,8 +756,18 @@ export class UploadsService extends GeneratedUploadsService {
    * platform fetch, never the client's `fetch` or executor. It follows no
    * redirect, and is resent from byte zero, with the same headers, on a
    * network error or a 429, 502, 503 or 504, under the client's retry setting
-   * (Retry-After honoured). The caller's signal cancels either request. The
-   * PUT has no timeout of its own: a large file takes as long as it takes.
+   * (Retry-After honoured). The caller's signal cancels either request.
+   *
+   * On Node the PUT is bounded wherever no bytes move, never as a whole, so a
+   * large file on a slow link still goes: undici's 10 seconds to connect
+   * (TLS included), and two minutes in which the transport takes no byte of
+   * the file or, once it is sent, the storage service doesn't answer. Time
+   * spent reading the caller's source is not counted. A stall, or the connect
+   * bound lapsing, is a retryable `network` error naming the phase (its
+   * cause a `TimeoutError`, never an `AbortError`: the caller cancelled
+   * nothing), resent like any network error. The answer's status is the
+   * result; its body is not read. In a browser, Bun or Deno the PUT runs on
+   * the platform's own bounds only.
    *
    * When the PUT fails, the blob the create made is left for Active Storage
    * to purge as unattached; start a new upload. Its URL expires, after a
@@ -834,7 +866,8 @@ export class UploadsService extends GeneratedUploadsService {
     onProgress: UploadOptions["onProgress"],
     signal: AbortSignal | undefined,
   ): Promise<void> {
-    const { userAgent, enableRetry, retryBaseDelayMs } = this.storageHop;
+    const { userAgent, enableRetry, retryBaseDelayMs, stallTimeoutMs } = this.storageHop;
+    const stallLimit = stallTimeoutMs !== undefined && stallTimeoutMs > 0 ? stallTimeoutMs : STORAGE_STALL_TIMEOUT_MS;
     const origin = url.origin;
     const total = resolved.byteSize;
     const report = (sent: number) => {
@@ -869,12 +902,23 @@ export class UploadsService extends GeneratedUploadsService {
       if (attempt > 0 && lastSent !== 0) report(0);
       lastSent = 0;
       const record: SourceFailure = {};
+      // Node's fetch: the attempt is watched at its transport, wherever no
+      // bytes move (storage-stall.ts). Elsewhere it runs on the platform's
+      // own bounds.
+      const dispatcher = this.serverRuntime() ? platformDispatcher() : undefined;
+      const watchdog = dispatcher ? new StallWatchdog(stallLimit, signal) : undefined;
+      // A whole body goes as chunks where it is watched, so the transport
+      // reports taking it as it goes; the Content-Length set above frames it.
+      const chunked = watchdog !== undefined && !streaming && resolved.whole !== undefined && total > 0;
       const body = streaming
         ? exactLengthStream(resolved.open!, total, record, (sent) => {
             lastSent = sent;
             report(sent);
-          })
-        : (resolved.whole ?? new Uint8Array(0));
+          }, watchdog)
+        : chunked
+          ? chunkedBody(resolved.whole!, watchdog)
+          : (resolved.whole ?? new Uint8Array(0));
+      const requestSignal = watchdog?.signal ?? signal;
       const request = new Request(url.href, {
         method: "PUT",
         headers: new Headers(headers),
@@ -883,16 +927,35 @@ export class UploadsService extends GeneratedUploadsService {
         // and no destination the storage host picks.
         credentials: "omit",
         redirect: "manual",
-        ...(signal ? { signal } : {}),
-        ...(streaming ? { duplex: "half" } : {}),
+        ...(requestSignal ? { signal: requestSignal } : {}),
+        ...(streaming || chunked ? { duplex: "half" } : {}),
       } as RequestInit);
 
       let response: Response;
       try {
         // The platform fetch, called as a method of its global, resolved per
         // attempt: never the client's `fetch` or executor, where an app adds credentials.
-        response = await globalThis.fetch(request);
+        response = await (watchdog
+          ? globalThis.fetch(request, { dispatcher: watchedDispatcher(dispatcher!, watchdog) } as RequestInit)
+          : globalThis.fetch(request));
       } catch (error) {
+        // The hop's own bound, checked before the caller's abort, which it
+        // never stands in for: the caller cancelled nothing. A stall, or a
+        // platform timeout (undici's connect bound), is a network error
+        // naming the phase, resent like any other.
+        const timeout = watchdog?.stalled ??
+          (watchdog && !signal?.aborted && isPlatformTimeout(error) ? new StorageTimeoutError(watchdog.current()) : undefined);
+        if (timeout) {
+          if (attempt + 1 < maxAttempts) {
+            await sleepUnlessAborted(calculateBackoffDelay(policy, attempt), signal);
+            continue;
+          }
+          throw new FizzyError("network", `The upload to ${origin} ${timeout.message}`, {
+            retryable: true,
+            hint: "Check your network connection",
+            cause: timeout,
+          });
+        }
         if (signal?.aborted) throw signal.reason;
         // The stream's own failure (it ended short, or the caller's stream
         // threw), however the platform wraps it, is the caller's to fix: never resent.
@@ -903,6 +966,9 @@ export class UploadsService extends GeneratedUploadsService {
         }
         // Never chained: the platform's error can render the URL.
         throw Errors.network(`The upload to ${origin} failed before the storage service answered`, abortSentinel(error));
+      } finally {
+        // The status is the answer: nothing after it is timed.
+        watchdog?.stop();
       }
 
       const status = response.status;

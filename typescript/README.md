@@ -41,8 +41,16 @@ call's request-option headers (only its `signal`), follows no redirect, and fire
 no request hooks. It carries exactly the headers the create answered plus
 Content-Length and, outside a browser, the SDK's User-Agent (in a browser it would
 need the bucket's CORS rules to allow it). A network error or a 429, 502, 503 or 504 resends it
-from the first byte under the client's `enableRetry`. It has no timeout of its own;
-cancel it with the call's `signal`.
+from the first byte under the client's `enableRetry`. On Node it is bounded wherever no
+bytes move, never as a whole, so a large file on a slow link still goes: undici's 10
+seconds to connect (the TLS handshake included), and two minutes in which the transport
+takes no byte of the file, a proxy doesn't answer its `CONNECT`, or the storage service
+doesn't answer once the file is sent. Time spent reading your source doesn't count. A
+stall, or the connect bound lapsing, is a retryable `network` error naming the phase (its
+`cause` a `TimeoutError`, never an `AbortError`: you cancelled nothing), resent like any
+network error; `requestTimeoutMs` bounds API requests, not this PUT. The answer's status
+is the result; its body isn't read. In a browser, Bun or Deno the PUT runs on the
+platform's own bounds only. Cancel it with the call's `signal`.
 
 The URL is `https`, or plain `http` only to a host the base URL may use plainly
 (`localhost`); anything else is `usage` before the PUT. The URL is a credential that

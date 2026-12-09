@@ -1,0 +1,378 @@
+/**
+ * The storage hop's bounds (README "Uploads", storage-stall.ts): the PUT is
+ * bounded wherever no bytes move, never as a whole.
+ *
+ * Against real servers on 127.0.0.1 through the platform fetch the SDK
+ * really uses (Node's undici, its global dispatcher), with only the stall
+ * bound shortened through the service's test seam.
+ */
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { createServer as createNetServer, type Server as NetServer, type Socket } from "node:net";
+import type { AddressInfo } from "node:net";
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { afterEach, describe, expect, it } from "vitest";
+import { createFizzyClient, type FizzyClientOptions } from "../src/client.js";
+import { FizzyError } from "../src/errors.js";
+import { UploadsService, type UploadSource } from "../src/services/uploads-extensions.js";
+import { StallWatchdog, platformDispatcher, watchedDispatcher } from "../src/services/storage-stall.js";
+
+const SECRET = "SECRETSIG";
+const MD5_OF = async (bytes: Uint8Array) => {
+  const { createHash } = await import("node:crypto");
+  return createHash("md5").update(bytes).digest("base64");
+};
+
+const closers: (() => Promise<void>)[] = [];
+afterEach(async () => {
+  await Promise.all(closers.splice(0).map((close) => close()));
+});
+
+function track(server: Server | NetServer, sockets: Set<Socket>): void {
+  server.on("connection", (socket: Socket) => {
+    sockets.add(socket);
+    socket.on("close", () => sockets.delete(socket));
+  });
+  closers.push(() => new Promise<void>((resolve) => {
+    for (const socket of sockets) socket.destroy();
+    server.close(() => resolve());
+  }));
+}
+
+async function listening<T extends Server | NetServer>(server: T): Promise<string> {
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return `127.0.0.1:${(server.address() as AddressInfo).port}`;
+}
+
+/** A storage service over node:http: `handle` answers each PUT, or doesn't. */
+async function storage(handle: (req: IncomingMessage, res: ServerResponse, n: number) => void) {
+  const seen: { headers: IncomingMessage["headers"]; bytes: number }[] = [];
+  const sockets = new Set<Socket>();
+  const server = createServer((req, res) => handle(req, res, seen.push({ headers: req.headers, bytes: 0 }) - 1));
+  track(server, sockets);
+  const host = await listening(server);
+  return { url: `http://${host}/bucket/key?X-Amz-Signature=${SECRET}`, seen, connections: () => sockets.size };
+}
+
+/** A storage host on raw TCP: it accepts, and `serve` decides what it does with the socket. */
+async function blackHole(serve: (socket: Socket) => void) {
+  const sockets = new Set<Socket>();
+  let accepted = 0;
+  const server = createNetServer((socket) => {
+    accepted++;
+    serve(socket);
+  });
+  track(server, sockets);
+  const host = await listening(server);
+  return { url: `http://${host}/bucket/key?X-Amz-Signature=${SECRET}`, accepted: () => accepted };
+}
+
+/** The API: answers the create with a direct upload to `putUrl` for `size` bytes of `md5`. */
+async function api(putUrl: () => string, size: () => number, md5: () => string) {
+  const sockets = new Set<Socket>();
+  const server = createServer((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({
+        id: "blob-1",
+        key: "k1",
+        filename: "big.bin",
+        content_type: "application/octet-stream",
+        byte_size: size(),
+        checksum: md5(),
+        direct_upload: { url: putUrl(), headers: { "Content-Type": "application/octet-stream", "Content-MD5": md5() } },
+        signed_id: "signed-123",
+        attachable_sgid: "sgid-456",
+      }));
+    });
+  });
+  track(server, sockets);
+  return `http://${await listening(server)}`;
+}
+
+interface Hop {
+  service: (stallTimeoutMs: number, options?: Partial<FizzyClientOptions>) => UploadsService;
+}
+
+/** An uploads service on a real client whose create answers `putUrl`, with only the stall bound shortened. */
+async function hop(putUrl: () => string, source: Uint8Array): Promise<Hop> {
+  const md5 = await MD5_OF(source);
+  const origin = await api(putUrl, () => source.byteLength, () => md5);
+  return {
+    service: (stallTimeoutMs, options = {}) => {
+      const client = createFizzyClient({ accessToken: "test-token", baseUrl: `${origin}/999`, ...options } as FizzyClientOptions);
+      return new UploadsService(client.raw, undefined, undefined, `${origin}/999`, { retryBaseDelayMs: 1, stallTimeoutMs });
+    },
+  };
+}
+
+const TEXT = new TextEncoder().encode("hello upload");
+
+/** Everything a caller, a log or a hook could render of an error. */
+function renderings(err: unknown): string {
+  const parts: string[] = [];
+  let at: unknown = err;
+  for (let depth = 0; at !== undefined && at !== null && depth < 8; depth++) {
+    parts.push(String(at));
+    if (at instanceof Error) parts.push(at.message, at.stack ?? "");
+    try { parts.push(JSON.stringify(at)); } catch { /* circular */ }
+    if (at instanceof FizzyError) parts.push(at.hint ?? "");
+    at = (at as { cause?: unknown }).cause;
+  }
+  return parts.join("\n");
+}
+
+async function caught(promise: Promise<unknown>): Promise<FizzyError> {
+  const err = await promise.then(() => undefined, (e: unknown) => e);
+  expect(err).toBeInstanceOf(FizzyError);
+  return err as FizzyError;
+}
+
+/** A stall: the SDK's retryable network error naming the phase, never a cancellation, naming only the URL's origin. */
+function expectStall(err: FizzyError, phase: string): void {
+  expect(err.code).toBe("network");
+  expect(err.retryable).toBe(true);
+  expect(err.message).toContain(`while ${phase}`);
+  expect(err.message).toMatch(/^The upload to http:\/\/127\.0\.0\.1:\d+ stalled: no bytes moved for /);
+  expect(err.cause?.name).toBe("TimeoutError");
+  expect(err.cause).not.toBeInstanceOf(DOMException);
+  expect(renderings(err)).not.toContain(SECRET);
+  expect(renderings(err)).not.toContain("AbortError");
+}
+
+const asBlob = (bytes: Uint8Array) => new Blob([bytes as Uint8Array<ArrayBuffer>]);
+const asStream = (bytes: Uint8Array, chunk = 256 * 1024): UploadSource => ({
+  size: bytes.byteLength,
+  stream: () => {
+    let at = 0;
+    return new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (at >= bytes.byteLength) return controller.close();
+        controller.enqueue(bytes.slice(at, at + chunk));
+        at += chunk;
+      },
+    }, { highWaterMark: 0 });
+  },
+});
+
+describe("the storage hop's bounds", () => {
+  it("watches the attempt at Node's transport: connected, each chunk taken, the body sent", async () => {
+    // The seam under every test below: the dispatcher the SDK wraps is
+    // undici's global one, and its events reach the watchdog.
+    const dispatcher = platformDispatcher();
+    expect(dispatcher, "Node's fetch has a global dispatcher to watch").toBeDefined();
+    const store = await storage((req, res) => {
+      req.resume();
+      req.on("end", () => res.writeHead(204).end());
+    });
+    const watchdog = new StallWatchdog(60_000);
+    const response = await fetch(store.url, {
+      method: "PUT",
+      body: new Uint8Array(1024),
+      signal: watchdog.signal,
+      dispatcher: watchedDispatcher(dispatcher!, watchdog),
+    } as RequestInit);
+    watchdog.stop();
+    expect(response.status).toBe(204);
+    expect(watchdog.measuredAtTransport).toBe(true);
+    expect(watchdog.current()).toBe(2);
+  });
+
+  it("fails a PUT the storage service takes and never answers, as a retryable network error naming the wait", async () => {
+    const store = await storage((req) => req.resume());
+    const { service } = await hop(() => store.url, TEXT);
+    const started = Date.now();
+    const err = await caught(service(300, { enableRetry: false }).upload(TEXT, { filename: "big.bin" }));
+    expectStall(err, "waiting for the storage service to answer");
+    expect(Date.now() - started).toBeLessThan(5_000);
+    expect(store.seen).toHaveLength(1);
+  });
+
+  it("resends a PUT the storage service never answered, from the first byte with the same headers", async () => {
+    const bodies: Buffer[] = [];
+    const store = await storage((req, res, n) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (c: Buffer) => chunks.push(c));
+      req.on("end", () => {
+        bodies.push(Buffer.concat(chunks));
+        if (n > 0) res.writeHead(204).end();
+      });
+    });
+    const { service } = await hop(() => store.url, TEXT);
+    const file = await service(300).upload(TEXT, { filename: "big.bin" });
+    expect(file.signedId).toBe("signed-123");
+    expect(store.seen).toHaveLength(2);
+    expect(bodies.map((b) => b.toString())).toEqual(["hello upload", "hello upload"]);
+    const [first, second] = store.seen.map((s) => s.headers);
+    for (const name of ["content-md5", "content-type", "content-length", "user-agent"]) {
+      expect(second![name], name).toBe(first![name]);
+    }
+  });
+
+  it.each<[string, (bytes: Uint8Array) => UploadSource]>([
+    ["bytes", (bytes) => bytes],
+    ["a Blob", asBlob],
+    ["a stream", (bytes) => asStream(bytes)],
+  ])("fails a PUT of %s whose body the storage service stops taking, naming the send", async (_, source) => {
+    // Far more than the loopback's socket buffers hold, so the transport
+    // blocks with most of the file unsent.
+    const big = new Uint8Array(64 * 1024 * 1024);
+    const hole = await blackHole((socket) => socket.pause());
+    const { service } = await hop(() => hole.url, big);
+    const started = Date.now();
+    const err = await caught(service(400, { enableRetry: false }).upload(source(big), { filename: "big.bin" }));
+    expectStall(err, "sending the file");
+    expect(Date.now() - started).toBeLessThan(8_000);
+    expect(hole.accepted()).toBe(1);
+  }, 20_000);
+
+  it.each<[string, (bytes: Uint8Array) => UploadSource]>([
+    ["bytes", (bytes) => bytes],
+    ["a Blob", asBlob],
+    ["a stream", (bytes) => asStream(bytes)],
+  ])("lets a slow but progressing PUT of %s run past the bound", async (_, source) => {
+    // Storage reads a burst, then rests for 200 ms, under the bound, again and
+    // again, for several bounds in all: a whole-transfer cap of the bound
+    // would fail it, and so would a body handed to the transport whole,
+    // which reports nothing until the socket has drained it.
+    const stall = 500;
+    const burst = 4 * 1024 * 1024;
+    const big = new Uint8Array(10 * burst);
+    let reading = 0;
+    const store = await storage((req, res) => {
+      const started = Date.now();
+      let got = 0;
+      let sinceRest = 0;
+      req.on("data", (c: Buffer) => {
+        got += c.length;
+        sinceRest += c.length;
+        if (sinceRest >= burst) {
+          sinceRest = 0;
+          req.pause();
+          setTimeout(() => req.resume(), 200);
+        }
+      });
+      req.on("end", () => {
+        reading = Date.now() - started;
+        res.writeHead(got === big.byteLength ? 204 : 400).end();
+      });
+    });
+    const { service } = await hop(() => store.url, big);
+    const started = Date.now();
+    const file = await service(stall, { enableRetry: false }).upload(source(big), { filename: "big.bin" });
+    expect(file.signedId).toBe("signed-123");
+    expect(Date.now() - started, "the test must outlast the bound to tell it from a cap").toBeGreaterThan(3 * stall);
+    expect(reading).toBeGreaterThan(3 * stall);
+    expect(store.seen).toHaveLength(1);
+  }, 30_000);
+
+  it("doesn't count time spent reading the caller's source", async () => {
+    const stall = 150;
+    const store = await storage((req, res) => {
+      req.resume();
+      req.on("end", () => res.writeHead(204).end());
+    });
+    const { service } = await hop(() => store.url, TEXT);
+    // Each read of the source takes twice the bound: a slow pipe or network
+    // file system is not the storage service stalling.
+    const slow: UploadSource = {
+      size: TEXT.byteLength,
+      stream: () => {
+        let at = 0;
+        return new ReadableStream<Uint8Array>({
+          async pull(controller) {
+            await new Promise((r) => setTimeout(r, 2 * stall));
+            if (at >= TEXT.byteLength) return controller.close();
+            controller.enqueue(TEXT.slice(at, at + 4));
+            at += 4;
+          },
+        }, { highWaterMark: 0 });
+      },
+    };
+    const file = await service(stall, { enableRetry: false }).upload(slow, { filename: "big.bin" });
+    expect(file.signedId).toBe("signed-123");
+    expect(store.seen).toHaveLength(1);
+  });
+
+  it("leaves the caller's abort the caller's, not a stall", async () => {
+    const store = await storage((req) => req.resume());
+    const { service } = await hop(() => store.url, TEXT);
+    const controller = new AbortController();
+    const reason = new Error("caller stopped");
+    setTimeout(() => controller.abort(reason), 100);
+    const err = await service(1_000).upload(TEXT, { filename: "big.bin" }, { signal: controller.signal }).catch((e: unknown) => e);
+    expect(err).toBe(reason);
+    expect(store.seen).toHaveLength(1);
+  });
+
+  it("still bounds the PUT where the global fetch drops the dispatcher, by the body's pulls", async () => {
+    const store = await storage((req) => req.resume());
+    const { service } = await hop(() => store.url, TEXT);
+    const platform = globalThis.fetch;
+    globalThis.fetch = ((input: RequestInfo | URL) => platform(input)) as typeof fetch;
+    try {
+      const err = await caught(service(300, { enableRetry: false }).upload(TEXT, { filename: "big.bin" }));
+      expectStall(err, "waiting for the storage service to answer");
+    } finally {
+      globalThis.fetch = platform;
+    }
+  });
+
+  it("names undici's own connect bound as the same timeout", async () => {
+    const platform = globalThis.fetch;
+    let puts = 0;
+    globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+      if (input instanceof Request && input.method === "PUT") {
+        puts++;
+        const cause = Object.assign(new Error("Connect Timeout Error"), { code: "UND_ERR_CONNECT_TIMEOUT" });
+        return Promise.reject(new TypeError("fetch failed", { cause }));
+      }
+      return platform(input, init);
+    }) as typeof fetch;
+    try {
+      const { service } = await hop(() => `https://storage.example.test/bucket/key?X-Amz-Signature=${SECRET}`, TEXT);
+      const err = await caught(service(60_000).upload(TEXT, { filename: "big.bin" }));
+      expect(err.code).toBe("network");
+      expect(err.retryable).toBe(true);
+      expect(err.message).toBe("The upload to https://storage.example.test timed out while connecting to the storage service");
+      expect(err.cause?.name).toBe("TimeoutError");
+      expect(puts).toBe(3);
+    } finally {
+      globalThis.fetch = platform;
+    }
+  });
+
+  // Node 24 and later honour HTTPS_PROXY in fetch under NODE_USE_ENV_PROXY,
+  // read once per process: so in a child.
+  const nodeMajor = Number(process.versions.node.split(".")[0]);
+  it.skipIf(nodeMajor < 24)("bounds a PUT through a proxy that takes the CONNECT and never answers", async () => {
+    const connects: string[] = [];
+    const proxy = await blackHole((socket) => {
+      socket.once("data", (data: Buffer) => connects.push(data.toString("latin1").split("\r\n")[0]!));
+    });
+    const origin = await api(() => `https://storage.example.test/bucket/key?X-Amz-Signature=${SECRET}`, () => TEXT.byteLength, () => "u5DT3gEmPtJ7lZyy7/An+Q==");
+    const child = fileURLToPath(new URL("./fixtures/storage-proxy-child.ts", import.meta.url));
+    const result = await new Promise<{ code: number | null; out: string }>((resolve) => {
+      const proc = spawn(process.execPath, ["--import", "tsx", child, `${origin}/999`], {
+        env: { ...process.env, NODE_USE_ENV_PROXY: "1", HTTPS_PROXY: `http://${new URL(proxy.url).host}`, HTTP_PROXY: "", NO_PROXY: "127.0.0.1" },
+        cwd: fileURLToPath(new URL("..", import.meta.url)),
+      });
+      let out = "";
+      proc.stdout.on("data", (d: Buffer) => (out += d.toString()));
+      proc.stderr.on("data", (d: Buffer) => (out += d.toString()));
+      const kill = setTimeout(() => proc.kill(), 20_000);
+      proc.on("close", (code) => {
+        clearTimeout(kill);
+        resolve({ code, out });
+      });
+    });
+    expect(result.code, result.out).toBe(0);
+    const reported = JSON.parse(result.out.trim().split("\n").pop()!) as { code: string; retryable: boolean; message: string; elapsed: number };
+    expect(reported.code).toBe("network");
+    expect(reported.retryable).toBe(true);
+    expect(reported.message).toBe("The upload to https://storage.example.test stalled: no bytes moved for 0.5 s while connecting to the storage service");
+    expect(reported.elapsed).toBeLessThan(5_000);
+    expect(connects).toEqual(["CONNECT storage.example.test:443 HTTP/1.1"]);
+  }, 30_000);
+});
