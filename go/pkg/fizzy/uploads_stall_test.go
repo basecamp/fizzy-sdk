@@ -288,6 +288,30 @@ func TestUploadSlowSourceIsNotAStall(t *testing.T) {
 	}
 }
 
+// TestUploadSlowSourceOpenIsNotAStall: opening the source is the caller's
+// time too, so a stream factory slower than the bound doesn't fail the
+// resend, which reopens it under its own attempt's clock.
+func TestUploadSlowSourceOpenIsNotAStall(t *testing.T) {
+	const stall = 100 * time.Millisecond
+	s := newUpServer(t)
+	s.putHeaders = map[string]string{}
+	s.puts = []func(w http.ResponseWriter, r *http.Request){
+		func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			w.Header().Set("Retry-After", "0")
+			w.WriteHeader(http.StatusServiceUnavailable)
+		},
+	}
+	slow := StreamBody("application/octet-stream", 3, func() (io.ReadCloser, error) {
+		time.Sleep(3 * stall)
+		return io.NopCloser(strings.NewReader("abc")), nil
+	})
+	if _, err := stallClient(s, stall, WithMaxRetries(2)).Uploads().Upload(context.Background(), slow,
+		&UploadOptions{Filename: "slow.txt"}); err != nil {
+		t.Fatalf("a slow source open was taken for a stall: %v", err)
+	}
+}
+
 // slowReader yields a byte at a time, pausing before each.
 type slowReader struct {
 	r     io.Reader

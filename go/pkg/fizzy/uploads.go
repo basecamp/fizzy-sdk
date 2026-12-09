@@ -555,7 +555,13 @@ func (c *Client) putOnce(ctx context.Context, rt http.RoundTripper, target *url.
 		opening = nil
 		if rc == nil {
 			var err error
-			if rc, err = body.Reader(); err != nil {
+			// Opening the source is the caller's time, not the
+			// transport's: a slow open (a network file system, a stream
+			// factory) is not a stall.
+			watchdog.pause()
+			rc, err = body.Reader()
+			watchdog.resume(false)
+			if err != nil {
 				// Recorded like a failed read: net/http calls GetBody
 				// inside RoundTrip (rewinding on a stale pooled
 				// connection), and its error escapes RoundTrip as if the
