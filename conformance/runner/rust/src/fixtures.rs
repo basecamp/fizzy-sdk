@@ -89,6 +89,9 @@ pub struct ConfigOverrides {
     /// configured base URL rather than the mock server's, and the transport routes its
     /// requests to the mock (see [`TestCase::routes_development_hosts`]).
     pub development_http_hosts: Vec<String>,
+    /// The upload's storage stall bound in milliseconds, set through the SDK's private
+    /// seam (see `operations::build_client`).
+    pub storage_stall_timeout_ms: Option<u64>,
 }
 
 #[derive(Debug, Default, Clone, Deserialize)]

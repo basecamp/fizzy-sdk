@@ -344,6 +344,59 @@ class UploadsWireTest {
         assertTrue(api.received.size <= 2, "resent: ${api.received.size}")
     }
 
+    /**
+     * A stream factory that throws CancellationException when the PUT reopens it
+     * (no one cancelled the upload): the source's failure, a usage error, not a
+     * network error resent as one.
+     */
+    @Test
+    fun aSourceCancellingItsOwnReopenIsASourceFailureAndNotResent() = runBlocking {
+        lateinit var api: Server
+        api = server({ json(created("${api.origin}/storage/TOKEN?sig=SECRET")) }, { status(204) }, { status(204) })
+        var opens = 0
+        val body = RequestBody.stream(type, 12) {
+            opens++
+            if (opens <= 2) io.ktor.utils.io.ByteReadChannel(data) else throw kotlin.coroutines.cancellation.CancellationException("producer cancelled")
+        }
+        val e = uploadBody(api, body)
+        assertTrue(e is FizzyException.Usage, "got $e")
+        assertTrue("could not be opened again to send it" in e.message!!, e.message)
+        assertEquals(3, opens, "opens: hashed, probed, then one send, not resent")
+        assertTrue(api.received.size <= 2, "resent: ${api.received.size}")
+    }
+
+    /**
+     * A stream whose producer cancels itself partway through the PUT's read:
+     * the source's failure, a usage error, not resent as a network error.
+     */
+    @Test
+    fun aSourceCancellingItsOwnReadIsASourceFailureAndNotResent() = runBlocking {
+        lateinit var api: Server
+        api = server({ json(created("${api.origin}/storage/TOKEN?sig=SECRET")) }, { status(204) }, { status(204) })
+        var opens = 0
+        val body = RequestBody.stream(type, 12) {
+            opens++
+            if (opens <= 2) io.ktor.utils.io.ByteReadChannel(data) else SelfCancelling(data.copyOf(5))
+        }
+        val e = uploadBody(api, body)
+        assertTrue(e is FizzyException.Usage, "got $e")
+        assertTrue("could not be read to send it" in e.message!!, e.message)
+        assertEquals(3, opens, "opens: hashed, probed, then one send, not resent")
+        assertTrue(api.received.size <= 2, "resent: ${api.received.size}")
+    }
+
+    /** Gives [given], then throws CancellationException as its producer cancels itself. */
+    @OptIn(io.ktor.utils.io.InternalAPI::class)
+    private class SelfCancelling(given: ByteArray) : io.ktor.utils.io.ByteReadChannel {
+        private val inner = io.ktor.utils.io.ByteReadChannel(given)
+        override val closedCause: Throwable? get() = null
+        override val isClosedForRead: Boolean get() = false
+        override val readBuffer get() = inner.readBuffer
+        override suspend fun awaitContent(min: Int): Boolean =
+            if (!inner.readBuffer.exhausted()) true else throw kotlin.coroutines.cancellation.CancellationException("producer cancelled")
+        override fun cancel(cause: Throwable?) = inner.cancel(cause)
+    }
+
     /** An empty upload sends an explicit empty body, Content-Length: 0, and a 204 is success. */
     @Test
     fun anEmptyUploadSendsAZeroLengthBody() = runBlocking {

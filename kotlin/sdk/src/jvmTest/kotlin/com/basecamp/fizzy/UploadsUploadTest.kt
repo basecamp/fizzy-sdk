@@ -13,6 +13,8 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import io.ktor.utils.io.ByteReadChannel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -362,6 +364,48 @@ class UploadsUploadTest {
         val e = assertFailsWith<FizzyException.Network> { client.forAccount("9").uploads.upload(data, "hello.txt") }
         assertEquals(4, sent.size)
         assertNoSecret(renderings(e))
+    }
+
+    /**
+     * A CancellationException the storage engine throws while nobody cancelled
+     * the upload is a failure of the transport, not the caller's cancellation:
+     * resent like a network error, and named in the one that ends the upload.
+     */
+    @Test
+    fun aCancellationTheEngineThrowsIsANetworkErrorNamingIt() = runTest {
+        val (client, sent) = scripted(storage = List(4) {
+            { throw kotlinx.coroutines.CancellationException("dial to $storageUrl cancelled") }
+        }) { accessToken("api-token"); maxRetries = 3 }
+        val e = assertFailsWith<FizzyException.Network> { client.forAccount("9").uploads.upload(data, "hello.txt") }
+        assertEquals(4, sent.size)
+        assertEquals(
+            "The upload to the storage service at https://bucket.s3.example.com failed: CancellationException",
+            e.message,
+        )
+        assertNoSecret(renderings(e))
+    }
+
+    /** The caller's own cancellation mid-PUT is theirs: it propagates, and nothing is resent. */
+    @Test
+    fun theCallersCancellationMidPutIsNeitherResentNorANetworkError() = runTest {
+        val reached = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val (client, sent) = scripted(storage = List(4) {
+            { reached.complete(Unit); kotlinx.coroutines.awaitCancellation() }
+        }) { accessToken("api-token"); maxRetries = 3 }
+        var outcome: Throwable? = null
+        val job = launch {
+            try {
+                client.forAccount("9").uploads.upload(data, "hello.txt")
+            } catch (t: Throwable) {
+                outcome = t
+                throw t
+            }
+        }
+        reached.await()
+        job.cancelAndJoin()
+        assertIs<kotlinx.coroutines.CancellationException>(outcome)
+        assertFalse(outcome is FizzyException)
+        assertEquals(2, sent.size)
     }
 
     @Test

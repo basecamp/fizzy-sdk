@@ -54,6 +54,10 @@ type Client struct {
 	// shared one (uploads.go); unexported, a test seam. Never the transport
 	// WithTransport or WithHTTPClient gave.
 	storageTransport http.RoundTripper
+	// storageStall, when positive, replaces storageStallTimeout for this
+	// client's storage PUT; unexported, a test seam, so tests needn't wait
+	// two minutes.
+	storageStall time.Duration
 
 	// credentials records every header the auth strategy has set, so the
 	// ETag cache's key covers each credential a request carries

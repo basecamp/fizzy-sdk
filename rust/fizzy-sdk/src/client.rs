@@ -109,41 +109,39 @@ pub(crate) struct Shared {
 /// It is never the client's own [`HttpClient`] or its executor: those carry the API's
 /// credentials, and the storage URL authenticates itself. A caller names one with
 /// [`ClientBuilder::storage_http_client`]; otherwise the SDK builds its shipped client on
-/// first use, bounded by the builder's timeout, and without the `reqwest` feature there is
-/// none.
+/// first use, with no timeout of its own but the connect bound (`crate::uploads`), and
+/// without the `reqwest` feature there is none. The stall bound the upload's watchdog
+/// holds the PUT to rides along: two minutes, shorter only under the conformance seam.
 #[derive(Clone)]
-pub(crate) enum StorageClient {
+pub(crate) struct StorageClient {
+    http: StorageHttp,
+    /// How long the PUT may go with no bytes moving (`crate::uploads`).
+    pub(crate) stall: Duration,
+}
+
+#[derive(Clone)]
+enum StorageHttp {
     /// The caller's own, from [`ClientBuilder::storage_http_client`].
     Named(Arc<dyn HttpClient>),
     /// The shipped client, built once on the first upload.
-    Shipped {
-        timeout: Duration,
-        built: std::sync::OnceLock<Arc<dyn HttpClient>>,
-    },
+    Shipped(std::sync::OnceLock<Arc<dyn HttpClient>>),
 }
 
 impl StorageClient {
     #[cfg(all(test, not(feature = "reqwest")))]
     pub(crate) fn shipped_for_test() -> StorageClient {
-        StorageClient::shipped(Duration::from_secs(1))
-    }
-
-    fn shipped(timeout: Duration) -> StorageClient {
-        StorageClient::Shipped {
-            timeout,
-            built: std::sync::OnceLock::new(),
-        }
+        storage_client(None, crate::uploads::STORAGE_STALL_TIMEOUT)
     }
 
     /// The client: the caller's, else the shipped one, built on first use.
     pub(crate) fn get(&self) -> Result<Arc<dyn HttpClient>, Error> {
-        match self {
-            StorageClient::Named(http) => Ok(http.clone()),
-            StorageClient::Shipped { timeout, built } => {
+        match &self.http {
+            StorageHttp::Named(http) => Ok(http.clone()),
+            StorageHttp::Shipped(built) => {
                 if let Some(http) = built.get() {
                     return Ok(http.clone());
                 }
-                let http = shipped_storage_client(*timeout)?;
+                let http = shipped_storage_client()?;
                 Ok(built.get_or_init(|| http).clone())
             }
         }
@@ -399,6 +397,7 @@ pub struct ClientBuilder {
     pub(crate) hooks: Arc<dyn Hooks>,
     executor: Option<Arc<dyn RequestExecutor>>,
     storage: Option<Arc<dyn HttpClient>>,
+    storage_stall: Duration,
     development_http_hosts: Vec<String>,
 }
 
@@ -422,6 +421,7 @@ impl ClientBuilder {
             hooks: Arc::new(NoopHooks),
             executor: None,
             storage: None,
+            storage_stall: crate::uploads::STORAGE_STALL_TIMEOUT,
             development_http_hosts: Vec::new(),
         }
     }
@@ -460,15 +460,33 @@ impl ClientBuilder {
     /// ([`UploadsService::upload`](crate::services::uploads::UploadsService::upload)'s PUT
     /// to the `direct_upload.url` Fizzy answers). That request carries no credential of the
     /// client's and goes through neither [`ClientBuilder::http_client`]'s client nor an
-    /// executor, so a proxy, TLS roots or a longer timeout the storage hop needs are set
-    /// here. Without one, the SDK's shipped client is built on the first upload, bounded by
-    /// [`ClientBuilder::timeout`] for the whole transfer; without the `reqwest` feature
-    /// there is no shipped client, and an upload is a `usage` error until one is named.
+    /// executor, so a proxy or TLS roots the storage hop needs are set here. Without one,
+    /// the SDK's shipped client is built on the first upload: 40 seconds to connect
+    /// (TCP, TLS and a proxy's `CONNECT` together), and no timeout on the transfer as a
+    /// whole; [`ClientBuilder::timeout`] bounds API requests, not this PUT. Without the
+    /// `reqwest` feature there is no shipped client, and an upload is a `usage` error
+    /// until one is named.
+    ///
+    /// Whichever client sends it, the upload holds the PUT to its two-minute stall bound
+    /// (no byte of the file taken, or no answer once the file is sent); a timeout of the
+    /// named client's own still applies on top, so one that caps a whole request caps
+    /// every upload at it.
     ///
     /// The client must not follow redirects ([`HttpClient`]), and should not add
     /// credentials of its own: the storage URL is signed for this one request.
     pub fn storage_http_client(mut self, http: impl HttpClient + 'static) -> ClientBuilder {
         self.storage = Some(Arc::new(http));
+        self
+    }
+
+    /// Shortens the upload's storage stall bound (two minutes) to `stall`, so the
+    /// conformance runner and the SDK's own tests can hold a storage PUT open past it
+    /// without waiting minutes. Compiled only under the private `__conformance` feature,
+    /// which only they turn on: the bound is a constant, not configuration.
+    #[cfg(feature = "__conformance")]
+    #[doc(hidden)]
+    pub fn storage_stall_timeout_for_conformance(mut self, stall: Duration) -> ClientBuilder {
+        self.storage_stall = stall;
         self
     }
 
@@ -638,7 +656,7 @@ impl ClientBuilder {
             cache,
             hooks: self.hooks,
             executor: None,
-            storage: storage_client(self.storage, self.timeout),
+            storage: storage_client(self.storage, self.storage_stall),
             development_http_hosts,
         };
         Ok(Client {
@@ -690,7 +708,7 @@ impl ClientBuilder {
             cache: None,
             hooks: self.hooks,
             executor: Some(executor),
-            storage: storage_client(self.storage, self.timeout),
+            storage: storage_client(self.storage, self.storage_stall),
             development_http_hosts,
         };
         Ok(Client {
@@ -2163,21 +2181,26 @@ fn shipped_http_client(timeout: Duration) -> Result<Arc<dyn HttpClient>, Error> 
 }
 
 #[cfg(not(feature = "reqwest"))]
-fn shipped_storage_client(_timeout: Duration) -> Result<Arc<dyn HttpClient>, Error> {
+fn shipped_storage_client() -> Result<Arc<dyn HttpClient>, Error> {
     Err(Error::usage(
         "no HTTP client for an upload's storage request: name one with ClientBuilder::storage_http_client, or enable the reqwest feature",
     ))
 }
 
+/// The shipped storage client: not the API's, whose [`ClientBuilder::timeout`] would cap
+/// every upload as a whole, but [`crate::http::ReqwestClient::storage`].
 #[cfg(feature = "reqwest")]
-fn shipped_storage_client(timeout: Duration) -> Result<Arc<dyn HttpClient>, Error> {
-    shipped_http_client(timeout)
+fn shipped_storage_client() -> Result<Arc<dyn HttpClient>, Error> {
+    Ok(Arc::new(crate::http::ReqwestClient::storage()?))
 }
 
-fn storage_client(named: Option<Arc<dyn HttpClient>>, timeout: Duration) -> StorageClient {
-    match named {
-        Some(http) => StorageClient::Named(http),
-        None => StorageClient::shipped(timeout),
+fn storage_client(named: Option<Arc<dyn HttpClient>>, stall: Duration) -> StorageClient {
+    StorageClient {
+        http: match named {
+            Some(http) => StorageHttp::Named(http),
+            None => StorageHttp::Shipped(std::sync::OnceLock::new()),
+        },
+        stall,
     }
 }
 

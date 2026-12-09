@@ -27,7 +27,51 @@ func storageConfiguration(from base: URLSessionConfiguration) -> URLSessionConfi
     // The platform's own handlers only: an app's URLProtocol class can add
     // headers to every request it loads.
     configuration.protocolClasses = URLSessionConfiguration.default.protocolClasses
+    // URLSession's own timers, set past the SDK's bounds so the storage
+    // watchdog (`StorageWatchdog`) speaks first, whatever an app's session
+    // had: its idle timer a backstop above the stall bound, and its
+    // whole-task timer as long as the platform's default, since the hop is
+    // never bounded as a whole. Each request sets its idle timer too.
+    configuration.timeoutIntervalForRequest = StorageBounds.stall + StorageBounds.idleBackstop
+    configuration.timeoutIntervalForResource = StorageBounds.resource
     return configuration
+}
+
+// MARK: - Bounds
+
+/// The storage hop's bounds (README "Uploads"). Every phase in which no bytes
+/// move is bounded; the hop as a whole is not, so a large file on a slow link
+/// still goes. Constants, not configuration: the conformance runner and the
+/// tests shorten the stall bound through `HTTPClient/overrideStorageStall(_:)`.
+package enum StorageBounds {
+    /// How long a PUT attempt may go with no bytes moving before it fails as
+    /// a retryable network error: no body bytes taken by the transport, no
+    /// answer once the body is sent, or no answer-body bytes delivered.
+    package static let stall: TimeInterval = 120
+    /// The bound before the first body byte is reported sent: TCP connect
+    /// (30 s), TLS handshake (10 s) and a proxy's CONNECT, as one budget,
+    /// since URLSession reports none of them apart. Only for a non-empty
+    /// body: an empty PUT reports no body progress at all.
+    package static let connect: TimeInterval = 40
+    /// How far past the stall bound URLSession's own idle timer
+    /// (`URLRequest.timeoutInterval`) is set: a backstop, never the bound.
+    package static let idleBackstop: TimeInterval = 60
+    /// `timeoutIntervalForResource` on the storage session: the platform's
+    /// default (7 days), set explicitly over an app's own. Still a whole-task
+    /// cap, the one URLSession can't be without.
+    package static let resource: TimeInterval = 7 * 24 * 60 * 60
+}
+
+/// A client's stall bound, shortened only by the conformance runner and tests.
+final class StorageStallOverride: @unchecked Sendable {
+    private let lock = NSLock()
+    // Guarded by `lock`.
+    private var stored = StorageBounds.stall
+
+    var value: TimeInterval {
+        get { lock.withLock { stored } }
+        set { lock.withLock { stored = newValue } }
+    }
 }
 
 /// The storage hop's transport: one `URLSession` sending each request as given
@@ -39,13 +83,27 @@ package final class StorageTransport: Transport, @unchecked Sendable {
     static let shared = StorageTransport(
         session: URLSession(configuration: storageConfiguration(from: .default)), owned: false)
 
-    let session: URLSession
+    package let session: URLSession
     private let owned: Bool
+    /// Whether a task delegate of this session hears the answer's arrival and
+    /// the task's end, which the upload's watchdog needs to time each phase
+    /// apart. Not on swift-corelibs-foundation, which routes those to the
+    /// session's delegate whatever the task's: there the upload is timed as
+    /// an app's transport is, by its reads of the body (README "Uploads").
+    package let delegatesAnswer: Bool
+
+    #if canImport(FoundationNetworking)
+    static let platformDelegatesAnswer = false
+    #else
+    static let platformDelegatesAnswer = true
+    #endif
 
     /// `owned`: invalidate the session when this transport goes.
-    init(session: URLSession, owned: Bool) {
+    /// `delegatesAnswer` is the platform's, set otherwise only by tests.
+    init(session: URLSession, owned: Bool, delegatesAnswer: Bool = StorageTransport.platformDelegatesAnswer) {
         self.session = session
         self.owned = owned
+        self.delegatesAnswer = delegatesAnswer
     }
 
     deinit {

@@ -213,3 +213,20 @@ public final class FizzyClient: Sendable {
         }
     }
 }
+
+// MARK: - Conformance seam
+
+extension FizzyClient {
+    /// Shortens this client's storage stall bound (README "Uploads": two
+    /// minutes, the time an upload's PUT may go with no bytes moving before
+    /// it fails as a retryable network error) to `seconds`, so the
+    /// conformance runner's `storageStallTimeoutMs` cases can hold a PUT open
+    /// past it without waiting minutes. SPI (`@_spi(FizzyConformance)`), not
+    /// API: the bound is a constant, not configuration, and only a module
+    /// that imports the SPI by name sees this. A non-positive value changes
+    /// nothing.
+    @_spi(FizzyConformance)
+    public func setStorageStallTimeoutForConformance(_ seconds: TimeInterval) {
+        httpClient.overrideStorageStall(seconds)
+    }
+}

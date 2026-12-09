@@ -306,7 +306,7 @@ jobs:
         with:
           go-version-file: 'go/go.mod'
       - name: Build runner
-        run: cd conformance/runner/go && go build -o conformance-runner .
+        run: cd conformance/runner/go && go build -tags fizzyconformance -o conformance-runner .
       - name: Run conformance
         run: cd conformance/runner/go && ./conformance-runner ../../tests/
 

@@ -36,6 +36,10 @@ tracing = ["dep:tracing"]
 # `fizzy_sdk::executor_conformance`: the suite an app runs its own `RequestExecutor`
 # against, with a loopback server of its own.
 executor-conformance = ["tokio/net", "tokio/macros"]
+# Private: `ClientBuilder::storage_stall_timeout_for_conformance`, the seam the conformance
+# runner and this crate's tests shorten the upload's storage stall bound through. Not part
+# of the API; the bound is a constant everywhere else.
+__conformance = []
 
 [dependencies]
 async-trait = "0.1"

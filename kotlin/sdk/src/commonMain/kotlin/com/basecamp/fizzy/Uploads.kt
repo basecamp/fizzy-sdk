@@ -6,6 +6,9 @@ import com.basecamp.fizzy.generated.services.DirectUploadBlob
 import com.basecamp.fizzy.generated.services.UploadsService
 import com.basecamp.fizzy.http.FizzyHttpClient
 import io.ktor.client.HttpClient
+import io.ktor.client.network.sockets.ConnectTimeoutException
+import io.ktor.client.network.sockets.SocketTimeoutException
+import io.ktor.client.plugins.HttpRequestTimeoutException
 import io.ktor.client.request.prepareRequest
 import io.ktor.client.request.setBody
 import io.ktor.http.HttpHeaders
@@ -16,7 +19,13 @@ import io.ktor.utils.io.ByteReadChannel
 import io.ktor.utils.io.ByteWriteChannel
 import io.ktor.utils.io.readAvailable
 import io.ktor.utils.io.writeFully
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonPrimitive
@@ -514,6 +523,12 @@ private class StorageAnswer(val status: Int, val retryAfter: String?)
  * the computed wait). A 2xx is success: the storage service checked the bytes
  * against the length and Content-MD5 the create signed. No error renders more
  * of [url] than its origin.
+ *
+ * Each attempt is bounded wherever no bytes move, never as a whole (see
+ * StorageStall.kt): the storage client's HttpTimeout bounds the dial, and a
+ * [StallWatchdog] the rest, from before the dial until the answer's status.
+ * A stall ends the attempt as a retryable network error naming the phase,
+ * resent like any other; a stall once the status has come leaves it standing.
  */
 internal suspend fun FizzyClient.putToStorage(
     url: String,
@@ -529,28 +544,71 @@ internal suspend fun FizzyClient.putToStorage(
         while (true) {
             // This attempt's own: a body failure never outlives the attempt it failed.
             val sourceFailure = SourceFailure()
+            val watchdog = StallWatchdog(storageBounds)
             var failure: Exception? = null
+            // The answer's status, once it has come: it stands, whatever ends the attempt after.
+            var answered: StorageAnswer? = null
+            // The phase the watchdog ended the attempt in, if it did.
+            var stalledIn: StoragePhase? = null
             val answer: StorageAnswer? = try {
-                http.prepareRequest(url) {
-                    method = HttpMethod.Put
-                    // Content-Type among them, as written: the body declares none,
-                    // so the engine sends the header's own text, which S3 signed.
-                    for ((name, value) in headers) this.headers.append(name, value)
-                    if (headers.none { it.first.equals(HttpHeaders.UserAgent, ignoreCase = true) }) {
-                        this.headers[HttpHeaders.UserAgent] = config.userAgent
+                coroutineScope {
+                    // Awaited, not joined: join() would swallow a CancellationException
+                    // the engine threw, leaving the attempt with no answer and no error.
+                    val work = async {
+                        http.prepareRequest(url) {
+                            method = HttpMethod.Put
+                            // Content-Type among them, as written: the body declares none,
+                            // so the engine sends the header's own text, which S3 signed.
+                            for ((name, value) in headers) this.headers.append(name, value)
+                            if (headers.none { it.first.equals(HttpHeaders.UserAgent, ignoreCase = true) }) {
+                                this.headers[HttpHeaders.UserAgent] = config.userAgent
+                            }
+                            setBody(StorageBody(body, size, onProgress, sourceFailure, watchdog))
+                        }.execute { response ->
+                            watchdog.enter(StoragePhase.RECEIVING)
+                            answered = StorageAnswer(response.status.value, response.headers[HttpHeaders.RetryAfter])
+                        }
                     }
-                    setBody(StorageBody(body, size, onProgress, sourceFailure))
-                }.execute { response -> StorageAnswer(response.status.value, response.headers[HttpHeaders.RetryAfter]) }
+                    // On a real dispatcher, so a test's virtual time can't fire it.
+                    val guard = launch(Dispatchers.Default) {
+                        stalledIn = watchdog.awaitStall()
+                        work.cancel(CancellationException("The storage PUT stalled"))
+                    }
+                    // Throws whatever ended the attempt, the watchdog's cancellation included.
+                    try {
+                        work.await()
+                    } finally {
+                        guard.cancel()
+                    }
+                }
+                answered
             } catch (e: Throwable) {
+                // The caller's own cancellation is theirs, whatever else happened.
+                if (!currentCoroutineContext().isActive) throw e
                 // The body's own failure (a source that ended early or could not
                 // be read, a progress callback that threw) ends the upload as
                 // itself, whatever the engine wrapped it in: never a network
                 // error, never resent.
                 sourceFailure.callback?.let { throw it }
                 sourceFailure.error?.let { throw it }
-                if (e is CancellationException || e !is Exception) throw e
-                failure = e
-                null
+                when {
+                    // The status came before the failure: it is the answer.
+                    answered != null -> answered
+                    // A stall, however it surfaced (the watchdog's cancellation, or an
+                    // error of the engine's own): checked before any other reading,
+                    // since the watchdog ended the attempt by cancelling it.
+                    stalledIn != null -> null
+                    e !is Exception -> throw e
+                    // Anything else, a CancellationException included: the caller is
+                    // still active and the watchdog never fired, so a cancellation here
+                    // is the engine's own failure, not anyone's request to stop. It is
+                    // resent and reported as the network error it is; rethrown, it
+                    // would end a caller's launched upload silently, as though cancelled.
+                    else -> {
+                        failure = e
+                        null
+                    }
+                }
             }
             // The caller's own progress callback threw: that decides the upload, whatever was answered.
             sourceFailure.callback?.let { throw it }
@@ -569,9 +627,18 @@ internal suspend fun FizzyClient.putToStorage(
             throw if (status == null) {
                 // The transport's own rendering can carry the URL (Ktor's
                 // timeouts quote it): a fixed message and no cause, naming the
-                // failure's kind and the origin alone.
+                // failure's kind and the origin alone. A stall, or a timeout of
+                // the engine's own, names the phase instead.
+                val stall = stalledIn
+                val what = when {
+                    stall != null -> watchdog.describe(stall)
+                    failure is ConnectTimeoutException -> "timed out while ${StoragePhase.CONNECTING.description}"
+                    failure is SocketTimeoutException || failure is HttpRequestTimeoutException ->
+                        "timed out while ${watchdog.current().description}"
+                    else -> "failed: ${failure?.let { it::class.simpleName } ?: "network error"}"
+                }
                 FizzyException.Network(
-                    "The upload to the storage service at $origin failed: ${failure?.let { it::class.simpleName } ?: "network error"}",
+                    "The upload to the storage service at $origin $what",
                     hint = "Check your network connection, then start a new upload",
                     cause = null,
                 )
@@ -637,18 +704,28 @@ private class StorageBody(
     private val size: Long,
     private val onProgress: UploadProgress?,
     private val sourceFailure: SourceFailure,
+    private val watchdog: StallWatchdog,
 ) : OutgoingContent.WriteChannelContent() {
     override val contentLength: Long get() = size
 
+    /**
+     * The watchdog sees the engine ask for the body (the connection is up),
+     * each chunk it takes, and the body's end; the source's reads and the
+     * progress callback run with its clock stopped. "Taken" is the engine's
+     * channel accepting a flushed chunk, which suspends while its buffer is
+     * full: the bytes it still holds when this returns go to the wire after.
+     */
     override suspend fun writeTo(channel: ByteWriteChannel) {
+        watchdog.enter(StoragePhase.SENDING)
         report(0)
-        if (size == 0L) return
+        if (size == 0L) {
+            watchdog.enter(StoragePhase.AWAITING)
+            return
+        }
         val source = try {
-            body.open()
-        } catch (e: CancellationException) {
-            throw e
+            watchdog.paused { body.open() }
         } catch (e: Exception) {
-            fail(FizzyException.Usage("The upload's ${sourceName(body)} could not be opened again to send it"))
+            sourceFailed(e, FizzyException.Usage("The upload's ${sourceName(body)} could not be opened again to send it"))
         }
         try {
             val buffer = ByteArray(CHUNK)
@@ -656,11 +733,9 @@ private class StorageBody(
             while (sent < size) {
                 val want = minOf(buffer.size.toLong(), size - sent).toInt()
                 val count = try {
-                    source.readAvailable(buffer, 0, want)
-                } catch (e: CancellationException) {
-                    throw e
+                    watchdog.paused { source.readAvailable(buffer, 0, want) }
                 } catch (e: Exception) {
-                    fail(FizzyException.Usage("The upload's ${sourceName(body)} could not be read to send it"))
+                    sourceFailed(e, FizzyException.Usage("The upload's ${sourceName(body)} could not be read to send it"))
                 }
                 if (count == -1) {
                     fail(FizzyException.Usage(
@@ -669,27 +744,50 @@ private class StorageBody(
                 }
                 if (count == 0) continue
                 channel.writeFully(buffer, 0, count)
+                // Into the engine's buffer now, rather than when a megabyte has
+                // gathered: what it holds unsent is what the watchdog can't see.
+                channel.flush()
+                watchdog.progress()
                 sent += count
                 report(sent)
             }
+            watchdog.enter(StoragePhase.AWAITING)
         } finally {
             source.cancel(null)
         }
     }
 
-    private fun report(sent: Long) {
+    private suspend fun report(sent: Long) {
         val progress = onProgress ?: return
+        // The clock stops for the caller's callback; only the callback's own
+        // failure is theirs, never the watchdog's (a cancellation reaching it).
+        watchdog.pause()
         try {
             progress(sent, size)
         } catch (e: Throwable) {
             sourceFailure.callback = e
             throw e
+        } finally {
+            watchdog.resume()
         }
     }
 
     private fun fail(e: Throwable): Nothing {
         sourceFailure.error = e
         throw e
+    }
+
+    /**
+     * The source's own failure, [thrown] as it was opened or read, fails the
+     * body as [reported]: a CancellationException included, when the writer
+     * is still active, since then no one cancelled it but the source itself
+     * (a factory cancelling its own producer). Rethrown unrecorded only when
+     * the writer was cancelled, by the caller or by the watchdog ending the
+     * attempt, whose cancellation the attempt loop reads as its own.
+     */
+    private suspend fun sourceFailed(thrown: Exception, reported: Throwable): Nothing {
+        if (thrown is CancellationException && !currentCoroutineContext().isActive) throw thrown
+        fail(reported)
     }
 }
 

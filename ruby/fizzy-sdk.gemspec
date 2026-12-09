@@ -30,6 +30,10 @@ Gem::Specification.new do |spec|
 
   # Runtime dependencies
   spec.add_dependency 'faraday', '~> 2.0'
+  # The storage PUT keeps a status whose body then stalls, which needs the
+  # adapter to save the status before it reads the body: 3.x does, 2.x saves
+  # it after. Faraday's own constraint admits 2.x.
+  spec.add_dependency 'faraday-net_http', '~> 3.0'
   spec.add_dependency 'zeitwerk', '~> 2.6'
 
   # Development dependencies

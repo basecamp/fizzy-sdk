@@ -18,7 +18,9 @@ path = "src/main.rs"
 async-trait = "0.1"
 axum = "0.8"
 bytes = "1"
-fizzy-sdk = { path = "../../../rust/fizzy-sdk" }
+# `__conformance` compiles the SDK's private storage-stall seam (operations.rs maps
+# configOverrides.storageStallTimeoutMs to it); no other build of the SDK has it.
+fizzy-sdk = { path = "../../../rust/fizzy-sdk", features = ["__conformance"] }
 percent-encoding = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["arbitrary_precision"] }

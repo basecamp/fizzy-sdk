@@ -322,7 +322,32 @@ default a bare session of the SDK's own, or for `URLSessionTransport(session:)`
 one derived from your session's configuration without its default headers,
 cookies, credential storage or cache. A client built with `executor:` takes
 `storageTransport:` for it. The PUT is resent from the first byte on a network
-error or 429, 502, 503 or 504 under the client's retry setting. Its URL is a
+error or 429, 502, 503 or 504 under the client's retry setting. It is bounded
+wherever no bytes move, never as a whole, so a large file on a slow link still
+goes: 40 seconds to connect (TCP, TLS and a proxy's `CONNECT` as one budget,
+since URLSession reports none of them apart; an empty file, which reports no
+progress, has the two minutes below to connect and be answered), and two
+minutes in which no byte
+of the file is taken, the storage service doesn't answer once the file is sent,
+or its answer delivers no byte. A stall, or any of those bounds lapsing, is a
+retryable `FizzyError.network` naming the phase (its cause a
+`URLError(.timedOut)`, never a `CancellationError`), resent like any network
+error; a stall in the answer's body once its status has come leaves the status
+standing, and time spent opening or reading your source is not counted.
+`FizzyConfig.timeoutInterval` bounds API requests, not this PUT. A
+`storageTransport` of your own reports no progress to the SDK, so its PUT is
+timed from the handover (or its last read of a streamed body) to its answer,
+and abandoned (its call cancelled) at two minutes. On Linux the SDK's own
+storage session is timed that way too, since swift-corelibs-foundation tells
+the session's delegate, not the task's, when the answer comes and the task
+ends: each read of a streamed body re-arms the two minutes, an in-memory
+`.data` body (sent with its length, not as a stream, which corelibs would send
+chunked) reports no progress to the SDK, so it is bounded by URLSession's own idle
+timer alone (`timeoutInterval`, two minutes, re-armed by the task's activity),
+never a cap from the handover, there is no separate 40-second connect bound, and a stall in the answer's body after its status fails the attempt
+rather than leaving the status standing. On every platform URLSession's
+`timeoutIntervalForResource` stays a whole-task cap, set to seven days, since
+URLSession can't turn it off. Its URL is a
 signed credential until the server's direct-upload expiry; no error renders
 more of it than its origin, and errors carry fixed text, not the storage
 service's or the transport's. A failed PUT leaves an unattached blob, which

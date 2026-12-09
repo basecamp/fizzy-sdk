@@ -723,6 +723,21 @@ END
   PUT is resent on network errors and 429, 502, 503 and 504 under the client's retry
   settings; the create is not. A source that changes after it was hashed is a usage
   error, and storage refuses different bytes under the same checksum.
+- **Bounded wherever no bytes move, never as a whole.** A large file on a slow link still
+  goes. Each attempt has 40 seconds to have a connection, one budget for the connect,
+  the TLS handshake and a proxy's `CONNECT` (Ruby times 30 to connect and 10 for TLS
+  apart; TypeScript's is undici's 10 for connect and TLS together), and two
+  minutes in which the transport takes no byte of the file
+  or, once the file is sent, the storage service doesn't answer. Any of them lapsing fails
+  the attempt as the SDK's retryable network error, naming the phase, never as a
+  cancellation; it is resent like any network error, so a storage host that never answers
+  costs about two minutes an attempt. Once the answer's status has come, a stall in its
+  body leaves the status standing: a 2xx means storage has the file. Two platform
+  limits remain, each in its SDK's README: Swift's URLSession keeps a seven-day
+  whole-task cap it can't switch off, and on Linux Swift bounds an in-memory body by
+  URLSession's own idle timer alone. The API's request
+  timeout doesn't apply to the PUT. Where a platform can't bound a phase on its own, its
+  SDK's README says how it is bounded instead.
 - **The URL is a capability.** It expires after the server's direct-upload lifetime
   (Fizzy's default is 48 hours). No error, log line
   or description renders it past its origin, and the storage service's error body

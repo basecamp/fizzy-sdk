@@ -6,7 +6,11 @@ import com.basecamp.fizzy.generated.*
 import com.basecamp.fizzy.generated.services.*
 import io.ktor.client.engine.mock.*
 import io.ktor.http.*
+import com.basecamp.fizzy.testing.StorageStallTestingApi
+import com.basecamp.fizzy.testing.setStorageStallTimeoutForConformance
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
 import java.io.File
@@ -114,6 +118,13 @@ data class ConfigOverrides(
     val auth: String? = null,
     /** Hosts the client lets use plain http, passed through the SDK's own developmentHttpHosts. */
     val developmentHttpHosts: List<String>? = null,
+    /**
+     * Shortens the upload storage hop's stall bound (two minutes by default)
+     * through the SDK's test-only seam, setStorageStallTimeoutForConformance
+     * in com.basecamp.fizzy.testing, which requires opting in to
+     * @StorageStallTestingApi: the bound is a constant, not configuration.
+     */
+    val storageStallTimeoutMs: Long? = null,
 )
 
 @Serializable
@@ -369,12 +380,34 @@ fun runTest(tc: TestCase): Triple<ExecResult, List<RequestRecord>, List<RequestR
         // origin's requests are recorded apart.
         val log = if (isForeign(request.url)) foreignRecords else records
 
-        if (mockIdx < tc.mockResponses.size) {
-            val headers = mockHeaders[mockIdx]
-            val mockBody = mockBodies[mockIdx]
-            val mock = tc.mockResponses[mockIdx++]
+        // The slot is taken, and the request recorded, as it arrives: a delayed
+        // answer the SDK gives up on (a storage stall) still counts, and a
+        // resend arriving while it is held takes the next slot. Two requests
+        // can be in flight at once, so both are guarded.
+        val slot = synchronized(records) { if (mockIdx < tc.mockResponses.size) mockIdx++ else -1 }
+        if (slot >= 0) {
+            val headers = mockHeaders[slot]
+            val mockBody = mockBodies[slot]
+            val mock = tc.mockResponses[slot]
+            synchronized(records) {
+                lastResponseStatus = mock.status
+                log.add(
+                    RequestRecord(
+                        timeMs = System.currentTimeMillis(),
+                        method = request.method.value,
+                        url = request.url.toString(),
+                        body = bodyText,
+                        headers = request.headers,
+                        responseStatus = mock.status,
+                        contentType = request.body.contentType?.toString(),
+                        contentLength = request.body.contentLength,
+                    )
+                )
+            }
+            // A suspending delay, cancelled with the call: an answer the SDK
+            // abandoned ends here rather than holding a thread past the case.
             if (mock.delay != null && mock.delay > 0) {
-                Thread.sleep(mock.delay.toLong())
+                delay(mock.delay.toLong())
             }
             val content = when {
                 mockBody == null || mockBody is JsonNull -> ""
@@ -384,19 +417,6 @@ fun runTest(tc: TestCase): Triple<ExecResult, List<RequestRecord>, List<RequestR
             val mockHeaders = headersOf(
                 *rewrittenHeaders.map { (k, v) -> k to listOf(v) }.toTypedArray()
             )
-            lastResponseStatus = mock.status
-            log.add(
-                RequestRecord(
-                    timeMs = System.currentTimeMillis(),
-                    method = request.method.value,
-                    url = request.url.toString(),
-                    body = bodyText,
-                    headers = request.headers,
-                    responseStatus = mock.status,
-                    contentType = request.body.contentType?.toString(),
-                    contentLength = request.body.contentLength,
-                )
-            )
             respond(
                 content = content,
                 status = HttpStatusCode.fromValue(mock.status),
@@ -405,19 +425,21 @@ fun runTest(tc: TestCase): Triple<ExecResult, List<RequestRecord>, List<RequestR
         } else {
             val hasLink = tc.mockResponses.any { "Link" in it.headers }
             val overflowStatus = if (hasLink) 200 else 500
-            lastResponseStatus = overflowStatus
-            log.add(
-                RequestRecord(
-                    timeMs = System.currentTimeMillis(),
-                    method = request.method.value,
-                    url = request.url.toString(),
-                    body = bodyText,
-                    headers = request.headers,
-                    responseStatus = overflowStatus,
-                    contentType = request.body.contentType?.toString(),
-                    contentLength = request.body.contentLength,
+            synchronized(records) {
+                lastResponseStatus = overflowStatus
+                log.add(
+                    RequestRecord(
+                        timeMs = System.currentTimeMillis(),
+                        method = request.method.value,
+                        url = request.url.toString(),
+                        body = bodyText,
+                        headers = request.headers,
+                        responseStatus = overflowStatus,
+                        contentType = request.body.contentType?.toString(),
+                        contentLength = request.body.contentLength,
+                    )
                 )
-            )
+            }
             if (hasLink) {
                 respond(
                     content = "[]",
@@ -483,6 +505,12 @@ fun executeOperation(tc: TestCase, engine: MockEngine): ExecResult {
         // through the on/off knob would test a different mechanism than the
         // one named.
         tc.configOverrides?.maxRetries?.let { maxRetries = it }
+    }
+    // The SDK's test-only seam (see ConfigOverrides.storageStallTimeoutMs):
+    // per client, so it shortens this case's PUTs and no other's.
+    tc.configOverrides?.storageStallTimeoutMs?.let {
+        @OptIn(StorageStallTestingApi::class)
+        setStorageStallTimeoutForConformance(client, it.milliseconds)
     }
 
     val accountId = tc.pathParams["accountId"]?.let { jsonElementToString(it) } ?: "999"

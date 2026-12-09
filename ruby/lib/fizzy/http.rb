@@ -109,6 +109,8 @@ module Fizzy
       @token_provider = token_provider || (@auth_strategy.is_a?(BearerAuth) ? @auth_strategy.token_provider : nil)
       @hooks = hooks || NoopHooks.new
       @faraday = build_faraday_client
+      @storage_stall_timeout = STORAGE_STALL_TIMEOUT
+      @storage_tls_timeout = STORAGE_TLS_TIMEOUT
       @storage = build_storage_client
     end
 
@@ -378,6 +380,20 @@ module Fizzy
     # Names in direct_upload.headers the transport frames itself.
     STORAGE_FRAMING_HEADERS = %w[host content-length transfer-encoding connection].freeze
 
+    # The storage hop's bounds, in seconds (README "Uploads"). Constants, not
+    # configuration: Config#timeout bounds API requests, never this PUT, and
+    # nothing bounds the PUT as a whole, so a large file on a slow link still
+    # goes. Each bound is a wait in which no byte moves.
+    # The TCP connect (Net::HTTP's open_timeout).
+    STORAGE_CONNECT_TIMEOUT = 30
+    # Each TLS handshake: the storage host's, and an https proxy's.
+    STORAGE_TLS_TIMEOUT = 10
+    # Net::HTTP's write_timeout and read_timeout: each wait for the socket to
+    # take more of the file (a proxy's CONNECT included), for the answer once
+    # the file is sent, and for each read of it. Every byte that moves re-arms
+    # it, and time spent reading the caller's source is outside it.
+    STORAGE_STALL_TIMEOUT = 120
+
     # @api private
     # The one-call upload's storage hop: a PUT of +body+ to the
     # direct_upload.url a CreateDirectUpload answered (README "Uploads").
@@ -396,7 +412,10 @@ module Fizzy
     # is an error carrying its status; its Location is never dialled. A
     # network failure and 429/502/503/504 are resent from the first byte with
     # the same headers, under +Config#max_retries+ (total attempts, floored
-    # at one) and its backoff, a Retry-After winning. Each attempt reopens the
+    # at one) and its backoff, a Retry-After winning. It is bounded wherever
+    # no bytes move, never as a whole (the STORAGE_* constants), and a lapse
+    # is a NetworkError naming its phase, resent as any other. Each attempt
+    # reopens the
     # source and sends at most +length+ bytes; a storage 2xx is the upload's
     # success. Storage checks the bytes against the Content-MD5 and length the
     # create fixed, so a source changed since it was hashed is refused there
@@ -589,15 +608,86 @@ module Fizzy
     # follows no redirect. An app that needs another transport for storage
     # opts in with +storage_faraday:+, called last with this connection, and
     # owns what its adapter then does.
+    #
+    # Its bounds are the STORAGE_* constants, never Config#timeout (the API's):
+    # open_timeout for the TCP connect, read_timeout and write_timeout for
+    # every later wait, and {StorageNetHTTP} for the TLS handshake and a
+    # proxy's CONNECT. None is a cap on the whole PUT. {StorageAnswered}
+    # keeps a status that arrived when its body then stalls.
     def build_storage_client
+      tls = @storage_tls_timeout
       Faraday::Connection.new(nil) do |f|
-        f.options.timeout = @config.timeout
-        f.options.open_timeout = 10
+        f.options.open_timeout = STORAGE_CONNECT_TIMEOUT
+        f.options.read_timeout = @storage_stall_timeout
+        f.options.write_timeout = @storage_stall_timeout
         f.options.params_encoder = VerbatimQuery
-        f.adapter :net_http
+        f.use StorageAnswered
+        # The adapter's block gets each request's Net::HTTP once its timeouts
+        # are set (faraday-net_http's configure_request).
+        f.adapter(:net_http) { |http| http.extend(StorageNetHTTP).storage_tls_timeout = tls }
         @configure_storage&.call(f)
       end
     end
+
+    # The test seam for the storage hop's bounds, never configuration: tests
+    # and the conformance runner (its storageStallTimeoutMs) shorten the stall
+    # bound, and tests the TLS bound, so a PUT held open past them fails in
+    # under a second. It rebuilds the storage connection, calling
+    # +storage_faraday:+ again.
+    # @param stall [Numeric, nil] seconds, replacing STORAGE_STALL_TIMEOUT
+    # @param tls [Numeric, nil] seconds, replacing STORAGE_TLS_TIMEOUT
+    def override_storage_timeouts(stall: nil, tls: nil)
+      @storage_stall_timeout = stall if stall
+      @storage_tls_timeout = tls if tls
+      @storage = build_storage_client
+    end
+
+    # Each storage Net::HTTP is extended with this (net-http 0.9/0.10,
+    # whose #connect runs both TLS handshakes through Net::Protocol's
+    # ssl_socket_connect(socket, @open_timeout)).
+    module StorageNetHTTP
+      attr_writer :storage_tls_timeout
+
+      private
+
+      # A proxy's CONNECT is written and read under write_timeout and
+      # read_timeout, inside #connect, and nothing else in #connect is: its
+      # lapse is the connection's, so it is raised as Net::OpenTimeout, which
+      # names the phase.
+      #
+      # The kernel's own Errno::ETIMEDOUT here is the connection's too (the
+      # TCP connect already converts its own), where mid-transfer it would
+      # name no phase.
+      def connect
+        super
+      rescue Net::ReadTimeout, Net::WriteTimeout, Errno::ETIMEDOUT
+        raise Net::OpenTimeout, "timed out connecting"
+      end
+
+      # Net::HTTP gives each handshake a fresh open_timeout, so TCP and TLS
+      # would stack; the handshake gets the TLS bound instead (or the
+      # open_timeout, when that is shorter).
+      def ssl_socket_connect(socket, timeout)
+        super(socket, timeout ? [ timeout, @storage_tls_timeout ].min : @storage_tls_timeout)
+      end
+    end
+    private_constant :StorageNetHTTP
+
+    # The storage answer's status is the upload's result: once it has
+    # arrived, a body that then stalls (Net::ReadTimeout while it is read)
+    # ends the read and the status stands, as storage has decided.
+    # faraday-net_http 3.x (the gemspec's floor) saves the status and
+    # headers on the env before it reads the body; 2.x saved them after.
+    class StorageAnswered < Faraday::Middleware
+      def call(env)
+        @app.call(env)
+      rescue Faraday::TimeoutError => e
+        raise unless env.status && e.wrapped_exception.is_a?(Net::ReadTimeout)
+
+        Faraday::Response.new(env)
+      end
+    end
+    private_constant :StorageAnswered
 
     # The PUT's headers, built once and sent on every attempt: the SDK's
     # User-Agent (unless the answer names one), every direct_upload header
@@ -655,13 +745,30 @@ module Fizzy
 
     # A storage attempt's exception that was not the source's, mapped.
     def attempt_failure(error, url)
-      if error.is_a?(Faraday::Error)
+      phase = storage_timeout_phase(error)
+      if phase
+        # Go's phrases, in every SDK.
+        Fizzy::NetworkError.new("The upload to #{Security.origin(url)} timed out while #{phase}")
+      elsif error.is_a?(Faraday::Error)
         message = error.is_a?(Faraday::TimeoutError) ? "Request timed out" : "Connection failed"
         Fizzy::NetworkError.new("#{message} sending the upload to #{Security.origin(url)}")
       else
         # Anything else the transport raised: named by class alone, and not
         # resent.
         Fizzy::APIError.new("The upload to #{Security.origin(url)} failed (#{error.class})")
+      end
+    end
+
+    # The phase a Net::HTTP timeout lapsed in, from the exception
+    # faraday-net_http wrapped (Net::OpenTimeout as ConnectionFailed, the
+    # rest as TimeoutError), or nil when it was not one. A read timeout is
+    # always the wait for the answer: once its status has come,
+    # {StorageAnswered} keeps it.
+    def storage_timeout_phase(error)
+      case error.is_a?(Faraday::Error) && error.wrapped_exception
+      when Net::OpenTimeout then "connecting to the storage service"
+      when Net::WriteTimeout then "sending the file"
+      when Net::ReadTimeout then "waiting for the storage service to answer"
       end
     end
 

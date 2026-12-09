@@ -38,7 +38,16 @@ SaaS, the Disk service on the API's own origin when self-hosted. That PUT carrie
 credential of the client's, none of ctx's request-option headers, and no hook fires for
 it; it never goes through `WithTransport`, `WithHTTPClient` or an executor, and follows
 no redirect. It is resent from the first byte on a network error or a 429, 502, 503 or
-504, under the client's retry settings. The URL is a credential until it expires (when is
+504, under the client's retry settings. It is bounded wherever no bytes move, never as a
+whole, so a large file on a slow link still goes: 40 seconds to have a connection (dial,
+TLS handshake and a proxy's `CONNECT` as one budget, under whatever dialer your process
+installed on `http.DefaultTransport`), and two minutes in which no byte of the file is
+taken, the storage service doesn't answer once the file is sent, or its answer delivers no
+byte. The storage transport is a clone of `http.DefaultTransport` as your process has it,
+less compression, so a tighter bound you set there (its dial and TLS timeouts, a
+`ResponseHeaderTimeout`) applies to the PUT too. A stall, or any of those bounds lapsing, is a retryable `CodeNetwork` error naming the phase (its cause a
+`net.Error` with `Timeout()` true), resent like any network error; `WithTimeout` bounds
+API requests, not this PUT. The URL is a credential until it expires (when is
 the server's setting), so errors and logs name only its origin; a 403, 404 or 422 from storage carries a hint. A failed
 upload leaves an unattached blob, which Active Storage purges on its own: start a new
 upload.

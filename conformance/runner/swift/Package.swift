@@ -35,6 +35,9 @@ let package = Package(
             name: "ConformanceRunner",
             dependencies: [
                 .product(name: "Fizzy", package: "Fizzy"),
+                // Named for its SPI import (the storage stall seam); Fizzy
+                // re-exports the rest of it.
+                .product(name: "FizzySDKCore", package: "Fizzy"),
                 "ConformanceSupport",
             ],
             path: "Sources/ConformanceRunner",

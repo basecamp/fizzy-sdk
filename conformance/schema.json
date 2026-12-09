@@ -69,6 +69,11 @@
             "type": "integer",
             "minimum": 0,
             "description": "Override the client-wide retry cap as a TOTAL attempt count. 0 means no retries — exactly one attempt — and is the value this key exists for. Go, Ruby, Kotlin and Rust take it as their numeric cap. TypeScript and Swift expose no numeric cap, only enableRetry, so a cap of 0 OR 1 maps to enableRetry: false and anything above to enableRetry: true; a cap above 1 pins an exact attempt count only in the numeric SDKs. Negative values are rejected here rather than left to the constructors."
+          },
+          "storageStallTimeoutMs": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Shorten the storage hop's stall bound (README \"Uploads\": two minutes by default, the time an upload's PUT may go with no bytes moving before it fails as a retryable network error) to this many milliseconds, so a case can hold a PUT open past it without waiting minutes. Each runner sets it through its SDK's private test seam, never public configuration: Go the fizzyconformance-tagged SetStorageStallTimeoutForConformance, and each other SDK the seam its runner names beside its mapping. It shortens only the stall bound; connect and TLS bounds are unchanged."
           }
         }
       },
