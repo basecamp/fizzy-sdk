@@ -39,7 +39,18 @@ engine of your own, opt in with `FizzyClient { storageEngine = ... }`; that
 engine must add no credential and follow no redirect itself. The PUT is resent
 from the first byte on a network error or 429, 502, 503 or 504 under the
 client's retry settings, and every attempt sends exactly the number of bytes
-hashed before the create. The storage service checks them against the
+hashed before the create. It is bounded wherever no bytes move, never as a
+whole, so a large file on a slow link still goes: 30 seconds to connect, 40 for
+everything before the first byte of the file is taken (the connect, a proxy's
+`CONNECT` and the TLS handshake together, which Ktor doesn't time apart), and
+two minutes in which the engine takes no byte of the file or the storage
+service doesn't answer once it is sent. A stall, or the connect timing out, is
+a retryable `FizzyException.Network` naming the phase, resent like any network
+error; the client's `timeout` bounds API requests, not this PUT. Time spent
+reading your source or in `onProgress` doesn't count, and once the answer's
+status has come it stands. The engine sees progress through its buffers, which
+hold a few megabytes, so a transfer that stays slower than about 30 KB/s can
+read as stalled. The storage service checks them against the
 Content-Length and Content-MD5 the create signed, so a file changed since its
 hash is refused there (a 422 from Disk, with a hint; a 400 from S3), not stored
 as other bytes. A

@@ -10,6 +10,7 @@ import io.ktor.client.*
 import io.ktor.client.engine.*
 import io.ktor.client.plugins.HttpRedirect
 import io.ktor.client.plugins.HttpTimeout
+import io.ktor.client.plugins.HttpTimeoutConfig
 import io.ktor.client.plugins.pluginOrNull
 import io.ktor.http.*
 import kotlin.jvm.JvmOverloads
@@ -371,17 +372,28 @@ class FizzyClient internal constructor(
     }
 
     /**
-     * Connect and socket timeouts from the configured timeout, and no
-     * whole-request budget: a large file takes as long as it takes to send,
-     * while a stalled connection still fails.
+     * The storage hop's bounds: these constants, shortened only by a test or
+     * the conformance runner (testing.setStorageStallTimeoutForConformance).
+     */
+    internal var storageBounds: StorageBounds = StorageBounds()
+
+    /**
+     * The dial bounded by [STORAGE_CONNECT_TIMEOUT], whatever the API's
+     * timeout, and no other timeout of the engine's: no whole-request budget,
+     * so a large file takes as long as it takes to send, and no socket
+     * timeout, which CIO runs as a read-idle timer for the whole upload (no
+     * byte comes back until the file is sent), so it capped every upload. A
+     * stalled connection still fails, on the PUT's [StallWatchdog].
+     * HttpTimeout stays installed with no request timeout: that is what turns
+     * off CIO's own 15 s one.
      */
     private fun HttpClientConfig<*>.configureStorageClient() {
         expectSuccess = false
         followRedirects = false
         useDefaultTransformers = false
         install(HttpTimeout) {
-            connectTimeoutMillis = config.timeout.inWholeMilliseconds
-            socketTimeoutMillis = config.timeout.inWholeMilliseconds
+            connectTimeoutMillis = STORAGE_CONNECT_TIMEOUT.inWholeMilliseconds
+            socketTimeoutMillis = HttpTimeoutConfig.INFINITE_TIMEOUT_MS
         }
     }
 
