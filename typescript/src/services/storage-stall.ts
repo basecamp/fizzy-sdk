@@ -316,11 +316,17 @@ export function platformDispatcher(): FetchDispatcher | undefined {
   void globalThis.Headers;
   const major = Number.parseInt(undici, 10);
   const key = Symbol.for(major >= 8 ? "undici.globalDispatcher.2" : "undici.globalDispatcher.1");
-  const found = (globalThis as Record<symbol, unknown>)[key] as (Partial<FetchDispatcher> & { isMockActive?: unknown }) | undefined;
+  const slots = globalThis as Record<symbol, { isMockActive?: unknown } | undefined>;
   // An undici MockAgent installed as the global dispatcher (an app's tests)
   // matches the request's body as it was given: wrapped, it would see the
-  // watched stream instead. Such a PUT goes unwatched, as it did before.
-  if (found?.isMockActive === true) return undefined;
+  // watched stream instead. Such a PUT goes unwatched, as it did before. An
+  // npm undici of another major than Node's installs its MockAgent in its own
+  // slot and a compatibility wrapper, which hides the flag, in the other, so
+  // both slots are read.
+  for (const slot of ["undici.globalDispatcher.1", "undici.globalDispatcher.2"]) {
+    if (slots[Symbol.for(slot)]?.isMockActive === true) return undefined;
+  }
+  const found = slots[key] as Partial<FetchDispatcher> | undefined;
   return typeof found?.dispatch === "function" ? (found as FetchDispatcher) : undefined;
 }
 

@@ -607,6 +607,19 @@ describe("the storage hop's bounds", () => {
       Object.defineProperty(globalThis, key, descriptor);
     }
     expect(platformDispatcher()).toBe(real);
+
+    // An npm undici of another major installs its MockAgent in its own slot,
+    // leaving Node's slot a wrapper that hides the flag.
+    const other = Symbol.for(Number.parseInt(process.versions.undici!, 10) >= 8 ? "undici.globalDispatcher.1" : "undici.globalDispatcher.2");
+    const otherDescriptor = Object.getOwnPropertyDescriptor(globalThis, other);
+    Object.defineProperty(globalThis, other, otherDescriptor ? { ...otherDescriptor, value: mock } : { value: mock, configurable: true, writable: true });
+    try {
+      expect(platformDispatcher()).toBeUndefined();
+    } finally {
+      if (otherDescriptor) Object.defineProperty(globalThis, other, otherDescriptor);
+      else delete (globalThis as Record<symbol, unknown>)[other];
+    }
+    expect(platformDispatcher()).toBe(real);
   });
 
   it("finds the dispatcher in a fresh process that has not used fetch yet", async () => {
