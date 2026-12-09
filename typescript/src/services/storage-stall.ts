@@ -326,7 +326,6 @@ export function storageRoute(fetch: unknown): { dispatcher?: FetchDispatcher } |
   const versions = process?.versions;
   const undici = versions?.undici;
   if (typeof undici !== "string" || versions?.bun !== undefined || "Deno" in globalThis) return undefined;
-  if (!isNodeFetch(fetch)) return {};
   // Node's fetch global is a stub that loads undici only when called, so a
   // process whose API calls went through an app's own transport hasn't loaded
   // it yet. Its interface globals (Headers, Request) load undici, which
@@ -336,12 +335,15 @@ export function storageRoute(fetch: unknown): { dispatcher?: FetchDispatcher } |
   // from undici 8 (Node 26).
   const key = Symbol.for(Number.parseInt(undici, 10) >= 8 ? "undici.globalDispatcher.2" : "undici.globalDispatcher.1");
   const found = (globalThis as Record<symbol, (Partial<FetchDispatcher> & { isMockActive?: unknown }) | undefined>)[key];
-  // Node's fetch hands a MockAgent the request's source (the bytes) only
-  // when the dispatcher it is given says isMockActive; wrapped, the mock
-  // would see a stream. An npm undici of another major leaves a wrapper here
-  // that hides the flag, and there Node's fetch hands the mock a stream
-  // whether or not the SDK wraps it.
+  // A fetch hands a MockAgent the request's source (the bytes) only when the
+  // dispatcher it uses says isMockActive; wrapped, or with the body chunked to
+  // time its reads, the mock would see a stream. So an active mock here goes
+  // unwatched whichever fetch reaches it (Node's own, or an app's wrapper of
+  // it). An npm undici of another major leaves a wrapper here that hides the
+  // flag, and there Node's fetch hands the mock a stream whether or not the
+  // SDK wraps it.
   if (found?.isMockActive === true) return undefined;
+  if (!isNodeFetch(fetch)) return {};
   return typeof found?.dispatch === "function" ? { dispatcher: found as FetchDispatcher } : {};
 }
 

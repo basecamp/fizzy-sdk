@@ -594,6 +594,8 @@ describe("the storage hop's bounds", () => {
     Object.defineProperty(globalThis, key, { ...descriptor, value: mock });
     try {
       expect(storageRoute(globalThis.fetch)).toBeUndefined();
+      // An app's wrapper of Node's fetch reaches the same mock.
+      expect(storageRoute((input: RequestInfo | URL, init?: RequestInit) => fetch(input, init))).toBeUndefined();
       const store = await storage((req, res) => {
         req.resume();
         req.on("end", () => res.writeHead(204).end());

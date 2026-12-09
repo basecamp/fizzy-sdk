@@ -54,7 +54,8 @@ the global `fetch` is Node's own. Where you've replaced it (your own `fetch`, an
 undici's, an interceptor such as MSW), the SDK calls yours with no dispatcher of its
 own and times the reads of the body it hands over instead, which run a chunk or two
 ahead of the socket; the connect bound is then your fetch's. Under an undici
-`MockAgent` the PUT goes unwatched, so the mock's body matchers see the bytes. In a
+`MockAgent` in the dispatcher slot Node's fetch reads, whichever `fetch` reaches it, the PUT
+goes unwatched, so the mock's body matchers see the bytes. In a
 browser, Bun or Deno the PUT runs on the platform's own bounds only. Cancel it with the
 call's `signal`.
 
