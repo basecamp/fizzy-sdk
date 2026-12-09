@@ -38,6 +38,11 @@ func newBlackHole(t *testing.T, serve func(net.Conn)) *blackHole {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return newBlackHoleOn(t, ln, serve)
+}
+
+func newBlackHoleOn(t *testing.T, ln net.Listener, serve func(net.Conn)) *blackHole {
+	t.Helper()
 	b := &blackHole{ln: ln}
 	go func() {
 		for {
@@ -341,20 +346,21 @@ func TestUploadStorageWhoseAnswerBodyDribblesIsReadWhole(t *testing.T) {
 // TestUploadSlowButProgressingStorageSucceeds is what separates the stall
 // bound from a cap on the whole transfer: storage reads the body in bursts
 // with a pause after each, never as long as the bound, so the PUT takes
-// several bounds in all. The bursts are larger than the kernel can buffer
-// between the transport and storage (4 MiB is the most macOS or Linux grows a
-// loopback socket's buffers to by default), so once the transport has written
-// the last byte, storage has at most a pause or two of reading left: the wait
-// for the answer stays under the bound too.
+// several bounds in all. Storage's receive buffer is fixed small (on Linux an
+// autotuned one can grow to tcp_rmem's max, 32 MiB on some hosts), so what is
+// in flight between the transport and storage is about the sender's buffer
+// (tcp_wmem's or macOS's 4 MiB at most), under one burst: once the transport
+// has written the last byte, storage has at most one pause of reading left,
+// and the wait for the answer stays under the bound too.
 func TestUploadSlowButProgressingStorageSucceeds(t *testing.T) {
 	const (
 		stall  = 500 * time.Millisecond
-		burst  = 4 << 20
+		burst  = 8 << 20
 		pause  = 150 * time.Millisecond
-		bursts = 12
+		bursts = 10
 	)
 	var took atomic.Int64
-	storage := newBlackHole(t, func(conn net.Conn) {
+	storage := newBlackHoleOn(t, smallWindowListener(t, 256<<10), func(conn net.Conn) {
 		req, err := http.ReadRequest(bufio.NewReader(conn))
 		if err != nil {
 			return

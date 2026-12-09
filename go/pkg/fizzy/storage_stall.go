@@ -113,6 +113,14 @@ func (w *stallWatchdog) enter(phase storagePhase) {
 	if phase > w.phase {
 		w.phase = phase
 		w.last = time.Now()
+		// A source read still under way (net/http writing on after an early
+		// answer) no longer holds the clock: the answer is what's awaited.
+		if phase >= phaseReceiving && !w.pausedAt.IsZero() {
+			w.pausedAt = time.Time{}
+			if !w.stopped {
+				w.timer.Reset(w.limit)
+			}
+		}
 	}
 }
 
