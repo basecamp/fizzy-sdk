@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
 module Fizzy
-  VERSION = "0.4.0"
+  VERSION = "0.4.1"
   API_VERSION = "2026-03-01"
 end
