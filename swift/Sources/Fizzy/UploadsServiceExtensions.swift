@@ -763,11 +763,17 @@ extension UploadsService {
             // arrival; another transport is timed from the handover, re-armed
             // by its reads of a streamed body.
             let own = transport as? StorageTransport
-            let streamed = total > 0 && { if case .data = body.kind { false } else { true } }()
+            // Where the SDK's own session can't tell its task delegate the
+            // answer apart from the task's end (corelibs), it is timed as an
+            // app's transport is, by its reads of the body; an in-memory body
+            // then goes as a stream too, so those reads re-arm the clock.
+            let delegated = own?.delegatesAnswer == true
+            let streamsData = own != nil && !delegated
+            let streamed = total > 0 && { if case .data = body.kind { streamsData } else { true } }()
             let watchdog = StorageWatchdog(
                 limit: stallLimit, connectLimit: total > 0 ? StorageBounds.connect : nil, expected: total,
-                observesSends: own != nil,
-                phase: own != nil ? .connecting : (streamed ? .sending : .awaiting))
+                observesSends: delegated,
+                phase: delegated ? .connecting : (streamed ? .sending : .awaiting))
             defer { watchdog.stop() }
             let exact: @Sendable (InputStream) -> InputStream = { source in
                 ExactLengthInputStream(source: source, length: total, failure: failure, watchdog: watchdog)
@@ -776,6 +782,9 @@ extension UploadsService {
                 request.httpBody = Data()
             } else {
                 switch body.kind {
+                case .data(let data) where streamsData:
+                    request.httpBodyStream = exact(InputStream(data: data))
+                    reopen = { exact(InputStream(data: data)) }
                 case .data(let data):
                     request.httpBody = data
                 case .file(let url):
@@ -798,13 +807,21 @@ extension UploadsService {
             let response: URLResponse
             do {
                 if let own {
-                    var onSent: (@Sendable (Int64) -> Void)?
-                    if let reporter {
-                        // URLSession can deliver a send's last progress after
-                        // its answer: one from an earlier attempt is dropped.
-                        onSent = { bytes in reporter.sent(bytes, attempt: attempt) }
+                    // URLSession can deliver a send's last progress after its
+                    // answer: one from an earlier attempt is dropped.
+                    let onSent: (@Sendable (Int64) -> Void)?
+                    if let reporter { onSent = { bytes in reporter.sent(bytes, attempt: attempt) } } else { onSent = nil }
+                    if delegated {
+                        (data, response) = try await own.sendWatched(request, watchdog: watchdog, onSent: onSent, reopen: reopen)
+                    } else {
+                        // A fresh body stream is made with the clock stopped,
+                        // as `WatchedStorageDelegate` makes one.
+                        let reopen = reopen.map { reopen in { @Sendable in watchdog.excluding(reopen) } }
+                        let sending = request
+                        (data, response) = try await sendWatched(watchdog: watchdog) {
+                            try await own.send(sending, onSent: onSent, reopen: reopen)
+                        }
                     }
-                    (data, response) = try await own.sendWatched(request, watchdog: watchdog, onSent: onSent, reopen: reopen)
                 } else {
                     (data, response) = try await sendWatched(request, over: transport, watchdog: watchdog)
                 }

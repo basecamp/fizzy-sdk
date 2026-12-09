@@ -255,13 +255,23 @@ final class StorageWatchdog: @unchecked Sendable {
 func sendWatched(
     _ request: URLRequest, over transport: any Transport, watchdog: StorageWatchdog
 ) async throws -> (Data, URLResponse) {
+    try await sendWatched(watchdog: watchdog) { try await transport.data(for: request) }
+}
+
+/// Runs `send` raced against `watchdog`, as `sendWatched(_:over:watchdog:)`
+/// does: for any send whose answer and end the SDK can't see apart, which
+/// includes its own storage session where its task delegate doesn't hear
+/// them (`StorageTransport.delegatesAnswer`).
+func sendWatched(
+    watchdog: StorageWatchdog, _ send: @escaping @Sendable () async throws -> (Data, URLResponse)
+) async throws -> (Data, URLResponse) {
     let race = StorageRace()
     return try await withTaskCancellationHandler {
         try await withCheckedThrowingContinuation { continuation in
             guard race.begin(continuation) else { return }
             let work = Task {
                 do {
-                    race.finish(.success(try await transport.data(for: request)))
+                    race.finish(.success(try await send()))
                 } catch {
                     race.finish(.failure(error))
                 }
@@ -340,8 +350,9 @@ extension StorageTransport {
         // A data task with a delegate and no completion handler, so the
         // answer's arrival and its body are separate events: the async
         // `data(for:delegate:)` hands back nothing until the body is read.
-        // The delegate is set before the task resumes, which corelibs
-        // honours too.
+        // Only where the task's delegate hears them (`delegatesAnswer`):
+        // corelibs routes the answer and the task's end to the session's
+        // delegate, so there the upload races `send` instead.
         let delegate = WatchedStorageDelegate(watchdog: watchdog, onSent: onSent, reopen: reopen)
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in

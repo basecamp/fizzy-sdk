@@ -388,6 +388,10 @@ struct StorageStallTests {
         #expect(server.requests.count == 1)
     }
 
+    // corelibs' session can't hear the answer apart from the task's end
+    // (StorageTransport.delegatesAnswer): there a stalled answer body is a
+    // stall, a departure README "Uploads" names.
+    #if !canImport(FoundationNetworking)
     @Test("a stall in the answer's body, once its status has come, leaves the status standing")
     func answerBodyStallKeepsTheStatus() async throws {
         let server = try RawServer { connection, _, server in
@@ -402,6 +406,79 @@ struct StorageStallTests {
         let start = Date()
         _ = try await client.uploads.upload(accountId: "1", .data(Self.bytes(12)), filename: "a.bin")
         #expect(Date().timeIntervalSince(start) < 2.5)
+    }
+    #endif
+
+    // MARK: The SDK's own session timed by its body reads, as on corelibs
+
+    /// The SDK's storage session as Linux drives it: its task delegate
+    /// doesn't hear the answer, so the upload races the send and times it by
+    /// the body's reads. Built on Apple platforms too, so the path runs here.
+    static func readTimedStorage() -> StorageTransport {
+        StorageTransport(
+            session: URLSession(configuration: storageConfiguration(from: .ephemeral)), owned: true,
+            delegatesAnswer: false)
+    }
+
+    @Test("read-timed: a slow but progressing in-memory upload longer than the stall bound succeeds")
+    func readTimedSlowTransferSucceeds() async throws {
+        try await Self.slowTransfer(storage: Self.readTimedStorage())
+    }
+
+    @Test("read-timed: a storage host that never answers fails within the stall bound, naming the wait")
+    func readTimedNeverAnswers() async throws {
+        let server = try RawServer { connection, _, server in
+            _ = RawServer.take(connection, server)
+            RawServer.hold(server)
+        }
+        defer { server.stop() }
+        let client = Self.client(server.origin + Self.secretPath, stall: 0.5, storage: Self.readTimedStorage())
+        let start = Date()
+        do {
+            _ = try await client.uploads.upload(accountId: "1", .data(Self.bytes(12)), filename: "a.bin")
+            Issue.record("a PUT nobody answers should fail")
+        } catch {
+            Self.expectTimeout(error, naming: "while waiting for the storage service to answer")
+        }
+        #expect(Date().timeIntervalSince(start) < 5)
+        #expect(server.requests.count == 1)
+    }
+
+    @Test("read-timed: a storage host that never reads an in-memory body fails while sending")
+    func readTimedNeverReads() async throws {
+        let server = try RawServer(receiveBuffer: 16 * 1024) { connection, _, server in
+            if let (head, _) = RawServer.readHead(connection) { server.record(head) }
+            RawServer.hold(server)
+        }
+        defer { server.stop() }
+        let client = Self.client(server.origin + Self.secretPath, stall: 0.5, storage: Self.readTimedStorage())
+        let start = Date()
+        do {
+            _ = try await client.uploads.upload(accountId: "1", .data(Self.bytes(16 << 20)), filename: "a.bin")
+            Issue.record("a PUT whose body is never taken should fail")
+        } catch {
+            Self.expectTimeout(error, naming: "while sending the file")
+        }
+        #expect(Date().timeIntervalSince(start) < 5)
+    }
+
+    @Test("read-timed: the caller's cancellation is a cancellation, not a stall")
+    func readTimedCallerCancellation() async throws {
+        let server = try RawServer { connection, _, server in
+            _ = RawServer.take(connection, server)
+            RawServer.hold(server)
+        }
+        defer { server.stop() }
+        let client = Self.client(server.origin + Self.secretPath, stall: 5, storage: Self.readTimedStorage())
+        let task = Task { try await client.uploads.upload(accountId: "1", .data(Self.bytes(12)), filename: "a.bin") }
+        try await Task.sleep(nanoseconds: 300_000_000)
+        task.cancel()
+        do {
+            _ = try await task.value
+            Issue.record("a cancelled upload should throw")
+        } catch {
+            #expect(error is CancellationError, "\(error)")
+        }
     }
 
     #if os(macOS)

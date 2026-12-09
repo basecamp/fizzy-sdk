@@ -85,11 +85,25 @@ package final class StorageTransport: Transport, @unchecked Sendable {
 
     package let session: URLSession
     private let owned: Bool
+    /// Whether a task delegate of this session hears the answer's arrival and
+    /// the task's end, which the upload's watchdog needs to time each phase
+    /// apart. Not on swift-corelibs-foundation, which routes those to the
+    /// session's delegate whatever the task's: there the upload is timed as
+    /// an app's transport is, by its reads of the body (README "Uploads").
+    package let delegatesAnswer: Bool
+
+    #if canImport(FoundationNetworking)
+    static let platformDelegatesAnswer = false
+    #else
+    static let platformDelegatesAnswer = true
+    #endif
 
     /// `owned`: invalidate the session when this transport goes.
-    init(session: URLSession, owned: Bool) {
+    /// `delegatesAnswer` is the platform's, set otherwise only by tests.
+    init(session: URLSession, owned: Bool, delegatesAnswer: Bool = StorageTransport.platformDelegatesAnswer) {
         self.session = session
         self.owned = owned
+        self.delegatesAnswer = delegatesAnswer
     }
 
     deinit {
