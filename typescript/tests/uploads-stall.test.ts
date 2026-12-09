@@ -585,6 +585,30 @@ describe("the storage hop's bounds", () => {
     }
   });
 
+  it("leaves an undici MockAgent installed as the global dispatcher unwrapped", async () => {
+    // An app's tests match a mocked PUT by its body: wrapped, the mock would
+    // see the watched stream rather than the bytes the app gave.
+    const real = platformDispatcher();
+    expect(real).toBeDefined();
+    const key = Symbol.for(Number.parseInt(process.versions.undici!, 10) >= 8 ? "undici.globalDispatcher.2" : "undici.globalDispatcher.1");
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, key)!;
+    const mock = { isMockActive: true, dispatch: (options: unknown, handler: object) => real!.dispatch(options, handler) };
+    Object.defineProperty(globalThis, key, { ...descriptor, value: mock });
+    try {
+      expect(platformDispatcher()).toBeUndefined();
+      const store = await storage((req, res) => {
+        req.resume();
+        req.on("end", () => res.writeHead(204).end());
+      });
+      const { service } = await hop(() => store.url, TEXT);
+      const file = await service(300, { enableRetry: false }).upload(TEXT, { filename: "big.bin" });
+      expect(file.signedId).toBe("signed-123");
+    } finally {
+      Object.defineProperty(globalThis, key, descriptor);
+    }
+    expect(platformDispatcher()).toBe(real);
+  });
+
   it("finds the dispatcher in a fresh process that has not used fetch yet", async () => {
     // Node's fetch global is a stub that loads undici only when called; an
     // app whose API calls go through its own transport reaches the first

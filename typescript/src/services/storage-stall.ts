@@ -301,8 +301,8 @@ export interface FetchDispatcher {
  * The dispatcher Node's fetch would use for a request given none: undici's
  * global one, which Node installs when fetch loads (the symbol is
  * undici.globalDispatcher.1 through undici 7, Node 24, and .2 from undici 8,
- * Node 26). Undefined outside Node (a browser, Bun, Deno) or where it isn't
- * found: the hop then goes without one.
+ * Node 26). Undefined outside Node (a browser, Bun, Deno), where it isn't
+ * found, or where it is an undici MockAgent: the hop then goes without one.
  */
 export function platformDispatcher(): FetchDispatcher | undefined {
   const process = (globalThis as { process?: { versions?: Record<string, string | undefined> } }).process;
@@ -316,7 +316,11 @@ export function platformDispatcher(): FetchDispatcher | undefined {
   void globalThis.Headers;
   const major = Number.parseInt(undici, 10);
   const key = Symbol.for(major >= 8 ? "undici.globalDispatcher.2" : "undici.globalDispatcher.1");
-  const found = (globalThis as Record<symbol, unknown>)[key] as Partial<FetchDispatcher> | undefined;
+  const found = (globalThis as Record<symbol, unknown>)[key] as (Partial<FetchDispatcher> & { isMockActive?: unknown }) | undefined;
+  // An undici MockAgent installed as the global dispatcher (an app's tests)
+  // matches the request's body as it was given: wrapped, it would see the
+  // watched stream instead. Such a PUT goes unwatched, as it did before.
+  if (found?.isMockActive === true) return undefined;
   return typeof found?.dispatch === "function" ? (found as FetchDispatcher) : undefined;
 }
 
