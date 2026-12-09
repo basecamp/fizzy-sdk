@@ -195,6 +195,9 @@ struct ConfigOverrides: Decodable, Sendable {
     /// Hosts allowed plain HTTP, passed through
     /// `FizzyConfig.developmentHTTPHosts`.
     let developmentHttpHosts: [String]?
+    /// Shortens the storage hop's stall bound (two minutes by default) to this
+    /// many milliseconds, through the SDK's SPI seam; see `Runner.run`.
+    let storageStallTimeoutMs: Int?
 }
 
 struct MockResponse: Decodable, Sendable {

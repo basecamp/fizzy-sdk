@@ -1,5 +1,8 @@
 import ConformanceSupport
 import Fizzy
+// The storage stall bound's seam (`setStorageStallTimeoutForConformance`):
+// SPI, so only a module that names it, as this runner does, sees it.
+@_spi(FizzyConformance) import FizzySDKCore
 import Foundation
 
 private let testToken = "test-token"
@@ -171,6 +174,20 @@ struct Runner {
                 ),
                 transport: transport
             )
+            // configOverrides.storageStallTimeoutMs: the SDK's stall bound is a
+            // constant, not configuration, so the runner shortens it through
+            // the SDK's SPI seam, `@_spi(FizzyConformance)
+            // FizzyClient.setStorageStallTimeoutForConformance(_:)`. The PUT
+            // rides this ScriptedTransport (its `storageTransport` is itself),
+            // a transport of the app's own to the SDK, so the bound times its
+            // `data(for:)` from the handover and cancels it when it lapses: a
+            // mock's `delay` is a cancellable Task.sleep, so an abandoned slot
+            // (consumed when the request arrived) ends there and serves
+            // nothing, and the resend draws the next mock at once.
+            if let ms = tc.configOverrides?.storageStallTimeoutMs {
+                guard ms > 0 else { return .fail("configOverrides.storageStallTimeoutMs must be positive, got \(ms)") }
+                client.setStorageStallTimeoutForConformance(TimeInterval(ms) / 1000)
+            }
 
             do {
                 dispatch = try await dispatchOperation(tc, client)
