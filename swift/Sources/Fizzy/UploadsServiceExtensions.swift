@@ -1095,7 +1095,9 @@ final class ExactLengthInputStream: InputStream, @unchecked Sendable {
 
     override func open() {
         guard status == .notOpen else { return }
-        source.open()
+        // Opening the source (a file on a network mount, say) is the
+        // source's time, not the network's: the watchdog's clock stops for it.
+        if let watchdog { watchdog.excluding { source.open() } } else { source.open() }
         status = .open
     }
 

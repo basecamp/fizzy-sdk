@@ -366,6 +366,28 @@ struct StorageStallTests {
         #expect(server.requests.count == 1)
     }
 
+    @Test("time spent opening the caller's source is not counted")
+    func slowOpenIsNotAStall() async throws {
+        let size = 64 * 1024
+        let server = try RawServer { connection, _, server in
+            guard RawServer.take(connection, server) else { return }
+            RawServer.send(connection, "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        }
+        defer { server.stop() }
+        let client = Self.client(server.origin + Self.secretPath, stall: 0.4)
+        let data = Self.bytes(size)
+        let opens = Locked(0)
+        // A file on a network mount: every open() takes over twice the bound.
+        _ = try await client.uploads.upload(
+            accountId: "1",
+            .stream(length: Int64(size), open: { SlowInputStream(data, opening: 1, counting: opens) }),
+            filename: "a.bin")
+        // The hash's and the PUT's, the second on the watchdog's clock had
+        // it not been stopped.
+        #expect(opens.get() == 2)
+        #expect(server.requests.count == 1)
+    }
+
     @Test("a stall in the answer's body, once its status has come, leaves the status standing")
     func answerBodyStallKeepsTheStatus() async throws {
         let server = try RawServer { connection, _, server in
@@ -530,6 +552,28 @@ struct StorageStallTests {
         }
     }
 
+    @Test("making a fresh body stream for a resend stops the clock, which runs again after")
+    func reopenIsNotAStall() async throws {
+        let fired = Locked<StorageWatchdog.Phase?>(nil)
+        let watchdog = StorageWatchdog(limit: 0.3, connectLimit: nil, expected: 10, observesSends: true, phase: .sending)
+        let delegate = WatchedStorageDelegate(watchdog: watchdog, onSent: nil, reopen: {
+            // A stat and an open on a network mount, over twice the bound.
+            Thread.sleep(forTimeInterval: 0.7)
+            return InputStream(data: Data())
+        })
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        let task = session.dataTask(with: try #require(URL(string: "http://127.0.0.1:9/")))
+        watchdog.start { fired.set($0) }
+        let handed = Locked(false)
+        delegate.urlSession(session, task: task, needNewBodyStream: { stream in handed.set(stream != nil) })
+        #expect(handed.get())
+        #expect(fired.get() == nil, "the reopen was the source's time")
+        // Paused, not disabled: it still lapses a bound later.
+        try await Task.sleep(nanoseconds: 700_000_000)
+        #expect(fired.get() == .sending)
+    }
+
     @Test("a PUT cancelled before it begins cancels its task rather than leave it suspended")
     func cancelledBeforeBeginCancelsTask() async throws {
         let watchdog = StorageWatchdog(limit: 60, connectLimit: nil, expected: 0, observesSends: true, phase: .connecting)
@@ -578,13 +622,15 @@ final class HungTransport: Transport, @unchecked Sendable {
     var storageTransport: any Transport { self }
 }
 
-/// A source that blocks once, for `seconds`, after `stallAfter` bytes: a
-/// slow disk or pipe, which the stall bound must not count.
+/// A source that blocks once, for `seconds`, after `stallAfter` bytes (a
+/// slow disk or pipe), or on every open: time the stall bound must not count.
 final class SlowInputStream: InputStream, @unchecked Sendable {
     private let data: Data
     private let stallAfter: Int
     private let seconds: TimeInterval
     private let stalls: Locked<Int>?
+    private let opening: TimeInterval
+    private let opens: Locked<Int>?
     private var offset = 0
     private var stalled = false
     private var status: Stream.Status = .notOpen
@@ -594,10 +640,28 @@ final class SlowInputStream: InputStream, @unchecked Sendable {
         self.stallAfter = stallAfter
         self.seconds = seconds
         self.stalls = stalls
+        self.opening = 0
+        self.opens = nil
         super.init(data: Data())
     }
 
-    override func open() { status = .open }
+    /// A source whose every `open()` blocks for `seconds`, then reads at
+    /// once: a file on a slow network mount.
+    init(_ data: Data, opening seconds: TimeInterval, counting opens: Locked<Int>) {
+        self.data = data
+        self.stallAfter = data.count
+        self.seconds = 0
+        self.stalls = nil
+        self.opening = seconds
+        self.opens = opens
+        super.init(data: Data())
+    }
+
+    override func open() {
+        opens.map { $0.set($0.get() + 1) }
+        if opening > 0 { Thread.sleep(forTimeInterval: opening) }
+        status = .open
+    }
     override func close() { status = .closed }
     override var streamStatus: Stream.Status { status }
     override var hasBytesAvailable: Bool { status == .open && offset < data.count }

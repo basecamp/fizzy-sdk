@@ -333,7 +333,7 @@ or its answer delivers no byte. A stall, or any of those bounds lapsing, is a
 retryable `FizzyError.network` naming the phase (its cause a
 `URLError(.timedOut)`, never a `CancellationError`), resent like any network
 error; a stall in the answer's body once its status has come leaves the status
-standing, and time spent reading your source is not counted.
+standing, and time spent opening or reading your source is not counted.
 `FizzyConfig.timeoutInterval` bounds API requests, not this PUT. A
 `storageTransport` of your own reports no progress to the SDK, so its PUT is
 timed from the handover (or its last read of a streamed body) to its answer,

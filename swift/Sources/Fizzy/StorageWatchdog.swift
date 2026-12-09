@@ -53,6 +53,11 @@ final class StorageWatchdog: @unchecked Sendable {
     private var phase: Phase
     private var last: UInt64 = DispatchTime.now().uptimeNanoseconds
     private var pausedAt: UInt64?
+    /// Source calls under way (a read, an open, a reopen): the clock runs
+    /// again when the last of them ends.
+    private var pauses = 0
+    /// Whether one of them handed bytes over while others were still out.
+    private var yieldedWhilePaused = false
     /// The attempt's one timer, moved on progress rather than added to, and
     /// cancelled when the watchdog stops: a fast stream of source reads
     /// never leaves deadlines queued behind it.
@@ -142,21 +147,30 @@ final class StorageWatchdog: @unchecked Sendable {
         lock.withLock { advance(to: .receiving) }
     }
 
-    /// Stops the clock while the caller's source is read. Once the answer
-    /// has arrived the body no longer holds the attempt up, so a read then
-    /// pauses nothing.
+    /// Stops the clock while the caller's source is read, opened, or
+    /// reopened for a resend. Once the answer has arrived the body no longer
+    /// holds the attempt up, so a call then pauses nothing. Calls may
+    /// overlap; the clock stays stopped until the last one resumes it.
     func pause() {
         lock.withLock {
-            if phase < .receiving { pausedAt = DispatchTime.now().uptimeNanoseconds }
+            pauses += 1
+            if pauses == 1, phase < .receiving { pausedAt = DispatchTime.now().uptimeNanoseconds }
         }
     }
 
-    /// Restarts the clock after a source read: from now when it yielded
+    /// Restarts the clock after a source call: from now when it yielded
     /// bytes (the transport has just taken them), else from where it stood,
     /// less the time spent in the source.
     func resume(yielded: Bool) {
         lock.withLock {
             let now = DispatchTime.now().uptimeNanoseconds
+            pauses = max(pauses - 1, 0)
+            if pauses > 0 {
+                if yielded { yieldedWhilePaused = true }
+                return
+            }
+            let yielded = yielded || yieldedWhilePaused
+            yieldedWhilePaused = false
             guard let paused = pausedAt else {
                 if yielded { last = now }
                 return
@@ -165,6 +179,14 @@ final class StorageWatchdog: @unchecked Sendable {
             pausedAt = nil
             if armed, !stopped { schedule(after: remaining(now: now)) }
         }
+    }
+
+    /// Runs `body`, a call into the caller's source that hands over no
+    /// bytes (opening it, or making a fresh one), with the clock stopped.
+    func excluding<T>(_ body: () throws -> T) rethrows -> T {
+        pause()
+        defer { resume(yielded: false) }
+        return try body()
     }
 
     // MARK: Called with `lock` held
@@ -457,7 +479,9 @@ final class WatchedStorageDelegate: NSObject, URLSessionDataDelegate, @unchecked
         task: URLSessionTask,
         needNewBodyStream completionHandler: @escaping @Sendable (InputStream?) -> Void
     ) {
-        completionHandler(reopen?())
+        // Making a fresh stream (a stat, an open, the caller's opener) is
+        // the source's time, not the network's: the clock stops for it.
+        completionHandler(watchdog.excluding { reopen?() })
     }
 
     func urlSession(
