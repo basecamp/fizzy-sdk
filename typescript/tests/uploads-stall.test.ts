@@ -362,6 +362,52 @@ describe("the storage hop's bounds", () => {
     expect(store.seen).toHaveLength(1);
   });
 
+  it("doesn't count time spent opening the caller's source again for a resend", async () => {
+    const stall = 300;
+    let puts = 0;
+    const store = await storage((req, res) => {
+      req.resume();
+      req.on("end", () => res.writeHead(puts++ === 0 ? 503 : 204).end());
+    });
+    const { service } = await hop(() => store.url, TEXT);
+    // The first PUT sends the stream opened before the create; the resend
+    // opens the source again, which blocks for twice the bound, as a factory
+    // opening a file on a slow network mount can.
+    let opened = 0;
+    const slowReopen: UploadSource = {
+      size: TEXT.byteLength,
+      stream: () => {
+        // The first two opens are the hash and the first PUT's.
+        if (opened++ >= 2) {
+          const until = performance.now() + 2 * stall;
+          while (performance.now() < until) { /* blocked opening */ }
+        }
+        return new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(TEXT);
+            controller.close();
+          },
+        });
+      },
+    };
+    // A fetch that drops the dispatcher, as an interceptor can, after a
+    // moment: the hop is then timed by the body's pulls alone, from the
+    // attempt's start, with no transport event to re-arm it first.
+    const platform = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      await new Promise((r) => setTimeout(r, 20));
+      return platform(input);
+    }) as typeof fetch;
+    try {
+      const file = await service(stall).upload(slowReopen, { filename: "big.bin" });
+      expect(file.signedId).toBe("signed-123");
+    } finally {
+      globalThis.fetch = platform;
+    }
+    expect(opened).toBe(3);
+    expect(puts).toBe(2);
+  });
+
   it("fails a PUT whose storage service stops reading while the next read of the source is pending, naming the send", async () => {
     // undici reports a chunk taken (onBodySent) as soon as it is written to
     // the socket, before it waits for the socket to drain, and the platform

@@ -697,10 +697,14 @@ function exactLengthStream(
   };
   return new ReadableStream<Uint8Array>({
     start(controller) {
+      // Opening the caller's source, like reading it, is off the clock.
+      watchdog?.sourceReadStarted();
       try {
         reader = open().getReader();
       } catch (error) {
         fail(controller, error instanceof FizzyError ? error : usage("uploads.upload's { stream } function failed when opened to resend the file"));
+      } finally {
+        watchdog?.sourceReadEnded();
       }
     },
     async pull(controller) {
