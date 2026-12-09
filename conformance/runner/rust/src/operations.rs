@@ -226,6 +226,16 @@ fn build_client(
     if let Some(max_retries) = case.config_overrides.max_retries {
         builder = builder.max_attempts(max_retries);
     }
+    // configOverrides.storageStallTimeoutMs: the SDK's seam is
+    // `ClientBuilder::storage_stall_timeout_for_conformance`, compiled only under its private
+    // `__conformance` feature, which this runner's Cargo.toml turns on. The stall bound is a
+    // constant (two minutes) in every other build; this shortens it so a case can hold a
+    // storage PUT open past it. The SDK's watchdog sits in the upload itself, so it bounds
+    // the PUT on this runner's named storage client (`Intercept`) as it does on the
+    // shipped one.
+    if let Some(stall) = case.config_overrides.storage_stall_timeout_ms {
+        builder = builder.storage_stall_timeout_for_conformance(Duration::from_millis(stall));
+    }
     // Fast retries unless the case measures the delay itself.
     if !case.has_assertion("delayBetweenRequests") {
         builder = builder

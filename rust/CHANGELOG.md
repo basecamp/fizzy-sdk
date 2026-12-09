@@ -4,6 +4,21 @@ Rust-specific notes for the `fizzy-sdk` crate. Release notes for every language 
 the [GitHub releases](https://github.com/basecamp/fizzy-sdk/releases); this file carries
 what a Rust consumer needs to know before upgrading.
 
+## Unreleased
+
+- The upload's storage PUT is no longer capped as a whole: the shipped storage client had
+  `ClientBuilder::timeout` (30 s by default) as a whole-request timeout, so any upload that
+  took longer failed. It is now bounded wherever no bytes move: 40 s to connect (TCP, TLS and a
+  proxy's `CONNECT` share reqwest's one connect budget), and two minutes in which the transport
+  takes no piece of the file or, once the last piece is handed over, the storage service
+  doesn't answer. The stall bound is a watchdog in the upload itself, so it holds on a client
+  named with `storage_http_client` too, whose own timeouts still apply. A stall is a retryable
+  `network` error with `is_timeout()` true, its hint naming the phase ("connecting to the
+  storage service", "sending the file", "waiting for the storage service to answer") and the
+  storage's origin alone, and is resent under the client's retry settings. On Linux the shipped
+  storage client raises reqwest's 30 s `TCP_USER_TIMEOUT` default to two minutes. The bounds
+  are constants; `ClientBuilder::timeout` bounds API requests only.
+
 ## 0.4.0
 
 - **Breaking:** `boards().update(id, body)` returns `Option<Board>` (was `Board`): Fizzy answers

@@ -263,8 +263,19 @@ Fizzy's own origin. It follows no redirect, is resent from the first byte on a n
 failure or 429/502/503/504 under the client's retry settings, and no error names more of the
 signed URL than its origin. A 403, 404 or 422 from storage carries a hint (the URL may have
 expired; start a new upload). The PUT goes out on `ClientBuilder::storage_http_client`'s
-client when one is named, else on the shipped client, bounded by `ClientBuilder::timeout` for
-the whole transfer; without the `reqwest` feature, name one.
+client when one is named, else on the shipped client; without the `reqwest` feature, name one.
+
+The PUT is bounded wherever no bytes move, never as a whole, so a large file on a slow link
+still goes: the shipped client gets 40 seconds to connect (the TCP dial, the TLS handshake and
+a proxy's `CONNECT` share one budget in reqwest), and on any client the upload allows two
+minutes in which the transport takes no piece of the file, or the storage service doesn't
+answer once the last piece is handed over. Time spent reading your source isn't counted, and
+the answer's body is never read, so only its status is waited for. A stall, or the connect
+bound lapsing, is a retryable `network` error with `is_timeout()` true and a hint naming the
+phase ("connecting to the storage service", "sending the file", "waiting for the storage
+service to answer"), resent like any network failure: a storage host that never answers costs
+two minutes per attempt plus backoff. `ClientBuilder::timeout` bounds API requests, not this
+PUT; a named client's own timeouts still apply to it.
 
 ## Errors
 

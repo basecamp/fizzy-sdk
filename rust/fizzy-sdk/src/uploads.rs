@@ -24,9 +24,10 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
+use futures_util::future::{self, Either};
 use futures_util::{Stream, StreamExt, stream};
 use tokio::io::AsyncReadExt;
 use url::Url;
@@ -60,6 +61,17 @@ const CHUNK: usize = 64 * 1024;
 /// Headers the storage PUT never takes from `direct_upload.headers`: the transport frames
 /// the request itself, and `Content-Length` is the SDK's exact count.
 const FRAMING: [&str; 4] = ["host", "content-length", "transfer-encoding", "connection"];
+
+/// The shipped storage client's connect bound: DNS, the TCP dial, the TLS handshake and a
+/// proxy's `CONNECT` together, since reqwest has one budget for all of them
+/// ([`crate::http::reqwest`]). The other SDKs give the dial 30 s and the handshake 10;
+/// this is their sum.
+pub(crate) const STORAGE_CONNECT_TIMEOUT: Duration = Duration::from_secs(40);
+
+/// How long the storage PUT may go with no bytes moving before the attempt fails as a
+/// network timeout: no piece of the file taken by the transport, or no answer once the
+/// file is handed over. Re-armed by each piece; never a bound on the PUT as a whole.
+pub(crate) const STORAGE_STALL_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// The storage answers that are resent. The request names its bytes by `Content-MD5` and
 /// the blob's key is fixed at create, so a resend stores the same file.
@@ -560,16 +572,171 @@ fn storage_error(status: StatusCode, headers: &HeaderMap) -> Error {
     }
 }
 
+/// How far a storage PUT attempt has got, as a timeout names it. Phases only advance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Phase {
+    Connecting,
+    Sending,
+    Awaiting,
+}
+
+impl fmt::Display for Phase {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Phase::Connecting => "connecting to the storage service",
+            Phase::Sending => "sending the file",
+            Phase::Awaiting => "waiting for the storage service to answer",
+        })
+    }
+}
+
+/// Why a storage PUT attempt was given up: no bytes moved for `after` while it was in
+/// `phase` (the watchdog's stall), or, with no `after`, a bound of the transport's own
+/// (the shipped client's connect bound) lapsed. The cause of a retryable network timeout
+/// ([`Error::is_timeout`]); it names the storage's origin, never its URL.
+#[derive(Debug)]
+struct StorageTimeout {
+    origin: String,
+    phase: Phase,
+    after: Option<Duration>,
+}
+
+impl fmt::Display for StorageTimeout {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let StorageTimeout {
+            origin,
+            phase,
+            after,
+        } = self;
+        match after {
+            Some(after) => write!(
+                f,
+                "the upload to {origin} stalled: no bytes moved for {after:?} while {phase}"
+            ),
+            None => write!(f, "the upload to {origin} timed out while {phase}"),
+        }
+    }
+}
+
+impl std::error::Error for StorageTimeout {}
+
+/// One PUT attempt's stall watchdog: [`Watchdog::stalled`] resolves once no bytes have
+/// moved for the bound, and `put` races it against the send, dropping the send (and its
+/// connection) when it wins. It runs from before the connection is made until the answer's
+/// status arrives, and bounds no phase as a whole.
+///
+/// Progress is the transport asking the body for its next piece, which it does once it
+/// has taken the last one, and the source handing it one. Time spent awaiting the caller's
+/// source is not counted (`pause`/`resume`), so a slow source is never taken for a
+/// stalled network: what it times is the transport holding bytes without asking for more,
+/// or the storage service not answering. Once the last piece is handed over the clock
+/// keeps running, as the wait for the answer, whatever the transport still has buffered.
+#[derive(Clone)]
+struct Watchdog(Arc<Mutex<Watch>>);
+
+struct Watch {
+    limit: Duration,
+    /// The last progress, shifted past time spent in the source.
+    last: Instant,
+    /// When the current source read began.
+    paused_at: Option<Instant>,
+    phase: Phase,
+    /// Whether the transport has asked for any of the body: until it has, the connection
+    /// may not be up.
+    asked: bool,
+}
+
+impl Watchdog {
+    fn new(limit: Duration, phase: Phase) -> Watchdog {
+        Watchdog(Arc::new(Mutex::new(Watch {
+            limit,
+            last: Instant::now(),
+            paused_at: None,
+            phase,
+            asked: false,
+        })))
+    }
+
+    fn watch(&self) -> std::sync::MutexGuard<'_, Watch> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The transport asked for the body's next piece, having taken the last: progress, and
+    /// the clock stops while the source is read for it.
+    fn asked(&self) {
+        let mut watch = self.watch();
+        let now = Instant::now();
+        watch.asked = true;
+        watch.phase = watch.phase.max(Phase::Sending);
+        watch.last = now;
+        watch.paused_at = Some(now);
+    }
+
+    /// The source's read returned: the clock restarts from now when it yielded a piece (the
+    /// transport takes it at once), else from where it stood, less the time in the source.
+    fn resume(&self, yielded: bool) {
+        let mut watch = self.watch();
+        if let Some(paused_at) = watch.paused_at.take() {
+            if yielded {
+                watch.last = Instant::now();
+            } else {
+                watch.last += paused_at.elapsed();
+            }
+        }
+    }
+
+    /// The last piece is handed over: what remains is the answer.
+    fn sent(&self) {
+        let mut watch = self.watch();
+        watch.phase = Phase::Awaiting;
+        watch.last = Instant::now();
+    }
+
+    /// The phase a timeout of the transport's own lapsed in: connecting, until the
+    /// transport has asked for the body.
+    fn transport_phase(&self) -> Phase {
+        let watch = self.watch();
+        if watch.asked {
+            watch.phase
+        } else {
+            Phase::Connecting
+        }
+    }
+
+    /// Resolves with the phase once no bytes have moved for the bound. Never while the
+    /// source is being read.
+    async fn stalled(&self) -> (Phase, Duration) {
+        loop {
+            let wait = {
+                let watch = self.watch();
+                if watch.paused_at.is_some() {
+                    watch.limit
+                } else {
+                    match watch.limit.checked_sub(watch.last.elapsed()) {
+                        Some(left) if !left.is_zero() => left,
+                        _ => return (watch.phase, watch.limit),
+                    }
+                }
+            };
+            tokio::time::sleep(wait).await;
+        }
+    }
+}
+
 /// A storage transport's failure, rebuilt from fixed text, the URL's origin and its
 /// classification (timeout, network, status, retryable): the transport's own words may
 /// carry the URL it failed on, or the storage's answer, so none of them are kept. The
 /// shipped client strips the URL too, but its error's cause chain is not the SDK's to vouch
-/// for.
-fn projected(error: &Error, origin: &str) -> Error {
-    let message = format!("the upload to {origin} failed");
+/// for. A timeout names `phase`, the one the attempt was in.
+fn projected(error: &Error, origin: &str, phase: Phase) -> Error {
     if error.is_timeout() {
-        return Error::network_timeout(format!("{message}: timed out"));
+        return Error::network_timeout(StorageTimeout {
+            origin: origin.to_string(),
+            phase,
+            after: None,
+        });
     }
+    let message = format!("the upload to {origin} failed");
     let rebuilt = if error.code() == ErrorCode::Network {
         Error::new(ErrorCode::Network, "Network error").with_hint(message)
     } else {
@@ -644,13 +811,16 @@ fn source_failed(source: &Source, failure: SourceFailure) -> Error {
 /// longer source is cut there; the storage service checks those bytes against the size and
 /// checksum it was signed for). A source that ends short of the size, or whose read raises,
 /// fails the body and records why in `failure`, which belongs to this attempt alone. Counts
-/// into `sent` and reports progress as pieces are handed to the transport.
+/// into `sent` and reports progress as pieces are handed to the transport, and tells the
+/// attempt's `watchdog` when the transport asks for a piece, when the source has answered,
+/// and when the last piece is handed over.
 fn exact(
     body: ByteStream,
     byte_size: u64,
     failure: Arc<Mutex<Option<SourceFailure>>>,
     sent: Arc<AtomicU64>,
     progress: Option<Progress>,
+    watchdog: Watchdog,
 ) -> impl Stream<Item = Result<Bytes, Error>> + Send + 'static {
     struct State {
         body: Option<ByteStream>,
@@ -659,6 +829,7 @@ fn exact(
         failure: Arc<Mutex<Option<SourceFailure>>>,
         sent: Arc<AtomicU64>,
         progress: Option<Progress>,
+        watchdog: Watchdog,
     }
 
     /// The body's failure; the state, its source dropped, ends the stream after it.
@@ -680,6 +851,7 @@ fn exact(
         failure,
         sent,
         progress,
+        watchdog,
     };
     stream::unfold(state, |mut state| async move {
         loop {
@@ -689,7 +861,12 @@ fn exact(
                 return None;
             }
             let body = state.body.as_mut()?;
-            match body.next().await {
+            state.watchdog.asked();
+            let next = body.next().await;
+            state
+                .watchdog
+                .resume(matches!(&next, Some(Ok(chunk)) if !chunk.is_empty()));
+            match next {
                 Some(Err(error)) => return Some(failed(state, SourceFailure::Read(error))),
                 Some(Ok(chunk)) if chunk.is_empty() => {}
                 Some(Ok(mut chunk)) => {
@@ -698,6 +875,9 @@ fn exact(
                     }
                     let length = chunk.len() as u64;
                     state.left -= length;
+                    if state.left == 0 {
+                        state.watchdog.sent();
+                    }
                     let so_far = state.sent.fetch_add(length, Ordering::SeqCst) + length;
                     report(state.progress.as_ref(), so_far, state.byte_size);
                     return Some((Ok(chunk), state));
@@ -714,6 +894,11 @@ fn exact(
 /// ceiling). One attempt when the client sends everything once. A 2xx is the upload; an
 /// attempt that failed while its source failed is that source's `usage` error, never
 /// resent.
+///
+/// Each attempt runs under its own [`Watchdog`], whichever client sends it: one in which
+/// no bytes move for the stall bound is dropped and fails as a network timeout naming its
+/// phase, resent like any network failure. The answer's body is never read, so only its
+/// status can be awaited.
 async fn put(
     client: &Client,
     target: &StorageTarget,
@@ -722,7 +907,8 @@ async fn put(
     byte_size: u64,
     on_progress: Option<&Progress>,
 ) -> Result<(), Error> {
-    let http = client.shared.storage.get()?;
+    let storage = &client.shared.storage;
+    let http = storage.get()?;
     let attempts = client.shared.max_attempts.max(1);
     let max_retry_after = client.shared.max_retry_after;
     let mut delay = client.shared.base_delay;
@@ -731,23 +917,50 @@ async fn put(
         let sent = Arc::new(AtomicU64::new(0));
         let failure = Arc::new(Mutex::new(None));
         report(on_progress, 0, byte_size);
-        // An empty file is an explicit empty body: there is nothing of the source to read.
+        // An empty file is an explicit empty body: there is nothing of the source to read,
+        // and nothing for the transport to ask for, so its only wait is for the answer.
         let body = if byte_size == 0 {
-            Body::empty()
+            None
         } else {
-            Body::from_stream(
+            Some(opened(source, held.take()).await?)
+        };
+        let watchdog = Watchdog::new(
+            storage.stall,
+            if body.is_none() {
+                Phase::Awaiting
+            } else {
+                Phase::Connecting
+            },
+        );
+        let body = match body {
+            None => Body::empty(),
+            Some(body) => Body::from_stream(
                 exact(
-                    opened(source, held.take()).await?,
+                    body,
                     byte_size,
                     failure.clone(),
                     sent.clone(),
                     on_progress.cloned(),
+                    watchdog.clone(),
                 ),
                 Some(byte_size),
-            )
+            ),
         };
         let request = storage_request(client, target, body, byte_size)?;
-        let answered = http.send_stream(request, &RequestOptions::new()).await;
+        let options = RequestOptions::new();
+        let answered = {
+            let sending = std::pin::pin!(http.send_stream(request, &options));
+            let stalled = std::pin::pin!(watchdog.stalled());
+            match future::select(sending, stalled).await {
+                Either::Left((answered, _)) => answered
+                    .map_err(|error| projected(&error, &target.origin, watchdog.transport_phase())),
+                Either::Right(((phase, after), _)) => Err(Error::network_timeout(StorageTimeout {
+                    origin: target.origin.clone(),
+                    phase,
+                    after: Some(after),
+                })),
+            }
+        };
         // Read only once the attempt has failed: whatever the transport made of a body whose
         // source failed, a resend would read the same source.
         let source_failure = || {
@@ -762,7 +975,6 @@ async fn put(
                 if let Some(error) = source_failure() {
                     return Err(error);
                 }
-                let error = projected(&error, &target.origin);
                 if !error.is_retryable() || attempt >= attempts {
                     return Err(error);
                 }
@@ -858,7 +1070,20 @@ impl UploadsService<'_> {
     /// fires no hooks. It goes out on [`ClientBuilder::storage_http_client`]'s client, else
     /// the shipped one. It follows no redirect (a 3xx is an `api_error` with its status),
     /// and is resent from byte zero on a network failure or 429/502/503/504 under the
-    /// client's retry settings. A 403 means the URL expired (Fizzy sets its lifetime) or
+    /// client's retry settings.
+    ///
+    /// The PUT is bounded wherever no bytes move, never as a whole, so a large file on a
+    /// slow link still goes: the shipped client gets 40 seconds to connect (TCP, TLS and a
+    /// proxy's `CONNECT` together), and whichever client sends it, two minutes in which the
+    /// transport takes no piece of the file, or the storage service doesn't answer once the
+    /// last piece is handed over. Time spent reading the source is not counted. A stall, or
+    /// the connect bound lapsing, is a retryable `network` error whose
+    /// [`Error::is_timeout`] is true and whose hint names the phase, resent like any network
+    /// failure, so a storage host that never answers costs two minutes per attempt plus
+    /// backoff. [`ClientBuilder::timeout`](crate::ClientBuilder::timeout) bounds API
+    /// requests, not this PUT.
+    ///
+    /// A 403 means the URL expired (Fizzy sets its lifetime) or
     /// the request doesn't match what it was signed for; a 404 that it expired or was never
     /// valid; a 422 that the file didn't match its size, type or checksum.
     /// Each carries a hint. No error renders more of the URL than its origin.
@@ -1100,15 +1325,21 @@ mod tests {
     #[test]
     fn a_transports_failure_keeps_its_kind_and_drops_its_text() {
         let leaky = Error::network(std::io::Error::other("reset at https://s3/k?sig=SECRET"));
-        let rebuilt = projected(&leaky, "https://s3");
+        let rebuilt = projected(&leaky, "https://s3", Phase::Sending);
         assert_eq!(rebuilt.code(), ErrorCode::Network);
         assert!(rebuilt.is_retryable());
         assert!(!format!("{rebuilt:?}").contains("SECRET"));
         let timeout = projected(
             &Error::network_timeout("timed out at https://s3/k?sig=SECRET"),
             "https://s3",
+            Phase::Connecting,
         );
         assert!(timeout.is_timeout());
+        assert!(timeout.is_retryable());
+        assert_eq!(
+            timeout.hint(),
+            Some("the upload to https://s3 timed out while connecting to the storage service")
+        );
         assert!(!format!("{timeout:?}").contains("SECRET"));
     }
 
