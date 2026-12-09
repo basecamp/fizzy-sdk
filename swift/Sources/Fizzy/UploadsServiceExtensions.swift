@@ -342,6 +342,22 @@ extension UploadsService {
     /// origin. A failed PUT leaves an unattached blob, which Active Storage
     /// purges itself.
     ///
+    /// The PUT is bounded wherever no bytes move, never as a whole, so a large
+    /// file on a slow link still goes: 40 seconds to connect (TCP, TLS and a
+    /// proxy's CONNECT together: URLSession reports none apart; an empty file
+    /// reports no progress, so it has the stall bound for that), and two
+    /// minutes in which the transport takes no byte of the file, the storage
+    /// service doesn't answer once the file is sent, or its answer delivers no
+    /// byte. A stall, or any of those bounds lapsing, fails the attempt as a
+    /// retryable `FizzyError/network` naming the phase (a `URLError(.timedOut)`
+    /// its cause, never a `CancellationError`: the caller cancelled nothing),
+    /// resent like any network error. A stall in the answer's body, once its
+    /// status has come, ends the read and the status stands. Time spent
+    /// reading the source is not counted. `FizzyConfig/timeoutInterval`
+    /// bounds API requests, not this PUT. A `Transport/storageTransport` of
+    /// your own reports no sends, so its PUT is timed from the handover (from
+    /// its last read of a streamed body) to its answer.
+    ///
     /// - Parameters:
     ///   - accountId: The account to upload into.
     ///   - file: A local file. Streamed, never read into memory.
@@ -679,6 +695,23 @@ extension UploadsService {
 
     // MARK: The storage hop
 
+    /// How a storage PUT attempt timed out, as an error message's tail, when
+    /// it did: the watchdog's stall, or URLSession's own timer (its idle
+    /// backstop) lapsing in `phase`. Nil for any other failure.
+    static func storageTimeout(_ error: any Error, phase: StorageWatchdog.Phase) -> String? {
+        if let stall = error as? StorageStall {
+            return "stalled: no bytes moved for \(describe(stall.after)) while \(stall.phase)"
+        }
+        if (error as? URLError)?.code == .timedOut { return "timed out while \(phase)" }
+        return nil
+    }
+
+    /// A bound as an error message says it: whole seconds, else milliseconds.
+    static func describe(_ seconds: TimeInterval) -> String {
+        if seconds >= 1, seconds.rounded() == seconds { return "\(Int(seconds)) seconds" }
+        return "\(Int((seconds * 1000).rounded())) ms"
+    }
+
     /// Statuses the PUT is resent on, besides a network error.
     static let storageRetryStatuses: Set<Int> = [429, 502, 503, 504]
 
@@ -706,13 +739,16 @@ extension UploadsService {
         let maxAttempts = config.enableRetry ? max(policy.maxAttempts, 1) : 1
         let total = body.length
         let reporter = progress.map { StorageProgress($0, total: total) }
+        let stallLimit = accountClient.httpClient.storageStallLimit
 
         for attempt in 1...maxAttempts {
             try Task.checkCancellation()
             if attempt > 1 { reporter?.restart(attempt: attempt) }
             var request = URLRequest(url: hop.url)
             request.httpMethod = "PUT"
-            request.timeoutInterval = config.timeoutInterval
+            // URLSession's idle timer is a backstop past the stall bound,
+            // never config.timeoutInterval: that bounds API requests.
+            request.timeoutInterval = stallLimit + StorageBounds.idleBackstop
             request.httpShouldHandleCookies = false
             request.cachePolicy = .reloadIgnoringLocalCacheData
             for (name, value) in hop.headers { request.setValue(value, forHTTPHeaderField: name) }
@@ -722,8 +758,19 @@ extension UploadsService {
             // ends short or can't be read is recorded here, for this attempt
             // alone. In-memory data is the bytes hashed.
             let failure = SourceFailure()
+            // Bounds this attempt wherever no bytes move (README "Uploads").
+            // The SDK's own transport reports its sends and the answer's
+            // arrival; another transport is timed from the handover, re-armed
+            // by its reads of a streamed body.
+            let own = transport as? StorageTransport
+            let streamed = total > 0 && { if case .data = body.kind { false } else { true } }()
+            let watchdog = StorageWatchdog(
+                limit: stallLimit, connectLimit: total > 0 ? StorageBounds.connect : nil, expected: total,
+                observesSends: own != nil,
+                phase: own != nil ? .connecting : (streamed ? .sending : .awaiting))
+            defer { watchdog.stop() }
             let exact: @Sendable (InputStream) -> InputStream = { source in
-                ExactLengthInputStream(source: source, length: total, failure: failure)
+                ExactLengthInputStream(source: source, length: total, failure: failure, watchdog: watchdog)
             }
             if total == 0 {
                 request.httpBody = Data()
@@ -750,22 +797,35 @@ extension UploadsService {
             let data: Data
             let response: URLResponse
             do {
-                if let own = transport as? StorageTransport {
+                if let own {
                     var onSent: (@Sendable (Int64) -> Void)?
                     if let reporter {
                         // URLSession can deliver a send's last progress after
                         // its answer: one from an earlier attempt is dropped.
                         onSent = { bytes in reporter.sent(bytes, attempt: attempt) }
                     }
-                    (data, response) = try await own.send(request, onSent: onSent, reopen: reopen)
+                    (data, response) = try await own.sendWatched(request, watchdog: watchdog, onSent: onSent, reopen: reopen)
                 } else {
-                    (data, response) = try await transport.data(for: request)
+                    (data, response) = try await sendWatched(request, over: transport, watchdog: watchdog)
                 }
             } catch {
                 // A source failure is the cause, whatever the transport made
                 // of it (URLSession wraps a body stream error as a network
                 // one): never resent.
                 if let sourceError = failure.error { throw sourceError }
+                // A stall, or URLSession's own timer lapsing, before the
+                // cancellation check: the watchdog ends a stalled attempt by
+                // cancelling its task, which is no cancellation of the
+                // caller's. Resent like any network failure.
+                if let timeout = Self.storageTimeout(error, phase: watchdog.current) {
+                    if attempt < maxAttempts {
+                        try await Self.sleep(Self.backoff(attempt: attempt, policy: policy))
+                        continue
+                    }
+                    throw FizzyError.network(
+                        message: "The upload to storage on \(Self.displayOrigin(hop.url)) \(timeout)",
+                        cause: Self.projectedStorageError(URLError(.timedOut, userInfo: [NSURLErrorFailingURLErrorKey: hop.url])))
+                }
                 if HTTPClient.isCancellation(error) { throw CancellationError() }
                 // Whatever the transport threw (a URLError, its own
                 // FizzyError) can render the URL: the error is rebuilt from
@@ -1018,15 +1078,18 @@ final class ExactLengthInputStream: InputStream, @unchecked Sendable {
     private let source: InputStream
     private let length: Int64
     private let failure: SourceFailure
+    /// The attempt's watchdog: its clock stops while the source is read.
+    private let watchdog: StorageWatchdog?
     private var delivered: Int64 = 0
     private var status: Stream.Status = .notOpen
     private var streamFailure: (any Error)?
     private weak var assignedDelegate: (any StreamDelegate)?
 
-    init(source: InputStream, length: Int64, failure: SourceFailure) {
+    init(source: InputStream, length: Int64, failure: SourceFailure, watchdog: StorageWatchdog? = nil) {
         self.source = source
         self.length = length
         self.failure = failure
+        self.watchdog = watchdog
         super.init(data: Data())
     }
 
@@ -1067,23 +1130,33 @@ final class ExactLengthInputStream: InputStream, @unchecked Sendable {
         }
         if delivered == length {
             status = .atEnd
+            watchdog?.bodyEnded()
             return 0
         }
         let want = Int(min(Int64(len), length - delivered))
         var got = 0
         var sawEnd = false
+        var failed = false
+        // The caller's source is read with the watchdog's clock stopped: a
+        // slow source is not a stalled network. Bytes handed over restart it.
+        watchdog?.pause()
         while got < want {
             let count = source.read(buffer + got, maxLength: want - got)
             if count < 0 {
-                return fail(.usage(
-                    message: "The upload source could not be read: \(source.streamError?.localizedDescription ?? "read failed")",
-                    hint: nil))
+                failed = true
+                break
             }
             if count == 0 {
                 sawEnd = true
                 break
             }
             got += count
+        }
+        watchdog?.resume(yielded: got > 0 && !failed)
+        if failed {
+            return fail(.usage(
+                message: "The upload source could not be read: \(source.streamError?.localizedDescription ?? "read failed")",
+                hint: nil))
         }
         // Ending under the length would send a short body under a full
         // Content-Length: the body fails instead. The failure is recorded as
@@ -1098,6 +1171,7 @@ final class ExactLengthInputStream: InputStream, @unchecked Sendable {
             failure.record(short)
         }
         delivered += Int64(got)
+        if delivered == length { watchdog?.bodyEnded() }
         return got
     }
 

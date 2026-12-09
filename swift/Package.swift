@@ -267,7 +267,7 @@ let fizzyTargets: [(name: String, sources: [String], dependencies: [String])] = 
             "Generated/Accessors/UploadsAccessors.swift", "Generated/Models/CreateDirectUploadRequest.swift",
             "Generated/Models/DirectUpload.swift", "Generated/Models/DirectUploadBlob.swift",
             "Generated/Models/DirectUploadMetadata.swift", "Generated/Services/UploadsService.swift",
-            "UploadsServiceExtensions.swift",
+            "StorageWatchdog.swift", "UploadsServiceExtensions.swift",
         ],
         [
             "FizzySDKCore", "FizzySharedStringMap",

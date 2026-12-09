@@ -75,8 +75,9 @@ let serviceHandWrittenSources: [String: [String]] = [
     "Sessions": ["Auth/MagicLinkFlow.swift"],
     // The one-call upload over UploadsService.createDirect. Its storage hop
     // (Transport.storageTransport, HTTP/StorageTransport.swift) is transport
-    // infrastructure and stays in core.
-    "Uploads": ["UploadsServiceExtensions.swift"],
+    // infrastructure and stays in core; the watchdog that bounds it is the
+    // upload's, so an app that never uploads links none of it.
+    "Uploads": ["StorageWatchdog.swift", "UploadsServiceExtensions.swift"],
 ]
 
 /// Service targets that build on another service's target, so a model both

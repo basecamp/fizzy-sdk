@@ -32,6 +32,18 @@ package final class HTTPClient: Sendable {
         namedStorageTransport ?? transport.storageTransport
     }
     private let namedStorageTransport: (any Transport)?
+    /// The storage hop's stall bound: `StorageBounds/stall` unless the
+    /// conformance runner or a test shortened it.
+    package var storageStallLimit: TimeInterval { storageStall.value }
+    private let storageStall = StorageStallOverride()
+
+    /// Shortens this client's storage stall bound, for the conformance runner
+    /// (`FizzyClient/setStorageStallTimeoutForConformance(_:)`) and tests:
+    /// never configuration.
+    package func overrideStorageStall(_ seconds: TimeInterval) {
+        guard seconds > 0 else { return }
+        storageStall.value = seconds
+    }
 
     private static let maxJitterMs: UInt64 = 100
     private static let defaultBaseDelayMs: UInt64 = 1_000

@@ -322,7 +322,22 @@ default a bare session of the SDK's own, or for `URLSessionTransport(session:)`
 one derived from your session's configuration without its default headers,
 cookies, credential storage or cache. A client built with `executor:` takes
 `storageTransport:` for it. The PUT is resent from the first byte on a network
-error or 429, 502, 503 or 504 under the client's retry setting. Its URL is a
+error or 429, 502, 503 or 504 under the client's retry setting. It is bounded
+wherever no bytes move, never as a whole, so a large file on a slow link still
+goes: 40 seconds to connect (TCP, TLS and a proxy's `CONNECT` as one budget,
+since URLSession reports none of them apart; an empty file, which reports no
+progress, has the two minutes below to connect and be answered), and two
+minutes in which no byte
+of the file is taken, the storage service doesn't answer once the file is sent,
+or its answer delivers no byte. A stall, or any of those bounds lapsing, is a
+retryable `FizzyError.network` naming the phase (its cause a
+`URLError(.timedOut)`, never a `CancellationError`), resent like any network
+error; a stall in the answer's body once its status has come leaves the status
+standing, and time spent reading your source is not counted.
+`FizzyConfig.timeoutInterval` bounds API requests, not this PUT. A
+`storageTransport` of your own reports no progress to the SDK, so its PUT is
+timed from the handover (or its last read of a streamed body) to its answer,
+and abandoned (its call cancelled) at two minutes. Its URL is a
 signed credential until the server's direct-upload expiry; no error renders
 more of it than its origin, and errors carry fixed text, not the storage
 service's or the transport's. A failed PUT leaves an unattached blob, which
