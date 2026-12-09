@@ -15,7 +15,9 @@ class UploadsStorageBoundsTest < Minitest::Test
 
   # A listener serving each connection on its own thread, so one held open
   # never blocks the next. The handler gets the socket after the request
-  # line and headers were read, and owns the body and the answer.
+  # line and headers were read, and owns the body and the answer; with
+  # +raw:+, it gets the socket before anything is read, for a peer that
+  # doesn't speak HTTP.
   class Listener
     Seen = Struct.new(:method, :target, :headers)
 
@@ -23,7 +25,7 @@ class UploadsStorageBoundsTest < Minitest::Test
 
     # +rcvbuf+: each connection's receive buffer, fixed before listen so
     # Linux doesn't autotune it.
-    def initialize(rcvbuf: nil, &handler)
+    def initialize(rcvbuf: nil, raw: false, &handler)
       @server = Socket.new(:INET, :STREAM)
       @server.setsockopt(Socket::SOL_SOCKET, Socket::SO_RCVBUF, rcvbuf) if rcvbuf
       @server.bind(Addrinfo.tcp("127.0.0.1", 0))
@@ -33,7 +35,7 @@ class UploadsStorageBoundsTest < Minitest::Test
       @acceptor = Thread.new do
         loop do
           socket, = @server.accept
-          @threads << Thread.new(socket) { |s| serve(s, handler) }
+          @threads << Thread.new(socket) { |s| raw ? hold(s, handler) : serve(s, handler) }
         end
       rescue IOError, SystemCallError
         nil
@@ -62,6 +64,14 @@ class UploadsStorageBoundsTest < Minitest::Test
 
     private
 
+    def hold(socket, handler)
+      handler.call(socket)
+    rescue IOError, SystemCallError
+      nil
+    ensure
+      socket.close unless socket.closed?
+    end
+
     def serve(socket, handler)
       line = socket.gets
       if line
@@ -81,8 +91,8 @@ class UploadsStorageBoundsTest < Minitest::Test
     end
   end
 
-  def listen(rcvbuf: nil, &handler)
-    (@listeners ||= []) << Listener.new(rcvbuf: rcvbuf, &handler)
+  def listen(rcvbuf: nil, raw: false, &handler)
+    (@listeners ||= []) << Listener.new(rcvbuf: rcvbuf, raw: raw, &handler)
     @listeners.last
   end
 
@@ -202,9 +212,12 @@ class UploadsStorageBoundsTest < Minitest::Test
   end
 
   def test_a_tls_handshake_the_storage_host_never_answers_fails_within_the_tls_bound_while_connecting
-    # The black hole holds the TCP connection and never speaks TLS, whatever
-    # of a ClientHello it reads as a request.
-    storage = listen { |_socket, _method, _headers| hang }
+    # The black hole holds the TCP connection and never speaks TLS. It reads
+    # nothing: parsed as HTTP, the ClientHello's random bytes hold a bare
+    # "\n" line about one handshake in fifty, which crashed the parser and
+    # closed the socket, failing the handshake at once instead of at the
+    # bound.
+    storage = listen(raw: true) { |_socket| hang }
     api = listen { |socket, _method, headers| create(socket, headers, "https://127.0.0.1:#{storage.port}#{PATH}") }
 
     error, elapsed = timed do
