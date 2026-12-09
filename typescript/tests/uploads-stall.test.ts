@@ -295,6 +295,44 @@ describe("the storage hop's bounds", () => {
     expect(store.seen).toHaveLength(1);
   }, 30_000);
 
+  it("lets a steady PUT of a stream yielding one huge chunk run past the bound", async () => {
+    // The caller's stream yields the whole file as one chunk. Handed to the
+    // transport whole, undici writes it in one go and reports nothing until
+    // the socket has drained all of it, far longer than the bound at the
+    // rate storage reads. Storage reads steadily, resting a few ms at a time,
+    // well under the bound, at a rate that takes several bounds over the
+    // first three quarters; the rest it reads without resting, so what is in
+    // flight once the body is sent drains well inside the bound.
+    const stall = 500;
+    const rate = 8 * 1024; // bytes per ms
+    const big = new Uint8Array(32 * 1024 * 1024);
+    const throttled = (big.byteLength * 3) / 4;
+    let reading = 0;
+    const store = await storage((req, res) => {
+      const started = Date.now();
+      let got = 0;
+      req.on("data", (c: Buffer) => {
+        got += c.length;
+        const ahead = got / rate - (Date.now() - started);
+        if (got < throttled && ahead > 5) {
+          req.pause();
+          setTimeout(() => req.resume(), ahead);
+        }
+      });
+      req.on("end", () => {
+        reading = Date.now() - started;
+        res.writeHead(got === big.byteLength ? 204 : 400).end();
+      });
+    });
+    const { service } = await hop(() => store.url, big);
+    const started = Date.now();
+    const file = await service(stall, { enableRetry: false }).upload(asStream(big, big.byteLength), { filename: "big.bin" });
+    expect(file.signedId).toBe("signed-123");
+    expect(Date.now() - started, "the test must outlast the bound to tell it from a cap").toBeGreaterThan(3 * stall);
+    expect(reading).toBeGreaterThan(3 * stall);
+    expect(store.seen).toHaveLength(1);
+  }, 30_000);
+
   it("doesn't count time spent reading the caller's source", async () => {
     const stall = 300;
     const store = await storage((req, res) => {

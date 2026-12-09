@@ -37,6 +37,7 @@ import { base64, blobContentMD5, contentMD5, createMd5, readUnlessAborted } from
 import { permitsCleartext } from "../security.js";
 import { DEFAULT_RETRY_CONFIG, calculateBackoffDelay, sleepUnlessAborted } from "../retry.js";
 import {
+  STORAGE_CHUNK_BYTES,
   STORAGE_STALL_TIMEOUT_MS,
   StallWatchdog,
   StorageTimeoutError,
@@ -653,6 +654,12 @@ const STREAM_FAILED = "uploads.upload's stream failed while the file was read";
  * answered). A stream that ends short, or whose read fails, records the
  * failure and fails the body. Storage verifies what it receives, so a stream
  * that changed since it was hashed is refused there (a 4xx), never saved.
+ *
+ * A caller's chunk goes to the transport in pieces of at most
+ * STORAGE_CHUNK_BYTES, as a whole body does (chunkedBody): handed one huge
+ * chunk, undici writes it in one go and reports nothing until the socket has
+ * drained all of it, so a slow but steady storage service would stall the
+ * watchdog. Only a pull with no piece left reads the caller's source.
  */
 function exactLengthStream(
   open: () => ReadableStream<Uint8Array>,
@@ -663,6 +670,21 @@ function exactLengthStream(
 ): ReadableStream<Uint8Array> {
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
   let sent = 0;
+  // What is left of the caller's last chunk, not yet handed to the transport.
+  let pending: Uint8Array | undefined;
+  const hand = (controller: ReadableStreamDefaultController<Uint8Array>) => {
+    const piece = pending!.subarray(0, STORAGE_CHUNK_BYTES);
+    pending = piece.byteLength < pending!.byteLength ? pending!.subarray(piece.byteLength) : undefined;
+    watchdog?.enqueued(piece.byteLength);
+    controller.enqueue(piece);
+    sent += piece.byteLength;
+    progress(sent);
+    if (sent === size) {
+      controller.close();
+      watchdog?.bodyEnded();
+      void reader!.cancel().catch(() => {});
+    }
+  };
   // Set by the transport's cancel before it is forwarded: a read that
   // completes after it (a pending one resolves done) is no short source.
   let cancelled = false;
@@ -682,6 +704,7 @@ function exactLengthStream(
       }
     },
     async pull(controller) {
+      if (pending !== undefined) return hand(controller);
       for (;;) {
         let chunk: Awaited<ReturnType<ReadableStreamDefaultReader<Uint8Array>["read"]>>;
         // The caller's source is read: time the storage service isn't held to.
@@ -710,17 +733,8 @@ function exactLengthStream(
         // A copy of at most what is left: the stream can't change a chunk
         // after it is handed over, and nothing past `size` is sent.
         // new Uint8Array, not slice(): a Node Buffer's slice() shares the producer's memory.
-        const copy = new Uint8Array(value.subarray(0, size - sent));
-        watchdog?.enqueued(copy.byteLength);
-        controller.enqueue(copy);
-        sent += copy.byteLength;
-        progress(sent);
-        if (sent === size) {
-          controller.close();
-          watchdog?.bodyEnded();
-          void reader!.cancel().catch(() => {});
-        }
-        return;
+        pending = new Uint8Array(value.subarray(0, size - sent));
+        return hand(controller);
       }
     },
     cancel(reason) {
