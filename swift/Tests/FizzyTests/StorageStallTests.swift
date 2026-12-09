@@ -279,9 +279,13 @@ struct StorageStallTests {
         defer { server.stop() }
         let client = Self.client(server.origin + Self.secretPath, stall: 0.5)
         let big = Self.bytes(16 << 20)
+        // On corelibs an in-memory body is timed from the handover, as a
+        // whole: only a streamed one is timed by its sends there.
+        let source: UploadsService.UploadSource = StorageTransport.platformDelegatesAnswer
+            ? .data(big) : .stream(length: Int64(big.count), open: { InputStream(data: big) })
         let start = Date()
         do {
-            _ = try await client.uploads.upload(accountId: "1", .data(big), filename: "a.bin")
+            _ = try await client.uploads.upload(accountId: "1", source, filename: "a.bin")
             Issue.record("a PUT whose body is never taken should fail")
         } catch {
             Self.expectTimeout(error, naming: "while sending the file")
@@ -291,7 +295,9 @@ struct StorageStallTests {
 
     @Test("a slow but progressing transfer longer than the stall bound succeeds, whatever the API timeout")
     func slowTransferSucceeds() async throws {
-        try await Self.slowTransfer(storage: nil)
+        // On corelibs an in-memory body is bounded from the handover as a
+        // whole (README "Uploads"): there the slow transfer is streamed.
+        try await Self.slowTransfer(storage: nil, streamed: !StorageTransport.platformDelegatesAnswer)
     }
 
     /// An upload over `storage` (the SDK's own by default) that a server

@@ -46,7 +46,10 @@ everything before the first byte of the file is taken (the connect, a proxy's
 two minutes in which the engine takes no byte of the file or the storage
 service doesn't answer once it is sent. A stall, or the connect timing out, is
 a retryable `FizzyException.Network` naming the phase, resent like any network
-error; the client's `timeout` bounds API requests, not this PUT. Time spent
+error. An engine that takes the body before it has connected (Ktor's Apache5
+does, for a body small enough to fit its buffers) ends that 40-second window
+early: its proxy `CONNECT` and TLS handshake then run under the two-minute
+bound, and a stall there is named as the wait for the answer; the client's `timeout` bounds API requests, not this PUT. Time spent
 reading your source or in `onProgress` doesn't count, and once the answer's
 status has come it stands. The SDK sees progress where the engine takes the
 file, ahead of buffers holding megabytes (more over TLS), so a transfer slow
