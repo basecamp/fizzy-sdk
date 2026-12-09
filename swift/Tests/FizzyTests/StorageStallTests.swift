@@ -291,27 +291,44 @@ struct StorageStallTests {
 
     @Test("a slow but progressing transfer longer than the stall bound succeeds, whatever the API timeout")
     func slowTransferSucceeds() async throws {
-        let size = 12 << 20
-        let server = try RawServer(receiveBuffer: 32 * 1024) { connection, _, server in
+        try await Self.slowTransfer(storage: nil)
+    }
+
+    /// An upload over `storage` (the SDK's own by default) that a server
+    /// reads slowly for over three stall bounds, then answers.
+    static func slowTransfer(storage: (any Transport)?, sourceLocation: SourceLocation = #_sourceLocation) async throws {
+        // URLSession reports an in-memory body's sends in steps of a MiB or
+        // two, so the gap the watchdog sees is such a step at the server's
+        // read rate. The server reads up to 128 KiB a read with a 10 ms pause
+        // after each: a step every ~0.2 s, a tenth of the 2 s bound, leaving
+        // room for a loaded host (a 1 s bound and ~0.5 s steps stalled on CI). Those pauses alone (a sleep never ends early) hold the
+        // slow part over three bounds. The tail is then read at once, so what
+        // the kernel holds after the last byte is taken (which reads as the
+        // wait for the answer) drains well inside the bound.
+        let stall: TimeInterval = 2
+        let chunk = 128 * 1024
+        let pause: TimeInterval = 0.01
+        let slowBytes = (Int(3 * stall / pause) + 25) * chunk
+        let size = slowBytes + (8 << 20)
+        let server = try RawServer(receiveBuffer: 512 * 1024) { connection, _, server in
             guard let (head, rest) = RawServer.readHead(connection) else { return }
             server.record(head)
-            // The first half slowly, so the sender's progress comes in small
-            // steps for seconds; the rest at once, so what the kernel holds
-            // after the last byte is taken (which reads as the wait for the
-            // answer) drains well inside the bound.
-            let slow = RawServer.readBody(connection, length: size / 2, already: rest.count, chunk: 32 * 1024, pause: 0.01)
+            let slow = RawServer.readBody(connection, length: slowBytes, already: rest.count, chunk: chunk, pause: pause)
             guard RawServer.readBody(connection, length: size, already: slow) >= size else { return }
             RawServer.send(connection, "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
         }
         defer { server.stop() }
-        // Stall bound 1 s, API timeout 1 s: a transfer of ~3 s goes through
-        // only when neither bounds the hop as a whole.
-        let client = Self.client(server.origin + Self.secretPath, stall: 1, apiTimeout: 1)
-        let data = Self.bytes(size)
+        // An API timeout of 1 s, and a transfer of over three stall bounds:
+        // it goes through only when neither bounds the hop as a whole.
+        let client = Self.client(server.origin + Self.secretPath, stall: stall, apiTimeout: 1, storage: storage)
+        let block = Self.bytes(1 << 20)
+        var data = Data(capacity: size)
+        while data.count < size { data.append(block.prefix(size - data.count)) }
         let start = Date()
         _ = try await client.uploads.upload(accountId: "1", .data(data), filename: "a.bin")
         let elapsed = Date().timeIntervalSince(start)
-        #expect(elapsed > 1.5, "the transfer outlasted the stall bound: \(elapsed)")
+        #expect(elapsed > 3 * stall, "the transfer outlasted three stall bounds: \(elapsed)", sourceLocation: sourceLocation)
+        #expect(server.requests.count == 1, sourceLocation: sourceLocation)
     }
 
     @Test("the wait for the answer is the stall bound, not the API timeout")
