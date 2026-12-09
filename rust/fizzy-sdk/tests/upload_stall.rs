@@ -262,18 +262,21 @@ async fn a_storage_service_that_stops_taking_the_file_fails_the_put_while_sendin
 
 #[tokio::test]
 async fn a_slow_upload_that_keeps_moving_outlasts_the_stall_bound_and_the_api_timeout() {
-    // A receive window this small makes the server's pace the transport's: it reads 64 KiB
-    // every 25 ms, about three and a half seconds in all, past three times the API timeout
-    // (which once capped the PUT as a whole) and the stall bound. What the transport still
-    // holds once it has taken the last piece drains in about half a second (measured on
-    // macOS), inside the bound.
+    // A bounded receive window makes the server's pace the transport's: it reads up to
+    // 256 KiB every 25 ms, three seconds and more in all, past three times the API timeout
+    // (which once capped the PUT as a whole) and twice the stall bound. The pace is kept
+    // well above what the client's send buffer holds per second: Linux autotunes that
+    // buffer to megabytes on loopback and wakes a blocked writer only once a good part of
+    // it drains, so a slower reader starves the transport of room for longer than the
+    // bound, and what is still buffered once the last piece is handed over must drain
+    // inside it (measured: under half a second on macOS and Linux).
     let socket = TcpSocket::new_v4().unwrap();
-    socket.set_recv_buffer_size(8 * 1024).unwrap();
+    socket.set_recv_buffer_size(256 * 1024).unwrap();
     socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let listener = socket.listen(8).unwrap();
     let (url, _held) = storage_on(listener, |_, mut socket| async move {
         let (_, length, mut read) = read_head(&mut socket).await;
-        let mut buffer = vec![0u8; 64 * 1024];
+        let mut buffer = vec![0u8; 256 * 1024];
         while read < length {
             read += socket.read(&mut buffer).await.unwrap();
             tokio::time::sleep(Duration::from_millis(25)).await;
@@ -284,7 +287,7 @@ async fn a_slow_upload_that_keeps_moving_outlasts_the_stall_bound_and_the_api_ti
             .unwrap();
         Some(socket)
     });
-    let size = 8 << 20;
+    let size = 32 << 20;
     let server = api(&url, size).await;
     let started = Instant::now();
     let sent = Arc::new(Mutex::new(0u64));
@@ -293,7 +296,7 @@ async fn a_slow_upload_that_keeps_moving_outlasts_the_stall_bound_and_the_api_ti
         builder(&server)
             .timeout(Duration::from_secs(1))
             .max_attempts(1)
-            .storage_stall_timeout_for_conformance(Duration::from_secs(1))
+            .storage_stall_timeout_for_conformance(Duration::from_millis(1500))
             .build()
             .unwrap()
             .for_account(ACCOUNT)
@@ -310,7 +313,7 @@ async fn a_slow_upload_that_keeps_moving_outlasts_the_stall_bound_and_the_api_ti
     .unwrap();
     let took = started.elapsed();
     assert!(
-        took > Duration::from_secs(2),
+        took > Duration::from_secs(3),
         "the transfer took only {took:?}"
     );
     assert_eq!(*sent.lock().unwrap(), size as u64);
