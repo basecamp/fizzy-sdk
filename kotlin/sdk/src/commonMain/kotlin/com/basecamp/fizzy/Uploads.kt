@@ -724,10 +724,8 @@ private class StorageBody(
         }
         val source = try {
             watchdog.paused { body.open() }
-        } catch (e: CancellationException) {
-            throw e
         } catch (e: Exception) {
-            fail(FizzyException.Usage("The upload's ${sourceName(body)} could not be opened again to send it"))
+            sourceFailed(e, FizzyException.Usage("The upload's ${sourceName(body)} could not be opened again to send it"))
         }
         try {
             val buffer = ByteArray(CHUNK)
@@ -736,10 +734,8 @@ private class StorageBody(
                 val want = minOf(buffer.size.toLong(), size - sent).toInt()
                 val count = try {
                     watchdog.paused { source.readAvailable(buffer, 0, want) }
-                } catch (e: CancellationException) {
-                    throw e
                 } catch (e: Exception) {
-                    fail(FizzyException.Usage("The upload's ${sourceName(body)} could not be read to send it"))
+                    sourceFailed(e, FizzyException.Usage("The upload's ${sourceName(body)} could not be read to send it"))
                 }
                 if (count == -1) {
                     fail(FizzyException.Usage(
@@ -779,6 +775,19 @@ private class StorageBody(
     private fun fail(e: Throwable): Nothing {
         sourceFailure.error = e
         throw e
+    }
+
+    /**
+     * The source's own failure, [thrown] as it was opened or read, fails the
+     * body as [reported]: a CancellationException included, when the writer
+     * is still active, since then no one cancelled it but the source itself
+     * (a factory cancelling its own producer). Rethrown unrecorded only when
+     * the writer was cancelled, by the caller or by the watchdog ending the
+     * attempt, whose cancellation the attempt loop reads as its own.
+     */
+    private suspend fun sourceFailed(thrown: Exception, reported: Throwable): Nothing {
+        if (thrown is CancellationException && !currentCoroutineContext().isActive) throw thrown
+        fail(reported)
     }
 }
 
