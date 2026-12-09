@@ -48,9 +48,9 @@ service doesn't answer once it is sent. A stall, or the connect timing out, is
 a retryable `FizzyException.Network` naming the phase, resent like any network
 error; the client's `timeout` bounds API requests, not this PUT. Time spent
 reading your source or in `onProgress` doesn't count, and once the answer's
-status has come it stands. The engine sees progress through its buffers, which
-hold a few megabytes, so a transfer that stays slower than about 30 KB/s can
-read as stalled. The storage service checks them against the
+status has come it stands. The SDK sees progress where the engine takes the
+file, ahead of buffers holding megabytes (more over TLS), so a transfer slow
+enough that one of those takes two minutes to drain can read as stalled. The storage service checks them against the
 Content-Length and Content-MD5 the create signed, so a file changed since its
 hash is refused there (a 422 from Disk, with a hint; a 400 from S3), not stored
 as other bytes. A

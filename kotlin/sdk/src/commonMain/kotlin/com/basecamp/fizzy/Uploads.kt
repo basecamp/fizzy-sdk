@@ -752,11 +752,16 @@ private class StorageBody(
 
     private suspend fun report(sent: Long) {
         val progress = onProgress ?: return
+        // The clock stops for the caller's callback; only the callback's own
+        // failure is theirs, never the watchdog's (a cancellation reaching it).
+        watchdog.pause()
         try {
-            watchdog.paused { progress(sent, size) }
+            progress(sent, size)
         } catch (e: Throwable) {
             sourceFailure.callback = e
             throw e
+        } finally {
+            watchdog.resume()
         }
     }
 

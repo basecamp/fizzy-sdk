@@ -175,15 +175,21 @@ class UploadsStallTest {
         true
     }
 
-    /** Reads the body [chunk] bytes at a time, [pause] apart, then answers [code]. */
-    private fun slowDrain(chunk: Int, pauseMillis: Long, code: Int = 204) = Handler { _, h, input, out ->
+    /**
+     * Reads the body [chunk] bytes at a time, [pauseMillis] apart (the first
+     * [pacedBytes] of it only, when given; the rest as fast as it comes), then
+     * answers [code].
+     */
+    private fun slowDrain(chunk: Int, pauseMillis: Long, code: Int = 204, pacedBytes: Long = Long.MAX_VALUE) = Handler { _, h, input, out ->
         var left = h.contentLength
+        var read = 0L
         val buf = ByteArray(chunk)
         while (left > 0) {
             val n = input.read(buf, 0, minOf(chunk.toLong(), left).toInt())
             if (n < 0) return@Handler false
             left -= n
-            Thread.sleep(pauseMillis)
+            read += n
+            if (read < pacedBytes) Thread.sleep(pauseMillis)
         }
         out.write(status(code)); out.flush()
         true
@@ -394,23 +400,25 @@ class UploadsStallTest {
     /**
      * A transfer that takes several times the stall bound succeeds while its
      * bytes keep moving. The bound is sized to the engine's buffering: CIO's
-     * channel takes a chunk only once its megabyte buffer has room, and still
-     * holds up to a couple of megabytes when the body writer returns.
+     * channel takes a chunk only once its megabyte buffer has room (about
+     * 0.45 s apart at this pace), and still holds megabytes when the body
+     * writer returns, so the last few megabytes are drained unpaced: the case
+     * rests on the gaps mid-body, not on how much the kernel buffers.
      */
     @Test
     fun aSlowTransferLongerThanTheStallBoundSucceeds() = runBlocking {
         val data = ByteArray(16 * 1024 * 1024) { (it % 251).toByte() }
         lateinit var api: Server
-        api = server(created(data) { "${api.origin}/storage/TOKEN?sig=SECRET" }, slowDrain(32 * 1024, 10))
+        api = server(created(data) { "${api.origin}/storage/TOKEN?sig=SECRET" }, slowDrain(32 * 1024, 10, pacedBytes = 12L * 1024 * 1024))
         val marks = Collections.synchronizedList(mutableListOf<Duration>())
         val started = TimeSource.Monotonic.markNow()
-        val outcome = client(api, bounds = StorageBounds(stall = 2.seconds))
+        val outcome = client(api, bounds = StorageBounds(stall = 1500.milliseconds))
             .timedUpload(data) { _, _ -> marks += started.elapsedNow() }
         val gaps = marks.zipWithNext { a, b -> b - a }
         val report = "took ${outcome.took}; longest gap between chunks taken ${gaps.maxOrNull()}; " +
             "last chunk taken at ${marks.lastOrNull()}"
         assertTrue(outcome.result.isSuccess, "got ${outcome.result.exceptionOrNull()}; $report")
-        assertTrue(outcome.took > 4.seconds, "the transfer must outlast the stall bound twice over: $report")
+        assertTrue(outcome.took > 3.seconds, "the transfer must outlast the stall bound twice over: $report")
         println("aSlowTransferLongerThanTheStallBoundSucceeds: $report")
     }
 }
