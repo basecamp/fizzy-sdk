@@ -511,6 +511,28 @@ describe("the storage hop's bounds", () => {
     }
   });
 
+  it("finds the dispatcher in a fresh process that has not used fetch yet", async () => {
+    // Node's fetch global is a stub that loads undici only when called; an
+    // app whose API calls go through its own transport reaches the first
+    // storage PUT with undici unloaded, and the hop must still be watched.
+    const child = fileURLToPath(new URL("./fixtures/platform-dispatcher-child.ts", import.meta.url));
+    const result = await new Promise<{ code: number | null; out: string }>((resolve) => {
+      const proc = spawn(process.execPath, ["--import", "tsx", child], {
+        cwd: fileURLToPath(new URL("..", import.meta.url)),
+      });
+      let out = "";
+      proc.stdout.on("data", (d: Buffer) => (out += d.toString()));
+      proc.stderr.on("data", (d: Buffer) => (out += d.toString()));
+      const kill = setTimeout(() => proc.kill(), 20_000);
+      proc.on("close", (code) => {
+        clearTimeout(kill);
+        resolve({ code, out });
+      });
+    });
+    expect(result.code, result.out).toBe(0);
+    expect(JSON.parse(result.out.trim().split("\n").pop()!)).toEqual({ found: true });
+  }, 30_000);
+
   // Node 24 and later honour HTTPS_PROXY in fetch under NODE_USE_ENV_PROXY,
   // read once per process: so in a child.
   const nodeMajor = Number(process.versions.node.split(".")[0]);

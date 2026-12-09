@@ -309,8 +309,11 @@ export function platformDispatcher(): FetchDispatcher | undefined {
   const versions = process?.versions;
   const undici = versions?.undici;
   if (typeof undici !== "string" || versions?.bun !== undefined || "Deno" in globalThis) return undefined;
-  // Node loads fetch, and installs its global dispatcher, on first access.
-  void globalThis.fetch;
+  // Node's fetch global is a stub that loads undici only when called, so a
+  // process whose API calls went through an app's own transport hasn't loaded
+  // it yet. Its interface globals (Headers, Request) load undici, which
+  // installs the global dispatcher, on first access.
+  void globalThis.Headers;
   const major = Number.parseInt(undici, 10);
   const key = Symbol.for(major >= 8 ? "undici.globalDispatcher.2" : "undici.globalDispatcher.1");
   const found = (globalThis as Record<symbol, unknown>)[key] as Partial<FetchDispatcher> | undefined;
