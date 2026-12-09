@@ -144,6 +144,26 @@ jobs:
       - name: Swift size budget
         run: make swift-size-check
 
+  # The package promises Linux too (its sources import FoundationNetworking),
+  # and the macOS job can't see what swift-corelibs-foundation spells
+  # differently: v0.4.0 shipped not building there. This builds the library and
+  # its tests on Linux, in the toolchain's own image, at 6.1: Swift 6.0 refuses
+  # swift-crypto 4.5's tools version. It builds the tests without running
+  # them: on Linux some fail, from before #291 as well as in uploads, so a red
+  # run would say nothing new until those are fixed.
+  test-swift-linux:
+    name: Swift (Linux build)
+    runs-on: ubuntu-latest
+    container: swift:6.1-noble@sha256:5dae70886ecaff388f6f97d5a9448a1104171784626009d0a7b80a923cd1a91f
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Show the toolchain
+        run: swift --version
+      - name: Build the library and its tests
+        run: cd swift && swift build --build-tests
+
   test-kotlin:
     name: Kotlin
     runs-on: ubuntu-latest
