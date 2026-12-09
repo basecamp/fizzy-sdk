@@ -732,7 +732,10 @@ END
   the attempt as the SDK's retryable network error, naming the phase, never as a
   cancellation; it is resent like any network error, so a storage host that never answers
   costs about two minutes an attempt. Once the answer's status has come, a stall in its
-  body leaves the status standing: a 2xx means storage has the file. The API's request
+  body leaves the status standing: a 2xx means storage has the file. Two platform
+  limits remain, each in its SDK's README: Swift's URLSession keeps a seven-day
+  whole-task cap it can't switch off, and on Linux Swift bounds an in-memory body from
+  the handover to the answer. The API's request
   timeout doesn't apply to the PUT. Where a platform can't bound a phase on its own, its
   SDK's README says how it is bounded instead.
 - **The URL is a capability.** It expires after the server's direct-upload lifetime

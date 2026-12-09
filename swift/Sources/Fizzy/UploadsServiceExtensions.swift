@@ -828,6 +828,9 @@ extension UploadsService {
                 // of it (URLSession wraps a body stream error as a network
                 // one): never resent.
                 if let sourceError = failure.error { throw sourceError }
+                // The caller's cancellation is the caller's, even one that
+                // lands as the watchdog lapses: a stall never stands in for it.
+                if Task.isCancelled { throw CancellationError() }
                 // A stall, or URLSession's own timer lapsing, before the
                 // cancellation check: the watchdog ends a stalled attempt by
                 // cancelling its task, which is no cancellation of the

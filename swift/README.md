@@ -344,7 +344,9 @@ ends: each read of a streamed body re-arms the two minutes, an in-memory
 `.data` body (sent with its length, not as a stream, which corelibs would send
 chunked) is bounded at two minutes from the handover to the answer, there is
 no separate 40-second connect bound, and a stall in the answer's body after its status fails the attempt
-rather than leaving the status standing. Its URL is a
+rather than leaving the status standing. On every platform URLSession's
+`timeoutIntervalForResource` stays a whole-task cap, set to seven days, since
+URLSession can't turn it off. Its URL is a
 signed credential until the server's direct-upload expiry; no error renders
 more of it than its origin, and errors carry fixed text, not the storage
 service's or the transport's. A failed PUT leaves an unattached blob, which

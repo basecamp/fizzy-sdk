@@ -474,6 +474,7 @@ struct StorageStallTests {
             Self.expectTimeout(error, naming: "while sending the file")
         }
         #expect(Date().timeIntervalSince(start) < 5)
+        #expect(server.requests.count == 1, "the PUT reached the storage host")
     }
 
     @Test("read-timed: the caller's cancellation is a cancellation, not a stall")
@@ -542,6 +543,24 @@ struct StorageStallTests {
         let deadline = Date().addingTimeInterval(2)
         while !hung.cancelled, Date() < deadline { try await Task.sleep(nanoseconds: 10_000_000) }
         #expect(hung.cancelled)
+    }
+
+    @Test("a caller's cancellation that lands as the watchdog lapses is a cancellation, not a stall")
+    func callerCancellationAfterLapse() async throws {
+        // The watchdog lapses and cancels the transport's call; the caller
+        // cancels the upload in that moment, before the upload reads the
+        // lapse it was handed.
+        let upload = Locked<Task<UploadedFile, any Error>?>(nil)
+        let hung = HungTransport(onCancel: { upload.get()?.cancel() })
+        let client = Self.client("https://storage.example.test" + Self.secretPath, stall: 0.3, storage: hung)
+        let task = Task { try await client.uploads.upload(accountId: "1", .data(Self.bytes(12)), filename: "a.bin") }
+        upload.set(task)
+        do {
+            _ = try await task.value
+            Issue.record("a cancelled upload should throw")
+        } catch {
+            #expect(error is CancellationError, "\(error)")
+        }
     }
 
     @Test("the caller's cancellation is a cancellation, not a stall")
@@ -716,10 +735,20 @@ final class Locked<Value: Sendable>: @unchecked Sendable {
 final class HungTransport: Transport, @unchecked Sendable {
     private let state = Locked(false)
     var cancelled: Bool { state.get() }
+    /// Called as its call is cancelled, before that call returns.
+    private let onCancel: (@Sendable () -> Void)?
+
+    init(onCancel: (@Sendable () -> Void)? = nil) {
+        self.onCancel = onCancel
+    }
 
     func data(for request: URLRequest) async throws -> (Data, URLResponse) {
         do {
-            try await Task.sleep(nanoseconds: 60_000_000_000)
+            try await withTaskCancellationHandler {
+                try await Task.sleep(nanoseconds: 60_000_000_000)
+            } onCancel: { [onCancel] in
+                onCancel?()
+            }
         } catch {
             state.set(true)
             throw error
