@@ -20,6 +20,7 @@ import io.ktor.utils.io.ByteWriteChannel
 import io.ktor.utils.io.readAvailable
 import io.ktor.utils.io.writeFully
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -551,7 +552,9 @@ internal suspend fun FizzyClient.putToStorage(
             var stalledIn: StoragePhase? = null
             val answer: StorageAnswer? = try {
                 coroutineScope {
-                    val work = launch {
+                    // Awaited, not joined: join() would swallow a CancellationException
+                    // the engine threw, leaving the attempt with no answer and no error.
+                    val work = async {
                         http.prepareRequest(url) {
                             method = HttpMethod.Put
                             // Content-Type among them, as written: the body declares none,
@@ -571,9 +574,12 @@ internal suspend fun FizzyClient.putToStorage(
                         stalledIn = watchdog.awaitStall()
                         work.cancel(CancellationException("The storage PUT stalled"))
                     }
-                    // A stall cancels only the attempt, so this returns rather than throws.
-                    work.join()
-                    guard.cancel()
+                    // Throws whatever ended the attempt, the watchdog's cancellation included.
+                    try {
+                        work.await()
+                    } finally {
+                        guard.cancel()
+                    }
                 }
                 answered
             } catch (e: Throwable) {
@@ -588,11 +594,16 @@ internal suspend fun FizzyClient.putToStorage(
                 when {
                     // The status came before the failure: it is the answer.
                     answered != null -> answered
-                    // A stall the engine surfaced as an error of its own: checked
-                    // before the cancellation rethrow, since the watchdog ended the
-                    // attempt by cancelling it.
+                    // A stall, however it surfaced (the watchdog's cancellation, or an
+                    // error of the engine's own): checked before any other reading,
+                    // since the watchdog ended the attempt by cancelling it.
                     stalledIn != null -> null
-                    e is CancellationException || e !is Exception -> throw e
+                    e !is Exception -> throw e
+                    // Anything else, a CancellationException included: the caller is
+                    // still active and the watchdog never fired, so a cancellation here
+                    // is the engine's own failure, not anyone's request to stop. It is
+                    // resent and reported as the network error it is; rethrown, it
+                    // would end a caller's launched upload silently, as though cancelled.
                     else -> {
                         failure = e
                         null
