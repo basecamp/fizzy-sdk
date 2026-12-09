@@ -53,7 +53,11 @@ final class StorageWatchdog: @unchecked Sendable {
     private var phase: Phase
     private var last: UInt64 = DispatchTime.now().uptimeNanoseconds
     private var pausedAt: UInt64?
-    private var generation = 0
+    /// The attempt's one timer, moved on progress rather than added to, and
+    /// cancelled when the watchdog stops: a fast stream of source reads
+    /// never leaves deadlines queued behind it.
+    private var timer: DispatchSourceTimer?
+    private var made = 0
     private var armed = false
     private var stopped = false
     private var callerCancelled = false
@@ -76,17 +80,33 @@ final class StorageWatchdog: @unchecked Sendable {
             armed = true
             handler = onStall
             last = DispatchTime.now().uptimeNanoseconds
+            let timer = DispatchSource.makeTimerSource(queue: .global())
+            timer.setEventHandler { [weak self] in self?.check() }
+            self.timer = timer
+            made += 1
             schedule(after: currentLimit)
+            timer.resume()
         }
     }
 
-    /// Ends the watchdog; it never fires after this.
+    /// Ends the watchdog; it never fires after this, and its timer is gone.
     func stop() {
         lock.withLock {
             stopped = true
-            generation &+= 1
             handler = nil
+            timer?.cancel()
+            timer = nil
         }
+    }
+
+    /// Whether the watchdog still holds a live timer (tests).
+    var hasTimer: Bool { lock.withLock { timer != nil } }
+
+    /// How many timers this watchdog has made: one per attempt (tests).
+    var timersMade: Int { lock.withLock { made } }
+
+    deinit {
+        timer?.cancel()
     }
 
     /// The caller cancelled: their cancellation stands, not a stall.
@@ -171,12 +191,10 @@ final class StorageWatchdog: @unchecked Sendable {
         }
     }
 
+    /// Moves the one timer's deadline: a check already due runs once more
+    /// and finds the clock where it now stands.
     private func schedule(after seconds: TimeInterval) {
-        generation &+= 1
-        let scheduled = generation
-        DispatchQueue.global().asyncAfter(deadline: .now() + max(seconds, 0)) { [weak self] in
-            self?.check(scheduled)
-        }
+        timer?.schedule(deadline: .now() + max(seconds, 0), leeway: .milliseconds(10))
     }
 
     // MARK: -
@@ -184,15 +202,17 @@ final class StorageWatchdog: @unchecked Sendable {
     /// A scheduled check: fires when the limit has lapsed since the last
     /// progress, else checks again when it would. A stall is recorded only
     /// while the caller has not cancelled: once they have, theirs stands.
-    private func check(_ scheduled: Int) {
+    private func check() {
         let fire: (@Sendable (Phase) -> Void, Phase)? = lock.withLock {
-            guard scheduled == generation, armed, !stopped, pausedAt == nil, !callerCancelled else { return nil }
+            guard armed, !stopped, pausedAt == nil, !callerCancelled else { return nil }
             let left = remaining(now: DispatchTime.now().uptimeNanoseconds)
             if left > 0 {
                 schedule(after: left)
                 return nil
             }
             stopped = true
+            timer?.cancel()
+            timer = nil
             let fire = handler.map { ($0, phase) }
             handler = nil
             return fire
@@ -305,6 +325,8 @@ extension StorageTransport {
             try await withCheckedThrowingContinuation { continuation in
                 let task = session.dataTask(with: request)
                 task.delegate = delegate
+                // Refused when the caller cancelled first; the task is then
+                // cancelled, never left suspended in the session.
                 guard delegate.begin(task, continuation) else { return }
                 watchdog.start { phase in delegate.lapsed(in: phase) }
                 task.resume()
@@ -326,7 +348,7 @@ let storageAnswerBodyLimit = 1 << 20
 /// each chunk of its body. It collects the answer and resumes the task's
 /// continuation once: on completion, on the watchdog's lapse, or on the
 /// caller's cancellation, whichever is first.
-private final class WatchedStorageDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+final class WatchedStorageDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     private let watchdog: StorageWatchdog
     private let onSent: (@Sendable (Int64) -> Void)?
     private let reopen: (@Sendable () -> InputStream?)?
@@ -349,7 +371,8 @@ private final class WatchedStorageDelegate: NSObject, URLSessionDataDelegate, @u
     }
 
     /// Holds the task and its continuation. False when the caller cancelled
-    /// first: the continuation has been resumed and the task must not start.
+    /// first: the continuation has been resumed and the task cancelled, so a
+    /// task that never starts doesn't stay registered in the session.
     func begin(
         _ task: URLSessionTask, _ continuation: CheckedContinuation<(Data, URLResponse), any Error>
     ) -> Bool {
@@ -359,38 +382,48 @@ private final class WatchedStorageDelegate: NSObject, URLSessionDataDelegate, @u
             self.continuation = continuation
             return false
         }
-        if cancelled { continuation.resume(throwing: URLError(.cancelled)) }
+        if cancelled {
+            task.cancel()
+            continuation.resume(throwing: URLError(.cancelled))
+        }
         return !cancelled
     }
 
     /// Resumes the continuation once, and cancels the task if it still runs.
-    private func finish(_ result: Result<(Data, URLResponse), any Error>, cancelling: Bool) {
-        let (continuation, task) = lock.withLock { () -> (CheckedContinuation<(Data, URLResponse), any Error>?, URLSessionTask?) in
-            if done { return (nil, cancelling ? self.task : nil) }
+    /// `decide` runs under the lock that stores the answer, so the result
+    /// it picks is the state as it stands when the attempt ends.
+    private func finish(
+        cancelling: Bool, _ decide: () -> Result<(Data, URLResponse), any Error>
+    ) {
+        let (continuation, result, task) = lock.withLock {
+            () -> (CheckedContinuation<(Data, URLResponse), any Error>?, Result<(Data, URLResponse), any Error>?, URLSessionTask?) in
+            let task = cancelling ? self.task : nil
+            if done { return (nil, nil, task) }
             done = true
             defer { self.continuation = nil }
-            return (self.continuation, cancelling ? self.task : nil)
+            return (self.continuation, decide(), task)
         }
         watchdog.stop()
-        continuation?.resume(with: result)
+        if let continuation, let result { continuation.resume(with: result) }
         task?.cancel()
     }
 
     /// The caller cancelled: URLSession's own cancellation error, which the
     /// SDK reads as the caller's.
     func cancel() {
-        finish(.failure(URLError(.cancelled)), cancelling: true)
+        finish(cancelling: true) { .failure(URLError(.cancelled)) }
     }
 
     /// The watchdog lapsed. Before the answer that fails the attempt with a
     /// `StorageStall`; once the answer is in, it ends the body's read and the
-    /// answer stands: the status is the result.
+    /// answer stands: the status is the result. Which of the two is decided
+    /// under the lock the answer is stored under, not from `phase`: a lapse
+    /// the watchdog read before the answer arrived (it advances after the
+    /// answer is stored) still loses to it.
     func lapsed(in phase: StorageWatchdog.Phase) {
-        let answer = lock.withLock { response.map { (body, $0) } }
-        if phase == .receiving, let answer {
-            finish(.success(answer), cancelling: true)
-        } else {
-            finish(.failure(StorageStall(phase: phase, after: watchdog.limit)), cancelling: true)
+        finish(cancelling: true) {
+            if let response { return .success((body, response)) }
+            return .failure(StorageStall(phase: phase, after: watchdog.limit))
         }
     }
 
@@ -433,6 +466,8 @@ private final class WatchedStorageDelegate: NSObject, URLSessionDataDelegate, @u
         didReceive response: URLResponse,
         completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void
     ) {
+        // Stored before the watchdog advances: from here a lapse, whatever
+        // phase it read, ends in this answer (`lapsed(in:)`).
         lock.withLock { self.response = response }
         watchdog.answered()
         completionHandler(.allow)
@@ -440,25 +475,22 @@ private final class WatchedStorageDelegate: NSObject, URLSessionDataDelegate, @u
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
         watchdog.progress()
-        let answer = lock.withLock { () -> (Data, URLResponse)? in
+        let full = lock.withLock { () -> Bool in
             body.append(data)
-            guard body.count >= storageAnswerBodyLimit, let response else { return nil }
-            return (body, response)
+            return body.count >= storageAnswerBodyLimit && response != nil
         }
         // Enough of an answer nobody reads: the status stands.
-        if let answer { finish(.success(answer), cancelling: true) }
+        if full { finish(cancelling: true) { answer ?? .failure(URLError(.badServerResponse)) } }
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
-        let answer = lock.withLock { response.map { (body, $0) } }
         // An answer whose body then fails stands as well: the status is the
         // result.
-        if let answer {
-            finish(.success(answer), cancelling: false)
-        } else if let error {
-            finish(.failure(error), cancelling: false)
-        } else {
-            finish(.failure(URLError(.badServerResponse)), cancelling: false)
-        }
+        finish(cancelling: false) { answer ?? .failure(error ?? URLError(.badServerResponse)) }
+    }
+
+    /// The answer as it stands, if its status has come. With `lock` held.
+    private var answer: Result<(Data, URLResponse), any Error>? {
+        response.map { .success((body, $0)) }
     }
 }

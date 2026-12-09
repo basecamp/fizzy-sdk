@@ -451,6 +451,86 @@ struct StorageStallTests {
         try await Task.sleep(nanoseconds: 600_000_000)
         #expect(fired.get() == .awaiting)
     }
+
+    @Test("a stream of source reads moves one timer, which is gone once the watchdog stops")
+    func watchdogOneTimer() async throws {
+        let fired = Locked<StorageWatchdog.Phase?>(nil)
+        let watchdog = StorageWatchdog(limit: 0.3, connectLimit: nil, expected: 1 << 30, observesSends: true, phase: .sending)
+        watchdog.start { fired.set($0) }
+        // As a 64 KiB-chunked stream at speed reads its source.
+        for _ in 0..<20_000 {
+            watchdog.pause()
+            watchdog.resume(yielded: true)
+        }
+        #expect(watchdog.timersMade == 1, "one timer per attempt, moved rather than added to")
+        // The last read re-armed it: it still lapses, once, a bound later.
+        try await Task.sleep(nanoseconds: 600_000_000)
+        #expect(fired.get() == .sending)
+        #expect(!watchdog.hasTimer, "a lapse ends the timer")
+
+        let stopped = StorageWatchdog(limit: 60, connectLimit: nil, expected: 10, observesSends: true, phase: .sending)
+        stopped.start { _ in }
+        for _ in 0..<1_000 { stopped.resume(yielded: true); stopped.pause() }
+        stopped.stop()
+        #expect(stopped.timersMade == 1)
+        #expect(!stopped.hasTimer, "the upload's end cancels its timer")
+    }
+
+    @Test("an answer that has arrived wins over a lapse the watchdog read before it")
+    func answerWinsOverStaleLapse() async throws {
+        let watchdog = StorageWatchdog(limit: 60, connectLimit: nil, expected: 0, observesSends: true, phase: .awaiting)
+        let delegate = WatchedStorageDelegate(watchdog: watchdog, onSent: nil, reopen: nil)
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        let url = try #require(URL(string: "http://127.0.0.1:9/"))
+        let task = session.dataTask(with: url)
+        let created = try #require(HTTPURLResponse(url: url, statusCode: 201, httpVersion: nil, headerFields: nil))
+        // The deadline lapsed in .awaiting and read that phase; the 201 is
+        // stored before its handler decides: the answer stands.
+        let (_, response) = try await withCheckedThrowingContinuation { continuation in
+            #expect(delegate.begin(task, continuation))
+            delegate.urlSession(session, dataTask: task, didReceive: created) { _ in }
+            delegate.lapsed(in: .awaiting)
+        }
+        #expect((response as? HTTPURLResponse)?.statusCode == 201)
+    }
+
+    @Test("a lapse before any answer is a stall naming its phase")
+    func lapseWithoutAnswerStalls() async throws {
+        let watchdog = StorageWatchdog(limit: 60, connectLimit: nil, expected: 0, observesSends: true, phase: .awaiting)
+        let delegate = WatchedStorageDelegate(watchdog: watchdog, onSent: nil, reopen: nil)
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        let task = session.dataTask(with: try #require(URL(string: "http://127.0.0.1:9/")))
+        do {
+            _ = try await withCheckedThrowingContinuation { continuation in
+                #expect(delegate.begin(task, continuation))
+                delegate.lapsed(in: .awaiting)
+            }
+            Issue.record("a lapse before the answer should stall")
+        } catch let stall as StorageStall {
+            #expect(stall.phase == .awaiting)
+        }
+    }
+
+    @Test("a PUT cancelled before it begins cancels its task rather than leave it suspended")
+    func cancelledBeforeBeginCancelsTask() async throws {
+        let watchdog = StorageWatchdog(limit: 60, connectLimit: nil, expected: 0, observesSends: true, phase: .connecting)
+        let delegate = WatchedStorageDelegate(watchdog: watchdog, onSent: nil, reopen: nil)
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        let task = session.dataTask(with: try #require(URL(string: "http://127.0.0.1:9/")))
+        delegate.cancel()
+        do {
+            _ = try await withCheckedThrowingContinuation { continuation in
+                #expect(!delegate.begin(task, continuation))
+            }
+            Issue.record("a cancelled PUT should throw")
+        } catch {
+            #expect((error as? URLError)?.code == .cancelled, "\(error)")
+        }
+        #expect(task.state != .suspended)
+    }
 }
 
 /// A tiny lock box for test state.
