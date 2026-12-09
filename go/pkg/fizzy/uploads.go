@@ -452,6 +452,10 @@ func newStorageTransport() http.RoundTripper {
 	// http.DefaultTransport is cloned, and an application may have set its
 	// ResponseHeaderTimeout for its own traffic; the watchdog bounds this wait.
 	t.ResponseHeaderTimeout = 0
+	// An application's own TLS dial would take over the dial and handshake
+	// from the bounds above.
+	t.DialTLSContext = nil
+	t.DialTLS = nil //nolint:staticcheck // cleared, not used: the deprecated hook is inherited too
 	// HTTP/2 shares a connection between uploads to one host, and a write
 	// blocked on it holds up every stream's frames, including the ones that
 	// end a stalled stream; this closes a connection whose writes stop.

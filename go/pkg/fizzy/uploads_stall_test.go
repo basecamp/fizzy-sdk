@@ -146,17 +146,25 @@ func TestDefaultStorageTransportBoundsTheConnection(t *testing.T) {
 	}
 }
 
-// An application's ResponseHeaderTimeout on http.DefaultTransport, which the
-// storage transport clones, is for its own traffic: the storage hop's answer
-// wait stays the watchdog's.
-func TestStorageTransportClearsAnInheritedResponseHeaderTimeout(t *testing.T) {
+// An application's ResponseHeaderTimeout or TLS dial hooks on
+// http.DefaultTransport, which the storage transport clones, are for its own
+// traffic: the storage hop's connection and answer wait stay the SDK's bounds.
+func TestStorageTransportClearsInheritedTimersAndDialHooks(t *testing.T) {
 	def := http.DefaultTransport.(*http.Transport)
-	saved := def.ResponseHeaderTimeout
+	savedHeader, savedTLS, savedTLSOld := def.ResponseHeaderTimeout, def.DialTLSContext, def.DialTLS //nolint:staticcheck // restoring the deprecated hook too
 	def.ResponseHeaderTimeout = time.Second
-	t.Cleanup(func() { def.ResponseHeaderTimeout = saved })
+	def.DialTLSContext = func(context.Context, string, string) (net.Conn, error) { return nil, errors.New("app dial") }
+	def.DialTLS = func(string, string) (net.Conn, error) { return nil, errors.New("app dial") } //nolint:staticcheck // the deprecated hook is inherited too
+	t.Cleanup(func() {
+		def.ResponseHeaderTimeout, def.DialTLSContext, def.DialTLS = savedHeader, savedTLS, savedTLSOld //nolint:staticcheck // restoring the deprecated hook
+	})
 
-	if got := newStorageTransport().(*http.Transport).ResponseHeaderTimeout; got != 0 {
-		t.Errorf("ResponseHeaderTimeout = %s, want 0", got)
+	tr := newStorageTransport().(*http.Transport)
+	if tr.ResponseHeaderTimeout != 0 {
+		t.Errorf("ResponseHeaderTimeout = %s, want 0", tr.ResponseHeaderTimeout)
+	}
+	if tr.DialTLSContext != nil || tr.DialTLS != nil { //nolint:staticcheck // checking the deprecated hook too
+		t.Errorf("inherited TLS dial hooks: DialTLSContext set %v, DialTLS set %v", tr.DialTLSContext != nil, tr.DialTLS != nil) //nolint:staticcheck // as above
 	}
 }
 
