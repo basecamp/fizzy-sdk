@@ -126,6 +126,10 @@ type ConfigOverrides struct {
 	// "test-token": "bearer" (the default, also when empty) or "cookie", the
 	// SDK's CookieAuth. Anything else is a fixture error.
 	Auth string `json:"auth"`
+	// StorageStallTimeoutMs shortens the storage hop's stall bound through
+	// the SDK's fizzyconformance-tagged seam, which is why this runner is
+	// built with -tags fizzyconformance.
+	StorageStallTimeoutMs int `json:"storageStallTimeoutMs"`
 	// DevelopmentHTTPHosts are passed through fizzy.WithDevelopmentHTTPHosts.
 	// Such a case's base URL names a host that does not resolve, so the client
 	// is built on that base URL and its requests are dialed to the mock server
@@ -797,6 +801,9 @@ func executeOperation(tc TestCase, serverURL string) *ExecResult {
 	}
 
 	client := fizzy.NewClient(cfg, tokenProvider, opts...)
+	if tc.ConfigOverrides != nil && tc.ConfigOverrides.StorageStallTimeoutMs > 0 {
+		fizzy.SetStorageStallTimeoutForConformance(client, time.Duration(tc.ConfigOverrides.StorageStallTimeoutMs)*time.Millisecond)
+	}
 
 	ctx, err := requestOptionsContext(context.Background(), tc.RequestOptions)
 	if err != nil {

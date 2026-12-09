@@ -381,7 +381,7 @@ rs-clean:
 
 conformance-build:
 	@echo "==> Building conformance runners..."
-	cd conformance/runner/go && go build -o conformance-runner .
+	cd conformance/runner/go && go build -tags fizzyconformance -o conformance-runner .
 	cd conformance/runner/typescript && npm ci
 	cd kotlin && ./gradlew :conformance:build
 	cd conformance/runner/rust && cargo build --release --locked
