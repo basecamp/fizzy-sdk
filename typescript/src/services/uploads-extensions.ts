@@ -957,12 +957,14 @@ export class UploadsService extends GeneratedUploadsService {
           ? globalThis.fetch(request, { dispatcher: watchedDispatcher(dispatcher!, watchdog) } as RequestInit)
           : globalThis.fetch(request));
       } catch (error) {
-        // The hop's own bound, checked before the caller's abort, which it
-        // never stands in for: the caller cancelled nothing. A stall, or a
-        // platform timeout (undici's connect bound), is a network error
-        // naming the phase, resent like any other.
+        // The caller's abort is the caller's, even one that lands after the
+        // watchdog fired: they cancelled, and a stall never stands in for it.
+        if (signal?.aborted) throw signal.reason;
+        // The hop's own bound: a stall, or a platform timeout (undici's
+        // connect bound), is a network error naming the phase, resent like
+        // any other.
         const timeout = watchdog?.stalled ??
-          (watchdog && !signal?.aborted && isPlatformTimeout(error) ? new StorageTimeoutError(watchdog.current()) : undefined);
+          (watchdog && isPlatformTimeout(error) ? new StorageTimeoutError(watchdog.current()) : undefined);
         if (timeout) {
           if (attempt + 1 < maxAttempts) {
             await sleepUnlessAborted(calculateBackoffDelay(policy, attempt), signal);
@@ -974,7 +976,6 @@ export class UploadsService extends GeneratedUploadsService {
             cause: timeout,
           });
         }
-        if (signal?.aborted) throw signal.reason;
         // The stream's own failure (it ended short, or the caller's stream
         // threw), however the platform wraps it, is the caller's to fix: never resent.
         if (record.failure) throw record.failure;

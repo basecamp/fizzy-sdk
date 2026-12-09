@@ -520,6 +520,34 @@ describe("the storage hop's bounds", () => {
     expect(store.seen).toHaveLength(1);
   });
 
+  it("leaves the caller's abort the caller's when it lands after a stall, before the fetch fails", async () => {
+    const { service } = await hop(() => "http://127.0.0.1:9/bucket/key", TEXT);
+    const controller = new AbortController();
+    const reason = new Error("caller stopped");
+    const platform = globalThis.fetch;
+    // A PUT that never answers: the watchdog fires, and the caller cancels
+    // in the moment before the fetch's rejection reaches the SDK.
+    globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+      if (input instanceof Request && input.method === "PUT") {
+        return new Promise((_, reject) => {
+          input.signal.addEventListener("abort", () => {
+            controller.abort(reason);
+            reject(input.signal.reason);
+          }, { once: true });
+        });
+      }
+      return platform(input, init);
+    }) as typeof fetch;
+    try {
+      const err = await service(200, { enableRetry: false })
+        .upload(TEXT, { filename: "big.bin" }, { signal: controller.signal })
+        .catch((e: unknown) => e);
+      expect(err).toBe(reason);
+    } finally {
+      globalThis.fetch = platform;
+    }
+  });
+
   it("still bounds the PUT where the global fetch drops the dispatcher, by the body's pulls", async () => {
     const store = await storage((req) => req.resume());
     const { service } = await hop(() => store.url, TEXT);
