@@ -296,7 +296,10 @@ struct StorageStallTests {
 
     /// An upload over `storage` (the SDK's own by default) that a server
     /// reads slowly for over three stall bounds, then answers.
-    static func slowTransfer(storage: (any Transport)?, sourceLocation: SourceLocation = #_sourceLocation) async throws {
+    /// `streamed`: the bytes go as a `.stream` source rather than `.data`.
+    static func slowTransfer(
+        storage: (any Transport)?, streamed: Bool = false, sourceLocation: SourceLocation = #_sourceLocation
+    ) async throws {
         // URLSession reports an in-memory body's sends in steps of a MiB or
         // two, so the gap the watchdog sees is such a step at the server's
         // read rate. The server reads up to 128 KiB a read with a 10 ms pause
@@ -325,7 +328,10 @@ struct StorageStallTests {
         var data = Data(capacity: size)
         while data.count < size { data.append(block.prefix(size - data.count)) }
         let start = Date()
-        _ = try await client.uploads.upload(accountId: "1", .data(data), filename: "a.bin")
+        let source: UploadsService.UploadSource = streamed
+            ? .stream(length: Int64(size), open: { [data] in InputStream(data: data) })
+            : .data(data)
+        _ = try await client.uploads.upload(accountId: "1", source, filename: "a.bin")
         let elapsed = Date().timeIntervalSince(start)
         #expect(elapsed > 3 * stall, "the transfer outlasted three stall bounds: \(elapsed)", sourceLocation: sourceLocation)
         #expect(server.requests.count == 1, sourceLocation: sourceLocation)
@@ -420,9 +426,9 @@ struct StorageStallTests {
             delegatesAnswer: false)
     }
 
-    @Test("read-timed: a slow but progressing in-memory upload longer than the stall bound succeeds")
+    @Test("read-timed: a slow but progressing streamed upload longer than the stall bound succeeds")
     func readTimedSlowTransferSucceeds() async throws {
-        try await Self.slowTransfer(storage: Self.readTimedStorage())
+        try await Self.slowTransfer(storage: Self.readTimedStorage(), streamed: true)
     }
 
     @Test("read-timed: a storage host that never answers fails within the stall bound, naming the wait")
@@ -444,7 +450,7 @@ struct StorageStallTests {
         #expect(server.requests.count == 1)
     }
 
-    @Test("read-timed: a storage host that never reads an in-memory body fails while sending")
+    @Test("read-timed: a storage host that never reads a streamed body fails while sending")
     func readTimedNeverReads() async throws {
         let server = try RawServer(receiveBuffer: 16 * 1024) { connection, _, server in
             if let (head, _) = RawServer.readHead(connection) { server.record(head) }
@@ -454,7 +460,9 @@ struct StorageStallTests {
         let client = Self.client(server.origin + Self.secretPath, stall: 0.5, storage: Self.readTimedStorage())
         let start = Date()
         do {
-            _ = try await client.uploads.upload(accountId: "1", .data(Self.bytes(16 << 20)), filename: "a.bin")
+            let bytes = Self.bytes(16 << 20)
+            _ = try await client.uploads.upload(
+                accountId: "1", .stream(length: Int64(bytes.count), open: { InputStream(data: bytes) }), filename: "a.bin")
             Issue.record("a PUT whose body is never taken should fail")
         } catch {
             Self.expectTimeout(error, naming: "while sending the file")
@@ -566,6 +574,23 @@ struct StorageStallTests {
         #expect(watchdog.current == .awaiting, "phases only advance")
         try await Task.sleep(nanoseconds: 600_000_000)
         #expect(fired.get() == .awaiting)
+    }
+
+    @Test("a lapse while connecting names the connect bound, not the stall bound")
+    func connectLapseNamesTheConnectBound() async throws {
+        let watchdog = StorageWatchdog(limit: 5, connectLimit: 0.3, expected: 10, observesSends: false, phase: .connecting)
+        defer { watchdog.stop() }
+        #expect(watchdog.limit(in: .sending) == 5)
+        do {
+            _ = try await sendWatched(watchdog: watchdog) {
+                try await Task.sleep(nanoseconds: 10_000_000_000)
+                throw CancellationError()
+            }
+            Issue.record("a send that never answers should lapse")
+        } catch let stall as StorageStall {
+            #expect(stall.phase == .connecting)
+            #expect(stall.after == 0.3)
+        }
     }
 
     @Test("a stream of source reads moves one timer, which is gone once the watchdog stops")

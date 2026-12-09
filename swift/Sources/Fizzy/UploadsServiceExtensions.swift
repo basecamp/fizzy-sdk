@@ -765,11 +765,12 @@ extension UploadsService {
             let own = transport as? StorageTransport
             // Where the SDK's own session can't tell its task delegate the
             // answer apart from the task's end (corelibs), it is timed as an
-            // app's transport is, by its reads of the body; an in-memory body
-            // then goes as a stream too, so those reads re-arm the clock.
+            // app's transport is, by its reads of a streamed body. An
+            // in-memory body stays `httpBody` there, timed from the handover:
+            // corelibs gives a body stream no length, and libcurl then sends
+            // it chunked on HTTP/1.1, which a storage service can refuse.
             let delegated = own?.delegatesAnswer == true
-            let streamsData = own != nil && !delegated
-            let streamed = total > 0 && { if case .data = body.kind { streamsData } else { true } }()
+            let streamed = total > 0 && { if case .data = body.kind { false } else { true } }()
             let watchdog = StorageWatchdog(
                 limit: stallLimit, connectLimit: total > 0 ? StorageBounds.connect : nil, expected: total,
                 observesSends: delegated,
@@ -782,9 +783,6 @@ extension UploadsService {
                 request.httpBody = Data()
             } else {
                 switch body.kind {
-                case .data(let data) where streamsData:
-                    request.httpBodyStream = exact(InputStream(data: data))
-                    reopen = { exact(InputStream(data: data)) }
                 case .data(let data):
                     request.httpBody = data
                 case .file(let url):

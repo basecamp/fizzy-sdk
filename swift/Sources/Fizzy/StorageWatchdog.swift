@@ -68,6 +68,13 @@ final class StorageWatchdog: @unchecked Sendable {
     private var callerCancelled = false
     private var handler: (@Sendable (Phase) -> Void)?
 
+    /// The bound a lapse in `phase` ran out: the tighter connect bound while
+    /// connecting, the stall bound otherwise. What a `StorageStall` names.
+    func limit(in phase: Phase) -> TimeInterval {
+        if phase == .connecting, let connectLimit { return min(limit, connectLimit) }
+        return limit
+    }
+
     init(
         limit: TimeInterval, connectLimit: TimeInterval?, expected: Int64, observesSends: Bool, phase: Phase
     ) {
@@ -191,10 +198,7 @@ final class StorageWatchdog: @unchecked Sendable {
 
     // MARK: Called with `lock` held
 
-    private var currentLimit: TimeInterval {
-        if phase == .connecting, let connectLimit { return min(limit, connectLimit) }
-        return limit
-    }
+    private var currentLimit: TimeInterval { limit(in: phase) }
 
     private func remaining(now: UInt64) -> TimeInterval {
         let elapsed = TimeInterval(now &- min(last, now)) / 1_000_000_000
@@ -278,7 +282,7 @@ func sendWatched(
             }
             race.hold(work)
             watchdog.start { phase in
-                race.finish(.failure(StorageStall(phase: phase, after: watchdog.limit)))
+                race.finish(.failure(StorageStall(phase: phase, after: watchdog.limit(in: phase))))
                 work.cancel()
             }
         }
@@ -456,7 +460,7 @@ final class WatchedStorageDelegate: NSObject, URLSessionDataDelegate, @unchecked
     func lapsed(in phase: StorageWatchdog.Phase) {
         finish(cancelling: true) {
             if let response { return .success((body, response)) }
-            return .failure(StorageStall(phase: phase, after: watchdog.limit))
+            return .failure(StorageStall(phase: phase, after: watchdog.limit(in: phase)))
         }
     }
 

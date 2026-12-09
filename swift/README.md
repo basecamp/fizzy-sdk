@@ -340,9 +340,10 @@ timed from the handover (or its last read of a streamed body) to its answer,
 and abandoned (its call cancelled) at two minutes. On Linux the SDK's own
 storage session is timed that way too, since swift-corelibs-foundation tells
 the session's delegate, not the task's, when the answer comes and the task
-ends: each read of the body re-arms the two minutes (an in-memory `.data`
-body is sent as a stream there for this), with no separate 40-second connect
-bound, and a stall in the answer's body after its status fails the attempt
+ends: each read of a streamed body re-arms the two minutes, an in-memory
+`.data` body (sent with its length, not as a stream, which corelibs would send
+chunked) is bounded at two minutes from the handover to the answer, there is
+no separate 40-second connect bound, and a stall in the answer's body after its status fails the attempt
 rather than leaving the status standing. Its URL is a
 signed credential until the server's direct-upload expiry; no error renders
 more of it than its origin, and errors carry fixed text, not the storage
