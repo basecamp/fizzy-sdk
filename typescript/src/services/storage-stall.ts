@@ -7,14 +7,24 @@
  * Where the runtime's fetch is Node's (undici), each attempt goes through a
  * dispatcher that wraps the one fetch would use anyway (the global one: its
  * pool, its proxy) and watches the request's own transport events: the
- * connection made (onConnect / onRequestStart), each body chunk handed to the
- * socket (onBodySent, which undici gates on the socket draining), the body
- * done (onRequestSent) and the answer (onHeaders / onResponseStart). A
- * watchdog armed before the attempt starts fails it when none of those comes
- * for the stall bound. Time spent reading the caller's source, while the
- * transport holds nothing of ours, is not counted. Once the answer's status
- * has come the watchdog stops: the status is the upload's result, and its
- * body is never read.
+ * connection made (onConnect / onRequestStart), each body chunk written to
+ * the socket (onBodySent, which undici calls as soon as it has written the
+ * chunk, before it waits for the socket to drain), the body done
+ * (onRequestSent) and the answer (onHeaders / onResponseStart). A watchdog
+ * armed before the attempt starts fails it when none of those comes for the
+ * stall bound.
+ *
+ * Time spent reading the caller's source is not counted while the transport
+ * waits on it. The dispatcher also wraps the body undici iterates, so it sees
+ * undici ask for each chunk: undici asks for the next only once the socket
+ * took the last (its write returned true, or the socket drained), on HTTP/1
+ * and HTTP/2 alike. From a chunk handed over until undici asks again, the
+ * transport holds our bytes, and the clock runs even while a read of the
+ * source is pending, as one is when the platform reads ahead of undici
+ * (fetch's copy of a Request pipes the body through a TransformStream, and
+ * Node 22 and 24's fetch tees it). Once the
+ * answer's status has come the watchdog stops: the status is the upload's
+ * result, and its body is never read.
  *
  * Where no transport event arrives (a global fetch replaced by one that drops
  * the dispatcher option, or an interceptor such as MSW), the body stream's
@@ -31,6 +41,9 @@ export const STORAGE_STALL_TIMEOUT_MS = 2 * 60 * 1000;
 
 /** The largest body chunk handed to the transport, so each one it takes is progress. */
 export const STORAGE_CHUNK_BYTES = 64 * 1024;
+
+/** A monotonic clock, so a step of the wall clock neither fails a progressing attempt nor extends a stall. */
+const now = (): number => performance.now();
 
 /** The phases an attempt goes through, in order; a stall names the one it was in. */
 export const StoragePhase = { Connecting: 0, Sending: 1, Awaiting: 2 } as const;
@@ -107,8 +120,10 @@ export class StallWatchdog {
   private dispatched = false;
   /** Whether the transport reports body chunks (onBodySent); until it does, the body's pulls stand in. */
   private transportCounts = false;
-  /** Bytes handed to the platform and not yet reported taken by the transport. */
-  private outstanding = 0;
+  /** Whether the dispatcher watches undici ask for each body chunk (the body it was given is an async iterable it wraps). */
+  private bodyWatched = false;
+  /** Whether undici has asked for a body chunk and not yet been handed one: only then does the transport wait on the source. */
+  private wanted = false;
   /** Whether a read of the caller's source is pending. */
   private reading = false;
 
@@ -117,7 +132,7 @@ export class StallWatchdog {
     private readonly callerSignal?: AbortSignal,
   ) {
     this.signal = this.controller.signal;
-    this.deadline = Date.now() + limitMs;
+    this.deadline = now() + limitMs;
     if (callerSignal) {
       if (callerSignal.aborted) {
         this.controller.abort(callerSignal.reason);
@@ -151,18 +166,39 @@ export class StallWatchdog {
 
   dispatch(): void {
     this.dispatched = true;
+    // A read started before the request reached the dispatcher no longer
+    // pauses: the transport is connecting, and waits on nothing of ours yet.
+    this.resume();
+  }
+
+  /** The body undici iterates is watched: bodyRequested and bodyHanded will come. */
+  watchBody(): void {
+    this.bodyWatched = true;
+  }
+
+  /** undici asks for the next body chunk: the socket took the last one. */
+  bodyRequested(): void {
+    this.wanted = true;
+    if (this.reading) this.pause();
+  }
+
+  /** A body chunk handed to undici: the transport holds it until it asks again. */
+  bodyHanded(): void {
+    this.wanted = false;
+    this.resume();
   }
 
   connected(): void {
     this.enter(StoragePhase.Sending);
   }
 
-  bodySent(bytes: number): void {
+  /**
+   * A body chunk written to the socket. Not a sign the transport waits on
+   * the source: undici reports it before it waits for the socket to drain.
+   */
+  bodySent(): void {
     this.transportCounts = true;
-    this.outstanding = Math.max(0, this.outstanding - bytes);
     this.progress();
-    // The transport has taken everything handed to it and waits on the source.
-    if (this.reading && this.outstanding === 0) this.pause();
   }
 
   requestSent(): void {
@@ -178,13 +214,16 @@ export class StallWatchdog {
   // Body events (the body stream the SDK hands the platform).
 
   /**
-   * A read of the caller's source starts: paused unless the transport still
-   * holds bytes of ours (undici reads a chunk or two ahead). Until the
-   * request reaches the dispatcher, every read pauses.
+   * A read of the caller's source starts: paused while undici waits for a
+   * chunk, and never while it holds one. Until the request reaches the
+   * dispatcher, every read pauses. Where the request reached it but its body
+   * isn't watched, no read pauses: a slow source then counts against the
+   * bound, which fails an attempt the source held up rather than leave one
+   * the storage service holds up unbounded.
    */
   sourceReadStarted(): void {
     this.reading = true;
-    if ((!this.transportCounts && !this.dispatched) || this.outstanding === 0) this.pause();
+    if (!this.dispatched || (this.bodyWatched && this.wanted)) this.pause();
   }
 
   sourceReadEnded(): void {
@@ -193,8 +232,7 @@ export class StallWatchdog {
   }
 
   /** A chunk handed to the platform. */
-  enqueued(bytes: number): void {
-    this.outstanding += bytes;
+  enqueued(): void {
     if (this.transportCounts) return;
     // No transport events: the pull is the progress.
     if (!this.dispatched) this.enter(StoragePhase.Sending);
@@ -217,21 +255,22 @@ export class StallWatchdog {
   }
 
   private progress(): void {
-    const now = Date.now();
-    this.deadline = now + this.limitMs;
-    if (this.pausedAt !== undefined) this.pausedAt = now;
+    const at = now();
+    this.deadline = at + this.limitMs;
+    if (this.pausedAt !== undefined) this.pausedAt = at;
   }
 
   private pause(): void {
     // Once the body is sent, nothing of the source is read: the wait is the answer's.
-    if (this.pausedAt === undefined && this.phase < StoragePhase.Awaiting) this.pausedAt = Date.now();
+    if (this.pausedAt === undefined && this.phase < StoragePhase.Awaiting) this.pausedAt = now();
   }
 
   private resume(): void {
     if (this.pausedAt === undefined) return;
-    this.deadline += Date.now() - this.pausedAt;
+    const at = now();
+    this.deadline += at - this.pausedAt;
     this.pausedAt = undefined;
-    if (this.timer === undefined && !this.stopped) this.schedule(Math.max(0, this.deadline - Date.now()));
+    if (this.timer === undefined && !this.stopped) this.schedule(Math.max(0, this.deadline - at));
   }
 
   private schedule(ms: number): void {
@@ -243,7 +282,7 @@ export class StallWatchdog {
     if (this.stopped) return;
     // Paused: resume() schedules the rest.
     if (this.pausedAt !== undefined) return;
-    const left = this.deadline - Date.now();
+    const left = this.deadline - now();
     if (left > 0) return this.schedule(left);
     // A caller's abort stays the caller's.
     if (this.callerSignal?.aborted) return;
@@ -300,11 +339,7 @@ export function watchedDispatcher(inner: FetchDispatcher, watchdog: StallWatchdo
             case "onRequestStart":
               return call && ((...args: unknown[]) => (watchdog.connected(), call.apply(target, args)));
             case "onBodySent":
-              return (...args: unknown[]) => {
-                const chunk = args[0] as { byteLength?: number; length?: number } | undefined;
-                watchdog.bodySent(chunk?.byteLength ?? chunk?.length ?? 0);
-                return call?.apply(target, args);
-              };
+              return (...args: unknown[]) => (watchdog.bodySent(), call?.apply(target, args));
             case "onRequestSent":
               return (...args: unknown[]) => (watchdog.requestSent(), call?.apply(target, args));
             case "onHeaders":
@@ -324,9 +359,32 @@ export function watchedDispatcher(inner: FetchDispatcher, watchdog: StallWatchdo
           }
         },
       });
-      return inner.dispatch(options, watched);
+      // The body undici iterates (fetch's async generator over the request's
+      // stream), wrapped to see undici ask for each chunk. Any other body
+      // goes as it is, unwatched.
+      const body = (options as { body?: unknown } | null)?.body;
+      const asyncIterable = typeof (body as { [Symbol.asyncIterator]?: unknown } | null)?.[Symbol.asyncIterator] === "function";
+      if (asyncIterable) watchdog.watchBody();
+      const sent = asyncIterable ? { ...(options as object), body: watchedBody(body as AsyncIterable<unknown>, watchdog) } : options;
+      return inner.dispatch(sent, watched);
     },
   };
+}
+
+/**
+ * The body undici writes, as it was, with the watchdog told when undici asks
+ * for a chunk and when it is handed one. undici's writer asks for the next
+ * chunk only once the socket took the last: its write returned true, or the
+ * socket drained. Ending or failing early (undici's return() on an aborted
+ * write) passes through to the body.
+ */
+async function* watchedBody(body: AsyncIterable<unknown>, watchdog: StallWatchdog): AsyncGenerator<unknown, void, undefined> {
+  watchdog.bodyRequested();
+  for await (const chunk of body) {
+    watchdog.bodyHanded();
+    yield chunk;
+    watchdog.bodyRequested();
+  }
 }
 
 /**
@@ -379,7 +437,7 @@ export function chunkedBody(whole: Uint8Array | Blob, watchdog: StallWatchdog): 
       }
       const chunk = pending.subarray(0, STORAGE_CHUNK_BYTES);
       pending = pending.subarray(chunk.byteLength);
-      watchdog.enqueued(chunk.byteLength);
+      watchdog.enqueued();
       controller.enqueue(chunk);
     },
     cancel(reason) {

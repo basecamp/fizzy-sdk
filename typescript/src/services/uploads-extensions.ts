@@ -675,7 +675,7 @@ function exactLengthStream(
   const hand = (controller: ReadableStreamDefaultController<Uint8Array>) => {
     const piece = pending!.subarray(0, STORAGE_CHUNK_BYTES);
     pending = piece.byteLength < pending!.byteLength ? pending!.subarray(piece.byteLength) : undefined;
-    watchdog?.enqueued(piece.byteLength);
+    watchdog?.enqueued();
     controller.enqueue(piece);
     sent += piece.byteLength;
     progress(sent);

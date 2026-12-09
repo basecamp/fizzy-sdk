@@ -11,7 +11,8 @@ import { createServer as createNetServer, type Server as NetServer, type Socket 
 import type { AddressInfo } from "node:net";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { subscribe, unsubscribe } from "node:diagnostics_channel";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createFizzyClient, type FizzyClientOptions } from "../src/client.js";
 import { FizzyError } from "../src/errors.js";
 import { UploadsService, type UploadSource } from "../src/services/uploads-extensions.js";
@@ -359,6 +360,107 @@ describe("the storage hop's bounds", () => {
     const file = await service(stall, { enableRetry: false }).upload(slow, { filename: "big.bin" });
     expect(file.signedId).toBe("signed-123");
     expect(store.seen).toHaveLength(1);
+  });
+
+  it("fails a PUT whose storage service stops reading while the next read of the source is pending, naming the send", async () => {
+    // undici reports a chunk taken (onBodySent) as soon as it is written to
+    // the socket, before it waits for the socket to drain, and the platform
+    // reads the source a chunk ahead of the transport. The source here
+    // answers at once while the socket has room, and once the storage
+    // service has stopped reading (the socket still needs draining a few ms
+    // after the write) never answers: the transport holds the file's bytes
+    // while that read is pending, and the wait is the storage service's.
+    const stall = 400;
+    const big = new Uint8Array(64 * 1024 * 1024);
+    const hole = await blackHole((socket) => socket.pause());
+    const port = Number(new URL(hole.url).port);
+    let client: Socket | undefined;
+    const sent = (message: unknown) => {
+      const socket = (message as { socket?: Socket }).socket;
+      if (socket?.remotePort === port) client = socket;
+    };
+    subscribe("undici:client:sendHeaders", sent);
+    let opened = 0;
+    let hung = false;
+    let hanging!: () => void;
+    const hangs = new Promise<void>((r) => (hanging = r));
+    const source: UploadSource = {
+      size: big.byteLength,
+      stream: () => {
+        const putting = opened++ > 0;
+        let at = 0;
+        let release: (() => void) | undefined;
+        return new ReadableStream<Uint8Array>({
+          async pull(controller) {
+            if (putting) {
+              await new Promise((r) => setTimeout(r, 5));
+              if (client?.writableNeedDrain) {
+                hung = true;
+                hanging();
+                await new Promise<void>((r) => (release = r));
+              }
+            }
+            if (at >= big.byteLength) return controller.close();
+            controller.enqueue(big.subarray(at, at + 64 * 1024));
+            at += 64 * 1024;
+          },
+          cancel() {
+            release?.();
+          },
+        }, { highWaterMark: 0 });
+      },
+    };
+    const { service } = await hop(() => hole.url, big);
+    const caller = new AbortController();
+    try {
+      const upload = service(stall, { enableRetry: false }).upload(source, { filename: "big.bin" }, { signal: caller.signal });
+      const outcome = await Promise.race([
+        upload.then(() => "uploaded", (e: unknown) => e),
+        // Counted from the source's hang, so neither hashing nor filling the socket buffers eats into it.
+        hangs.then(() => new Promise((r) => setTimeout(() => r("still live four bounds after the hang"), 4 * stall))),
+      ]);
+      expect(hung, "the source's read was pending while the socket needed draining").toBe(true);
+      expect(outcome).toBeInstanceOf(FizzyError);
+      expectStall(outcome as FizzyError, "sending the file");
+    } finally {
+      caller.abort(new Error("test over"));
+      unsubscribe("undici:client:sendHeaders", sent);
+    }
+  }, 30_000);
+
+  it("times the bound on the monotonic clock: a wall clock stepped forward fails nothing", async () => {
+    const watchdog = new StallWatchdog(1_000);
+    watchdog.dispatch();
+    watchdog.connected();
+    try {
+      await new Promise((r) => setTimeout(r, 500));
+      watchdog.bodySent();
+      const wall = Date.now();
+      vi.spyOn(Date, "now").mockImplementation(() => wall + 3_600_000);
+      // Past the first timer (1 s), well inside the bound re-armed at 500 ms.
+      await new Promise((r) => setTimeout(r, 700));
+      expect(watchdog.stalled).toBeUndefined();
+      expect(watchdog.signal.aborted).toBe(false);
+    } finally {
+      vi.restoreAllMocks();
+      watchdog.stop();
+    }
+  });
+
+  it("times the bound on the monotonic clock: a wall clock stepped back still stalls", async () => {
+    const watchdog = new StallWatchdog(300);
+    watchdog.dispatch();
+    watchdog.connected();
+    try {
+      const wall = Date.now();
+      vi.spyOn(Date, "now").mockImplementation(() => wall - 3_600_000);
+      await new Promise((r) => setTimeout(r, 900));
+      expect(watchdog.stalled?.message).toBe("stalled: no bytes moved for 0.3 s while sending the file");
+      expect(watchdog.signal.aborted).toBe(true);
+    } finally {
+      vi.restoreAllMocks();
+      watchdog.stop();
+    }
   });
 
   it("leaves the caller's abort the caller's, not a stall", async () => {
