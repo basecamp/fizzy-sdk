@@ -447,6 +447,9 @@ var defaultStorageTransport = sync.OnceValue(func() http.RoundTripper {
 	t.DisableCompression = true
 	t.DialContext = (&net.Dialer{Timeout: storageConnectTimeout, KeepAlive: 30 * time.Second}).DialContext
 	t.TLSHandshakeTimeout = storageTLSHandshakeTimeout
+	// http.DefaultTransport is cloned, and an application may have set its
+	// ResponseHeaderTimeout for its own traffic; the watchdog bounds this wait.
+	t.ResponseHeaderTimeout = 0
 	// HTTP/2 shares a connection between uploads to one host, and a write
 	// blocked on it holds up every stream's frames, including the ones that
 	// end a stalled stream; this closes a connection whose writes stop.
