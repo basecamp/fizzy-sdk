@@ -6,6 +6,7 @@ require "fizzy"
 require "faraday"
 require "webmock"
 require "json"
+require "socket"
 require "uri"
 
 WebMock.enable!
@@ -63,6 +64,72 @@ module ConformanceProbe
       end
       Fizzy::RequestOptions.new(values: values, headers: spec["headers"] || {})
     end
+  end
+end
+
+# The mock server for a case whose mocks carry a "delay". WebMock answers in
+# process and never touches a socket, so it can't hold a response back for a
+# delay, and no Net::HTTP timer runs against it: such a case is served by this
+# real listener on 127.0.0.1 instead, with WebMock off for the case. Each
+# connection runs on its own thread and takes its queue slot as it arrives,
+# before any delay, so a second request is answered while the first is still
+# held. #stop closes the listener and kills every connection thread, so a
+# response held past the case's end (the SDK gave up on it) is never written,
+# reaches no later case, and doesn't hold up teardown.
+class DelayedMockServer
+  # +respond+ is called with (method, target, headers, body) as each request
+  # arrives and returns the next mock response ({status:, headers:, body:,
+  # delay:}).
+  def initialize(&respond)
+    @respond = respond
+    @server = TCPServer.new("127.0.0.1", 0)
+    @threads = Queue.new
+    @acceptor = Thread.new do
+      loop do
+        socket = @server.accept
+        @threads << Thread.new(socket) { |s| serve(s) }
+      end
+    rescue IOError, SystemCallError
+      nil
+    end
+  end
+
+  def base_url = "http://127.0.0.1:#{@server.addr[1]}"
+
+  def stop
+    @server.close
+    @acceptor.join(1)
+    until @threads.empty?
+      thread = @threads.pop
+      thread.kill
+      thread.join(1)
+    end
+  end
+
+  private
+
+  def serve(socket)
+    line = socket.gets
+    if line
+      method, target, = line.split(" ")
+      headers = {}
+      while (header = socket.gets) && header != "\r\n"
+        name, value = header.chomp.split(":", 2)
+        headers[name] = value.to_s.strip
+      end
+      length = headers.find { |k, _| k.casecmp?("content-length") }&.last.to_i
+      body = length.positive? ? socket.read(length) : ""
+      mock = @respond.call(method, target, headers, body)
+      sleep(mock[:delay] / 1000.0) if mock[:delay].to_i.positive?
+      text = mock[:body].to_s
+      head = mock[:headers].map { |k, v| "#{k}: #{v}\r\n" }.join
+      socket.write("HTTP/1.1 #{mock[:status]} Mock\r\n#{head}Content-Length: #{text.bytesize}\r\n" \
+        "Connection: close\r\n\r\n#{text}")
+    end
+  rescue IOError, SystemCallError
+    nil
+  ensure
+    socket.close unless socket.closed?
   end
 end
 
@@ -150,8 +217,20 @@ class ConformanceRunner
     # a same-origin path, and a case counting foreign requests passes having
     # never named the foreign origin), and an unknown auth would quietly run as
     # bearer.
-    origin = self.class.mock_origin(tc.dig("configOverrides", "baseUrl") || DEFAULT_BASE_URL)
+    # A case whose mocks carry a delay is served by a real listener
+    # (DelayedMockServer), whose origin is its own.
+    delayed = (tc["mockResponses"] || []).any? { |m| m["delay"].to_i.positive? }
+    server = DelayedMockServer.new { |*request| @delayed_responder.call(*request) } if delayed
+    origin = self.class.mock_origin(server&.base_url || tc.dig("configOverrides", "baseUrl") || DEFAULT_BASE_URL)
     mock_responses, fixture_error = resolve_mock_responses(tc["mockResponses"] || [], origin)
+    if delayed
+      # The listener serves only the case's own origin, with WebMock off.
+      fixture_error ||= "a delayed mock can't be served on configOverrides.baseUrl" if tc.dig("configOverrides", "baseUrl")
+      fixture_error ||= "a delayed mock can't be served with developmentHttpHosts" \
+        if tc.dig("configOverrides", "developmentHttpHosts")
+      fixture_error ||= "a delayed mock can't be served with {{foreignOrigin}}" \
+        if JSON.generate(tc["mockResponses"]).include?(FOREIGN_ORIGIN_TOKEN)
+    end
     auth = tc.dig("configOverrides", "auth")
     auth = "bearer" if auth.nil?
     fixture_error ||= "configOverrides.auth #{auth.inspect} is not one of #{AUTH_STRATEGIES.inspect}" unless AUTH_STRATEGIES.include?(auth)
@@ -162,18 +241,21 @@ class ConformanceRunner
       @failed += 1
       puts "  FAIL  #{name}"
     else
-      run_case(tc, name, mock_responses, auth)
+      run_case(tc, name, mock_responses, auth, server)
     end
+  ensure
+    server&.stop
+    @delayed_responder = nil
   end
 
-  def run_case(tc, name, mock_responses, auth)
+  def run_case(tc, name, mock_responses, auth, server = nil)
     # count, times and records are the API origin's requests alone; foreign
     # holds the second origin's.
     request_log = { count: 0, times: [], records: [], foreign: [] }
     mock_idx = 0
 
     override_url = tc.dig("configOverrides", "baseUrl")
-    base_url = override_url || DEFAULT_BASE_URL
+    base_url = server&.base_url || override_url || DEFAULT_BASE_URL
     @base_url = base_url
 
     WebMock.reset!
@@ -185,6 +267,7 @@ class ConformanceRunner
         mock_idx += 1
         body_str = mock["body"].nil? ? "" : JSON.generate(mock["body"])
         {
+          delay: mock["delay"],
           status: mock["status"],
           headers: (mock["headers"] || {}).merge("Content-Type" => mock.dig("headers", "Content-Type") || "application/json"),
           body: body_str
@@ -229,7 +312,10 @@ class ConformanceRunner
     else
       %r{\A#{Regexp.escape(Fizzy::Security.origin(base_url))}(?=[/?#]|\z)}
     end
-    stub_request(:any, api_pattern).to_return(&api_responder)
+    # WebMock's answer: the mock without its delay, which only
+    # DelayedMockServer can honour.
+    webmock_responder = ->(request) { api_responder.call(request).except(:delay) }
+    stub_request(:any, api_pattern).to_return(&webmock_responder)
 
     # Every other listed development host shares the queue and the API
     # recording, at any scheme and port, so a request the SDK wrongly sends to
@@ -237,14 +323,28 @@ class ConformanceRunner
     # unstubbed-host error that a refusal case would also accept. The base
     # host itself is left to its exact-origin stub above.
     development_hosts.map(&:downcase).reject { |listed| listed == host.downcase }.each do |listed|
-      stub_request(:any, %r{\Ahttps?://#{Regexp.escape(listed)}(?::\d+)?(?=[/?#]|\z)}).to_return(&api_responder)
+      stub_request(:any, %r{\Ahttps?://#{Regexp.escape(listed)}(?::\d+)?(?=[/?#]|\z)}).to_return(&webmock_responder)
     end
 
     # The foreign origin: a second host WebMock really serves, so an SDK that
     # followed a redirect there would reach it and be counted.
     stub_request(:any, %r{\A#{Regexp.escape(FOREIGN_ORIGIN)}(?=[/?#]|\z)}).to_return do |request|
       record.call(request_log[:foreign], request)
-      next_response.call
+      next_response.call.except(:delay)
+    end
+
+    # A delayed case: the listener answers from the same queue and records as
+    # the API stub does, each request as it arrives; WebMock is off for it.
+    if server
+      lock = Mutex.new
+      @delayed_responder = lambda do |method, target, headers, body|
+        lock.synchronize do
+          request = Struct.new(:method, :uri, :headers, :body).new(method.downcase.to_sym, "#{base_url}#{target}",
+            headers, body)
+          api_responder.call(request)
+        end
+      end
+      WebMock.disable!
     end
 
     # Create client -- HTTPS enforcement may raise here
@@ -276,6 +376,14 @@ class ConformanceRunner
       else
         Fizzy::Client.new(config: config, token_provider: token_provider, faraday: seam)
       end
+      # storageStallTimeoutMs (conformance/schema.json): the SDK's test seam
+      # for the storage hop's bounds, Http#override_storage_timeouts, a
+      # private method (not configuration), which shortens the stall bound,
+      # STORAGE_STALL_TIMEOUT, that Net::HTTP's read_timeout and write_timeout
+      # take on the storage connection. A case that holds a PUT past it
+      # carries a mock "delay", which DelayedMockServer honours.
+      stall_ms = tc.dig("configOverrides", "storageStallTimeoutMs")
+      client.http.send(:override_storage_timeouts, stall: stall_ms / 1000.0) if stall_ms
     rescue => e
       config_error = e
     end
@@ -294,6 +402,8 @@ class ConformanceRunner
     end
 
     check_assertions(tc, request_log, result, error, name, base_url)
+  ensure
+    WebMock.enable! if server
   end
 
   # The fixture's mock responses with {{foreignOrigin}} resolved in every header
