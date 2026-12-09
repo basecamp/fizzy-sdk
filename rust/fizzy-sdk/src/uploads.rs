@@ -753,10 +753,12 @@ fn projected(error: &Error, origin: &str, phase: Phase) -> Error {
     }
 }
 
-/// The PUT's body for one attempt: a stream over the source from its first byte.
+/// The PUT's body for one attempt: a stream over the source from its first byte, in
+/// pieces of at most [`CHUNK`], so the watchdog sees progress as the transport takes each
+/// one, whatever size of chunk a caller's stream yields.
 async fn opened(source: &Source, held: Option<ByteStream>) -> Result<ByteStream, Error> {
     if let Some(held) = held {
-        return Ok(held);
+        return Ok(in_pieces(held));
     }
     Ok(match source {
         Source::Bytes(bytes) => {
@@ -776,8 +778,23 @@ async fn opened(source: &Source, held: Option<ByteStream>) -> Result<ByteStream,
                 Ok::<_, std::io::Error>((read > 0).then(|| (buffer.freeze(), file)))
             }))
         }
-        Source::Stream { open, .. } => open(),
+        Source::Stream { open, .. } => in_pieces(open()),
     })
+}
+
+/// A caller's stream with each chunk cut into pieces of at most [`CHUNK`]. A chunk handed
+/// to the transport whole is taken in one go however long it takes to drain, and the last
+/// one would start the wait for the answer while most of the file was still to move.
+fn in_pieces(body: ByteStream) -> ByteStream {
+    Box::pin(body.flat_map(|chunk| {
+        stream::iter(match chunk {
+            Ok(chunk) => (0..chunk.len())
+                .step_by(CHUNK)
+                .map(|start| Ok(chunk.slice(start..chunk.len().min(start + CHUNK))))
+                .collect(),
+            Err(error) => vec![Err(error)],
+        })
+    }))
 }
 
 /// The `usage` error of a source that, read for the PUT, ended before the byte size it was

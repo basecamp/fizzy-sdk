@@ -320,6 +320,50 @@ async fn a_slow_upload_that_keeps_moving_outlasts_the_stall_bound_and_the_api_ti
 }
 
 #[tokio::test]
+async fn a_caller_stream_that_yields_the_whole_file_at_once_is_sent_in_pieces() {
+    // The same steady reader as above, the file handed over as one 32 MiB chunk: sent as
+    // one frame, the transport would take it whole and the SDK wait for the answer while
+    // it still drained, three seconds and more against a stall bound of one and a half.
+    let socket = TcpSocket::new_v4().unwrap();
+    socket.set_recv_buffer_size(256 * 1024).unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let listener = socket.listen(8).unwrap();
+    let (url, _held) = storage_on(listener, |_, mut socket| async move {
+        let (_, length, mut read) = read_head(&mut socket).await;
+        let mut buffer = vec![0u8; 256 * 1024];
+        while read < length {
+            read += socket.read(&mut buffer).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        socket
+            .write_all(b"HTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n")
+            .await
+            .unwrap();
+        Some(socket)
+    });
+    let size = 32 << 20;
+    let server = api(&url, size).await;
+    let whole = Bytes::from(vec![7u8; size]);
+    let source = UploadSource::stream(Some(size as u64), move || {
+        futures_util::stream::iter([Ok::<_, std::io::Error>(whole.clone())])
+    });
+    let started = Instant::now();
+    upload(
+        builder(&server)
+            .max_attempts(1)
+            .storage_stall_timeout_for_conformance(Duration::from_millis(1500)),
+        source,
+    )
+    .await
+    .unwrap();
+    let took = started.elapsed();
+    assert!(
+        took > Duration::from_secs(3),
+        "the transfer took only {took:?}"
+    );
+}
+
+#[tokio::test]
 async fn time_spent_reading_a_slow_source_is_not_a_stall() {
     let (url, _held) = storage(|_, socket| async move {
         answers_204(socket).await;
