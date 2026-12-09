@@ -724,8 +724,10 @@ END
   settings; the create is not. A source that changes after it was hashed is a usage
   error, and storage refuses different bytes under the same checksum.
 - **Bounded wherever no bytes move, never as a whole.** A large file on a slow link still
-  goes. Each attempt has 30 seconds to connect, 10 for the TLS handshake, a bound on a
-  proxy's `CONNECT`, and two minutes in which the transport takes no byte of the file
+  goes. Each attempt has 30 seconds to connect and 10 for the TLS handshake (one budget
+  of 40 for both, and a proxy's `CONNECT`, where the platform can't time them apart;
+  TypeScript's is undici's 10 for both), a bound on a proxy's `CONNECT`, and two
+  minutes in which the transport takes no byte of the file
   or, once the file is sent, the storage service doesn't answer. Any of them lapsing fails
   the attempt as the SDK's retryable network error, naming the phase, never as a
   cancellation; it is resent like any network error, so a storage host that never answers
