@@ -299,10 +299,16 @@ export interface FetchDispatcher {
   dispatch(options: unknown, handler: object): boolean;
 }
 
-/** Whether `fetch` is Node's own global fetch: its lazy loader of the undici bundled in Node (Node 20 to 26). */
+/**
+ * Whether `fetch` is Node's own global fetch, told by its lazy loader of the
+ * undici bundled in Node: the module path from Node 20.12 (through 26), the
+ * loader's call before it (Node 20.0 to 20.11). Anything else is another
+ * fetch, timed by its body's reads: the safe side for a Node this misses.
+ */
 export function isNodeFetch(fetch: unknown): boolean {
-  return typeof fetch === "function" &&
-    Function.prototype.toString.call(fetch).includes("internal/deps/undici/undici");
+  if (typeof fetch !== "function") return false;
+  const text = Function.prototype.toString.call(fetch);
+  return text.includes("internal/deps/undici/undici") || text.includes("lazyUndici().fetch(input, init)");
 }
 
 /**

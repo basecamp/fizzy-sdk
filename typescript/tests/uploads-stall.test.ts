@@ -189,6 +189,9 @@ describe("the storage hop's bounds", () => {
     const replaced = ((input: RequestInfo | URL, init?: RequestInit) => fetch(input, init)) as typeof fetch;
     expect(isNodeFetch(replaced)).toBe(false);
     expect(storageRoute(replaced)).toEqual({});
+    // Node 20.0 to 20.11's fetch, which names its loader rather than the module.
+    const node20 = new Function("lazyUndici", "return async function fetch(input, init = undefined) {\n    return lazyUndici().fetch(input, init);\n  }")(() => ({ fetch }));
+    expect(isNodeFetch(node20)).toBe(true);
   });
 
   it("fails a PUT the storage service takes and never answers, as a retryable network error naming the wait", async () => {

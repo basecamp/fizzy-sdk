@@ -434,8 +434,8 @@ const (
 )
 
 // defaultStorageTransport is the transport every client's storage PUT goes through
-// unless the client has its own (a test seam): a clone of the SDK's default
-// transport, never WithTransport's or WithHTTPClient's, since a caller's
+// unless the client has its own (a test seam): a clone of http.DefaultTransport,
+// its pool settings included, never WithTransport's or WithHTTPClient's, since a caller's
 // transport may add a credential to every request it sends. It asks for no
 // compression, so the PUT carries no header the direct upload didn't name
 // beyond Content-Length and User-Agent. Every other field is left as the
@@ -445,7 +445,7 @@ const (
 var defaultStorageTransport = sync.OnceValue(newStorageTransport)
 
 func newStorageTransport() http.RoundTripper {
-	t := newDefaultTransport().(*http.Transport)
+	t := http.DefaultTransport.(*http.Transport).Clone()
 	t.DisableCompression = true
 	return t
 }

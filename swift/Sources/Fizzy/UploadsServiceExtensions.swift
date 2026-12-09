@@ -775,7 +775,9 @@ extension UploadsService {
             // URLSession's idle timer: the bound where it alone times the
             // attempt, else a backstop past the stall bound. Never
             // config.timeoutInterval: that bounds API requests.
-            request.timeoutInterval = idleTimed ? stallLimit : stallLimit + StorageBounds.idleBackstop
+            // corelibs reads the interval in whole seconds, so a shortened
+            // (test) bound is rounded up rather than down to none.
+            request.timeoutInterval = idleTimed ? stallLimit.rounded(.up) : stallLimit + StorageBounds.idleBackstop
             let watchdog = StorageWatchdog(
                 limit: stallLimit, connectLimit: total > 0 ? StorageBounds.connect : nil, expected: total,
                 observesSends: delegated,

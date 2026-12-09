@@ -139,6 +139,13 @@ func TestStorageTransportIsTheProcesssOwnWithoutCompression(t *testing.T) {
 	if api := newDefaultTransport().(*http.Transport); api.DisableCompression {
 		t.Error("the API transport changed")
 	}
+	def := http.DefaultTransport.(*http.Transport)
+	saved := def.MaxIdleConnsPerHost
+	def.MaxIdleConnsPerHost = 1
+	defer func() { def.MaxIdleConnsPerHost = saved }()
+	if n := newStorageTransport().(*http.Transport).MaxIdleConnsPerHost; n != 1 {
+		t.Errorf("MaxIdleConnsPerHost = %d; want the process's 1", n)
+	}
 }
 
 // TestUploadUnderADialerThatNeverReturnsIsANetworkTimeout: the connect budget
