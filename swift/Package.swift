@@ -364,7 +364,7 @@ let package = Package(
         .library(name: "FizzyExecutorConformance", targets: ["FizzyExecutorConformance"]),
     ],
     dependencies: [
-        .package(url: "https://github.com/apple/swift-crypto.git", from: "4.3.1"),
+        .package(url: "https://github.com/apple/swift-crypto.git", from: "5.2.0"),
     ],
     targets: fizzyLibraryTargets + [
         .target(
