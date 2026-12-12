@@ -5,6 +5,7 @@ import com.basecamp.fizzy.generated.services.CreateDirectUploadBody
 import com.basecamp.fizzy.generated.services.DirectUploadBlob
 import com.basecamp.fizzy.generated.services.UploadsService
 import com.basecamp.fizzy.http.FizzyHttpClient
+import com.basecamp.fizzy.http.signedUrl
 import io.ktor.client.HttpClient
 import io.ktor.client.network.sockets.ConnectTimeoutException
 import io.ktor.client.network.sockets.SocketTimeoutException
@@ -555,7 +556,8 @@ internal suspend fun FizzyClient.putToStorage(
                     // Awaited, not joined: join() would swallow a CancellationException
                     // the engine threw, leaving the attempt with no answer and no error.
                     val work = async {
-                        http.prepareRequest(url) {
+                        http.prepareRequest {
+                            signedUrl(url)
                             method = HttpMethod.Put
                             // Content-Type among them, as written: the body declares none,
                             // so the engine sends the header's own text, which S3 signed.

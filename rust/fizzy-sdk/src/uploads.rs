@@ -32,6 +32,7 @@ use futures_util::{Stream, StreamExt, stream};
 use tokio::io::AsyncReadExt;
 use url::Url;
 
+pub use crate::download::DownloadResult;
 pub use crate::generated::services::uploads::UploadsService;
 
 use crate::client::Client;

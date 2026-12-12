@@ -96,11 +96,20 @@ public struct ExecutorRequest: Sendable {
         case operation(retryConfig: RetryConfig?)
         /// A walk's follow-up page: one send, no retry, as before the seam.
         case page
+        /// A download's hop 1 (`UploadsService/download(_:)`): `User-Agent`
+        /// alone, no ETag cache, no redirect followed, resent on network
+        /// errors and 429, 502, 503 and 504 (never 500).
+        case download
     }
+
+    /// What a download's hop 1 says it is. No generated operation is named so.
+    package static let downloadOperation = OperationInfo(
+        service: "Uploads", operation: "UploadsDownload", resourceType: "upload", isMutation: false)
 
     /// A request for an executor. With no `retryPolicy`, the one the default
     /// stack gives the operation: its behavior-model retry, capped at one
-    /// attempt when the request is not idempotent.
+    /// attempt when the request is not idempotent. A download is told by its
+    /// operation and method, so a request rebuilt from one is a download too.
     public init(
         operation: OperationInfo,
         method: String,
@@ -112,11 +121,16 @@ public struct ExecutorRequest: Sendable {
         retryPolicy: RetryConfig? = nil,
         skipAuth: Bool = false
     ) {
+        let download = operation.operation == Self.downloadOperation.operation
+            && method.uppercased() == "GET"
         self.init(
             operation: operation, method: method, url: url, headers: headers, body: body,
             idempotent: idempotent, requestOptions: requestOptions,
-            kind: .operation(retryConfig: retryPolicy ?? Metadata.retryConfig(for: operation.operation)),
+            kind: download
+                ? .download
+                : .operation(retryConfig: retryPolicy ?? Metadata.retryConfig(for: operation.operation)),
             skipAuth: skipAuth)
+        if download, idempotent, let retryPolicy { self.retryPolicy = retryPolicy }
     }
 
     package init(
@@ -170,6 +184,7 @@ public struct ExecutorRequest: Sendable {
         case .page: base = RetryConfig(
             maxAttempts: 1, baseDelayMs: RetryConfig.default.baseDelayMs,
             backoff: RetryConfig.default.backoff, retryOn: [])
+        case .download: base = HTTPClient.downloadRetryPolicy
         }
         guard idempotent else {
             return RetryConfig(maxAttempts: 1, baseDelayMs: base.baseDelayMs, backoff: base.backoff, retryOn: base.retryOn)

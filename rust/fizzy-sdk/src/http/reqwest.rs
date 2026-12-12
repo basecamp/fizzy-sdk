@@ -35,6 +35,13 @@ impl ReqwestClient {
         ReqwestClient::from_builder(storage_builder(STORAGE_CONNECT_TIMEOUT))
     }
 
+    /// The shipped client a download's hop 1 goes out on (`crate::download`): the API's,
+    /// less its whole-request timeout, which would cap the reading of a file the API answers
+    /// itself. The download bounds the wait for the answer with the client's timeout.
+    pub(crate) fn download() -> Result<ReqwestClient, Error> {
+        ReqwestClient::from_builder(reqwest::Client::builder())
+    }
+
     /// A client built from settings of the caller's own — a proxy, a root certificate, a set
     /// of default headers. Whatever redirect policy the builder carries is replaced with
     /// none, since following one here would hide it from the SDK.

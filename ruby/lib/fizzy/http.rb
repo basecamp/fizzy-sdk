@@ -219,9 +219,26 @@ module Fizzy
     # failure that outlives the retries, or a refusal, raises its
     # {Fizzy::Error}.
     # @api private
+    #
+    # A download's hop 1 (+operation_id+ {DOWNLOAD_OPERATION_ID}, a GET) is
+    # sent as the download sends it on this stack ({#download_attempts}):
+    # the request's headers and the credential, no redirect refused or
+    # followed, the request's RetryPolicy honoured (429/502/503/504 when it
+    # carries none), and its body read whole into the response.
     # @param request [ExecutorRequest]
     # @return [ExecutorResponse]
     def execute_default(request)
+      download_request?(request) ? execute_download(request) : execute_api_request(request)
+    end
+
+    # Whether an executor request is a download's hop 1.
+    # @api private
+    def download_request?(request)
+      request.operation_id == DOWNLOAD_OPERATION_ID && request.method.to_s.casecmp?("GET")
+    end
+
+    # An API request as the default executor sends it ({#execute_default}).
+    def execute_api_request(request)
       url = default_executor_url!(request.url.to_s)
       method = request.method.to_s.downcase.to_sym
       options = request.request_options
@@ -276,6 +293,7 @@ module Fizzy
         ExecutorResponse.new(status: response.status, headers: response.headers, body: response.body.to_s,
           url: response.url)
     end
+    private :execute_api_request
 
     # The URL a default-executor request may go to. It is the one entry that
     # does not come through #request: an app wrapping the executor builds the
@@ -453,6 +471,87 @@ module Fizzy
       end
     end
 
+    # The statuses a download's hop 1 resends (with network errors): rate
+    # limiting and the gateway failures. A 500 is not resent, and not
+    # retryable (README "Downloads").
+    DOWNLOAD_RETRY_STATUSES = [ 429, 502, 503, 504 ].freeze
+
+    # The operation id a download's hop 1 carries to an executor
+    # ({ExecutorRequest#operation_id}): the mark by which {DefaultExecutor}
+    # sends it as the download does (no redirect refused, none followed),
+    # and by which an app executor can tell it from an API call.
+    DOWNLOAD_OPERATION_ID = "UploadsDownload"
+
+    # The Faraday context key that marks a download's hop 2 on the storage
+    # connection, where {StorageAnswered} must not read a stalled body as an
+    # answer.
+    DOWNLOAD_CONTEXT = :fizzy_download
+    private_constant :DOWNLOAD_CONTEXT
+
+    # What a download's hop 1 settled on: a redirect (+location+ in
+    # +headers+), a 2xx whose +body+ is the file (a source for
+    # {DownloadBody}), or any other status, with +error+ the mapped error and
+    # +text+ the start of its body.
+    # @api private
+    DownloadAnswer = Data.define(:status, :headers, :body, :text, :error)
+
+    # @api private
+    # A download's hop 1 (README "Downloads"): an authenticated GET to +url+,
+    # already on the API origin, with the client's credential and User-Agent
+    # alone: no Accept or Content-Type, no request options, no ETag store,
+    # and no redirect followed.
+    #
+    # On the default stack it is resent on a network failure and on
+    # 429/502/503/504 under +Config#max_retries+ (total attempts, floored at
+    # one) and its backoff, a Retry-After winning; a 401 that refreshed the
+    # token is sent again once, as any request is. Under an app executor it is
+    # one execute ({#download_through_executor}). The hooks see it at its
+    # origin alone, and no error renders more of it.
+    # @param url [String]
+    # @return [DownloadAnswer]
+    def download_hop(url)
+      @executor ? download_through_executor(url) : download_attempts(url)
+    end
+
+    # @api private
+    # A download's hop 2: one GET to the signed +url+ hop 1's redirect named,
+    # on the storage connection the upload's PUT uses ({#build_storage_client},
+    # +storage_faraday:+ included), whatever its origin. The User-Agent alone:
+    # no credential, no executor, no hooks, no request options. Never resent,
+    # and no redirect is followed.
+    #
+    # Its bounds are the storage hop's, each a wait in which no byte moves:
+    # STORAGE_CONNECT_TIMEOUT for the TCP connect and STORAGE_TLS_TIMEOUT for
+    # each TLS handshake, then the stall bound (STORAGE_STALL_TIMEOUT) for the
+    # storage service to answer and for each read of the body, which comes
+    # only while the caller reads ({StreamedGet}). A lapse is a NetworkError
+    # naming its phase, raised here or from the body's read.
+    # @param url [String]
+    # @return [Array(StreamedGet::Head, StreamedGet)] the 2xx head and its body
+    # @raise [APIError] on a redirect or any other non-2xx, whose body is not read
+    # @raise [NetworkError] on a transport failure or a stall before the head
+    def fetch_signed_download(url)
+      origin = Security.origin(url)
+      handed = false
+      stream = StreamedGet.new(@storage, url, { "User-Agent" => USER_AGENT }, context: { DOWNLOAD_CONTEXT => true },
+        failure: ->(error, headed) { signed_download_failure(error, headed, origin) })
+      head, failure = stream.head
+      status = head&.status
+      if failure
+        raise failure, cause: nil
+      elsif REDIRECT_STATUSES.include?(status)
+        raise signed_refusal("redirect #{status} on the signed download hop is not followed", head), cause: nil
+      elsif !status.between?(200, 299)
+        raise signed_refusal("download failed with status #{status}", head), cause: nil
+      else
+        stream.stream!
+        handed = true
+        [ head, stream ]
+      end
+    ensure
+      stream&.close unless handed
+    end
+
     private
 
     # One page's GET (with the GET retry policy) and its parse, shared by the
@@ -573,7 +672,13 @@ module Fizzy
         f.options.open_timeout = 10
         f.use JsonUnlessStream
         f.response :raise_error
-        f.adapter Faraday.default_adapter
+        # Net::HTTP (the default) carries the download's hooks, inert on
+        # every other request ({StreamedGet::NetHTTPHooks}).
+        if Faraday.default_adapter == :net_http
+          f.adapter(:net_http) { |http| http.extend(StreamedGet::NetHTTPHooks) }
+        else
+          f.adapter Faraday.default_adapter
+        end
         # The app's hook runs last, so a middleware it adds sits inside the
         # SDK's (after :json encoding and the owned headers, before the
         # adapter) and sees the final request and env.request.context; an
@@ -624,7 +729,9 @@ module Fizzy
         f.use StorageAnswered
         # The adapter's block gets each request's Net::HTTP once its timeouts
         # are set (faraday-net_http's configure_request).
-        f.adapter(:net_http) { |http| http.extend(StorageNetHTTP).storage_tls_timeout = tls }
+        # StreamedGet::NetHTTPHooks: a download's hop 2 runs here too, and is
+        # streamed (#fetch_signed_download).
+        f.adapter(:net_http) { |http| http.extend(StorageNetHTTP, StreamedGet::NetHTTPHooks).storage_tls_timeout = tls }
         @configure_storage&.call(f)
       end
     end
@@ -682,7 +789,10 @@ module Fizzy
       def call(env)
         @app.call(env)
       rescue Faraday::TimeoutError => e
-        raise unless env.status && e.wrapped_exception.is_a?(Net::ReadTimeout)
+        # Not for a download's GET, whose body is the file: a stall there is
+        # the read's failure, never a short file.
+        raise unless env.status && e.wrapped_exception.is_a?(Net::ReadTimeout) && \
+          !env.request.context&.fetch(DOWNLOAD_CONTEXT, false)
 
         Faraday::Response.new(env)
       end
@@ -806,6 +916,242 @@ module Fizzy
     # A network failure, or one of the resent statuses.
     def storage_resent?(error)
       error.is_a?(Fizzy::NetworkError) || STORAGE_RETRY_STATUSES.include?(error.http_status)
+    end
+
+    # The default stack's hop 1 ({#download_hop}), and the default executor's
+    # ({#execute_download}): resent on a network failure and on +policy+'s
+    # statuses (DOWNLOAD_RETRY_STATUSES by default), up to its attempts or
+    # +Config#max_retries+, a Retry-After winning over the backoff. A 401
+    # that refreshed the token is sent again once with it, outside the count,
+    # unless +skip_auth+. Any other error (a refusal of the credential, a
+    # failure that is not the network's) is raised at once.
+    # base_headers: the default executor's request headers, sent as given
+    # with the credential added ({#callers_over_auth}); otherwise the
+    # User-Agent and the credential alone.
+    def download_attempts(url, base_headers: nil, policy: nil, skip_auth: false)
+      max_attempts = [ policy ? policy.max_attempts : @config.max_retries.to_i, 1 ].max
+      retry_on = policy ? policy.retry_on : DOWNLOAD_RETRY_STATUSES
+      origin = Security.origin(url)
+      attempt = 0
+      replayed = false
+      answer = nil
+      until answer
+        attempt += 1 unless replayed == :now
+        replayed = true if replayed == :now
+        outcome, retry_after = download_attempt(url, origin, attempt, base_headers, refresh: !(replayed || skip_auth),
+          skip_auth: skip_auth)
+        error = outcome.is_a?(DownloadAnswer) ? outcome.error : outcome
+        if outcome.is_a?(DownloadAnswer) && !replayed && replay_after_refresh?(error)
+          replayed = :now
+        elsif attempt < max_attempts && download_resent?(outcome, retry_on)
+          delay = calculate_delay(attempt, retry_after, policy)
+          @hooks.on_retry(RequestInfo.new(method: "GET", url: origin, attempt: attempt), attempt + 1, error, delay)
+          sleep(delay)
+        elsif outcome.is_a?(DownloadAnswer)
+          answer = outcome
+        else
+          raise outcome, cause: nil
+        end
+      end
+      answer
+    end
+
+    # Whether a hop-1 outcome is resent, attempts permitting: a network
+    # failure, or a status the policy names (never a redirect or a 2xx).
+    def download_resent?(outcome, retry_on)
+      if outcome.is_a?(DownloadAnswer)
+        !outcome.error.nil? && retry_on.include?(outcome.status)
+      else
+        outcome.is_a?(Fizzy::NetworkError)
+      end
+    end
+
+    # One hop-1 attempt, its start and end reported to the hooks at the URL's
+    # origin. Returns [DownloadAnswer or the failure, retry_after]. A 2xx's
+    # body stays open, the caller's; a redirect's is never read; any other
+    # status's is read up to MAX_ERROR_BODY_BYTES for its message.
+    def download_attempt(url, origin, attempt, base_headers, refresh:, skip_auth:)
+      info = RequestInfo.new(method: "GET", url: origin, attempt: attempt)
+      pair = RequestPair.new(@hooks)
+      pair.start(info)
+      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      handed = false
+      headers = base_headers ? callers_over_auth(base_headers.to_h, skip_auth: skip_auth) : \
+        authenticate({ "User-Agent" => USER_AGENT })
+      stream = StreamedGet.new(@faraday, url, headers, params_encoder: VerbatimQuery,
+        failure: ->(error, headed) { download_request_failure(error, headed, origin) })
+      head, failure = stream.head
+      status = head&.status
+      outcome, retry_after = if failure
+        [ failure, nil ]
+      elsif status.between?(200, 299)
+        stream.stream!
+        handed = true
+        [ DownloadAnswer.new(status: status, headers: head.headers, body: stream, text: "", error: nil), nil ]
+      elsif REDIRECT_STATUSES.include?(status)
+        [ DownloadAnswer.new(status: status, headers: head.headers, body: nil, text: "", error: nil), nil ]
+      else
+        text = stream.drain(Security::MAX_ERROR_BODY_BYTES)
+        error = download_status_error(status, text, head.headers, refresh_on_401: refresh)
+        [ DownloadAnswer.new(status: status, headers: head.headers, body: nil, text: text, error: error),
+          parse_retry_after(head.headers["Retry-After"]) ]
+      end
+      duration = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
+      error = outcome.is_a?(DownloadAnswer) ? outcome.error : outcome
+      pair.on_request_end(info, RequestResult.new(status_code: status, duration: duration, error: error,
+        retry_after: retry_after))
+      [ outcome, retry_after ]
+    rescue Exception => e # rubocop:disable Lint/RescueException -- kept for the end below, then re-raised
+      abandoned = e
+      raise
+    ensure
+      stream&.close unless handed
+      pair&.abandon(abandoned)
+    end
+
+    # A hop-1 status that is neither a redirect nor a 2xx, mapped as any
+    # request's is (map_status renders no URL). A 500 is not retryable here:
+    # hop 1 never resends one.
+    def download_status_error(status, body, headers, refresh_on_401:)
+      error = map_status(status, body, headers, refresh_on_401: refresh_on_401)
+      error.instance_variable_set(:@retryable, false) if status == 500
+      error
+    end
+
+    # Hop 1's transport failure: a timeout or a connection failure as a
+    # retryable NetworkError naming the URL's origin alone, and keeping no
+    # cause (a Faraday error holds the request). Anything else the
+    # connection raised (an app adapter's own error) is raised as it is, as
+    # it is on any request.
+    def download_request_failure(error, headed, origin)
+      timed_out = error.is_a?(Faraday::TimeoutError) || \
+        (error.is_a?(Faraday::Error) && error.wrapped_exception.is_a?(Net::OpenTimeout))
+      what = headed ? "The download from #{origin}" : "The download request to #{origin}"
+      if timed_out
+        network_error("Request timed out", "#{what} timed out")
+      elsif error.is_a?(Faraday::Error) && !(error.is_a?(Faraday::ClientError) || error.is_a?(Faraday::ServerError))
+        network_error("Connection failed", "#{what} failed in transit")
+      else
+        error
+      end
+    end
+
+    # Hop 2's transport failure, named as the upload's storage hop names its
+    # own: a Net::HTTP timeout by its phase (the read timeout is the wait for
+    # the answer until the head has come, then a read of the file), any other
+    # transport failure as one in transit, both retryable NetworkErrors; and
+    # anything else the storage transport raised as an APIError naming its
+    # class. Each names the URL's origin alone and keeps no cause.
+    def signed_download_failure(error, headed, origin)
+      phase = case error.is_a?(Faraday::Error) && error.wrapped_exception
+      when Net::OpenTimeout then "connecting to the storage service"
+      when Net::WriteTimeout then "sending the request"
+      when Net::ReadTimeout
+        headed ? "reading the file from the storage service" : "waiting for the storage service to answer"
+      end
+      if phase
+        Fizzy::NetworkError.new("The download from #{origin} timed out while #{phase}")
+      elsif error.is_a?(Faraday::Error)
+        Fizzy::NetworkError.new("The download from #{origin} failed in transit")
+      else
+        Fizzy::APIError.new("The download from #{origin} failed (#{error.class})")
+      end
+    end
+
+    # Hop 2's refusal of a status: an APIError carrying it and its
+    # X-Request-Id, never resent.
+    def signed_refusal(message, head)
+      error = Fizzy::APIError.new(message, http_status: head.status)
+      request_id = head.headers["X-Request-Id"]
+      error.instance_variable_set(:@request_id, request_id) if request_id
+      error
+    end
+
+    def network_error(message, hint)
+      error = Fizzy::NetworkError.new(message)
+      error.instance_variable_set(:@hint, hint)
+      error
+    end
+
+    # The RetryPolicy a download's hop 1 carries to an executor: the
+    # client's attempts and backoff over DOWNLOAD_RETRY_STATUSES, so an
+    # executor that honours it never resends a 500.
+    def download_retry_policy
+      RetryPolicy.new(max_attempts: [ @config.max_retries.to_i, 1 ].max, retry_on: DOWNLOAD_RETRY_STATUSES,
+        base_delay_ms: (@config.base_delay * 1000).to_i, backoff: "exponential")
+    end
+
+    # Hop 1 under an app executor: one execute, whatever it answers. The
+    # request carries the User-Agent alone (the executor authenticates), is
+    # idempotent, and its RetryPolicy leaves out 500. Hooks fire once around
+    # it, at the URL's origin. Its answer's body is a String, so a 2xx (the
+    # file, when the executor followed the redirect itself) is held whole.
+    def download_through_executor(url)
+      info = RequestInfo.new(method: "GET", url: Security.origin(url), attempt: 1)
+      pair = RequestPair.new(@hooks)
+      request = ExecutorRequest.new(operation_id: DOWNLOAD_OPERATION_ID, method: "GET", url: url,
+        headers: { "User-Agent" => USER_AGENT }.freeze, idempotent: true, retry_policy: download_retry_policy)
+      pair.start(info)
+      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      reply, error = call_executor(request)
+      answer, error = download_reply(reply) unless error
+      duration = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
+      pair.on_request_end(info, \
+        RequestResult.new(status_code: answer&.status, duration: duration, error: error || answer&.error))
+      # Raised as it is, as execute_app raises: an SDK error keeps the cause
+      # it was built with, and the executor's own error its own.
+      raise error if error
+
+      answer
+    rescue Exception => e # rubocop:disable Lint/RescueException -- kept for the end below, then re-raised
+      failure = e
+      raise
+    ensure
+      pair&.abandon(failure)
+    end
+
+    # An executor's answer to hop 1 as [DownloadAnswer, nil] or [nil, error]:
+    # checked as {#executor_reply} checks any, then a redirect, a 2xx (the
+    # file) or a status mapped as hop 1's are.
+    def download_reply(reply)
+      if !(reply.respond_to?(:status) && reply.respond_to?(:headers) && reply.respond_to?(:body))
+        [ nil, Fizzy::UsageError.new("executor must return a Fizzy::ExecutorResponse, got #{reply.class}") ]
+      elsif !(reply.status.is_a?(Integer) && reply.status.between?(200, 599))
+        [ nil, Fizzy::UsageError.new("executor returned status #{reply.status.inspect}; " \
+          "a final HTTP status from 200 to 599 is expected") ]
+      elsif !(reply.headers.nil? || reply.headers.is_a?(Hash))
+        [ nil, Fizzy::UsageError.new("executor returned headers as a #{reply.headers.class}; a Hash is expected") ]
+      else
+        status = reply.status
+        headers = Faraday::Utils::Headers.new.update(reply.headers || {})
+        text = reply.body.to_s
+        error = status.between?(200, 299) || REDIRECT_STATUSES.include?(status) ? nil : \
+          download_status_error(status, text, headers, refresh_on_401: false)
+        body = status.between?(200, 299) ? DownloadBody::Bytes.new(text) : nil
+        [ DownloadAnswer.new(status: status, headers: headers, body: body, text: text, error: error), nil ]
+      end
+    end
+
+    # A download's hop 1 handed to the default executor ({#execute_default}):
+    # {#download_attempts} with the request's headers and policy (resent only
+    # when it is idempotent), its 2xx body read whole into the response.
+    def execute_download(request)
+      url = default_executor_url!(request.url.to_s)
+      policy = request.idempotent? ? (request.retry_policy || download_retry_policy) : RetryPolicy.once
+      answer = download_attempts(url, base_headers: request.headers, policy: policy, skip_auth: request.skip_auth?)
+      ExecutorResponse.new(status: answer.status, headers: answer.headers.to_h,
+        body: answer.body ? read_whole(answer.body) : answer.text, url: url)
+    end
+
+    # Every chunk of a source, joined, then closed.
+    def read_whole(source)
+      body = +"".b
+      while (chunk = source.next_chunk)
+        body << chunk
+      end
+      body
+    ensure
+      source.close
     end
 
     def request(method, path, params: {}, body: nil, retryable: nil, operation: nil, request_options: nil)

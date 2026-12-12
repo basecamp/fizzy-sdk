@@ -591,6 +591,22 @@ func dispatchOperation(_ tc: TestCase, _ client: FizzyClient) async throws -> Di
             filename: try rb.stringParam("filename"),
             contentType: try rb.optString("contentType"),
             requestOptions: ro))
+    case "UploadsDownload":
+        // The two-hop download composite: requestBody.url is its input (any
+        // other key is a fixture error), and the file is read whole. Hop 2
+        // reaches the scripted transport as its storage transport, recorded
+        // with the API's requests.
+        if let extra = (rb ?? [:]).keys.first(where: { $0 != "url" }) {
+            throw RunnerError.badParameter("UploadsDownload's requestBody takes only url, got \"\(extra)\"")
+        }
+        let downloaded = try await client.uploads.download(try rb.stringParam("url"))
+        let bytes = try await downloaded.body.data()
+        return DispatchResult(result: .value(.object([
+            "body": .string(String(decoding: bytes, as: UTF8.self)),
+            "content_type": .string(downloaded.contentType),
+            "content_length": .int(downloaded.contentLength),
+            "filename": .string(downloaded.filename),
+        ])))
     case "CreateDirectUpload":
         let blob = try rb.objectParam("blob")
         return try resultJSON(try await client.uploads.createDirect(

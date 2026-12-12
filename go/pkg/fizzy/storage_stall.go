@@ -38,15 +38,31 @@ func (p storagePhase) String() string { return storagePhaseNames[p] }
 // context.Canceled nor context.DeadlineExceeded: the caller cancelled nothing
 // and set no deadline. It names no URL.
 type storageTimeoutError struct {
-	phase storagePhase
-	after time.Duration
+	phase    storagePhase
+	after    time.Duration
+	download bool // a download's hop 2 (download.go), whose phases are named for a GET
+}
+
+// The phases of a download's hop 2 as an error names them: a GET sends no file.
+var downloadPhaseNames = [...]string{
+	phaseConnecting: "connecting to the storage service",
+	phaseSending:    "sending the request",
+	phaseAwaiting:   "waiting for the storage service to answer",
+	phaseReceiving:  "reading the file from the storage service",
+}
+
+func (e *storageTimeoutError) phaseName() string {
+	if e.download {
+		return downloadPhaseNames[e.phase]
+	}
+	return e.phase.String()
 }
 
 func (e *storageTimeoutError) Error() string {
 	if e.after > 0 {
-		return fmt.Sprintf("stalled: no bytes moved for %s while %s", e.after, e.phase)
+		return fmt.Sprintf("stalled: no bytes moved for %s while %s", e.after, e.phaseName())
 	}
-	return "timed out while " + e.phase.String()
+	return "timed out while " + e.phaseName()
 }
 
 func (e *storageTimeoutError) Timeout() bool   { return true }
@@ -72,6 +88,7 @@ type stallWatchdog struct {
 	pausedAt time.Time // when the current source read began; zero when none
 	phase    storagePhase
 	stopped  bool
+	download bool // names its phases for a download's hop 2
 }
 
 func startStallWatchdog(ctx context.Context, limit, connect time.Duration) (context.Context, *stallWatchdog) {
@@ -108,7 +125,7 @@ func (w *stallWatchdog) fire() {
 		return
 	}
 	w.stopped = true
-	w.cancel(&storageTimeoutError{phase: w.phase, after: limit})
+	w.cancel(&storageTimeoutError{phase: w.phase, after: limit, download: w.download})
 }
 
 // progress records bytes moving.
@@ -153,6 +170,25 @@ func (w *stallWatchdog) pause() {
 	if w.phase < phaseReceiving {
 		w.pausedAt = time.Now()
 	}
+}
+
+// hold stops the clock while a download's caller isn't reading its body: in
+// any phase, unlike pause, since the body is read once the answer has come.
+// Each read resumes it, and holds it again when the read returns.
+func (w *stallWatchdog) hold() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.pausedAt.IsZero() {
+		w.pausedAt = time.Now()
+	}
+}
+
+// timeout is a bound of the transport's own lapsing in the current phase,
+// named as the watchdog names its phases.
+func (w *stallWatchdog) timeout() *storageTimeoutError {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return &storageTimeoutError{phase: w.phase, download: w.download}
 }
 
 // resume restarts the clock after a source read: from now when it yielded

@@ -71,7 +71,9 @@ type ExecutorRequest struct {
 	// Operation is the generated operation the request belongs to, as
 	// Service and Operation ("Boards", "List"). Zero for a request no
 	// generated operation built: a walk's or page read's later pages and the
-	// raw Client.Get family.
+	// raw Client.Get family. A download's hop 1 is Uploads, Download, with
+	// OperationID "UploadsDownload": keep them when rebuilding its request,
+	// since they are what makes it a download.
 	Operation OperationInfo
 	// OperationID is the generated operation's ID ("ListBoards"), empty when
 	// Operation is zero.
@@ -406,9 +408,16 @@ func (c *Client) executeRequest(ctx context.Context, req *http.Request, body []b
 	if body != nil {
 		er.Body = BytesBody(req.Header.Get("Content-Type"), body)
 	}
+	return c.runExecutor(ctx, req, er, isProjectedRequest(ctx))
+}
 
+// runExecutor hands er to the client's executor once, the request hooks
+// around it with attempt 1 and, when projected, its URL shown as its origin.
+// req is the SDK's own request, which stands for the exchange.
+func (c *Client) runExecutor(ctx context.Context, req *http.Request, er *ExecutorRequest, projected bool) (*http.Response, error) {
+	rawURL := req.URL.String()
 	displayURL := rawURL
-	if isProjectedRequest(ctx) {
+	if projected {
 		displayURL = projectURL(rawURL, false)
 	}
 	info := RequestInfo{Method: req.Method, URL: displayURL, Attempt: 1}
@@ -420,7 +429,7 @@ func (c *Client) executeRequest(ctx context.Context, req *http.Request, body []b
 		c.hooks.OnRequestEnd(hookCtx, info, result)
 	}()
 
-	c.logger.Debug("executor request", "method", req.Method, "url", projectURL(displayURL, !isProjectedRequest(ctx)))
+	c.logger.Debug("executor request", "method", req.Method, "url", projectURL(displayURL, !projected))
 	resp, err := c.executor.Execute(hookCtx, er)
 	if err != nil {
 		if resp != nil && resp.Body != nil {
@@ -577,6 +586,14 @@ func (d *DefaultExecutor) Execute(ctx context.Context, req *ExecutorRequest) (*h
 	// development and the conformance suite).
 	if target := req.URL.String(); !isLocalhost(target) && !isSameOrigin(target, c.cfg.BaseURL) {
 		return nil, ErrUsage("fizzy: the default executor sends only API requests; " + describeOrigin(target) + " is not the configured base URL's origin")
+	}
+
+	// A download's hop 1 says what it is in its operation, so a wrapper that
+	// rebuilds the request keeps it one, and an SDK call made on ctx from
+	// inside an executor is not mistaken for one. It is sent as the default
+	// stack sends it, by the same code (download.go).
+	if req.isDownloadHop() {
+		return c.sendDownload(ctx, req)
 	}
 
 	// The policy is the request's own, all of it: a wrapper that narrows or

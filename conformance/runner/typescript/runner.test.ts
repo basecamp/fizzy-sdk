@@ -231,8 +231,9 @@ function errorRenderings(error: unknown): string {
 // SDK must retry there; cache_policy.json pins that the policy's directive
 // does, and that a cache-only 504 is not retried.
 // uploads.json pins that the storage PUT is resent on 503 under the client's
-// retry settings, so the client must have them on.
-const RETRY_ENABLED_FILES = new Set(["retry.json", "idempotency.json", "error-mapping.json", "status-codes.json", "request_options.json", "executor.json", "cache_policy.json", "uploads.json"]);
+// retry settings, so the client must have them on. downloads.json pins that
+// hop 1 is resent on 503 and never on 500, and hop 2 never, under them.
+const RETRY_ENABLED_FILES = new Set(["retry.json", "idempotency.json", "error-mapping.json", "status-codes.json", "request_options.json", "executor.json", "cache_policy.json", "uploads.json", "downloads.json"]);
 
 /**
  * A case carrying configOverrides.maxRetries decides for itself and wins over
@@ -826,6 +827,29 @@ async function dispatch(
           filename: file.filename,
           content_type: file.contentType,
           byte_size: file.byteSize,
+        };
+        break;
+      }
+
+      // Uploads — the two-hop download (README "Downloads"): requestBody.url is
+      // its input, and its result is the file, read whole, in the wire's
+      // snake_case. storageStallTimeoutMs shortens hop 2's stall bound through
+      // the same private seam as UploadsUpload's.
+      case "UploadsDownload": {
+        if (typeof body.url !== "string") {
+          throw new Error(`Fixture error: UploadsDownload's requestBody needs a string url, got ${JSON.stringify(body.url)}`);
+        }
+        const stall = tc.configOverrides?.storageStallTimeoutMs;
+        const uploads = stall !== undefined
+          ? new UploadsService(client.raw, undefined, undefined, undefined, { stallTimeoutMs: stall })
+          : client.uploads;
+        // The URL names its account; the client's own is not used.
+        const file = await uploads.download(body.url);
+        data = {
+          body: await new Response(file.body).text(),
+          content_type: file.contentType,
+          content_length: file.contentLength,
+          filename: file.filename,
         };
         break;
       }

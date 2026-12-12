@@ -66,6 +66,13 @@ public struct RequestOptions: Sendable {
     /// for those), so a caller's own validator still goes.
     var dropsSDKValidatorOnRedirect = false
 
+    /// Set by the SDK on a download's hop 1 (`UploadsService/download(_:)`):
+    /// `URLSessionTransport` follows no redirect at all, on the origin or
+    /// off it, so the redirect comes back as the answer. The redirect is
+    /// where the file is, and its target (the Disk service on the API's own
+    /// origin, too) must not get the client's credential.
+    package var followsNoRedirect = false
+
     /// Extra headers sent on every request the call makes. A same-named header
     /// the SDK set but does not own (such as an ETag-cache `If-None-Match`) is
     /// replaced; an owned header is refused with a `usage` error.
@@ -84,6 +91,7 @@ public struct RequestOptions: Sendable {
         self.values = [:]
         self.redirectBase = nil
         self.dropsSDKValidatorOnRedirect = false
+        self.followsNoRedirect = false
         self.redirectWitness = nil
         self.headers = headers
         self.configure = configure

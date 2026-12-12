@@ -458,6 +458,13 @@ impl Error {
         self
     }
 
+    /// Marks the call as not worth resending: a download's hop 1 never resends a 500
+    /// (`crate::download`), which the usual mapping calls retryable.
+    pub(crate) fn not_retryable(mut self) -> Error {
+        self.retryable = false;
+        self
+    }
+
     fn refusing_as(mut self, refusal: Refusal) -> Error {
         self.refusal = Some(refusal);
         self

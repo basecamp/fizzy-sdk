@@ -341,10 +341,16 @@ impl ExecutorRequest {
 /// Redacts credential-bearing headers and never shows the body.
 impl fmt::Debug for ExecutorRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // A download's path holds a signed blob id: its origin alone, as the hooks see it.
+        let shown_url = if crate::download::is_hop(&self.operation) {
+            crate::download::origin(&self.url)
+        } else {
+            redact_url(&self.url)
+        };
         f.debug_struct("ExecutorRequest")
             .field("operation", &self.operation.operation)
             .field("method", &self.method)
-            .field("url", &redact_url(&self.url))
+            .field("url", &shown_url)
             .field("headers", &crate::security::redact_headers(&self.headers))
             .field("body", &self.body)
             .field("idempotent", &self.idempotent)
@@ -406,11 +412,20 @@ impl ExecutorResponse {
 
 impl fmt::Debug for ExecutorResponse {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // A download's Location is the signed storage URL, and its own URL's path holds a
+        // signed blob id. The answer does not say whose it is, so neither renders for any.
+        let mut headers = crate::security::redact_headers(&self.headers);
+        if headers.contains_key(http::header::LOCATION) {
+            headers.insert(
+                http::header::LOCATION,
+                http::HeaderValue::from_static("[REDACTED]"),
+            );
+        }
         f.debug_struct("ExecutorResponse")
             .field("status", &self.status)
-            .field("headers", &crate::security::redact_headers(&self.headers))
+            .field("headers", &headers)
             .field("body", &self.body.len())
-            .field("url", &self.url.as_ref().map(redact_url))
+            .field("url", &self.url.as_ref().map(crate::download::origin))
             .field("not_modified", &self.not_modified)
             .finish()
     }

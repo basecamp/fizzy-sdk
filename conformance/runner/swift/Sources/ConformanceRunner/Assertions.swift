@@ -48,9 +48,13 @@ func evaluateAssertions(
     // An upload's storage hop (UploadsUpload's PUT to the direct_upload.url
     // its create answered) is not the fixture's API operation: the implicit
     // METHOD and PATH invariants skip it. Every assertion still reads it.
-    let storageHops: Set<Int> = tc.operation == "UploadsUpload"
-        ? Set(captured.indices.filter { transport.isStorageHop(captured[$0]) })
-        : []
+    // A download's hop 2 (UploadsDownload's GET to the redirect's target) is
+    // the request after a redirect: the same exemption.
+    let storageHops: Set<Int> = switch tc.operation {
+    case "UploadsUpload": Set(captured.indices.filter { transport.isStorageHop(captured[$0]) })
+    case "UploadsDownload": Set(captured.indices.filter { $0 > 0 && $0 <= tc.responses.count && (300..<400).contains(tc.responses[$0 - 1].status ?? 0) })
+    default: []
+    }
     // headerPresent, headerValue and requestBodyField: the request at the
     // assertion's `index` when it names one, else the last request recorded.
     func indexedOrLast(_ assertion: Assertion) -> Picked {
@@ -112,7 +116,10 @@ func evaluateAssertions(
         switch renderFixturePath(tc.fixturePath, params) {
         case .unsubstituted(let name):
             return .fail("fixture path \"\(tc.fixturePath)\" has no usable pathParams entry for \"\(name)\"")
-        case .rendered(let expected):
+        case .rendered(let rendered):
+            // A download's hop 1 goes where its requestBody.url names, not
+            // where the fixture's path does: the URL is its input.
+            let expected = tc.operation == "UploadsDownload" ? (downloadHop1Path(tc) ?? rendered) : rendered
             for (i, request) in captured.enumerated() where !linkFollowers.contains(i) && !storageHops.contains(i) {
                 if !requestPathMatches(request.path, fixturePath: expected) {
                     return .fail("Expected request \(i) at path \(expected), got \(request.path)")
@@ -549,4 +556,12 @@ private func compareResponseValue(_ label: String, _ expected: JSON, _ actual: J
 enum Picked {
     case found(CapturedRequest)
     case missing(String)
+}
+
+/// The path a download case's hop 1 requests: its requestBody.url's path,
+/// escapes intact, whether the url is a path or an absolute URL. Nil when
+/// there is none to read.
+func downloadHop1Path(_ tc: TestCase) -> String? {
+    guard case .string(let url)? = tc.requestBody?["url"], let components = URLComponents(string: url) else { return nil }
+    return components.percentEncodedPath.isEmpty ? nil : components.percentEncodedPath
 }

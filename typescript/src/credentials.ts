@@ -8,6 +8,9 @@
 import { FizzyError } from "./errors.js";
 import type { AuthStrategy } from "./auth-strategy.js";
 
+/** The headers the auth strategy owns: a request's own value never replaces them. */
+export const CREDENTIAL_HEADERS: ReadonlySet<string> = new Set(["authorization", "cookie"]);
+
 /**
  * Refuses a header value Headers cannot carry without the value. Headers refuses
  * CR, LF or NUL with a TypeError that quotes the whole value, and a credential is

@@ -47,11 +47,11 @@ internal class StorageBounds(
 )
 
 /** How far a storage PUT attempt has got. Phases only advance. */
-internal enum class StoragePhase(val description: String) {
-    CONNECTING("connecting to the storage service"),
-    SENDING("sending the file"),
-    AWAITING("waiting for the storage service to answer"),
-    RECEIVING("reading the storage service's answer"),
+internal enum class StoragePhase(val description: String, val downloadDescription: String) {
+    CONNECTING("connecting to the storage service", "connecting to the storage service"),
+    SENDING("sending the file", "sending the request"),
+    AWAITING("waiting for the storage service to answer", "waiting for the storage service to answer"),
+    RECEIVING("reading the storage service's answer", "reading the file from the storage service"),
 }
 
 /**
@@ -71,7 +71,11 @@ internal enum class StoragePhase(val description: String) {
  * Its clock is [TimeSource.Monotonic], and [awaitStall] is meant to run on a
  * real dispatcher, so a test dispatcher's virtual time cannot fire it early.
  */
-internal class StallWatchdog(private val bounds: StorageBounds) {
+internal class StallWatchdog(
+    private val bounds: StorageBounds,
+    /** A download's hop 2 (Downloads.kt), whose phases are named for a GET: it sends no file. */
+    private val download: Boolean = false,
+) {
     private val mutex = Mutex()
     private val wake = Channel<Unit>(Channel.CONFLATED)
 
@@ -89,8 +93,11 @@ internal class StallWatchdog(private val bounds: StorageBounds) {
     /** The stall's description: how long nothing moved, while doing what. */
     fun describe(stalledIn: StoragePhase): String {
         val after = if (stalledIn == StoragePhase.CONNECTING) bounds.connectBudget else bounds.stall
-        return "stalled: no bytes moved for $after while ${stalledIn.description}"
+        return "stalled: no bytes moved for $after while ${phaseName(stalledIn)}"
     }
+
+    /** What the attempt was doing in [phase], as an error names it. */
+    fun phaseName(phase: StoragePhase): String = if (download) phase.downloadDescription else phase.description
 
     /** The phase the attempt is in. */
     suspend fun current(): StoragePhase = mutex.withLock { phase }
@@ -123,6 +130,15 @@ internal class StallWatchdog(private val bounds: StorageBounds) {
 
     suspend fun pause() = mutex.withLock {
         if (phase < StoragePhase.RECEIVING) pausedAt = TimeSource.Monotonic.markNow()
+    }
+
+    /**
+     * Stops the clock while a download's caller isn't reading its body: in any
+     * phase, unlike [pause], since the body is read once the answer has come.
+     * Each read [resume]s it, and holds it again when the read returns.
+     */
+    suspend fun hold() = mutex.withLock {
+        if (pausedAt == null) pausedAt = TimeSource.Monotonic.markNow()
     }
 
     /** Restarts the clock where it stood, less the time spent in the caller's code. */

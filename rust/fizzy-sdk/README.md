@@ -278,6 +278,73 @@ service to answer"), resent like any network failure: a storage host that never 
 two minutes per attempt plus backoff. `ClientBuilder::timeout` bounds API requests, not this
 PUT; a named client's own timeouts still apply to it.
 
+## Downloads
+
+`account.uploads().download(url)` fetches a file Fizzy serves behind an authenticated URL: a
+rich-text attachment's `url`, an export's `download_url`, or any other blob URL on the API.
+The `DownloadResult` it returns carries the `body` as a stream, `content_type` and
+`content_length` (`None` when unknown), and `filename`.
+
+```rust,no_run
+# async fn run(account: fizzy_sdk::AccountClient) -> Result<(), fizzy_sdk::Error> {
+let mut file = account
+    .uploads()
+    .download("/999/rails/active_storage/blobs/redirect/abc/report.pdf")
+    .await?;
+let mut out = Vec::new();
+while let Some(chunk) = file.body.chunk().await? {
+    out.extend_from_slice(&chunk);
+}
+std::fs::write(&file.filename, out).ok();
+# Ok(())
+# }
+```
+
+The URL is a path beginning with a single `/`, resolved against the base URL, or an absolute
+`http` or `https` URL, whose origin is replaced by the base URL's (path and query kept,
+fragment dropped). Anything else, a control character included, is a `usage` error before any
+request. The URL names its account; the account client's is not added. `filename` is the last
+non-empty path segment, percent-decoded once, or `download` when that would name a directory
+(empty, `.`, `..`, or holding `/` or `\`). A user's `avatar_url` is not a download URL:
+it redirects twice, and hop 2 follows no redirect.
+
+**Hop 1** is a `GET` to the API carrying the client's credentials and `User-Agent`: no JSON
+headers, no request options, no ETag cache, no redirect followed. It is resent on a network
+failure and on 429, 502, 503 and 504 under the client's retry settings (`Retry-After` honoured
+up to `max_retry_after`); a 500 is not, and is not retryable. The request hooks see it at its
+origin alone. Under a request executor it is one `execute` whose retry policy excludes 500; an
+executor that followed the redirect itself has fetched the file. A redirect to Fizzy's sign-in
+is `auth_required`; a `Location` that is missing, doesn't parse, carries a username or password,
+or isn't `https` (plain `http` only where the client allows it for its base URL) is an
+`api_error` with the redirect's status that renders none of it. A 2xx is the file itself.
+
+**Hop 2** is one `GET` of the redirect's target on the client the upload PUT uses
+(`ClientBuilder::storage_http_client`'s, else the shipped one), carrying the `User-Agent` alone:
+no credentials, executor or hooks. It is never resent and follows no redirect ("redirect N on
+the signed download hop is not followed"); any other non-2xx is "download failed with status
+N", its body unread. No error, hook or log line renders the target past its origin.
+
+**Bounds, as Rust has them.** On the shipped client, `ClientBuilder::timeout` (30 s by default)
+bounds hop 1 until its answer has come, and the reading of a failure's diagnostic body; a 2xx's
+body is yours to read for as long as it takes. A client named with `ClientBuilder::http_client`
+keeps its own timeouts for hop 1. Hop 2 is bounded wherever no bytes move, never as a whole:
+the shipped storage client has 40 seconds to connect (the TCP dial, the TLS handshake and a
+proxy's `CONNECT` share one budget); on any client, the download allows two minutes from the
+request going out until the answer (connect time included, since the transport can't tell the
+phases apart), and two minutes for each read of the body to get a byte. Time you spend
+between reads isn't counted. A stall is a retryable `network` error with `is_timeout()` true and a
+hint naming the phase and the storage origin, from the call or from a read of the body: "stalled:
+no bytes moved for 2m while waiting for the storage service to answer" or "… while reading the
+file from the storage service", and "timed out while connecting to the storage service" when
+the storage client's own connect bound lapses.
+Dropping the body, read or not, closes the connection.
+
+Two things differ from the contract on the wire. reqwest adds `Accept: */*` to every request that
+names no `Accept` and offers no way to drop it, so both hops carry it on the shipped client; it
+asks for no particular type, as no `Accept` would. And under the default executor
+(`Client::default_executor`), a 2xx from hop 1 is read whole before it is handed over, bounded by
+`max_response_body_bytes`, since the executor answers a body of bytes.
+
 ## Errors
 
 Every call answers `Result<_, fizzy_sdk::Error>`. An error carries a code, a message, a hint

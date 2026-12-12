@@ -1108,7 +1108,7 @@ struct UploadsWireTests {
             _ = try await client.uploads.upload(accountId: "999", .data(UploadsUploadTests.hello), filename: "redirect.txt")
             Issue.record("a 307 should fail")
         } catch let error as FizzyError {
-            guard case .api(_, let status, _, _) = error else { Issue.record("\(error)"); return }
+            guard case .api(_, let status, _, _, _) = error else { Issue.record("\(error)"); return }
             #expect(status == 307)
             #expect(!rendered(error).contains("SECRETSIG"))
         }

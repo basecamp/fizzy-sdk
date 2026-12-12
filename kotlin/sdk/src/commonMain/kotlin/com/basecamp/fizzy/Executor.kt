@@ -1,5 +1,6 @@
 package com.basecamp.fizzy
 
+import com.basecamp.fizzy.http.isDownloadHop
 import io.ktor.http.Headers
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
@@ -102,8 +103,13 @@ class ExecutorRequest(
      */
     val skipAuth: Boolean = false,
 ) {
-    /** Names the method and the URL's origin and path only: a query can carry a signature. */
-    override fun toString(): String = "ExecutorRequest(${operation.operation}, ${method.value} ${displayUrl(url)})"
+    /**
+     * Names the method and the URL's origin and path only: a query can carry a
+     * signature. A download's path holds a signed blob id and a file name, so
+     * its request names the origin alone, as the hooks see it.
+     */
+    override fun toString(): String =
+        "ExecutorRequest(${operation.operation}, ${method.value} ${if (isDownloadHop) displayOrigin(url) else displayUrl(url)})"
 }
 
 /**

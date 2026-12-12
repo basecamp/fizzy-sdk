@@ -127,6 +127,15 @@ data class ConfigOverrides(
     val storageStallTimeoutMs: Long? = null,
 )
 
+/** UploadsDownload's result as the schema names it: the body read whole as UTF-8. */
+@Serializable
+data class DownloadFixtureResult(
+    val body: String,
+    @kotlinx.serialization.SerialName("content_type") val contentType: String,
+    @kotlinx.serialization.SerialName("content_length") val contentLength: Long,
+    val filename: String,
+)
+
 @Serializable
 data class MockResponse(
     val status: Int = 200,
@@ -808,6 +817,17 @@ suspend fun dispatchOperation(tc: TestCase, account: AccountClient): Any? {
                 contentType = input.str("contentType"),
                 requestOptions = requestOptionsOf(tc),
             )
+        }
+        "UploadsDownload" -> {
+            val url = body?.str("url") ?: throw FixtureError("UploadsDownload's requestBody needs url")
+            account.uploads.download(url).use { result ->
+                DownloadFixtureResult(
+                    body = result.body.readBytes().decodeToString(),
+                    contentType = result.contentType,
+                    contentLength = result.contentLength,
+                    filename = result.filename,
+                )
+            }
         }
         "CreateDirectUpload" -> account.uploads.createDirect(
             CreateDirectUploadBody(

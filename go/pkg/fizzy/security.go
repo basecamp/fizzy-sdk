@@ -86,6 +86,10 @@ type crossOriginRedirectError struct {
 	// unparsable marks a redirect whose Location net/http cannot parse; see
 	// refuseUnparsableRedirect.
 	unparsable bool
+	// status and requestID are the refused redirect's own, for an unparsable
+	// one: never its Location.
+	status    int
+	requestID string
 }
 
 func (e *crossOriginRedirectError) Error() string {
@@ -125,7 +129,7 @@ func refuseUnparsableRedirect(req *http.Request, resp *http.Response) error {
 	if resp.Body != nil {
 		_ = resp.Body.Close()
 	}
-	return &crossOriginRedirectError{unparsable: true}
+	return &crossOriginRedirectError{unparsable: true, status: resp.StatusCode, requestID: resp.Header.Get("X-Request-Id")}
 }
 
 // isSameOrigin checks whether two absolute URLs share the same scheme and host.

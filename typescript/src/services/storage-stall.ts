@@ -36,6 +36,12 @@
  * Browsers, Bun and Deno have no such dispatcher, and the body can't be
  * watched there without changing how the platform frames it, so the hop runs
  * there on the platform's own bounds only (README "Uploads").
+ *
+ * A download's hop 2 (download.ts, README "Downloads") is a GET through the
+ * same route, with the same watchdog in download mode: past the answer's
+ * status it reads the body, and its clock runs only while the caller reads
+ * (hold, readStarted). A GET has no body to frame, so where no dispatcher can
+ * be handed over it is still watched, by its signal and the body's reads.
  */
 
 /** How long the PUT may go with no bytes moving before it fails: two minutes. */
@@ -47,14 +53,27 @@ export const STORAGE_CHUNK_BYTES = 64 * 1024;
 /** A monotonic clock, so a step of the wall clock neither fails a progressing attempt nor extends a stall. */
 const now = (): number => performance.now();
 
-/** The phases an attempt goes through, in order; a stall names the one it was in. */
-export const StoragePhase = { Connecting: 0, Sending: 1, Awaiting: 2 } as const;
+/**
+ * The phases an attempt goes through, in order; a stall names the one it was
+ * in. Only a download's hop 2 reaches Receiving: an upload's watchdog stops
+ * at the answer's status.
+ */
+export const StoragePhase = { Connecting: 0, Sending: 1, Awaiting: 2, Receiving: 3 } as const;
 export type StoragePhase = (typeof StoragePhase)[keyof typeof StoragePhase];
 
 const PHASE_NAMES = [
   "connecting to the storage service",
   "sending the file",
   "waiting for the storage service to answer",
+  "reading the storage service's answer",
+] as const;
+
+/** The phases of a download's hop 2 as an error names them: a GET sends no file. */
+const DOWNLOAD_PHASE_NAMES = [
+  "connecting to the storage service",
+  "sending the request",
+  "waiting for the storage service to answer",
+  "reading the file from the storage service",
 ] as const;
 
 /**
@@ -67,8 +86,8 @@ export class StorageTimeoutError extends Error {
   override readonly name = "TimeoutError";
   readonly phase: string;
 
-  constructor(phase: StoragePhase, stalledForMs?: number) {
-    const named = PHASE_NAMES[phase];
+  constructor(phase: StoragePhase, stalledForMs?: number, download = false) {
+    const named = (download ? DOWNLOAD_PHASE_NAMES : PHASE_NAMES)[phase];
     super(stalledForMs === undefined ? `timed out while ${named}` : `stalled: no bytes moved for ${seconds(stalledForMs)} while ${named}`);
     this.phase = named;
   }
@@ -132,6 +151,8 @@ export class StallWatchdog {
   constructor(
     private readonly limitMs: number,
     private readonly callerSignal?: AbortSignal,
+    /** A download's hop 2 (download.ts): its phases are named for a GET, and it runs on past the answer's status. */
+    private readonly download = false,
   ) {
     this.signal = this.controller.signal;
     this.deadline = now() + limitMs;
@@ -154,6 +175,48 @@ export class StallWatchdog {
   /** The phase an error names: the furthest the attempt reached. */
   current(): StoragePhase {
     return this.phase;
+  }
+
+  /** A transport bound of the platform's own lapsing in the current phase, named as a stall is. */
+  timeout(): StorageTimeoutError {
+    return new StorageTimeoutError(this.phase, undefined, this.download);
+  }
+
+  /**
+   * The answer's final status came. An upload's watchdog ends there: the
+   * status is its result. A download's moves on to reading the body, held
+   * until the caller reads it.
+   */
+  answered(): void {
+    if (!this.download) return this.stop();
+    this.enter(StoragePhase.Receiving);
+    this.hold();
+  }
+
+  /**
+   * The request is out of sight: no transport events will come (a fetch the
+   * SDK hands no dispatcher), so the wait from here is the answer's.
+   */
+  awaitingAnswer(): void {
+    this.enter(StoragePhase.Awaiting);
+  }
+
+  /**
+   * Stops the clock, in any phase, until {@link readStarted}: a download's
+   * caller isn't reading its body, and time between reads is the caller's.
+   */
+  hold(): void {
+    if (this.pausedAt === undefined) this.pausedAt = now();
+  }
+
+  /** A read of a download's body starts: the clock runs again until the read ends. */
+  readStarted(): void {
+    this.resume();
+  }
+
+  /** Bytes of a download's body arrived. */
+  received(): void {
+    this.progress();
   }
 
   /** Ends the watchdog: the answer came, or the attempt is over. */
@@ -288,7 +351,7 @@ export class StallWatchdog {
     if (left > 0) return this.schedule(left);
     // A caller's abort stays the caller's.
     if (this.callerSignal?.aborted) return;
-    this.stalled = new StorageTimeoutError(this.phase, this.limitMs);
+    this.stalled = new StorageTimeoutError(this.phase, this.limitMs, this.download);
     this.stop();
     this.controller.abort(this.stalled);
   }
@@ -378,7 +441,7 @@ export function watchedDispatcher(inner: FetchDispatcher, watchdog: StallWatchdo
                 // onHeaders(status, ...) and onResponseStart(controller, status, ...).
                 const status = key === "onHeaders" ? args[0] : args[1];
                 if (typeof status === "number" && status < 200) watchdog.informational();
-                else watchdog.stop();
+                else watchdog.answered();
                 return call.apply(target, args);
               });
             case "onUpgrade":
