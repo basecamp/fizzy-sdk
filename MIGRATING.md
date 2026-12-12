@@ -75,8 +75,6 @@ member, don't parse a printed value.
   `String`). Build them with `.into()` from a `String` or `&str` and read them with
   `.expose()`.
 
----
-
 ## UpdateUser: `name` is optional, beside the new `avatar`
 
 `UpdateUser` now carries `avatar`, the signed id of an upload (`uploads.upload`'s
