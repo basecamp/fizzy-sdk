@@ -440,6 +440,10 @@ fn field_type(name: &str, property: &Value, naming: &Naming) -> Result<FieldType
 /// A string is sensitive when the model says so twice over: `x-fizzy-sensitive` marks the
 /// members Smithy's `@fizzySensitive` names, and `format: password` is what Smithy's own
 /// `@sensitive` becomes in OpenAPI (a person's name, say). Either keeps it out of logs.
+/// The trait's presence is what counts, not its `redact`: a bearer member
+/// (`bearer: true`, basecamp-sdk SPEC §9 "Bearer Members Render Redacted") is a
+/// `SensitiveString` whether or not it also says `redact`, and the mini fixture's
+/// `Widget.push_token` holds that.
 ///
 /// The OpenAPI `format` says which strings are instants, and nothing else does: never a
 /// field-name suffix, so a request's unformatted `created_at` stays the string the caller

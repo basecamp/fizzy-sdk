@@ -82,6 +82,9 @@ pub struct Widget {
     /// `owner_name`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner_name: Option<SensitiveString>,
+    /// `push_token`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub push_token: Option<SensitiveString>,
     /// `parent`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<::std::boxed::Box<Widget>>,
