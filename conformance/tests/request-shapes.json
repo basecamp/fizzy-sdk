@@ -690,6 +690,7 @@
       { "type": "requestMethod", "expected": "PATCH" },
       { "type": "requestPath", "expected": "/999/users/u1" },
       { "type": "requestBodyField", "expected": "avatar", "value": "signed-123" },
+      { "type": "responseBody", "path": "id", "expected": "u1" },
       { "type": "noError" }
     ],
     "tags": ["request-shapes"]

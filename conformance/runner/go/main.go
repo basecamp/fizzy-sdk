@@ -1150,6 +1150,13 @@ var typedReads = map[string]func(ctx context.Context, account *fizzy.AccountClie
 		}
 		return account.Boards().Update(ctx, paramStr(p["boardId"]), req.(*generated.UpdateBoardRequest))
 	},
+	"UpdateUser": func(ctx context.Context, account *fizzy.AccountClient, p map[string]any, body map[string]any) (any, *fizzy.Response, error) {
+		req, err := typedBody(body, new(generated.UpdateUserRequest))
+		if err != nil {
+			return nil, nil, err
+		}
+		return account.Users().Update(ctx, paramStr(p["userId"]), req.(*generated.UpdateUserRequest))
+	},
 }
 
 // executeUpload runs a case through UploadsService.Upload with requestBody's
