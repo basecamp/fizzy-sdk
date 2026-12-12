@@ -30,7 +30,7 @@ use crate::error::ErrorCode;
 use crate::executor::{
     ExecutorError, ExecutorRequest, ExecutorResponse, RequestBody, RequestExecutor,
 };
-use crate::http::{HeaderName, HeaderValue, Method, StatusCode};
+use crate::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use crate::observability::OperationInfo;
 use crate::{Client, Config, RequestOptions};
 
@@ -968,6 +968,9 @@ async fn error_keeps_stored_reads(
 /// redirected-read-whole's board read, answered with a long-lived same-origin 302 and no
 /// body.
 const REDIRECTED_PATH: &str = "/999/boards/7000";
+
+/// The redirected board's id, as `boards().get` names it.
+const REDIRECTED_ID: &str = "7000";
 /// Where the redirect leads.
 const REDIRECTED_TARGET_PATH: &str = "/999/boards/7001";
 /// The signed-style query the redirect carries: the target answers only with it.
@@ -1015,16 +1018,19 @@ async fn redirected_read_whole(server: &Server, executor: &Arc<dyn RequestExecut
             vec!["the case URL could not be built".into()],
         );
     };
-    let Some(mut read) = request(server, "GetBoard", Method::GET, REDIRECTED_PATH, true) else {
+    let read = match generated_read(server, REDIRECTED_ID).await {
+        Ok(read) => read,
+        Err(failure) => return report("redirected-read-whole", vec![failure]),
+    };
+    if read.url.path() != REDIRECTED_PATH {
         return report(
             "redirected-read-whole",
-            vec!["the case URL could not be built".into()],
+            vec![format!(
+                "the generated read went to {}, not {REDIRECTED_PATH}",
+                read.url.path()
+            )],
         );
-    };
-    read.headers.insert(
-        crate::http::header::ACCEPT,
-        HeaderValue::from_static("application/json"),
-    );
+    }
     for attempt in 1..=3 {
         let label = format!("read {attempt}");
         let answer = match executor.execute(read.clone()).await {
@@ -1068,6 +1074,52 @@ async fn redirected_read_whole(server: &Server, executor: &Arc<dyn RequestExecut
         }
     }
     report("redirected-read-whole", failures)
+}
+
+/// Keeps the request it is handed and answers it with the redirected board, sending nothing:
+/// how the suite takes a generated read's request, metadata and all, to send as the SDK
+/// would hand it over.
+#[derive(Default)]
+struct CapturesRequest(Mutex<Option<ExecutorRequest>>);
+
+#[async_trait]
+impl RequestExecutor for CapturesRequest {
+    async fn execute(&self, request: ExecutorRequest) -> Result<ExecutorResponse, ExecutorError> {
+        if let Ok(mut captured) = self.0.lock() {
+            *captured = Some(request);
+        }
+        Ok(ExecutorResponse::new(
+            StatusCode::OK,
+            HeaderMap::new(),
+            REDIRECTED_TARGET,
+        ))
+    }
+}
+
+/// The request a generated `boards().get(id)` sends on account 999 of the suite's server:
+/// the GetBoard operation's own service, resource type and id, its headers and its retry
+/// policy, so an executor keying anything by operation metadata sees what an app's reads
+/// carry, not the suite's own labels.
+async fn generated_read(server: &Server, id: &str) -> Result<ExecutorRequest, String> {
+    let captures = Arc::new(CapturesRequest::default());
+    let account = Client::builder(
+        Config::default().with_base_url(server.base.as_str().trim_end_matches('/')),
+    )
+    .executor(captures.clone())
+    .build()
+    .and_then(|client| client.for_account("999"))
+    .map_err(|error| format!("a client could not be built to take the read: {error}"))?;
+    account
+        .boards()
+        .get(id)
+        .await
+        .map_err(|error| format!("the generated read could not be taken: {error}"))?;
+    captures
+        .0
+        .lock()
+        .ok()
+        .and_then(|mut captured| captured.take())
+        .ok_or_else(|| "the generated read sent no request".to_string())
 }
 
 /// What the not-modified case's probes read: a resource behind its own tag.
