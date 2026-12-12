@@ -697,6 +697,13 @@ package final class HTTPClient: Sendable {
                     if cacheMissResponse { return Answer(data, httpResponse) }
                     throw FizzyError.cacheMiss(message: FizzyError.cacheMissMessage(httpStatus: 504), httpStatus: 504)
                 }
+                // A 3xx answering a write is the answer (the transport never
+                // follows it), whatever the retry set lists: a resend would
+                // only repeat the write to the URL that redirected it.
+                let upper = method.uppercased()
+                if (300...399).contains(statusCode), upper != "GET", upper != "HEAD" {
+                    return Answer(data, httpResponse)
+                }
                 if effectiveConfig.retryOn.contains(statusCode), attempt < maxAttempts {
                     let delaySeconds = calculateDelay(
                         attempt: attempt,

@@ -1090,6 +1090,26 @@ struct RedirectTests {
         #expect(message == "Redirect off the Fizzy origin to http://127.0.0.1:9 refused")
     }
 
+    /// A write's unfollowed 3xx is the answer, whatever retry set the caller's
+    /// policy lists: resending it would only repeat the write to the URL that
+    /// redirected it.
+    @Test("A write's same-origin redirect is not retried, even when the retry policy lists its status", arguments: [302, 307])
+    func aWritesRedirectIsNotRetried(status: Int) async throws {
+        let api = try Listener { _ in Self.redirect(status, "/999/boards/moved", requestId: "req-\(status)") }
+        defer { api.stop() }
+        let executor = DefaultExecutor(
+            accessToken: "bearer-secret", userAgent: "redirect-tests/1.0", config: FizzyConfig(baseURL: api.origin))
+        let request = ExecutorRequest(
+            operation: OperationInfo(service: "Boards", operation: "UpdateBoard", resourceType: "board", isMutation: true),
+            method: "PATCH", url: URL(string: "\(api.origin)/999/boards/abc123")!,
+            headers: ["User-Agent": "redirect-tests/1.0", "Accept": "application/json", "Content-Type": "application/json"],
+            body: .data(Data(#"{"name":"Board"}"#.utf8), contentType: "application/json"), idempotent: true,
+            retryPolicy: RetryConfig(maxAttempts: 3, baseDelayMs: 1, backoff: .constant, retryOn: [302, 307]))
+        let response = try await executor.execute(request)
+        #expect(response.status == status)
+        #expect(api.requests.count == 1, "resent: \(api.requests)")
+    }
+
     /// A redirect chain that starts on a loopback origin the default executor
     /// waived stays on that origin: a read hops on it, then a 302 to the
     /// configured API origin is refused, and nothing is sent there. The
