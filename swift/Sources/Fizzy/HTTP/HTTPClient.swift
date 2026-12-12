@@ -979,12 +979,13 @@ package final class HTTPClient: Sendable {
     ///
     /// A redirect this lets through is a same-origin one `URLSessionTransport`
     /// handed back because it answers a write (any method but GET or HEAD), which
-    /// is then mapped as the status it is. A loopback request's redirect to its
-    /// own loopback origin is not off the origin either: `refuseOffOrigin`
+    /// is then mapped as the status it is. A loopback request's chain stays on
+    /// the loopback origin it started on, and only there: `refuseOffOrigin`
     /// waives loopback for the default executor (the shipped conformance suite
     /// serves from 127.0.0.1 while the executor is configured for the real API),
-    /// and the transport already treats that redirect as same-origin. A
-    /// redirect from loopback anywhere else is refused as before.
+    /// and the transport follows only hops on the first request's origin. A
+    /// redirect from loopback anywhere else, the configured API origin
+    /// included, is refused.
     private func refuseOffOriginRedirect(_ response: HTTPURLResponse, requestURL: URL) throws {
         guard Self.redirectStatuses.contains(response.statusCode),
               let location = response.value(forHTTPHeaderField: "Location"), !location.isEmpty else { return }
@@ -994,9 +995,8 @@ package final class HTTPClient: Sendable {
         if carriesUserinfo(target.absoluteString) {
             throw FizzyError.usage(message: "Redirect to a URL carrying credentials refused", hint: nil)
         }
-        let staysOnLoopbackOrigin = Self.isLoopback(requestURL)
-            && isSameOrigin(target.absoluteString, requestURL.absoluteString)
-        if !isSameOrigin(target.absoluteString, config.baseURL), !staysOnLoopbackOrigin {
+        let allowedOrigin = Self.isLoopback(requestURL) ? requestURL.absoluteString : config.baseURL
+        if !isSameOrigin(target.absoluteString, allowedOrigin) {
             throw FizzyError.usage(message: "Redirect off the Fizzy origin to \(Self.origin(of: target)) refused", hint: nil)
         }
     }
