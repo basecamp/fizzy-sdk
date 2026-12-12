@@ -4,6 +4,7 @@ import com.basecamp.fizzy.CachePolicy
 import com.basecamp.fizzy.DefaultExecutor
 import com.basecamp.fizzy.ExecutorRequest
 import com.basecamp.fizzy.ExecutorResponse
+import com.basecamp.fizzy.FizzyException
 import com.basecamp.fizzy.RequestBody
 import com.basecamp.fizzy.RequestExecutor
 import com.basecamp.fizzy.RetryPolicy
@@ -360,7 +361,43 @@ class ExecutorConformanceTest {
             }
         }
         assertEquals(
-            "client: a board update answered 302 surfaced api_error 302 with request id null, not req-302",
+            "PUT answered 302: the returned 302 carries X-Request-Id null, not req-302; " +
+                "POST answered 307: the returned 307 carries X-Request-Id null, not req-307; " +
+                "client: a board update answered 302 surfaced api_error 302 with request id null, not req-302",
+            detail(report, "write-redirect-not-followed"),
+            report.toString(),
+        )
+    }
+
+    /**
+     * Throws the SDK's api_error for a write's 3xx instead of returning it:
+     * allowed, so long as the error carries the response's request id.
+     */
+    private fun throwsOnAWritesRedirect(keepRequestId: Boolean): RequestExecutor {
+        val client = rawClient()
+        return RequestExecutor { request ->
+            val response = send(client, request)
+            if (request.method != HttpMethod.Get && request.method != HttpMethod.Head && response.status in 300..399) {
+                val id = if (keepRequestId) response.headers["X-Request-Id"] else null
+                throw FizzyException.Api("HTTP ${response.status}", response.status, requestId = id)
+            }
+            response
+        }
+    }
+
+    @Test
+    fun anExecutorThatThrowsApiErrorCarryingTheRequestIdPasses() {
+        val report = run { throwsOnAWritesRedirect(keepRequestId = true) }
+        assertTrue(passed(report, "write-redirect-not-followed"), report.toString())
+    }
+
+    @Test
+    fun anExecutorThatThrowsApiErrorWithoutTheRequestIdIsCaught() {
+        val report = run { throwsOnAWritesRedirect(keepRequestId = false) }
+        assertEquals(
+            "PUT answered 302: executor threw api_error 302 with request id null, not req-302; " +
+                "POST answered 307: executor threw api_error 307 with request id null, not req-307; " +
+                "client: a board update answered 302 surfaced api_error 302 with request id null, not req-302",
             detail(report, "write-redirect-not-followed"),
             report.toString(),
         )
