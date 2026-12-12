@@ -66,8 +66,8 @@ structure fizzyIdempotent {
 }
 
 // ─── Sensitive ───────────────────────────────────────────────────────────
-// Applied to structure members containing PII. Generators use this to
-// redact values in logs and hook payloads.
+// Applied to structure members containing PII or credentials. Generators use
+// this to redact values in logs and hook payloads.
 
 @trait(selector: "structure > member")
 @specificationExtension(as: "x-fizzy-sensitive")
@@ -76,6 +76,14 @@ structure fizzySensitive {
     category: String
 
     redact: Boolean
+
+    /// A value whose holder can act with it: a token, a code, a secret. Every
+    /// SDK's rendering of its own model and request types (Go's fmt and slog,
+    /// Kotlin's toString, Swift's description and Mirror, Rust's Debug) prints
+    /// such a member as [REDACTED]; its value, wire encoding and equality are
+    /// unchanged. Independent of category: a push token is pii and bearer.
+    /// basecamp-sdk SPEC §9 "Bearer members" (basecamp-sdk#1234).
+    bearer: Boolean
 }
 
 // ─── Resource route ──────────────────────────────────────────────────────
