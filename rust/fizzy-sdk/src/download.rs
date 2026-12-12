@@ -322,6 +322,7 @@ fn hop1_operation(client: &Client, target: &Url) -> Result<Operation, Error> {
         retry_on: Cow::Borrowed(&RESENT),
     });
     operation.as_given = true;
+    operation.no_cache = true;
     Ok(operation)
 }
 

@@ -21,7 +21,7 @@
  * target is a signed capability.
  */
 
-import { Errors, FizzyError, errorFromResponse } from "../errors.js";
+import { Errors, FizzyError } from "../errors.js";
 import type { FizzyHooks, RequestInfo } from "../hooks.js";
 import { mapExecutorError, type ExecutorRequest, type RequestExecutor } from "../executor.js";
 import {

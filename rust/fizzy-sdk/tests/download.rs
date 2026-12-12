@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use bytes::Bytes;
+use fizzy_sdk::cache::{CachedResponse, ResponseCache};
 use fizzy_sdk::http::{
     Body, HeaderMap, HeaderValue, HttpClient, Method, Request, ReqwestClient, Response, StatusCode,
 };
@@ -890,6 +891,47 @@ async fn the_default_executor_caches_nothing_and_sends_no_validator() {
     let sent = server.received_requests().await.unwrap();
     assert_eq!(sent.len(), 2);
     assert!(sent[1].headers.get("if-none-match").is_none());
+}
+
+/// A cache with an entry for every key, as after an earlier read of the same URL.
+struct Full;
+
+impl ResponseCache for Full {
+    fn get(&self, _: &str) -> Option<CachedResponse> {
+        Some(CachedResponse {
+            etag: "\"stale\"".to_string(),
+            ..CachedResponse::default()
+        })
+    }
+    fn set(&self, _: &str, _: CachedResponse) {
+        panic!("a download was cached");
+    }
+    fn invalidate(&self, _: &str) {}
+    fn clear(&self) {}
+}
+
+#[tokio::test]
+async fn a_download_never_asks_the_cache() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path(BLOB))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("ETag", "\"v1\"")
+                .set_body_string("plain"),
+        )
+        .mount(&server)
+        .await;
+    let (body, _) = download(builder(&server).cache(Full), BLOB).await.unwrap();
+    assert_eq!(body, "plain");
+    let stack = builder(&server).cache(Full);
+    let (body, _) = download(default_executor_over(&server, stack), BLOB)
+        .await
+        .unwrap();
+    assert_eq!(body, "plain");
+    for sent in server.received_requests().await.unwrap() {
+        assert!(sent.headers.get("if-none-match").is_none());
+    }
 }
 
 #[tokio::test]
