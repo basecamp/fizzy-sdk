@@ -2891,6 +2891,37 @@ mod tests {
         assert_eq!(sent[1].0, Method::HEAD);
     }
 
+    #[tokio::test]
+    async fn a_default_executors_hop_from_the_base_origin_to_loopback_is_refused() {
+        // The loopback latitude is for a request the executor was handed on a loopback URL,
+        // hopping within that URL's origin; a hop from the base origin down to loopback is
+        // off the Fizzy origin like any other.
+        let http = Canned::new(|_| redirect_with(302, "http://127.0.0.1:4000/x.json", "req-302"));
+        let executor = client_over(http.clone()).default_executor().unwrap();
+        let request = ExecutorRequest::new(
+            OperationInfo {
+                service: "Boards".into(),
+                operation: "GetBoard".into(),
+                resource_type: "board".into(),
+                is_mutation: false,
+                resource_id: None,
+            },
+            Method::GET,
+            Url::parse("https://fizzy.test/999/boards/1").unwrap(),
+        );
+
+        let crate::ExecutorError::Other(cause) = executor.execute(request).await.unwrap_err()
+        else {
+            panic!("expected the SDK's own error");
+        };
+
+        assert_eq!(
+            cause.downcast_ref::<Error>().unwrap().code(),
+            ErrorCode::Usage
+        );
+        assert_eq!(http.sent().len(), 1);
+    }
+
     #[test]
     fn base_url_must_be_https_or_local() {
         assert!(parse_base_url("https://fizzy.do", &[]).is_ok());
