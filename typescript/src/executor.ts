@@ -26,7 +26,8 @@ import { metadata, retryConfigFor, retryDelay, sleepUnlessAborted, type RetryCon
 /**
  * Where a body's bytes come from: bytes, a `Blob` (or `File`), or a function
  * opening a fresh stream. The function may be called again for a resend (a
- * retry, a 307/308), so it must start from the first byte each time.
+ * retry; a write's 307/308 is never followed), so it must start from the first
+ * byte each time.
  */
 export type RequestBodySource = Uint8Array | Blob | (() => ReadableStream<Uint8Array>);
 
@@ -256,7 +257,7 @@ export interface DefaultExecutorOptions {
   /**
    * The transport beneath it. Defaults to `globalThis.fetch`, resolved per
    * request. Either way redirects stay the SDK's: a hop is followed only
-   * while it stays on `baseUrl`'s origin.
+   * for a read (GET or HEAD), and only while it stays on `baseUrl`'s origin.
    */
   fetch?: (request: Request) => Promise<Response>;
   /**
@@ -399,7 +400,10 @@ function openBody(body: ExecutorRequestBody): {
  * {@link TimeoutError}, and a failure to send with the SDK's `network` error
  * naming only the failure's kind and code: no text of the transport's, whose
  * message can quote the signed URL, in its message, its cause or what the
- * hooks see. What the auth strategy or `configure` throws is the app's
+ * hooks see. A write's redirect (any method but GET or HEAD), never followed,
+ * rejects with a non-retryable `api_error` carrying the 3xx's status and
+ * request id where the response is readable (in a browser, where it is
+ * opaque, with no status); it never resolves. What the auth strategy or `configure` throws is the app's
  * own and rejects as thrown. It holds no ETag cache, so it never marks a
  * response with {@link markNotModified}, and fires no hooks of its own: a
  * client built on any executor fires request hooks once per execute.
@@ -518,7 +522,12 @@ export function defaultExecutor(options: DefaultExecutorOptions = {}): RequestEx
       // the app's own, as from the auth strategy. The response is marked from
       // the headers the last hop sent.
       let sent = built.headers;
-      const answered = await fetchOnOrigin(apiOrigin, built, transport as typeof fetch, (hop) => {
+      // Redirects are followed only on the request's own origin, which the
+      // check above admitted: the API origin, or the localhost origin a
+      // development request was let through to (as basecamp-sdk follows on
+      // the request's origin). A localhost request's redirect to any other
+      // origin, the API's included, is refused like any off-origin hop.
+      const answered = await fetchOnOrigin(originOf(request.url), built, transport as typeof fetch, (hop) => {
         try {
           const configured = applyConfigure(hop, requestOptionsFor(hop));
           sent = configured.headers;

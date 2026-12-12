@@ -12,6 +12,8 @@ import com.basecamp.fizzy.RequestExecutor
 import com.basecamp.fizzy.RequestOptions
 import com.basecamp.fizzy.RetryPolicy
 import com.basecamp.fizzy.generated.boards
+import com.basecamp.fizzy.generated.services.BoardsApi
+import com.basecamp.fizzy.generated.services.UpdateBoardBody
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import io.ktor.http.Headers
@@ -41,6 +43,10 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeSource
+import kotlin.time.toKotlinDuration
 
 /**
  * A conformance suite for a [RequestExecutor] (basecamp-sdk SPEC.md §13
@@ -61,6 +67,18 @@ import java.util.concurrent.atomic.AtomicReference
  * outside its configured origin); an executor that sends wherever it is told
  * can ignore it. No test framework is needed: the result is a [Report].
  *
+ * Each case has a time budget, [DEFAULT_CASE_TIMEOUT] (60 s) unless [check]
+ * or [run] is given another; a case not done within it fails "did not finish
+ * within". An executor may resend an idempotent read under its own retry
+ * policy (basecamp-sdk SPEC §13 rule 2), and its backoff runs inside the
+ * budget: a policy like Ktor's `HttpRequestRetry` defaults (three retries at
+ * 1, 2 and 4 s plus up to 1 s of jitter each, about 10 s for a read that
+ * keeps failing) spends about 20 s in error-keeps-stored, which reads a 503
+ * and a 500, and about as much in statuses-pass-through and
+ * non-idempotent-once, whose client reads are answered 500 and 503. An
+ * executor whose policy waits longer passes a larger budget, or, better,
+ * keeps its retry rule and shortens the wait for the conformance run.
+ *
  * The cases:
  * - **sends-as-given**: the method, URL (query included), headers and body
  *   reach the server as the request names them, User-Agent, Accept and
@@ -72,6 +90,14 @@ import java.util.concurrent.atomic.AtomicReference
  *   headers and body, never as thrown errors; a client on the executor maps
  *   each (a 304 to api_error, a 429 with its Retry-After of 1).
  * - **non-idempotent-once**: a non-idempotent POST answered 503 is sent once.
+ * - **write-redirect-not-followed**: a PUT answered by a same-origin 302 and a
+ *   POST answered by a same-origin 307 each reach the server once and come
+ *   back as that 3xx (or as the SDK's own api_error [FizzyException]
+ *   carrying it), with nothing sent to the Location; a client's board update
+ *   (UpdateBoard, a PATCH) answered 302 surfaces api_error with status 302
+ *   and the 302's request id after one execute and one request
+ *   (basecamp-sdk SPEC §13 "Request Executor" rule 4: a write's redirect
+ *   comes back).
  * - **cache-miss**: an `only-if-cached` read with nothing cached either throws
  *   [ExecutorException.CacheMiss] or returns the 504, and is not retried; an
  *   executor may answer it from its own store without sending, but whatever
@@ -109,6 +135,18 @@ import java.util.concurrent.atomic.AtomicReference
  *   and ETag and is executed network-only: a flagged response there is
  *   judged as above, against the new ETag and body, so flagging the 200 that
  *   answers the old validator fails.
+ * - **error-keeps-stored**: through a client, as `observe` reads: a
+ *   networkOnly board read stores (or not), a cacheOnly read hits or misses;
+ *   then, for a 503 and a 500 answering a networkOnly read (api_error with
+ *   that status), the next cacheOnly read must hit with the body the server
+ *   sent, byte for byte, if the first one hit, and miss if it missed: a 5xx
+ *   leaves a stored copy alone (rule 3).
+ * - **redirected-read-whole**: a board read (GetBoard) as the SDK builds it,
+ *   answered by a long-lived same-origin 302 (`max-age=3600`, no body) to a
+ *   same-origin URL carrying a signed-style query, executed three times: each
+ *   answer is that 302, its Location resolving to the target with its query,
+ *   or the target's 200 with exactly the target's body, never the 302's empty
+ *   body kept as a 2xx (rule 3).
  */
 object ExecutorConformance {
 
@@ -129,6 +167,7 @@ object ExecutorConformance {
         "sends-as-given",
         "statuses-pass-through",
         "non-idempotent-once",
+        "write-redirect-not-followed",
         "cache-miss",
         "streaming-body",
         "cancellation",
@@ -136,9 +175,15 @@ object ExecutorConformance {
         "revalidation",
         "not-modified",
         "not-modified-cache-only",
+        "error-keeps-stored",
+        "redirected-read-whole",
     )
 
-    private const val CASE_TIMEOUT_MILLIS = 15_000L
+    /** The time each case has unless [check] or [run] is given another: 60 s. */
+    val DEFAULT_CASE_TIMEOUT: Duration = 60.seconds
+
+    /** How long the cancellation case's stall listener holds a reply that is never released. */
+    private const val STALL_HOLD_MILLIS = 15_000L
     private const val STREAM_BYTES = 1024 * 1024
     private const val ANSWER_HEADER = "X-Conformance-Answer"
     private const val SENDS_REPLY = """{"received":"as-given"}"""
@@ -162,6 +207,47 @@ object ExecutorConformance {
         """"created_at":"2026-01-01T00:00:00Z","url":"https://fizzy.do/1/boards/10"}"""
     private const val CHANGED_BOARD_AFTER = """{"id":"10","name":"After","all_access":true,""" +
         """"created_at":"2026-01-01T00:00:00Z","url":"https://fizzy.do/1/boards/10"}"""
+
+    /** Where every write-redirect-not-followed redirect points; it answers anything 200 with a board. */
+    private const val LANDED_PATH = "/write-redirect/landed"
+    private const val REDIRECTED_PUT_PATH = "/write-redirect/put"
+    private const val REDIRECTED_POST_PATH = "/write-redirect/post"
+    private const val LANDED_BOARD = """{"id":"302","name":"Landed","all_access":true,""" +
+        """"created_at":"2026-01-01T00:00:00Z","url":"https://fizzy.do/302/boards/302"}"""
+
+    /** The account and board of write-redirect-not-followed's client call, a board update answered 302. */
+    private const val WRITE_REDIRECT_ACCOUNT = "302"
+    private const val WRITE_REDIRECT_BOARD = "302"
+    private val REDIRECTED_UPDATE_PATH = Regex("/302/boards/302(\\.json)?")
+
+    /** The board error-keeps-stored reads: 200 with an ETag until the suite turns its failure on. */
+    private const val STORED_BOARD_ID = "11"
+    private val STORED_PATH = Regex("/1/boards/11(\\.json)?")
+    private const val STORED_ETAG = "\"v11\""
+    private const val STORED_NAME = "Stored"
+
+    // Spaced, so a store that re-encodes it (a tab for a space) changes its bytes, not its meaning.
+    private const val STORED_BOARD = """{"id": "11", "name": "Stored", "all_access": true, """ +
+        """"created_at": "2026-01-01T00:00:00Z", "url": "https://fizzy.do/1/boards/11"}"""
+
+    /** The 5xx statuses error-keeps-stored answers its reads with, in turn. */
+    private val FAILING_STATUSES = listOf(503, 500)
+
+    /**
+     * redirected-read-whole's board read, answered by a long-lived same-origin
+     * 302 with no body, and the target it leads to.
+     */
+    private const val REDIRECTED_READ_BOARD_ID = "12"
+    private val REDIRECTED_READ_PATH = Regex("/1/boards/12(\\.json)?")
+    private const val REDIRECTED_TARGET_PATH = "/redirected-read/target"
+
+    /** The signed-style query the 302 carries; the target is answered only with it. */
+    private const val REDIRECTED_TARGET_QUERY = "sig=conformance"
+    private const val REDIRECTED_TARGET_ETAG = "\"v12\""
+
+    /** The target's body: never empty, so an empty body is never the target. */
+    private const val REDIRECTED_TARGET_BOARD = """{"id":"12","name":"Redirected","all_access":true,""" +
+        """"created_at":"2026-01-01T00:00:00Z","url":"https://fizzy.do/1/boards/12"}"""
 
     /** How long the case waits, once cancelled, for the server to see the held connection close. */
     private const val PROBE_MILLIS = 3_000L
@@ -206,16 +292,33 @@ object ExecutorConformance {
         }
     }
 
-    /** Runs every case, blocking the calling thread; see [run]. */
+    /** Runs every case, blocking the calling thread, each within [DEFAULT_CASE_TIMEOUT]; see [run]. */
     @JvmStatic
     fun check(executorFor: (baseUrl: String) -> RequestExecutor): Report = runBlocking { run(executorFor) }
 
+    /** Runs every case, blocking the calling thread, each within [caseTimeout]; see [run]. */
+    fun check(caseTimeout: Duration, executorFor: (baseUrl: String) -> RequestExecutor): Report =
+        runBlocking { run(caseTimeout, executorFor) }
+
     /**
-     * Runs every case. [executorFor] is called twice: once for the suite's
-     * server, and once for the cancellation case's stall listener, an origin
-     * of its own (127.0.0.1 on another port).
+     * Runs every case, blocking the calling thread, each within [caseTimeout];
+     * the overload Java calls, which cannot name Kotlin's [Duration].
      */
-    suspend fun run(executorFor: (baseUrl: String) -> RequestExecutor): Report {
+    @JvmStatic
+    fun check(caseTimeout: java.time.Duration, executorFor: (baseUrl: String) -> RequestExecutor): Report =
+        check(caseTimeout.toKotlinDuration(), executorFor)
+
+    /** Runs every case, each within [DEFAULT_CASE_TIMEOUT]; see the overload taking a budget. */
+    suspend fun run(executorFor: (baseUrl: String) -> RequestExecutor): Report = run(DEFAULT_CASE_TIMEOUT, executorFor)
+
+    /**
+     * Runs every case, each within [caseTimeout] (positive), whose backoff
+     * any retries of the executor's own spend. [executorFor] is called twice:
+     * once for the suite's server, and once for the cancellation case's stall
+     * listener, an origin of its own (127.0.0.1 on another port).
+     */
+    suspend fun run(caseTimeout: Duration, executorFor: (baseUrl: String) -> RequestExecutor): Report {
+        require(caseTimeout.isPositive()) { "caseTimeout must be positive, not $caseTimeout" }
         val server = Loopback()
         try {
             val executor = executorFor(server.baseUrl)
@@ -223,6 +326,7 @@ object ExecutorConformance {
                 "sends-as-given" to { sendsAsGiven(executor, server) },
                 "statuses-pass-through" to { statusesPassThrough(executor, server) },
                 "non-idempotent-once" to { nonIdempotentOnce(executor, server) },
+                "write-redirect-not-followed" to { writeRedirectNotFollowed(executor, server) },
                 "cache-miss" to { cacheMiss(executor, server) },
                 "streaming-body" to { streamingBody(executor, server) },
                 // Its stall is served on an origin of its own (see Loopback),
@@ -232,8 +336,10 @@ object ExecutorConformance {
                 "revalidation" to { revalidation(executor, server) },
                 "not-modified" to { notModified(executor, server) },
                 "not-modified-cache-only" to { notModifiedUnderPolicies(executor, server) },
+                "error-keeps-stored" to { errorKeepsStored(executor, server) },
+                "redirected-read-whole" to { redirectedReadWhole(executor, server) },
             )
-            return Report(steps.map { (name, case) -> runCase(name, case) })
+            return Report(steps.map { (name, case) -> runCase(name, caseTimeout, case) })
         } finally {
             server.stop()
         }
@@ -254,18 +360,28 @@ object ExecutorConformance {
         if (!condition) throw Failure(message())
     }
 
-    private suspend fun runCase(name: String, case: suspend () -> String): CaseResult =
-        try {
-            CaseResult(name, true, withTimeout(CASE_TIMEOUT_MILLIS) { case() })
-        } catch (e: Failure) {
-            CaseResult(name, false, e.message ?: "failed")
-        } catch (e: TimeoutCancellationException) {
-            CaseResult(name, false, "did not finish within ${CASE_TIMEOUT_MILLIS / 1000}s")
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            CaseResult(name, false, "threw ${e::class.simpleName}: ${e.message}")
+    private suspend fun runCase(name: String, caseTimeout: Duration, case: suspend () -> String): CaseResult {
+        // withTimeout cancels a case that suspends; one held up in a blocking
+        // call returns or throws late instead, and fails by the clock too.
+        val started = TimeSource.Monotonic.markNow()
+        val result =
+            try {
+                CaseResult(name, true, withTimeout(caseTimeout) { case() })
+            } catch (e: Failure) {
+                CaseResult(name, false, e.message ?: "failed")
+            } catch (e: TimeoutCancellationException) {
+                return CaseResult(name, false, "did not finish within $caseTimeout")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                CaseResult(name, false, "threw ${e::class.simpleName}: ${e.message}")
+            }
+        return when {
+            started.elapsedNow() <= caseTimeout -> result
+            result.passed -> CaseResult(name, false, "did not finish within $caseTimeout")
+            else -> CaseResult(name, false, "did not finish within $caseTimeout; then ${result.detail}")
         }
+    }
 
     private fun request(
         server: Loopback,
@@ -408,6 +524,103 @@ object ExecutorConformance {
             "a client on the executor mapped a 503 to ${describe(thrown)}"
         }
         return "sent once; a client on the executor executes once"
+    }
+
+    /**
+     * A write answered by a same-origin redirect, direct (a PUT answered 302,
+     * a POST answered 307) and through a client (a board update, a PATCH,
+     * answered 302). The executor returns the 3xx (or throws the SDK's own
+     * api_error carrying it) and sends nothing to its Location (basecamp-sdk
+     * SPEC §13 "Request Executor" rule 4, "Redirect Handling"): a followed
+     * write is a different write, or, turned into a bodiless GET, a read
+     * whose 200 reads as the write's success. Any request at the Location
+     * counts, whatever its method.
+     */
+    private suspend fun writeRedirectNotFollowed(executor: RequestExecutor, server: Loopback): String {
+        val failures = mutableListOf<String>()
+        for ((method, path, status) in listOf(
+            Triple(HttpMethod.Put, REDIRECTED_PUT_PATH, 302),
+            Triple(HttpMethod.Post, REDIRECTED_POST_PATH, 307),
+        )) {
+            val name = method.value
+            val requestId = "req-$status"
+            val before = server.count(LANDED_PATH)
+            val request = request(
+                server,
+                method,
+                path,
+                Headers.build {
+                    append("User-Agent", "fizzy-sdk-executor-conformance")
+                    append("Accept", "application/json")
+                    append("Content-Type", "application/json")
+                },
+                RequestBody.bytes("""{"name":"redirected"}""".encodeToByteArray(), "application/json"),
+                idempotent = method == HttpMethod.Put,
+            )
+            try {
+                val response = executor.execute(request)
+                if (response.status != status) {
+                    failures += "$name answered $status: executor returned ${response.status}, not the $status"
+                } else if (response.headers["X-Request-Id"] != requestId) {
+                    failures += "$name answered $status: the returned $status carries X-Request-Id " +
+                        "${response.headers["X-Request-Id"]}, not $requestId"
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: FizzyException) {
+                // The SDK's own verdict on the 3xx: as good as returning it.
+                if (e.code != FizzyException.CODE_API || e.httpStatus != status) {
+                    failures += "$name answered $status: executor threw ${e.code} (HTTP ${e.httpStatus ?: "none"}) " +
+                        "instead of returning the $status"
+                } else if (e.requestId != requestId) {
+                    failures += "$name answered $status: executor threw api_error $status with request id " +
+                        "${e.requestId}, not $requestId"
+                }
+            } catch (e: Exception) {
+                failures += "$name answered $status: executor threw ${e::class.simpleName} (${e.message}) instead of returning the $status"
+            }
+            val sent = server.count(path)
+            if (sent != 1) failures += "$name answered $status reached the server $sent times, not once"
+            val followed = server.count(LANDED_PATH) - before
+            if (followed != 0) {
+                failures += "$name answered $status was followed: $followed request(s) reached its Location; " +
+                    "a write's redirect is returned, never followed"
+            }
+        }
+
+        val counted = Counted(executor)
+        val client = clientOn(counted, server)
+        try {
+            val before = server.count(LANDED_PATH)
+            val sentBefore = server.countWhere { REDIRECTED_UPDATE_PATH.matches(it) }
+            try {
+                client.forAccount(WRITE_REDIRECT_ACCOUNT).boards
+                    .update(WRITE_REDIRECT_BOARD, UpdateBoardBody(name = "redirected"))
+                failures += "client: a board update answered 302 succeeded"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: FizzyException) {
+                if (e.code != FizzyException.CODE_API || e.httpStatus != 302) {
+                    failures += "client: a board update answered 302 surfaced as ${e.code} (HTTP ${e.httpStatus}), not api_error 302"
+                } else if (e.requestId != "req-302") {
+                    failures += "client: a board update answered 302 surfaced api_error 302 with request id ${e.requestId}, not req-302"
+                }
+            } catch (e: Exception) {
+                failures += "client: a board update answered 302 threw ${e::class.simpleName} (${e.message}), not api_error 302"
+            }
+            val executes = counted.executes.get()
+            if (executes != 1) failures += "client: $executes executes for one update, not 1"
+            val sent = server.countWhere { REDIRECTED_UPDATE_PATH.matches(it) } - sentBefore
+            if (sent != 1) failures += "client: the update reached the server $sent times, not once"
+            val followed = server.count(LANDED_PATH) - before
+            if (followed != 0) {
+                failures += "client: the update's 302 was followed: $followed request(s) reached its Location"
+            }
+        } finally {
+            client.close()
+        }
+        expect(failures.isEmpty()) { failures.joinToString("; ") }
+        return "a PUT's 302 and a POST's 307 came back unfollowed; a client's board update answered 302 surfaced api_error 302"
     }
 
     private suspend fun cacheMiss(executor: RequestExecutor, server: Loopback): String {
@@ -618,6 +831,183 @@ object ExecutorConformance {
             if (response.notModified) "flagged, a 304-confirmed 200 of its new body" else "unflagged"
     }
 
+    /** What a cache-only read through a client came back with. */
+    private sealed class CachedRead {
+        /** [exact]: the body the executor returned is, byte for byte, the one the server sent. */
+        class Hit(val name: String, val exact: Boolean) : CachedRead()
+        object Miss : CachedRead()
+        class Other(val what: String) : CachedRead()
+    }
+
+    private suspend fun cachedRead(boards: BoardsApi, returned: AtomicReference<ByteArray?>): CachedRead = try {
+        returned.set(null)
+        val board = boards.get(STORED_BOARD_ID, RequestOptions.Default.with(CachePolicy.Key, CachePolicy.CacheOnly))
+        CachedRead.Hit(board.name, returned.get()?.contentEquals(STORED_BOARD.encodeToByteArray()) == true)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: FizzyException) {
+        if (e.code == FizzyException.CODE_CACHE_MISS) {
+            CachedRead.Miss
+        } else {
+            CachedRead.Other("surfaced ${e.code} (HTTP ${e.httpStatus ?: "none"})")
+        }
+    } catch (e: Exception) {
+        CachedRead.Other("threw ${e::class.simpleName} (${e.message})")
+    }
+
+    /**
+     * A read stored, then the same read answered 503 (then 500), through a
+     * client, as `observe` reads: networkOnly to fetch, cacheOnly to read
+     * what is stored. The 5xx surfaces as api_error and leaves the stored copy
+     * alone (basecamp-sdk SPEC §13 "Request Executor" rule 3): an executor
+     * that answered the cache-only read before the 5xx answers it the same
+     * after, with the body the server sent, not with the error and not with a
+     * miss. One that stores nothing (a cache-only miss after the first read)
+     * must still miss after the 5xx, not serve the error it stored.
+     */
+    private suspend fun errorKeepsStored(executor: RequestExecutor, server: Loopback): String {
+        val failures = mutableListOf<String>()
+        // The body the executor returned for the stored board, last: a hit
+        // must be the stored copy whole, not only a board of the same name.
+        val returned = AtomicReference<ByteArray?>(null)
+        val recording = RequestExecutor { request ->
+            executor.execute(request).also {
+                if (STORED_PATH.matches(java.net.URI(request.url).path)) returned.set(it.body)
+            }
+        }
+        val client = clientOn(recording, server)
+        val networkOnly = RequestOptions.Default.with(CachePolicy.Key, CachePolicy.NetworkOnly)
+        var stores = false
+        try {
+            val boards = client.forAccount("1").boards
+            try {
+                val board = boards.get(STORED_BOARD_ID, networkOnly)
+                if (board.name != STORED_NAME) failures += "the first read came back as ${board.name}"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                throw Failure("the first read failed: ${e::class.simpleName}: ${e.message}")
+            }
+            stores = when (val read = cachedRead(boards, returned)) {
+                is CachedRead.Hit -> {
+                    if (read.name != STORED_NAME) {
+                        failures += "the cache-only read after the first read came back as ${read.name}"
+                    } else if (!read.exact) {
+                        failures += "the cache-only read after the first read came back with a body other than the one the server sent"
+                    }
+                    true
+                }
+                CachedRead.Miss -> false
+                is CachedRead.Other -> throw Failure(
+                    (failures + "the cache-only read after the first read ${read.what}, not the stored copy or cache_miss")
+                        .joinToString("; "),
+                )
+            }
+            for (status in FAILING_STATUSES) {
+                server.failingStatus = status
+                try {
+                    boards.get(STORED_BOARD_ID, networkOnly)
+                    failures += "$status: the read answered $status succeeded"
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: FizzyException) {
+                    if (e.code != FizzyException.CODE_API || e.httpStatus != status) {
+                        failures += "$status: the read surfaced ${e.code} (HTTP ${e.httpStatus ?: "none"}), not api_error $status"
+                    }
+                } catch (e: Exception) {
+                    failures += "$status: the read threw ${e::class.simpleName} (${e.message}), not api_error $status"
+                }
+                when (val read = cachedRead(boards, returned)) {
+                    is CachedRead.Hit -> if (!stores || read.name != STORED_NAME) {
+                        failures += "$status: the cache-only read after it came back as ${read.name}, not the stored copy"
+                    } else if (!read.exact) {
+                        failures += "$status: the cache-only read after it came back with a body other than the stored one"
+                    }
+                    CachedRead.Miss -> if (stores) {
+                        failures += "$status: the cache-only read after it missed: the $status removed the stored copy, " +
+                            "which a 5xx leaves alone"
+                    }
+                    is CachedRead.Other ->
+                        failures += "$status: the cache-only read after it ${read.what}: the $status replaced the stored copy"
+                }
+            }
+        } finally {
+            server.failingStatus = null
+            client.close()
+        }
+        expect(failures.isEmpty()) { failures.joinToString("; ") }
+        return if (stores) {
+            "the stored copy answered every cache-only read, before and after the 503 and the 500"
+        } else {
+            "nothing stored: every cache-only read missed, before and after the 503 and the 500"
+        }
+    }
+
+    /**
+     * A board read (GetBoard) as the SDK builds it for an app executor (the
+     * same builder, operation and retry policy; default options), answered
+     * with a long-lived same-origin 302 and no body to a same-origin URL
+     * carrying a signed-style query, executed three times, so an executor
+     * that stores the first answer serves the later ones from its store. Each
+     * answer is the redirect itself, or the target (the executor followed
+     * it). A 2xx with any other body is what a client would read as the
+     * board: an executor that keeps the redirect's empty body under the
+     * read's URL as a 2xx serves an empty answer (basecamp-sdk SPEC §13 rule 3).
+     *
+     * basecamp-sdk runs this on a download's hop 1; fizzy has no download
+     * flow, so it is a plain API GET answered the same way.
+     */
+    private suspend fun redirectedReadWhole(executor: RequestExecutor, server: Loopback): String {
+        val failures = mutableListOf<String>()
+        val operation = OperationInfo("Boards", "GetBoard", "board", isMutation = false, boardId = REDIRECTED_READ_BOARD_ID)
+        val client = clientOn(executor, server)
+        val request = try {
+            client.httpClient.buildExecutorRequest(
+                operation, operation.operation, HttpMethod.Get,
+                "${server.baseUrl}/1/boards/$REDIRECTED_READ_BOARD_ID", null, RequestOptions.Default,
+            )
+        } finally {
+            client.close()
+        }
+        val target = "${server.baseUrl}$REDIRECTED_TARGET_PATH?$REDIRECTED_TARGET_QUERY"
+        val answers = mutableListOf<Int>()
+        for (read in 1..3) {
+            val label = "read $read"
+            val response = try {
+                executor.execute(request)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                failures += "$label: execute threw ${e::class.simpleName} (${e.message})"
+                continue
+            }
+            answers += response.status
+            when (response.status) {
+                in 300..399 -> {
+                    // The redirect as the server sent it: a 302 whose Location,
+                    // resolved against the read's URL, is the target on this
+                    // origin, its signed query included. The whole URL as a
+                    // string: scheme, userinfo, host, port, escaped path and
+                    // query (an added userinfo fails too).
+                    val location = response.headers["Location"].orEmpty()
+                    val resolved = runCatching { java.net.URI(request.url).resolve(location) }.getOrNull()
+                    val sameTarget = location.isNotEmpty() && resolved?.toString() == target
+                    if (response.status != 302 || !sameTarget) {
+                        failures += "$label: returned ${response.status} with Location ${location.ifEmpty { "missing" }}, " +
+                            "not the redirect the server sent"
+                    }
+                }
+                in 200..299 -> if (!response.body.contentEquals(REDIRECTED_TARGET_BOARD.encodeToByteArray())) {
+                    failures += "$label: returned ${response.status} with ${response.body.size} bytes that are not the target's; " +
+                        "a redirect's empty body kept as a ${response.status} is read as the answer"
+                }
+                else -> failures += "$label: returned ${response.status}, not the redirect or the target"
+            }
+        }
+        expect(failures.isEmpty()) { failures.joinToString("; ") }
+        return "three reads came back as the redirect or the target (${answers.joinToString(", ")})"
+    }
+
     private suspend fun streamingBody(executor: RequestExecutor, server: Loopback): String {
         val bytes = ByteArray(STREAM_BYTES) { (it % 251).toByte() }
         val opens = AtomicInteger()
@@ -668,9 +1058,9 @@ object ExecutorConformance {
                 outcome.set("threw ${e::class.simpleName}")
             }
         }
-        try {
-            withTimeout(5_000) { server.stalls.first { it.arrived > 0 } }
-        } catch (e: TimeoutCancellationException) {
+        // OrNull: the probe's own waits end in its verdict, while the case's
+        // budget, should it run out first, reaches runCase as such.
+        if (withTimeoutOrNull(5_000) { server.stalls.first { it.arrived > 0 } } == null) {
             call.cancel()
             throw Failure("the stalled request never reached the server")
         }
@@ -678,9 +1068,7 @@ object ExecutorConformance {
         // executor whose send outlives the caller can finish and nothing leaks.
         try {
             call.cancel()
-            try {
-                withTimeout(5_000) { call.join() }
-            } catch (e: TimeoutCancellationException) {
+            if (withTimeoutOrNull(5_000) { call.join() } == null) {
                 throw Failure("execute did not end within 5s of cancellation")
             }
             expect(outcome.get() == "cancelled") {
@@ -780,6 +1168,13 @@ object ExecutorConformance {
         /** Whether [CHANGED_PATH] now serves its second representation. */
         @Volatile var changed = false
 
+        /**
+         * The status every read of error-keeps-stored's board that reaches
+         * the server is answered with, conditional or not, or null while it
+         * answers 200.
+         */
+        @Volatile var failingStatus: Int? = null
+
         // The cancellation case's /stall is served over a raw socket of its
         // own: com.sun.net.httpserver gives no disconnect signal, and a
         // connection the server only reads (having written nothing) can be
@@ -838,11 +1233,38 @@ object ExecutorConformance {
                         if (answer == 429) exchange.responseHeaders.add("Retry-After", "1")
                         reply(exchange, request, answer, if (answer == 304) "" else """{"error":"status $answer"}""")
                     }
-                    path.startsWith("/status/") -> {
-                        val code = path.removePrefix("/status/").toInt()
-                        exchange.responseHeaders.add("X-Conformance-Status", "$code")
-                        if (code == 429) exchange.responseHeaders.add("Retry-After", "1")
-                        reply(exchange, request, code, if (code == 304) "" else "status $code")
+                    path.startsWith("/status/") -> statusReply(exchange, request, path.removePrefix("/status/").toInt())
+                    // write-redirect-not-followed: every write here is answered
+                    // with a same-origin redirect to LANDED_PATH, which answers
+                    // anything with a board (so a followed hop succeeds, and is
+                    // counted there).
+                    path == REDIRECTED_PUT_PATH || REDIRECTED_UPDATE_PATH.matches(path) ->
+                        redirect(exchange, request, 302, LANDED_PATH, "X-Request-Id" to "req-302")
+                    path == REDIRECTED_POST_PATH -> redirect(exchange, request, 307, LANDED_PATH, "X-Request-Id" to "req-307")
+                    path == LANDED_PATH -> reply(exchange, request, 200, LANDED_BOARD)
+                    // redirected-read-whole: a board read answered with a
+                    // long-lived 302 and no body, to a same-origin target.
+                    REDIRECTED_READ_PATH.matches(path) -> redirect(
+                        exchange, request, 302, "$REDIRECTED_TARGET_PATH?$REDIRECTED_TARGET_QUERY",
+                        "Cache-Control" to "max-age=3600",
+                    )
+                    // The target only at its signed URL.
+                    path == REDIRECTED_TARGET_PATH && exchange.requestURI.rawQuery != REDIRECTED_TARGET_QUERY ->
+                        reply(exchange, request, 404, "")
+                    path == REDIRECTED_TARGET_PATH -> {
+                        exchange.responseHeaders.add("Cache-Control", "max-age=3600")
+                        revalidate(exchange, request, REDIRECTED_TARGET_ETAG, REDIRECTED_TARGET_BOARD)
+                    }
+                    // error-keeps-stored: once the suite says so, every read of
+                    // the stored board that reaches the server is a 5xx.
+                    STORED_PATH.matches(path) -> when (val status = failingStatus) {
+                        // Fresh for an hour, so an HTTP-cache-style executor
+                        // answers only-if-cached from what it stored.
+                        null -> {
+                            exchange.responseHeaders.add("Cache-Control", "max-age=3600")
+                            revalidate(exchange, request, STORED_ETAG, STORED_BOARD)
+                        }
+                        else -> statusReply(exchange, request, status)
                     }
                     REVALIDATED_PATH.matches(path) -> revalidate(exchange, request, REVALIDATED_ETAG, REVALIDATED_BOARD)
                     path == PROBED_PATH -> revalidate(exchange, request, PROBED_ETAG, PROBED_BOARD)
@@ -880,7 +1302,7 @@ object ExecutorConformance {
             // Every read is bounded, the head's too, so an idle or half-sent
             // connection ends with the release (stop releases) or the deadline.
             socket.soTimeout = 50
-            val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(CASE_TIMEOUT_MILLIS)
+            val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(STALL_HOLD_MILLIS)
             var tail = 0
             while (tail != 0x0D0A0D0A) {
                 if (System.nanoTime() >= deadline || release.count == 0L) return
@@ -914,6 +1336,21 @@ object ExecutorConformance {
                     flush()
                 }
             }
+        }
+
+        /** [code] with its status as body (none for a 304), the status header, and Retry-After on a 429. */
+        private fun statusReply(exchange: HttpExchange, request: Seen, code: Int) {
+            exchange.responseHeaders.add("X-Conformance-Status", "$code")
+            if (code == 429) exchange.responseHeaders.add("Retry-After", "1")
+            reply(exchange, request, code, if (code == 304) "" else "status $code")
+        }
+
+        /** A redirect [status] to [location], with no body, recorded on [request] as [reply] records. */
+        private fun redirect(exchange: HttpExchange, request: Seen, status: Int, location: String, vararg headers: Pair<String, String>) {
+            request.answered = status
+            exchange.responseHeaders.add("Location", location)
+            headers.forEach { (name, value) -> exchange.responseHeaders.add(name, value) }
+            exchange.sendResponseHeaders(status, -1)
         }
 
         /** 200 with [etag] and [body], or 304 to a GET carrying [etag] as If-None-Match. */

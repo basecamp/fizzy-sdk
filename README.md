@@ -678,7 +678,13 @@ END
 **The conformance suite** is shipped in each SDK so an app can check its own executor
 against the contract. Its cases: a request is sent as given; statuses pass through;
 a non-idempotent request is sent once; cache miss; revalidation; a streaming body;
-cancellation; the app's own errors pass through; and `not-modified`. That one checks
+cancellation; the app's own errors pass through; a write's redirect comes back unfollowed
+(`write-redirect-not-followed`); a 503 and a 500 leave a stored copy alone, and a
+cache-only hit returns the bytes the server sent (`error-keeps-stored`); a read
+answered by a long-lived redirect comes back as that redirect or its target's whole
+answer, never the redirect's empty body stored as a 200 (`redirected-read-whole`,
+built on a board read where basecamp-sdk's uses a download's first hop, since Fizzy has
+no download flow); and `not-modified`. That one checks
 only the flags an executor sets: a flag passes only when the suite's server really
 answered that request 304 and the stored 200 came back. It also reads a primed resource
 under cacheOnly and networkOnly, and a cacheOnly hit must never be flagged. Then it
@@ -690,8 +696,15 @@ that never sets the flag passes. TypeScript runs the policy probes as cases of t
 `revalidation`. `conformance/tests/executor.json`
 holds the shared cache-miss case every runner plays.
 
+**Each case's time budget.** Go, TypeScript, Ruby and Kotlin give each case 60 s by
+default, enough for an executor that keeps a retry policy with real backoff (a read's
+5xx resent three times at about 1, 2 and 4 s): Go `executortest.CheckWith`/`RunWith`
+with `WithCaseTimeout(d)`, TypeScript `caseTimeoutMs`, Ruby `case_timeout:`, Kotlin
+`ExecutorConformance.check(caseTimeout) { … }`. Swift and Rust bound no case. Keep the
+retry rule and shorten its waits in a conformance run rather than raising the budget.
+
 The same design is in basecamp-sdk's SPEC.md §13 "Request Executor", including
-"Revalidated responses".
+"Revalidated responses" and "Each case's time budget".
 
 ## Uploads
 

@@ -121,10 +121,11 @@ public struct URLSessionTransport: Transport, Sendable {
         try await data(for: request, requestOptions: RequestOptions())
     }
 
-    /// Loads an API request, following a redirect only while it stays on the
-    /// request's origin, and sending each followed hop as the SDK sends the first:
-    /// rebuilt from the SDK's request (its credential, body and every other
-    /// property; a 303's GET goes without the body), then the caller's
+    /// Loads an API request, following a GET's or HEAD's redirect only while it
+    /// stays on the request's origin (a write's redirect is never followed: its
+    /// 3xx is the answer), and sending each followed hop as the SDK sends the first:
+    /// rebuilt from the SDK's request (its credential and every other
+    /// property), then the caller's
     /// ``RequestOptions/headers``, then ``RequestOptions/configure`` with its
     /// origin and method checks. A `configure` that signs or derives a header
     /// from the URL so signs each hop's own URL. A hop `configure` moves off its
@@ -139,7 +140,8 @@ public struct URLSessionTransport: Transport, Sendable {
     private func load(_ request: URLRequest, delegate: SameOriginRedirectDelegate) async throws -> (Data, URLResponse) {
         // A task-level delegate refuses a redirect that leaves the request's origin, or
         // carries userinfo, so the redirect response comes back as the answer and
-        // HTTPClient refuses it. URLSession would otherwise follow it stripping only
+        // HTTPClient refuses it; it hands back a write's same-origin redirect the same
+        // way, which HTTPClient maps as the status it is. URLSession would otherwise follow it stripping only
         // Authorization: a Cookie, or any header an AuthStrategy set, went with it. A
         // task delegate shadows the session delegate only for the callbacks it
         // implements, so the caller's own still handles auth challenges and pinning.
@@ -202,7 +204,12 @@ private final class PendingTask: @unchecked Sendable {
 #endif
 
 /// Follows a redirect only while it stays on the origin of the task's first request
-/// and carries no userinfo, applying the call's request options to each hop it follows.
+/// and carries no userinfo, and only for a GET or HEAD, applying the call's request
+/// options to each hop it follows. A redirect of any other method is handed back
+/// unfollowed on every origin (basecamp-sdk SPEC §13 "Redirect Handling"): a 307 or
+/// 308 would resend the write to a resource the caller never named, and a 301, 302
+/// or 303 would turn it into a GET whose answer reads as the write's. The client
+/// then maps the 3xx as any status: `api_error` with its status and request id.
 private final class SameOriginRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     private let requestOptions: RequestOptions
     private let lock = NSLock()
@@ -236,8 +243,13 @@ private final class SameOriginRedirectDelegate: NSObject, URLSessionTaskDelegate
         } else {
             false
         }
-        // The origin checks come first, so `configure` never sees a URL off the origin.
-        guard follows else {
+        // The origin checks come first, so `configure` never sees a URL off the origin,
+        // and an off-origin or userinfo Location stays the client's usage refusal for
+        // every method. Then a write's redirect is not followed, on the origin either:
+        // the 3xx is its answer. The method is the task's first request's, since
+        // URLSession's `request` already turned a 301, 302 or 303 into a GET.
+        let method = task.originalRequest?.httpMethod?.uppercased() ?? "GET"
+        guard follows, method == "GET" || method == "HEAD" else {
             completionHandler(nil)
             return
         }

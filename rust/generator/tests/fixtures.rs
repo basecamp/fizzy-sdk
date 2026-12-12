@@ -108,6 +108,8 @@ fn the_mini_model_says_what_it_should() {
     // response type closed.
     assert!(types.contains("pub email_address: SensitiveString,"));
     assert!(types.contains("pub owner_name: Option<SensitiveString>,"));
+    // A bearer member that omits `redact` is sensitive all the same.
+    assert!(types.contains("pub push_token: Option<SensitiveString>,"));
     assert!(types.contains("pub parent: Option<::std::boxed::Box<Widget>>,"));
     assert!(types.contains("pub r#type: Option<String>,"));
     assert!(types.contains("pub created_at: DateTime,"));
@@ -215,7 +217,8 @@ fn the_mini_model_says_what_it_should() {
 
     // Every sensitive field, whichever spelling marked it, is in the redaction table.
     assert!(redaction.contains("(\"CreateSessionRequestContent\", &[\"$.email_address\"]),"));
-    assert!(redaction.contains("(\"Widget\", &[\"$.owner_name\"]),"));
+    assert!(redaction.contains("\"$.owner_name\""));
+    assert!(redaction.contains("\"$.push_token\""));
 }
 
 fn build(openapi: &str, behavior: &str, names: &str) -> Result<Model, String> {

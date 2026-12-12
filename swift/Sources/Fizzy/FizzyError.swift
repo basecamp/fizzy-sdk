@@ -172,6 +172,53 @@ public enum FizzyError: Error, Sendable, LocalizedError {
         return message
     }
 
+    // MARK: - Rendering
+
+    /// The case name and its members, as Swift's default rendering would
+    /// show them, except a 422's body: it renders as its size, never its
+    /// text. A body is the server's reply to what was sent, and a rejected
+    /// write can echo a bearer value back (a device token, a magic-link code);
+    /// basecamp-sdk SPEC.md §9 "Bearer Members Render Redacted" holds every
+    /// rendering of an error a hook receives to carry none. `body` keeps the
+    /// text for a caller who reads it.
+    private var rendering: (name: String, members: [(label: String, value: Any)]) {
+        switch self {
+        case .auth(let message, let hint, let requestId):
+            ("auth", [("message", message), ("hint", hint as Any), ("requestId", requestId as Any)])
+        case .forbidden(let message, let hint, let requestId):
+            ("forbidden", [("message", message), ("hint", hint as Any), ("requestId", requestId as Any)])
+        case .notFound(let message, let hint, let requestId):
+            ("notFound", [("message", message), ("hint", hint as Any), ("requestId", requestId as Any)])
+        case .rateLimit(let message, let retryAfterSeconds, let hint, let requestId):
+            ("rateLimit", [
+                ("message", message), ("retryAfterSeconds", retryAfterSeconds as Any), ("hint", hint as Any),
+                ("requestId", requestId as Any),
+            ])
+        case .network(let message, let cause):
+            ("network", [("message", message), ("cause", cause as Any)])
+        case .api(let message, let httpStatus, let hint, let requestId):
+            ("api", [("message", message), ("httpStatus", httpStatus as Any), ("hint", hint as Any), ("requestId", requestId as Any)])
+        case .validation(let message, let httpStatus, let hint, let requestId, let body):
+            ("validation", [
+                ("message", message), ("httpStatus", httpStatus), ("hint", hint as Any), ("requestId", requestId as Any),
+                ("body", body.map { WithheldBody(byteCount: $0.utf8.count) } as Any),
+            ])
+        case .ambiguous(let resource, let matches, let hint):
+            ("ambiguous", [("resource", resource), ("matches", matches), ("hint", hint as Any)])
+        case .usage(let message, let hint):
+            ("usage", [("message", message), ("hint", hint as Any)])
+        case .cacheMiss(let message, let httpStatus):
+            ("cacheMiss", [("message", message), ("httpStatus", httpStatus as Any)])
+        }
+    }
+
+    /// A 422 body as it renders: its size.
+    private struct WithheldBody: CustomStringConvertible, CustomDebugStringConvertible {
+        let byteCount: Int
+        var description: String { "<\(byteCount) bytes withheld>" }
+        var debugDescription: String { description }
+    }
+
     // MARK: - Factory Methods
 
     /// Creates an appropriate error from an HTTP response.
@@ -313,5 +360,22 @@ public enum FizzyError: Error, Sendable, LocalizedError {
             return seconds > 0 ? seconds : nil
         }
         return nil
+    }
+}
+
+/// Every rendering of an error (`print`, interpolation, `String(reflecting:)`,
+/// `dump`) spells it as Swift would, `validation(message: …, body: …)`, with
+/// a 422's body as its size (see `rendering`).
+extension FizzyError: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    public var description: String {
+        let (name, members) = rendering
+        return "\(name)(\(members.map { "\($0.label): \(String(reflecting: $0.value))" }.joined(separator: ", ")))"
+    }
+
+    public var debugDescription: String { "\(String(reflecting: FizzyError.self)).\(description)" }
+
+    public var customMirror: Mirror {
+        let (name, members) = rendering
+        return Mirror(self, children: [(label: name as String?, value: Mirror(self, children: members.map { (label: $0.label as String?, value: $0.value) }) as Any)], displayStyle: .enum)
     }
 }

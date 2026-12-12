@@ -237,7 +237,9 @@ export interface FizzyClientOptions {
    *
    * Redirects stay the SDK's: every request reaches it with
    * `redirect: "manual"`, and the SDK follows a redirect itself only while it
-   * stays on the API origin, handing each hop to this transport too. Not used
+   * stays on the API origin, handing each hop to this transport too. Only a
+   * read (GET or HEAD) is followed: a write's 3xx is a non-retryable
+   * `api_error` carrying its status and request id. Not used
    * by the standalone `fetchAllPages`/`paginateAll` helpers.
    */
   fetch?: (request: Request) => Promise<Response>;
@@ -1286,20 +1288,30 @@ type FailureReporter = (options: { request: Request; error: unknown }) => void;
 /** The owned headers that describe the request rather than carry credentials. */
 const DESCRIPTIVE_HEADERS = ["Accept", "User-Agent", "Content-Type"] as const;
 
-function createRetryMiddleware(
+/**
+ * Internal (not re-exported from the package index): exported for the tests,
+ * which pass their own `bodyCache` to see what the middleware still holds.
+ */
+export function createRetryMiddleware(
   sendApplied: (request: Request, requestOptions: RequestOptions | undefined) => Promise<Response>,
   hooks?: FizzyHooks,
   authStrategy?: AuthStrategy,
   onFailure?: FailureReporter,
   credentialNames?: Set<string>,
+  bodyCache: Map<string, ArrayBuffer | null> = new Map(),
 ): Middleware {
-  const bodyCache = new Map<string, ArrayBuffer | null>();
+  // Each write's buffer is keyed by a value no other call on this client can
+  // share: two writes to one URL in the same millisecond would otherwise
+  // share method, URL and time, and one's cleanup (or buffer) would land on
+  // the other's, resending it without its body. The key rides on the
+  // request's header so it survives a later middleware rebuilding the request.
+  let sequence = 0;
 
   return {
     async onRequest({ request }) {
       const method = request.method.toUpperCase();
       if (method === "POST" || method === "PUT" || method === "PATCH") {
-        const requestId = `${method}:${request.url}:${Date.now()}`;
+        const requestId = `${method}:${request.url}:${Date.now()}:${++sequence}`;
         request.headers.set("X-Request-Id", requestId);
 
         if (request.body) {
@@ -1394,6 +1406,14 @@ function createRetryMiddleware(
       } finally {
         cleanupBody();
       }
+    },
+
+    // A write whose first send throws (a redirect of a write, refused)
+    // never reaches onResponse, so its buffered body is dropped here. Returns
+    // nothing, so the error goes on as it was.
+    onError({ request }) {
+      const requestId = request.headers.get("X-Request-Id");
+      if (requestId) bodyCache.delete(requestId);
     },
   };
 }

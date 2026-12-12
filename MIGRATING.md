@@ -6,6 +6,77 @@ you upgrade, not after.
 
 ---
 
+# Unreleased
+
+## Every SDK: a redirect answering a write is never followed
+
+A POST, PUT, PATCH or DELETE answered by a same-origin 301, 302, 303, 307 or 308 now
+fails with `api_error` carrying the 3xx status and the response's request id
+(`X-Request-Id`). It is sent once, never retried, and nothing is sent to the
+`Location`. Before, Go, TypeScript, Swift and Rust followed it: a 307 or 308 resent the
+body to the `Location`, and a 301, 302 or 303 became a `GET` whose 200 came back as the
+write's success though nothing was written. Ruby came back with an empty success (or a
+`JSON::ParserError` where the operation decodes a body); Kotlin already threw.
+
+- Reads (`GET`, `HEAD`) still follow same-origin redirects. Off-origin, userinfo and
+  unparsable `Location`s are still the usage error, for every method.
+- Each default executor returns a write's 3xx as its response (TypeScript's rejects it
+  with that `api_error`), and the client maps it.
+- TypeScript in a browser: a write's opaque redirect is a non-retryable `api_error`
+  with no status, where it was a usage error.
+- A request a default executor is handed on a loopback URL follows a read's redirect
+  only within its own loopback origin (Go, TypeScript, Ruby, Swift, Rust). TypeScript's
+  used to follow one back to the API origin; that is now refused.
+
+## Executor conformance: three new cases and a 60 s case budget
+
+The shipped suites gain `write-redirect-not-followed`, `error-keeps-stored` and
+`redirected-read-whole`. An app executor now fails if it follows a write's redirect,
+stores a 5xx over a good copy or drops its copy on one, serves a stored copy other than
+the bytes the server sent, or keeps a redirect's empty body as a 200.
+
+- Go: `executortest.CheckWith` and `RunWith` take `WithCaseTimeout(d)`; each case has
+  one 60 s deadline (`DefaultCaseTimeout`) where each call had its own 30 s.
+  `Check` and `Run` are unchanged.
+- TypeScript: `caseTimeoutMs` defaults to 60000 (was 30000),
+  `EXECUTOR_CONFORMANCE_CASE_TIMEOUT_MS`.
+- Ruby: `case_timeout:` defaults to 60 (was 30), `DEFAULT_CASE_TIMEOUT`.
+- Kotlin: `check(caseTimeout) { … }` and `run(caseTimeout) { … }` (Kotlin or
+  `java.time.Duration`); the default is 60 s (was 15 s),
+  `ExecutorConformance.DEFAULT_CASE_TIMEOUT`.
+- Swift and Rust bound no case.
+- A retry rule must not resend the 504 answering an `only-if-cached` read (the
+  existing `cache-miss` case counts it).
+
+## Bearer members print as `[REDACTED]`
+
+Access, session and pending-authentication tokens, the magic-link `code`, a webhook's
+`signing_secret`, a device's push `token` and a push subscription's `auth_key` now
+render as `[REDACTED]` wherever an SDK prints its own types (see SECURITY.md "Bearer
+Members Render Redacted"). Values, wire encoding and equality are unchanged: read the
+member, don't parse a printed value.
+
+- Go: the generated types holding one (`AccessToken`, `PendingAuthentication`,
+  `SessionAuthorization`, `RedeemMagicLinkRequest`, `Webhook`,
+  `RegisterDeviceRequest`, `CreatePushSubscriptionRequest`), plus `fizzy.Credentials`,
+  `fizzy.StaticTokenProvider` and `*fizzy.MagicLinkFlow`, implement `fmt.Formatter`
+  and `slog.LogValuer`.
+- Ruby: `Fizzy::Types` values show the member redacted in `inspect`, `to_s` and `pp`.
+  Operations still answer Hashes, which show every value.
+- Swift: `description`, `debugDescription` and `Mirror`. `FizzyError`'s printed forms
+  show a 422's body as `<N bytes withheld>`; read `error.body` for the text.
+- Kotlin: the generated data classes' `toString`, and `MagicLinkFlow`'s `MagicLinkRequest`
+  and `MagicLinkSession`.
+- TypeScript: `FizzyError.body` (a 422's response text) is no longer enumerable. Read
+  it as `error.body`; it no longer appears in `util.inspect`, `console.log` or
+  `{...error}`.
+- **Rust, breaking:** `RegisterDeviceRequestContent::token` and
+  `CreatePushSubscriptionRequestContent::auth_key` are now `SensitiveString` (were
+  `String`). Build them with `.into()` from a `String` or `&str` and read them with
+  `.expose()`.
+
+---
+
 # v0.4.0
 
 ## Swift: one product per service, a `FizzySDKCore` module, and `FizzyNotification`

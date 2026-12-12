@@ -12150,7 +12150,12 @@
             "format": "date-time"
           },
           "token": {
-            "type": "string"
+            "type": "string",
+            "x-fizzy-sensitive": {
+              "category": "credential",
+              "redact": true,
+              "bearer": true
+            }
           }
         },
         "required": [
@@ -13002,7 +13007,12 @@
             "type": "string"
           },
           "auth_key": {
-            "type": "string"
+            "type": "string",
+            "x-fizzy-sensitive": {
+              "category": "credential",
+              "redact": true,
+              "bearer": true
+            }
           }
         },
         "required": [
@@ -13573,7 +13583,12 @@
         "type": "object",
         "properties": {
           "pending_authentication_token": {
-            "type": "string"
+            "type": "string",
+            "x-fizzy-sensitive": {
+              "category": "credential",
+              "redact": true,
+              "bearer": true
+            }
           }
         },
         "required": [
@@ -13622,7 +13637,12 @@
         "properties": {
           "code": {
             "type": "string",
-            "description": "The code from the magic-link email."
+            "description": "The code from the magic-link email.",
+            "x-fizzy-sensitive": {
+              "category": "credential",
+              "redact": true,
+              "bearer": true
+            }
           }
         },
         "required": [
@@ -13636,7 +13656,12 @@
         "type": "object",
         "properties": {
           "token": {
-            "type": "string"
+            "type": "string",
+            "x-fizzy-sensitive": {
+              "category": "pii",
+              "redact": true,
+              "bearer": true
+            }
           },
           "platform": {
             "type": "string"
@@ -13691,7 +13716,12 @@
         "type": "object",
         "properties": {
           "session_token": {
-            "type": "string"
+            "type": "string",
+            "x-fizzy-sensitive": {
+              "category": "credential",
+              "redact": true,
+              "bearer": true
+            }
           },
           "requires_signup_completion": {
             "type": "boolean"
@@ -14115,7 +14145,12 @@
             }
           },
           "signing_secret": {
-            "type": "string"
+            "type": "string",
+            "x-fizzy-sensitive": {
+              "category": "credential",
+              "redact": true,
+              "bearer": true
+            }
           },
           "active": {
             "type": "boolean"

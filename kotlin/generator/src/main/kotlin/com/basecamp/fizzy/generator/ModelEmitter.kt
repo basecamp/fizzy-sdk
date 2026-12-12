@@ -42,6 +42,7 @@ class ModelEmitter(private val api: OpenApiParser) {
         var usesJsonElement = false
         var usesJsonObject = false
         val resolvedTypes = mutableListOf<String>()
+        val renderedMembers = mutableListOf<RenderedMember>()
         for ((propName, propObj) in requiredProps + optionalProps) {
             val isRequired = propName in requiredFields
             val kotlinType = try {
@@ -51,6 +52,11 @@ class ModelEmitter(private val api: OpenApiParser) {
             }
             resolvedTypes += kotlinType
             val camelName = propName.snakeToCamelCase()
+            val redacted = isRedactedMember(propObj)
+            require(!redacted || kotlinType.removeSuffix("?") == "String") {
+                "$schemaName.$propName is a bearer member of type $kotlinType; only a String renders redacted"
+            }
+            renderedMembers += RenderedMember(camelName, redacted, nullable = kotlinType.endsWith("?"))
             val needsSerialName = camelName != propName
             usesSerialName = usesSerialName || needsSerialName
             usesJsonElement = usesJsonElement || kotlinType.contains("JsonElement")
@@ -101,7 +107,18 @@ class ModelEmitter(private val api: OpenApiParser) {
         lines += "@Serializable"
         lines += "data class $typeName("
         lines += propLines.joinToString(",\n")
-        lines += ")"
+        // basecamp-sdk SPEC.md §9 "Bearer Members Render Redacted": a member
+        // whose x-fizzy-sensitive says bearer renders as [REDACTED] in
+        // toString. The field keeps its type and value, so equals, hashCode,
+        // copy and the wire are unchanged.
+        val toString = redactedToString(typeName, renderedMembers)
+        if (toString == null) {
+            lines += ")"
+        } else {
+            lines += ") {"
+            lines += toString
+            lines += "}"
+        }
 
         return lines.joinToString("\n") + "\n"
     }
@@ -173,4 +190,38 @@ class ModelEmitter(private val api: OpenApiParser) {
         type.endsWith("?") -> "null"
         else -> "null"
     }
+}
+
+/** One member as a generated toString renders it, in constructor order. */
+internal data class RenderedMember(val name: String, val redacted: Boolean, val nullable: Boolean)
+
+/**
+ * Whether a property is a bearer member: its `x-fizzy-sensitive` has
+ * `bearer` true (an access, session or pending-authentication token, a magic
+ * link code, a webhook's signing secret, a push token or key). Every SDK
+ * renders exactly that set as [REDACTED] (basecamp-sdk SPEC.md §9 "Bearer
+ * Members Render Redacted").
+ */
+internal fun isRedactedMember(propObj: JsonObject): Boolean =
+    ((propObj["x-fizzy-sensitive"] as? JsonObject)?.get("bearer") as? JsonPrimitive)
+        ?.takeUnless { it.isString }?.booleanOrNull == true
+
+/**
+ * The toString override for a data class with a redacted member, or null when
+ * it has none. It spells what the data class's own toString would,
+ * `Name(a=1, b=x)`, with each redacted member as `[REDACTED]`. A null or
+ * empty one renders as itself: whether it is set is not the secret.
+ */
+internal fun redactedToString(typeName: String, members: List<RenderedMember>, indent: String = "    "): String? {
+    if (members.none { it.redacted }) return null
+    val parts = members.joinToString(", ") { m ->
+        when {
+            !m.redacted -> "${m.name}=\${${m.name}}"
+            m.nullable -> "${m.name}=\${if (${m.name}.isNullOrEmpty()) ${m.name} else \"[REDACTED]\"}"
+            else -> "${m.name}=\${if (${m.name}.isEmpty()) ${m.name} else \"[REDACTED]\"}"
+        }
+    }
+    return "${indent}/** Renders every redacted member as [REDACTED]. */\n" +
+        "${indent}override fun toString(): String =\n" +
+        "${indent}    \"$typeName($parts)\""
 }

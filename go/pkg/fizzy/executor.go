@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -35,6 +36,13 @@ import (
 // returns its own transport's failures as one. The response's Request, when
 // set, names where the final response came from (after any redirect the
 // executor followed); the caller of Execute closes the response body.
+//
+// Follow a GET's or HEAD's redirects as you like, but never a write's: a 3xx
+// answering any other method comes back as that 3xx, with nothing sent to its
+// Location (with net/http, a CheckRedirect that returns
+// http.ErrUseLastResponse when via[0].Method is neither GET nor HEAD). A
+// resent write is a different write, and a write turned into a GET reads
+// back a 200 though nothing was written.
 type Executor interface {
 	Execute(ctx context.Context, req *ExecutorRequest) (*http.Response, error)
 }
@@ -170,6 +178,13 @@ func (p RetryPolicy) delay(attempt int) time.Duration {
 	return min(d, maxBackoffDelay)
 }
 
+// isWriteRedirect reports whether status is a 3xx answering a method other
+// than GET or HEAD: one the client's redirect policy returns unfollowed, and
+// that the default executor never resends, whatever a policy's RetryOn says.
+func isWriteRedirect(method string, status int) bool {
+	return status >= 300 && status <= 399 && method != http.MethodGet && method != http.MethodHead
+}
+
 // retryableStatuses are the statuses the default stack retries on an
 // idempotent request: 429, 500, 502, 503 and 504.
 func retryableStatuses() []int {
@@ -245,9 +260,54 @@ func (req *ExecutorRequest) NewHTTPRequest(ctx context.Context) (*http.Request, 
 			hr.Body = http.NoBody
 		}
 		b := req.Body
-		hr.GetBody = func() (io.ReadCloser, error) { return b.Reader() }
+		// GetBody opens nothing until read. net/http calls it for a 307 or
+		// 308 before the redirect check runs, and the check returns a
+		// write's 3xx unread: an eager reopen there would open a file or a
+		// caller's stream for nothing, and a failure to reopen would replace
+		// the 3xx, its status and request id with a network error (which an
+		// idempotent request would retry, sending the write again). A
+		// transport rewind (a retry on a fresh connection, HTTP/2's
+		// included) reads the body, so it opens then as before.
+		hr.GetBody = func() (io.ReadCloser, error) { return &lazyBody{open: b.Reader}, nil }
 	}
 	return hr, nil
+}
+
+// lazyBody opens its source on the first Read, so a body handed out and
+// closed unread (a write's refused redirect) never opens it.
+type lazyBody struct {
+	open   func() (io.ReadCloser, error)
+	mu     sync.Mutex
+	rc     io.ReadCloser
+	err    error
+	closed bool
+}
+
+func (l *lazyBody) Read(p []byte) (int, error) {
+	l.mu.Lock()
+	if l.rc == nil && l.err == nil {
+		if l.closed {
+			l.err = errors.New("fizzy: request body read after close")
+		} else {
+			l.rc, l.err = l.open()
+		}
+	}
+	rc, err := l.rc, l.err
+	l.mu.Unlock()
+	if err != nil {
+		return 0, err
+	}
+	return rc.Read(p)
+}
+
+func (l *lazyBody) Close() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.closed = true
+	if l.rc != nil {
+		return l.rc.Close()
+	}
+	return nil
 }
 
 // WithExecutor sends every API request the client makes through e (README,
@@ -472,6 +532,12 @@ func errCacheMissStatus(requestID string) *Error {
 // requests (Retry-After honoured), the ETag cache, the redirect policy and
 // the transport, all configured with the same ClientOptions as NewClient.
 //
+// Its redirect policy is the client's: a same-origin redirect of a GET or
+// HEAD is followed, one off the origin or to a URL carrying userinfo is
+// refused with a usage *Error, and a write's redirect is never followed: the
+// 3xx is returned as the response, unretried, with nothing sent to its
+// Location.
+//
 // A client built without WithExecutor does not route through a
 // DefaultExecutor; it keeps its own stack, which this one mirrors.
 type DefaultExecutor struct {
@@ -624,7 +690,10 @@ func (d *DefaultExecutor) Execute(ctx context.Context, req *ExecutorRequest) (*h
 			_ = c.cache.Put(cacheKey, newCacheEntry(resp.Header.Get("ETag"), b, resp.Header, hr.URL.String()))
 			resp.Body = io.NopCloser(bytes.NewReader(b))
 			return resp, nil
-		case isCacheMissResponse(hr, resp) || !containsStatus(policy.RetryOn, resp.StatusCode) || !req.Idempotent || attempt >= policy.MaxAttempts:
+		case isCacheMissResponse(hr, resp) || isWriteRedirect(req.Method, resp.StatusCode) || !containsStatus(policy.RetryOn, resp.StatusCode) || !req.Idempotent || attempt >= policy.MaxAttempts:
+			// A write's redirect is its answer, whatever the policy lists:
+			// resending it to the same URL would repeat the write the
+			// redirect policy declined to follow.
 			return resp, nil
 		default:
 			lastErr = ErrAPI(resp.StatusCode, fmt.Sprintf("Request failed (HTTP %d)", resp.StatusCode))

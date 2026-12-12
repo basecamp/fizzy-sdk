@@ -98,6 +98,7 @@
           "state": { "$ref": "#/components/schemas/WidgetState" },
           "past_states": { "type": "array", "items": { "$ref": "#/components/schemas/WidgetState" } },
           "owner_name": { "type": "string", "format": "password" },
+          "push_token": { "type": "string", "x-fizzy-sensitive": { "category": "pii", "bearer": true } },
           "parent": { "$ref": "#/components/schemas/Widget" },
           "labels": { "type": "array", "items": { "type": "string" } },
           "type": { "type": "string" },

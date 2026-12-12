@@ -208,24 +208,17 @@ func NewClient(cfg *Config, tokenProvider TokenProvider, opts ...ClientOption) *
 		Timeout:   c.httpOpts.Timeout,
 		Transport: transport,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			// A hop off the API origin is refused, not followed with some headers
-			// stripped: net/http copies every header of the first request onto the
-			// hop, so whatever the AuthStrategy set — a header no deny-list names
-			// included — would go with it. Fizzy's API never redirects off its origin.
-			// Checked before the hop limit, so a foreign hop is always the usage
-			// refusal, never the retryable limit error.
-			if !isSameOrigin(req.URL.String(), c.cfg.BaseURL) {
-				return &crossOriginRedirectError{origin: describeOrigin(req.URL.String())}
+			err := c.checkRedirect(req, via)
+			if err == http.ErrUseLastResponse && req.Body != nil && req.Body != http.NoBody {
+				// On a write's 307 or 308 net/http has already called GetBody
+				// for the hop, and on ErrUseLastResponse it returns without
+				// closing what it got. The default executor's GetBody opens
+				// nothing until read, but a GetBody of another kind (a body
+				// net/http built itself) may have: close it. On any other
+				// refusal net/http closes it itself.
+				_ = req.Body.Close()
 			}
-			if req.URL.User != nil {
-				return &crossOriginRedirectError{userinfo: true}
-			}
-			if len(via) >= 10 {
-				return fmt.Errorf("stopped after 10 redirects")
-			}
-			noteRedirect(req)
-			dropStoreValidator(req, via)
-			return nil
+			return err
 		},
 	}
 
@@ -252,6 +245,54 @@ func NewClient(cfg *Config, tokenProvider TokenProvider, opts ...ClientOption) *
 	}
 
 	return c
+}
+
+// checkRedirect is the redirect policy of every request the client sends, on
+// the default stack and under the default executor (README "Redirect Origin
+// Enforcement"; basecamp-sdk SPEC §13 "Redirect Handling"). In order:
+//
+//   - A hop off the API origin is refused, not followed with some headers
+//     stripped: net/http copies every header of the first request onto the
+//     hop, so whatever the AuthStrategy set — a header no deny-list names
+//     included — would go with it. Fizzy's API never redirects off its origin.
+//     A request that started on a loopback URL (the default executor's
+//     local-development exemption) is held to that loopback origin instead:
+//     each hop must stay on it, so a loopback chain can never hop onward to
+//     the API origin or anywhere else.
+//   - A hop to a URL carrying userinfo is refused: net/http would turn it into
+//     a Basic Authorization header.
+//   - A write is never followed, on any origin: its 3xx is its answer, mapped
+//     to an api_error carrying the status and request id, never retried.
+//     net/http would resend a 307 or 308 to the Location, a different write,
+//     or turn a 301, 302 or 303 into a bodiless GET whose 200 reads as the
+//     write's answer though nothing was written. via[0] is the request as
+//     sent: req's method is already the rewritten one.
+//   - Past 10 hops, the chain stops.
+//
+// The two refusals come before the write rule, so a write redirected off the
+// origin is the usage refusal it is for every method, and before the hop
+// limit, so a foreign hop is never the retryable limit error.
+func (c *Client) checkRedirect(req *http.Request, via []*http.Request) error {
+	target, first := req.URL.String(), via[0].URL.String()
+	origin := c.cfg.BaseURL
+	if isLocalhost(first) {
+		origin = first
+	}
+	if !isSameOrigin(target, origin) {
+		return &crossOriginRedirectError{origin: describeOrigin(target)}
+	}
+	if req.URL.User != nil {
+		return &crossOriginRedirectError{userinfo: true}
+	}
+	if m := via[0].Method; m != http.MethodGet && m != http.MethodHead {
+		return http.ErrUseLastResponse
+	}
+	if len(via) >= 10 {
+		return fmt.Errorf("stopped after 10 redirects")
+	}
+	noteRedirect(req)
+	dropStoreValidator(req, via)
+	return nil
 }
 
 // ForAccount returns an AccountClient bound to the specified Fizzy account.
@@ -870,7 +911,8 @@ func (c *Client) buildURL(path string) (string, error) {
 // requireAPIOrigin refuses, as a usage error, a request URL off the configured
 // base URL's origin: the SDK attaches credentials to every request, and they go
 // to the API origin only. Unlike basecamp-sdk's assertCredentialOrigin there is
-// no localhost carve-out, as fizzy's redirect check has none. The message names
+// no localhost carve-out here; the default executor's loopback latitude, which
+// the redirect check follows (checkRedirect), is its own. The message names
 // origins only: the URL can be a signed one.
 func (c *Client) requireAPIOrigin(rawURL string) error {
 	// A URL carrying a username or password is refused on any origin: net/http

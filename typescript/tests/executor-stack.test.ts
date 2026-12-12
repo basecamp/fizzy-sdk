@@ -379,8 +379,8 @@ describe("a failure to send under the default executor keeps the signed URL out"
 describe("the request's Accept, User-Agent and Content-Type over the auth strategy's", () => {
   // The default executor puts the executor request's own headers back over
   // what the auth strategy wrote, on every attempt and every hop: only the
-  // credentials (Authorization, Cookie) stay the strategy's, and a 303 that
-  // turns a POST into a GET keeps its Content-Type dropped.
+  // credentials (Authorization, Cookie) stay the strategy's. A write's 303 is
+  // never followed.
   const describingAuth: AuthStrategy = {
     authenticate: async (h) => {
       h.set("Authorization", "Bearer token");
@@ -420,22 +420,35 @@ describe("the request's Accept, User-Agent and Content-Type over the auth strate
     baseUrl, userAgent: "app/1.0", executor: defaultExecutor({ auth: describingAuth, baseUrl }),
   });
 
-  it("on a POST answered 303 and the GET it becomes", async () => {
+  it("on a GET answered 303 and the hop it follows", async () => {
     const { sends, baseUrl } = await recording((req, _n, res) => {
-      if (req.method === "POST") {
+      if (req.method === "GET" && sends.length === 1) {
         res.statusCode = 303;
-        res.setHeader("Location", "/999/boards/abc123");
+        res.setHeader("Location", "/999/boards/moved");
         res.end();
       } else {
         res.setHeader("Content-Type", "application/json");
         res.end(JSON.stringify(board));
       }
     });
-    await onDefault(baseUrl).boards.create({ name: "New" });
+    await onDefault(baseUrl).boards.get("abc123");
     expect(sends).toEqual([
-      sent("POST", "/999/boards.json", ["application/json"]),
-      sent("GET", "/999/boards/abc123", []),
+      // The SDK's Content-Type (not the strategy's text/plain) on the read and its hop alike.
+      sent("GET", "/999/boards/abc123", ["application/json"]),
+      sent("GET", "/999/boards/moved", ["application/json"]),
     ]);
+  });
+
+  it("on a POST answered 303, sent once and never turned into a GET", async () => {
+    const { sends, baseUrl } = await recording((_req, _n, res) => {
+      res.statusCode = 303;
+      res.setHeader("Location", "/999/boards/abc123");
+      res.end();
+    });
+    const error = await onDefault(baseUrl).boards.create({ name: "New" }).then(() => undefined, (e: unknown) => e);
+    expect((error as { code?: string }).code).toBe("api_error");
+    expect((error as { httpStatus?: number }).httpStatus).toBe(303);
+    expect(sends).toEqual([sent("POST", "/999/boards.json", ["application/json"])]);
   });
 
   it("on an idempotent PATCH answered 503 and its retry", async () => {

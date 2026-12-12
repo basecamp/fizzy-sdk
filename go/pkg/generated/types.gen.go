@@ -4,6 +4,9 @@
 package generated
 
 import (
+	"fmt"
+	"log/slog"
+	"strings"
 	"time"
 )
 
@@ -168,6 +171,23 @@ type AccessToken struct {
 	// keeps its exact string, and is sent back unchanged.
 	Permission AccessTokenPermission `json:"permission"`
 	Token      string                `json:"token,omitempty"`
+}
+
+// Format renders every bearer member of AccessToken as [REDACTED].
+func (v AccessToken) Format(f fmt.State, verb rune) {
+	type plain AccessToken
+	formatRedacted(f, verb, "generated.plain", "generated.AccessToken", plain(v.redacted()))
+}
+
+// LogValue renders every bearer member of AccessToken as [REDACTED] in slog.
+func (v AccessToken) LogValue() slog.Value {
+	type plain AccessToken
+	return slog.AnyValue(plain(v.redacted()))
+}
+
+func (v AccessToken) redacted() AccessToken {
+	v.Token = redactedMember(v.Token)
+	return v
 }
 
 // AccessTokenPermission What an access token may do.
@@ -518,6 +538,23 @@ type CreatePushSubscriptionRequestContent struct {
 	P256dhKey string `json:"p256dh_key"`
 }
 
+// Format renders every bearer member of CreatePushSubscriptionRequestContent as [REDACTED].
+func (v CreatePushSubscriptionRequestContent) Format(f fmt.State, verb rune) {
+	type plain CreatePushSubscriptionRequestContent
+	formatRedacted(f, verb, "generated.plain", "generated.CreatePushSubscriptionRequestContent", plain(v.redacted()))
+}
+
+// LogValue renders every bearer member of CreatePushSubscriptionRequestContent as [REDACTED] in slog.
+func (v CreatePushSubscriptionRequestContent) LogValue() slog.Value {
+	type plain CreatePushSubscriptionRequestContent
+	return slog.AnyValue(plain(v.redacted()))
+}
+
+func (v CreatePushSubscriptionRequestContent) redacted() CreatePushSubscriptionRequestContent {
+	v.AuthKey = redactedMember(v.AuthKey)
+	return v
+}
+
 // CreateSessionRequestContent defines model for CreateSessionRequestContent.
 type CreateSessionRequestContent struct {
 	EmailAddress string `json:"email_address"`
@@ -797,6 +834,23 @@ type PendingAuthentication struct {
 	PendingAuthenticationToken string `json:"pending_authentication_token"`
 }
 
+// Format renders every bearer member of PendingAuthentication as [REDACTED].
+func (v PendingAuthentication) Format(f fmt.State, verb rune) {
+	type plain PendingAuthentication
+	formatRedacted(f, verb, "generated.plain", "generated.PendingAuthentication", plain(v.redacted()))
+}
+
+// LogValue renders every bearer member of PendingAuthentication as [REDACTED] in slog.
+func (v PendingAuthentication) LogValue() slog.Value {
+	type plain PendingAuthentication
+	return slog.AnyValue(plain(v.redacted()))
+}
+
+func (v PendingAuthentication) redacted() PendingAuthentication {
+	v.PendingAuthenticationToken = redactedMember(v.PendingAuthenticationToken)
+	return v
+}
+
 // PublishBoardResponseContent defines model for PublishBoardResponseContent.
 type PublishBoardResponseContent = Board
 
@@ -819,6 +873,23 @@ type RedeemMagicLinkRequestContent struct {
 	Code string `json:"code"`
 }
 
+// Format renders every bearer member of RedeemMagicLinkRequestContent as [REDACTED].
+func (v RedeemMagicLinkRequestContent) Format(f fmt.State, verb rune) {
+	type plain RedeemMagicLinkRequestContent
+	formatRedacted(f, verb, "generated.plain", "generated.RedeemMagicLinkRequestContent", plain(v.redacted()))
+}
+
+// LogValue renders every bearer member of RedeemMagicLinkRequestContent as [REDACTED] in slog.
+func (v RedeemMagicLinkRequestContent) LogValue() slog.Value {
+	type plain RedeemMagicLinkRequestContent
+	return slog.AnyValue(plain(v.redacted()))
+}
+
+func (v RedeemMagicLinkRequestContent) redacted() RedeemMagicLinkRequestContent {
+	v.Code = redactedMember(v.Code)
+	return v
+}
+
 // RedeemMagicLinkResponseContent defines model for RedeemMagicLinkResponseContent.
 type RedeemMagicLinkResponseContent = SessionAuthorization
 
@@ -827,6 +898,23 @@ type RegisterDeviceRequestContent struct {
 	Name     string `json:"name,omitempty"`
 	Platform string `json:"platform"`
 	Token    string `json:"token"`
+}
+
+// Format renders every bearer member of RegisterDeviceRequestContent as [REDACTED].
+func (v RegisterDeviceRequestContent) Format(f fmt.State, verb rune) {
+	type plain RegisterDeviceRequestContent
+	formatRedacted(f, verb, "generated.plain", "generated.RegisterDeviceRequestContent", plain(v.redacted()))
+}
+
+// LogValue renders every bearer member of RegisterDeviceRequestContent as [REDACTED] in slog.
+func (v RegisterDeviceRequestContent) LogValue() slog.Value {
+	type plain RegisterDeviceRequestContent
+	return slog.AnyValue(plain(v.redacted()))
+}
+
+func (v RegisterDeviceRequestContent) redacted() RegisterDeviceRequestContent {
+	v.Token = redactedMember(v.Token)
+	return v
 }
 
 // RequestEmailAddressChangeRequestContent defines model for RequestEmailAddressChangeRequestContent.
@@ -847,6 +935,23 @@ type SearchCardsResponseContent = []Card
 type SessionAuthorization struct {
 	RequiresSignupCompletion bool   `json:"requires_signup_completion"`
 	SessionToken             string `json:"session_token"`
+}
+
+// Format renders every bearer member of SessionAuthorization as [REDACTED].
+func (v SessionAuthorization) Format(f fmt.State, verb rune) {
+	type plain SessionAuthorization
+	formatRedacted(f, verb, "generated.plain", "generated.SessionAuthorization", plain(v.redacted()))
+}
+
+// LogValue renders every bearer member of SessionAuthorization as [REDACTED] in slog.
+func (v SessionAuthorization) LogValue() slog.Value {
+	type plain SessionAuthorization
+	return slog.AnyValue(plain(v.redacted()))
+}
+
+func (v SessionAuthorization) redacted() SessionAuthorization {
+	v.SessionToken = redactedMember(v.SessionToken)
+	return v
 }
 
 // Step defines model for Step.
@@ -1055,6 +1160,23 @@ type Webhook struct {
 	Url               string    `json:"url"`
 }
 
+// Format renders every bearer member of Webhook as [REDACTED].
+func (v Webhook) Format(f fmt.State, verb rune) {
+	type plain Webhook
+	formatRedacted(f, verb, "generated.plain", "generated.Webhook", plain(v.redacted()))
+}
+
+// LogValue renders every bearer member of Webhook as [REDACTED] in slog.
+func (v Webhook) LogValue() slog.Value {
+	type plain Webhook
+	return slog.AnyValue(plain(v.redacted()))
+}
+
+func (v Webhook) redacted() Webhook {
+	v.SigningSecret = redactedMember(v.SigningSecret)
+	return v
+}
+
 // WebhookDelivery defines model for WebhookDelivery.
 type WebhookDelivery struct {
 	CreatedAt time.Time               `json:"created_at,omitzero"`
@@ -1107,6 +1229,40 @@ type WebhookDeliveryResponse struct {
 // Open: Fizzy can add a value. A value this SDK does not list still decodes,
 // keeps its exact string, and is sent back unchanged.
 type WebhookDeliveryState string
+
+// redactedText is what a bearer member renders as.
+const redactedText = "[REDACTED]"
+
+// redactedMember is a bearer member's stand-in: [REDACTED], or the value
+// itself when it is empty or nil, as SensitiveString renders, since whether it
+// is set is not the secret. The constraint keeps the template from compiling
+// against a bearer member of any other type, where a stand-in would be a
+// silent miss.
+func redactedMember[T string | *string](v T) T {
+	switch p := any(&v).(type) {
+	case *string:
+		if *p != "" {
+			*p = redactedText
+		}
+	case **string:
+		if *p != nil && **p != "" {
+			s := redactedText
+			*p = &s
+		}
+	}
+	return v
+}
+
+// formatRedacted writes v, a redacted copy typed as a method-less local type,
+// under the verb and flags fmt called Format with. Under %#v it names the
+// public type rather than the local one.
+func formatRedacted(f fmt.State, verb rune, plainName, publicName string, v any) {
+	out := fmt.Sprintf(fmt.FormatString(f, verb), v)
+	if verb == 'v' && f.Flag('#') {
+		out = strings.Replace(out, plainName+"{", publicName+"{", 1)
+	}
+	_, _ = fmt.Fprint(f, out)
+}
 
 // ListActivitiesParams defines parameters for ListActivities.
 type ListActivitiesParams struct {

@@ -186,7 +186,16 @@ internal class FizzyHttpClient(
      * 307 and 308 with a Location — re-sending through [send], which authenticates
      * each hop afresh. A redirect off the origin, on any method, is refused with a
      * usage error naming only the target's origin (a redirect's path and query can be
-     * signed) before anything is sent there; it is not retried.
+     * signed) before anything is sent there; it is not retried. So is one whose
+     * Location carries userinfo or does not parse.
+     *
+     * After those refusals, a write's redirect (any method but GET or HEAD) is never
+     * followed, whatever its status (basecamp-sdk SPEC §13 "Redirect Handling"): its
+     * 3xx is returned as the answer, which the service layer surfaces as api_error
+     * with the status and request id, and which no retry policy resends (3xx is not
+     * a retryable status). A 307 or 308 would resend the body to a target the caller
+     * never chose; a 301, 302 or 303 would become a bodiless GET whose 200 reads as
+     * the write's success.
      */
     private suspend fun followOnOrigin(
         method: HttpMethod,
@@ -229,6 +238,7 @@ internal class FizzyHttpClient(
             if (next.user != null || next.password != null) {
                 throw FizzyException.Usage("Redirect to a Location carrying userinfo refused")
             }
+            // A write's redirect is its answer, never followed (see above).
             if (method != HttpMethod.Get && method != HttpMethod.Head) return response
             if (++hops > MAX_REDIRECTS) {
                 throw FizzyException.Network("Stopped after $MAX_REDIRECTS redirects")
@@ -494,7 +504,12 @@ internal class FizzyHttpClient(
         // request asked not to reach the origin, so a resend cannot change the
         // answer. Never retried, whatever the declared set.
         val cacheMiss = status == 504 && carriesOnlyIfCached(response.request.headers)
-        val shouldRetry = config.enableRetry && isRetryable && !cacheMiss && status in retryOn
+        // A write's same-origin 3xx comes back unfollowed (followOnOrigin): it
+        // is the write's answer, and resending the write to the URL that
+        // redirected it cannot change that. Terminal whatever the declared set,
+        // so a caller's policy listing 302 or 307 sends the write once.
+        val unfollowedWriteRedirect = status in 300..399 && method != HttpMethod.Get && method != HttpMethod.Head
+        val shouldRetry = config.enableRetry && isRetryable && !cacheMiss && !unfollowedWriteRedirect && status in retryOn
         val maxAttempts = policy?.maxAttempts ?: computeMaxAttempts(config.maxRetries, opRetry?.maxRetries)
         val baseDelayMs = policy?.baseDelayMs ?: opRetry?.baseDelayMs ?: config.baseRetryDelay.inWholeMilliseconds
         val backoff = policy?.backoff ?: RetryPolicy.Backoff.from(opRetry?.backoff)

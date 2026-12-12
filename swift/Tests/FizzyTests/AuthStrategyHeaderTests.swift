@@ -71,17 +71,23 @@ struct AuthStrategyHeaderTests {
             auth: DescribingAuth(), userAgent: "app/1.0", config: config, transport: RedirectTests.uncachedTransport())
     }
 
-    @Test("On a POST answered 303 and the GET it becomes", arguments: [true, false])
+    /// A write's redirect is never followed (basecamp-sdk SPEC §13 "Redirect
+    /// Handling"): the POST goes once, with the strategy's headers, and its
+    /// 303 surfaces as `api`; no GET follows.
+    @Test("On a POST answered 303, which is not followed", arguments: [true, false])
     func onAPostAnswered303(throughExecutor: Bool) async throws {
         let api = try RedirectTests.Listener { head in
             head.hasPrefix("POST ") ? RedirectTests.redirect(303, "/999/boards/abc123") : RedirectTests.ok(RedirectTests.board)
         }
         defer { api.stop() }
-        _ = try await Self.client(api.origin, throughExecutor: throughExecutor).boards.create(
-            accountId: "999", req: CreateBoardRequest(name: "New"))
+        await #expect {
+            _ = try await Self.client(api.origin, throughExecutor: throughExecutor).boards.create(
+                accountId: "999", req: CreateBoardRequest(name: "New"))
+        } throws: { error in
+            (error as? FizzyError)?.httpStatusCode == 303
+        }
         #expect(api.requests.map(Self.send) == [
             Self.sent("POST /999/boards.json", contentType: ["application/json"]),
-            Self.sent("GET /999/boards/abc123", contentType: []),
         ])
     }
 

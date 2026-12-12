@@ -153,7 +153,11 @@ data class RegisterDeviceBody(
     val token: String,
     val platform: String,
     val name: String? = null
-)
+) {
+    /** Renders every redacted member as [REDACTED]. */
+    override fun toString(): String =
+        "RegisterDeviceBody(token=${if (token.isEmpty()) token else "[REDACTED]"}, platform=${platform}, name=${name})"
+}
 
 /** Request body for UpdateMyTimezone. */
 data class UpdateMyTimezoneBody(
@@ -201,7 +205,11 @@ data class CreatePushSubscriptionBody(
     val endpoint: String,
     val p256dhKey: String,
     val authKey: String
-)
+) {
+    /** Renders every redacted member as [REDACTED]. */
+    override fun toString(): String =
+        "CreatePushSubscriptionBody(endpoint=${endpoint}, p256dhKey=${p256dhKey}, authKey=${if (authKey.isEmpty()) authKey else "[REDACTED]"})"
+}
 
 /** Request body for UpdateUserRole. */
 data class UpdateUserRoleBody(
@@ -237,7 +245,11 @@ data class CreateSessionBody(
 /** Request body for RedeemMagicLink. */
 data class RedeemMagicLinkBody(
     val code: String
-)
+) {
+    /** Renders every redacted member as [REDACTED]. */
+    override fun toString(): String =
+        "RedeemMagicLinkBody(code=${if (code.isEmpty()) code else "[REDACTED]"})"
+}
 
 /** Request body for CompleteSignup. */
 data class CompleteSignupBody(

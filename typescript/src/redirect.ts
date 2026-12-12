@@ -9,14 +9,24 @@
  * is refused before anything is sent there: Fizzy's API never redirects off its
  * origin.
  *
+ * Only a read (GET or HEAD) is ever followed (basecamp-sdk SPEC §13 "Redirect
+ * Handling"). A redirect answering a write is never the write the caller asked
+ * for: resending a PATCH to the Location applies it to another resource, and
+ * turning a 301, 302 or 303 into a GET reads that resource back as the
+ * write's answer though nothing was written. So after the origin checks
+ * above, which come first for every method, a write's 3xx is its answer: a
+ * non-retryable `api_error` carrying its status and request id, with nothing
+ * sent to the Location.
+ *
  * A browser hands a manual redirect back as an `opaqueredirect` that hides its
  * target, so the SDK cannot tell where it leads. Every request it sends carries
- * credentials, so it fails closed there rather than let the browser follow.
+ * credentials, so it fails closed there rather than let the browser follow: a
+ * read's as a usage error, a write's as a non-retryable `api_error` (the
+ * browser hides its status), so the retry loop never resends the write.
  */
 
 import { FizzyError } from "./errors.js";
-import { bindRequestOptions, requestOptionsFor, retainSignalSources, withCachePolicyValue } from "./request-options.js";
-import { CACHE_POLICY, policyOf } from "./cache/cache-policy.js";
+import { bindRequestOptions, requestOptionsFor, retainSignalSources } from "./request-options.js";
 
 /** Responses answering a request the SDK followed at least one redirect for. */
 const redirectedResponses = new WeakSet<Response>();
@@ -55,8 +65,11 @@ const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 /** How many redirects one request may go through before the SDK gives up on it. */
 export const MAX_REDIRECTS = 10;
 
-/** Headers that describe a body, dropped when a redirect turns the request into a GET. */
-const BODY_HEADERS = ["content-type", "content-length", "content-encoding", "content-language", "content-location"];
+/** Whether a request is a read: the only kind the SDK follows a redirect for. */
+function isRead(method: string): boolean {
+  const upper = method.toUpperCase();
+  return upper === "GET" || upper === "HEAD";
+}
 
 /**
  * What a client does to each hop just before it goes to the transport: applies
@@ -83,20 +96,11 @@ export async function fetchOnOrigin(
 ): Promise<Response> {
   // Every request handed to the transport, each hop's included, carries the
   // call's options (requestOptionsFor), as the one the SDK built did.
-  let options = requestOptionsFor(input);
+  const options = requestOptionsFor(input);
   let request = input;
   for (let hops = 0; ; hops++) {
-    // A 307 or 308 sends the body again, so keep a copy before this hop spends it,
-    // and release the copy on every way out of the hop that leaves it unread.
-    const replay = request.body ? request.clone() : null;
-    let outcome: Response | Request;
-    try {
-      outcome = await hop(request, replay, hops);
-    } finally {
-      // Not awaited: a tee branch's cancel settles only once the other branch is
-      // done, and a fetch that failed may never read the outgoing one.
-      if (replay && !replay.bodyUsed) void replay.body?.cancel().catch(() => {});
-    }
+    // Only a read is ever followed, so no hop resends a body and none is kept.
+    const outcome = await hop(request, hops);
     if (outcome instanceof Response) {
       if (hops > 0) redirectedResponses.add(outcome);
       return outcome;
@@ -105,7 +109,7 @@ export async function fetchOnOrigin(
   }
 
   /** Sends one hop: the response to hand back, or the request for the next hop. */
-  async function hop(request: Request, replay: Request | null, hops: number): Promise<Response | Request> {
+  async function hop(request: Request, hops: number): Promise<Response | Request> {
     // Each request derived here follows its source's signal only weakly
     // (retainSignalSources): `built` holds this hop's request, and the next
     // hop holds this one, so the request in flight keeps the whole chain back
@@ -117,6 +121,15 @@ export async function fetchOnOrigin(
     const response = await fetchImpl(sent);
 
     if (response.type === "opaqueredirect") {
+      // A write's redirect is its answer, never a network blip: non-retryable,
+      // so the retry loop never resends the write. The browser hides its status.
+      if (!isRead(request.method)) {
+        throw new FizzyError(
+          "api_error",
+          `A redirect answering a ${request.method.toUpperCase()} request was not followed: the SDK does not follow a redirect of a write (the platform hides its status)`,
+          { retryable: false },
+        );
+      }
       throw new FizzyError(
         "usage",
         "Redirect not followed: the browser hides where it leads, so the credentials on this request could leave the Fizzy origin",
@@ -124,7 +137,19 @@ export async function fetchOnOrigin(
     }
     if (!REDIRECT_STATUSES.has(response.status)) return answeredFrom(response, sent.url);
     const location = response.headers.get("Location");
-    if (!location) return answeredFrom(response, sent.url);
+    if (!location) {
+      // A read's 3xx with nowhere to go is its answer. A write's is still
+      // the write's terminal answer, Location or not: handed back, a retry
+      // policy listing its status would resend the write.
+      if (isRead(request.method)) return answeredFrom(response, sent.url);
+      await response.body?.cancel().catch(() => {});
+      const status = response.status;
+      throw new FizzyError(
+        "api_error",
+        `A ${status} redirect with no Location was not followed: the SDK does not follow a redirect of a ${request.method.toUpperCase()} request`,
+        { httpStatus: status, retryable: false, requestId: response.headers.get("X-Request-Id") ?? undefined },
+      );
+    }
 
     await response.body?.cancel().catch(() => {});
 
@@ -143,31 +168,31 @@ export async function fetchOnOrigin(
     if (next.username || next.password) {
       throw new FizzyError("usage", "Redirect to a URL carrying credentials refused");
     }
+    // A write is never followed, on any origin: its 3xx is its answer, with
+    // its status and request id. The message names the Location's origin
+    // only; its path or query may be signed.
+    if (!isRead(request.method)) {
+      const status = response.status;
+      throw new FizzyError(
+        "api_error",
+        `A ${status} redirect to ${next.origin} was not followed: the SDK does not follow a redirect of a ${request.method.toUpperCase()} request`,
+        { httpStatus: status, retryable: false, requestId: response.headers.get("X-Request-Id") ?? undefined },
+      );
+    }
     if (hops >= MAX_REDIRECTS) {
       throw new FizzyError("network", `Redirected more than ${MAX_REDIRECTS} times`, { retryable: true });
     }
 
-    // The fetch standard's method rewrite: a 303, and a 301 or 302 answering a
-    // POST, become a GET without the body.
-    const status = response.status;
-    const method = request.method.toUpperCase();
-    const toGet = status === 303 ? method !== "GET" && method !== "HEAD" : (status === 301 || status === 302) && method === "POST";
+    // A read keeps its method on every redirect status (the fetch standard
+    // rewrites only a non-GET/HEAD method), and carries no body.
     const headers = new Headers(request.headers);
-    if (toGet) for (const name of BODY_HEADERS) headers.delete(name);
     // The ETag store's validator names the URL it was stored for, not this
     // one: only that one is dropped. A caller's own If-None-Match (a raw
     // call's, or one an executor request carries) follows the redirect.
     if (storeValidated.has(request)) headers.delete("If-None-Match");
-    // The cache policy belongs to the call's method: a write turned into a GET
-    // by the redirect stays under default, so it asks for no cache directive
-    // (basecamp-sdk SPEC §13 "Cache Policy and Reactive Reads").
-    if (toGet && options && policyOf(options) !== "default") {
-      options = withCachePolicyValue(options, CACHE_POLICY, "default");
-    }
     const nextRequest = new Request(next, {
-      method: toGet ? "GET" : request.method,
+      method: request.method,
       headers,
-      body: toGet || !replay ? null : await replay.arrayBuffer(),
       signal: request.signal,
     });
     retainSignalSources(nextRequest, request);
