@@ -21,6 +21,7 @@ import io.ktor.utils.io.writeFully
 import kotlin.concurrent.Volatile
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -76,6 +77,7 @@ class DownloadBody internal constructor(
 ) : AutoCloseable {
     @Volatile private var closed = false
     @Volatile private var failure: Throwable? = null
+    private val reading = Mutex()
 
     /**
      * Reads up to [length] bytes into [buffer] at [offset], suspending until at
@@ -84,13 +86,25 @@ class DownloadBody internal constructor(
      * @throws FizzyException.Network when the transfer fails or stalls (no
      *   byte came within the stall bound while reading); every later read
      *   throws the same error.
-     * @throws FizzyException.Usage after [close].
+     * @throws FizzyException.Usage after [close], or while another read is
+     *   still waiting (that read keeps its place).
      */
     suspend fun read(buffer: ByteArray, offset: Int = 0, length: Int = buffer.size - offset): Int {
         require(offset >= 0 && length >= 0 && offset + length <= buffer.size) { "offset and length must lie within the buffer" }
         failure?.let { throw it }
         if (closed) throw FizzyException.Usage("The download's body is closed")
         if (length == 0) return 0
+        if (!reading.tryLock()) {
+            throw FizzyException.Usage("A download's body takes one read at a time: another read is still waiting")
+        }
+        try {
+            return readOnce(buffer, offset, length)
+        } finally {
+            reading.unlock()
+        }
+    }
+
+    private suspend fun readOnce(buffer: ByteArray, offset: Int, length: Int): Int {
         val n = try {
             if (stall == null) channel.readAvailable(buffer, offset, length) else stall.read { channel.readAvailable(buffer, offset, length) }
         } catch (e: FizzyException) {

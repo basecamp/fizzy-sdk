@@ -314,13 +314,13 @@ func (c *Client) downloadStatusError(resp *http.Response) error {
 }
 
 // downloadLocation is hop 1's redirect target, resolved against the URL it
-// answered, or why it isn't followed. The redirect's body is drained, so its
-// connection can be reused, and closed.
+// answered, or why it isn't followed. The redirect's body is closed unread:
+// only its status and Location matter, and a body that never ends must not
+// hold the download.
 func (c *Client) downloadLocation(target string, resp *http.Response) (*url.URL, error) {
 	status := resp.StatusCode
 	requestID := resp.Header.Get("X-Request-Id")
 	location := resp.Header.Get("Location")
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, MaxErrorBodyBytes))
 	_ = resp.Body.Close()
 
 	refused := func(why string) error {

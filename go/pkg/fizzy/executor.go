@@ -368,6 +368,14 @@ func (c *Client) executeRequest(ctx context.Context, req *http.Request, body []b
 	}
 	info := RequestInfo{Method: req.Method, URL: displayURL, Attempt: 1}
 	hookCtx := c.hooks.OnRequestStart(ctx, info)
+	// A hook may hand back a context of its own; the executor must still see
+	// a download's hop 1 and a projected URL for what they are.
+	if download {
+		hookCtx = markDownloadHop(hookCtx)
+	}
+	if isProjectedRequest(ctx) {
+		hookCtx = markProjectedRequest(hookCtx)
+	}
 	start := time.Now()
 	var result RequestResult
 	defer func() {

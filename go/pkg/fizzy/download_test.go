@@ -381,6 +381,65 @@ func TestDownloadUnderTheDefaultExecutor(t *testing.T) {
 	}
 }
 
+type freshContextHooks struct{ NoopHooks }
+
+func (freshContextHooks) OnRequestStart(context.Context, RequestInfo) context.Context {
+	return context.Background()
+}
+
+// A hook that hands back a context of its own doesn't unmark hop 1: the
+// default executor still follows no redirect, so a same-origin Disk URL gets
+// no credential.
+func TestDownloadUnderTheDefaultExecutorSurvivesAHooksOwnContext(t *testing.T) {
+	api := newDLServer(t,
+		redirectTo("/999/rails/active_storage/disk/"+downloadSecret+"/q3.pdf"),
+		file200("DISK", "application/octet-stream"))
+	cfg := &Config{BaseURL: api.srv.URL}
+	tokens := &StaticTokenProvider{Token: "test-token"}
+	account := NewClient(cfg, nil, WithExecutor(NewDefaultExecutor(cfg, tokens)), WithHooks(freshContextHooks{})).ForAccount("999")
+	result, err := account.Uploads().Download(context.Background(), blobPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := readAll(t, result); got != "DISK" {
+		t.Errorf("body = %q", got)
+	}
+	r := api.requests()
+	if len(r) != 2 || r[1].Header.Get("Authorization") != "" {
+		t.Errorf("requests = %+v", r)
+	}
+}
+
+// A redirect's body is never read: one that never ends doesn't hold the
+// download.
+func TestDownloadClosesTheRedirectBodyUnread(t *testing.T) {
+	storage := newDLServer(t, file200("FILE", "text/plain"))
+	stop := make(chan struct{})
+	defer close(stop)
+	api := newDLServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Location", storage.srv.URL+"/k")
+		w.Header().Set("Content-Length", "1000")
+		w.WriteHeader(http.StatusFound)
+		_, _ = w.Write([]byte("partial"))
+		w.(http.Flusher).Flush()
+		select {
+		case <-stop:
+		case <-time.After(10 * time.Second):
+		}
+	})
+	started := time.Now()
+	result, err := dlAccount(api).Uploads().Download(context.Background(), blobPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := readAll(t, result); got != "FILE" {
+		t.Errorf("body = %q", got)
+	}
+	if took := time.Since(started); took > 3*time.Second {
+		t.Errorf("download took %v behind the redirect's body", took)
+	}
+}
+
 // A cache policy in the context never reaches a download: under a cached
 // DefaultExecutor, CacheOnly would otherwise answer a miss without a request.
 func TestDownloadIgnoresTheCachePolicy(t *testing.T) {

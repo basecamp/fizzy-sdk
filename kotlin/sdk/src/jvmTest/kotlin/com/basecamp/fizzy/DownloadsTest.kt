@@ -15,6 +15,7 @@ import io.ktor.utils.io.writeFully
 import io.ktor.utils.io.writer
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.GlobalScope
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
@@ -276,6 +277,27 @@ class DownloadsTest {
         }
         val result = client(wire, enableRetry = false, timeout = 300.milliseconds).forAccount("999").uploads.download(path)
         assertEquals("first second", result.body.readBytes().decodeToString())
+    }
+
+    @OptIn(DelicateCoroutinesApi::class)
+    @Test
+    fun aSecondReadWhileOneWaitsIsRefusedAndTheFirstKeepsItsPlace() = runBlocking {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val wire = Wire { _, _ ->
+            val slow = GlobalScope.writer {
+                gate.await()
+                channel.writeFully("late".encodeToByteArray())
+            }.channel
+            respond(slow, HttpStatusCode.OK, headersOf())
+        }
+        val result = client(wire, enableRetry = false).forAccount("999").uploads.download(path)
+        val first = async { ByteArray(8).let { it.decodeToString(0, result.body.read(it)) } }
+        delay(100)
+        val e = assertFailsWith<FizzyException.Usage> { result.body.read(ByteArray(8)) }
+        assertTrue("one read at a time" in e.message!!, e.message)
+        gate.complete(Unit)
+        assertEquals("late", first.await())
+        result.close()
     }
 
     @Test
