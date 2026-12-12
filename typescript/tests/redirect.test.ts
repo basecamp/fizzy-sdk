@@ -6,7 +6,7 @@
  */
 import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import createClient from "openapi-fetch";
 import { createFizzyClient, createRetryMiddleware } from "../src/client.js";
 import { defaultExecutor } from "../src/executor.js";
@@ -402,6 +402,40 @@ describe("a redirect of a write", () => {
       const error = await call.then(() => null, (e: unknown) => e);
       expect((error as FizzyError).code, method).toBe("api_error");
       expect([...bodies.keys()], method).toEqual([]);
+    }
+  });
+
+  it("two writes to one URL in the same millisecond keep their own bodies when one throws and the other is retried", async () => {
+    const now = vi.spyOn(Date, "now").mockReturnValue(1_800_000_000_000);
+    try {
+      let keptSeen!: () => void;
+      const keptArrived = new Promise<void>((resolve) => { keptSeen = resolve; });
+      let thrownCall: Promise<unknown> = Promise.resolve();
+      const retried: string[] = [];
+      const transport = async (r: Request) => {
+        const body = await r.clone().text();
+        if (r.headers.get("X-Retry-Attempt")) {
+          retried.push(body);
+          return Response.json(board);
+        }
+        if (body.includes("thrown")) {
+          // Answered only once the other write's body is buffered too.
+          await keptArrived;
+          return new Response(null, { status: 307, headers: { Location: "/999/elsewhere", "X-Request-Id": "req" } });
+        }
+        keptSeen();
+        // Rate-limited only after the other write has thrown and been cleaned up.
+        await thrownCall.catch(() => {});
+        return new Response(null, { status: 429, headers: { "Retry-After": "0" } });
+      };
+      const client = createFizzyClient({ accessToken: "tok", baseUrl: "https://fizzy.do/999", fetch: transport });
+      thrownCall = client.boards.update("abc123", { name: "thrown" });
+      const keptCall = client.boards.update("abc123", { name: "kept" });
+      expect(((await thrownCall.then(() => null, (e: unknown) => e)) as FizzyError).code).toBe("api_error");
+      await keptCall;
+      expect(retried).toEqual([JSON.stringify({ name: "kept" })]);
+    } finally {
+      now.mockRestore();
     }
   });
 

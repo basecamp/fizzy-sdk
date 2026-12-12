@@ -14,7 +14,7 @@
  * carries a bearer value, on success or on failure.
  */
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { inspect } from "node:util";
+import { format, inspect } from "node:util";
 import { setupServer } from "msw/node";
 import { http, HttpResponse } from "msw";
 import { createFizzyClient } from "../src/client.js";
@@ -40,7 +40,11 @@ afterAll(() => server.close());
 function errorChain(error: unknown): string[] {
   const out: string[] = [];
   for (let e = error, depth = 0; e instanceof Error && depth < 8; e = e.cause, depth++) {
-    out.push(String(e), e.message, e.stack ?? "", inspect(e, { depth: null }), JSON.stringify(e));
+    out.push(
+      String(e), e.message, e.stack ?? "", inspect(e, { depth: null }), JSON.stringify(e),
+      // console.log("%o", error) shows non-enumerable properties, as showHidden does.
+      format("%o", e), format("%O", e), inspect(e, { depth: null, showHidden: true }),
+    );
   }
   return out;
 }
@@ -138,5 +142,13 @@ describe("bearer members", () => {
     // inspect and toJSON-preserving rendering, as the other SDKs' models have.
     expect(Object.getPrototypeOf(result)).toBe(Object.prototype);
     expect(result.token).toBe(ACCESS_TOKEN);
+  });
+
+  it("a 422's body is held for the caller and shown by no rendering of the error, %o and showHidden included", () => {
+    const error = new FizzyError("validation", "Token is invalid", { httpStatus: 422, body: JSON.stringify({ token: [PUSH_TOKEN] }) });
+    expect(error.body).toContain(PUSH_TOKEN);
+    const renderings = [...errorChain(error), format("%o", { error }), inspect({ error }, { showHidden: true, depth: null }), JSON.stringify({ ...error })];
+    expect(renderings.filter((s) => s.includes(PUSH_TOKEN))).toEqual([]);
+    expect(Object.getOwnPropertyNames(error)).not.toContain("body");
   });
 });
