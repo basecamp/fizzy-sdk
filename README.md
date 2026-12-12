@@ -803,7 +803,11 @@ It is basecamp-sdk's two-hop download (its SPEC §14), on Fizzy's Active Storage
   comes. Hop 2 has 40 seconds to connect, and two minutes for the storage service to
   answer or, once it has, for a read of the body to get a byte. Time the caller spends
   between reads isn't counted. A stall is the SDK's retryable network error, naming the
-  phase, from the call or from the body's read.
+  phase, from the call or from the body's read. Where a platform can't tell connecting
+  from waiting (Swift, Kotlin, Rust: the two minutes include the connect) or times the
+  connect its own way (TypeScript: undici's 10 seconds; Ruby: 30 to connect and 10 for
+  TLS), or can't stream a body (Swift on Linux, a file an executor answered), its SDK's
+  README says how it is bounded instead.
 - **The target is a capability.** No error, hook or log line renders it past its origin.
 
 Each SDK's README shows its spelling: [Go](go/README.md#downloads),

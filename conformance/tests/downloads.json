@@ -52,7 +52,7 @@
       {
         "type": "headerAbsent",
         "index": 0,
-        "path": "Accept"
+        "path": "Content-Type"
       },
       {
         "type": "requestMethod",
