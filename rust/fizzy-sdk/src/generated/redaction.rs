@@ -8,10 +8,12 @@ pub static PATHS: &[(&str, &[&str])] = &[
     ("BoardAccessUser", &["$.name", "$.email_address"]),
     ("CompleteJoinRequestContent", &["$.name"]),
     ("CompleteSignupRequestContent", &["$.full_name"]),
+    ("CreatePushSubscriptionRequestContent", &["$.auth_key"]),
     ("CreateSessionRequestContent", &["$.email_address"]),
     ("Identity", &["$.name", "$.email_address"]),
     ("PendingAuthentication", &["$.pending_authentication_token"]),
     ("RedeemMagicLinkRequestContent", &["$.code"]),
+    ("RegisterDeviceRequestContent", &["$.token"]),
     (
         "RequestEmailAddressChangeRequestContent",
         &["$.email_address"],

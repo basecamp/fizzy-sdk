@@ -1155,7 +1155,7 @@ pub struct CreatePushSubscriptionRequestContent {
         default,
         deserialize_with = "crate::types::null_as_default::deserialize"
     )]
-    pub auth_key: String,
+    pub auth_key: SensitiveString,
 }
 
 /// `CreateSessionRequestContent`. Built by hand, so it derives `Default` and takes `..Default::default()`.
@@ -1824,7 +1824,7 @@ pub struct RegisterDeviceRequestContent {
         default,
         deserialize_with = "crate::types::null_as_default::deserialize"
     )]
-    pub token: String,
+    pub token: SensitiveString,
     /// `platform`.
     #[serde(
         default,
