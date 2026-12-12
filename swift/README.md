@@ -483,9 +483,13 @@ let client = try FizzyClient(executor: AppExecutor(), userAgent: "my-app/1.0")
   credential is fetched or anything is sent. Loopback (localhost, 127.0.0.1,
   ::1) is the exception, on any port, so the conformance suite below can run
   against an executor configured for the real API; a `developmentHTTPHosts`
-  host gets no such waiver, only the HTTPS exemption on the base origin. A same-origin redirect
-  its `URLSessionTransport` follows is rebuilt per hop as on a client with no
-  executor, with the request's whole header set and then `configure`. Its ETag cache, like
+  host gets no such waiver, only the HTTPS exemption on the base origin. A
+  loopback request's redirect may stay only on that same loopback origin; a
+  redirect to another port, or from the API origin to loopback, is still
+  refused. A same-origin redirect of a read its `URLSessionTransport` follows
+  is rebuilt per hop as on a client with no executor, with the request's whole
+  header set and then `configure`; a write's redirect comes back as the
+  response, unfollowed. Its ETag cache, like
   a client's, keys each entry by the URL and every credential the SDK sees on
   the request when it builds it (`Authorization`, `Cookie` and any other header
   the client's auth strategy set, each by name and value; a credential a layer
@@ -527,8 +531,31 @@ let report = await ExecutorConformance.run(AppExecutor())
 ```
 
 Its cases: sends-as-given, statuses-pass-through, non-idempotent-once,
-cache-miss, revalidation, streaming-body, cancellation and
-errors-pass-through. Revalidation reads one board twice through a client
+write-redirect-not-followed, cache-miss, revalidation, error-keeps-stored,
+redirected-read-whole, streaming-body, cancellation and errors-pass-through.
+No case has a time limit but cancellation's own, so a read-retry policy of
+your own (resending an idempotent read's 5xx after a backoff) only makes the
+run slower; it changes no verdict.
+
+- write-redirect-not-followed sends a PUT answered 302 and a POST answered
+  307, both pointing on the same origin, then a board update through a
+  client answered 302. The executor must return the 3xx (or throw the SDK's
+  `api` error carrying it) and send nothing to the Location. A URLSession
+  delegate that follows same-origin redirects follows writes too unless it
+  checks the method: return `nil` from `willPerformHTTPRedirection` unless
+  `task.originalRequest?.httpMethod` is GET or HEAD.
+- error-keeps-stored reads a board under `.networkOnly`, then under
+  `.cacheOnly`, then answers the same read 503 and then 500. Each 5xx must
+  surface as `api` and leave the stored copy alone: an executor whose
+  cache-only read hit before the 5xx must hit after it, with the bytes the
+  server sent. One that stores nothing must miss before and after.
+- redirected-read-whole executes a board read three times, answered with a
+  same-origin 302 that is fresh for an hour, has no body, and points at a
+  URL with a query. Each answer must be that 302 or the target's 200 with
+  the target's body. An executor that keeps a redirect's empty body as a 2xx
+  under the read's URL fails it.
+
+Revalidation reads one board twice through a client
 (an executor that sends `If-None-Match` must answer the 304 from its own
 stored 200, since a raw 304 reaches the caller as an `api` error), then
 executes a second board twice directly: a response carrying `notModified`
