@@ -1090,6 +1090,54 @@ struct RedirectTests {
         #expect(message == "Redirect off the Fizzy origin to http://127.0.0.1:9 refused")
     }
 
+    /// A write's unfollowed 3xx is the answer, whatever retry set the caller's
+    /// policy lists: resending it would only repeat the write to the URL that
+    /// redirected it.
+    @Test("A write's same-origin redirect is not retried, even when the retry policy lists its status", arguments: [302, 307])
+    func aWritesRedirectIsNotRetried(status: Int) async throws {
+        let api = try Listener { _ in Self.redirect(status, "/999/boards/moved", requestId: "req-\(status)") }
+        defer { api.stop() }
+        let executor = DefaultExecutor(
+            accessToken: "bearer-secret", userAgent: "redirect-tests/1.0", config: FizzyConfig(baseURL: api.origin))
+        let request = ExecutorRequest(
+            operation: OperationInfo(service: "Boards", operation: "UpdateBoard", resourceType: "board", isMutation: true),
+            method: "PATCH", url: URL(string: "\(api.origin)/999/boards/abc123")!,
+            headers: ["User-Agent": "redirect-tests/1.0", "Accept": "application/json", "Content-Type": "application/json"],
+            body: .data(Data(#"{"name":"Board"}"#.utf8), contentType: "application/json"), idempotent: true,
+            retryPolicy: RetryConfig(maxAttempts: 3, baseDelayMs: 1, backoff: .constant, retryOn: [302, 307]))
+        let response = try await executor.execute(request)
+        #expect(response.status == status)
+        #expect(api.requests.count == 1, "resent: \(api.requests)")
+    }
+
+    /// A redirect chain that starts on a loopback origin the default executor
+    /// waived stays on that origin: a read hops on it, then a 302 to the
+    /// configured API origin is refused, and nothing is sent there. The
+    /// transport hands that hop back (it compares each hop with the task's
+    /// first request); the client must refuse it, not read it as the answer.
+    @Test("A read chain that starts on loopback is refused when it hops to the API origin")
+    func aLoopbackChainCannotHopToTheAPIOrigin() async throws {
+        let apiOrigin = try Listener { _ in Self.ok(Self.board) }
+        defer { apiOrigin.stop() }
+        let start = try Listener { head in
+            head.hasPrefix("GET /999/boards/start ")
+                ? Self.redirect(302, "/999/boards/step", requestId: "req-1")
+                : Self.redirect(302, "\(apiOrigin.origin)/999/boards/abc123", requestId: "req-2")
+        }
+        defer { start.stop() }
+
+        let executor = DefaultExecutor(
+            accessToken: "bearer-secret", userAgent: "redirect-tests/1.0", config: FizzyConfig(baseURL: apiOrigin.origin))
+        let request = ExecutorRequest(
+            operation: OperationInfo(service: "Boards", operation: "GetBoard", resourceType: "board", isMutation: false),
+            method: "GET", url: URL(string: "\(start.origin)/999/boards/start")!,
+            headers: ["User-Agent": "redirect-tests/1.0", "Accept": "application/json"], idempotent: true)
+        let message = await Self.usageMessage { _ = try await executor.execute(request) }
+        #expect(message == "Redirect off the Fizzy origin to \(apiOrigin.origin) refused")
+        #expect(start.requests.count == 2, "the same-origin hop is followed: \(start.requests)")
+        #expect(apiOrigin.requests.isEmpty, "sent to the API origin: \(apiOrigin.requests)")
+    }
+
     /// A POST answered 303 was once followed as a GET chain; a write's redirect
     /// is no longer followed (basecamp-sdk SPEC §13 "Redirect Handling"), so the
     /// default executor returns the 303 itself and sends nothing to its Location.
