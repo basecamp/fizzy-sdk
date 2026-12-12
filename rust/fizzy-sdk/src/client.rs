@@ -1375,7 +1375,9 @@ impl Client {
         // A 504 to a cache-only request is the cache saying it has nothing: a resend asks
         // the same cache the same question.
         let cache_miss = only_if_cached && status == StatusCode::GATEWAY_TIMEOUT;
-        let retryable = policy.retry_on.contains(&status.as_u16()) && !cache_miss;
+        let retryable = policy.retry_on.contains(&status.as_u16())
+            && !cache_miss
+            && !is_write_redirect(&operation.method, status);
         let retry_after = retry_after_asked(status, response.headers());
         let wait = match retry_after {
             Some(seconds) if seconds > 0 => Some(Duration::from_secs(seconds)),
@@ -2238,6 +2240,15 @@ fn shipped_http_client(_timeout: Duration) -> Result<Arc<dyn HttpClient>, Error>
     Err(Error::usage(
         "no HTTP client: supply one with ClientBuilder::http_client, or enable the reqwest feature",
     ))
+}
+
+/// A 3xx (not a 304) answering anything but a GET or HEAD: a write's redirect, which is its
+/// answer (basecamp-sdk SPEC §13 "Redirect Handling") and so final. Resent to the same URL it
+/// would draw the same 3xx, so a retry policy that lists the status never resends it.
+fn is_write_redirect(method: &Method, status: StatusCode) -> bool {
+    status.is_redirection()
+        && status != StatusCode::NOT_MODIFIED
+        && !matches!(*method, Method::GET | Method::HEAD)
 }
 
 /// Where a redirect points, when the answer is one and says where. A 3xx without a
