@@ -237,7 +237,9 @@ export interface FizzyClientOptions {
    *
    * Redirects stay the SDK's: every request reaches it with
    * `redirect: "manual"`, and the SDK follows a redirect itself only while it
-   * stays on the API origin, handing each hop to this transport too. Not used
+   * stays on the API origin, handing each hop to this transport too. Only a
+   * read (GET or HEAD) is followed: a write's 3xx is a non-retryable
+   * `api_error` carrying its status and request id. Not used
    * by the standalone `fetchAllPages`/`paginateAll` helpers.
    */
   fetch?: (request: Request) => Promise<Response>;

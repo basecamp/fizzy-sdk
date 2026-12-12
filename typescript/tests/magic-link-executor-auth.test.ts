@@ -7,7 +7,7 @@
 import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
-import { MagicLinkFlow, createFizzyClient, defaultExecutor, type DefaultExecutorOptions } from "../src/index.js";
+import { FizzyError, MagicLinkFlow, createFizzyClient, defaultExecutor, type DefaultExecutorOptions } from "../src/index.js";
 import { cookieAuth } from "../src/auth/cookie-auth.js";
 import type { ExecutorRequest, RequestExecutor } from "../src/executor.js";
 
@@ -100,21 +100,25 @@ describe.each(strategies)("MagicLinkFlow through an app wrapper over defaultExec
     ]);
   });
 
-  it("keeps the ambient credential off a same-origin redirect hop of a skipAuth request", async () => {
+  it("sends no hop for a same-origin redirect of a skipAuth request: the redeem is a write", async () => {
     const hits: Hit[] = [];
     const baseUrl = await fizzy(hits);
     const sdk = defaultExecutor({ baseUrl, ...credential });
     // The flow's redeem, sent to a path that redirects (307) to the real one.
+    // A write's redirect is never followed (basecamp-sdk SPEC §13 "Redirect
+    // Handling"), so no hop exists for the ambient credential to ride.
     const flow = MagicLinkFlow.resume("resumed", {
       baseUrl,
       executor: (request) => sdk({ ...request, url: request.url.replace("/session/", "/redirect/session/") }),
     });
 
-    await flow.redeem("123456");
+    const error = await flow.redeem("123456").then(() => undefined, (e: unknown) => e);
 
+    expect(error).toBeInstanceOf(FizzyError);
+    expect((error as FizzyError).code).toBe("api_error");
+    expect((error as FizzyError).httpStatus).toBe(307);
     expect(hits).toEqual([
       { path: "/redirect/session/magic_link.json", cookie: "pending_authentication_token=resumed", authorization: undefined },
-      { path: "/session/magic_link.json", cookie: "pending_authentication_token=resumed", authorization: undefined },
     ]);
   });
 
