@@ -241,6 +241,47 @@ func TestDefaultExecutor_LoopbackRedirectStaysOnItsOrigin(t *testing.T) {
 	}
 }
 
+// A write's 3xx is never resent, even under a policy whose RetryOn lists it:
+// the executor returns it after one request, whatever MaxAttempts allows.
+func TestDefaultExecutor_NeverRetriesAWritesRedirect(t *testing.T) {
+	for _, tc := range []struct {
+		method string
+		status int
+	}{
+		{http.MethodPatch, http.StatusFound},
+		{http.MethodPatch, http.StatusTemporaryRedirect},
+		{http.MethodPost, http.StatusFound},
+		{http.MethodPost, http.StatusTemporaryRedirect},
+		{http.MethodPut, http.StatusPermanentRedirect},
+		{http.MethodDelete, http.StatusSeeOther},
+	} {
+		t.Run(fmt.Sprintf("%s %d", tc.method, tc.status), func(t *testing.T) {
+			api := newWriteRedirectAPI(t, tc.status)
+			d := NewDefaultExecutor(&Config{BaseURL: api.srv.URL}, &StaticTokenProvider{Token: "t"},
+				WithBaseDelay(time.Millisecond), WithMaxJitter(time.Millisecond))
+			resp, err := d.Execute(context.Background(), &ExecutorRequest{
+				Method: tc.method, URL: mustParseURL(t, api.srv.URL+"/999/boards/1.json"), Header: http.Header{},
+				Body:       BytesBody("application/json", []byte(`{"name":"x"}`)),
+				Idempotent: true,
+				RetryPolicy: RetryPolicy{
+					MaxAttempts: 3, BaseDelay: time.Millisecond, Backoff: "constant",
+					RetryOn: []int{http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther, http.StatusTemporaryRedirect, http.StatusPermanentRedirect, http.StatusServiceUnavailable},
+				},
+			})
+			if err != nil {
+				t.Fatalf("err = %v, want the %d", err, tc.status)
+			}
+			_ = resp.Body.Close()
+			if resp.StatusCode != tc.status {
+				t.Fatalf("status %d, want the %d", resp.StatusCode, tc.status)
+			}
+			if got := api.requests(); len(got) != 1 {
+				t.Fatalf("requests %q, want exactly one", got)
+			}
+		})
+	}
+}
+
 // A request that started on loopback stays on its loopback origin for the
 // whole chain: a hop on it is followed, but a further hop to the API origin
 // (here another loopback server, the client's base) is refused, and nothing

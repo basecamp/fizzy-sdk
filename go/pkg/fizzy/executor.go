@@ -177,6 +177,13 @@ func (p RetryPolicy) delay(attempt int) time.Duration {
 	return min(d, maxBackoffDelay)
 }
 
+// isWriteRedirect reports whether status is a 3xx answering a method other
+// than GET or HEAD: one the client's redirect policy returns unfollowed, and
+// that the default executor never resends, whatever a policy's RetryOn says.
+func isWriteRedirect(method string, status int) bool {
+	return status >= 300 && status <= 399 && method != http.MethodGet && method != http.MethodHead
+}
+
 // retryableStatuses are the statuses the default stack retries on an
 // idempotent request: 429, 500, 502, 503 and 504.
 func retryableStatuses() []int {
@@ -637,7 +644,10 @@ func (d *DefaultExecutor) Execute(ctx context.Context, req *ExecutorRequest) (*h
 			_ = c.cache.Put(cacheKey, newCacheEntry(resp.Header.Get("ETag"), b, resp.Header, hr.URL.String()))
 			resp.Body = io.NopCloser(bytes.NewReader(b))
 			return resp, nil
-		case isCacheMissResponse(hr, resp) || !containsStatus(policy.RetryOn, resp.StatusCode) || !req.Idempotent || attempt >= policy.MaxAttempts:
+		case isCacheMissResponse(hr, resp) || isWriteRedirect(req.Method, resp.StatusCode) || !containsStatus(policy.RetryOn, resp.StatusCode) || !req.Idempotent || attempt >= policy.MaxAttempts:
+			// A write's redirect is its answer, whatever the policy lists:
+			// resending it to the same URL would repeat the write the
+			// redirect policy declined to follow.
 			return resp, nil
 		default:
 			lastErr = ErrAPI(resp.StatusCode, fmt.Sprintf("Request failed (HTTP %d)", resp.StatusCode))
