@@ -26,6 +26,12 @@ module Fizzy
     #   back a PendingUpload): Active Storage fixed the key at create, and the
     #   Content-MD5 names the bytes, so a resend is safe.
     # - It answers an {UploadedFile}, embedded with +<action-text-attachment>+.
+    #
+    # And the two-hop download ({#download}, README "Downloads"): hop 1 over
+    # the API stack ({Http#download_hop}), hop 2 over the upload's storage
+    # connection ({Http#fetch_signed_download}). Not an operation: the URLs
+    # are the server's (a +download_url+, an +avatar_url+), so no path is
+    # built here.
     module UploadsExtensions
       # The content type a filename's extension names, for a caller who gave
       # none; an unknown extension is sent as application/octet-stream rather
@@ -147,6 +153,82 @@ module Fizzy
           content_type: created["content_type"].is_a?(String) ? created["content_type"] : type,
           byte_size: created["byte_size"].is_a?(Integer) ? created["byte_size"] : size
         )
+      end
+
+      # Downloads a file Fizzy serves behind an authenticated URL (README
+      # "Downloads"): a rich-text attachment's +download_url+, a user's
+      # +avatar_url+, and the like, as a path ("/1234/...") or an absolute
+      # URL. An absolute http(s) URL is sent to the client's own base URL, its
+      # path and query kept (its origin replaced, its fragment dropped), so
+      # the credential never leaves the API origin. Anything else (empty, a
+      # relative path, "//host/...", another scheme) is a {UsageError} before
+      # any request.
+      #
+      # Hop 1 is an authenticated GET with the credential and User-Agent
+      # alone: no Accept, no request options, no ETag store, no redirect
+      # followed. It is resent on a network failure and 429/502/503/504 under
+      # the client's retry settings, Retry-After honoured; a 500 is neither
+      # resent nor retryable. Under an app executor it is one execute
+      # (operation id "UploadsDownload"), whose RetryPolicy leaves out 500; if
+      # the executor followed the redirect itself, its 2xx is the file. Hooks
+      # see the URL's origin alone, and no error renders its path or query.
+      #
+      # - A 2xx is the file.
+      # - A redirect's Location, resolved against hop 1's URL, is the signed
+      #   storage URL. A same-origin Location at /session or under it is an
+      #   {AuthError} (the session has lapsed), with no hop 2. A missing or
+      #   unparsable Location, one carrying userinfo, or one that isn't https
+      #   (plain http only where the client's base-URL policy allows it) is an
+      #   {APIError} carrying the 3xx status and none of the Location.
+      # - Any other status gets the usual mapping.
+      #
+      # Hop 2 is one GET to that URL through the storage connection the
+      # upload's PUT uses (+storage_faraday:+ included), with the User-Agent
+      # alone: no credential, executor, hooks or request options. It is never
+      # resent; a redirect is an {APIError} ("redirect N on the signed download
+      # hop is not followed"), and any other non-2xx is an {APIError}
+      # ("download failed with status N") whose body is not read. It is
+      # bounded wherever no bytes move, never as a whole: 30 seconds for the
+      # TCP connect and 10 for each TLS handshake, then two minutes for the
+      # storage service to answer and for each read of the body to get a
+      # byte. Time the caller spends between reads isn't counted. A stall is
+      # a retryable {NetworkError} naming its phase and the URL's origin.
+      #
+      # @example
+      #   client.uploads.download(attachment_url) do |file|
+      #     File.open(file.filename, "wb") { |out| IO.copy_stream(file.body, out) }
+      #   end
+      # @param url [String] a path on the API origin, or an absolute http(s) URL
+      # @yieldparam result [Fizzy::DownloadResult] the body is closed when the
+      #   block returns or raises
+      # @return [Fizzy::DownloadResult] without a block: close its body; with
+      #   one, what the block returns
+      # @raise [Fizzy::UsageError] on a URL that is neither a path nor an
+      #   absolute http(s) URL
+      # @raise [Fizzy::Error] either hop's failure
+      def download(url)
+        target = download_target(url)
+        filename = download_filename(target)
+        answer = http.download_hop(target)
+        result = if answer.error
+          raise answer.error, cause: nil
+        elsif answer.body
+          DownloadResult.new(body: DownloadBody.new(answer.body), content_type: answer.headers["Content-Type"],
+            content_length: download_length(answer.headers), filename: filename)
+        else
+          head, stream = http.fetch_signed_download(download_location(target, answer))
+          DownloadResult.new(body: DownloadBody.new(stream), content_type: head.headers["Content-Type"],
+            content_length: download_length(head.headers), filename: filename)
+        end
+        if block_given?
+          begin
+            yield result
+          ensure
+            result.body.close
+          end
+        else
+          result
+        end
       end
 
       private
@@ -329,6 +411,111 @@ module Fizzy
 
       def content_type_for(filename)
         CONTENT_TYPES.fetch(File.extname(filename).downcase, DEFAULT_CONTENT_TYPE)
+      end
+
+      DOWNLOAD_URL_SHAPE = "download URL must be a path or an absolute http or https URL"
+      private_constant :DOWNLOAD_URL_SHAPE
+
+      # The URL hop 1 requests: +url+'s path and query, as written, on the base
+      # URL's origin.
+      def download_target(url)
+        raise UsageError.new("download URL is required") if url.nil? || url.to_s.empty?
+
+        raw = url.to_s
+        raise UsageError.new(DOWNLOAD_URL_SHAPE) if raw.start_with?("//")
+
+        uri = begin
+          URI.parse(raw)
+        rescue URI::InvalidURIError
+          nil
+        end
+        raise UsageError.new("download URL does not parse") if uri.nil?
+
+        absolute = uri.is_a?(URI::HTTP) && uri.host && !uri.host.empty?
+        path = uri.scheme.nil? && uri.host.nil? && uri.path.start_with?("/")
+        raise UsageError.new(DOWNLOAD_URL_SHAPE) unless absolute || path
+
+        query = uri.query ? "?#{uri.query}" : ""
+        "#{Security.origin(http.base_url)}#{uri.path.empty? ? "/" : uri.path}#{query}"
+      end
+
+      # The last segment of the URL's percent-decoded path, as Go takes it
+      # (path.Base of the decoded path), so it never holds a slash; or
+      # "download" when there is none, or it is "." or "..".
+      def download_filename(target)
+        name = URI.decode_uri_component(URI.parse(target).path).split("/").reject(&:empty?).last
+        name.nil? || name == "." || name == ".." ? "download" : name
+      rescue URI::InvalidURIError, ArgumentError
+        "download"
+      end
+
+      # The answer's Content-Length, nil when it names none or is content-
+      # encoded (Net::HTTP decodes gzip and deflate as it reads, so the
+      # header counts other bytes than the body yields).
+      def download_length(headers)
+        encoding = headers["Content-Encoding"].to_s.strip
+        length = headers["Content-Length"].to_s
+        encoded = !encoding.empty? && !encoding.casecmp?("identity")
+        !encoded && length.match?(/\A\d+\z/) ? length.to_i : nil
+      end
+
+      # Hop 1's redirect target, resolved against +target+, or why it isn't
+      # followed: an {AuthError} for Fizzy's sign-in on the API origin, else
+      # an {APIError} carrying the status and naming none of the Location.
+      def download_location(target, answer)
+        status = answer.status
+        location = answer.headers["Location"].to_s
+        resolved = location.empty? ? nil : resolve_location(target, location)
+        uri = resolved && URI.parse(resolved)
+        problem = if location.empty?
+          "has no Location"
+        elsif uri.nil?
+          "names a Location that does not parse"
+        elsif uri.userinfo
+          "names a Location carrying a username or password"
+        elsif sign_in?(uri, resolved)
+          :sign_in
+        elsif !(uri.is_a?(URI::HTTP) && uri.host && !uri.host.empty?) || \
+            (uri.scheme.casecmp?("http") && !http.permits_cleartext?(resolved))
+          "does not name an https URL"
+        end
+        raise sign_in_error(status, answer.headers), cause: nil if problem == :sign_in
+        raise download_refusal(status, answer.headers, problem), cause: nil if problem
+
+        resolved
+      end
+
+      # +location+ resolved against +target+, its fragment dropped; nil when
+      # it does not parse.
+      def resolve_location(target, location)
+        uri = URI.parse(target).merge(URI.parse(location))
+        uri.fragment = nil
+        uri.to_s
+      rescue URI::Error
+        nil
+      end
+
+      # Fizzy's sign-in (/session, /session/new, /session/menu, ...) on the API
+      # origin: how it answers a request it can't authenticate.
+      def sign_in?(uri, resolved)
+        Security.same_origin?(resolved, http.base_url) && (uri.path == "/session" || uri.path.start_with?("/session/"))
+      end
+
+      def sign_in_error(status, headers)
+        with_request_id(AuthError.new("Authentication failed", http_status: status,
+          hint: "Fizzy redirected the download to sign in: the session has expired or the credential isn't accepted"),
+          headers)
+      end
+
+      def download_refusal(status, headers, problem)
+        with_request_id(APIError.new("The download's redirect (HTTP #{status}) #{problem}; not followed",
+          http_status: status), headers)
+      end
+
+      def with_request_id(error, headers)
+        request_id = headers["X-Request-Id"]
+        error.instance_variable_set(:@request_id, request_id) if request_id
+        error
       end
     end
   end

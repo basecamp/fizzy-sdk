@@ -50,3 +50,66 @@ client.cards.create(account_id: "12345", board_id: board_id, title: "Diagram",
   error, log or hook names more than its origin.
 - **Failures.** A 403, 404 or 422 from the storage service carries a hint. A failed PUT leaves the created
   blob unattached, and Active Storage purges it. Start a new upload.
+
+## Downloads
+
+`uploads.download` fetches a file Fizzy serves behind an authenticated URL: a rich-text attachment's
+download URL, a user's `avatar_url`. It answers a `Fizzy::DownloadResult`, and with a block it yields it
+and closes the body afterwards:
+
+```ruby
+client.uploads.download(user["avatar_url"]) do |file|
+  File.open(file.filename, "wb") { |out| IO.copy_stream(file.body, out) }
+end
+```
+
+- **The URL.** A path (`"/12345/..."`) goes to the client's base URL. An absolute http or https URL goes there
+  too, its path and query sent as written, its fragment dropped, so the credential never leaves the API
+  origin. Anything else (empty, a relative path, `"//host/..."`, another scheme) is a `UsageError` before
+  any request.
+- **The result.** `body` is a `Fizzy::DownloadBody`, read like an IO (`read`, `readpartial`, `eof?`,
+  `each_chunk`, `close`), so `IO.copy_stream` writes the file without holding it in memory. Reads return
+  binary strings. Close the body, read or not; the block form does that for you, and a body that is
+  garbage-collected unclosed ends its connection. `content_type` and `content_length` are `nil` when
+  unknown, and so is the length of a content-encoded answer, which Net::HTTP decodes as it reads.
+  `filename` is the URL's last path segment, percent-decoded, or `"download"`.
+- **Hop 1** is a GET with the credential and the User-Agent, and Net::HTTP's own `Accept-Encoding`. It carries
+  no Accept, no request-option header and no ETag, and follows no redirect. A network failure, 429, 502, 503 or
+  504 resends it under `Config#max_retries` and its backoff, with Retry-After honoured. A 500 is not resent
+  and not retryable. A 401 that refreshed the token is sent again once, as any request is. Hooks see the URL's
+  origin only. A 2xx is the file. Any other status that isn't a redirect gets the usual error. Hop 1 runs on
+  the API connection, so an adapter you gave `faraday:` sends it. That adapter may add headers of its own:
+  Net::HTTP's Accept, for one, which the SDK removes only on its own adapter. If the adapter streams no body,
+  `download` returns only once the whole answer is in.
+- **The redirect.** The Location, resolved against hop 1's URL, is the signed storage URL. A Location at
+  `/session` or under it on the API's origin is an `AuthError`: the session has lapsed. A missing or
+  unparsable Location, one with a username or password, or one that isn't https (plain http only on
+  localhost or a `development_http_hosts` host) is an `APIError` carrying the 3xx status and rendering none
+  of the Location.
+- **Hop 2** is one GET to that URL on the storage transport the upload's PUT uses (`storage_faraday:`
+  included), with the User-Agent and Net::HTTP's own `Accept-Encoding`: no credential, no app executor, no
+  hooks. It is never resent. A
+  redirect is an `APIError` ("redirect 302 on the signed download hop is not followed"). Any other non-2xx
+  is an `APIError` ("download failed with status 503") whose body is not read. No error renders more of
+  the URL than its origin.
+- **Under an app executor**, hop 1 is one `execute` with operation id `"UploadsDownload"`, the User-Agent
+  as its only header, and a `RetryPolicy` whose retry-on set is 429, 502, 503 and 504. If the executor
+  followed the redirect itself, its 2xx is the file. An `ExecutorResponse` body is a String, so that file
+  is held in memory whole. `Fizzy::DefaultExecutor` sends the download as the client does: it refuses no
+  redirect and follows none.
+- **Bounds.** Neither hop is bounded as a whole. Each wait in which no bytes move is bounded, and the body is
+  read off the socket only while you are reading it, so time between your reads isn't counted.
+  - Hop 1 is bounded by the API connection's Net::HTTP timers: 10 seconds to connect, and `Config#timeout`
+    for each wait while sending, until the headers arrive, and, for a 2xx, for each read of the body. A lapse
+    is a retryable `Fizzy::NetworkError` and is resent like any network failure.
+  - Hop 2 has 30 seconds for the TCP connect and 10 for each TLS handshake. It then has two minutes for each
+    wait: for a proxy's `CONNECT`, for the storage service to take the request and to answer, and for each
+    read of the body to get a byte. A lapse is a retryable `Fizzy::NetworkError` naming the phase, raised
+    from `download` ("timed out while waiting for the storage service to answer") or from a read ("timed out
+    while reading the file from the storage service").
+  - These are Net::HTTP's per-wait timers, so each byte that arrives restarts the clock. That matches the
+    contract's bounds, except that the contract's 40 seconds to connect is 30 for TCP plus 10 per TLS
+    handshake here.
+- **Stopping one.** Close the body from any thread: the connection ends at once, and a read waiting in
+  another thread raises `IOError`. `Timeout.timeout` or `Thread#raise` around a read cancels it as
+  they cancel any Ruby IO; close the body afterwards.
