@@ -1,0 +1,380 @@
+package com.basecamp.fizzy
+
+import com.basecamp.fizzy.auth.CookieAuth
+import com.basecamp.fizzy.generated.uploads
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.MockRequestHandleScope
+import io.ktor.client.engine.mock.respond
+import io.ktor.client.request.HttpRequestData
+import io.ktor.client.request.HttpResponseData
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.headersOf
+import io.ktor.utils.io.ByteReadChannel
+import io.ktor.utils.io.writeFully
+import io.ktor.utils.io.writer
+import kotlinx.coroutines.DelicateCoroutinesApi
+import kotlinx.coroutines.GlobalScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.runTest
+import java.io.IOException
+import java.util.Collections
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
+
+/**
+ * The download (README "Downloads"), mirroring go/pkg/fizzy/download_test.go:
+ * hop 1 with the client's credential and nothing else, hop 2 over the storage
+ * transport with nothing of the client's, and neither URL rendered past its
+ * origin anywhere.
+ */
+class DownloadsTest {
+
+    private val base = "https://fizzy.do"
+    private val secret = "SECRETSIG"
+    private val storage = "https://storage.example/blobs/key?X-Amz-Signature=$secret"
+    private val path = "/999/rails/active_storage/blobs/redirect/abc/q3%20report.pdf"
+
+    private class Spy : FizzyHooks {
+        val seen: MutableList<String> = Collections.synchronizedList(mutableListOf())
+        val retries: MutableList<Int> = Collections.synchronizedList(mutableListOf())
+        override fun onOperationStart(info: OperationInfo) { seen += "op $info" }
+        override fun onRequestStart(info: RequestInfo) { seen += "start ${info.method} ${info.url}" }
+        override fun onRequestEnd(info: RequestInfo, result: RequestResult) { seen += "end ${info.method} ${info.url} ${result.statusCode} ${result.error}" }
+        override fun onRetry(info: RequestInfo, attempt: Int, error: Throwable, delayMs: Long) {
+            seen += "retry ${info.url} $error"
+            retries += attempt
+        }
+    }
+
+    /** Every request either engine got, in order. */
+    private class Wire(val handler: suspend MockRequestHandleScope.(Int, HttpRequestData) -> HttpResponseData) {
+        val requests: MutableList<HttpRequestData> = Collections.synchronizedList(mutableListOf())
+        val engine = MockEngine { request ->
+            val i = synchronized(requests) { requests += request; requests.size - 1 }
+            handler(i, request)
+        }
+    }
+
+    private fun MockRequestHandleScope.redirect(location: String?, status: HttpStatusCode = HttpStatusCode.Found) =
+        respond("", status, if (location == null) headersOf() else headersOf(HttpHeaders.Location, location))
+
+    private fun MockRequestHandleScope.file(body: String = "file data", type: String = "application/pdf") =
+        respond(body, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType to listOf(type), HttpHeaders.ContentLength to listOf(body.length.toString())))
+
+    private fun client(
+        wire: Wire,
+        hooks: FizzyHooks = NoopHooks,
+        auth: AuthStrategy = BearerAuth(StaticTokenProvider("t")),
+        enableRetry: Boolean = true,
+        maxRetries: Int = 3,
+        timeout: Duration = 30.seconds,
+    ) = FizzyClient(
+        authStrategy = auth,
+        config = FizzyConfig(
+            baseUrl = base, userAgent = "test/1.0", enableRetry = enableRetry, maxRetries = maxRetries,
+            timeout = timeout, baseRetryDelay = 10.milliseconds,
+        ),
+        hooks = hooks,
+        engine = wire.engine,
+        externalHttpClient = null,
+        storageEngine = wire.engine,
+    )
+
+    /** Every rendering a caller could see of an error. */
+    private fun Throwable.rendered(): String = listOf(message, (this as? FizzyException)?.hint, toString(), cause?.toString()).joinToString(" | ")
+
+    private fun assertRendersNoTarget(e: Throwable, vararg secrets: String) {
+        val text = e.rendered()
+        for (s in listOf(secret, "q3", "active_storage", "blobs/key") + secrets) {
+            assertFalse(s in text, "the error renders \"$s\": $text")
+        }
+    }
+
+    @Test
+    fun followsTheRedirectWithoutCredentials() = runTest {
+        val spy = Spy()
+        val wire = Wire { i, _ -> if (i == 0) redirect(storage) else file() }
+        val result = client(wire, spy).forAccount("999").uploads.download(path)
+        val body = result.body.readBytes().decodeToString()
+
+        assertEquals("file data", body)
+        assertEquals("application/pdf", result.contentType)
+        assertEquals(9L, result.contentLength)
+        assertEquals("q3 report.pdf", result.filename)
+
+        assertEquals(2, wire.requests.size)
+        val (hop1, hop2) = wire.requests
+        assertEquals(base + path, hop1.url.toString())
+        assertEquals("Bearer t", hop1.headers[HttpHeaders.Authorization])
+        assertEquals("test/1.0", hop1.headers[HttpHeaders.UserAgent])
+        assertNull(hop1.headers[HttpHeaders.Accept], "hop 1 carries no Accept")
+        assertNull(hop1.headers[HttpHeaders.AcceptCharset], "hop 1 carries no Accept-Charset")
+        assertNull(hop1.headers[HttpHeaders.ContentType])
+
+        assertEquals(storage, hop2.url.toString())
+        assertNull(hop2.headers[HttpHeaders.Authorization], "hop 2 carries no credential")
+        assertNull(hop2.headers[HttpHeaders.Cookie], "hop 2 carries no cookie")
+        assertNull(hop2.headers[HttpHeaders.Accept])
+        assertEquals("test/1.0", hop2.headers[HttpHeaders.UserAgent])
+
+        // The hooks see hop 1 alone, as its origin; nothing of hop 2.
+        assertEquals(listOf("start GET $base", "end GET $base 302 null"), spy.seen)
+    }
+
+    @Test
+    fun rewritesAnAbsoluteUrlOntoTheApiOrigin() = runTest {
+        val wire = Wire { _, _ -> file("x") }
+        val account = client(wire).forAccount("999")
+        account.uploads.download("http://other.example:8443/999/files/a.txt?x=1&y=2#frag").close()
+        account.uploads.download("https://fizzy.do/999/files/b.txt").close()
+        assertEquals(listOf("$base/999/files/a.txt?x=1&y=2", "$base/999/files/b.txt"), wire.requests.map { it.url.toString() })
+    }
+
+    @Test
+    fun refusesABadUrlBeforeAnyRequest() = runTest {
+        val wire = Wire { _, _ -> file() }
+        val account = client(wire).forAccount("999")
+        for (bad in listOf("", "//evil.example/x", "relative/path", "ftp://host/x", "mailto:a@b", "https:///nohost", "javascript:alert(1)")) {
+            assertFailsWith<FizzyException.Usage>("'$bad'") { account.uploads.download(bad) }
+        }
+        assertEquals(0, wire.requests.size)
+    }
+
+    @Test
+    fun returnsADirectAnswerAsTheFile() = runTest {
+        val wire = Wire { _, _ -> respond("plain notes", HttpStatusCode.OK, headersOf()) }
+        val result = client(wire).forAccount("999").uploads.download("/999/files/notes")
+        assertEquals("plain notes", result.body.readBytes().decodeToString())
+        assertEquals("", result.contentType)
+        assertEquals("notes", result.filename)
+        assertEquals(1, wire.requests.size)
+    }
+
+    @Test
+    fun aRedirectToSignInIsAnAuthError() = runTest {
+        for (location in listOf("$base/session/new", "/session/menu", "/session")) {
+            val wire = Wire { _, _ -> redirect(location) }
+            val e = assertFailsWith<FizzyException.Auth> { client(wire).forAccount("999").uploads.download(path) }
+            assertEquals(FizzyException.CODE_AUTH, e.code)
+            assertTrue("sign in" in (e.hint ?: ""))
+            assertEquals(1, wire.requests.size, location)
+        }
+    }
+
+    @Test
+    fun followsASameOriginDiskRedirectWithoutCredentials() = runTest {
+        val disk = "/rails/active_storage/disk/TOKEN/report.pdf"
+        val wire = Wire { i, _ -> if (i == 0) redirect(disk) else file("disk") }
+        val result = client(wire, auth = CookieAuth("sess")).forAccount("999").uploads.download(path)
+        assertEquals("disk", result.body.readBytes().decodeToString())
+        val (hop1, hop2) = wire.requests
+        assertTrue("session_token=sess" in (hop1.headers[HttpHeaders.Cookie] ?: ""), "hop 1 carries the session")
+        assertEquals(base + disk, hop2.url.toString())
+        assertNull(hop2.headers[HttpHeaders.Cookie], "the Disk hop carries no cookie, on the API's own origin")
+        assertNull(hop2.headers[HttpHeaders.Authorization])
+    }
+
+    @Test
+    fun refusesAnUnsafeLocation() = runTest {
+        val unsafe = listOf(
+            null, "", "http://storage.example/k?sig=$secret", "https://user:pw@storage.example/k",
+            "ftp://storage.example/k", "https://%zz", "https://stor age.example/k",
+        )
+        for (location in unsafe) {
+            val wire = Wire { _, _ -> redirect(location, HttpStatusCode.TemporaryRedirect) }
+            val e = assertFailsWith<FizzyException.Api>("$location") { client(wire).forAccount("999").uploads.download(path) }
+            assertEquals(307, e.httpStatus)
+            assertFalse(e.retryable)
+            assertRendersNoTarget(e, "storage.example", "pw", "%zz")
+            assertEquals(1, wire.requests.size)
+        }
+    }
+
+    @Test
+    fun hop1ResendsOn503And429ButNeverOn500() = runTest {
+        val spy = Spy()
+        val wire = Wire { i, _ ->
+            when (i) {
+                0 -> respond("", HttpStatusCode.ServiceUnavailable, headersOf(HttpHeaders.RetryAfter, "0"))
+                1 -> respond("", HttpStatusCode.TooManyRequests, headersOf(HttpHeaders.RetryAfter, "0"))
+                2 -> redirect(storage)
+                else -> file()
+            }
+        }
+        client(wire, spy).forAccount("999").uploads.download(path).use { assertEquals("file data", it.body.readBytes().decodeToString()) }
+        assertEquals(4, wire.requests.size, "three hop-1 attempts, then hop 2")
+        assertEquals(listOf(2, 3), spy.retries)
+        assertTrue(spy.seen.none { secret in it || "q3" in it }, spy.seen.toString())
+
+        val five = Wire { _, _ -> respond("""{"error":"boom"}""", HttpStatusCode.InternalServerError, headersOf(HttpHeaders.ContentType, "application/json")) }
+        val e500 = assertFailsWith<FizzyException.Api> { client(five).forAccount("999").uploads.download(path) }
+        assertEquals(500, e500.httpStatus)
+        assertFalse(e500.retryable, "a 500 is never offered as retryable")
+        assertEquals(1, five.requests.size)
+
+        val off = Wire { _, _ -> respond("", HttpStatusCode.ServiceUnavailable) }
+        val e503 = assertFailsWith<FizzyException> { client(off, enableRetry = false).forAccount("999").uploads.download(path) }
+        assertEquals(503, e503.httpStatus)
+        assertEquals(1, off.requests.size, "no retry sends once")
+
+        val gone = Wire { _, _ -> respond("", HttpStatusCode.NotFound) }
+        val e404 = assertFailsWith<FizzyException> { client(gone).forAccount("999").uploads.download(path) }
+        assertEquals(404, e404.httpStatus)
+        assertRendersNoTarget(e404)
+        assertEquals(1, gone.requests.size)
+    }
+
+    @Test
+    fun hop1ResendsANetworkErrorAndRendersNoPath() = runTest {
+        val flaky = Wire { i, _ -> if (i == 0) throw IOException("reset reading $base$path") else file() }
+        client(flaky).forAccount("999").uploads.download("/999/files/x.pdf").close()
+        assertEquals(2, flaky.requests.size)
+
+        val dead = Wire { _, _ -> throw IOException("unreachable $base$path") }
+        val e = assertFailsWith<FizzyException.Network> { client(dead, maxRetries = 2).forAccount("999").uploads.download(path) }
+        assertTrue(e.retryable)
+        assertTrue(base in (e.hint ?: ""), e.rendered())
+        assertRendersNoTarget(e, "unreachable")
+        assertEquals(2, dead.requests.size)
+    }
+
+    @Test
+    fun hop1TimesOutBeforeItsHeadersAndRendersNoPath() = runBlocking {
+        val wire = Wire { _, _ -> delay(10_000); file() }
+        val e = assertFailsWith<FizzyException.Network> {
+            client(wire, enableRetry = false, timeout = 300.milliseconds).forAccount("999").uploads.download(path)
+        }
+        assertTrue("timed out" in (e.hint ?: ""), e.rendered())
+        assertTrue(base in (e.hint ?: ""))
+        assertRendersNoTarget(e)
+    }
+
+    @OptIn(DelicateCoroutinesApi::class)
+    @Test
+    fun aDirectAnswersBodyIsNotBoundedByTheTimeout() = runBlocking {
+        val wire = Wire { _, _ ->
+            val slow = GlobalScope.writer {
+                channel.writeFully("first ".encodeToByteArray())
+                channel.flush()
+                delay(900)
+                channel.writeFully("second".encodeToByteArray())
+            }.channel
+            respond(slow, HttpStatusCode.OK, headersOf())
+        }
+        val result = client(wire, enableRetry = false, timeout = 300.milliseconds).forAccount("999").uploads.download(path)
+        assertEquals("first second", result.body.readBytes().decodeToString())
+    }
+
+    @Test
+    fun hop2IsNeverResentAndNeverFollowsARedirect() = runTest {
+        for ((status, message) in listOf(503 to "download failed with status 503", 403 to "download failed with status 403")) {
+            val wire = Wire { i, _ -> if (i == 0) redirect(storage) else respond("<Error>$secret</Error>", HttpStatusCode.fromValue(status)) }
+            val e = assertFailsWith<FizzyException.Api> { client(wire).forAccount("999").uploads.download(path) }
+            assertEquals(message, e.message)
+            assertEquals(status, e.httpStatus)
+            assertEquals(2, wire.requests.size, "hop 2 is sent once")
+            assertRendersNoTarget(e, "storage.example")
+        }
+        val wire = Wire { i, _ -> if (i == 0) redirect(storage) else redirect("https://foreign.example/x?sig=$secret") }
+        val e = assertFailsWith<FizzyException.Api> { client(wire).forAccount("999").uploads.download(path) }
+        assertEquals("redirect 302 on the signed download hop is not followed", e.message)
+        assertEquals(302, e.httpStatus)
+        assertEquals(2, wire.requests.size)
+        assertTrue(wire.requests.none { it.url.host == "foreign.example" })
+        assertRendersNoTarget(e, "foreign.example")
+    }
+
+    @Test
+    fun underAnAppExecutor() = runTest {
+        val handed = mutableListOf<ExecutorRequest>()
+        val storageWire = Wire { _, _ -> file("stored") }
+        val spy = Spy()
+        val executor = RequestExecutor { request ->
+            handed += request
+            ExecutorResponse(302, headersOf(HttpHeaders.Location, storage))
+        }
+        val client = FizzyClient {
+            baseUrl = base
+            this.executor = executor
+            storageEngine = storageWire.engine
+            hooks = spy
+        }
+        val result = client.forAccount("999").uploads.download(path)
+        assertEquals("stored", result.body.readBytes().decodeToString())
+        assertEquals(1, handed.size, "one execute")
+        val request = handed.single()
+        assertEquals(base + path, request.url)
+        assertEquals("GET", request.method.value)
+        assertNull(request.headers[HttpHeaders.Accept], "no Accept for the executor either")
+        assertTrue(request.headers[HttpHeaders.UserAgent] != null)
+        assertEquals(setOf(429, 502, 503, 504), request.retryPolicy.retryOn)
+        assertFalse(500 in request.retryPolicy.retryOn)
+        assertNull(storageWire.requests.single().headers[HttpHeaders.Authorization])
+        assertEquals(listOf("start GET $base", "end GET $base 302 null"), spy.seen)
+
+        // An executor that followed the redirect itself: its 2xx is the file, and hop 2 is not sent.
+        val following = Wire { _, _ -> file() }
+        val followed = FizzyClient {
+            baseUrl = base
+            this.executor = RequestExecutor { ExecutorResponse(200, headersOf(HttpHeaders.ContentType, "text/plain"), "followed".encodeToByteArray(), url = storage) }
+            storageEngine = following.engine
+        }.forAccount("999").uploads.download(path)
+        assertEquals("followed", followed.body.readBytes().decodeToString())
+        assertEquals("q3 report.pdf", followed.filename)
+        assertEquals(0, following.requests.size)
+    }
+
+    @Test
+    fun underTheDefaultExecutor() = runTest {
+        val disk = "/rails/active_storage/disk/TOKEN/report.pdf"
+        val api = Wire { _, _ -> redirect(disk) }
+        val storageWire = Wire { _, _ -> file("disk file") }
+        val inner = DefaultExecutor { accessToken("t"); baseUrl = base; engine = api.engine }
+        val client = FizzyClient { baseUrl = base; executor = inner; storageEngine = storageWire.engine }
+        val result = client.forAccount("999").uploads.download(path)
+        assertEquals("disk file", result.body.readBytes().decodeToString())
+        assertEquals(1, api.requests.size, "the default executor follows no redirect of a download, on the origin or off it")
+        assertEquals("Bearer t", api.requests.single().headers[HttpHeaders.Authorization])
+        assertNull(api.requests.single().headers[HttpHeaders.Accept])
+        assertEquals(base + disk, storageWire.requests.single().url.toString())
+        assertNull(storageWire.requests.single().headers[HttpHeaders.Authorization])
+
+        // An unparsable Location is the final answer, sent once.
+        val bad = Wire { _, _ -> redirect("https://%zz") }
+        val badClient = FizzyClient { baseUrl = base; executor = DefaultExecutor { accessToken("t"); baseUrl = base; engine = bad.engine }; storageEngine = storageWire.engine }
+        val e = assertFailsWith<FizzyException.Api> { badClient.forAccount("999").uploads.download(path) }
+        assertEquals(302, e.httpStatus)
+        assertEquals(1, bad.requests.size)
+
+        // A 500 under the default executor is not resent either.
+        val five = Wire { _, _ -> respond("", HttpStatusCode.InternalServerError) }
+        val fiveClient = FizzyClient { baseUrl = base; executor = DefaultExecutor { accessToken("t"); baseUrl = base; engine = five.engine }; storageEngine = storageWire.engine }
+        val e500 = assertFailsWith<FizzyException.Api> { fiveClient.forAccount("999").uploads.download(path) }
+        assertFalse(e500.retryable)
+        assertEquals(1, five.requests.size)
+    }
+
+    @Test
+    fun filename() {
+        assertEquals("q3 report.pdf", filenameOf("https://fizzy.do/a/q3%20report.pdf?x=1"))
+        assertEquals("y", filenameOf("https://x/y/"))
+        assertEquals("download", filenameOf("https://x/"))
+        assertEquals("download", filenameOf("https://x"))
+        assertEquals("b.pdf", filenameOf("https://x/a/b.pdf#frag"))
+        // Never a name that walks out of a directory: decoded once, then refused.
+        assertEquals("download", filenameOf("https://x/files/%2e%2e%2fetc%2fpasswd"))
+        assertEquals("a b.png", filenameOf("https://x/files/a%20b.png"))
+        assertEquals("download", filenameOf("https://x/files/.."))
+        assertEquals("download", filenameOf("https://x/files/a%5Cb"))
+        assertEquals("%2541", filenameOf("https://x/files/%252541"), "decoded exactly once")
+    }
+}

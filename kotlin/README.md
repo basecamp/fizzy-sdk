@@ -74,3 +74,79 @@ only), and once the storage service refuses it as expired, prepare a new one.
 Its `signedId` names the blob before any byte is sent: keep the file unchanged
 until its PUT has answered, and once a PUT has answered 2xx, never send that
 prepared upload again.
+
+## Downloads
+
+`uploads.download(url)` fetches a file behind an authenticated Fizzy URL, such as
+a rich-text attachment's `url`, a user's `avatarUrl` or an export's
+`downloadUrl`, and returns a `DownloadResult` whose `body` you read and close:
+
+```kotlin
+import com.basecamp.fizzy.download
+import com.basecamp.fizzy.generated.uploads
+
+account.uploads.download(attachment.url).use { result -> // "/123/rails/active_storage/blobs/redirect/…"
+    File(result.filename).outputStream().use { out ->
+        val buffer = ByteArray(64 * 1024)
+        while (true) {
+            val n = result.body.read(buffer)
+            if (n < 0) break
+            out.write(buffer, 0, n)
+        }
+    }
+}
+```
+
+`body.read` suspends until bytes come and returns -1 at the end; `readBytes()`
+reads the rest whole and `copyTo(channel)` copies it to a `ByteWriteChannel`.
+Closing the result (or the body) releases the connection, read or not.
+`contentType` is `""` and `contentLength` -1 when the answer named none;
+`filename` is the last segment of the URL's path, percent-decoded, or
+`"download"`.
+
+The URL is a path starting with a single `/` (resolved against the base URL)
+or an absolute http(s) URL (moved to the base URL's origin, its fragment
+dropped); anything else is a `FizzyException.Usage` before any request.
+
+Hop 1 is a GET carrying the client's credential and User-Agent alone: no
+`Accept`, no ETag store, and the call takes no `requestOptions`. It follows no
+redirect, and a redirect to Fizzy's sign-in is a `FizzyException.Auth`. A
+network error, 429, 502, 503 or 504 is resent under the client's retry settings
+(after the answer's `Retry-After` in whole seconds, else the backoff); a 500 is
+not, and its error is not retryable; with `enableRetry = false` it is sent once.
+The client's `timeout` bounds each attempt until its answer's headers have come;
+a 2xx's body is then the file, read for as long as it takes, so on the SDK's
+stack the request and socket timeouts of the client's `HttpTimeout` (yours too,
+on an `httpClient` you supplied) are lifted for that request. Hooks see hop 1's
+URL as its origin alone. Under a `RequestExecutor` hop 1 is one `execute` of a
+request carrying the User-Agent alone, whose `retryPolicy` retries 429, 502,
+503 and 504, never 500; `DefaultExecutor` sends it as above, following no
+redirect. An executor returns its answer read whole (`ExecutorResponse.body` is a
+`ByteArray`), so a file it answers directly, having followed the redirect
+itself, is held in memory and is not under the bounds below.
+
+A redirect is followed only to an https URL (plain http only on localhost and
+your `developmentHttpHosts`) carrying no username or password; anything else is
+a `FizzyException.Api` with the redirect's status, rendering none of its
+`Location`. Hop 2 fetches that signed URL with the User-Agent alone, on the
+same client the upload PUT uses (the SDK's own, or your `storageEngine`), never
+your `engine`, `httpClient` or executor, with no credential, even on the API's
+own origin (the Disk service). It fires no hooks, is never resent, and follows
+no redirect: a 3xx is "redirect N on the signed download hop is not followed",
+and any other non-2xx is "download failed with status N", its body unread.
+
+Hop 2 is bounded wherever no bytes move, never as a whole: 30 seconds to
+connect (the storage client's connect timeout), then two minutes for the
+storage service to answer, and, once it has, two minutes for each `read` to get
+a byte. Ktor gives a GET without a body no signal that it has connected, so
+there is no separate 40-second budget before the first byte as the upload
+has: whatever the engine does after the connect (a proxy's `CONNECT`, the TLS
+handshake) runs under the two-minute bound and is named as the wait for the
+answer. The clock runs only while you are reading: time between your reads
+isn't counted. A stall is a retryable `FizzyException.Network` naming the phase
+("waiting for the storage service to answer", "reading the file from the
+storage service") and the storage origin alone, thrown by `download` or by
+`read`; every later `read` throws it again. Cancelling the coroutine that
+reads cancels the read, and the body is then yours to close. No error, hook or
+log line renders more of either URL than its origin. See the root README's
+"Downloads" for the whole contract.
