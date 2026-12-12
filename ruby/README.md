@@ -54,11 +54,12 @@ client.cards.create(account_id: "12345", board_id: board_id, title: "Diagram",
 ## Downloads
 
 `uploads.download` fetches a file Fizzy serves behind an authenticated URL: a rich-text attachment's
-download URL, a user's `avatar_url`. It answers a `Fizzy::DownloadResult`, and with a block it yields it
-and closes the body afterwards:
+`url`, an export's `download_url`. It answers a `Fizzy::DownloadResult`, and with a block it yields it
+and closes the body afterwards. A user's `avatar_url` is not a download URL: an uploaded avatar redirects
+twice, and hop 2 follows no redirect.
 
 ```ruby
-client.uploads.download(user["avatar_url"]) do |file|
+client.uploads.download(attachment["url"]) do |file| # "/12345/rails/active_storage/blobs/redirect/..."
   File.open(file.filename, "wb") { |out| IO.copy_stream(file.body, out) }
 end
 ```

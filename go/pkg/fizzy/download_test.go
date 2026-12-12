@@ -381,6 +381,27 @@ func TestDownloadUnderTheDefaultExecutor(t *testing.T) {
 	}
 }
 
+// A cache policy in the context never reaches a download: under a cached
+// DefaultExecutor, CacheOnly would otherwise answer a miss without a request.
+func TestDownloadIgnoresTheCachePolicy(t *testing.T) {
+	storage := newDLServer(t, file200("FILE", "text/plain"))
+	api := newDLServer(t, redirectTo(storage.srv.URL+"/k"))
+	cfg := &Config{BaseURL: api.srv.URL}
+	tokens := &StaticTokenProvider{Token: "test-token"}
+	exec := NewDefaultExecutor(cfg, tokens, WithCache(NewCache(t.TempDir())))
+	account := NewClient(cfg, nil, WithExecutor(exec)).ForAccount("999")
+	result, err := account.Uploads().Download(policyCtx(CachePolicyCacheOnly), blobPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := readAll(t, result); got != "FILE" {
+		t.Errorf("body = %q", got)
+	}
+	if n := len(api.requests()); n != 1 {
+		t.Errorf("hop 1 sent %d times", n)
+	}
+}
+
 func TestDownloadHop1TimeoutAndNetworkErrors(t *testing.T) {
 	// A hop 1 that never answers fails once the client's timeout lapses, and
 	// is resent like any network error.

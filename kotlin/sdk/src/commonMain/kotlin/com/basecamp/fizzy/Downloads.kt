@@ -354,7 +354,7 @@ private suspend fun FizzyClient.fetchSigned(url: String, filename: String): Down
         throw if (status in FizzyHttpClient.REDIRECT_STATUS_CODES) {
             FizzyException.Api("redirect $status on the signed download hop is not followed", status, retryable = false)
         } else {
-            FizzyException.Api("download failed with status $status", status)
+            FizzyException.Api("download failed with status $status", status, retryable = false)
         }
     }
     return resultOf(response, held, filename, StallBound(watchdog, origin), onClose = release)

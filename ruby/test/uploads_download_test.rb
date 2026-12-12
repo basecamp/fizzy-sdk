@@ -569,6 +569,14 @@ class UploadsDownloadTest < Minitest::Test
     end
   end
 
+  def test_a_body_cut_short_of_its_length_is_a_network_error
+    storage = listen { |s, _, _| s.write("HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nab") }
+    api = listen { |s, _, _| redirect(s, "#{storage.origin}#{SIGNED}") }
+    client(api.origin).uploads.download("/f/a.pdf") do |file|
+      assert_raises(Fizzy::NetworkError) { file.body.read }
+    end
+  end
+
   # Faraday's :test adapter streams nothing: the whole answer arrives at once.
   def test_through_adapters_that_do_not_stream
     stubs = Faraday::Adapter::Test::Stubs.new do |stub|

@@ -355,6 +355,37 @@ describe("uploads.download", () => {
     sdk = defaultExecutor({ accessToken: "test-token", baseUrl: api.origin, requestTimeoutMs: 100 });
     result = await uploads(api, { executor: sdk }).download("/999/files/notes");
     expect(await text(result)).toBe("slow body");
+
+    // An error's body is still read under it: a 500 that stalls mid-body fails at the timeout.
+    api = await serve((_req, res) => {
+      res.writeHead(500, { "Content-Type": "application/json", "Content-Length": "100" });
+      res.write('{"error":');
+    });
+    sdk = defaultExecutor({ accessToken: "test-token", baseUrl: api.origin, requestTimeoutMs: 100 });
+    const started = performance.now();
+    await uploads(api, { executor: sdk }).download("/999/files/notes").catch((e: unknown) => e);
+    expect(performance.now() - started).toBeLessThan(2000);
+  });
+
+  it("takes hop 1's listener off the caller's signal once a direct 2xx's body ends", async () => {
+    const api = await serve(file200("one", "text/plain"), file200("two", "text/plain"));
+    const controller = new AbortController();
+    let listeners = 0;
+    const add = controller.signal.addEventListener.bind(controller.signal);
+    const remove = controller.signal.removeEventListener.bind(controller.signal);
+    controller.signal.addEventListener = ((...args: Parameters<typeof add>) => {
+      listeners++;
+      add(...args);
+    }) as typeof add;
+    controller.signal.removeEventListener = ((...args: Parameters<typeof remove>) => {
+      listeners--;
+      remove(...args);
+    }) as typeof remove;
+    expect(await text(await uploads(api).download("/999/files/a", { signal: controller.signal }))).toBe("one");
+    expect(listeners).toBe(0);
+    const result = await uploads(api).download("/999/files/b", { signal: controller.signal });
+    await result.body.cancel();
+    expect(listeners).toBe(0);
   });
 
   it("bounds hop 1 by the client's timeout until its headers come, and renders no URL when it fails", async () => {

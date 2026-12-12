@@ -47,6 +47,9 @@ module Fizzy
         if get && block
           req.delete("Accept")
           super(req, body) do |response|
+            # A body cut short of its Content-Length is a failure, not the
+            # end of the file (Net::HTTP ignores the early EOF by default).
+            response.ignore_eof = false
             get.headed_from(response)
             block.call(response)
           end

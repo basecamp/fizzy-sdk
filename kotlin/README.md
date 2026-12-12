@@ -78,8 +78,9 @@ prepared upload again.
 ## Downloads
 
 `uploads.download(url)` fetches a file behind an authenticated Fizzy URL, such as
-a rich-text attachment's `url`, a user's `avatarUrl` or an export's
-`downloadUrl`, and returns a `DownloadResult` whose `body` you read and close:
+a rich-text attachment's `url` or an export's `downloadUrl`, and returns a
+`DownloadResult` whose `body` you read and close. A user's `avatarUrl` is not a
+download URL: an uploaded avatar redirects twice, and hop 2 follows no redirect.
 
 ```kotlin
 import com.basecamp.fizzy.download

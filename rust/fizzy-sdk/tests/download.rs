@@ -640,6 +640,76 @@ async fn the_default_executor_treats_an_unparsable_location_as_final() {
     assert_eq!(server.received_requests().await.unwrap().len(), 1);
 }
 
+/// An API on a raw socket whose hop-1 redirect promises more body than it sends, then
+/// hangs up (`hold: false`) or holds the connection open (`hold: true`); the redirect's
+/// target on the same socket answers "ok". Answers the base URL.
+async fn api_with_a_broken_redirect_body(hold: bool) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut head = Vec::new();
+                let mut buffer = [0u8; 1024];
+                while !head.windows(4).any(|window| window == b"\r\n\r\n") {
+                    let read = socket.read(&mut buffer).await.unwrap_or(0);
+                    if read == 0 {
+                        return;
+                    }
+                    head.extend_from_slice(&buffer[..read]);
+                }
+                let head = String::from_utf8_lossy(&head).into_owned();
+                if head.starts_with(&format!("GET {BLOB} ")) {
+                    let redirect = format!(
+                        "HTTP/1.1 302 Found\r\nLocation: {SIGNED}\r\nContent-Length: 100\r\n\r\nshort"
+                    );
+                    socket.write_all(redirect.as_bytes()).await.unwrap();
+                    if hold {
+                        tokio::time::sleep(Duration::from_secs(30)).await;
+                    }
+                } else {
+                    socket
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                        )
+                        .await
+                        .unwrap();
+                }
+            });
+        }
+    });
+    base
+}
+
+async fn default_executor_download_over_a_broken_redirect_body(hold: bool) {
+    let base = api_with_a_broken_redirect_body(hold).await;
+    let stack = Client::builder(Config::default().with_base_url(base.clone()))
+        .access_token(TOKEN)
+        .timeout(Duration::from_millis(500))
+        .max_attempts(1)
+        .build()
+        .unwrap()
+        .default_executor()
+        .unwrap();
+    let client = Client::builder(Config::default().with_base_url(base)).executor(stack);
+    let (body, _) = download(client, BLOB).await.unwrap();
+    assert_eq!(body, "ok");
+}
+
+/// A download's hop-1 redirect is answered from its status and headers alone: a body that
+/// breaks off is never read, so it can't fail the download before the file is fetched.
+#[tokio::test]
+async fn the_default_executor_follows_a_redirect_whose_body_breaks_off() {
+    default_executor_download_over_a_broken_redirect_body(false).await;
+}
+
+/// Nor can a redirect body that stops moving hold hop 1 until the client's timeout fails it.
+#[tokio::test]
+async fn the_default_executor_follows_a_redirect_whose_body_stalls() {
+    default_executor_download_over_a_broken_redirect_body(true).await;
+}
+
 #[tokio::test]
 async fn the_default_executor_caches_nothing_and_sends_no_validator() {
     let server = MockServer::start().await;

@@ -281,6 +281,7 @@ class DownloadsTest {
             val e = assertFailsWith<FizzyException.Api> { client(wire).forAccount("999").uploads.download(path) }
             assertEquals(message, e.message)
             assertEquals(status, e.httpStatus)
+            assertFalse(e.retryable, "hop 2's HTTP failure is final")
             assertEquals(2, wire.requests.size, "hop 2 is sent once")
             assertRendersNoTarget(e, "storage.example")
         }

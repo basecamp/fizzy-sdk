@@ -571,7 +571,10 @@ export function defaultExecutor(options: DefaultExecutorOptions = {}): RequestEx
           isOnlyIfCachedMiss(response) ||
           tries >= maxAttempts - 1
         ) {
-          deadline?.clear();
+          // A download's file outlives the deadline; any other answer's body
+          // is read under it (an error's, by the download), and the timer is
+          // unref'd, so it lapses harmlessly once that read is done.
+          if (response.status >= 200 && response.status < 300) deadline?.clear();
           return response;
         }
         const delay = retryDelay(response, declared, tries);

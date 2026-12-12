@@ -354,6 +354,9 @@ func (c *Client) executeRequest(ctx context.Context, req *http.Request, body []b
 		er.Body = BytesBody(req.Header.Get("Content-Type"), body)
 	}
 	if download {
+		// A download takes no request options: no cache policy reaches the
+		// executor, which would otherwise answer a cache-only miss unsent.
+		er.RequestOptions = RequestOptions{}
 		// Hop 1 never resends a 500, and the policy says so to an executor
 		// that honours it.
 		er.RetryPolicy.RetryOn = []int{http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout}

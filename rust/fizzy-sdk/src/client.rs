@@ -23,7 +23,7 @@ use crate::executor::{
 };
 use crate::http::header::{
     ACCEPT, AUTHORIZATION, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, COOKIE, ETAG, HeaderName,
-    IF_MODIFIED_SINCE, IF_NONE_MATCH, LINK, USER_AGENT,
+    IF_MODIFIED_SINCE, IF_NONE_MATCH, LINK, LOCATION, USER_AGENT,
 };
 use crate::http::{
     Body, HeaderMap, HeaderValue, HttpClient, Method, Request, Response as HttpResponse, StatusCode,
@@ -1459,7 +1459,7 @@ impl Client {
         }
 
         let (parts, body) = response.into_parts();
-        match self.read_answer(operation, url, status, body).await {
+        match self.read_answer(operation, url, &parts, body).await {
             Ok(body) => Ok(Some(Answered {
                 url: final_url,
                 status,
@@ -1547,15 +1547,29 @@ impl Client {
     }
 
     /// Reads the body of the answer an attempt settled on: whole, up to the cap, for a
-    /// success; no more than the diagnostic prefix a failure keeps, for anything else.
+    /// success; nothing for a download's hop-1 redirect, which is answered from its status
+    /// and `Location` alone (as the direct stack's hop 1 drops it unread), so a body that
+    /// breaks off or stalls never keeps the file from being fetched; no more than the
+    /// diagnostic prefix a failure keeps, for anything else.
     async fn read_answer(
         &self,
         operation: &Operation,
         url: &Url,
-        status: StatusCode,
+        parts: &http::response::Parts,
         body: Body,
     ) -> Result<Bytes, Error> {
-        if status.is_success() {
+        let (status, headers) = (parts.status, &parts.headers);
+        if operation.download_hop
+            && status.is_redirection()
+            && status != StatusCode::NOT_MODIFIED
+            && headers
+                .get(LOCATION)
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(|location| url.join(location).is_ok())
+        {
+            drop(body);
+            Ok(Bytes::new())
+        } else if status.is_success() {
             let bound = self.shared.max_response_body_bytes;
             // A download's URL renders as its origin alone (`crate::download`).
             let shown = if operation.download_hop {

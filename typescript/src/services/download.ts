@@ -130,7 +130,7 @@ export async function download(
   const target = downloadURL(rawUrl, apiOrigin);
   const filename = filenameFromURL(target);
 
-  const { response, release } = await requestDownloadHop(target, settings, hop, signal);
+  const { response, release, detach } = await requestDownloadHop(target, settings, hop, signal);
   try {
     if (response.type === "opaqueredirect") {
       // A browser's manual redirect hides its Location.
@@ -149,7 +149,7 @@ export async function download(
     if (status >= 200 && status < 300) {
       release();
       return {
-        body: response.body ?? emptyBody(),
+        body: endingWith(response.body, detach),
         contentType: response.headers.get("Content-Type") ?? "",
         contentLength: contentLengthOf(response),
         filename,
@@ -224,6 +224,8 @@ export function filenameFromURL(url: URL): string {
 interface HopAnswer {
   response: Response;
   release: () => void;
+  /** Takes hop 1's listener off the caller's signal: called once a 2xx's body ends, fails or is cancelled. */
+  detach: () => void;
 }
 
 /** Calls each hook, never letting one interrupt the download. */
@@ -267,7 +269,9 @@ async function requestDownloadHop(
   const origin = target.origin;
   const hooks = hop.hooks;
   const policy = downloadRetryPolicy(settings);
-  if (hop.executor) return { response: await executeDownloadHop(hop.executor, target, settings, hooks, policy, signal), release: () => {} };
+  if (hop.executor) {
+    return { response: await executeDownloadHop(hop.executor, target, settings, hooks, policy, signal), release: () => {}, detach: () => {} };
+  }
   if (!hop.authenticate || !hop.transport) {
     throw usage("uploads.download needs a client from createFizzyClient: it sends hop 1 with that client's credentials");
   }
@@ -340,7 +344,9 @@ async function requestDownloadHop(
       if (!ok) signal?.removeEventListener("abort", onAbort);
     };
     if (ok) release();
-    if (!RESEND_ON.includes(response.status)) return { response, release };
+    if (!RESEND_ON.includes(response.status)) {
+      return { response, release, detach: () => signal?.removeEventListener("abort", onAbort) };
+    }
 
     try {
       retryAfter = retryAfterMs(response);
@@ -488,6 +494,40 @@ function contentLengthOf(response: Response): number {
   if (encoding !== null && encoding.trim().toLowerCase() !== "identity") return -1;
   const value = response.headers.get("Content-Length")?.trim();
   return value !== undefined && /^\d+$/.test(value) ? Number(value) : -1;
+}
+
+/** `source` as it reads, calling `done` once when it ends, fails or is cancelled. */
+function endingWith(source: ReadableStream<Uint8Array> | null, done: () => void): ReadableStream<Uint8Array> {
+  if (!source) {
+    done();
+    return emptyBody();
+  }
+  const reader = source.getReader();
+  return new ReadableStream<Uint8Array>(
+    {
+      async pull(controller) {
+        let chunk: Awaited<ReturnType<typeof reader.read>>;
+        try {
+          chunk = await reader.read();
+        } catch (error) {
+          done();
+          controller.error(error);
+          return;
+        }
+        if (chunk.done) {
+          done();
+          controller.close();
+          return;
+        }
+        controller.enqueue(chunk.value);
+      },
+      cancel(reason) {
+        done();
+        return reader.cancel(reason);
+      },
+    },
+    { highWaterMark: 0 },
+  );
 }
 
 function emptyBody(): ReadableStream<Uint8Array> {
