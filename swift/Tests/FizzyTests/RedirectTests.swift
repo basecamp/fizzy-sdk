@@ -1033,6 +1033,63 @@ struct RedirectTests {
         #expect(api.requests.count == sent, "a cache-only walk sends nothing")
     }
 
+    /// The default executor waives loopback (the shipped conformance suite
+    /// serves from 127.0.0.1 while the executor is configured for the real
+    /// API), and a loopback request's redirect to its own origin is handed back
+    /// as the response, not refused as off the Fizzy origin. A loopback
+    /// request's redirect to another loopback origin is still refused.
+    @Test("A default executor for the real API returns a loopback write's same-origin redirect, and refuses another origin's")
+    func defaultExecutorOnLoopbackKeepsTheRedirectRule() async throws {
+        let other = try Listener { _ in Self.ok(Self.board) }
+        defer { other.stop() }
+        let api = try Listener { head in
+            head.hasPrefix("PATCH /999/boards/abc123 ")
+                ? Self.redirect(302, "/999/boards/moved.json", requestId: "req-302")
+                : Self.redirect(307, "\(other.origin)/999/boards/moved.json", requestId: "req-307")
+        }
+        defer { api.stop() }
+
+        let executor = DefaultExecutor(accessToken: "bearer-secret", userAgent: "redirect-tests/1.0")
+        func request(_ path: String) -> ExecutorRequest {
+            ExecutorRequest(
+                operation: OperationInfo(service: "Boards", operation: "UpdateBoard", resourceType: "board", isMutation: true),
+                method: "PATCH", url: URL(string: "\(api.origin)\(path)")!,
+                headers: ["User-Agent": "redirect-tests/1.0", "Accept": "application/json", "Content-Type": "application/json"],
+                body: .data(Data(#"{"name":"Board"}"#.utf8), contentType: "application/json"), idempotent: true)
+        }
+        let response = try await executor.execute(request("/999/boards/abc123"))
+        #expect(response.status == 302)
+        #expect(api.requests.count == 1, "followed: \(api.requests)")
+
+        let message = await Self.usageMessage { _ = try await executor.execute(request("/999/boards/away")) }
+        #expect(message == "Redirect off the Fizzy origin to \(other.origin) refused")
+        #expect(other.requests.isEmpty, "sent to the other origin: \(other.requests)")
+    }
+
+    /// The other side of the loopback waiver: a request on the API's own
+    /// (non-loopback) origin whose redirect a transport hands back pointing at
+    /// loopback is still off the Fizzy origin.
+    @Test("A redirect from the API origin to loopback is still refused")
+    func redirectFromTheAPIOriginToLoopbackIsRefused() async throws {
+        struct HandsBackLoopback: Transport {
+            func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+                let response = HTTPURLResponse(
+                    url: request.url!, statusCode: 307, httpVersion: "HTTP/1.1",
+                    headerFields: ["Location": "http://127.0.0.1:9/999/boards.json", "X-Request-Id": "req-307"])!
+                return (Data(), response)
+            }
+        }
+        let executor = DefaultExecutor(
+            accessToken: "bearer-secret", userAgent: "redirect-tests/1.0", transport: HandsBackLoopback())
+        let request = ExecutorRequest(
+            operation: OperationInfo(service: "Boards", operation: "CreateBoard", resourceType: "board", isMutation: true),
+            method: "POST", url: URL(string: "https://app.fizzy.do/999/boards.json")!,
+            headers: ["User-Agent": "redirect-tests/1.0", "Accept": "application/json", "Content-Type": "application/json"],
+            body: .data(Data(#"{"name":"Board"}"#.utf8), contentType: "application/json"), idempotent: false)
+        let message = await Self.usageMessage { _ = try await executor.execute(request) }
+        #expect(message == "Redirect off the Fizzy origin to http://127.0.0.1:9 refused")
+    }
+
     /// A POST answered 303 was once followed as a GET chain; a write's redirect
     /// is no longer followed (basecamp-sdk SPEC §13 "Redirect Handling"), so the
     /// default executor returns the 303 itself and sends nothing to its Location.
