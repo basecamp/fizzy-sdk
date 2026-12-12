@@ -181,7 +181,7 @@ class UploadsDownloadTest < Minitest::Test
   def test_rewrites_an_absolute_url_onto_the_api_origin
     api, = two_hops
     client(api.origin).uploads.download("https://elsewhere.example:8443/999/f/a%2Fb.pdf?b=2&a=1&a=3&x=%20#frag") do |file|
-      assert_equal "b.pdf", file.filename
+      assert_equal "download", file.filename, "a segment decoding to a slash names no file"
     end
 
     assert_equal "/999/f/a%2Fb.pdf?b=2&a=1&a=3&x=%20", sole(api.seen).target, "path and query kept as written"
