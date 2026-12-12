@@ -2795,6 +2795,57 @@ async fn the_suite_catches_an_executor_that_drops_a_write_redirects_request_id()
     }
 }
 
+/// A read's service, operation, resource type, resource id and idempotence.
+type ReadMetadata = (String, String, String, Option<String>, bool);
+
+/// Records the operation metadata of every request it sends to redirected-read-whole's read.
+struct RecordsRedirectedReads {
+    inner: fizzy_sdk::DefaultExecutor,
+    seen: std::sync::Mutex<Vec<ReadMetadata>>,
+}
+
+#[async_trait]
+impl RequestExecutor for RecordsRedirectedReads {
+    async fn execute(&self, request: ExecutorRequest) -> Result<ExecutorResponse, ExecutorError> {
+        if request.url.path() == "/999/boards/7000" {
+            let operation = &request.operation;
+            self.seen.lock().unwrap().push((
+                operation.service.to_string(),
+                operation.operation.to_string(),
+                operation.resource_type.to_string(),
+                operation.resource_id.clone(),
+                request.idempotent,
+            ));
+        }
+        self.inner.execute(request).await
+    }
+}
+
+/// redirected-read-whole sends the request a generated `boards().get` builds, so an executor
+/// keying its store by operation metadata sees GetBoard's own, not the suite's labels.
+#[tokio::test]
+async fn redirected_read_whole_sends_the_generated_get_boards_request() {
+    let recorder = Arc::new(RecordsRedirectedReads {
+        inner: quick_stack().default_executor().unwrap(),
+        seen: std::sync::Mutex::new(Vec::new()),
+    });
+    let report = executor_conformance::run(recorder.clone()).await;
+    assert!(
+        report.case("redirected-read-whole").unwrap().passed(),
+        "{report}"
+    );
+    let seen = recorder.seen.lock().unwrap();
+    let expected = (
+        "Boards".to_string(),
+        "GetBoard".to_string(),
+        "board".to_string(),
+        Some("7000".to_string()),
+        true,
+    );
+    assert_eq!(seen.len(), 3, "{seen:?}");
+    assert!(seen.iter().all(|read| *read == expected), "{seen:?}");
+}
+
 /// redirected-read-whole's read and the target its redirect leads to.
 const REDIRECTED_PATH: &str = "/999/boards/7000";
 const REDIRECTED_TARGET_LOCATION: &str = "/999/boards/7001?sig=conformance";
