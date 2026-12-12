@@ -485,19 +485,34 @@ export function defaultExecutor(options: DefaultExecutorOptions = {}): RequestEx
     const skipAuth = request.skipAuth === true;
     // A download's hop 1 is bounded until its answer's headers have come: a
     // 2xx's body is the file, the caller's to read for as long as it takes.
+    // Each of its attempts gets its own deadline, as on the client's own
+    // stack, and only the caller's cancel cuts a wait between them; any other
+    // request's deadline spans its retries.
     const downloadHop = isDownloadHop(request);
-    const deadline = downloadHop ? clearableTimeout(requestTimeoutMs) : undefined;
-    const timeout = deadline?.signal ?? AbortSignal.timeout(requestTimeoutMs);
-    // Every call has a signal now (a raw call's comes from its native
-    // Request), so this runs on every send. AbortSignal.any where the runtime
-    // has it: it holds the caller's signal weakly, where a listener would stay
-    // on a reused signal after the send. Node 20.0 to 20.2 lack it, and get
-    // eitherAborts.
-    const signal = request.signal
-      ? typeof AbortSignal.any === "function"
-        ? AbortSignal.any([request.signal, timeout])
-        : eitherAborts(request.signal, timeout)
-      : timeout;
+    let deadline: ReturnType<typeof clearableTimeout> | undefined;
+    let timeout!: AbortSignal;
+    let signal!: AbortSignal;
+    const arm = () => {
+      deadline = downloadHop ? clearableTimeout(requestTimeoutMs) : undefined;
+      timeout = deadline?.signal ?? AbortSignal.timeout(requestTimeoutMs);
+      // Every call has a signal now (a raw call's comes from its native
+      // Request), so this runs on every send. AbortSignal.any where the
+      // runtime has it: it holds the caller's signal weakly, where a listener
+      // would stay on a reused signal after the send. Node 20.0 to 20.2 lack
+      // it, and get eitherAborts.
+      signal = request.signal
+        ? typeof AbortSignal.any === "function"
+          ? AbortSignal.any([request.signal, timeout])
+          : eitherAborts(request.signal, timeout)
+        : timeout;
+    };
+    arm();
+    const waitSignal = () => (downloadHop ? request.signal : signal);
+    const rearm = () => {
+      if (!downloadHop) return;
+      deadline?.clear();
+      arm();
+    };
 
     const attempt = async (): Promise<Response> => {
       const headers = new Headers(request.headers);
@@ -574,7 +589,9 @@ export function defaultExecutor(options: DefaultExecutorOptions = {}): RequestEx
           // own throw, or the SDK's final refusal.
           const final = !downloadHop || error instanceof AppThrow || signal.aborted || tries >= maxAttempts - 1;
           if (final || (error instanceof FizzyError && !error.retryable)) throw error;
-          await sleepUnlessAborted(calculateBackoffDelay(declared, tries), signal);
+          deadline?.clear();
+          await sleepUnlessAborted(calculateBackoffDelay(declared, tries), waitSignal());
+          rearm();
           continue;
         }
         if (
@@ -594,7 +611,9 @@ export function defaultExecutor(options: DefaultExecutorOptions = {}): RequestEx
         // Not awaited: a tee branch's cancel settles only once the other
         // branch is done (see redirect.ts).
         void response.body?.cancel().catch(() => {});
-        await sleepUnlessAborted(delay, signal);
+        if (downloadHop) deadline?.clear();
+        await sleepUnlessAborted(delay, waitSignal());
+        rearm();
       }
     } catch (error) {
       deadline?.clear();

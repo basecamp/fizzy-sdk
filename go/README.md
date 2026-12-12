@@ -78,7 +78,8 @@ URL's origin). Hop 1 is an authenticated GET through the client's transport, hoo
 executor, following no redirect; a redirect to Fizzy's sign-in is a `CodeAuth` error.
 Hop 2 fetches the redirect's signed target over the same transport `Upload`'s PUT uses,
 never `WithTransport`'s, `WithHTTPClient`'s or an executor's, with no credential, and is
-never resent. It is bounded wherever no bytes move: 40 seconds to connect, and two
+never resent by the SDK (net/http itself replays a GET once when a pooled connection
+closes before any answer). It is bounded wherever no bytes move: 40 seconds to connect, and two
 minutes for the storage service to answer or for a `Read` of `Body` to get a byte. Time
 between your reads isn't counted, and a stall surfaces from `Download` or from `Read` as
 a retryable `CodeNetwork` error. `ContentLength` is -1 when the storage service named

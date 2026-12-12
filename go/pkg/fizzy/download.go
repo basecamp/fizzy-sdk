@@ -266,7 +266,7 @@ func (c *Client) sendDownloadHop(req *http.Request) (*http.Response, error) {
 		var refused *crossOriginRedirectError
 		if errors.As(err, &refused) {
 			// The transport's guard against a Location that doesn't parse.
-			return nil, &Error{Code: CodeAPI, Message: "The download's redirect names a Location that does not parse; not followed"}
+			return nil, &Error{Code: CodeAPI, Message: "The download's redirect names a Location that does not parse; not followed", HTTPStatus: refused.status, RequestID: refused.requestID}
 		}
 		if timedOut {
 			return nil, &Error{Code: CodeNetwork, Message: "Network timeout", Hint: "The download request to " + describeOrigin(req.URL.String()) + " timed out", Retryable: true}

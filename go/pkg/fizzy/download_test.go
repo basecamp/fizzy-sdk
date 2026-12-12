@@ -217,7 +217,7 @@ func TestDownloadRefusesAnUnsafeLocation(t *testing.T) {
 		})
 		_, err := dlAccount(api).Uploads().Download(context.Background(), blobPath)
 		var e *Error
-		if !errors.As(err, &e) || e.Code != CodeAPI || e.Retryable || (e.HTTPStatus != http.StatusFound && loc != "https://%zz") {
+		if !errors.As(err, &e) || e.Code != CodeAPI || e.Retryable || e.HTTPStatus != http.StatusFound {
 			t.Errorf("%q: err = %v, want an API error on the 302", loc, err)
 			continue
 		}

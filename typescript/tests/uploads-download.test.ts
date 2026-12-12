@@ -387,6 +387,14 @@ describe("uploads.download", () => {
     expect(performance.now() - started).toBeGreaterThanOrEqual(900);
   });
 
+  it("gives each hop-1 attempt its own deadline under the default executor", async () => {
+    const storage = await serve(file200("FILE", "text/plain"));
+    const api = await serve(status(503, { "Retry-After": "1" }), redirectTo(`${storage.origin}/k`));
+    const sdk = defaultExecutor({ accessToken: "test-token", baseUrl: api.origin, requestTimeoutMs: 300 });
+    expect(await text(await uploads(api, { executor: sdk }).download(BLOB_PATH))).toBe("FILE");
+    expect(api.seen).toHaveLength(2);
+  });
+
   it("resends hop 1 under the default executor when it fails to send", async () => {
     const storage = await serve(file200("FILE", "text/plain"));
     const api = await serve((req) => req.socket.destroy(), redirectTo(`${storage.origin}/k`));
