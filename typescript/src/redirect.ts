@@ -137,7 +137,19 @@ export async function fetchOnOrigin(
     }
     if (!REDIRECT_STATUSES.has(response.status)) return answeredFrom(response, sent.url);
     const location = response.headers.get("Location");
-    if (!location) return answeredFrom(response, sent.url);
+    if (!location) {
+      // A read's 3xx with nowhere to go is its answer. A write's is still
+      // the write's terminal answer, Location or not: handed back, a retry
+      // policy listing its status would resend the write.
+      if (isRead(request.method)) return answeredFrom(response, sent.url);
+      await response.body?.cancel().catch(() => {});
+      const status = response.status;
+      throw new FizzyError(
+        "api_error",
+        `A ${status} redirect with no Location was not followed: the SDK does not follow a redirect of a ${request.method.toUpperCase()} request`,
+        { httpStatus: status, retryable: false, requestId: response.headers.get("X-Request-Id") ?? undefined },
+      );
+    }
 
     await response.body?.cancel().catch(() => {});
 

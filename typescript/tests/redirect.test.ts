@@ -7,7 +7,8 @@
 import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
-import { createFizzyClient } from "../src/client.js";
+import createClient from "openapi-fetch";
+import { createFizzyClient, createRetryMiddleware } from "../src/client.js";
 import { defaultExecutor } from "../src/executor.js";
 import type { AuthStrategy } from "../src/auth-strategy.js";
 import { FizzyError } from "../src/errors.js";
@@ -361,6 +362,46 @@ describe("a redirect of a write", () => {
       expect((error as FizzyError).httpStatus).toBe(status);
       expect((error as FizzyError).requestId).toBe(`req-${status}`);
       expect(sent).toEqual([{ method: "PUT", url: "https://fizzy.do/999/boards/abc123/entropy.json" }]);
+    }
+  });
+
+  it("a write's 3xx with no Location, or an empty one, is the same api_error, sent once; a read's is still its answer", async () => {
+    for (const status of STATUSES) {
+      for (const headers of [{ "X-Request-Id": `req-${status}` }, { Location: "", "X-Request-Id": `req-${status}` }]) {
+        for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
+          const sent: string[] = [];
+          const answer = async (r: Request) => { sent.push(r.method); return new Response(null, { status, headers }); };
+          const request = new Request("https://fizzy.do/999/boards/abc123", { method, body: '{"a":1}' });
+          const error = await fetchOnOrigin("https://fizzy.do", request, answer as typeof fetch).then(() => null, (e: unknown) => e);
+          expect(error, `${method} ${status}`).toBeInstanceOf(FizzyError);
+          const e = error as FizzyError;
+          expect([e.code, e.httpStatus, e.requestId, e.retryable]).toEqual(["api_error", status, `req-${status}`, false]);
+          expect(sent).toEqual([method]);
+        }
+        for (const method of ["GET", "HEAD"]) {
+          const sent: string[] = [];
+          const answer = async (r: Request) => { sent.push(r.method); return new Response(null, { status, headers }); };
+          const response = await fetchOnOrigin("https://fizzy.do", new Request("https://fizzy.do/999/boards", { method }), answer as typeof fetch);
+          expect(response.status).toBe(status);
+          expect(sent).toEqual([method]);
+        }
+      }
+    }
+  });
+
+  it("a write's thrown redirect leaves no buffered body in the retry middleware", async () => {
+    const bodies = new Map<string, ArrayBuffer | null>();
+    const raw = createClient<Record<string, never>>({
+      baseUrl: "https://fizzy.do/999",
+      fetch: (request: Request) => fetchOnOrigin("https://fizzy.do", request, (async () =>
+        new Response(null, { status: 307, headers: { Location: "/999/elsewhere", "X-Request-Id": "req" } })) as typeof fetch),
+    });
+    raw.use(createRetryMiddleware(async () => { throw new Error("no retry expected"); }, undefined, undefined, undefined, undefined, bodies));
+    for (const method of ["POST", "PUT", "PATCH"] as const) {
+      const call = (raw as any)[method]("/boards/abc123", { body: { name: "Renamed" } }) as Promise<unknown>;
+      const error = await call.then(() => null, (e: unknown) => e);
+      expect((error as FizzyError).code, method).toBe("api_error");
+      expect([...bodies.keys()], method).toEqual([]);
     }
   });
 
