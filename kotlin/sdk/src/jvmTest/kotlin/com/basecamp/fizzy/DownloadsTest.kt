@@ -197,6 +197,10 @@ class DownloadsTest {
             assertRendersNoTarget(e, "storage.example", "pw", "%zz")
             assertEquals(1, wire.requests.size)
         }
+        // An @ past the authority is not userinfo: the query holds it.
+        val wire = Wire { i, _ -> if (i == 0) redirect("https://storage.example?key=report@2026") else file() }
+        assertEquals("file data", client(wire).forAccount("999").uploads.download(path).body.readBytes().decodeToString())
+        assertEquals(2, wire.requests.size)
     }
 
     @Test

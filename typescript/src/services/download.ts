@@ -30,7 +30,7 @@ import {
   type RequestExecutor,
   type RetryPolicy,
 } from "../executor.js";
-import { DEFAULT_RETRY_CONFIG, calculateBackoffDelay, sleepUnlessAborted } from "../retry.js";
+import { DEFAULT_RETRY_CONFIG, calculateBackoffDelay, downloadRetryAfterMs as retryAfterMs, sleepUnlessAborted } from "../retry.js";
 import {
   STORAGE_STALL_TIMEOUT_MS,
   StallWatchdog,
@@ -155,7 +155,7 @@ export async function download(
         filename,
       };
     }
-    throw await downloadStatusError(response);
+    throw await downloadStatusError(response, signal);
   } finally {
     release();
   }
@@ -350,7 +350,7 @@ async function requestDownloadHop(
 
     try {
       retryAfter = retryAfterMs(response);
-      failure = await downloadStatusError(response);
+      failure = await downloadStatusError(response, signal);
     } catch (error) {
       release();
       if (signal?.aborted) throw signal.reason;
@@ -425,8 +425,10 @@ async function executeDownloadHop(
  * Maps a hop-1 status that is neither a redirect nor a 2xx, as for any
  * request. A 500 is not retryable here: hop 1 never resends one.
  */
-async function downloadStatusError(response: Response): Promise<FizzyError> {
+async function downloadStatusError(response: Response, signal: AbortSignal | undefined): Promise<FizzyError> {
   const mapped = await errorFromResponse(response, response.headers.get("X-Request-Id") ?? undefined);
+  // The body's read swallows its own interruption: a cancel during it is the caller's.
+  if (signal?.aborted) throw signal.reason;
   if (mapped.httpStatus !== 500 || !mapped.retryable) return mapped;
   return new FizzyError(mapped.code, mapped.message, {
     httpStatus: mapped.httpStatus,
@@ -437,15 +439,6 @@ async function downloadStatusError(response: Response): Promise<FizzyError> {
 }
 
 /** The wait a resent answer asks for: its Retry-After, in seconds or as a date, at any resent status. */
-function retryAfterMs(response: Response): number | undefined {
-  const value = response.headers.get("Retry-After");
-  if (value === null) return undefined;
-  const trimmed = value.trim();
-  if (/^\d+$/.test(trimmed)) return Number(trimmed) * 1000;
-  const date = Date.parse(trimmed);
-  return Number.isNaN(date) ? undefined : Math.max(0, date - Date.now());
-}
-
 /**
  * Hop 1's redirect target, resolved against the URL it answered, or why it
  * isn't followed. None of the Location is rendered: it is signed.

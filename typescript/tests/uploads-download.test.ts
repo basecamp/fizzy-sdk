@@ -367,6 +367,26 @@ describe("uploads.download", () => {
     expect(performance.now() - started).toBeLessThan(2000);
   });
 
+  it("rejects with the caller's reason when cancelled while an error body is read", async () => {
+    const controller = new AbortController();
+    const api = await serve((_req, res) => {
+      res.writeHead(404, { "Content-Type": "application/json", "Content-Length": "100" });
+      res.write('{"error":');
+      setTimeout(() => controller.abort(new Error("stop")), 50);
+    });
+    const error = await uploads(api).download("/999/files/a", { signal: controller.signal }).catch((e: unknown) => e);
+    expect(error).toBe(controller.signal.reason);
+  });
+
+  it("honours Retry-After at a resent status under the default executor", async () => {
+    const storage = await serve(file200("FILE", "text/plain"));
+    const api = await serve(status(503, { "Retry-After": "1" }), redirectTo(`${storage.origin}/k`));
+    const sdk = defaultExecutor({ accessToken: "test-token", baseUrl: api.origin });
+    const started = performance.now();
+    expect(await text(await uploads(api, { executor: sdk }).download(BLOB_PATH))).toBe("FILE");
+    expect(performance.now() - started).toBeGreaterThanOrEqual(900);
+  });
+
   it("resends hop 1 under the default executor when it fails to send", async () => {
     const storage = await serve(file200("FILE", "text/plain"));
     const api = await serve((req) => req.socket.destroy(), redirectTo(`${storage.origin}/k`));

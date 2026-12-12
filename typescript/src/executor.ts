@@ -21,7 +21,7 @@ import { directive, policyOf } from "./cache/cache-policy.js";
 import { fetchOnOrigin } from "./redirect.js";
 import { assertCredentialBaseUrl, isLocalhost, normalizeDevelopmentHttpHosts } from "./security.js";
 import { applyConfigure, bindRequestOptions, eitherAborts, requestOptionsFor, type RequestOptions } from "./request-options.js";
-import { calculateBackoffDelay, metadata, retryConfigFor, retryDelay, sleepUnlessAborted, type RetryConfig } from "./retry.js";
+import { calculateBackoffDelay, downloadRetryAfterMs, metadata, retryConfigFor, retryDelay, sleepUnlessAborted, type RetryConfig } from "./retry.js";
 
 /**
  * Where a body's bytes come from: bytes, a `Blob` (or `File`), or a function
@@ -588,7 +588,9 @@ export function defaultExecutor(options: DefaultExecutorOptions = {}): RequestEx
           if (response.status >= 200 && response.status < 300) deadline?.clear();
           return response;
         }
-        const delay = retryDelay(response, declared, tries);
+        const delay = downloadHop
+          ? (downloadRetryAfterMs(response) ?? calculateBackoffDelay(declared, tries))
+          : retryDelay(response, declared, tries);
         // Not awaited: a tee branch's cancel settles only once the other
         // branch is done (see redirect.ts).
         void response.body?.cancel().catch(() => {});

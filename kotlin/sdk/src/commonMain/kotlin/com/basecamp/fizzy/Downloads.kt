@@ -428,7 +428,7 @@ internal fun downloadLocation(hopUrl: String, status: Int, location: String?, de
     val parsed = parseAbsoluteUrl(resolved) ?: refused("names a Location that does not parse")
     if (!PLAIN_HOST.matches(parsed.host) && !PLAIN_HOST.matches("[${parsed.host}]")) refused("names a Location that does not parse")
     if (resolved.any { it.isWhitespace() || it.code < 0x20 }) refused("names a Location that does not parse")
-    if (parsed.user != null || parsed.password != null || resolved.substringAfter("://").substringBefore('/').contains('@')) {
+    if (parsed.user != null || parsed.password != null || resolved.substringAfter("://").takeWhile { it != '/' && it != '?' && it != '#' }.contains('@')) {
         refused("names a Location carrying a username or password")
     }
     if (isSameOrigin(resolved, hopUrl)) {
