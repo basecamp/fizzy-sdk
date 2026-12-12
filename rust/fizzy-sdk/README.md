@@ -451,7 +451,11 @@ it from any wrapper that delegates to another `HttpClient`. `send_stream` sends 
 body handed to the default request executor (below); it defaults to reading the body whole and
 calling `send`, and the shipped client streams it. Build with `--no-default-features` to leave `reqwest` out
 entirely. An implementation must not follow redirects: the SDK does that itself so credentials
-stay on the Fizzy origin.
+stay on the Fizzy origin, and only for a GET or HEAD. A redirect answering any other method is
+never followed, on any origin: once the off-origin and userinfo refusals have passed it, the 3xx
+is the answer, `api_error` carrying its status and `X-Request-Id`, not retried, with nothing
+sent to its `Location` (resending a write there applies it to something the caller never
+chose; turning it into a GET reads that back as the write's success).
 
 ## Request executor
 

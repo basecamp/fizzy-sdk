@@ -1180,12 +1180,19 @@ async fn a_transport_without_send_stream_gets_the_stream_collected() {
     assert_eq!(received[0].body, b"first second third");
 }
 
+/// A 307 asks for the same method and body at its Location: following it would upload the
+/// stream a second time somewhere the caller never chose. The default executor hands the 307
+/// back, opens the stream once, and sends nothing to the Location.
 #[tokio::test]
-async fn a_307_sends_a_stream_body_again_from_its_first_byte() {
+async fn a_307_answering_a_stream_upload_comes_back_unfollowed_and_the_stream_opens_once() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/999/moved"))
-        .respond_with(ResponseTemplate::new(307).insert_header("location", "/999/upload"))
+        .respond_with(
+            ResponseTemplate::new(307)
+                .insert_header("location", "/999/upload")
+                .insert_header("x-request-id", "req-307"),
+        )
         .mount(&server)
         .await;
     Mock::given(method("POST"))
@@ -1198,11 +1205,120 @@ async fn a_307_sends_a_stream_body_again_from_its_first_byte() {
         .unwrap()
         .default_executor()
         .unwrap();
-    upload_through(&executor, &server, "/999/moved", pieces()).await;
+    let opened = Arc::new(AtomicUsize::new(0));
+    let opens = opened.clone();
+    let body = fizzy_sdk::RequestBody::stream("application/octet-stream", move || {
+        opens.fetch_add(1, Ordering::SeqCst);
+        futures_util::stream::iter(
+            [&b"first "[..], b"second ", b"third"]
+                .map(|piece| Ok::<_, std::io::Error>(Bytes::from_static(piece))),
+        )
+    })
+    .with_length(18);
+    let url: url::Url = format!("{}/999/moved", server.uri()).parse().unwrap();
+    let mut request = ExecutorRequest::new(info("Upload"), Method::POST, url);
+    request.body = Some(body);
+    let answer = executor.execute(request).await.unwrap();
+    assert_eq!(answer.status, StatusCode::TEMPORARY_REDIRECT);
+    assert_eq!(answer.headers["x-request-id"], "req-307");
+    assert_eq!(opened.load(Ordering::SeqCst), 1);
     let received = server.received_requests().await.unwrap();
-    assert_eq!(received.len(), 2);
-    assert_eq!(received[1].url.path(), "/999/upload");
-    assert_eq!(received[1].body, b"first second third");
+    assert_eq!(received.len(), 1);
+    assert_eq!(received[0].url.path(), "/999/moved");
+    assert_eq!(received[0].body, b"first second third");
+}
+
+/// Through a client on a wrapped default executor, a write's same-origin redirect surfaces
+/// as `api_error` with its status and request id: a 303 that would have become a GET, and a
+/// 308 that would have resent the body. One execute, one request, nothing at the Location.
+#[tokio::test]
+async fn a_writes_redirect_through_a_wrapped_default_executor_is_api_error_with_one_request() {
+    for status in [303_u16, 308] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/999/boards.json"))
+            .respond_with(
+                ResponseTemplate::new(status)
+                    .insert_header("location", "/999/boards/b1")
+                    .insert_header("x-request-id", format!("req-{status}").as_str()),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(path("/999/boards/b1"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(BOARD))
+            .mount(&server)
+            .await;
+        let own = quick_builder(&server.uri()).build().unwrap();
+        let account = Client::builder(Config::default().with_base_url(server.uri()))
+            .executor(own.default_executor().unwrap())
+            .build()
+            .unwrap()
+            .for_account("999")
+            .unwrap();
+        let error = account
+            .boards()
+            .create(&CreateBoardRequestContent {
+                name: "New".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), ErrorCode::ApiError, "{status}");
+        assert_eq!(error.http_status(), Some(status));
+        assert_eq!(error.request_id(), Some(format!("req-{status}").as_str()));
+        let received = server.received_requests().await.unwrap();
+        assert_eq!(received.len(), 1, "{status}");
+        assert_eq!(received[0].method.as_str(), "POST");
+    }
+}
+
+/// A default executor built on one loopback origin and handed a URL on another (a loopback
+/// test server, which it lets through) follows a read's redirect within that URL's own
+/// origin, and still refuses one that leaves it, for another loopback port included.
+#[tokio::test]
+async fn a_default_executor_follows_a_loopback_reads_redirect_only_within_its_own_origin() {
+    let server = MockServer::start().await;
+    let elsewhere = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/999/boards/b1"))
+        .respond_with(ResponseTemplate::new(302).insert_header("location", "/999/boards/b2"))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/999/boards/b2"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(BOARD))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/999/boards/away"))
+        .respond_with(
+            ResponseTemplate::new(302)
+                .insert_header("location", format!("{}/999/boards/b2", elsewhere.uri())),
+        )
+        .mount(&server)
+        .await;
+    let executor = quick_stack().default_executor().unwrap();
+    let read = |at: &str| {
+        let url: url::Url = format!("{}{at}", server.uri()).parse().unwrap();
+        ExecutorRequest::new(info("GetBoard"), Method::GET, url)
+    };
+    let answer = executor.execute(read("/999/boards/b1")).await.unwrap();
+    assert_eq!(answer.status, StatusCode::OK);
+    assert_eq!(answer.body.as_ref(), BOARD.as_bytes());
+    match executor
+        .execute(read("/999/boards/away"))
+        .await
+        .unwrap_err()
+    {
+        ExecutorError::Other(cause) => {
+            assert_eq!(
+                cause.downcast_ref::<Error>().unwrap().code(),
+                ErrorCode::Usage
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(elsewhere.received_requests().await.unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -1479,7 +1595,7 @@ impl fizzy_sdk::AuthStrategy for DescribingAuth {
 }
 
 #[tokio::test]
-async fn the_executor_requests_descriptive_headers_win_over_the_auth_strategys_and_a_303_keeps_its_dropped_type()
+async fn the_executor_requests_descriptive_headers_win_over_the_auth_strategys_and_a_303_is_not_followed()
  {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
@@ -1507,7 +1623,10 @@ async fn the_executor_requests_descriptive_headers_win_over_the_auth_strategys_a
         name: "New".into(),
         ..Default::default()
     };
-    account.boards().create(&request).await.unwrap();
+    // A write's redirect is the answer, never a GET of its Location.
+    let error = account.boards().create(&request).await.unwrap_err();
+    assert_eq!(error.code(), ErrorCode::ApiError);
+    assert_eq!(error.http_status(), Some(303));
     let received = server.received_requests().await.unwrap();
     let values = |request: &wiremock::Request, name: &str| -> Vec<String> {
         request
@@ -1536,30 +1655,17 @@ async fn the_executor_requests_descriptive_headers_win_over_the_auth_strategys_a
     let one = |value: &str| vec![value.to_string()];
     assert_eq!(
         sent,
-        vec![
-            (
-                "POST".to_string(),
-                "/999/boards.json".to_string(),
-                [
-                    one("application/json"),
-                    one("app/1.0"),
-                    one("application/json"),
-                    one("Bearer token"),
-                    one("session_token=auth"),
-                ],
-            ),
-            (
-                "GET".to_string(),
-                "/999/boards/b1".to_string(),
-                [
-                    one("application/json"),
-                    one("app/1.0"),
-                    vec![],
-                    one("Bearer token"),
-                    one("session_token=auth"),
-                ],
-            ),
-        ]
+        vec![(
+            "POST".to_string(),
+            "/999/boards.json".to_string(),
+            [
+                one("application/json"),
+                one("app/1.0"),
+                one("application/json"),
+                one("Bearer token"),
+                one("session_token=auth"),
+            ],
+        ),]
     );
 }
 

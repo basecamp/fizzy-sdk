@@ -4,6 +4,20 @@ Rust-specific notes for the `fizzy-sdk` crate. Release notes for every language 
 the [GitHub releases](https://github.com/basecamp/fizzy-sdk/releases); this file carries
 what a Rust consumer needs to know before upgrading.
 
+## Unreleased
+
+- **Behaviour change:** a redirect answering a write (any method but GET or HEAD) is no longer
+  followed, on any origin. A redirect off the Fizzy origin, or to a `Location` carrying
+  userinfo, is still the `usage` refusal for every method; after those, a same-origin 3xx
+  answering a PATCH, POST, PUT or DELETE comes back as the answer: the call fails with
+  `api_error` carrying the 3xx's status and `X-Request-Id`, is not retried, and nothing is
+  sent to the `Location`. Before, a 307 or 308 resent the write and its body there, and a 301,
+  302 or 303 turned it into a GET whose 200 was taken as the write's success. A
+  `DefaultExecutor` returns the 3xx as its response. GET and HEAD follow same-origin redirects
+  as before. A `DefaultExecutor` handed a localhost URL off its base origin (a loopback test
+  server) now follows a read's redirect within that URL's own origin, where before it refused
+  it as off the Fizzy origin.
+
 ## 0.4.1
 
 - The upload's storage PUT is no longer capped as a whole: the shipped storage client had
