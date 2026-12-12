@@ -498,6 +498,102 @@ struct DownloadTests {
     }
 }
 
+#if !canImport(FoundationNetworking)
+@Suite("Downloads: the streamed hop's flow control")
+struct StreamingFlowControlTests {
+    /// A data task that records each suspend and resume, and can hold its
+    /// first suspend open: URLSession applying a suspend late, after the
+    /// buffer has already drained.
+    final class GatedTask: URLSessionDataTask, @unchecked Sendable {
+        let calls = Locked<[String]>([])
+        let started = DispatchSemaphore(value: 0)
+        let suspending = DispatchSemaphore(value: 0)
+        let letSuspend = DispatchSemaphore(value: 0)
+        private let gate = Locked(true)
+
+        @available(macOS, deprecated: 10.15)
+        @available(iOS, deprecated: 13.0)
+        override init() { super.init() }
+
+        override func resume() {
+            calls.set(calls.get() + ["resume"])
+            started.signal()
+        }
+
+        override func suspend() {
+            if gate.get() {
+                gate.set(false)
+                suspending.signal()
+                letSuspend.wait()
+            }
+            calls.set(calls.get() + ["suspend"])
+        }
+
+        override func cancel() { calls.set(calls.get() + ["cancel"]) }
+    }
+
+    /// A session whose one data task is the gated one.
+    final class GatedSession: URLSession, @unchecked Sendable {
+        let task: GatedTask
+        @available(macOS, deprecated: 10.15)
+        @available(iOS, deprecated: 13.0)
+        init(_ task: GatedTask) {
+            self.task = task
+            super.init()
+        }
+        override func dataTask(with request: URLRequest) -> URLSessionDataTask { task }
+    }
+
+    static func wait(_ semaphore: DispatchSemaphore) async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            DispatchQueue.global().async {
+                semaphore.wait()
+                continuation.resume()
+            }
+        }
+    }
+
+    @available(macOS, deprecated: 10.15)
+    @available(iOS, deprecated: 13.0)
+    @Test("a read that drains the buffer while a suspend is landing leaves the task running")
+    func drainDuringSuspendLeavesTaskRunning() async throws {
+        let task = GatedTask()
+        let session = GatedSession(task)
+        let url = try #require(URL(string: "https://storage.example/blob"))
+        let watchdog = StorageWatchdog(limit: 60, connectLimit: nil, expected: 0, observesSends: false, phase: .connecting)
+        let download = StreamingDownload(watchdog: watchdog, origin: "https://storage.example")
+        defer { download.close() }
+
+        let answered = Task { try await download.start(session: session, request: URLRequest(url: url)) }
+        await Self.wait(task.started)
+        let response = try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: [:]))
+        download.urlSession(session, dataTask: task, didReceive: response) { _ in }
+        _ = try await answered.value
+
+        // A chunk past the high-water mark: the delegate decides to suspend,
+        // and URLSession is slow to apply it.
+        let received = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            download.urlSession(session, dataTask: task, didReceive: Data(count: StreamingDownload.highWater))
+            received.signal()
+        }
+        await Self.wait(task.suspending)
+
+        // The caller reads it all, under the low-water mark, before the
+        // suspend lands. The read's resume waits behind that suspend, so the
+        // read may not finish until the suspend is let through.
+        let read = Task { try await download.next() }
+        try await Task.sleep(nanoseconds: 300_000_000)
+        task.letSuspend.signal()
+        let chunk = try await read.value
+        await Self.wait(received)
+
+        #expect(chunk?.count == StreamingDownload.highWater)
+        #expect(task.calls.get() == ["resume", "suspend", "resume"], "the task must end running: \(task.calls.get())")
+    }
+}
+#endif
+
 @Suite("Users: UpdateUser sends only the fields given")
 struct UpdateUserBodyTests {
     final class Recorder: Transport, @unchecked Sendable {

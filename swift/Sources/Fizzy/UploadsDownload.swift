@@ -466,6 +466,12 @@ final class StreamingDownload: NSObject, URLSessionDataDelegate, DownloadSource,
     private var reader: CheckedContinuation<Void, Never>?
     private var closed = false
 
+    /// Held across each suspend or resume of the task, so they reach
+    /// URLSession in the order the buffer asked for them.
+    private let flow = NSLock()
+    /// Guarded by `flow`: whether the task was last told to suspend.
+    private var taskSuspended = false
+
     init(watchdog: StorageWatchdog, origin: String) {
         self.watchdog = watchdog
         self.origin = origin
@@ -519,19 +525,19 @@ final class StreamingDownload: NSObject, URLSessionDataDelegate, DownloadSource,
             close()
             throw CancellationError()
         }
-        enum NextRead { case chunk(Data, URLSessionDataTask?), done, failed(any Error), wait }
+        enum NextRead { case chunk(Data, flowChanged: Bool), done, failed(any Error), wait }
         while true {
             let step: NextRead = lock.withLock {
                 if closed { return .done }
                 if !chunks.isEmpty {
                     let chunk = chunks.removeFirst()
                     buffered -= chunk.count
-                    var resume: URLSessionDataTask?
+                    var flowChanged = false
                     if suspended, buffered <= Self.lowWater {
                         suspended = false
-                        resume = task
+                        flowChanged = true
                     }
-                    return .chunk(chunk, resume)
+                    return .chunk(chunk, flowChanged: flowChanged)
                 }
                 switch end {
                 case .success?: return .done
@@ -540,8 +546,8 @@ final class StreamingDownload: NSObject, URLSessionDataDelegate, DownloadSource,
                 }
             }
             switch step {
-            case .chunk(let chunk, let resume):
-                resume?.resume()
+            case .chunk(let chunk, let flowChanged):
+                if flowChanged { applyFlow() }
                 return chunk
             case .done:
                 return nil
@@ -623,20 +629,37 @@ final class StreamingDownload: NSObject, URLSessionDataDelegate, DownloadSource,
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
         watchdog.progress()
-        let (reader, suspend) = lock.withLock { () -> (CheckedContinuation<Void, Never>?, URLSessionDataTask?) in
-            guard end == nil, !closed else { return (nil, nil) }
+        let (reader, flowChanged) = lock.withLock { () -> (CheckedContinuation<Void, Never>?, Bool) in
+            guard end == nil, !closed else { return (nil, false) }
             chunks.append(data)
             buffered += data.count
-            var suspend: URLSessionDataTask?
+            var flowChanged = false
             if !suspended, buffered >= Self.highWater {
                 suspended = true
-                suspend = task
+                flowChanged = true
             }
             defer { self.reader = nil }
-            return (self.reader, suspend)
+            return (self.reader, flowChanged)
         }
-        suspend?.suspend()
+        if flowChanged { applyFlow() }
         reader?.resume()
+    }
+
+    /// Brings the task to the state `suspended` asks for now. The delegate
+    /// and a read each flip `suspended` under `lock` and then call this,
+    /// which reads the flag afresh under `flow` and acts only on a change:
+    /// a read that drains the buffer while the delegate's suspend is still
+    /// on its way waits behind it and then resumes the task, rather than
+    /// resuming a running task the late suspend then stops for good.
+    private func applyFlow() {
+        flow.withLock {
+            let (wanted, task) = lock.withLock { () -> (Bool, URLSessionDataTask?) in
+                (suspended, end == nil ? self.task : nil)
+            }
+            guard let task, wanted != taskSuspended else { return }
+            taskSuspended = wanted
+            if wanted { task.suspend() } else { task.resume() }
+        }
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
