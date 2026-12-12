@@ -265,6 +265,7 @@ var untaggedTypes = map[string]string{
 	"Client":               "client handle",
 	"CookieAuth":           "auth strategy",
 	"CredentialStore":      "client handle",
+	"DownloadResult":       "a streamed file handle (Body); the SDK never marshals it",
 	"Error":                "Go error value; callers render it, the SDK never marshals it",
 	"HTTPOptions":          "Go-side transport settings",
 	"MagicLinkFlow":        "flow handle",

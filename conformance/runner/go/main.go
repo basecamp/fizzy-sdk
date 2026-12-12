@@ -836,6 +836,11 @@ func executeOperation(tc TestCase, serverURL string) *ExecResult {
 	if tc.Operation == "UploadsUpload" {
 		return executeUpload(ctx, client, tc, accountID)
 	}
+	// The two-hop download (README "Downloads"): requestBody's url is its
+	// input, and its result is the file, read whole.
+	if tc.Operation == "UploadsDownload" {
+		return executeDownload(ctx, client, tc)
+	}
 
 	if hasResponseBodyAssertions(tc) {
 		return executeTyped(ctx, client, tc, accountID)
@@ -1177,6 +1182,43 @@ func executeUpload(ctx context.Context, client *fizzy.Client, tc TestCase, accou
 		return &ExecResult{err: err}
 	}
 	return &ExecResult{decoded: uploaded, typed: true}
+}
+
+// downloadResult is a download's result as responseBody reads it.
+type downloadResult struct {
+	Body          string `json:"body"`
+	ContentType   string `json:"content_type"`
+	ContentLength int64  `json:"content_length"`
+	Filename      string `json:"filename"`
+}
+
+// executeDownload runs a case through UploadsService.Download with
+// requestBody's url, and reads the file whole. Any other key is a fixture
+// error.
+func executeDownload(ctx context.Context, client *fizzy.Client, tc TestCase) *ExecResult {
+	var input struct {
+		URL *string `json:"url"`
+	}
+	if _, err := typedBody(tc.RequestBody, &input); err != nil {
+		return &ExecResult{fixtureErr: err}
+	}
+	if input.URL == nil {
+		return &ExecResult{fixtureErr: fmt.Errorf("UploadsDownload's requestBody needs url")}
+	}
+	// Download takes the URL's account from the URL; the account client's own
+	// is not used.
+	result, err := client.ForAccount("999").Uploads().Download(ctx, *input.URL)
+	if err != nil {
+		return &ExecResult{err: err}
+	}
+	defer func() { _ = result.Body.Close() }()
+	body, err := io.ReadAll(result.Body)
+	if err != nil {
+		return &ExecResult{err: err}
+	}
+	return &ExecResult{decoded: &downloadResult{
+		Body: string(body), ContentType: result.ContentType, ContentLength: result.ContentLength, Filename: result.Filename,
+	}, typed: true}
 }
 
 // executeTyped runs a case through typedReads and keeps the decoded model.

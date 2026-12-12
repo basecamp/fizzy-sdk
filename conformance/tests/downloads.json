@@ -1,0 +1,649 @@
+[
+  {
+    "name": "UploadsDownload GETs the URL with credentials, then the redirect's target without them",
+    "description": "Hop 1 is an authenticated GET to the blob URL as given (a rich-text attachment's url: a path, resolved against the base URL), carrying no JSON API headers. Its redirect names a signed storage URL, fetched once, and the file is the result: its bytes, Content-Type, Content-Length and the URL's last path segment as the filename.",
+    "operation": "UploadsDownload",
+    "method": "GET",
+    "path": "/999/rails/active_storage/blobs/redirect/eyJfcmFpbHMi--abc/report.pdf",
+    "requestBody": {
+      "url": "/999/rails/active_storage/blobs/redirect/eyJfcmFpbHMi--abc/report.pdf?disposition=attachment"
+    },
+    "mockResponses": [
+      {
+        "status": 302,
+        "headers": {
+          "Location": "{{foreignOrigin}}/bucket/key?X-Amz-Signature=SECRET123"
+        }
+      },
+      {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/pdf"
+        },
+        "body": 424242
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 1
+      },
+      {
+        "type": "foreignRequestCount",
+        "expected": 1
+      },
+      {
+        "type": "requestMethod",
+        "index": 0,
+        "expected": "GET"
+      },
+      {
+        "type": "requestPath",
+        "index": 0,
+        "expected": "/999/rails/active_storage/blobs/redirect/eyJfcmFpbHMi--abc/report.pdf"
+      },
+      {
+        "type": "requestQueryParam",
+        "index": 0,
+        "path": "disposition",
+        "expected": "attachment"
+      },
+      {
+        "type": "headerPresent",
+        "index": 0,
+        "path": "Authorization"
+      },
+      {
+        "type": "headerAbsent",
+        "index": 0,
+        "path": "Accept"
+      },
+      {
+        "type": "responseBody",
+        "path": "body",
+        "expected": "424242"
+      },
+      {
+        "type": "responseBody",
+        "path": "content_type",
+        "expected": "application/pdf"
+      },
+      {
+        "type": "responseBody",
+        "path": "content_length",
+        "expected": 6
+      },
+      {
+        "type": "responseBody",
+        "path": "filename",
+        "expected": "report.pdf"
+      },
+      {
+        "type": "noError"
+      }
+    ],
+    "tags": [
+      "downloads"
+    ]
+  },
+  {
+    "name": "UploadsDownload sends no credentials to the redirect's target, even on the API's own origin",
+    "description": "The Disk service's URL is on the API's origin and authenticates the GET itself. The client's Authorization goes on hop 1 only.",
+    "operation": "UploadsDownload",
+    "method": "GET",
+    "path": "/999/rails/active_storage/blobs/redirect/eyJfcmFpbHMi--abc/report.pdf",
+    "requestBody": {
+      "url": "/999/rails/active_storage/blobs/redirect/eyJfcmFpbHMi--abc/report.pdf"
+    },
+    "mockResponses": [
+      {
+        "status": 302,
+        "headers": {
+          "Location": "/999/rails/active_storage/disk/TOKEN123/report.pdf"
+        }
+      },
+      {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/octet-stream"
+        },
+        "body": 777
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 2
+      },
+      {
+        "type": "headerPresent",
+        "index": 0,
+        "path": "Authorization"
+      },
+      {
+        "type": "headerAbsent",
+        "index": 1,
+        "path": "Authorization"
+      },
+      {
+        "type": "headerAbsent",
+        "index": 1,
+        "path": "Cookie"
+      },
+      {
+        "type": "requestPath",
+        "index": 1,
+        "expected": "/999/rails/active_storage/disk/TOKEN123/report.pdf"
+      },
+      {
+        "type": "responseBody",
+        "path": "body",
+        "expected": "777"
+      },
+      {
+        "type": "noError"
+      }
+    ],
+    "tags": [
+      "downloads",
+      "security"
+    ]
+  },
+  {
+    "name": "UploadsDownload sends a cookie session's Cookie on hop 1 only",
+    "description": "Under cookie auth the session cookie authenticates hop 1, and the redirect's target gets none of it.",
+    "operation": "UploadsDownload",
+    "method": "GET",
+    "path": "/999/rails/active_storage/blobs/redirect/eyJfcmFpbHMi--abc/report.pdf",
+    "configOverrides": {
+      "auth": "cookie"
+    },
+    "requestBody": {
+      "url": "/999/rails/active_storage/blobs/redirect/eyJfcmFpbHMi--abc/report.pdf"
+    },
+    "mockResponses": [
+      {
+        "status": 302,
+        "headers": {
+          "Location": "/999/rails/active_storage/disk/TOKEN123/report.pdf"
+        }
+      },
+      {
+        "status": 200,
+        "body": 777
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 2
+      },
+      {
+        "type": "headerPresent",
+        "index": 0,
+        "path": "Cookie"
+      },
+      {
+        "type": "headerAbsent",
+        "index": 1,
+        "path": "Cookie"
+      },
+      {
+        "type": "noError"
+      }
+    ],
+    "tags": [
+      "downloads",
+      "security"
+    ]
+  },
+  {
+    "name": "UploadsDownload requests an absolute URL on the API's origin",
+    "description": "An export's download_url is absolute. Its origin is replaced by the base URL's; its path and query are kept.",
+    "operation": "UploadsDownload",
+    "method": "GET",
+    "path": "/999/rails/active_storage/blobs/redirect/eyJfcmFpbHMi--abc/report.pdf",
+    "requestBody": {
+      "url": "https://elsewhere.example/999/rails/active_storage/blobs/redirect/eyJfcmFpbHMi--abc/report.pdf?disposition=attachment"
+    },
+    "mockResponses": [
+      {
+        "status": 302,
+        "headers": {
+          "Location": "{{foreignOrigin}}/k"
+        }
+      },
+      {
+        "status": 200,
+        "body": 1
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 1
+      },
+      {
+        "type": "requestPath",
+        "index": 0,
+        "expected": "/999/rails/active_storage/blobs/redirect/eyJfcmFpbHMi--abc/report.pdf"
+      },
+      {
+        "type": "requestQueryParam",
+        "index": 0,
+        "path": "disposition",
+        "expected": "attachment"
+      },
+      {
+        "type": "foreignRequestCount",
+        "expected": 1
+      },
+      {
+        "type": "noError"
+      }
+    ],
+    "tags": [
+      "downloads"
+    ]
+  },
+  {
+    "name": "UploadsDownload returns hop 1's own 2xx as the file",
+    "description": "A URL that answers with the file itself (a user's default avatar) needs no second hop.",
+    "operation": "UploadsDownload",
+    "method": "GET",
+    "path": "/999/rails/active_storage/blobs/redirect/eyJfcmFpbHMi--abc/report.pdf",
+    "requestBody": {
+      "url": "/999/users/u1/avatar"
+    },
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": {
+          "Content-Type": "image/svg+xml"
+        },
+        "body": 8080
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 1
+      },
+      {
+        "type": "responseBody",
+        "path": "body",
+        "expected": "8080"
+      },
+      {
+        "type": "responseBody",
+        "path": "filename",
+        "expected": "avatar"
+      },
+      {
+        "type": "noError"
+      }
+    ],
+    "tags": [
+      "downloads"
+    ]
+  },
+  {
+    "name": "UploadsDownload treats a redirect to sign in as an auth error",
+    "description": "Fizzy answers a request it can't authenticate (a lapsed cookie session) by redirecting to /session/new. That is not the file, and is not fetched.",
+    "operation": "UploadsDownload",
+    "method": "GET",
+    "path": "/999/rails/active_storage/blobs/redirect/eyJfcmFpbHMi--abc/report.pdf",
+    "requestBody": {
+      "url": "/999/rails/active_storage/blobs/redirect/eyJfcmFpbHMi--abc/report.pdf"
+    },
+    "mockResponses": [
+      {
+        "status": 302,
+        "headers": {
+          "Location": "/session/new"
+        }
+      },
+      {
+        "status": 200,
+        "body": 5
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 1
+      },
+      {
+        "type": "errorCode",
+        "expected": "auth_required"
+      }
+    ],
+    "tags": [
+      "downloads",
+      "security"
+    ]
+  },
+  {
+    "name": "UploadsDownload resends hop 1 on 503",
+    "description": "Hop 1 resends network errors and 429, 502, 503 and 504 under the client's retry settings.",
+    "operation": "UploadsDownload",
+    "method": "GET",
+    "path": "/999/rails/active_storage/blobs/redirect/eyJfcmFpbHMi--abc/report.pdf",
+    "requestBody": {
+      "url": "/999/rails/active_storage/blobs/redirect/eyJfcmFpbHMi--abc/report.pdf"
+    },
+    "mockResponses": [
+      {
+        "status": 503,
+        "headers": {
+          "Retry-After": "0"
+        }
+      },
+      {
+        "status": 302,
+        "headers": {
+          "Location": "{{foreignOrigin}}/k"
+        }
+      },
+      {
+        "status": 200,
+        "body": 1
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 2
+      },
+      {
+        "type": "foreignRequestCount",
+        "expected": 1
+      },
+      {
+        "type": "responseBody",
+        "path": "body",
+        "expected": "1"
+      },
+      {
+        "type": "noError"
+      }
+    ],
+    "tags": [
+      "downloads",
+      "retry"
+    ]
+  },
+  {
+    "name": "UploadsDownload never resends hop 1 on 500",
+    "description": "A server error is not resent, and is not retryable.",
+    "operation": "UploadsDownload",
+    "method": "GET",
+    "path": "/999/rails/active_storage/blobs/redirect/eyJfcmFpbHMi--abc/report.pdf",
+    "requestBody": {
+      "url": "/999/rails/active_storage/blobs/redirect/eyJfcmFpbHMi--abc/report.pdf"
+    },
+    "mockResponses": [
+      {
+        "status": 500
+      },
+      {
+        "status": 302,
+        "headers": {
+          "Location": "{{foreignOrigin}}/k"
+        }
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 1
+      },
+      {
+        "type": "errorCode",
+        "expected": "api_error"
+      },
+      {
+        "type": "errorField",
+        "path": "httpStatus",
+        "expected": 500
+      },
+      {
+        "type": "errorField",
+        "path": "retryable",
+        "expected": false
+      }
+    ],
+    "tags": [
+      "downloads",
+      "retry"
+    ]
+  },
+  {
+    "name": "UploadsDownload refuses a redirect to a plain-HTTP URL off the API's origin",
+    "description": "The signed URL must be https, or plain http only where the client allows it for its base URL. Nothing is sent to it, and the error doesn't render it.",
+    "operation": "UploadsDownload",
+    "method": "GET",
+    "path": "/999/rails/active_storage/blobs/redirect/eyJfcmFpbHMi--abc/report.pdf",
+    "requestBody": {
+      "url": "/999/rails/active_storage/blobs/redirect/eyJfcmFpbHMi--abc/report.pdf"
+    },
+    "mockResponses": [
+      {
+        "status": 302,
+        "headers": {
+          "Location": "http://storage.example/k?X-Amz-Signature=SECRET123"
+        }
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 1
+      },
+      {
+        "type": "errorCode",
+        "expected": "api_error"
+      },
+      {
+        "type": "errorField",
+        "path": "httpStatus",
+        "expected": 302
+      },
+      {
+        "type": "errorMessageAbsent",
+        "expected": "SECRET123"
+      }
+    ],
+    "tags": [
+      "downloads",
+      "security"
+    ]
+  },
+  {
+    "name": "UploadsDownload does not follow a redirect from the redirect's target",
+    "description": "The signed URL is the one destination the API named. A redirect from it is an error, and is not followed.",
+    "operation": "UploadsDownload",
+    "method": "GET",
+    "path": "/999/rails/active_storage/blobs/redirect/eyJfcmFpbHMi--abc/report.pdf",
+    "requestBody": {
+      "url": "/999/rails/active_storage/blobs/redirect/eyJfcmFpbHMi--abc/report.pdf"
+    },
+    "mockResponses": [
+      {
+        "status": 302,
+        "headers": {
+          "Location": "{{foreignOrigin}}/k?X-Amz-Signature=SECRET123"
+        }
+      },
+      {
+        "status": 302,
+        "headers": {
+          "Location": "{{foreignOrigin}}/elsewhere"
+        }
+      },
+      {
+        "status": 200,
+        "body": 0
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 1
+      },
+      {
+        "type": "foreignRequestCount",
+        "expected": 1
+      },
+      {
+        "type": "errorCode",
+        "expected": "api_error"
+      },
+      {
+        "type": "errorField",
+        "path": "httpStatus",
+        "expected": 302
+      },
+      {
+        "type": "errorMessageAbsent",
+        "expected": "SECRET123"
+      }
+    ],
+    "tags": [
+      "downloads",
+      "security"
+    ]
+  },
+  {
+    "name": "UploadsDownload never resends the redirect's target, and never renders it",
+    "description": "Hop 2 is one GET. A refusal is 'download failed with status N', and names none of the signed URL.",
+    "operation": "UploadsDownload",
+    "method": "GET",
+    "path": "/999/rails/active_storage/blobs/redirect/eyJfcmFpbHMi--abc/report.pdf",
+    "requestBody": {
+      "url": "/999/rails/active_storage/blobs/redirect/eyJfcmFpbHMi--abc/report.pdf"
+    },
+    "mockResponses": [
+      {
+        "status": 302,
+        "headers": {
+          "Location": "{{foreignOrigin}}/k?X-Amz-Signature=SECRET123"
+        }
+      },
+      {
+        "status": 503
+      },
+      {
+        "status": 200,
+        "body": 9
+      }
+    ],
+    "assertions": [
+      {
+        "type": "foreignRequestCount",
+        "expected": 1
+      },
+      {
+        "type": "errorCode",
+        "expected": "api_error"
+      },
+      {
+        "type": "errorField",
+        "path": "httpStatus",
+        "expected": 503
+      },
+      {
+        "type": "errorMessage",
+        "expected": "download failed with status 503"
+      },
+      {
+        "type": "errorMessageAbsent",
+        "expected": "SECRET123"
+      }
+    ],
+    "tags": [
+      "downloads",
+      "retry",
+      "security"
+    ]
+  },
+  {
+    "name": "UploadsDownload fails a redirect's target that never answers as a retryable network error",
+    "description": "Hop 2 is bounded wherever no bytes move: a storage host that takes the GET and never answers fails once the stall bound passes (storageStallTimeoutMs here), as the SDK's network error, retryable, and is not resent.",
+    "operation": "UploadsDownload",
+    "method": "GET",
+    "path": "/999/rails/active_storage/blobs/redirect/eyJfcmFpbHMi--abc/report.pdf",
+    "configOverrides": {
+      "storageStallTimeoutMs": 500
+    },
+    "requestBody": {
+      "url": "/999/rails/active_storage/blobs/redirect/eyJfcmFpbHMi--abc/report.pdf"
+    },
+    "mockResponses": [
+      {
+        "status": 302,
+        "headers": {
+          "Location": "{{foreignOrigin}}/k?X-Amz-Signature=SECRET123"
+        }
+      },
+      {
+        "status": 200,
+        "body": 9,
+        "delay": 3000
+      }
+    ],
+    "assertions": [
+      {
+        "type": "foreignRequestCount",
+        "expected": 1
+      },
+      {
+        "type": "errorCode",
+        "expected": "network"
+      },
+      {
+        "type": "errorField",
+        "path": "retryable",
+        "expected": true
+      },
+      {
+        "type": "errorMessageAbsent",
+        "expected": "SECRET123"
+      }
+    ],
+    "tags": [
+      "downloads",
+      "retry"
+    ]
+  },
+  {
+    "name": "UploadsDownload refuses a URL that is neither a path nor absolute before any request",
+    "description": "A protocol-relative URL could name another host. It is a usage error, and nothing is sent.",
+    "operation": "UploadsDownload",
+    "method": "GET",
+    "path": "/999/rails/active_storage/blobs/redirect/eyJfcmFpbHMi--abc/report.pdf",
+    "requestBody": {
+      "url": "//evil.example/x"
+    },
+    "mockResponses": [
+      {
+        "status": 200,
+        "body": 0
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 0
+      },
+      {
+        "type": "errorCode",
+        "expected": "usage"
+      }
+    ],
+    "tags": [
+      "downloads",
+      "security"
+    ]
+  }
+]
