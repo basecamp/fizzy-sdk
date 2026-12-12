@@ -1375,7 +1375,9 @@ impl Client {
         // A 504 to a cache-only request is the cache saying it has nothing: a resend asks
         // the same cache the same question.
         let cache_miss = only_if_cached && status == StatusCode::GATEWAY_TIMEOUT;
-        let retryable = policy.retry_on.contains(&status.as_u16()) && !cache_miss;
+        let retryable = policy.retry_on.contains(&status.as_u16())
+            && !cache_miss
+            && !is_write_redirect(&operation.method, status);
         let retry_after = retry_after_asked(status, response.headers());
         let wait = match retry_after {
             Some(seconds) if seconds > 0 => Some(Duration::from_secs(seconds)),
@@ -1671,7 +1673,8 @@ impl Client {
     /// the transport adds of its own — somewhere they were never meant to go. A default
     /// executor's request to a localhost URL off the base origin, which
     /// [`Client::execute_default`] lets through for a loopback test server, may also hop
-    /// within that URL's own origin, where its credentials have already gone.
+    /// within that URL's own origin, where its credentials have already gone, and only
+    /// there: not to another loopback port, and not on to the base origin.
     ///
     /// A write's redirect is never followed, on any origin (basecamp-sdk SPEC §13 "Redirect
     /// Handling"): after the refusals above, the 3xx answering anything but a GET or HEAD is
@@ -1694,6 +1697,18 @@ impl Client {
         mut request: Request<Bytes>,
     ) -> Result<(Url, HttpResponse<Body>, bool, bool), Error> {
         let mut hops = 0;
+        // The one origin every hop must stay on, fixed before the first: the base origin,
+        // or, for a default executor's request handed on a loopback URL off it, that URL's
+        // own origin. A loopback chain never reaches the base origin either, where it would
+        // pick up credentials the loopback server never saw.
+        let origin = if operation.as_given
+            && is_localhost(&url)
+            && !is_same_origin(&url, &self.shared.base_url)
+        {
+            url.clone()
+        } else {
+            self.shared.base_url.clone()
+        };
         // A default executor's body: a file or stream goes out through `send_stream`, opened
         // afresh for each request that carries it, a redirect that keeps the body included.
         let mut upload = operation.upload.as_ref();
@@ -1735,9 +1750,7 @@ impl Client {
                             operation.id
                         )));
                     }
-                    let loopback =
-                        operation.as_given && is_localhost(&url) && is_same_origin(&next, &url);
-                    if !is_same_origin(&next, &self.shared.base_url) && !loopback {
+                    if !is_same_origin(&next, &origin) {
                         return Err(Error::usage(format!(
                             "{} redirected off the Fizzy origin to {}",
                             operation.id,
@@ -2227,6 +2240,15 @@ fn shipped_http_client(_timeout: Duration) -> Result<Arc<dyn HttpClient>, Error>
     Err(Error::usage(
         "no HTTP client: supply one with ClientBuilder::http_client, or enable the reqwest feature",
     ))
+}
+
+/// A 3xx (not a 304) answering anything but a GET or HEAD: a write's redirect, which is its
+/// answer (basecamp-sdk SPEC §13 "Redirect Handling") and so final. Resent to the same URL it
+/// would draw the same 3xx, so a retry policy that lists the status never resends it.
+fn is_write_redirect(method: &Method, status: StatusCode) -> bool {
+    status.is_redirection()
+        && status != StatusCode::NOT_MODIFIED
+        && !matches!(*method, Method::GET | Method::HEAD)
 }
 
 /// Where a redirect points, when the answer is one and says where. A 3xx without a
@@ -2920,6 +2942,48 @@ mod tests {
             ErrorCode::Usage
         );
         assert_eq!(http.sent().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_default_executors_loopback_chain_cannot_leave_its_starting_origin() {
+        // Handed a loopback URL, the executor may hop within that origin, and only there:
+        // its first hop stays on loopback, and its second, to the base origin, is refused
+        // although the base origin is where the client's own requests go.
+        let http = Canned::new(|request| match request.uri().path() {
+            "/999/boards/1" => redirect_with(302, "/999/boards/2", "req-1"),
+            "/999/boards/2" => redirect_with(302, "https://fizzy.test/999/boards/3", "req-2"),
+            _ => answer(200, "{}"),
+        });
+        let executor = client_over(http.clone()).default_executor().unwrap();
+        let request = ExecutorRequest::new(
+            OperationInfo {
+                service: "Boards".into(),
+                operation: "GetBoard".into(),
+                resource_type: "board".into(),
+                is_mutation: false,
+                resource_id: None,
+            },
+            Method::GET,
+            Url::parse("http://127.0.0.1:4000/999/boards/1").unwrap(),
+        );
+
+        let crate::ExecutorError::Other(cause) = executor.execute(request).await.unwrap_err()
+        else {
+            panic!("expected the SDK's own error");
+        };
+
+        assert_eq!(
+            cause.downcast_ref::<Error>().unwrap().code(),
+            ErrorCode::Usage
+        );
+        let sent: Vec<String> = http.sent().into_iter().map(|(_, uri, _)| uri).collect();
+        assert_eq!(
+            sent,
+            [
+                "http://127.0.0.1:4000/999/boards/1",
+                "http://127.0.0.1:4000/999/boards/2"
+            ]
+        );
     }
 
     #[test]
