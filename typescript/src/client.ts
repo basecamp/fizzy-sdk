@@ -73,6 +73,7 @@ import { StepsService } from "./generated/services/steps.js";
 import { TagsService } from "./generated/services/tags.js";
 // The generated UploadsService plus the hand-written one-call upload composite.
 import { UploadsService, STORAGE_HOP, type StorageHopSettings } from "./services/uploads-extensions.js";
+import type { DownloadHopSettings } from "./services/download.js";
 import { UsersService } from "./generated/services/users.js";
 import { WebhooksService } from "./generated/services/webhooks.js";
 import { MiscellaneousService } from "./generated/services/miscellaneous.js";
@@ -371,6 +372,10 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
   const hooksMiddleware = hooks ? createHooksMiddleware(hooks, executor !== undefined) : undefined;
   let client: RawClient;
   let fetchPage: (url: string, requestOptions?: RequestOptions, operation?: OperationInfo) => Promise<Response>;
+  // What uploads.download's hop 1 needs (services/download.ts): the executor,
+  // or the auth strategy and transport, and never this stack's middleware,
+  // ETag store or redirect handling.
+  let downloadHop: DownloadHopSettings;
 
   // Caller headers and configure go only to requests on this origin (a
   // client.use() middleware may move a request elsewhere; applyRequestOptions).
@@ -393,6 +398,7 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
     unboxFalsyRejections(client);
     tallySettledGets(client);
     markExecutorClient(client);
+    downloadHop = { baseUrl, requestTimeoutMs, hooks, executor };
     client.use(createDescribeMiddleware(userAgent, apiOrigin));
     if (hooksMiddleware) client.use(hooksMiddleware);
 
@@ -463,6 +469,13 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
       }
     };
     const sendWithOptions = (request: Request): Promise<Response> => sendThroughStore(request, requestOptionsFor(request));
+    downloadHop = {
+      baseUrl,
+      requestTimeoutMs,
+      hooks,
+      authenticate: (headers) => authenticate(authStrategy, headers, credentialNames),
+      transport,
+    };
     client = createClient<WirePaths>({ baseUrl, fetch: sendWithOptions, pathSerializer: pathSerializerFor(baseUrl) });
     tallySettledGets(client);
     if (store) markRawCallerHeaders(client);
@@ -582,6 +595,7 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
     userAgent,
     enableRetry,
     allowsPlainHttp: (url) => permitsCleartext(url, developmentHosts),
+    download: downloadHop,
   };
   Object.defineProperty(enhancedClient, STORAGE_HOP, { value: storageHop, writable: false, enumerable: false });
 

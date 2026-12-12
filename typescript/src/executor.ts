@@ -239,6 +239,29 @@ export function usesExecutor(client: object): boolean {
   return executorClients.has(client);
 }
 
+/**
+ * Marks an {@link ExecutorRequest} as a download's hop 1 (services/download.ts,
+ * README "Downloads"). An enumerable symbol property, so a wrapper that
+ * passes on `{ ...request }` keeps it. {@link defaultExecutor} sends such a
+ * request as the SDK's own stack sends hop 1: following no redirect (its
+ * target is hop 2, which the SDK fetches without credentials), with no cache
+ * directive, and bounded by its timeout only until a 2xx's headers have come.
+ */
+export const DOWNLOAD_HOP: unique symbol = Symbol.for("@37signals/fizzy.downloadHop");
+
+/** Whether `request` is a download's hop 1 (see {@link DOWNLOAD_HOP}). */
+export function isDownloadHop(request: ExecutorRequest): boolean {
+  return (request as unknown as Record<symbol, unknown>)[DOWNLOAD_HOP] === true;
+}
+
+/** A timeout signal that can be called off, and that keeps no process alive. */
+function clearableTimeout(ms: number): { signal: AbortSignal; clear: () => void } {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(new DOMException("The operation timed out.", "TimeoutError")), ms);
+  (timer as { unref?: () => void }).unref?.();
+  return { signal: controller.signal, clear: () => clearTimeout(timer) };
+}
+
 // =============================================================================
 // The default executor
 // =============================================================================
@@ -460,7 +483,11 @@ export function defaultExecutor(options: DefaultExecutorOptions = {}): RequestEx
     const maxAttempts = enableRetry ? declared.maxAttempts : 1;
     const body = request.body;
     const skipAuth = request.skipAuth === true;
-    const timeout = AbortSignal.timeout(requestTimeoutMs);
+    // A download's hop 1 is bounded until its answer's headers have come: a
+    // 2xx's body is the file, the caller's to read for as long as it takes.
+    const downloadHop = isDownloadHop(request);
+    const deadline = downloadHop ? clearableTimeout(requestTimeoutMs) : undefined;
+    const timeout = deadline?.signal ?? AbortSignal.timeout(requestTimeoutMs);
     // Every call has a signal now (a raw call's comes from its native
     // Request), so this runs on every send. AbortSignal.any where the runtime
     // has it: it holds the caller's signal weakly, where a listener would stay
@@ -496,7 +523,7 @@ export function defaultExecutor(options: DefaultExecutorOptions = {}): RequestEx
         // only-if-cached is then cache_miss. A Cache-Control the request
         // carries wins (basecamp-sdk SPEC §13 "No SDK store").
         const policyDirective = directive(policyOf(request.requestOptions));
-        if (policyDirective && request.method.toUpperCase() === "GET" && !request.headers.has("Cache-Control")) {
+        if (!downloadHop && policyDirective && request.method.toUpperCase() === "GET" && !request.headers.has("Cache-Control")) {
           headers.set("Cache-Control", policyDirective);
         }
         opened = body ? openBody(body) : undefined;
@@ -506,6 +533,8 @@ export function defaultExecutor(options: DefaultExecutorOptions = {}): RequestEx
           body: opened?.init ?? null,
           signal,
           ...(opened?.stream ? { duplex: "half" } : {}),
+          // A download's hop 1 follows no redirect: the SDK reads its target.
+          ...(downloadHop ? { redirect: "manual" } : {}),
         } as RequestInit);
         bindRequestOptions(built, request.requestOptions);
       } catch (error) {
@@ -518,7 +547,9 @@ export function defaultExecutor(options: DefaultExecutorOptions = {}): RequestEx
       // the app's own, as from the auth strategy. The response is marked from
       // the headers the last hop sent.
       let sent = built.headers;
-      const answered = await fetchOnOrigin(apiOrigin, built, transport as typeof fetch, (hop) => {
+      // A download's hop 1 goes to the transport once, as built: its redirect
+      // is the SDK's to read, never followed here, on the origin or off it.
+      const answered = downloadHop ? await transport(built) : await fetchOnOrigin(apiOrigin, built, transport as typeof fetch, (hop) => {
         try {
           const configured = applyConfigure(hop, requestOptionsFor(hop));
           sent = configured.headers;
@@ -540,6 +571,7 @@ export function defaultExecutor(options: DefaultExecutorOptions = {}): RequestEx
           isOnlyIfCachedMiss(response) ||
           tries >= maxAttempts - 1
         ) {
+          deadline?.clear();
           return response;
         }
         const delay = retryDelay(response, declared, tries);
@@ -549,6 +581,7 @@ export function defaultExecutor(options: DefaultExecutorOptions = {}): RequestEx
         await sleepUnlessAborted(delay, signal);
       }
     } catch (error) {
+      deadline?.clear();
       // What the app's own code threw while preparing an attempt (its auth
       // strategy, its configure) is the app's, and leaves as thrown; a client
       // reads it as any executor's throw.
