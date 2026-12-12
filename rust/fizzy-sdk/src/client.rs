@@ -1430,7 +1430,7 @@ impl Client {
         // the same cache the same question.
         let cache_miss = only_if_cached && status == StatusCode::GATEWAY_TIMEOUT;
         let retryable = policy.retry_on.contains(&status.as_u16()) && !cache_miss;
-        let retry_after = retry_after_asked(status, response.headers());
+        let retry_after = retry_after_for(operation, status, response.headers());
         let wait = match retry_after {
             Some(seconds) if seconds > 0 => Some(Duration::from_secs(seconds)),
             _ => None,
@@ -2505,6 +2505,17 @@ fn retry_after_asked(status: StatusCode, headers: &HeaderMap) -> Option<u64> {
         retry_after_seconds(headers)
     } else {
         None
+    }
+}
+
+/// The wait an attempt's answer asks for: a download's hop 1 reads it on every status it is
+/// resent on, as it does with no executor (`crate::download`); any other request on 429 and
+/// 503 alone.
+fn retry_after_for(operation: &Operation, status: StatusCode, headers: &HeaderMap) -> Option<u64> {
+    if operation.download_hop {
+        crate::download::resent_retry_after(status, headers)
+    } else {
+        retry_after_asked(status, headers)
     }
 }
 

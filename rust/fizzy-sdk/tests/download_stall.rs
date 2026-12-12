@@ -168,6 +168,41 @@ async fn dropping_the_body_mid_read_hangs_up() {
         .unwrap();
 }
 
+/// A read that stalls ends the transfer there: the connection is let go though the caller still
+/// holds the result, not kept open behind a body that answers only EOF from then on.
+#[tokio::test]
+async fn a_stalled_read_hangs_up_while_the_result_is_still_held() {
+    let (closed_tx, closed_rx) = oneshot::channel::<()>();
+    let closed_tx = Arc::new(Mutex::new(Some(closed_tx)));
+    let (url, _) = storage(move |mut socket| {
+        let closed_tx = closed_tx.clone();
+        async move {
+            socket.write_all(PARTIAL).await.unwrap();
+            let mut buffer = [0u8; 64];
+            // Read until the client hangs up.
+            while socket.read(&mut buffer).await.unwrap_or(0) > 0 {}
+            if let Some(closed) = closed_tx.lock().unwrap().take() {
+                let _ = closed.send(());
+            }
+        }
+    })
+    .await;
+    let server = api(&url).await;
+    let mut file = start(&server).await.unwrap();
+    assert_eq!(&file.body.chunk().await.unwrap().unwrap()[..], b"partial");
+    let error = tokio::time::timeout(Duration::from_secs(5), file.body.chunk())
+        .await
+        .expect("the stalled read hung")
+        .unwrap_err();
+    assert_stalled(&error, "reading the file from the storage service");
+    tokio::time::timeout(Duration::from_secs(5), closed_rx)
+        .await
+        .expect("the storage connection stayed open after the stall ended the transfer")
+        .unwrap();
+    assert!(file.body.chunk().await.unwrap().is_none());
+    drop(file);
+}
+
 /// A read the caller gives up on (dropped by a timeout or a `select!`) stops the stall clock:
 /// a pause past the bound before the next read costs nothing, so a read that gets its bytes
 /// soon after it starts succeeds.

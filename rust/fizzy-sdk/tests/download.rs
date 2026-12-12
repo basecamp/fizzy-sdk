@@ -624,6 +624,53 @@ async fn the_default_executor_sends_hop_1_with_the_credential_and_answers_its_re
     assert!(sent[1].headers.get("authorization").is_none());
 }
 
+/// The default executor resends hop 1 as the direct path does: the `Retry-After` read on every
+/// resent status (429/502/503/504), not on 429 and 503 alone.
+fn default_executor_over(server: &MockServer, stack: ClientBuilder) -> ClientBuilder {
+    let stack = stack.build().unwrap().default_executor().unwrap();
+    Client::builder(Config::default().with_base_url(server.uri())).executor(stack)
+}
+
+#[tokio::test]
+async fn the_default_executor_waits_hop_1s_retry_after_on_a_502() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path(BLOB))
+        .respond_with(ResponseTemplate::new(502).insert_header("Retry-After", "1"))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    redirect_then(&server, SIGNED).await;
+    storage_answers(&server, ResponseTemplate::new(200).set_body_string("ok")).await;
+    let started = std::time::Instant::now();
+    let (body, _) = download(default_executor_over(&server, builder(&server)), BLOB)
+        .await
+        .unwrap();
+    assert_eq!(body, "ok");
+    assert_eq!(requests(&server, BLOB).await, 2);
+    // The backoff is 20 ms: only the server's wait takes this long.
+    assert!(
+        started.elapsed() >= Duration::from_millis(900),
+        "resent after {:?}, not the second Retry-After asked",
+        started.elapsed()
+    );
+}
+
+#[tokio::test]
+async fn the_default_executor_hands_back_hop_1s_504_asking_past_max_retry_after() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path(BLOB))
+        .respond_with(ResponseTemplate::new(504).insert_header("Retry-After", "2"))
+        .mount(&server)
+        .await;
+    let stack = builder(&server).max_retry_after(Duration::from_secs(1));
+    let error = fails(default_executor_over(&server, stack), BLOB).await;
+    assert_eq!(error.http_status(), Some(504), "{error:?}");
+    assert_eq!(requests(&server, BLOB).await, 1);
+}
+
 #[tokio::test]
 async fn the_default_executor_treats_an_unparsable_location_as_final() {
     let server = MockServer::start().await;

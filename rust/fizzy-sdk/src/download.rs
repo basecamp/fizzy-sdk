@@ -377,11 +377,7 @@ async fn hop1(client: &Client, target: &Url) -> Result<Answer, Error> {
                 let prefix = diagnostic(body, deadline).await;
                 let error = status_error(status, &parts.headers, &prefix);
                 let resent = RESENT.contains(&status.as_u16());
-                let retry_after = if resent {
-                    retry_after_seconds(&parts.headers)
-                } else {
-                    None
-                };
+                let retry_after = resent_retry_after(status, &parts.headers);
                 let wait = retry_after
                     .filter(|seconds| *seconds > 0)
                     .map(Duration::from_secs);
@@ -406,6 +402,16 @@ async fn hop1(client: &Client, target: &Url) -> Result<Answer, Error> {
         client.wait(wait.unwrap_or(delay)).await;
         delay = client.next_delay(delay);
         attempt += 1;
+    }
+}
+
+/// The wait hop 1's answer asks for, on every status it is resent on (429/502/503/504): read
+/// here and by the default executor's loop for a download's hop 1, so the two resend alike.
+pub(crate) fn resent_retry_after(status: StatusCode, headers: &HeaderMap) -> Option<u64> {
+    if RESENT.contains(&status.as_u16()) {
+        retry_after_seconds(headers)
+    } else {
+        None
     }
 }
 
@@ -673,10 +679,18 @@ impl Stalling {
         }
     }
 
-    /// A byte came, or the body is over: the clock starts again from nothing.
+    /// A byte came: the clock starts again from nothing.
     fn reset(&mut self) {
         self.timer = None;
         self.waited = Duration::ZERO;
+    }
+
+    /// The body is over, ended by the server, a failure or the stall bound: the response
+    /// stream goes with it, so a caller still holding the result holds no connection.
+    fn finish(&mut self) {
+        self.done = true;
+        self.reset();
+        self.inner = Box::pin(futures_util::stream::empty());
     }
 }
 
@@ -704,8 +718,7 @@ impl Stream for Stalling {
                     return Poll::Ready(Some(Ok(chunk)));
                 }
                 Poll::Ready(Some(Err(error))) => {
-                    this.done = true;
-                    this.reset();
+                    this.finish();
                     return Poll::Ready(Some(Err(hop2_failed(
                         &error,
                         &this.origin,
@@ -713,8 +726,7 @@ impl Stream for Stalling {
                     ))));
                 }
                 Poll::Ready(None) => {
-                    this.done = true;
-                    this.reset();
+                    this.finish();
                     return Poll::Ready(None);
                 }
                 Poll::Pending => break,
@@ -729,8 +741,7 @@ impl Stream for Stalling {
         });
         match timer.as_mut().poll(cx) {
             Poll::Ready(()) => {
-                this.done = true;
-                this.reset();
+                this.finish();
                 Poll::Ready(Some(Err(stalled(
                     &this.origin,
                     Phase::Receiving,
