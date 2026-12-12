@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -237,6 +238,45 @@ func TestDefaultExecutor_LoopbackRedirectStaysOnItsOrigin(t *testing.T) {
 				t.Fatalf("API saw %d, the other port %d; want 1 and 0", hits, other.count())
 			}
 		})
+	}
+}
+
+// A request that started on loopback stays on its loopback origin for the
+// whole chain: a hop on it is followed, but a further hop to the API origin
+// (here another loopback server, the client's base) is refused, and nothing
+// reaches it.
+func TestDefaultExecutor_LoopbackChainCannotLeaveItsOrigin(t *testing.T) {
+	var baseHits atomic.Int32
+	base := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		baseHits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, "{}")
+	}))
+	defer base.Close()
+	var startHits atomic.Int32
+	start := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		startHits.Add(1)
+		switch r.URL.Path {
+		case "/start":
+			w.Header().Set("Location", "/next")
+		default:
+			w.Header().Set("Location", base.URL+"/999/boards/1")
+		}
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer start.Close()
+
+	d := NewDefaultExecutor(&Config{BaseURL: base.URL}, &StaticTokenProvider{Token: "t"})
+	resp, err := d.Execute(context.Background(), &ExecutorRequest{Method: http.MethodGet, URL: mustParseURL(t, start.URL+"/start"), Header: http.Header{}, Idempotent: true})
+	if resp != nil {
+		_ = resp.Body.Close()
+	}
+	var apiErr *Error
+	if !errors.As(err, &apiErr) || apiErr.Code != CodeUsage {
+		t.Fatalf("err = %#v, want the usage refusal of the hop to the API origin", err)
+	}
+	if startHits.Load() != 2 || baseHits.Load() != 0 {
+		t.Fatalf("the loopback origin saw %d, the API origin %d; want 2 and 0", startHits.Load(), baseHits.Load())
 	}
 }
 
