@@ -253,9 +253,10 @@ func NewClient(cfg *Config, tokenProvider TokenProvider, opts ...ClientOption) *
 //     stripped: net/http copies every header of the first request onto the
 //     hop, so whatever the AuthStrategy set — a header no deny-list names
 //     included — would go with it. Fizzy's API never redirects off its origin.
-//     One latitude, loopback's alone: a request the default executor sent to
-//     a loopback URL off the base origin (its local-development exemption)
-//     may hop on that same loopback origin, where its credential already went.
+//     A request that started on a loopback URL (the default executor's
+//     local-development exemption) is held to that loopback origin instead:
+//     each hop must stay on it, so a loopback chain can never hop onward to
+//     the API origin or anywhere else.
 //   - A hop to a URL carrying userinfo is refused: net/http would turn it into
 //     a Basic Authorization header.
 //   - A write is never followed, on any origin: its 3xx is its answer, mapped
@@ -271,8 +272,11 @@ func NewClient(cfg *Config, tokenProvider TokenProvider, opts ...ClientOption) *
 // limit, so a foreign hop is never the retryable limit error.
 func (c *Client) checkRedirect(req *http.Request, via []*http.Request) error {
 	target, first := req.URL.String(), via[0].URL.String()
-	onOrigin := isSameOrigin(target, c.cfg.BaseURL) || isLocalhost(first) && isSameOrigin(target, first)
-	if !onOrigin {
+	origin := c.cfg.BaseURL
+	if isLocalhost(first) {
+		origin = first
+	}
+	if !isSameOrigin(target, origin) {
 		return &crossOriginRedirectError{origin: describeOrigin(target)}
 	}
 	if req.URL.User != nil {
