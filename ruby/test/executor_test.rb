@@ -759,7 +759,10 @@ class FizzyExecutorTest < Minitest::Test
     report = Fizzy::ExecutorConformance.run(default_executor)
 
     assert report.passed?, report.to_s
-    assert_equal Fizzy::ExecutorConformance::CASES, report.results.map(&:name)
+    assert_equal %w[
+      sends-as-given statuses-pass-through non-idempotent-once write-redirect-not-followed cache-miss revalidation
+      error-keeps-stored redirected-read-whole streaming-body cancellation errors-pass-through not-modified
+    ], report.results.map(&:name)
   end
 
   def test_unknown_conformance_cases_are_refused
@@ -1555,5 +1558,360 @@ class FizzyExecutorTest < Minitest::Test
         assert_requested(verb, "#{BASE}#{path}", times: times)
       end
     end
+  end
+
+  # --- write-redirect-not-followed, error-keeps-stored, redirected-read-whole -
+
+  # Sends a request over Net::HTTP, which follows no redirect, as given: the
+  # wire under StoringExecutor, independent of the SDK's own stack.
+  class NetHttpExecutor
+    def call(request)
+      uri = URI(request.url)
+      wire = Net::HTTPGenericRequest.new(request.method, !request.body.nil?, true, uri.request_uri)
+      request.headers.each { |name, value| wire[name] = value }
+      wire.body = request.body.data if request.body
+      response = Net::HTTP.start(uri.host, uri.port) { |http| http.request(wire) }
+      Fizzy::ExecutorResponse.new(status: response.code.to_i, headers: response.to_hash.transform_values(&:first),
+        body: response.body.to_s, url: request.url)
+    end
+  end
+
+  # Follows every redirect its inner executor returns, writes included, with
+  # the same method, headers and body: what a transport that hands back every
+  # hop does to a PUT.
+  class FollowsRedirects
+    def initialize(inner)
+      @inner = inner
+    end
+
+    def call(request)
+      response = @inner.call(request)
+      hops = 0
+      while response.status.between?(300, 399) && hops < 5 && (location = location_of(response))
+        hops += 1
+        request = request.with(url: URI.join(request.url, location).to_s)
+        response = @inner.call(request)
+      end
+      response
+    end
+
+    private
+
+    def location_of(response)
+      response.headers&.find { |name, _| name.to_s.casecmp?("Location") }&.last
+    end
+  end
+
+  # An app executor with a store of its own, over Net::HTTP. A GET carrying
+  # only-if-cached is answered from the store or misses; one carrying
+  # no-cache goes to the origin; any other GET is answered from the store
+  # when it holds the URL. What it stores is its mode's:
+  # - :keeps_what_the_origin_sent keeps a 2xx or 3xx as sent; a 5xx leaves
+  #   the entry alone;
+  # - :stores_every_status (wrong) keeps whatever came back, a 5xx included;
+  # - :drops_on_error (wrong) removes the entry on anything but a 2xx or 3xx;
+  # - :keeps_redirects_as_200 (wrong) keeps a 3xx as a 200 with its empty body.
+  class StoringExecutor
+    def initialize(mode)
+      @mode = mode
+      @wire = NetHttpExecutor.new
+      @store = {}
+      @answered = []
+      @mutex = Mutex.new
+    end
+
+    # How many requests for path the store answered.
+    def store_answers(path)
+      @mutex.synchronize { @answered.count(path) }
+    end
+
+    def call(request)
+      directives = request.header("Cache-Control").to_s.split(",").map { |directive| directive.strip.downcase }
+      get = request.method == "GET"
+      hit = get && !directives.include?("no-cache") ? @mutex.synchronize { @store[request.url] } : nil
+      if hit
+        @mutex.synchronize { @answered << URI(request.url).path }
+        hit
+      elsif get && directives.include?("only-if-cached")
+        raise Fizzy::Executor::CacheMiss
+      else
+        @wire.call(request).tap { |response| @mutex.synchronize { keep(request.url, response) } if get }
+      end
+    end
+
+    private
+
+    def keep(url, response)
+      kept = response.status.between?(200, 399)
+      case @mode
+      when :keeps_what_the_origin_sent
+        @store[url] = response if kept
+      when :stores_every_status
+        @store[url] = response
+      when :drops_on_error
+        kept ? @store[url] = response : @store.delete(url)
+      when :keeps_redirects_as_200
+        @store[url] = response.status.between?(300, 399) ? response.with(status: 200) : response if kept
+      end
+    end
+  end
+
+  NEW_STORE_CASES = %w[write-redirect-not-followed error-keeps-stored redirected-read-whole].freeze
+  STORED_PATH = "/1/boards/#{Fizzy::ExecutorConformance::STORED_ID}".freeze
+  REDIRECTED_PATH = "/1/boards/#{Fizzy::ExecutorConformance::REDIRECTED_ID}".freeze
+
+  def test_an_executor_that_follows_a_writes_redirect_fails_write_redirect_not_followed
+    executor = FollowsRedirects.new(default_executor)
+    report = Fizzy::ExecutorConformance.run(executor, cases: %w[write-redirect-not-followed])
+    message = report["write-redirect-not-followed"].message.to_s
+
+    assert_match(/PUT answered 302 was followed: 1 request\(s\) reached its Location/, message)
+    assert_match(/POST answered 307 was followed: 1 request\(s\) reached its Location/, message)
+    assert_match(/client: the update's 302 was followed: 1 request\(s\) reached its Location/, message)
+  end
+
+  def test_an_executor_raising_the_sdks_api_error_for_a_writes_redirect_passes_write_redirect_not_followed
+    inner = default_executor
+    raising = lambda do |request|
+      inner.call(request).tap do |response|
+        if request.method != "GET" && response.status.between?(300, 399)
+          raise Fizzy::APIError.from_status(response.status, "Redirect (HTTP #{response.status}) not followed")
+        end
+      end
+    end
+    report = Fizzy::ExecutorConformance.run(raising, cases: %w[write-redirect-not-followed])
+
+    assert report.passed?, report.to_s
+  end
+
+  def test_an_executor_raising_another_error_for_a_writes_redirect_fails_write_redirect_not_followed
+    inner = default_executor
+    raising = lambda do |request|
+      inner.call(request).tap do |response|
+        raise IOError, "redirected" if request.method != "GET" && response.status.between?(300, 399)
+      end
+    end
+    report = Fizzy::ExecutorConformance.run(raising, cases: %w[write-redirect-not-followed])
+
+    assert_match(/PUT answered 302: executor raised IOError: redirected instead of returning the 302/,
+      report["write-redirect-not-followed"].message.to_s)
+    assert_match(/client: a board update answered 302 surfaced as IOError: redirected, not api_error 302/,
+      report["write-redirect-not-followed"].message.to_s)
+  end
+
+  # A storing executor passes the cache cases from its store, not by missing:
+  # the cache-only reads before and after each 5xx, and reads 2 and 3 of the
+  # redirected read, are answered from it.
+  def test_a_storing_executor_passes_from_its_store
+    executor = StoringExecutor.new(:keeps_what_the_origin_sent)
+    report = Fizzy::ExecutorConformance.run(executor, cases: NEW_STORE_CASES)
+
+    assert report.passed?, report.to_s
+    assert_equal 3, executor.store_answers(STORED_PATH), "the cache-only reads before and after each 5xx came from the store"
+    assert_equal 2, executor.store_answers(REDIRECTED_PATH), "reads 2 and 3 were the stored 302"
+  end
+
+  def test_an_executor_that_stores_a_5xx_fails_error_keeps_stored
+    report = Fizzy::ExecutorConformance.run(StoringExecutor.new(:stores_every_status), cases: %w[error-keeps-stored])
+
+    assert_equal [
+      "503: the cache-only read after it surfaced api_error (HTTP 503): the 503 replaced the stored copy",
+      "500: the cache-only read after it surfaced api_error (HTTP 500): the 500 replaced the stored copy"
+    ].join("; "), report["error-keeps-stored"].message
+  end
+
+  def test_an_executor_that_drops_its_entry_on_a_5xx_fails_error_keeps_stored
+    report = Fizzy::ExecutorConformance.run(StoringExecutor.new(:drops_on_error), cases: %w[error-keeps-stored])
+
+    assert_equal [
+      "503: the cache-only read after it missed: the 503 removed the stored copy, which a 5xx leaves alone",
+      "500: the cache-only read after it missed: the 500 removed the stored copy, which a 5xx leaves alone"
+    ].join("; "), report["error-keeps-stored"].message
+  end
+
+  # Keeps the stored copy through each 5xx but answers a cache-only read
+  # with it re-encoded: the same board, not the bytes the server sent.
+  def test_an_executor_that_reencodes_its_stored_copy_fails_error_keeps_stored
+    storing = StoringExecutor.new(:keeps_what_the_origin_sent)
+    reencoding = lambda do |request|
+      storing.call(request).then do |response|
+        Fizzy::Http.only_if_cached?(request.header("Cache-Control")) \
+          ? response.with(body: JSON.generate(JSON.parse(response.body))) \
+          : response
+      end
+    end
+    report = Fizzy::ExecutorConformance.run(reencoding, cases: %w[error-keeps-stored])
+    stored = Fizzy::ExecutorConformance::STORED_BODY
+    reencoded = JSON.generate(JSON.parse(stored))
+    what = "Stored with body #{reencoded[0, 80].inspect} (#{reencoded.bytesize} bytes), " \
+      "not the #{stored.bytesize} bytes the server sent"
+
+    assert_equal [
+      "the cache-only read after the first read came back as #{what}",
+      "503: the cache-only read after it came back as #{what}, not the stored copy",
+      "500: the cache-only read after it came back as #{what}, not the stored copy"
+    ].join("; "), report["error-keeps-stored"].message
+  end
+
+  def test_an_executor_that_rewrites_the_reads_redirect_fails_redirected_read_whole
+    inner = default_executor
+    signed = Fizzy::ExecutorConformance::REDIRECTED_SIGNED_PATH
+    [
+      [ 302, ->(_origin) { "/elsewhere#{signed}" } ],
+      [ 302, ->(_origin) { Fizzy::ExecutorConformance::REDIRECTED_TARGET_PATH } ],
+      [ 302, ->(origin) { origin.sub("http://", "http://user@") + signed } ],
+      [ 307, ->(_origin) { signed } ]
+    ]
+      .each do |status, location_for|
+        sent = nil
+        rewriting = lambda do |request|
+          inner.call(request).then do |response|
+            sent = location_for.call(request.url[%r{\Ahttp://[^/]+}])
+            response.status == 302 ? response.with(status: status, headers: { "Location" => sent }) : response
+          end
+        end
+        report = Fizzy::ExecutorConformance.run(rewriting, cases: %w[redirected-read-whole])
+
+        assert_equal (1..3).map { |read|
+          "read #{read}: returned #{status} with Location #{sent}, not the redirect the server sent"
+        }.join("; "), report["redirected-read-whole"].message
+      end
+  end
+
+  def test_a_redirect_with_no_body_reads_as_empty
+    inner = default_executor
+    bodiless = ->(request) { inner.call(request).then { |r| r.status.between?(300, 399) ? r.with(body: nil) : r } }
+    report = Fizzy::ExecutorConformance.run(bodiless, cases: %w[write-redirect-not-followed redirected-read-whole])
+
+    assert report.passed?, report.to_s
+  end
+
+  # An executor that follows a read's redirect (rule 4 lets it) passes, with
+  # the target's body on every read.
+  def test_an_executor_that_follows_the_reads_redirect_passes_redirected_read_whole
+    report = Fizzy::ExecutorConformance.run(FollowsRedirects.new(default_executor), cases: %w[redirected-read-whole])
+
+    assert report.passed?, report.to_s
+  end
+
+  def test_redirected_read_whole_executes_the_sdks_own_board_read
+    seen = []
+    inner = default_executor
+    recording = ->(request) { seen << request; inner.call(request) }
+    report = Fizzy::ExecutorConformance.run(recording, cases: %w[redirected-read-whole])
+
+    assert report.passed?, report.to_s
+    assert_equal 3, seen.size
+    read = seen.first
+    assert_equal "GetBoard", read.operation_id
+    assert_equal "GET", read.method
+    assert_equal REDIRECTED_PATH, URI(read.url).path
+    assert read.idempotent
+    assert_nil read.header("Cache-Control")
+  end
+
+  def test_an_executor_that_keeps_a_redirect_as_an_empty_200_fails_redirected_read_whole
+    report = Fizzy::ExecutorConformance.run(StoringExecutor.new(:keeps_redirects_as_200), cases: %w[redirected-read-whole])
+
+    assert_equal [
+      "read 2: returned 200 with 0 bytes that are not the target; " \
+      "a redirect's empty body kept as a 200 is handed to the caller as the answer",
+      "read 3: returned 200 with 0 bytes that are not the target; " \
+      "a redirect's empty body kept as a 200 is handed to the caller as the answer"
+    ].join("; "), report["redirected-read-whole"].message
+  end
+
+  # The default executor keeps no store: it passes error-keeps-stored by
+  # missing, each cache-only read reaching the server with only-if-cached
+  # and answered 504.
+  def test_the_default_executor_keeps_no_store_through_a_5xx
+    executor = default_executor
+    statuses = []
+    recording = lambda do |request|
+      executor.call(request).tap do |response|
+        statuses << response.status if Fizzy::Http.only_if_cached?(request.header("Cache-Control"))
+      end
+    end
+    report = Fizzy::ExecutorConformance.run(recording, cases: %w[error-keeps-stored])
+
+    assert report.passed?, report.to_s
+    assert_equal [ 504, 504, 504 ], statuses
+  end
+
+  # The storing executor behind an app's read-retry policy: an idempotent
+  # request answered 5xx is resent up to three more times, after real waits
+  # (0.1, 0.2, 0.4 s; Ktor's default waits 1, 2, 4 s plus jitter), the way
+  # basecamp-sdk SPEC §13 rule 2 lets an executor resend. Counts attempts
+  # and resends by path.
+  class SlowRetrying
+    WAITS = [ 0.1, 0.2, 0.4 ].freeze
+
+    def initialize(inner)
+      @inner = inner
+      @attempts = Hash.new(0)
+      @resends = Hash.new(0)
+      @mutex = Mutex.new
+    end
+
+    def attempts(path) = @mutex.synchronize { @attempts[path] }
+
+    def resends(path) = @mutex.synchronize { @resends[path] }
+
+    def call(request)
+      WAITS.reduce(attempt(request, @attempts)) do |response, wait|
+        if request.idempotent && response.status.between?(500, 599)
+          sleep wait
+          attempt(request, @attempts, @resends)
+        else
+          response
+        end
+      end
+    end
+
+    private
+
+    def attempt(request, *counts)
+      path = URI(request.url).path
+      @mutex.synchronize { counts.each { |count| count[path] += 1 } }
+      @inner.call(request)
+    end
+  end
+
+  def full_suite_failures(executor)
+    Fizzy::ExecutorConformance.run(executor).results.reject(&:passed).map(&:name)
+  end
+
+  def test_a_storing_executor_that_retries_a_5xx_read_passes_what_it_passes_bare
+    bare_failures = full_suite_failures(StoringExecutor.new(:keeps_what_the_origin_sent))
+    storing = StoringExecutor.new(:keeps_what_the_origin_sent)
+    retrying = SlowRetrying.new(storing)
+    report = Fizzy::ExecutorConformance.run(retrying)
+
+    refute_includes bare_failures, "error-keeps-stored"
+    assert_equal bare_failures, report.results.reject(&:passed).map(&:name), report.to_s
+    assert report["error-keeps-stored"].passed, report["error-keeps-stored"].message
+    assert_equal 3, storing.store_answers(STORED_PATH), "the cache-only reads before and after each 5xx hit the store"
+    assert_operator retrying.attempts(STORED_PATH), :>=, 9, "1 first read + 4 for the 503 + 4 for the 500"
+    assert_equal 6, retrying.resends(STORED_PATH), "3 resends of the 503 read and 3 of the 500 read"
+  end
+
+  def test_a_wrong_storing_executor_that_retries_a_5xx_read_still_fails_error_keeps_stored_as_bare
+    %i[stores_every_status drops_on_error].each do |mode|
+      bare, retried = [ StoringExecutor.new(mode), SlowRetrying.new(StoringExecutor.new(mode)) ].map do |executor|
+        Fizzy::ExecutorConformance.run(executor, cases: %w[error-keeps-stored])
+      end
+
+      refute retried["error-keeps-stored"].passed, mode.to_s
+      assert_equal bare["error-keeps-stored"].message, retried["error-keeps-stored"].message, mode.to_s
+    end
+  end
+
+  def test_a_case_outlasting_its_budget_fails_with_the_timeout
+    report = Fizzy::ExecutorConformance \
+      .run(SlowRetrying.new(StoringExecutor.new(:keeps_what_the_origin_sent)), cases: %w[error-keeps-stored],
+        case_timeout: 0.5)
+
+    assert_equal 60, Fizzy::ExecutorConformance::DEFAULT_CASE_TIMEOUT
+    assert_equal "did not finish within 0.5s", report["error-keeps-stored"].message
   end
 end

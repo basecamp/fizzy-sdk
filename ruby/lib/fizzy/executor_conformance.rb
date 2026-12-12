@@ -4,6 +4,7 @@ require "digest"
 require "socket"
 require "stringio"
 require "timeout"
+require "uri"
 
 module Fizzy
   # The executor conformance suite (basecamp-sdk SPEC §13 "Request Executor",
@@ -30,8 +31,8 @@ module Fizzy
   module ExecutorConformance
     # The case names, in the order they run.
     CASES = %w[
-      sends-as-given statuses-pass-through non-idempotent-once cache-miss revalidation streaming-body cancellation
-      errors-pass-through not-modified
+      sends-as-given statuses-pass-through non-idempotent-once write-redirect-not-followed cache-miss revalidation
+      error-keeps-stored redirected-read-whole streaming-body cancellation errors-pass-through not-modified
     ].freeze
 
     # One case's outcome.
@@ -95,6 +96,37 @@ module Fizzy
       %("v4") => %({"id":"#{CHANGED_PROBED_ID}","name":"Before the change"}),
       %("v5") => %({"id":"#{CHANGED_PROBED_ID}","name":"After the change"})
     }.freeze
+    # The board error-keeps-stored reads: 200 with an ETag until the suite
+    # turns its failure on. Spaced as no JSON encoder writes it, so a copy
+    # re-encoded from what was parsed is not the bytes the server sent.
+    STORED_ID = 9
+    STORED_ETAG = %("v9")
+    STORED_NAME = "Stored"
+    STORED_BODY = %({"id": "#{STORED_ID}", "name": "#{STORED_NAME}", "all_access": true, ) +
+      %("created_at": "2025-01-01T00:00:00Z", "url": "https://fizzy.do/1/boards/#{STORED_ID}"})
+    # The 5xx statuses error-keeps-stored answers the stored board with, in turn.
+    FAILING_STATUSES = [ 503, 500 ].freeze
+    # The account (and board id) of write-redirect-not-followed's client
+    # call, a board update answered 302.
+    WRITE_REDIRECT_ACCOUNT = 302
+    # Where every write-redirect-not-followed redirect points; it answers
+    # anything, so a followed hop succeeds, and is counted there.
+    WRITE_REDIRECT_LANDED = "/write-redirect/landed"
+    # The board redirected-read-whole reads, answered by a long-lived 302 with
+    # no body, and the resource its redirect leads to.
+    REDIRECTED_ID = 3021
+    REDIRECTED_TARGET_PATH = "/redirected-read/target"
+    # Where the read's redirect points: the target's path with a signed-style
+    # query, which the target's route requires (404 without it), so a
+    # redirect that drops the query is not the one the server sent.
+    REDIRECTED_SIGNED_PATH = "#{REDIRECTED_TARGET_PATH}?sig=conformance".freeze
+    # The target: never empty, so an empty body is never the target.
+    REDIRECTED_TARGET_BODY = %({"id":"#{REDIRECTED_ID}","name":"Redirect target"}).b.freeze
+    # How a client read says cache-only and network-only: the SDK's own cache
+    # policy ({CachePolicy}), which reaches an app executor in the request
+    # options with the matching Cache-Control directive set.
+    CACHE_ONLY = RequestOptions.new(values: { CachePolicy::KEY => CachePolicy::CACHE_ONLY })
+    NETWORK_ONLY = RequestOptions.new(values: { CachePolicy::KEY => CachePolicy::NETWORK_ONLY })
     # How long the cancellation case waits for the held request to arrive,
     # and for the cancelled call to return.
     ARRIVAL_LIMIT = 5
@@ -113,12 +145,24 @@ module Fizzy
       422 => ErrorCode::VALIDATION, 429 => ErrorCode::RATE_LIMIT, 500 => ErrorCode::API, 503 => ErrorCode::API
     }.freeze
 
+    # Seconds a case may take by default. A read-retry policy like Ktor's
+    # default (three retries at 1, 2 and 4 s plus up to 1 s jitter each,
+    # ~10 s per failing read) spends ~20 s in error-keeps-stored, which reads
+    # two 5xx; 60 leaves room for that, and for statuses-pass-through's and
+    # non-idempotent-once's client reads answered 500 and 503, which pay the
+    # same backoff. An executor whose policy waits longer passes a larger
+    # case_timeout, or a conformance run shortens its backoff (keep the rule
+    # of what is retried, shorten the wait).
+    DEFAULT_CASE_TIMEOUT = 60
+
     # Runs the suite.
     # @param executor [#call] the executor under test
     # @param cases [Array<String>] a subset of {CASES} to run
-    # @param case_timeout [Numeric] seconds a single case may take before it fails
+    # @param case_timeout [Numeric] seconds a single case may take before it
+    #   fails (default {DEFAULT_CASE_TIMEOUT}); an executor's own retries of a
+    #   5xx read count against it
     # @return [Report]
-    def self.run(executor, cases: CASES, case_timeout: 30)
+    def self.run(executor, cases: CASES, case_timeout: DEFAULT_CASE_TIMEOUT)
       unknown = cases - CASES
       raise UsageError.new("unknown executor conformance cases: #{unknown.join(", ")}") if unknown.any?
 
@@ -278,6 +322,143 @@ module Fizzy
         check(sent.empty?, "the SDK sent If-None-Match #{sent.inspect}; it sends no validator of its own")
       end
 
+      # A write answered by a same-origin redirect, direct (a PUT answered
+      # 302, a POST answered 307) and through a client (a board update
+      # answered 302). The executor returns the 3xx and sends nothing to its
+      # Location (basecamp-sdk SPEC §13 "Request Executor" rule 4, "Redirect
+      # Handling"): a followed write is a different write (a 307 or 308
+      # resends the body elsewhere) or a bodiless GET whose 200 reads as the
+      # write's success. Any request at the Location counts, whatever its
+      # method.
+      def write_redirect_not_followed
+        failures = []
+        [ [ "PUT", "/write-redirect/put", 302 ], [ "POST", "/write-redirect/post", 307 ] ].each do |method, path, status|
+          before = @server.requests_for(WRITE_REDIRECT_LANDED).size
+          outcome = capture do
+            @executor.call(request(method, path, headers: json_headers,
+              body: RequestBody.bytes('{"name":"redirected"}', content_type: "application/json"),
+              idempotent: method == "PUT"))
+          end
+          if outcome.is_a?(Fizzy::Error) && outcome.code == ErrorCode::API && outcome.http_status == status
+            # A wrapped default executor's verdict on the 3xx: the SDK's own
+            # api_error carrying it, which a client surfaces as it is.
+            nil
+          elsif outcome.is_a?(Exception)
+            failures << "#{method} answered #{status}: executor raised #{outcome.class}: #{outcome.message} " \
+              "instead of returning the #{status}"
+          elsif status_of(outcome) != status
+            failures << "#{method} answered #{status}: executor returned #{status_of(outcome).inspect}, not the #{status}"
+          end
+          sent = @server.requests_for(path).size
+          failures << "#{method} answered #{status} reached the server #{sent} times, not once" if sent != 1
+          followed = @server.requests_for(WRITE_REDIRECT_LANDED).size - before
+          if followed != 0
+            failures << "#{method} answered #{status} was followed: #{followed} request(s) reached its Location; " \
+              "a write's redirect is returned, never followed"
+          end
+        end
+
+        account = WRITE_REDIRECT_ACCOUNT.to_s
+        client, calls = counted_client
+        before = @server.requests_for(WRITE_REDIRECT_LANDED).size
+        outcome = capture { client.boards.update(account_id: account, board_id: account, name: "redirected") }
+        if !outcome.is_a?(Exception)
+          failures << "client: a board update answered 302 succeeded"
+        elsif !(outcome.is_a?(Fizzy::Error) && outcome.code == ErrorCode::API && outcome.http_status == 302)
+          failures << "client: a board update answered 302 surfaced as #{describe(outcome)}, not api_error 302"
+        end
+        failures << "client: #{calls.size} executes for one update, not 1" if calls.size != 1
+        sent = @server.requests_for("/#{account}/boards/#{account}").size
+        failures << "client: the update reached the server #{sent} times, not once" if sent != 1
+        followed = @server.requests_for(WRITE_REDIRECT_LANDED).size - before
+        failures << "client: the update's 302 was followed: #{followed} request(s) reached its Location" if followed != 0
+        check(failures.empty?, failures.join("; "))
+      end
+
+      # A read stored, then the same read answered 503 (then 500), through a
+      # client, as an app's offline copy reads: {CachePolicy::NETWORK_ONLY}
+      # to fetch, {CachePolicy::CACHE_ONLY} to read what is stored. The 5xx
+      # surfaces as api_error and leaves the stored copy alone (basecamp-sdk
+      # SPEC §13 "Request Executor" rule 3): an executor that answered the
+      # cache-only read before the 5xx answers it the same after, with the
+      # body the server sent byte for byte, not the error and not a miss. One
+      # that stores nothing (a cache-only miss after the first read) must
+      # still miss after the 5xx, not serve the error it stored.
+      def error_keeps_stored
+        failures = []
+        bodies = []
+        boards = stored_body_client(bodies).boards
+        first = capture { boards.get(account_id: "1", board_id: STORED_ID.to_s, request_options: NETWORK_ONLY) }
+        check(first.is_a?(Hash), "the first read failed: #{describe(first)}")
+        failures << "the first read came back as #{first["name"].inspect}" if first["name"] != STORED_NAME
+        kind, what = cached_read(boards, bodies)
+        stores = kind == :hit
+        failures << "the cache-only read after the first read came back as #{what}" if stores && what != STORED_NAME
+        check(kind != :other, (failures + [ "the cache-only read after the first read #{what}, " \
+          "not the stored copy or cache_miss" ]).join("; "))
+        FAILING_STATUSES.each do |status|
+          @server.failing_status = status
+          outcome = capture { boards.get(account_id: "1", board_id: STORED_ID.to_s, request_options: NETWORK_ONLY) }
+          if !outcome.is_a?(Exception)
+            failures << "#{status}: the read answered #{status} succeeded"
+          elsif !(outcome.is_a?(Fizzy::Error) && outcome.code == ErrorCode::API && outcome.http_status == status)
+            failures << "#{status}: the read #{surfaced(outcome)}, not api_error #{status}"
+          end
+          kind, what = cached_read(boards, bodies)
+          case kind
+          when :hit
+            failures << "#{status}: the cache-only read after it came back as #{what}, not the stored copy" \
+              unless stores && what == STORED_NAME
+          when :miss
+            failures << "#{status}: the cache-only read after it missed: the #{status} removed the stored copy, " \
+              "which a 5xx leaves alone" if stores
+          else
+            failures << "#{status}: the cache-only read after it #{what}: the #{status} replaced the stored copy"
+          end
+        end
+        check(failures.empty?, failures.join("; "))
+      ensure
+        @server.failing_status = nil
+      end
+
+      # A plain API read exactly as the SDK hands it to an executor (the
+      # request a client builds for a board read), answered with a long-lived
+      # 302 (Cache-Control: max-age=3600) and no body to a resource on the
+      # same origin whose URL carries a signed-style query, executed three
+      # times, so an executor that stores the first answer serves the later
+      # ones from its store. Each answer is the redirect itself (the SDK maps
+      # it as api_error) or the target (the executor followed it, as rule 4
+      # lets a read be). A 2xx with any other body is what the SDK decodes as
+      # the read's answer: an executor that keeps the redirect's empty body
+      # under the read's URL as a 2xx serves an empty answer.
+      def redirected_read_whole
+        failures = []
+        read = redirected_read
+        (1..3).each do |number|
+          label = "read #{number}"
+          response = capture { @executor.call(read) }
+          status = response.is_a?(Exception) ? nil : status_of(response)
+          if response.is_a?(Exception)
+            failures << "#{label}: execute raised #{response.class}: #{response.message}"
+          elsif status.is_a?(Integer) && status.between?(300, 399)
+            location = header_of(response, "Location").to_s
+            unless status == 302 && resolved_location(read.url, location) == "#{@server.base_url}#{REDIRECTED_SIGNED_PATH}"
+              failures << "#{label}: returned #{status} with Location #{location.empty? ? "missing" : location}, " \
+                "not the redirect the server sent"
+            end
+          elsif status.is_a?(Integer) && status.between?(200, 299)
+            body = response.body.to_s.b
+            if body != REDIRECTED_TARGET_BODY
+              failures << "#{label}: returned #{status} with #{body.bytesize} bytes that are not the target; " \
+                "a redirect's empty body kept as a #{status} is handed to the caller as the answer"
+            end
+          else
+            failures << "#{label}: returned #{status.inspect}, not the redirect or the target"
+          end
+        end
+        check(failures.empty?, failures.join("; "))
+      end
+
       def streaming_body
         data = (0..255).map(&:chr).join.b * (STREAM_LENGTH / 256)
         reports = []
@@ -432,8 +613,72 @@ module Fizzy
           idempotent: idempotent, request_options: options)
       end
 
+      # A cache-only read of error-keeps-stored's board: [:hit, name] when the
+      # executor returned the stored body byte for byte (bodies records what
+      # it returned), [:hit, what differed] otherwise, [:miss] on cache_miss,
+      # or [:other, what came back].
+      def cached_read(boards, bodies)
+        bodies.clear
+        board = boards.get(account_id: "1", board_id: STORED_ID.to_s, request_options: CACHE_ONLY)
+        name = board.is_a?(Hash) ? board["name"].to_s : board.class.to_s
+        body = bodies.last.to_s
+        [ :hit, body == STORED_BODY.b ? name : "#{name} with body #{body[0, 80].inspect} (#{body.bytesize} bytes), " \
+          "not the #{STORED_BODY.bytesize} bytes the server sent" ]
+      rescue Fizzy::Error => e
+        e.code == ErrorCode::CACHE_MISS ? [ :miss ] : [ :other, surfaced(e) ]
+      rescue StandardError => e
+        [ :other, "raised #{e.class}: #{e.message}" ]
+      end
+
+      # redirected-read-whole's read exactly as this SDK hands it to an
+      # executor: the request a client builds for GetBoard (operation,
+      # operation id, headers, idempotent, retry policy), captured from a
+      # client on the suite's server whose executor records it and answers it
+      # without sending anything.
+      def redirected_read
+        captured = nil
+        recorder = lambda do |request|
+          captured = request
+          ExecutorResponse.new(status: 200, headers: { "Content-Type" => "application/json" },
+            body: REDIRECTED_TARGET_BODY)
+        end
+        Client.new(config: config, executor: recorder).boards.get(account_id: "1", board_id: REDIRECTED_ID.to_s)
+        captured or raise CaseFailed, "the SDK's board read handed the executor no request"
+      end
+
+      # A Location resolved against the URL it answered, as the complete
+      # absolute URL string (scheme, userinfo, host, port, escaped path,
+      # query), or nil when it is missing or does not parse.
+      def resolved_location(url, location)
+        location.empty? ? nil : URI.join(url, location).to_s
+      rescue URI::Error
+        nil
+      end
+
+      # "surfaced api_error (HTTP 503)", or what else an outcome was.
+      def surfaced(outcome)
+        if outcome.is_a?(Fizzy::Error)
+          "surfaced #{outcome.code} (HTTP #{outcome.http_status || "none"})"
+        else
+          "gave #{describe(outcome)}"
+        end
+      end
+
       def json_headers
         { "User-Agent" => Http::USER_AGENT, "Accept" => "application/json", "Content-Type" => "application/json" }
+      end
+
+      # A client on the executor whose replies for error-keeps-stored's board
+      # land in bodies, as the bytes the executor returned.
+      def stored_body_client(bodies)
+        executor = @executor
+        recording = lambda do |request|
+          executor.call(request).tap do |response|
+            bodies << response.body.to_s.b \
+              if response.respond_to?(:body) && URI(request.url).path.match?(%r{/boards/#{STORED_ID}(\.json)?\z})
+          end
+        end
+        Client.new(config: config, executor: recording)
       end
 
       # A client on the executor, and the list of the requests it hands the
@@ -531,6 +776,16 @@ module Fizzy
     #   .../boards/4245(.json) with ETag "v4", or "v5" and another body once
     #   the representation has changed;
     # - .../status/NNN answers NNN (429 with Retry-After: 1);
+    # - .../boards/9(.json) answers 200 with ETag "v9" and
+    #   Cache-Control: max-age=3600, or a bare 304 to If-None-Match: "v9",
+    #   until {#failing_status=} sets a status, which then answers every
+    #   request for it that gets this far;
+    # - /write-redirect/put and /302/boards/302(.json) answer 302, and
+    #   /write-redirect/post 307, each to /write-redirect/landed, which
+    #   answers anything 200;
+    # - .../boards/3021(.json) answers a long-lived 302 with no body to
+    #   /redirected-read/target?sig=conformance, which answers 200 with the
+    #   target (and /redirected-read/target without that query 404);
     # - .../count/... answers 503;
     # - /upload/... answers 200 once the whole body has arrived;
     # - .../hold answers 200 only when released (or after 10 seconds), and
@@ -546,6 +801,7 @@ module Fizzy
         @mutex = Mutex.new
         @released = false
         @changed = false
+        @failing = nil
         @closed = []
         @threads = []
         @acceptor = Thread.new { accept_loop }
@@ -572,6 +828,16 @@ module Fizzy
       # Changes .../boards/4245's representation: its body and its ETag.
       def change_representation
         @mutex.synchronize { @changed = true }
+      end
+
+      # The status every request for error-keeps-stored's board is answered
+      # with, or nil while it answers 200.
+      def failing_status
+        @mutex.synchronize { @failing }
+      end
+
+      def failing_status=(status)
+        @mutex.synchronize { @failing = status }
       end
 
       # Releases every held reply, now and from here on.
@@ -667,6 +933,24 @@ module Fizzy
         path = request[:target].split("?", 2).first
         if Http.only_if_cached?(request[:headers]["cache-control"])
           [ 504, {}, "" ]
+        elsif path == "/write-redirect/put" ||
+            path.match?(%r{\A/#{WRITE_REDIRECT_ACCOUNT}/boards/#{WRITE_REDIRECT_ACCOUNT}(\.json)?\z})
+          [ 302, { "Location" => WRITE_REDIRECT_LANDED, "X-Request-Id" => "req-302" }, "" ]
+        elsif path == "/write-redirect/post"
+          [ 307, { "Location" => WRITE_REDIRECT_LANDED, "X-Request-Id" => "req-307" }, "" ]
+        elsif path == WRITE_REDIRECT_LANDED
+          [ 200, { "Content-Type" => "application/json" }, STORED_BODY ]
+        elsif path.match?(%r{/boards/#{REDIRECTED_ID}(\.json)?\z})
+          [ 302, { "Location" => REDIRECTED_SIGNED_PATH, "Cache-Control" => "max-age=3600" }, "" ]
+        elsif path == REDIRECTED_TARGET_PATH && request[:target] != REDIRECTED_SIGNED_PATH
+          [ 404, { "Content-Type" => "application/json" }, '{"error":"unsigned"}' ]
+        elsif path == REDIRECTED_TARGET_PATH
+          [ 200, { "Content-Type" => "application/json", "Cache-Control" => "max-age=3600", "ETag" => %("vtarget") },
+            REDIRECTED_TARGET_BODY ]
+        elsif path.match?(%r{/boards/#{STORED_ID}(\.json)?\z})
+          status = failing_status
+          status ? status_response(status) : revalidated(request[:headers]["if-none-match"], STORED_ETAG, STORED_BODY,
+            "Cache-Control" => "max-age=3600")
         elsif path.start_with?("/echo/")
           [ 201, { "X-Conformance-Reply" => "reply-value", "Content-Type" => "text/plain" }, "echo-body" ]
         elsif path.match?(%r{/boards/#{REVALIDATED_ID}(\.json)?\z})
@@ -713,11 +997,11 @@ module Fizzy
         true
       end
 
-      def revalidated(validator, etag, body)
+      def revalidated(validator, etag, body, extra = {})
         if validator == etag
           [ 304, { "ETag" => etag }, "" ]
         else
-          [ 200, { "Content-Type" => "application/json", "ETag" => etag }, body ]
+          [ 200, { "Content-Type" => "application/json", "ETag" => etag }.merge(extra), body ]
         end
       end
 
