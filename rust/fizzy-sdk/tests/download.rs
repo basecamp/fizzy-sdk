@@ -8,6 +8,7 @@
 
 mod support;
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -830,4 +831,118 @@ async fn hop_1_that_cannot_connect_is_resent_and_renders_no_path() {
     for line in shown {
         assert!(!line.contains("active_storage"), "{line}");
     }
+}
+
+/// How [`api_answering_the_file`] answers.
+#[derive(Clone, Copy)]
+enum Answering {
+    /// 200 with a ten-byte body, one byte every so often.
+    Trickle(Duration),
+    /// Headers that never come.
+    Silent,
+    /// These bytes, then the connection held open.
+    Holding(&'static [u8]),
+}
+
+/// An API on a raw socket answering the blob itself. Answers the base URL and a count of
+/// connections.
+async fn api_answering_the_file(answering: Answering) -> (String, Arc<AtomicUsize>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let count = Arc::new(AtomicUsize::new(0));
+    let counted = count.clone();
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            counted.fetch_add(1, Ordering::SeqCst);
+            tokio::spawn(async move {
+                let mut head = Vec::new();
+                let mut buffer = [0u8; 1024];
+                while !head.windows(4).any(|window| window == b"\r\n\r\n") {
+                    let read = socket.read(&mut buffer).await.unwrap_or(0);
+                    if read == 0 {
+                        return;
+                    }
+                    head.extend_from_slice(&buffer[..read]);
+                }
+                match answering {
+                    Answering::Silent => tokio::time::sleep(Duration::from_secs(30)).await,
+                    Answering::Holding(bytes) => {
+                        socket.write_all(bytes).await.unwrap();
+                        tokio::time::sleep(Duration::from_secs(30)).await;
+                    }
+                    Answering::Trickle(every) => {
+                        socket
+                            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n")
+                            .await
+                            .unwrap();
+                        for byte in b"0123456789" {
+                            tokio::time::sleep(every).await;
+                            socket.write_all(&[*byte]).await.unwrap();
+                        }
+                        tokio::time::sleep(Duration::from_secs(30)).await;
+                    }
+                }
+            });
+        }
+    });
+    (base, count)
+}
+
+fn default_executor_client(base: &str, timeout: Duration) -> ClientBuilder {
+    let stack = Client::builder(Config::default().with_base_url(base.to_string()))
+        .access_token(TOKEN)
+        .timeout(timeout)
+        .max_attempts(1)
+        .build()
+        .unwrap()
+        .default_executor()
+        .unwrap();
+    Client::builder(Config::default().with_base_url(base.to_string())).executor(stack)
+}
+
+/// Under the default executor, as without one, the client's timeout bounds hop 1 until its
+/// answer comes, never the reading of a file the API answers itself.
+#[tokio::test]
+async fn the_default_executor_reads_a_file_that_trickles_past_the_client_timeout() {
+    let (base, count) =
+        api_answering_the_file(Answering::Trickle(Duration::from_millis(100))).await;
+    let client = default_executor_client(&base, Duration::from_millis(300));
+    let (body, _) = download(client, BLOB).await.unwrap();
+    assert_eq!(body, "0123456789");
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn the_default_executor_fails_hop_1_whose_answer_never_comes_at_the_client_timeout() {
+    let (base, count) = api_answering_the_file(Answering::Silent).await;
+    let client = default_executor_client(&base, Duration::from_millis(300));
+    let started = std::time::Instant::now();
+    let error = fails(client, BLOB).await;
+    let waited = started.elapsed();
+    assert_eq!(error.code(), ErrorCode::Network, "{error:?}");
+    assert!(error.is_timeout(), "{error:?}");
+    assert!(waited >= Duration::from_millis(300), "{waited:?}");
+    assert!(waited < Duration::from_secs(5), "{waited:?}");
+    let shown = format!("{error} {error:?}");
+    assert!(!shown.contains("/999"), "{shown}");
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+}
+
+/// A failure's body that stops coming is read no longer than the client's timeout: the
+/// status error comes with what arrived of it, or none.
+#[tokio::test]
+async fn the_default_executor_bounds_a_failure_body_that_stalls_by_the_client_timeout() {
+    let (base, count) = api_answering_the_file(Answering::Holding(
+        b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 100\r\n\r\npartial",
+    ))
+    .await;
+    let client = default_executor_client(&base, Duration::from_millis(300));
+    let started = std::time::Instant::now();
+    let error = fails(client, BLOB).await;
+    let waited = started.elapsed();
+    assert_eq!(error.http_status(), Some(500), "{error:?}");
+    assert!(!error.is_retryable(), "{error:?}");
+    assert!(waited < Duration::from_secs(5), "{waited:?}");
+    assert_eq!(count.load(Ordering::SeqCst), 1);
 }

@@ -106,7 +106,8 @@ pub(crate) struct Shared {
     /// [`ClientBuilder::timeout`]: what a download's hop 1 waits for its answer on the
     /// shipped client (`crate::download`).
     pub(crate) timeout: Duration,
-    /// What a download's hop 1 goes out on, when there is no executor (`crate::download`).
+    /// What a download's hop 1 goes out on, with no executor or through this client's
+    /// [`Client::default_executor`] (`crate::download`).
     pub(crate) download: DownloadHttp,
 }
 
@@ -1528,6 +1529,24 @@ impl Client {
         }
     }
 
+    /// A download's hop 1 goes out on the download transport, as it does with no executor
+    /// (`crate::download`): on the shipped client, its twin without the whole-request
+    /// timeout, so the file is not cut off at it, with that timeout bounding only the wait for
+    /// the answer (and a failure's diagnostic read), from now. `None` for any other request.
+    fn download_transport(
+        &self,
+        operation: &Operation,
+    ) -> Result<Option<DownloadTransport>, Error> {
+        if !operation.download_hop {
+            return Ok(None);
+        }
+        let (http, bound) = self.shared.download.get(self.shared.timeout)?;
+        Ok(Some((
+            http,
+            bound.map(|bound| tokio::time::Instant::now() + bound),
+        )))
+    }
+
     /// Tells the hooks a resend is coming, waits it out — `wait` when Fizzy named one,
     /// the backoff otherwise — and moves the loop on to the next attempt.
     async fn resend(
@@ -1558,15 +1577,8 @@ impl Client {
         parts: &http::response::Parts,
         body: Body,
     ) -> Result<Bytes, Error> {
-        let (status, headers) = (parts.status, &parts.headers);
-        if operation.download_hop
-            && status.is_redirection()
-            && status != StatusCode::NOT_MODIFIED
-            && headers
-                .get(LOCATION)
-                .and_then(|value| value.to_str().ok())
-                .is_some_and(|location| url.join(location).is_ok())
-        {
+        let status = parts.status;
+        if answered_by_redirect(operation, url, status, &parts.headers) {
             drop(body);
             Ok(Bytes::new())
         } else if status.is_success() {
@@ -1750,6 +1762,10 @@ impl Client {
     /// the caller's headers and `configure` as the first did, so a caller's own
     /// validator goes along, and the cache's, which belonged to the URL the request left,
     /// does not.
+    ///
+    /// A download's hop 1 goes out on its own transport instead
+    /// ([`Client::download_transport`]), is never redirected here, and hands back the deadline
+    /// its diagnostic read is held to, if any; nothing else has one.
     async fn transmit(
         &self,
         operation: &Operation,
@@ -1758,6 +1774,14 @@ impl Client {
         (mut base, mut validated): (Outgoing, bool),
         mut request: Request<Bytes>,
     ) -> Result<(Url, HttpResponse<Body>, bool, bool), Error> {
+        if let Some(via) = self.download_transport(operation)? {
+            let cache_only = only_if_cached(request.headers());
+            let response = self
+                .send_download_hop(operation, &url, request, via)
+                .await?;
+            // Its redirect is the download's hop 2, which goes elsewhere, uncredentialed.
+            return Ok((url, response, cache_only, false));
+        }
         let mut hops = 0;
         // A default executor's body: a file or stream goes out through `send_stream`, opened
         // afresh for each request that carries it, a redirect that keeps the body included.
@@ -1785,10 +1809,6 @@ impl Client {
                 }
             };
             let status = response.status();
-            if operation.download_hop {
-                // Its redirect is the download's hop 2, which goes elsewhere, uncredentialed.
-                return Ok((url, response, cache_only, false));
-            }
             match redirect_target(&url, &response) {
                 None => return Ok((url, response, cache_only, hops > 0)),
                 Some(next) => {
@@ -1838,6 +1858,47 @@ impl Client {
                 }
             }
         }
+    }
+
+    /// Sends a download's hop 1 on its transport ([`Client::download_transport`]), its answer
+    /// awaited by the deadline when there is one, and a failure's diagnostic prefix read by
+    /// it too (empty when it doesn't come in time or breaks off, as `crate::download`'s is)
+    /// and handed on in memory. A 2xx's body, the
+    /// file, is left for [`Client::read_answer`], unbounded in time; a redirect's, unread.
+    async fn send_download_hop(
+        &self,
+        operation: &Operation,
+        url: &Url,
+        request: Request<Bytes>,
+        (http, deadline): DownloadTransport,
+    ) -> Result<HttpResponse<Body>, Error> {
+        let sending = async {
+            match operation.options.get() {
+                Some(options) => http.send_with_options(request, options).await,
+                None => http.send(request).await,
+            }
+        };
+        let Some(deadline) = deadline else {
+            return sending.await;
+        };
+        let response = tokio::time::timeout_at(deadline, sending)
+            .await
+            .unwrap_or_else(|_| {
+                Err(crate::download::hop1_timeout(
+                    &url.origin().ascii_serialization(),
+                ))
+            })?;
+        let status = response.status();
+        if status.is_success() || answered_by_redirect(operation, url, status, response.headers()) {
+            return Ok(response);
+        }
+        let (parts, body) = response.into_parts();
+        let prefix = tokio::time::timeout_at(deadline, body.prefix(MAX_ERROR_BODY_BYTES))
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_default();
+        Ok(HttpResponse::from_parts(parts, Body::from(prefix)))
     }
 
     /// Sends one request whose body is a file or a stream: opened here, read as the
@@ -2328,6 +2389,9 @@ fn conditional(headers: &[(HeaderName, HeaderValue)]) -> bool {
 /// A request as the SDK built it, before the caller's options: method, headers and body.
 type Outgoing = (Method, HeaderMap, Bytes);
 
+/// A download hop's transport and the deadline for its answer, if any ([`Client::download_transport`]).
+type DownloadTransport = (Arc<dyn HttpClient>, Option<tokio::time::Instant>);
+
 /// The request with the caller's headers, then its `configure` hook, after the SDK's last
 /// word on it — SPEC §13's order, on every request the call sends.
 fn dressed(
@@ -2485,6 +2549,23 @@ pub(crate) fn only_if_cached(headers: &HeaderMap) -> bool {
 struct Backoff {
     attempt: u32,
     delay: Duration,
+}
+
+/// Whether a download's hop-1 answer is its redirect, answered from its status and `Location`
+/// alone with its body dropped unread (`crate::download`).
+fn answered_by_redirect(
+    operation: &Operation,
+    url: &Url,
+    status: StatusCode,
+    headers: &HeaderMap,
+) -> bool {
+    operation.download_hop
+        && status.is_redirection()
+        && status != StatusCode::NOT_MODIFIED
+        && headers
+            .get(LOCATION)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|location| url.join(location).is_ok())
 }
 
 pub(crate) async fn read_body(

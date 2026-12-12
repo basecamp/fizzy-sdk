@@ -167,3 +167,79 @@ async fn dropping_the_body_mid_read_hangs_up() {
         .expect("the storage connection stayed open after the body was dropped")
         .unwrap();
 }
+
+/// A read the caller gives up on (dropped by a timeout or a `select!`) stops the stall clock:
+/// a pause past the bound before the next read costs nothing, so a read that gets its bytes
+/// soon after it starts succeeds.
+#[tokio::test]
+async fn a_read_dropped_unfinished_stops_the_stall_clock() {
+    let (go_tx, go_rx) = oneshot::channel::<()>();
+    let go_rx = Arc::new(Mutex::new(Some(go_rx)));
+    let (url, _) = storage(move |mut socket| {
+        let go_rx = go_rx.clone();
+        async move {
+            socket
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 7\r\n\r\n",
+                )
+                .await
+                .unwrap();
+            let go = go_rx.lock().unwrap().take();
+            if let Some(go) = go {
+                let _ = go.await;
+            }
+            socket.write_all(b"partial").await.unwrap();
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            drop(socket);
+        }
+    })
+    .await;
+    let server = api(&url).await;
+    let mut file = start(&server).await.unwrap();
+    // A read that finds nothing ready, dropped before the bound.
+    assert!(
+        tokio::time::timeout(STALL / 5, file.body.chunk())
+            .await
+            .is_err()
+    );
+    // The caller then pauses past the bound.
+    tokio::time::sleep(STALL * 2).await;
+    // The next read gets its bytes shortly after it starts.
+    tokio::spawn(async move {
+        tokio::time::sleep(STALL / 5).await;
+        let _ = go_tx.send(());
+    });
+    let chunk = tokio::time::timeout(Duration::from_secs(5), file.body.chunk())
+        .await
+        .expect("the read hung")
+        .expect("a read that got bytes within the bound reported a stall")
+        .unwrap();
+    assert_eq!(&chunk[..], b"partial");
+}
+
+/// Reads given up on one after another still add up: a caller that wraps each read in a
+/// timeout shorter than the bound hears of a body that never moves.
+#[tokio::test]
+async fn reads_dropped_one_after_another_still_add_up_to_the_bound() {
+    let (url, _) = storage(|mut socket| async move {
+        socket
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 7\r\n\r\n")
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        drop(socket);
+    })
+    .await;
+    let server = api(&url).await;
+    let mut file = start(&server).await.unwrap();
+    let error = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(read) = tokio::time::timeout(STALL / 3, file.body.chunk()).await {
+                break read.unwrap_err();
+            }
+        }
+    })
+    .await
+    .expect("reads dropped one after another never added up to a stall");
+    assert_stalled(&error, "reading the file from the storage service");
+}

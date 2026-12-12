@@ -16,6 +16,7 @@
 use std::borrow::Cow;
 use std::fmt;
 use std::pin::Pin;
+use std::sync::PoisonError;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -30,7 +31,7 @@ use crate::error::{Error, ErrorCode, MAX_ERROR_BODY_BYTES, retry_after_seconds};
 use crate::executor::{ExecutorRequest, RequestExecutor, final_status, map_executor_error};
 use crate::generated::services::uploads::UploadsService;
 use crate::http::header::{CONTENT_LENGTH, CONTENT_TYPE, LOCATION, USER_AGENT};
-use crate::http::{Body, HeaderMap, HeaderValue, Method, Request, StatusCode};
+use crate::http::{Body, HeaderMap, HeaderValue, Method, ReadDropped, Request, StatusCode};
 use crate::observability::{OperationInfo, RequestInfo, RequestResult};
 use crate::operation::RetryPolicy;
 use crate::request_options::RequestOptions;
@@ -153,7 +154,7 @@ fn hop1_failed(error: &Error, origin: &str) -> Error {
 }
 
 /// Hop 1 had no answer within the client's timeout.
-fn hop1_timeout(origin: &str) -> Error {
+pub(crate) fn hop1_timeout(origin: &str) -> Error {
     Error::network_timeout(Elapsed(format!(
         "the download request to {origin} timed out"
     )))
@@ -621,15 +622,19 @@ async fn hop2(client: &Client, target: &Url, filename: String) -> Result<Downloa
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.trim().parse::<u64>().ok())
         .or_else(|| body.content_length());
-    let body = Body::from_stream(
+    let read_dropped = ReadDropped::default();
+    let body = Body::from_timed_stream(
         Stalling {
             inner: body.into_stream(),
             limit: stall,
             origin,
             timer: None,
+            waited: Duration::ZERO,
+            read_dropped: read_dropped.clone(),
             done: false,
         },
         content_length,
+        read_dropped,
     );
     Ok(DownloadResult {
         body,
@@ -640,15 +645,39 @@ async fn hop2(client: &Client, target: &Url, filename: String) -> Result<Downloa
 }
 
 /// Hop 2's body as the caller reads it. The stall clock runs only while a read is waiting:
-/// armed when a poll finds no byte ready, cleared when a byte comes, so time the caller
-/// spends between reads is never counted. A read that waits the whole bound fails as a
-/// retryable `network` timeout naming the phase and the origin, and ends the body.
+/// armed when a poll finds no byte ready, stopped when the read is dropped unfinished (a
+/// `select!` or a timeout the caller wraps it in) and run on from there by the next read,
+/// and cleared when a byte comes. So time the caller spends between reads is never counted,
+/// and reads given up on one after another still add up to the bound. A read that waits the
+/// whole bound fails as a retryable `network` timeout naming the phase and the origin, and
+/// ends the body.
 struct Stalling {
     inner: Pin<Box<dyn Stream<Item = Result<Bytes, Error>> + Send>>,
     limit: Duration,
     origin: String,
-    timer: Option<Pin<Box<tokio::time::Sleep>>>,
+    /// The waiting read's timer, and when it was armed.
+    timer: Option<(Pin<Box<tokio::time::Sleep>>, tokio::time::Instant)>,
+    /// What reads dropped unfinished since the last byte had waited.
+    waited: Duration,
+    /// When a [`Body::chunk`] future was last dropped: the read it timed stopped there.
+    read_dropped: ReadDropped,
     done: bool,
+}
+
+impl Stalling {
+    /// The read the clock was timing was dropped at `at`: what it waited is kept, its timer
+    /// is not. A read that finished took its timer with it, so its drop changes nothing.
+    fn stop(&mut self, at: tokio::time::Instant) {
+        if let Some((_, armed)) = self.timer.take() {
+            self.waited += at.saturating_duration_since(armed);
+        }
+    }
+
+    /// A byte came, or the body is over: the clock starts again from nothing.
+    fn reset(&mut self) {
+        self.timer = None;
+        self.waited = Duration::ZERO;
+    }
 }
 
 impl Stream for Stalling {
@@ -659,16 +688,24 @@ impl Stream for Stalling {
         if this.done {
             return Poll::Ready(None);
         }
+        let dropped = this
+            .read_dropped
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(at) = dropped {
+            this.stop(at);
+        }
         loop {
             match this.inner.as_mut().poll_next(cx) {
                 Poll::Ready(Some(Ok(chunk))) if chunk.is_empty() => {}
                 Poll::Ready(Some(Ok(chunk))) => {
-                    this.timer = None;
+                    this.reset();
                     return Poll::Ready(Some(Ok(chunk)));
                 }
                 Poll::Ready(Some(Err(error))) => {
                     this.done = true;
-                    this.timer = None;
+                    this.reset();
                     return Poll::Ready(Some(Err(hop2_failed(
                         &error,
                         &this.origin,
@@ -677,24 +714,27 @@ impl Stream for Stalling {
                 }
                 Poll::Ready(None) => {
                     this.done = true;
-                    this.timer = None;
+                    this.reset();
                     return Poll::Ready(None);
                 }
                 Poll::Pending => break,
             }
         }
-        let limit = this.limit;
-        let timer = this
-            .timer
-            .get_or_insert_with(|| Box::pin(tokio::time::sleep(limit)));
+        let rest = this.limit.saturating_sub(this.waited);
+        let (timer, _) = this.timer.get_or_insert_with(|| {
+            (
+                Box::pin(tokio::time::sleep(rest)),
+                tokio::time::Instant::now(),
+            )
+        });
         match timer.as_mut().poll(cx) {
             Poll::Ready(()) => {
                 this.done = true;
-                this.timer = None;
+                this.reset();
                 Poll::Ready(Some(Err(stalled(
                     &this.origin,
                     Phase::Receiving,
-                    Some(limit),
+                    Some(this.limit),
                 ))))
             }
             Poll::Pending => Poll::Pending,
@@ -719,7 +759,9 @@ impl UploadsService<'_> {
     /// not retryable. On the shipped client, [`ClientBuilder::timeout`] bounds it until its answer
     /// has come; a client named with [`ClientBuilder::http_client`] keeps its own timeouts. Under a
     /// request executor it is one `execute`, whose retry policy excludes 500; an executor that
-    /// followed the redirect itself has fetched the file. The request hooks see it at the URL's
+    /// followed the redirect itself has fetched the file. A [`Client::default_executor`] sends it
+    /// as the client it came from would, timeout included, then holds a file it answers itself
+    /// in memory, up to that client's response size cap. The request hooks see it at the URL's
     /// origin alone.
     ///
     /// A redirect is hop 2's target. A redirect to Fizzy's sign-in is `auth_required`. A
@@ -758,6 +800,7 @@ impl UploadsService<'_> {
     /// ```
     ///
     /// [`ClientBuilder::timeout`]: crate::ClientBuilder::timeout
+    /// [`Client::default_executor`]: crate::Client::default_executor
     /// [`ClientBuilder::http_client`]: crate::ClientBuilder::http_client
     /// [`ClientBuilder::storage_http_client`]: crate::ClientBuilder::storage_http_client
     pub async fn download(&self, url: &str) -> Result<DownloadResult, Error> {
