@@ -591,6 +591,56 @@ struct StreamingFlowControlTests {
         #expect(chunk?.count == StreamingDownload.highWater)
         #expect(task.calls.get() == ["resume", "suspend", "resume"], "the task must end running: \(task.calls.get())")
     }
+
+    @available(macOS, deprecated: 10.15)
+    @available(iOS, deprecated: 13.0)
+    @Test("a second read while one waits is refused, and the first still gets the data")
+    func secondPendingReadIsRefused() async throws {
+        let task = GatedTask()
+        let session = GatedSession(task)
+        let url = try #require(URL(string: "https://storage.example/blob"))
+        let watchdog = StorageWatchdog(limit: 60, connectLimit: nil, expected: 0, observesSends: false, phase: .connecting)
+        let download = StreamingDownload(watchdog: watchdog, origin: "https://storage.example")
+        defer { download.close() }
+
+        let answered = Task { try await download.start(session: session, request: URLRequest(url: url)) }
+        await Self.wait(task.started)
+        let response = try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: [:]))
+        download.urlSession(session, dataTask: task, didReceive: response) { _ in }
+        _ = try await answered.value
+
+        // The buffer is empty: the first read waits for the network.
+        let first = Task { try await download.next() }
+        try await Task.sleep(nanoseconds: 300_000_000)
+
+        // A second read must not take the first's place: it is refused at
+        // once. (Before the fix it took the first's place and waited.)
+        let secondResult = Locked<Result<Data?, any Error>?>(nil)
+        Task {
+            do { secondResult.set(.success(try await download.next())) } catch { secondResult.set(.failure(error)) }
+        }
+        try await Self.settle { secondResult.get() != nil }
+        let refused: Bool
+        if case .failure(FizzyError.usage(let message, _))? = secondResult.get() {
+            refused = message.contains("one read at a time")
+        } else {
+            refused = false
+        }
+        #expect(refused, "the second read must fail with a usage error at once: \(String(describing: secondResult.get()))")
+
+        // Data arrives: the first read, still waiting, gets it. Bounded, since
+        // a first read that lost its place is never woken.
+        let firstResult = Locked<Data??>(nil)
+        Task { firstResult.set(.some(try? await first.value)) }
+        download.urlSession(session, dataTask: task, didReceive: Data([1, 2, 3]))
+        try await Self.settle { firstResult.get() != nil }
+        #expect(firstResult.get() == .some(Data([1, 2, 3])), "the first read must get the data: \(String(describing: firstResult.get()))")
+    }
+
+    /// Polls `done` for up to two seconds.
+    static func settle(_ done: () -> Bool) async throws {
+        for _ in 0..<40 where !done() { try await Task.sleep(nanoseconds: 50_000_000) }
+    }
 }
 #endif
 

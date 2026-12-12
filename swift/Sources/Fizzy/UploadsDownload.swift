@@ -464,6 +464,10 @@ final class StreamingDownload: NSObject, URLSessionDataDelegate, DownloadSource,
     /// How the transfer ended: nil while it runs.
     private var end: Result<Void, any Error>?
     private var reader: CheckedContinuation<Void, Never>?
+    /// Whether a read is waiting for the network. One read waits at a time:
+    /// a second would take the first's place as `reader`, and the first
+    /// would never be woken.
+    private var waiting = false
     private var closed = false
 
     /// Held across each suspend or resume of the task, so they reach
@@ -525,7 +529,7 @@ final class StreamingDownload: NSObject, URLSessionDataDelegate, DownloadSource,
             close()
             throw CancellationError()
         }
-        enum NextRead { case chunk(Data, flowChanged: Bool), done, failed(any Error), wait }
+        enum NextRead { case chunk(Data, flowChanged: Bool), done, failed(any Error), wait, busy }
         while true {
             let step: NextRead = lock.withLock {
                 if closed { return .done }
@@ -542,7 +546,10 @@ final class StreamingDownload: NSObject, URLSessionDataDelegate, DownloadSource,
                 switch end {
                 case .success?: return .done
                 case .failure(let error)?: return .failed(error)
-                case nil: return .wait
+                case nil:
+                    if waiting { return .busy }
+                    waiting = true
+                    return .wait
                 }
             }
             switch step {
@@ -553,6 +560,13 @@ final class StreamingDownload: NSObject, URLSessionDataDelegate, DownloadSource,
                 return nil
             case .failed(let error):
                 throw UploadsService.signedHopError(error, phase: .receiving, origin: origin)
+            case .busy:
+                // Another read already waits; it keeps its place, and the
+                // watchdog is left as that read set it.
+                throw FizzyError.usage(
+                    message: "a download body takes one read at a time: another read is still waiting",
+                    hint: "Await each next() before calling it again, or read from one task."
+                )
             case .wait:
                 // The clock runs while this read waits for the network, and
                 // only then.
@@ -570,6 +584,7 @@ final class StreamingDownload: NSObject, URLSessionDataDelegate, DownloadSource,
                     watchdog.cancelledByCaller()
                     fail(CancellationError())
                 }
+                lock.withLock { waiting = false }
                 watchdog.hold()
             }
         }
