@@ -50,6 +50,21 @@ export function retryDelay(response: Response, config: RetryConfig, attempt: num
   return calculateBackoffDelay(config, attempt);
 }
 
+/**
+ * The wait a download's resent hop 1 asks for: its Retry-After, in seconds (0
+ * included) or as an HTTP date, at any resent status. Shared by the download's
+ * own stack and the default executor, so wrapping one never changes when a
+ * download resends.
+ */
+export function downloadRetryAfterMs(response: Response): number | undefined {
+  const value = response.headers.get("Retry-After");
+  if (value === null) return undefined;
+  const trimmed = value.trim();
+  if (/^\d+$/.test(trimmed)) return Number(trimmed) * 1000;
+  const date = Date.parse(trimmed);
+  return Number.isNaN(date) ? undefined : Math.max(0, date - Date.now());
+}
+
 export function calculateBackoffDelay(config: RetryConfig, attempt: number): number {
   const base = config.baseDelayMs;
   let delay: number;

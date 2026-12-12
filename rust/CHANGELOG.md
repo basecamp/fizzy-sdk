@@ -4,6 +4,16 @@ Rust-specific notes for the `fizzy-sdk` crate. Release notes for every language 
 the [GitHub releases](https://github.com/basecamp/fizzy-sdk/releases); this file carries
 what a Rust consumer needs to know before upgrading.
 
+## Unreleased
+
+- **Breaking:** `UpdateUserRequestContent::name` is `Option<String>` (was `String`), beside the
+  new `avatar: Option<String>`, the signed id of an upload. An avatar-only update sends no name;
+  Fizzy answers 422 to a blank one.
+- `account.uploads().download(url)` downloads a file behind an authenticated URL: hop 1 to the
+  API with the client's credentials and no redirect followed, hop 2 to the signed redirect target
+  on the storage client with nothing of the client's, bounded wherever no bytes move. The
+  `DownloadResult` streams the body. See the README's "Downloads".
+
 ## 0.4.1
 
 - The upload's storage PUT is no longer capped as a whole: the shipped storage client had

@@ -226,7 +226,7 @@ struct DevelopmentHostsTests {
         do {
             let boards = try await client.boards.list(accountId: "999")
             Issue.record("a Link to another listed host must be refused, got \(boards.count) boards")
-        } catch FizzyError.api(let message, _, _, _) {
+        } catch FizzyError.api(let message, _, _, _, _) {
             #expect(message.contains("different origin"), "\(message)")
         } catch {
             Issue.record("expected the cross-origin refusal, got \(error)")
@@ -253,7 +253,7 @@ struct DevelopmentHostsTests {
         do {
             _ = try await client.boards.list(accountId: "999")
             Issue.record("a Link down to http must be refused")
-        } catch FizzyError.api(let message, _, _, _) {
+        } catch FizzyError.api(let message, _, _, _, _) {
             #expect(message.contains("different origin"), "\(message)")
         } catch {
             Issue.record("expected the cross-origin refusal, got \(error)")

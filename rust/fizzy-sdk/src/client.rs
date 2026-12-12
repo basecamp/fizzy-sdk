@@ -23,7 +23,7 @@ use crate::executor::{
 };
 use crate::http::header::{
     ACCEPT, AUTHORIZATION, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, COOKIE, ETAG, HeaderName,
-    IF_MODIFIED_SINCE, IF_NONE_MATCH, LINK, USER_AGENT,
+    IF_MODIFIED_SINCE, IF_NONE_MATCH, LINK, LOCATION, USER_AGENT,
 };
 use crate::http::{
     Body, HeaderMap, HeaderValue, HttpClient, Method, Request, Response as HttpResponse, StatusCode,
@@ -103,6 +103,45 @@ pub(crate) struct Shared {
     /// ([`ClientBuilder::development_http_hosts`]). An HTTPS exemption only: every
     /// same-origin check applies to them unchanged.
     pub(crate) development_http_hosts: Vec<String>,
+    /// [`ClientBuilder::timeout`]: what a download's hop 1 waits for its answer on the
+    /// shipped client (`crate::download`).
+    pub(crate) timeout: Duration,
+    /// What a download's hop 1 goes out on, with no executor or through this client's
+    /// [`Client::default_executor`] (`crate::download`).
+    pub(crate) download: DownloadHttp,
+}
+
+/// The HTTP client a download's hop 1 goes out on: the caller's own
+/// [`ClientBuilder::http_client`], whose timeouts are its own, or the shipped client less
+/// its whole-request timeout ([`crate::http::ReqwestClient`]), built on the first download,
+/// so a file the API answers itself is not cut off at [`ClientBuilder::timeout`]. The
+/// download bounds the wait for the shipped client's answer with that timeout instead.
+#[derive(Clone)]
+pub(crate) enum DownloadHttp {
+    /// The caller's own, the one every API request goes out on.
+    Named(Arc<dyn HttpClient>),
+    /// The shipped client's download twin, built once on the first download.
+    Shipped(Arc<std::sync::OnceLock<Arc<dyn HttpClient>>>),
+}
+
+impl DownloadHttp {
+    /// The client, and the bound on the wait for its answer: the client's timeout for the
+    /// shipped one, none for the caller's.
+    pub(crate) fn get(
+        &self,
+        timeout: Duration,
+    ) -> Result<(Arc<dyn HttpClient>, Option<Duration>), Error> {
+        match self {
+            DownloadHttp::Named(http) => Ok((http.clone(), None)),
+            DownloadHttp::Shipped(built) => {
+                if let Some(http) = built.get() {
+                    return Ok((http.clone(), Some(timeout)));
+                }
+                let http = shipped_download_client()?;
+                Ok((built.get_or_init(|| http).clone(), Some(timeout)))
+            }
+        }
+    }
 }
 
 /// The HTTP client an upload's bytes go to storage on (the PUT to `direct_upload.url`).
@@ -625,9 +664,12 @@ impl ClientBuilder {
         if self.max_pages == 0 {
             return Err(Error::usage("max pages must be greater than zero"));
         }
-        let http = match self.http {
-            Some(http) => http,
-            None => shipped_http_client(self.timeout)?,
+        let (http, download) = match self.http {
+            Some(http) => (http.clone(), DownloadHttp::Named(http)),
+            None => (
+                shipped_http_client(self.timeout)?,
+                DownloadHttp::Shipped(Arc::default()),
+            ),
         };
         let cache =
             match (self.cache, self.config.cache_enabled) {
@@ -658,6 +700,8 @@ impl ClientBuilder {
             executor: None,
             storage: storage_client(self.storage, self.storage_stall),
             development_http_hosts,
+            timeout: self.timeout,
+            download,
         };
         Ok(Client {
             shared: Arc::new(shared),
@@ -690,10 +734,11 @@ impl ClientBuilder {
             0 => DEFAULT_MAX_RESPONSE_BODY_BYTES,
             bytes => bytes,
         };
+        let none: Arc<dyn HttpClient> = Arc::new(NoHttpClient);
         let shared = Shared {
             config: self.config,
             base_url,
-            http: Arc::new(NoHttpClient),
+            http: none.clone(),
             auth: Arc::new(NoAuth),
             user_agent: self.user_agent,
             // Never retried here; these cap the retry policy each request hands the
@@ -710,6 +755,8 @@ impl ClientBuilder {
             executor: Some(executor),
             storage: storage_client(self.storage, self.storage_stall),
             development_http_hosts,
+            timeout: self.timeout,
+            download: DownloadHttp::Named(none),
         };
         Ok(Client {
             shared: Arc::new(shared),
@@ -827,6 +874,8 @@ impl Client {
             executor: None,
             storage: shared.storage.clone(),
             development_http_hosts: shared.development_http_hosts.clone(),
+            timeout: shared.timeout,
+            download: shared.download.clone(),
         };
         Some(DefaultExecutor {
             client: Client {
@@ -1174,6 +1223,9 @@ impl Client {
             skip_auth,
             retry_policy,
         } = request;
+        // A download's hop 1 (`crate::download`), named by its operation: sent as handed
+        // over, its redirect answered rather than followed, nothing cached.
+        let download_hop = crate::download::is_hop(&info);
         require_secure_endpoint_allowing(&url, &self.shared.development_http_hosts)?;
         if !url.username().is_empty() || url.password().is_some() {
             return Err(Error::usage(format!(
@@ -1213,6 +1265,8 @@ impl Client {
         operation.retry = Some(retry_policy);
         operation.as_given = true;
         operation.skip_auth = skip_auth;
+        operation.download_hop = download_hop;
+        operation.no_cache |= download_hop;
         operation.options =
             Carried((!request_options.is_empty()).then(|| Arc::new(request_options)));
 
@@ -1376,7 +1430,7 @@ impl Client {
         // the same cache the same question.
         let cache_miss = only_if_cached && status == StatusCode::GATEWAY_TIMEOUT;
         let retryable = policy.retry_on.contains(&status.as_u16()) && !cache_miss;
-        let retry_after = retry_after_asked(status, response.headers());
+        let retry_after = retry_after_for(operation, status, response.headers());
         let wait = match retry_after {
             Some(seconds) if seconds > 0 => Some(Duration::from_secs(seconds)),
             _ => None,
@@ -1406,7 +1460,7 @@ impl Client {
         }
 
         let (parts, body) = response.into_parts();
-        match self.read_answer(operation, url, status, body).await {
+        match self.read_answer(operation, url, &parts, body).await {
             Ok(body) => Ok(Some(Answered {
                 url: final_url,
                 status,
@@ -1475,6 +1529,24 @@ impl Client {
         }
     }
 
+    /// A download's hop 1 goes out on the download transport, as it does with no executor
+    /// (`crate::download`): on the shipped client, its twin without the whole-request
+    /// timeout, so the file is not cut off at it, with that timeout bounding only the wait for
+    /// the answer (and a failure's diagnostic read), from now. `None` for any other request.
+    fn download_transport(
+        &self,
+        operation: &Operation,
+    ) -> Result<Option<DownloadTransport>, Error> {
+        if !operation.download_hop {
+            return Ok(None);
+        }
+        let (http, bound) = self.shared.download.get(self.shared.timeout)?;
+        Ok(Some((
+            http,
+            bound.map(|bound| tokio::time::Instant::now() + bound),
+        )))
+    }
+
     /// Tells the hooks a resend is coming, waits it out — `wait` when Fizzy named one,
     /// the backoff otherwise — and moves the loop on to the next attempt.
     async fn resend(
@@ -1494,17 +1566,30 @@ impl Client {
     }
 
     /// Reads the body of the answer an attempt settled on: whole, up to the cap, for a
-    /// success; no more than the diagnostic prefix a failure keeps, for anything else.
+    /// success; nothing for a download's hop-1 redirect, which is answered from its status
+    /// and `Location` alone (as the direct stack's hop 1 drops it unread), so a body that
+    /// breaks off or stalls never keeps the file from being fetched; no more than the
+    /// diagnostic prefix a failure keeps, for anything else.
     async fn read_answer(
         &self,
         operation: &Operation,
         url: &Url,
-        status: StatusCode,
+        parts: &http::response::Parts,
         body: Body,
     ) -> Result<Bytes, Error> {
-        if status.is_success() {
+        let status = parts.status;
+        if answered_by_redirect(operation, url, status, &parts.headers) {
+            drop(body);
+            Ok(Bytes::new())
+        } else if status.is_success() {
             let bound = self.shared.max_response_body_bytes;
-            read_body(body, bound, &operation.method, url.path()).await
+            // A download's URL renders as its origin alone (`crate::download`).
+            let shown = if operation.download_hop {
+                Cow::Owned(url.origin().ascii_serialization())
+            } else {
+                Cow::Borrowed(url.path())
+            };
+            read_body(body, bound, &operation.method, &shown).await
         } else {
             body.prefix(MAX_ERROR_BODY_BYTES).await
         }
@@ -1677,6 +1762,10 @@ impl Client {
     /// the caller's headers and `configure` as the first did, so a caller's own
     /// validator goes along, and the cache's, which belonged to the URL the request left,
     /// does not.
+    ///
+    /// A download's hop 1 goes out on its own transport instead
+    /// ([`Client::download_transport`]), is never redirected here, and hands back the deadline
+    /// its diagnostic read is held to, if any; nothing else has one.
     async fn transmit(
         &self,
         operation: &Operation,
@@ -1685,6 +1774,14 @@ impl Client {
         (mut base, mut validated): (Outgoing, bool),
         mut request: Request<Bytes>,
     ) -> Result<(Url, HttpResponse<Body>, bool, bool), Error> {
+        if let Some(via) = self.download_transport(operation)? {
+            let cache_only = only_if_cached(request.headers());
+            let response = self
+                .send_download_hop(operation, &url, request, via)
+                .await?;
+            // Its redirect is the download's hop 2, which goes elsewhere, uncredentialed.
+            return Ok((url, response, cache_only, false));
+        }
         let mut hops = 0;
         // A default executor's body: a file or stream goes out through `send_stream`, opened
         // afresh for each request that carries it, a redirect that keeps the body included.
@@ -1761,6 +1858,47 @@ impl Client {
                 }
             }
         }
+    }
+
+    /// Sends a download's hop 1 on its transport ([`Client::download_transport`]), its answer
+    /// awaited by the deadline when there is one, and a failure's diagnostic prefix read by
+    /// it too (empty when it doesn't come in time or breaks off, as `crate::download`'s is)
+    /// and handed on in memory. A 2xx's body, the
+    /// file, is left for [`Client::read_answer`], unbounded in time; a redirect's, unread.
+    async fn send_download_hop(
+        &self,
+        operation: &Operation,
+        url: &Url,
+        request: Request<Bytes>,
+        (http, deadline): DownloadTransport,
+    ) -> Result<HttpResponse<Body>, Error> {
+        let sending = async {
+            match operation.options.get() {
+                Some(options) => http.send_with_options(request, options).await,
+                None => http.send(request).await,
+            }
+        };
+        let Some(deadline) = deadline else {
+            return sending.await;
+        };
+        let response = tokio::time::timeout_at(deadline, sending)
+            .await
+            .unwrap_or_else(|_| {
+                Err(crate::download::hop1_timeout(
+                    &url.origin().ascii_serialization(),
+                ))
+            })?;
+        let status = response.status();
+        if status.is_success() || answered_by_redirect(operation, url, status, response.headers()) {
+            return Ok(response);
+        }
+        let (parts, body) = response.into_parts();
+        let prefix = tokio::time::timeout_at(deadline, body.prefix(MAX_ERROR_BODY_BYTES))
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_default();
+        Ok(HttpResponse::from_parts(parts, Body::from(prefix)))
     }
 
     /// Sends one request whose body is a file or a stream: opened here, read as the
@@ -1921,7 +2059,7 @@ impl Drop for Running<'_> {
 /// (Rust's cancellation: a caller's `tokio::time::timeout` or `select!`) pays it on drop
 /// with [`Error::cancelled`], so the request hooks pair up however the call ends, as the
 /// operation hooks do ([`Running`]).
-struct RequestEnd<'a> {
+pub(crate) struct RequestEnd<'a> {
     hooks: &'a Arc<dyn Hooks>,
     info: &'a RequestInfo,
     started: Instant,
@@ -1930,7 +2068,7 @@ struct RequestEnd<'a> {
 
 impl<'a> RequestEnd<'a> {
     /// Fires `on_request_start` and owes its end.
-    fn start(hooks: &'a Arc<dyn Hooks>, info: &'a RequestInfo) -> RequestEnd<'a> {
+    pub(crate) fn start(hooks: &'a Arc<dyn Hooks>, info: &'a RequestInfo) -> RequestEnd<'a> {
         hooks.on_request_start(info);
         RequestEnd {
             hooks,
@@ -1941,12 +2079,12 @@ impl<'a> RequestEnd<'a> {
     }
 
     /// How long the request has run since its start was reported.
-    fn elapsed(&self) -> Duration {
+    pub(crate) fn elapsed(&self) -> Duration {
         self.started.elapsed()
     }
 
     /// Fires `on_request_end` with `result`, once.
-    fn end(&mut self, result: &RequestResult<'_>) {
+    pub(crate) fn end(&mut self, result: &RequestResult<'_>) {
         if self.owed {
             self.owed = false;
             self.hooks.on_request_end(self.info, result);
@@ -2204,6 +2342,18 @@ fn storage_client(named: Option<Arc<dyn HttpClient>>, stall: Duration) -> Storag
     }
 }
 
+/// The shipped client a download's hop 1 goes out on (`DownloadHttp`).
+#[cfg(feature = "reqwest")]
+fn shipped_download_client() -> Result<Arc<dyn HttpClient>, Error> {
+    Ok(Arc::new(crate::http::ReqwestClient::download()?))
+}
+
+/// Never reached: without the shipped client, a client is built only on a named one.
+#[cfg(not(feature = "reqwest"))]
+fn shipped_download_client() -> Result<Arc<dyn HttpClient>, Error> {
+    shipped_http_client(DEFAULT_TIMEOUT)
+}
+
 #[cfg(not(feature = "reqwest"))]
 fn shipped_http_client(_timeout: Duration) -> Result<Arc<dyn HttpClient>, Error> {
     Err(Error::usage(
@@ -2238,6 +2388,9 @@ fn conditional(headers: &[(HeaderName, HeaderValue)]) -> bool {
 
 /// A request as the SDK built it, before the caller's options: method, headers and body.
 type Outgoing = (Method, HeaderMap, Bytes);
+
+/// A download hop's transport and the deadline for its answer, if any ([`Client::download_transport`]).
+type DownloadTransport = (Arc<dyn HttpClient>, Option<tokio::time::Instant>);
 
 /// The request with the caller's headers, then its `configure` hook, after the SDK's last
 /// word on it — SPEC §13's order, on every request the call sends.
@@ -2355,6 +2508,17 @@ fn retry_after_asked(status: StatusCode, headers: &HeaderMap) -> Option<u64> {
     }
 }
 
+/// The wait an attempt's answer asks for: a download's hop 1 reads it on every status it is
+/// resent on, as it does with no executor (`crate::download`); any other request on 429 and
+/// 503 alone.
+fn retry_after_for(operation: &Operation, status: StatusCode, headers: &HeaderMap) -> Option<u64> {
+    if operation.download_hop {
+        crate::download::resent_retry_after(status, headers)
+    } else {
+        retry_after_asked(status, headers)
+    }
+}
+
 fn header_value(value: &str) -> Result<HeaderValue, Error> {
     HeaderValue::from_str(value)
         .map_err(|_| Error::usage(format!("{value:?} is not a valid header value")))
@@ -2396,6 +2560,23 @@ pub(crate) fn only_if_cached(headers: &HeaderMap) -> bool {
 struct Backoff {
     attempt: u32,
     delay: Duration,
+}
+
+/// Whether a download's hop-1 answer is its redirect, answered from its status and `Location`
+/// alone with its body dropped unread (`crate::download`).
+fn answered_by_redirect(
+    operation: &Operation,
+    url: &Url,
+    status: StatusCode,
+    headers: &HeaderMap,
+) -> bool {
+    operation.download_hop
+        && status.is_redirection()
+        && status != StatusCode::NOT_MODIFIED
+        && headers
+            .get(LOCATION)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|location| url.join(location).is_ok())
 }
 
 pub(crate) async fn read_body(

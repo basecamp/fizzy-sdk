@@ -94,6 +94,10 @@ fn route(case: &TestCase) -> Result<&'static Route, String> {
 /// route a case is validated against) and the storage PUT that follows it.
 const UPLOAD: &str = "UploadsUpload";
 
+/// The two-hop download (README "Downloads"): a composite over no generated route, whose
+/// requests go to the URL its `requestBody.url` names and the redirect's target.
+const DOWNLOAD: &str = "UploadsDownload";
+
 /// The page siblings [`page_read`] dispatches. Every `Link`-paginated route has one in the
 /// SDK, but a case naming any other is an unknown operation here, so it fails validation
 /// by name rather than passing it and then failing at dispatch.
@@ -133,6 +137,9 @@ const TYPED_READS: [&str; 8] = [
 /// The request still goes out as the fixture spells it, through the raw verbs; this is
 /// what stops a fixture from testing a request the model does not describe.
 pub fn validate(case: &TestCase) -> Result<(), String> {
+    if case.operation == DOWNLOAD {
+        return validate_download(case);
+    }
     let route = route(case)?;
     if case.has_assertion("responseBody")
         && !TYPED_READS.contains(&case.operation.as_str())
@@ -174,6 +181,39 @@ pub fn validate(case: &TestCase) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// A download case names no route: its path is the URL it is handed, which matches no
+/// template. It must be a GET with a string `requestBody.url`, and carries no request
+/// options (the download sends none).
+fn validate_download(case: &TestCase) -> Result<(), String> {
+    if method(case)? != Method::GET {
+        return Err(format!(
+            "{DOWNLOAD} is a GET, and the fixture sends {}",
+            case.method
+        ));
+    }
+    if case.request_options.is_some() {
+        return Err(format!("{DOWNLOAD} sends no request options"));
+    }
+    match case.config_overrides.auth.as_deref() {
+        None | Some("bearer" | "cookie") => {}
+        Some(other) => {
+            return Err(format!(
+                "configOverrides.auth {other:?} is not an auth strategy (bearer or cookie)"
+            ));
+        }
+    }
+    match case.request_body.as_ref() {
+        Some(Value::Object(body))
+            if body.len() == 1 && body.get("url").is_some_and(Value::is_string) =>
+        {
+            Ok(())
+        }
+        _ => Err(format!(
+            "{DOWNLOAD}'s requestBody is {{\"url\": <string>}}, nothing else"
+        )),
+    }
 }
 
 fn without_json(path: &str) -> &str {
@@ -287,6 +327,9 @@ pub async fn execute(
 async fn dispatch(client: &Client, case: &TestCase) -> Result<Outcome, Error> {
     if case.operation == UPLOAD {
         return upload(client, case).await;
+    }
+    if case.operation == DOWNLOAD {
+        return download(client, case).await;
     }
     if page_read_route(case).is_some() {
         return page_read(client, case).await;
@@ -486,6 +529,38 @@ async fn upload(client: &Client, case: &TestCase) -> Result<Outcome, Error> {
         .upload(UploadSource::bytes(data.into_bytes()), options)
         .await?;
     decoded(uploaded)
+}
+
+/// `UploadsDownload`: the composite, handed `requestBody.url` as given. Answers the file read
+/// whole as `responseBody` reads it: `body` (its bytes as UTF-8), `content_type` (empty when
+/// none), `content_length` (-1 when unknown) and `filename`. The download takes its account
+/// from the URL; the account client's own is not used.
+async fn download(client: &Client, case: &TestCase) -> Result<Outcome, Error> {
+    let url = case
+        .request_body
+        .as_ref()
+        .and_then(|body| body.get("url"))
+        .and_then(Value::as_str)
+        .ok_or_else(|| Error::usage("UploadsDownload needs requestBody.url"))?;
+    let file = client.for_account("999")?.uploads().download(url).await?;
+    let content_type = file.content_type.unwrap_or_default();
+    let content_length = file
+        .content_length
+        .and_then(|length| i64::try_from(length).ok())
+        .unwrap_or(-1);
+    let filename = file.filename;
+    let body = file
+        .body
+        .collect(usize::MAX, || {
+            Error::usage("the download is too large to hold")
+        })
+        .await?;
+    Ok(Outcome::Decoded(serde_json::json!({
+        "body": String::from_utf8_lossy(&body),
+        "content_type": content_type,
+        "content_length": content_length,
+        "filename": filename,
+    })))
 }
 
 fn decoded(value: impl serde::Serialize) -> Result<Outcome, Error> {

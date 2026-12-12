@@ -96,6 +96,10 @@ public struct ExecutorRequest: Sendable {
         case operation(retryConfig: RetryConfig?)
         /// A walk's follow-up page: one send, no retry, as before the seam.
         case page
+        /// A download's hop 1 (`UploadsService/download(_:)`): `User-Agent`
+        /// alone, no ETag cache, no redirect followed, resent on network
+        /// errors and 429, 502, 503 and 504 (never 500).
+        case download
     }
 
     /// A request for an executor. With no `retryPolicy`, the one the default
@@ -170,6 +174,7 @@ public struct ExecutorRequest: Sendable {
         case .page: base = RetryConfig(
             maxAttempts: 1, baseDelayMs: RetryConfig.default.baseDelayMs,
             backoff: RetryConfig.default.backoff, retryOn: [])
+        case .download: base = HTTPClient.downloadRetryPolicy
         }
         guard idempotent else {
             return RetryConfig(maxAttempts: 1, baseDelayMs: base.baseDelayMs, backoff: base.backoff, retryOn: base.retryOn)

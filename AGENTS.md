@@ -6,11 +6,17 @@ generated from the Smithy spec in `spec/`.
 ## Hard Rules
 
 1. **Never hand-write API methods.** All operations are generated from the Smithy spec.
-   One sanctioned composite: each SDK's one-call upload (`uploads.upload`, README
-   "Uploads") calls the generated `CreateDirectUpload`, then PUTs the bytes to the
-   `direct_upload.url` it answered. That PUT is a storage hop, not an API request: it
-   constructs no path and goes through no executor. Its behaviour is pinned by
-   `conformance/tests/uploads.json`.
+   Two sanctioned composites:
+   - Each SDK's one-call upload (`uploads.upload`, README "Uploads") calls the generated
+     `CreateDirectUpload`, then PUTs the bytes to the `direct_upload.url` it answered.
+     That PUT is a storage hop, not an API request: it constructs no path and goes
+     through no executor. Its behaviour is pinned by `conformance/tests/uploads.json`.
+   - Each SDK's two-hop download (`uploads.download`, README "Downloads") GETs a URL
+     the API itself handed out (a rich-text attachment's `url`, an export's
+     `download_url`), then the signed storage URL its redirect names. It constructs no
+     path: Active Storage's blob routes are Rails', not the API's, so there is no
+     operation to generate, and the URL arrives whole. Hop 2 is a storage hop like the
+     upload's PUT. Its behaviour is pinned by `conformance/tests/downloads.json`.
 2. **Never construct URL paths manually.** Use the generated route table -- no
    `fmt.Sprintf` or template literals for paths.
 3. **Every new operation needs tests.** Unit tests per language + conformance tests.

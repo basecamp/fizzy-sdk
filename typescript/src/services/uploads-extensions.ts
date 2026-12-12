@@ -36,6 +36,7 @@ import { snapshotRequestOptions, type RequestOptions } from "../request-options.
 import { base64, blobContentMD5, contentMD5, createMd5, readUnlessAborted } from "../md5.js";
 import { permitsCleartext } from "../security.js";
 import { DEFAULT_RETRY_CONFIG, calculateBackoffDelay, sleepUnlessAborted } from "../retry.js";
+import { download, type DownloadHopSettings, type DownloadOptions, type DownloadResult } from "./download.js";
 import {
   STORAGE_CHUNK_BYTES,
   STORAGE_STALL_TIMEOUT_MS,
@@ -210,11 +211,13 @@ export interface StorageHopSettings {
    */
   serverRuntime?: boolean;
   /**
-   * The storage hop's stall bound, in ms: how long its PUT may go with no
-   * bytes moving. A test seam (the conformance runner's
+   * The storage hop's stall bound, in ms: how long its PUT, or a download's
+   * hop 2, may go with no bytes moving. A test seam (the conformance runner's
    * storageStallTimeoutMs); the client leaves it at two minutes.
    */
   stallTimeoutMs?: number;
+  /** What a download's hop 1 needs from the client (download.ts); createFizzyClient sets it. */
+  download?: DownloadHopSettings;
 }
 
 const DEFAULT_STORAGE_HOP: StorageHopSettings = {
@@ -873,6 +876,62 @@ export class UploadsService extends GeneratedUploadsService {
       answer.contentType ?? contentType,
       answer.byteSize ?? byteSize,
     );
+  }
+
+  /**
+   * Downloads a file Fizzy serves behind an authenticated URL: a rich-text
+   * attachment's `url` (a path, `/{account}/rails/active_storage/blobs/redirect/…`),
+   * an export's `download_url`, or any other blob URL on the API. The URL
+   * names its account; none is added.
+   *
+   * `url` is a path beginning with a single "/", resolved against the base
+   * URL's origin, or an absolute http or https URL, whose origin is replaced
+   * by the base URL's (its path and query kept, its fragment dropped).
+   * Anything else is `usage`, before any request.
+   *
+   * Hop 1 is a GET to that URL with the client's credentials and User-Agent
+   * and nothing else: no JSON headers, no request-option headers, no ETag
+   * cache, no redirect followed. It goes on the client's `fetch`, or to its
+   * executor exactly once (an executor that followed the redirect has fetched
+   * the file). A network error or a 429, 502, 503 or 504 resends it under the
+   * client's `enableRetry` (Retry-After honoured); a 500 is never resent and
+   * isn't retryable. `requestTimeoutMs` bounds it until its answer's headers
+   * have come. The request hooks see it at its origin alone.
+   *
+   * A redirect is hop 2's target; one to Fizzy's sign-in is `auth_required`.
+   * A Location that is missing, doesn't parse, carries a username or
+   * password, or isn't https (plain http only where the base URL may use it)
+   * is `api_error` with the 3xx status, rendering none of it. A 2xx is the
+   * file itself. Any other status is mapped as for any request. In a browser
+   * a redirect is opaque, so a download that redirects is `usage` there:
+   * downloads need a server runtime (Node, Bun, Deno).
+   *
+   * Hop 2 is a GET to the redirect's target on the platform fetch the
+   * upload's PUT uses, whatever its origin: no credentials, no executor, no
+   * hooks, nothing but the User-Agent. It is never resent and follows no
+   * redirect (`api_error`, "redirect N on the signed download hop is not
+   * followed"); a non-2xx is `api_error`, "download failed with status N",
+   * and its body isn't read. It is bounded wherever no bytes move, never as a
+   * whole: on Node's own fetch undici's 10 seconds to connect, then two
+   * minutes for the storage service to answer, or, once it has, for a read of
+   * `body` to get a byte. Time between your reads isn't counted. A stall is a
+   * retryable `network` error naming the phase, from this call or from a
+   * read of `body`. No error or hook renders more of either URL than its
+   * origin.
+   *
+   * @param url - The blob URL as the API handed it out
+   * @param options - `signal` cancels either hop, or a read of the body
+   * @returns The file: `body` (read it to its end or cancel it), `contentType`,
+   *   `contentLength` (-1 when unknown) and `filename`
+   *
+   * @example
+   * ```ts
+   * const file = await client.uploads.download(attachment.url);
+   * await pipeline(Readable.fromWeb(file.body), createWriteStream(file.filename));
+   * ```
+   */
+  download(url: string, options?: DownloadOptions): Promise<DownloadResult> {
+    return download(url, this.storageHop, this.serverRuntime(), options);
   }
 
   private serverRuntime(): boolean {

@@ -30,6 +30,7 @@ pub mod cache;
 mod checksum;
 pub mod client;
 pub mod config;
+mod download;
 pub mod error;
 pub mod executor;
 #[cfg(feature = "executor-conformance")]

@@ -208,6 +208,9 @@ export {
   type UploadStreamSource,
 } from "./services/uploads-extensions.js";
 
+// The two-hop download composite (README "Downloads")
+export { type DownloadResult, type DownloadOptions } from "./services/download.js";
+
 // Webhooks management service
 export {
   WebhooksService,

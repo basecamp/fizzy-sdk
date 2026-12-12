@@ -6,6 +6,29 @@ you upgrade, not after.
 
 ---
 
+# Unreleased
+
+## UpdateUser: `name` is optional, beside the new `avatar`
+
+`UpdateUser` now carries `avatar`, the signed id of an upload (`uploads.upload`'s
+`signedId`), so `name` is no longer required: an avatar-only update must not send a name,
+since Fizzy answers 422 to a blank one. Send at least one of them; Fizzy answers 400 to
+neither.
+
+- **Rust:** `UpdateUserRequestContent::name` is `Option<String>` (was `String`). Wrap the
+  value: `name: Some(name)`.
+- Go, TypeScript, Ruby, Swift and Kotlin callers that pass a name compile unchanged.
+
+## Swift: `FizzyError.api` carries `retryable`
+
+`FizzyError.api` has a fifth associated value, `retryable: Bool? = nil`, which overrides
+what `isRetryable` reads from the status where the SDK knows better: `uploads.download`
+never resends a 500, so its 500 is not retryable. Code that builds `.api` compiles
+unchanged; a pattern that binds its four values needs a fifth:
+`case .api(let message, let status, _, _, _)`.
+
+---
+
 # v0.4.0
 
 ## Swift: one product per service, a `FizzySDKCore` module, and `FizzyNotification`

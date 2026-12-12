@@ -21,7 +21,7 @@ import { directive, policyOf } from "./cache/cache-policy.js";
 import { fetchOnOrigin } from "./redirect.js";
 import { assertCredentialBaseUrl, isLocalhost, normalizeDevelopmentHttpHosts } from "./security.js";
 import { applyConfigure, bindRequestOptions, eitherAborts, requestOptionsFor, type RequestOptions } from "./request-options.js";
-import { metadata, retryConfigFor, retryDelay, sleepUnlessAborted, type RetryConfig } from "./retry.js";
+import { calculateBackoffDelay, downloadRetryAfterMs, metadata, retryConfigFor, retryDelay, sleepUnlessAborted, type RetryConfig } from "./retry.js";
 
 /**
  * Where a body's bytes come from: bytes, a `Blob` (or `File`), or a function
@@ -237,6 +237,29 @@ export function markExecutorClient(client: object): void {
 /** Whether `client` was built on an executor (its requests carry their operation). */
 export function usesExecutor(client: object): boolean {
   return executorClients.has(client);
+}
+
+/**
+ * Marks an {@link ExecutorRequest} as a download's hop 1 (services/download.ts,
+ * README "Downloads"). An enumerable symbol property, so a wrapper that
+ * passes on `{ ...request }` keeps it. {@link defaultExecutor} sends such a
+ * request as the SDK's own stack sends hop 1: following no redirect (its
+ * target is hop 2, which the SDK fetches without credentials), with no cache
+ * directive, and bounded by its timeout only until a 2xx's headers have come.
+ */
+export const DOWNLOAD_HOP: unique symbol = Symbol.for("@37signals/fizzy.downloadHop");
+
+/** Whether `request` is a download's hop 1 (see {@link DOWNLOAD_HOP}). */
+export function isDownloadHop(request: ExecutorRequest): boolean {
+  return (request as unknown as Record<symbol, unknown>)[DOWNLOAD_HOP] === true;
+}
+
+/** A timeout signal that can be called off, and that keeps no process alive. */
+function clearableTimeout(ms: number): { signal: AbortSignal; clear: () => void } {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(new DOMException("The operation timed out.", "TimeoutError")), ms);
+  (timer as { unref?: () => void }).unref?.();
+  return { signal: controller.signal, clear: () => clearTimeout(timer) };
 }
 
 // =============================================================================
@@ -460,17 +483,36 @@ export function defaultExecutor(options: DefaultExecutorOptions = {}): RequestEx
     const maxAttempts = enableRetry ? declared.maxAttempts : 1;
     const body = request.body;
     const skipAuth = request.skipAuth === true;
-    const timeout = AbortSignal.timeout(requestTimeoutMs);
-    // Every call has a signal now (a raw call's comes from its native
-    // Request), so this runs on every send. AbortSignal.any where the runtime
-    // has it: it holds the caller's signal weakly, where a listener would stay
-    // on a reused signal after the send. Node 20.0 to 20.2 lack it, and get
-    // eitherAborts.
-    const signal = request.signal
-      ? typeof AbortSignal.any === "function"
-        ? AbortSignal.any([request.signal, timeout])
-        : eitherAborts(request.signal, timeout)
-      : timeout;
+    // A download's hop 1 is bounded until its answer's headers have come: a
+    // 2xx's body is the file, the caller's to read for as long as it takes.
+    // Each of its attempts gets its own deadline, as on the client's own
+    // stack, and only the caller's cancel cuts a wait between them; any other
+    // request's deadline spans its retries.
+    const downloadHop = isDownloadHop(request);
+    let deadline: ReturnType<typeof clearableTimeout> | undefined;
+    let timeout!: AbortSignal;
+    let signal!: AbortSignal;
+    const arm = () => {
+      deadline = downloadHop ? clearableTimeout(requestTimeoutMs) : undefined;
+      timeout = deadline?.signal ?? AbortSignal.timeout(requestTimeoutMs);
+      // Every call has a signal now (a raw call's comes from its native
+      // Request), so this runs on every send. AbortSignal.any where the
+      // runtime has it: it holds the caller's signal weakly, where a listener
+      // would stay on a reused signal after the send. Node 20.0 to 20.2 lack
+      // it, and get eitherAborts.
+      signal = request.signal
+        ? typeof AbortSignal.any === "function"
+          ? AbortSignal.any([request.signal, timeout])
+          : eitherAborts(request.signal, timeout)
+        : timeout;
+    };
+    arm();
+    const waitSignal = () => (downloadHop ? request.signal : signal);
+    const rearm = () => {
+      if (!downloadHop) return;
+      deadline?.clear();
+      arm();
+    };
 
     const attempt = async (): Promise<Response> => {
       const headers = new Headers(request.headers);
@@ -496,7 +538,7 @@ export function defaultExecutor(options: DefaultExecutorOptions = {}): RequestEx
         // only-if-cached is then cache_miss. A Cache-Control the request
         // carries wins (basecamp-sdk SPEC §13 "No SDK store").
         const policyDirective = directive(policyOf(request.requestOptions));
-        if (policyDirective && request.method.toUpperCase() === "GET" && !request.headers.has("Cache-Control")) {
+        if (!downloadHop && policyDirective && request.method.toUpperCase() === "GET" && !request.headers.has("Cache-Control")) {
           headers.set("Cache-Control", policyDirective);
         }
         opened = body ? openBody(body) : undefined;
@@ -506,6 +548,8 @@ export function defaultExecutor(options: DefaultExecutorOptions = {}): RequestEx
           body: opened?.init ?? null,
           signal,
           ...(opened?.stream ? { duplex: "half" } : {}),
+          // A download's hop 1 follows no redirect: the SDK reads its target.
+          ...(downloadHop ? { redirect: "manual" } : {}),
         } as RequestInit);
         bindRequestOptions(built, request.requestOptions);
       } catch (error) {
@@ -518,7 +562,9 @@ export function defaultExecutor(options: DefaultExecutorOptions = {}): RequestEx
       // the app's own, as from the auth strategy. The response is marked from
       // the headers the last hop sent.
       let sent = built.headers;
-      const answered = await fetchOnOrigin(apiOrigin, built, transport as typeof fetch, (hop) => {
+      // A download's hop 1 goes to the transport once, as built: its redirect
+      // is the SDK's to read, never followed here, on the origin or off it.
+      const answered = downloadHop ? await transport(built) : await fetchOnOrigin(apiOrigin, built, transport as typeof fetch, (hop) => {
         try {
           const configured = applyConfigure(hop, requestOptionsFor(hop));
           sent = configured.headers;
@@ -534,21 +580,43 @@ export function defaultExecutor(options: DefaultExecutorOptions = {}): RequestEx
 
     try {
       for (let tries = 0; ; tries++) {
-        const response = await attempt();
+        let response: Response;
+        try {
+          response = await attempt();
+        } catch (error) {
+          // A download's hop 1 is resent on a failure to send, as on the
+          // client's own stack; never past a cancel, the deadline, the app's
+          // own throw, or the SDK's final refusal.
+          const final = !downloadHop || error instanceof AppThrow || signal.aborted || tries >= maxAttempts - 1;
+          if (final || (error instanceof FizzyError && !error.retryable)) throw error;
+          deadline?.clear();
+          await sleepUnlessAborted(calculateBackoffDelay(declared, tries), waitSignal());
+          rearm();
+          continue;
+        }
         if (
           !declared.retryOn.includes(response.status) ||
           isOnlyIfCachedMiss(response) ||
           tries >= maxAttempts - 1
         ) {
+          // A download's file outlives the deadline; any other answer's body
+          // is read under it (an error's, by the download), and the timer is
+          // unref'd, so it lapses harmlessly once that read is done.
+          if (response.status >= 200 && response.status < 300) deadline?.clear();
           return response;
         }
-        const delay = retryDelay(response, declared, tries);
+        const delay = downloadHop
+          ? (downloadRetryAfterMs(response) ?? calculateBackoffDelay(declared, tries))
+          : retryDelay(response, declared, tries);
         // Not awaited: a tee branch's cancel settles only once the other
         // branch is done (see redirect.ts).
         void response.body?.cancel().catch(() => {});
-        await sleepUnlessAborted(delay, signal);
+        if (downloadHop) deadline?.clear();
+        await sleepUnlessAborted(delay, waitSignal());
+        rearm();
       }
     } catch (error) {
+      deadline?.clear();
       // What the app's own code threw while preparing an attempt (its auth
       // strategy, its configure) is the app's, and leaves as thrown; a client
       // reads it as any executor's throw.

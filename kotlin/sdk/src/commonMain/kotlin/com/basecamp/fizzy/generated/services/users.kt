@@ -196,7 +196,8 @@ class UsersService(client: AccountClient) : BaseService(client), UsersApi {
         )
         return request(info, requestOptions, {
             httpPatch("/users/${pathParam(userId)}", json.encodeToString(kotlinx.serialization.json.buildJsonObject {
-                put("name", kotlinx.serialization.json.JsonPrimitive(body.name))
+                body.name?.let { put("name", kotlinx.serialization.json.JsonPrimitive(it)) }
+                body.avatar?.let { put("avatar", kotlinx.serialization.json.JsonPrimitive(it)) }
             }), operationName = info.operation)
         }) { body ->
             json.decodeFromString<User>(body)

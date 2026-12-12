@@ -231,7 +231,10 @@ private final class SameOriginRedirectDelegate: NSObject, URLSessionTaskDelegate
     ) {
         let target = request.url?.absoluteString
         let original = task.originalRequest?.url?.absoluteString
-        let follows = if let target, let original {
+        // A download's hop 1 follows none: its redirect is the answer.
+        let follows = if requestOptions.followsNoRedirect {
+            false
+        } else if let target, let original {
             isSameOrigin(target, original) && !carriesUserinfo(target)
         } else {
             false

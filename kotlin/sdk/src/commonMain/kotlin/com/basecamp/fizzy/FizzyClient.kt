@@ -1,5 +1,6 @@
 package com.basecamp.fizzy
 
+import com.basecamp.fizzy.http.DownloadHopHeaders
 import com.basecamp.fizzy.http.ETagCache
 import com.basecamp.fizzy.http.FizzyHttpClient
 import com.basecamp.fizzy.http.NO_ENGINE_UPLOAD_MESSAGE
@@ -305,7 +306,10 @@ class FizzyClient internal constructor(
      * Cookie or any header but Authorization, so such a client is refused.
      */
     private fun wrapCallersClient(external: HttpClient): HttpClient =
-        external.config { followRedirects = false }.also { wrapper ->
+        external.config {
+            followRedirects = false
+            install(DownloadHopHeaders)
+        }.also { wrapper ->
             if (wrapper.pluginOrNull(HttpRedirect) != null) {
                 releaseCallersWrapper(wrapper)
                 throw IllegalArgumentException(
@@ -372,6 +376,19 @@ class FizzyClient internal constructor(
     }
 
     /**
+     * The storage hop's client, as [withStorageClient] gives it, for a use that
+     * outlives the call making it (a download's hop 2, whose body the caller
+     * reads after it returns): the client and the release to run when done,
+     * which closes a client built over an opted-in
+     * [FizzyClientBuilder.storageEngine] and does nothing to the SDK's own.
+     */
+    internal fun leaseStorageClient(): Pair<HttpClient, () -> Unit> {
+        val engine = storageEngine ?: return storageClientDelegate.value to {}
+        val client = HttpClient(engine) { configureStorageClient() }
+        return client to { client.close() }
+    }
+
+    /**
      * The storage hop's bounds: these constants, shortened only by a test or
      * the conformance runner (testing.setStorageStallTimeoutForConformance).
      */
@@ -399,6 +416,8 @@ class FizzyClient internal constructor(
 
     private fun HttpClientConfig<*>.configureClient() {
         expectSuccess = false
+        // A download's hop 1 goes without Ktor's default Accept (Downloads.kt).
+        install(DownloadHopHeaders)
         // FizzyHttpClient follows redirects itself, on the API origin only: Ktor's
         // HttpRedirect strips only Authorization when a hop leaves the origin.
         followRedirects = false

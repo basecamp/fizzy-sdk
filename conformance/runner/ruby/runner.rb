@@ -686,6 +686,14 @@ class ConformanceRunner
         content_type: body["contentType"])
       { "signed_id" => uploaded.signed_id, "attachable_sgid" => uploaded.attachable_sgid,
         "filename" => uploaded.filename, "content_type" => uploaded.content_type, "byte_size" => uploaded.byte_size }
+    when "UploadsDownload"
+      # The composite's input is requestBody.url; its result is the file read
+      # whole, with the README's spellings for what is unknown: "" for no
+      # content type, -1 for no length.
+      client.uploads.download(body["url"].to_s) do |file|
+        { "body" => file.body.read, "content_type" => file.content_type.to_s,
+          "content_length" => file.content_length || -1, "filename" => file.filename }
+      end
 
     # Webhooks
     when "ListWebhooks"

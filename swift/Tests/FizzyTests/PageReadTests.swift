@@ -342,7 +342,7 @@ struct PageReadTests {
             _ = try await makeClient(transport).boards.listPage(accountId: "999")
             Issue.record("an off-origin next must not become a continuation")
         } catch let error as FizzyError {
-            guard case .api(let message, _, _, _) = error else {
+            guard case .api(let message, _, _, _, _) = error else {
                 Issue.record("expected .api, got \(error)")
                 return
             }
@@ -374,8 +374,8 @@ struct PageReadTests {
         }
         #expect(transport.requests.count == 2, "the walk refuses the link too, without following it")
 
-        guard case .api(let pageMessage, _, _, _)? = pageError,
-              case .api(let walkMessage, _, _, _)? = walkError
+        guard case .api(let pageMessage, _, _, _, _)? = pageError,
+              case .api(let walkMessage, _, _, _, _)? = walkError
         else {
             Issue.record("expected .api from both, got \(String(describing: pageError)) and \(String(describing: walkError))")
             return

@@ -7,7 +7,7 @@ what is particular to TypeScript.
 ## Uploads
 
 `client.uploads.upload` uploads a file in one call and returns an `UploadedFile`:
-its `signedId` sets a card's image, and `richTextTag(caption?)` renders the
+its `signedId` sets a card's image or a user's avatar (`users.update(id, { avatar })`), and `richTextTag(caption?)` renders the
 `<action-text-attachment>` that embeds it in a description or comment.
 
 ```ts
@@ -70,3 +70,75 @@ In a browser the platform frames the body: a `Blob` or bytes go with their lengt
 but a stream body can't carry a Content-Length, which the storage service requires,
 so a stream source is refused as `usage` before any request: pass a `Blob`, a
 `File` or the bytes there.
+
+## Downloads
+
+`client.uploads.download(url, { signal }?)` downloads a file Fizzy serves behind an
+authenticated URL in one call: a rich-text attachment's `url`, an export's
+`download_url`, or any other blob URL on the API. It resolves a `DownloadResult`:
+
+```ts
+import { createWriteStream } from "node:fs";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+
+const file = await client.uploads.download(attachment.url);
+// file.contentType, file.contentLength (-1 when unknown), file.filename
+await pipeline(Readable.fromWeb(file.body), createWriteStream(file.filename));
+```
+
+`body` is a `ReadableStream<Uint8Array>`: read it to its end or `cancel()` it, which
+lets the connection go. `contentType` is the answer's Content-Type, or `""` when it
+sent none. `contentLength` is its Content-Length, or -1 when it sent none or the body
+is content-encoded (the stream yields the decoded bytes, so the header's length is
+not theirs). `filename` is the URL's last path segment, percent-decoded, or
+`download`.
+
+The URL is a path beginning with a single `/` (a rich-text attachment's `url`,
+which names its account), resolved against the base URL, or an absolute `http` or
+`https` URL, whose origin is replaced by the base URL's, keeping its path and query.
+Anything else (`//host/x`, a relative path, another scheme, a backslash or control
+character) is `usage` before any request. A user's `avatar_url` is not a download
+URL: an uploaded avatar redirects to a resized variant, which redirects again, and
+hop 2 follows no redirect.
+
+Hop 1 is the API: one `GET` with the client's credentials and the SDK's User-Agent
+alone (no JSON headers, no cache directive, no ETag cache), following no redirect.
+It is resent on a network error and on 429, 502, 503 and 504 under the client's
+`enableRetry`, honouring `Retry-After`; a 500 is never resent and isn't
+retryable. Under a request executor it is one `execute`, whose retry policy leaves
+out 500; an executor that followed the redirect itself has fetched the file.
+`requestTimeoutMs` bounds hop 1 until its headers have come, not the body of a 2xx.
+The request hooks see it at its origin alone. A redirect to Fizzy's sign-in
+(`/session` or `/session/…` on the API's origin) is `auth_required`. A
+`Location` that is missing, doesn't parse, carries a username or password, or isn't
+`https` (plain `http` only to a host the base URL may use plainly, `localhost`)
+is an `api_error` on the 3xx status that renders none of it. A 2xx is the file
+itself; any other status is mapped as for any request.
+
+Hop 2 is the storage service: one `GET` to the redirect's target (presigned S3 on
+Fizzy SaaS, the Disk service on the API's own origin when self-hosted) on the
+platform `fetch`, never the client's `fetch` option or executor, with the
+User-Agent alone: no credential, no cookie, no hooks. It is never resent and follows
+no redirect ("redirect N on the signed download hop is not followed"). A non-2xx is
+"download failed with status N", an `api_error` whose body isn't read.
+
+Hop 2 is bounded wherever no bytes move, never as a whole, so a large file on a slow
+link still comes: undici's 10 seconds to connect (the TLS handshake included), and
+two minutes for the request to go, for the storage service to answer, or, once it
+has, for a read of the body to get a byte. Time you spend between reads isn't
+counted. A stall is a retryable `network` error naming the phase, from the call or
+from a read of `body`; it isn't resent. Those phases are timed at Node's transport
+where the global `fetch` is Node's own; where you've replaced it (an interceptor
+such as MSW, an npm undici's), or under Bun or Deno, connecting can't be told from
+waiting, so the whole wait is timed as the answer's and the connect bound is your
+fetch's. Cancel the call, or a read in progress, with `signal`: it rejects with the
+signal's reason.
+
+The redirect's target is a credential: no error, hook or log line renders it past
+its origin, and no error renders hop 1's path or query either.
+
+Downloads need a server runtime (Node, Bun or Deno). A browser's `fetch` hides a
+redirect's `Location` (`redirect: "manual"` yields an opaque answer), so there
+`download` fails with an explicit `usage` error rather than following it with the
+browser's cookies.

@@ -698,7 +698,7 @@ The same design is in basecamp-sdk's SPEC.md §13 "Request Executor", including
 Every SDK uploads a file in one call: `uploads.upload` hashes the bytes, creates the
 direct upload (`CreateDirectUpload`, the generated operation), then PUTs the bytes to the
 storage URL Fizzy answered. It returns an `UploadedFile`: `signedId` sets a card's
-image, and `richTextTag(caption?)` renders the `<action-text-attachment sgid="…">` that
+image or a user's avatar (`UpdateUser`'s `avatar`), and `richTextTag(caption?)` renders the `<action-text-attachment sgid="…">` that
 embeds the file in a description or comment.
 
 ```
@@ -755,6 +755,65 @@ Each SDK's README shows its spelling: [Go](go/README.md#uploads),
 [TypeScript](typescript/README.md#uploads), [Ruby](ruby/README.md#uploads),
 [Swift](swift/README.md#uploads), [Kotlin](kotlin/README.md#uploads),
 [Rust](rust/fizzy-sdk/README.md#uploads).
+
+## Downloads
+
+Every SDK downloads a file Fizzy serves behind an authenticated URL in one call:
+`uploads.download` takes a rich-text attachment's `url`, an export's `download_url`, or any
+other blob URL on the API, and returns the file as a stream.
+
+```
+uploads.download(url) -> DownloadResult
+RECORD DownloadResult
+  body (a stream; the caller closes it), contentType, contentLength (-1 when unknown), filename
+END
+```
+
+It is basecamp-sdk's two-hop download (its SPEC §14), on Fizzy's Active Storage URLs.
+
+- **The URL.** A path beginning with a single `/` (a rich-text attachment's `url` is
+  relative and names its account: `/123/rails/active_storage/blobs/redirect/…`) is resolved
+  against the base URL. An absolute `http` or `https` URL has its origin replaced by the
+  base URL's, keeping its path and query. Anything else is a usage error before any
+  request. The URL names the account; none is added. `filename` is the last non-empty segment
+  of the URL's path, percent-decoded once, or `download` when there is none or it would
+  name a directory (empty, `.`, `..`, or holding `/` or `\` once decoded). It is still the
+  server's text: make it safe for your file system before writing to it. A user's `avatar_url` is not a download URL:
+  an uploaded avatar redirects to a resized variant, which redirects again, and hop 2 follows
+  no redirect.
+- **Hop 1 is the API.** An authenticated `GET` with the client's credentials and
+  `User-Agent` alone: no JSON headers, no request-option headers, no ETag cache, and no
+  redirect followed. It is resent on network errors and 429, 502, 503 and 504 under the
+  client's retry settings (`Retry-After` honoured); a 500 is not. Under a request executor
+  it is one execute, and an executor that followed the redirect itself has fetched the
+  file. The API's request timeout bounds it until its answer has come. The request hooks
+  see it at its origin alone.
+- **What hop 1 answers.** A redirect is hop 2's target. A redirect to Fizzy's sign-in
+  (`/session/…` on the API's origin, which is how Fizzy answers a lapsed cookie session)
+  is an `auth_required` error, not a file. A `Location` that is missing, doesn't parse,
+  carries a username or password, or isn't `https` (plain `http` only where the base URL
+  policy would allow it) is an API error that renders none of it. A 2xx is the file
+  itself. Any other status is mapped as for any request.
+- **Hop 2 is the storage service.** One `GET` to the redirect's target, on the transport
+  uploads use, whatever its origin (a presigned S3 URL, or the Disk service on Fizzy's
+  own): no credentials, no executor, no hooks, nothing but the `User-Agent`. It is never
+  resent and follows no redirect (an API error, "redirect N on the signed download hop is
+  not followed"). A non-2xx is "download failed with status N", and its body is not read.
+- **Bounded wherever no bytes move, never as a whole.** A large file on a slow link still
+  comes. Hop 2 has 40 seconds to connect, and two minutes for the storage service to
+  answer or, once it has, for a read of the body to get a byte. Time the caller spends
+  between reads isn't counted. A stall is the SDK's retryable network error, naming the
+  phase, from the call or from the body's read. Where a platform can't tell connecting
+  from waiting (Swift, Kotlin, Rust: the two minutes include the connect) or times the
+  connect its own way (TypeScript: undici's 10 seconds; Ruby: 30 to connect and 10 for
+  TLS), or can't stream a body (Swift on Linux, a file an executor answered), its SDK's
+  README says how it is bounded instead.
+- **The target is a capability.** No error, hook or log line renders it past its origin.
+
+Each SDK's README shows its spelling: [Go](go/README.md#downloads),
+[TypeScript](typescript/README.md#downloads), [Ruby](ruby/README.md#downloads),
+[Swift](swift/README.md#downloads), [Kotlin](kotlin/README.md#downloads),
+[Rust](rust/fizzy-sdk/README.md#downloads).
 
 ## License
 

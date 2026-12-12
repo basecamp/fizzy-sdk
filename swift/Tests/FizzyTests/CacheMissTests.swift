@@ -45,7 +45,7 @@ struct CacheMissTests {
         do {
             _ = try await Self.get(t, RequestOptions(headers: ["Cache-Control": "no-cache"]))
             Issue.record("expected api_error")
-        } catch let FizzyError.api(_, status, _, _) {
+        } catch let FizzyError.api(_, status, _, _, _) {
             #expect(status == 504)
         } catch {
             Issue.record("expected api_error 504, got \(error)")

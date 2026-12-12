@@ -669,7 +669,7 @@ abstract class BaseService(
         }
 
     /** Converts an HTTP error response to a [FizzyException]. */
-    private suspend fun errorFromResponse(response: HttpResponse): FizzyException {
+    internal suspend fun errorFromResponse(response: HttpResponse): FizzyException {
         val status = response.status.value
         val requestId = response.headers["X-Request-Id"]
         val retryAfter = parseRetryAfter(response.headers["Retry-After"])

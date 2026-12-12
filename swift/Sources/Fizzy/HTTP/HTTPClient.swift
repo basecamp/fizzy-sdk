@@ -45,6 +45,13 @@ package final class HTTPClient: Sendable {
         storageStall.value = seconds
     }
 
+    /// A download's hop 1 (`UploadsService/download(_:)`): the client's
+    /// attempts and backoff, resent on 429, 502, 503 and 504 and network
+    /// errors. Never on 500: a server error is not resent.
+    package static let downloadRetryPolicy = RetryConfig(
+        maxAttempts: RetryConfig.default.maxAttempts, baseDelayMs: RetryConfig.default.baseDelayMs,
+        backoff: RetryConfig.default.backoff, retryOn: [429, 502, 503, 504])
+
     private static let maxJitterMs: UInt64 = 100
     private static let defaultBaseDelayMs: UInt64 = 1_000
     /// Headers that describe a cached body and are replayed on a 304 that
@@ -90,7 +97,22 @@ package final class HTTPClient: Sendable {
         try requestOptions.validate()
         guard let requestURL = URL(string: url) else {
             if case .page = kind { throw FizzyError.usage(message: "Invalid pagination URL: \(url)", hint: nil) }
+            // A download URL's path and query can be a capability: none of it.
+            if case .download = kind { throw FizzyError.usage(message: "Invalid download URL", hint: nil) }
             throw FizzyError.usage(message: "Invalid URL: \(url)", hint: nil)
+        }
+        if case .download = kind {
+            // A download's hop 1 is not a JSON request: the User-Agent alone,
+            // no cache directive, no caller headers (it takes no options).
+            var request = ExecutorRequest(
+                operation: operation, method: "GET", url: requestURL, headers: ["User-Agent": config.userAgent],
+                body: nil, idempotent: true, requestOptions: RequestOptions(), kind: .download)
+            if !config.enableRetry {
+                let policy = request.retryPolicy
+                request.retryPolicy = RetryConfig(
+                    maxAttempts: 1, baseDelayMs: policy.baseDelayMs, backoff: policy.backoff, retryOn: policy.retryOn)
+            }
+            return request
         }
         var headers: [String: String] = ["User-Agent": config.userAgent, "Accept": "application/json"]
         if let body { headers["Content-Type"] = body.contentType }
@@ -200,6 +222,8 @@ package final class HTTPClient: Sendable {
         try refuseOffOrigin(request.url)
         let url = request.url.absoluteString
         switch request.kind {
+        case .download:
+            return try await performDownloadHop(request)
         case .page:
             return try await fetchPageAnswer(
                 url: url, requestOptions: request.requestOptions, headers: request.headers,
@@ -235,7 +259,13 @@ package final class HTTPClient: Sendable {
                 message: "RequestOptions.configure is not supported with a RequestExecutor",
                 hint: "configure mutates the default stack's URLRequest, which an app executor never builds; set headers or values instead")
         }
-        let info = RequestInfo(method: request.method, url: request.url.absoluteString, attempt: 1)
+        // A download's URL can be a capability: hooks see its origin alone.
+        let hookURL: String = if case .download = request.kind {
+            Self.origin(of: request.url)
+        } else {
+            request.url.absoluteString
+        }
+        let info = RequestInfo(method: request.method, url: hookURL, attempt: 1)
         safeInvokeHooks { $0.onRequestStart(info) }
         let startTime = CFAbsoluteTimeGetCurrent()
 
@@ -784,6 +814,196 @@ package final class HTTPClient: Sendable {
 
         // Should not reach here, but just in case
         throw FizzyError.network(message: "Request failed after \(maxAttempts) attempts", cause: nil)
+    }
+
+    // MARK: - Download hop 1
+
+    /// A download's hop 1 on the default stack (`UploadsService/download(_:)`):
+    /// a GET with the auth strategy's credential and the request's headers
+    /// (the `User-Agent` alone) and nothing else: no ETag cache, no
+    /// `URLCache`, and no redirect followed, so a redirect comes back as the
+    /// answer for the caller to dispatch on. Resent on a network error and on
+    /// the policy's statuses (429, 502, 503, 504; never 500), honouring
+    /// `Retry-After` at each (a wait no sleep can represent hands the answer
+    /// back instead); a non-retryable `FizzyError` is never resent. A 2xx
+    /// answered from another URL than the one sent (a transport of the app's
+    /// that followed the redirect) is a usage error.
+    /// `FizzyConfig/timeoutInterval` is the request's `timeoutInterval`:
+    /// URLSession's idle timer, so it bounds the wait for the answer, and a
+    /// direct 2xx's body only where it delivers no byte for that long. Hooks
+    /// and errors render the URL as its origin alone.
+    private func performDownloadHop(_ request: ExecutorRequest) async throws -> Answer {
+        let url = request.url
+        try Self.requireSecureTransport(
+            url, allowInsecure: config.allowInsecure, developmentHosts: config.developmentHTTPHosts)
+        let display = Self.origin(of: url)
+        let policy = request.retryPolicy
+        let maxAttempts = max(policy.maxAttempts, 1)
+        var options = RequestOptions()
+        options.followsNoRedirect = true
+
+        for attempt in 1...maxAttempts {
+            var outgoing = URLRequest(url: url)
+            outgoing.httpMethod = "GET"
+            outgoing.timeoutInterval = config.timeoutInterval
+            Self.bypassURLCache(&outgoing)
+            // Outside the do/catch, as for any request: what the auth
+            // strategy throws is its own, never resent.
+            try await authenticate(&outgoing, skipAuth: request.skipAuth)
+            Self.setHeaders(request.headers, on: &outgoing)
+            try Task.checkCancellation()
+
+            let info = RequestInfo(method: "GET", url: display, attempt: attempt)
+            safeInvokeHooks { $0.onRequestStart(info) }
+            let startTime = CFAbsoluteTimeGetCurrent()
+            func ended(_ status: Int) {
+                let durationMs = Int((CFAbsoluteTimeGetCurrent() - startTime) * 1000)
+                safeInvokeHooks { $0.onRequestEnd(info, result: RequestResult(statusCode: status, durationMs: durationMs)) }
+            }
+
+            let sent: Result<(Data, URLResponse), any Error>
+            do {
+                sent = .success(try await transport.data(for: outgoing, requestOptions: options))
+            } catch {
+                sent = .failure(error)
+            }
+            let failure: any Error
+            var delay: TimeInterval?
+            switch sent {
+            case .success(let (data, response)):
+                guard let http = response as? HTTPURLResponse else {
+                    ended(0)
+                    throw FizzyError.network(message: "Invalid response type", cause: nil)
+                }
+                ended(http.statusCode)
+                let status = http.statusCode
+                // The redirect-free policy rides only this SDK's own
+                // transport: one of the app's (`data(for:)` alone, or a
+                // wrapper) may follow hop 1's redirect, carrying the
+                // credential to a same-origin Disk URL or answering with the
+                // sign-in page as the file. A 2xx from another URL is that.
+                if (200..<300).contains(status), let answered = http.url, !Self.isSameResource(answered, url) {
+                    let landed = Self.origin(of: answered)
+                    let from = landed == display ? "another URL on \(display)" : "\(landed), not \(display)"
+                    throw FizzyError.usage(
+                        message: "The transport followed the download's redirect (answered from \(from)); not read as the file",
+                        hint: "A download needs a transport that hands every redirect back as its answer, as URLSessionTransport does for a download")
+                }
+                // A redirect, a 2xx, or a status no resend changes: the
+                // caller's to read. A 500 is never resent.
+                guard status != 500, policy.retryOn.contains(status), attempt < maxAttempts else {
+                    return Answer(data, http)
+                }
+                failure = FizzyError.fromHTTPResponse(
+                    status: status, data: data, headers: http.allHeaderFields as? [String: String] ?? [:],
+                    requestId: http.value(forHTTPHeaderField: "X-Request-Id"))
+                delay = Self.downloadRetryAfter(http.value(forHTTPHeaderField: "Retry-After"))
+                // A wait no sleep can represent is not waited for: the
+                // answer is handed back as the last one would be, before any
+                // retry is announced.
+                if let delay, Self.sleepNanoseconds(delay) == nil { return Answer(data, http) }
+            case .failure(let error):
+                ended(0)
+                if Self.isCancellation(error) || Task.isCancelled { throw CancellationError() }
+                if let fizzyError = error as? FizzyError {
+                    // The transport's own verdict: resent only when it says
+                    // a resend can help.
+                    let projected = Self.downloadProjected(fizzyError)
+                    guard fizzyError.isRetryable, attempt < maxAttempts else { throw projected }
+                    failure = projected
+                } else {
+                    let projected = Self.downloadNetworkError(error, origin: display)
+                    guard attempt < maxAttempts else { throw projected }
+                    failure = projected
+                }
+            }
+            let seconds = delay ?? calculateDelay(
+                attempt: attempt, baseDelayMs: policy.baseDelayMs, backoff: policy.backoff,
+                retryAfterHeader: nil, statusCode: nil)
+            safeInvokeHooks { $0.onRetry(info, attempt: attempt, error: failure, delaySeconds: seconds) }
+            if let nanoseconds = Self.sleepNanoseconds(seconds), nanoseconds > 0 {
+                try await Task.sleep(nanoseconds: nanoseconds)
+            }
+            try Task.checkCancellation()
+        }
+        throw FizzyError.network(message: "Download failed after \(maxAttempts) attempts", cause: nil)
+    }
+
+    /// A wait in seconds as `Task.sleep`'s nanoseconds, or nil when it is
+    /// negative, not finite, or past what a `UInt64` holds (about 584
+    /// years), where the conversion would trap.
+    package static func sleepNanoseconds(_ seconds: TimeInterval) -> UInt64? {
+        let nanoseconds = seconds * 1_000_000_000
+        guard nanoseconds.isFinite, nanoseconds >= 0, nanoseconds < Double(UInt64.max) else { return nil }
+        return UInt64(nanoseconds)
+    }
+
+    /// Whether two URLs name the same resource: the same origin and the same
+    /// percent-encoded path and query, byte for byte (hop 2's rule,
+    /// `UploadsService.isSameResource`), but that an empty path is "/", as
+    /// URLSession reports a URL sent with none.
+    package static func isSameResource(_ a: URL, _ b: URL) -> Bool {
+        guard let ca = URLComponents(url: a, resolvingAgainstBaseURL: true),
+              let cb = URLComponents(url: b, resolvingAgainstBaseURL: true)
+        else { return false }
+        func path(_ c: URLComponents) -> String { c.percentEncodedPath.isEmpty ? "/" : c.percentEncodedPath }
+        return origin(of: a) == origin(of: b)
+            && path(ca) == path(cb)
+            && ca.percentEncodedQuery == cb.percentEncodedQuery
+    }
+
+    /// `Retry-After` as seconds for a download's resend: an integer, 0
+    /// included, or an HTTP date.
+    static func downloadRetryAfter(_ value: String?) -> TimeInterval? {
+        guard let value = value?.trimmingCharacters(in: .whitespaces), !value.isEmpty else { return nil }
+        if let seconds = Int(value) { return seconds >= 0 ? TimeInterval(seconds) : nil }
+        return FizzyError.parseRetryAfter(value).map(TimeInterval.init)
+    }
+
+    /// A download hop-1 transport failure as the SDK's network error: a
+    /// timeout says so, and either names the origin alone, with a cause that
+    /// keeps the failure's code and none of the URL past its origin.
+    package static func downloadNetworkError(_ error: any Error, origin: String) -> FizzyError {
+        let timedOut = (error as? URLError)?.code == .timedOut
+        return .network(
+            message: timedOut ? "The download request to \(origin) timed out" : "The download request to \(origin) failed",
+            cause: downloadProjectedCause(error))
+    }
+
+    /// A `FizzyError` a download's hop 1 met (the transport's own, or one it
+    /// wrapped), with a `.network` cause projected to the URL's origin.
+    package static func downloadProjected(_ error: FizzyError) -> FizzyError {
+        guard case .network(let message, let cause) = error else { return error }
+        return .network(message: message, cause: cause.flatMap(downloadProjectedCause))
+    }
+
+    /// A failure as a download may carry it: a `URLError` keeps its code and
+    /// its failing URL's origin alone; a `.network` its message with its
+    /// cause projected; anything else only its domain and code, since its
+    /// description is the transport's text.
+    package static func downloadProjectedCause(_ error: any Error) -> (any Error & Sendable)? {
+        downloadProjectedCause(error, depth: 0)
+    }
+
+    private static func downloadProjectedCause(_ error: any Error, depth: Int) -> (any Error & Sendable)? {
+        if let urlError = error as? URLError {
+            var userInfo: [String: Any] = [:]
+            let failing = urlError.failingURL
+                ?? (urlError.userInfo[NSURLErrorFailingURLStringErrorKey] as? String).flatMap(URL.init(string:))
+            if let failing, let origin = URL(string: Self.origin(of: failing)) {
+                userInfo[NSURLErrorFailingURLErrorKey] = origin
+                userInfo[NSURLErrorFailingURLStringErrorKey] = origin.absoluteString
+            }
+            return URLError(urlError.code, userInfo: userInfo)
+        }
+        if let fizzyError = error as? FizzyError {
+            guard case .network(let message, let cause) = fizzyError else { return fizzyError }
+            guard let cause, depth < maxCauseChainDepth else { return FizzyError.network(message: message, cause: nil) }
+            return FizzyError.network(message: message, cause: downloadProjectedCause(cause, depth: depth + 1))
+        }
+        if error is CancellationError { return CancellationError() }
+        let nsError = error as NSError
+        return NSError(domain: nsError.domain, code: nsError.code)
     }
 
     /// Fetches a pagination follow-up page using the same auth context.

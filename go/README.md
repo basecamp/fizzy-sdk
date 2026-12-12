@@ -17,7 +17,8 @@ if err != nil {
 	return err
 }
 description := "<p>Our logo</p>" + uploaded.RichTextTag("The logo") // embeds AttachableSGID
-// uploaded.SignedID sets a card's image.
+// uploaded.SignedID sets a card's image, or a user's avatar:
+// account.Users().Update(ctx, userID, &generated.UpdateUserRequest{Avatar: uploaded.SignedID})
 ```
 
 The source is a `RequestBody`: `FileBody`, `BytesBody` (give `UploadOptions.Filename`), or
@@ -51,3 +52,36 @@ API requests, not this PUT. The URL is a credential until it expires (when is
 the server's setting), so errors and logs name only its origin; a 403, 404 or 422 from storage carries a hint. A failed
 upload leaves an unattached blob, which Active Storage purges on its own: start a new
 upload.
+
+## Downloads
+
+`UploadsService.Download` fetches a file behind an authenticated Fizzy URL, such as a
+rich-text attachment's `url` or an export's `download_url`, and returns a
+`DownloadResult` whose `Body` you read and close:
+
+```go
+result, err := account.Uploads().Download(ctx, attachment.URL) // "/123/rails/active_storage/blobs/redirect/…"
+if err != nil {
+	return err
+}
+defer result.Body.Close()
+out, err := os.Create(filepath.Join(downloadsDir, result.Filename)) // Filename names no directory
+if err != nil {
+	return err
+}
+defer out.Close()
+_, err = io.Copy(out, result.Body)
+```
+
+The URL is a path (resolved against the base URL) or an absolute URL (moved to the base
+URL's origin). Hop 1 is an authenticated GET through the client's transport, hooks and
+executor, following no redirect; a redirect to Fizzy's sign-in is a `CodeAuth` error.
+Hop 2 fetches the redirect's signed target over the same transport `Upload`'s PUT uses,
+never `WithTransport`'s, `WithHTTPClient`'s or an executor's, with no credential, and is
+never resent by the SDK (net/http itself replays a GET once when a pooled connection
+closes before any answer). It is bounded wherever no bytes move: 40 seconds to connect, and two
+minutes for the storage service to answer or for a `Read` of `Body` to get a byte. Time
+between your reads isn't counted, and a stall surfaces from `Download` or from `Read` as
+a retryable `CodeNetwork` error. `ContentLength` is -1 when the storage service named
+none. See the root README's "Downloads" for the whole contract.
+

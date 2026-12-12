@@ -317,12 +317,19 @@ func (c *Client) executeRequest(ctx context.Context, req *http.Request, body []b
 	if !isSameOrigin(rawURL, c.cfg.BaseURL) {
 		return nil, ErrUsage("fizzy: an executor sends only API requests; " + describeOrigin(rawURL) + " is not the configured base URL's origin")
 	}
-	c.setDescriptiveHeaders(req)
-	// The cache policy's directive goes on the request too, before the
-	// caller's headers (basecamp-sdk SPEC §13 "Cache Policy and Reactive
-	// Reads"), so an executor that keys on either sees it.
-	setCachePolicyHeader(req)
-	setCallerHeaders(req, callerHdr)
+	download := isDownloadHop(ctx)
+	if download {
+		// A download's hop 1 (download.go) carries the User-Agent alone, as
+		// on the default stack: no JSON headers, no cache directive.
+		req.Header.Set("User-Agent", c.userAgent)
+	} else {
+		c.setDescriptiveHeaders(req)
+		// The cache policy's directive goes on the request too, before the
+		// caller's headers (basecamp-sdk SPEC §13 "Cache Policy and Reactive
+		// Reads"), so an executor that keys on either sees it.
+		setCachePolicyHeader(req)
+		setCallerHeaders(req, callerHdr)
+	}
 
 	u := *req.URL
 	er := &ExecutorRequest{
@@ -346,6 +353,14 @@ func (c *Client) executeRequest(ctx context.Context, req *http.Request, body []b
 	if body != nil {
 		er.Body = BytesBody(req.Header.Get("Content-Type"), body)
 	}
+	if download {
+		// A download takes no request options: no cache policy reaches the
+		// executor, which would otherwise answer a cache-only miss unsent.
+		er.RequestOptions = RequestOptions{}
+		// Hop 1 never resends a 500, and the policy says so to an executor
+		// that honours it.
+		er.RetryPolicy.RetryOn = []int{http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout}
+	}
 
 	displayURL := rawURL
 	if isProjectedRequest(ctx) {
@@ -353,6 +368,14 @@ func (c *Client) executeRequest(ctx context.Context, req *http.Request, body []b
 	}
 	info := RequestInfo{Method: req.Method, URL: displayURL, Attempt: 1}
 	hookCtx := c.hooks.OnRequestStart(ctx, info)
+	// A hook may hand back a context of its own; the executor must still see
+	// a download's hop 1 and a projected URL for what they are.
+	if download {
+		hookCtx = markDownloadHop(hookCtx)
+	}
+	if isProjectedRequest(ctx) {
+		hookCtx = markProjectedRequest(hookCtx)
+	}
 	start := time.Now()
 	var result RequestResult
 	defer func() {
@@ -548,10 +571,15 @@ func (d *DefaultExecutor) Execute(ctx context.Context, req *ExecutorRequest) (*h
 		// none: a request built by hand, or one a wrapper re-policied and
 		// took the old directive off. A Cache-Control it carries wins, as a
 		// caller's does on the default stack.
-		if !hasHeader(req.Header, "Cache-Control") {
+		download := isDownloadHop(ctx)
+		if !hasHeader(req.Header, "Cache-Control") && !download {
 			setCachePolicyHeader(hr)
 		}
-		hr, cacheKey, cached := d.conditionalGET(req, hr)
+		var cacheKey string
+		var cached *CacheEntry
+		if !download {
+			hr, cacheKey, cached = d.conditionalGET(req, hr)
+		}
 		if c.cache != nil && cachePolicyOf(hr) == CachePolicyCacheOnly {
 			// Answered from the store without sending anything, or a miss
 			// (basecamp-sdk SPEC §13 "Cache Policy and Reactive Reads"),
@@ -577,8 +605,15 @@ func (d *DefaultExecutor) Execute(ctx context.Context, req *ExecutorRequest) (*h
 			}, nil
 		}
 
-		hr = watchRedirects(hr)
-		resp, err := c.httpClient.Do(hr)
+		var resp *http.Response
+		if download {
+			// A download's hop 1 follows no redirect: its target is hop 2,
+			// which the SDK fetches without credentials (download.go).
+			resp, err = c.sendDownloadHop(hr)
+		} else {
+			hr = watchRedirects(hr)
+			resp, err = c.httpClient.Do(hr)
+		}
 		if err == nil && cacheKey != "" && evictingStatus(resp.StatusCode) {
 			// The credential no longer reads the entry, or the resource is
 			// gone (basecamp-sdk SPEC §17).
@@ -601,7 +636,18 @@ func (d *DefaultExecutor) Execute(ctx context.Context, req *ExecutorRequest) (*h
 			// Beneath a projected URL (a caller's absolute URL, which may be
 			// signed) only the failure's classification survives, as on the
 			// default stack.
-			lastErr = networkError(err, c.trustedOrigin(ctx))
+			var mapped *Error
+			if download && errors.As(err, &mapped) {
+				// sendDownloadHop's own error, already rendering no URL. One
+				// that isn't retryable (a Location that doesn't parse) is
+				// final.
+				if !mapped.Retryable {
+					return nil, mapped
+				}
+				lastErr = mapped
+			} else {
+				lastErr = networkError(err, c.trustedOrigin(ctx))
+			}
 			if !req.Idempotent || attempt >= policy.MaxAttempts {
 				return nil, lastErr
 			}

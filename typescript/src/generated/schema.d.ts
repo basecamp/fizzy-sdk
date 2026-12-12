@@ -1860,8 +1860,10 @@ export interface components {
         };
         UpdateStepResponseContent: components["schemas"]["Step"];
         UpdateUserRequestContent: {
-            /** @description The user's display name. Required by this operation, which carries only this field. Fizzy answers 400 to a body with neither name nor avatar, and 422 to a blank name. (The endpoint also takes avatar, as a multipart upload or in JSON, which this operation doesn't model.) */
-            name: string;
+            /** @description The user's display name. Send it, `avatar`, or both: Fizzy answers 400 to a body with neither, and 422 to a blank name. */
+            name?: string;
+            /** @description The signed blob id of an image uploaded with CreateDirectUpload (`uploads.upload`'s `signedId`), to set as the user's avatar. A JPEG, PNG, GIF or WebP no larger than 4096 by 4096 pixels; anything else is a 422. To remove the avatar, use DeleteUserAvatar. (The endpoint also takes the file itself as a multipart upload, which this operation doesn't model: an upload sends it as JSON.) */
+            avatar?: string;
         };
         UpdateUserResponseContent: components["schemas"]["User"];
         UpdateUserRoleRequestContent: {
@@ -10905,7 +10907,7 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody: {
+        requestBody?: {
             content: {
                 "application/json": components["schemas"]["UpdateUserRequestContent"];
             };

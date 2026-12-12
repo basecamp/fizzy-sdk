@@ -8,11 +8,15 @@
 //! The request and response types are the `http` crate's, re-exported here so a caller
 //! needs no dependency of its own to name a [`Method`] or read a [`StatusCode`].
 
+use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::{Mutex, PoisonError};
+use std::task::{Context, Poll};
 
 use async_trait::async_trait;
 use bytes::{Bytes, BytesMut};
-use futures_util::{Stream, StreamExt, stream};
+use futures_util::{Stream, stream};
 
 use crate::error::Error;
 use crate::request_options::RequestOptions;
@@ -102,6 +106,40 @@ pub trait HttpClient: Send + Sync {
 pub struct Body {
     stream: Pin<Box<dyn Stream<Item = Result<Bytes, Error>> + Send>>,
     content_length: Option<u64>,
+    /// Set to when a [`Body::chunk`] future was dropped, finished or not, for a stream that
+    /// times its reads (a download's hop 2): it stops its clock there, so the time the caller
+    /// spends with no read waiting is not counted.
+    read_dropped: Option<ReadDropped>,
+}
+
+/// When a body's last [`Body::chunk`] future was dropped, until its stream takes it.
+pub(crate) type ReadDropped = Arc<Mutex<Option<tokio::time::Instant>>>;
+
+/// [`Body::chunk`]'s future: the next piece, noting when it is dropped. Written out rather
+/// than `async`, so it holds nothing but the body across the wait.
+struct Chunk<'a> {
+    body: &'a mut Body,
+}
+
+impl Future for Chunk<'_> {
+    type Output = Result<Option<Bytes>, Error>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        self.body
+            .stream
+            .as_mut()
+            .poll_next(cx)
+            .map(Option::transpose)
+    }
+}
+
+impl Drop for Chunk<'_> {
+    fn drop(&mut self) {
+        if let Some(dropped) = &self.body.read_dropped {
+            let now = tokio::time::Instant::now();
+            *dropped.lock().unwrap_or_else(PoisonError::into_inner) = Some(now);
+        }
+    }
 }
 
 impl Body {
@@ -113,12 +151,31 @@ impl Body {
         Body {
             stream: Box::pin(stream),
             content_length,
+            read_dropped: None,
+        }
+    }
+
+    /// A body over a stream that times its reads, with the slot each dropped
+    /// [`Body::chunk`] future notes its time in (`crate::download`).
+    pub(crate) fn from_timed_stream(
+        stream: impl Stream<Item = Result<Bytes, Error>> + Send + 'static,
+        content_length: Option<u64>,
+        read_dropped: ReadDropped,
+    ) -> Body {
+        Body {
+            read_dropped: Some(read_dropped),
+            ..Body::from_stream(stream, content_length)
         }
     }
 
     /// No body at all.
     pub fn empty() -> Body {
         Body::from(Bytes::new())
+    }
+
+    /// The chunks as a stream, for a body the SDK hands on rewrapped (a download's).
+    pub(crate) fn into_stream(self) -> Pin<Box<dyn Stream<Item = Result<Bytes, Error>> + Send>> {
+        self.stream
     }
 
     /// What the transport declared the body's length to be, when it declared one.
@@ -128,7 +185,7 @@ impl Body {
 
     /// The next piece of the body, or `None` once it has all arrived.
     pub async fn chunk(&mut self) -> Result<Option<Bytes>, Error> {
-        self.stream.next().await.transpose()
+        Chunk { body: self }.await
     }
 
     /// Reads the body whole, up to `limit` bytes, and answers `too_large` on the first byte
