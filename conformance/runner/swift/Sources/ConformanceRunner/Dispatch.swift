@@ -608,7 +608,7 @@ func dispatchOperation(_ tc: TestCase, _ client: FizzyClient) async throws -> Di
         return try resultJSON(try await client.users.get(accountId: account(), userId: userId()))
     case "UpdateUser":
         _ = try await client.users.update(
-            accountId: account(), userId: userId(), req: UpdateUserRequest(name: rb.stringParam("name")))
+            accountId: account(), userId: userId(), req: UpdateUserRequest(avatar: rb.optString("avatar"), name: rb.optString("name")))
     case "DeactivateUser":
         try await client.users.deactivate(accountId: account(), userId: userId())
     case "RequestEmailAddressChange":

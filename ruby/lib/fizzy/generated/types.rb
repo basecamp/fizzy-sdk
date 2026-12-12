@@ -2380,11 +2380,12 @@ module Fizzy
     UpdateStepResponseContent = Data.define
 
     # @generated
-    UpdateUserRequestContent = Data.define(:name) do
+    UpdateUserRequestContent = Data.define(:name, :avatar) do
       # @param data [Hash] raw JSON response
       def self.from_json(data)
         new(
-          name: data["name"]
+          name: data["name"],
+          avatar: data["avatar"]
         )
       end
 
@@ -2393,7 +2394,8 @@ module Fizzy
       # @return [Hash]
       def to_wire
         {
-          "name" => TypeHelpers.wire(name)
+          "name" => TypeHelpers.wire(name),
+          "avatar" => TypeHelpers.wire(avatar)
         }.compact
       end
 

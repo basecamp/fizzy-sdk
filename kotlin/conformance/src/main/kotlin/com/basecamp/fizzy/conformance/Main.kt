@@ -827,7 +827,7 @@ suspend fun dispatchOperation(tc: TestCase, account: AccountClient): Any? {
         "GetUser" -> account.users.get(pp.string("userId"))
         "UpdateUser" -> account.users.update(
             pp.string("userId"),
-            UpdateUserBody(name = body?.str("name") ?: ""),
+            UpdateUserBody(name = body?.str("name"), avatar = body?.str("avatar")),
         )
         "DeactivateUser" -> account.users.deactivate(pp.string("userId"))
         "RequestEmailAddressChange" -> account.users.requestEmailAddressChange(

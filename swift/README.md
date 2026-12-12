@@ -287,7 +287,8 @@ any other request is that session's to cache.
 ## Uploads
 
 `client.uploads.upload` uploads a file in one call and returns an
-`UploadedFile`: its `signedId` sets a card's image, and `richTextTag` (or
+`UploadedFile`: its `signedId` sets a card's image or a user's avatar
+(`UpdateUserRequest(avatar:)`), and `richTextTag` (or
 `richTextTag(caption:)`) is the `<action-text-attachment>` tag to put in a
 description or comment body.
 

@@ -4,6 +4,12 @@ Rust-specific notes for the `fizzy-sdk` crate. Release notes for every language 
 the [GitHub releases](https://github.com/basecamp/fizzy-sdk/releases); this file carries
 what a Rust consumer needs to know before upgrading.
 
+## Unreleased
+
+- **Breaking:** `UpdateUserRequestContent::name` is `Option<String>` (was `String`), beside the
+  new `avatar: Option<String>`, the signed id of an upload. An avatar-only update sends no name;
+  Fizzy answers 422 to a blank one.
+
 ## 0.4.1
 
 - The upload's storage PUT is no longer capped as a whole: the shipped storage client had

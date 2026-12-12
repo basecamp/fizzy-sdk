@@ -5,9 +5,11 @@ import FizzySharedExportStatus
 import FizzySharedUser
 
 public struct UpdateUserRequest: Codable, Sendable {
-    public let name: String
+    public var avatar: String?
+    public var name: String?
 
-    public init(name: String) {
+    public init(avatar: String? = nil, name: String? = nil) {
+        self.avatar = avatar
         self.name = name
     }
 }

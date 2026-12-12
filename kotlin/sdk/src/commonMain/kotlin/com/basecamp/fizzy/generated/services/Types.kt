@@ -276,7 +276,8 @@ data class DirectUploadBlob(
 
 /** Request body for UpdateUser. */
 data class UpdateUserBody(
-    val name: String
+    val name: String? = null,
+    val avatar: String? = null
 )
 
 /** Request body for RequestEmailAddressChange. */

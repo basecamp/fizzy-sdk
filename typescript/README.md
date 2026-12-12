@@ -7,7 +7,7 @@ what is particular to TypeScript.
 ## Uploads
 
 `client.uploads.upload` uploads a file in one call and returns an `UploadedFile`:
-its `signedId` sets a card's image, and `richTextTag(caption?)` renders the
+its `signedId` sets a card's image or a user's avatar (`users.update(id, { avatar })`), and `richTextTag(caption?)` renders the
 `<action-text-attachment>` that embeds it in a description or comment.
 
 ```ts

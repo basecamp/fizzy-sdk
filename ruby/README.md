@@ -11,7 +11,8 @@ Installation, the client and the request options are in the repository's
 file = client.uploads.upload(Pathname.new("diagram.png"), account_id: "12345")
 client.cards.create(account_id: "12345", board_id: board_id, title: "Diagram",
   description: "<p>See #{file.rich_text_tag("The diagram")}</p>")
-# A card's image takes file.signed_id.
+# A card's image takes file.signed_id, and so does a user's avatar:
+# client.users.update(account_id: "12345", user_id: user_id, avatar: file.signed_id)
 ```
 
 - **Sources.** A `Pathname` or `File` is streamed from disk, and its name is the default filename. A

@@ -698,7 +698,7 @@ The same design is in basecamp-sdk's SPEC.md §13 "Request Executor", including
 Every SDK uploads a file in one call: `uploads.upload` hashes the bytes, creates the
 direct upload (`CreateDirectUpload`, the generated operation), then PUTs the bytes to the
 storage URL Fizzy answered. It returns an `UploadedFile`: `signedId` sets a card's
-image, and `richTextTag(caption?)` renders the `<action-text-attachment sgid="…">` that
+image or a user's avatar (`UpdateUser`'s `avatar`), and `richTextTag(caption?)` renders the `<action-text-attachment sgid="…">` that
 embeds the file in a description or comment.
 
 ```

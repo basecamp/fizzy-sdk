@@ -17,7 +17,8 @@ if err != nil {
 	return err
 }
 description := "<p>Our logo</p>" + uploaded.RichTextTag("The logo") // embeds AttachableSGID
-// uploaded.SignedID sets a card's image.
+// uploaded.SignedID sets a card's image, or a user's avatar:
+// account.Users().Update(ctx, userID, &generated.UpdateUserRequest{Avatar: uploaded.SignedID})
 ```
 
 The source is a `RequestBody`: `FileBody`, `BytesBody` (give `UploadOptions.Filename`), or
