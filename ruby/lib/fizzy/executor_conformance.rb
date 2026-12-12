@@ -339,15 +339,23 @@ module Fizzy
               body: RequestBody.bytes('{"name":"redirected"}', content_type: "application/json"),
               idempotent: method == "PUT"))
           end
+          request_id = "req-#{status}"
           if outcome.is_a?(Fizzy::Error) && outcome.code == ErrorCode::API && outcome.http_status == status
             # A wrapped default executor's verdict on the 3xx: the SDK's own
-            # api_error carrying it, which a client surfaces as it is.
-            nil
+            # api_error carrying it, which a client surfaces as it is, request
+            # id included.
+            if outcome.request_id != request_id
+              failures << "#{method} answered #{status}: the api_error carried request id " \
+                "#{outcome.request_id.inspect}, not #{request_id.inspect}"
+            end
           elsif outcome.is_a?(Exception)
             failures << "#{method} answered #{status}: executor raised #{outcome.class}: #{outcome.message} " \
               "instead of returning the #{status}"
           elsif status_of(outcome) != status
             failures << "#{method} answered #{status}: executor returned #{status_of(outcome).inspect}, not the #{status}"
+          elsif header_of(outcome, "X-Request-Id") != request_id
+            failures << "#{method} answered #{status}: the #{status} came back with X-Request-Id " \
+              "#{header_of(outcome, "X-Request-Id").inspect}, not #{request_id.inspect}"
           end
           sent = @server.requests_for(path).size
           failures << "#{method} answered #{status} reached the server #{sent} times, not once" if sent != 1
@@ -366,6 +374,9 @@ module Fizzy
           failures << "client: a board update answered 302 succeeded"
         elsif !(outcome.is_a?(Fizzy::Error) && outcome.code == ErrorCode::API && outcome.http_status == 302)
           failures << "client: a board update answered 302 surfaced as #{describe(outcome)}, not api_error 302"
+        elsif outcome.request_id != "req-302"
+          failures << "client: a board update answered 302 surfaced api_error 302 with request id " \
+            "#{outcome.request_id.inspect}, not \"req-302\""
         end
         failures << "client: #{calls.size} executes for one update, not 1" if calls.size != 1
         sent = @server.requests_for("/#{account}/boards/#{account}").size
