@@ -1048,10 +1048,12 @@ func TestExecutorConformance_WrongStoresFailRetryingAsBare(t *testing.T) {
 }
 
 // writeRedirectAsError says a write's 3xx as the SDK's api_error carrying
-// that status, or, wrong, as an error of its own.
+// that status and its request id, or, wrong, as an error of its own.
 type writeRedirectAsError struct {
 	inner fizzy.Executor
 	own   bool
+	// noRequestID (wrong) leaves the api_error without the 3xx's request id.
+	noRequestID bool
 }
 
 func (x writeRedirectAsError) Execute(ctx context.Context, req *fizzy.ExecutorRequest) (*http.Response, error) {
@@ -1063,7 +1065,11 @@ func (x writeRedirectAsError) Execute(ctx context.Context, req *fizzy.ExecutorRe
 	if x.own {
 		return nil, errors.New("redirected")
 	}
-	return nil, fizzy.ErrAPI(resp.StatusCode, "Request failed")
+	apiErr := fizzy.ErrAPI(resp.StatusCode, "Request failed")
+	if !x.noRequestID {
+		apiErr.RequestID = resp.Header.Get("X-Request-Id")
+	}
+	return nil, apiErr
 }
 
 func TestExecutorConformance_WriteRedirectAsTheSDKsAPIError(t *testing.T) {
@@ -1155,5 +1161,42 @@ func TestExecutorConformance_RedirectedReadWholeWantsTheRedirectAsSent(t *testin
 		if !slices.Equal(c.Failures, want) {
 			t.Fatalf("%d %s: failures %q, want %q", tc.status, tc.location, c.Failures, want)
 		}
+	}
+}
+
+// stripsRequestID drops X-Request-Id from every response its inner executor
+// returns, as a proxy or a hand-built response might.
+type stripsRequestID struct{ inner fizzy.Executor }
+
+func (x stripsRequestID) Execute(ctx context.Context, req *fizzy.ExecutorRequest) (*http.Response, error) {
+	resp, err := x.inner.Execute(ctx, req)
+	if err == nil {
+		resp.Header.Del("X-Request-Id")
+	}
+	return resp, err
+}
+
+// write-redirect-not-followed holds the 3xx's request id: an executor that
+// drops it fails on the returned 302 and 307 and on the client's api_error.
+func TestExecutorConformance_StrippedRequestIDFailsWriteRedirectNotFollowed(t *testing.T) {
+	report := executortest.Check(stripsRequestID{defaultExecutor()})
+	c, _ := report.Case(executortest.CaseWriteRedirectNotFollowed)
+	want := []string{
+		`PATCH answered 302: the 302 carries X-Request-Id "", not the "req-302" the server sent`,
+		`POST answered 307: the 307 carries X-Request-Id "", not the "req-307" the server sent`,
+		`client: a board update answered 302 surfaced api_error with request id "", not the "req-302" the server sent`,
+	}
+	if !slices.Equal(c.Failures, want) {
+		t.Fatalf("failures %q, want %q:\n%s", c.Failures, want, report.String())
+	}
+
+	report = executortest.Check(writeRedirectAsError{inner: defaultExecutor(), noRequestID: true})
+	c, _ = report.Case(executortest.CaseWriteRedirectNotFollowed)
+	want = []string{
+		`PATCH answered 302: api_error carries request id "", not the "req-302" the server sent`,
+		`POST answered 307: api_error carries request id "", not the "req-307" the server sent`,
+	}
+	if !slices.Equal(c.Failures, want) {
+		t.Fatalf("api_error without the request id: failures %q, want %q", c.Failures, want)
 	}
 }

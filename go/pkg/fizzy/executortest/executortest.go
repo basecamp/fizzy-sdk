@@ -604,7 +604,9 @@ func (p *pathCounts) of(path string) int {
 // to its Location (basecamp-sdk SPEC §13 "Request Executor" rule 4, "Redirect
 // Handling"): a followed write is a different write (a PATCH resent to
 // another resource) or a bodiless GET whose 200 reads as the write's
-// success. Any request at the Location counts, whatever its method.
+// success. Any request at the Location counts, whatever its method. The 3xx
+// keeps its X-Request-Id (req-302, req-307): on the response the executor
+// returns, on its api_error, and on the api_error the client surfaces.
 func (s *suite) writeRedirectNotFollowed() {
 	clientPath := "/" + writeRedirectAccount + "/boards/" + writeRedirectAccount
 	var seen pathCounts
@@ -629,11 +631,11 @@ func (s *suite) writeRedirectNotFollowed() {
 	})
 
 	for _, wr := range []struct {
-		method, path string
-		status       int
+		method, path, requestID string
+		status                  int
 	}{
-		{http.MethodPatch, writeRedirectPatch, http.StatusFound},
-		{http.MethodPost, writeRedirectPost, http.StatusTemporaryRedirect},
+		{http.MethodPatch, writeRedirectPatch, "req-302", http.StatusFound},
+		{http.MethodPost, writeRedirectPost, "req-307", http.StatusTemporaryRedirect},
 	} {
 		before := seen.of(writeRedirectLanded)
 		// Fizzy's PATCH updates are idempotent, retried like reads.
@@ -645,10 +647,15 @@ func (s *suite) writeRedirectNotFollowed() {
 		var verdict *fizzy.Error
 		switch {
 		case err != nil && errors.As(err, &verdict) && verdict.Code == fizzy.CodeAPI && verdict.HTTPStatus == wr.status:
+			if verdict.RequestID != wr.requestID {
+				s.failf("%s answered %d: api_error carries request id %q, not the %q the server sent", wr.method, wr.status, verdict.RequestID, wr.requestID)
+			}
 		case err != nil:
 			s.failf("%s answered %d: Execute returned an error instead of the %d: %v", wr.method, wr.status, wr.status, err)
 		case resp.StatusCode != wr.status:
 			s.failf("%s answered %d: executor returned %d, not the %d", wr.method, wr.status, resp.StatusCode, wr.status)
+		case resp.Header.Get("X-Request-Id") != wr.requestID:
+			s.failf("%s answered %d: the %d carries X-Request-Id %q, not the %q the server sent", wr.method, wr.status, wr.status, resp.Header.Get("X-Request-Id"), wr.requestID)
 		}
 		if sent := seen.of(wr.path); sent != 1 {
 			s.failf("%s answered %d reached the server %d times, not once", wr.method, wr.status, sent)
@@ -671,6 +678,8 @@ func (s *suite) writeRedirectNotFollowed() {
 		s.failf("client: a board update answered 302 returned %v, not api_error 302", err)
 	case sdkErr.Code != fizzy.CodeAPI || sdkErr.HTTPStatus != http.StatusFound:
 		s.failf("client: a board update answered 302 surfaced as %s (HTTP %d), not api_error 302", sdkErr.Code, sdkErr.HTTPStatus)
+	case sdkErr.RequestID != "req-302":
+		s.failf("client: a board update answered 302 surfaced api_error with request id %q, not the %q the server sent", sdkErr.RequestID, "req-302")
 	}
 	if n := counter.calls.Load(); n != 1 {
 		s.failf("client: %d executes for one update, not 1", n)
