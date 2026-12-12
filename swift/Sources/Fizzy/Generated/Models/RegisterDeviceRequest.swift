@@ -13,3 +13,18 @@ public struct RegisterDeviceRequest: Codable, Sendable {
         self.token = token
     }
 }
+
+extension RegisterDeviceRequest: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    /// Every redacted member as [REDACTED] (basecamp-sdk SPEC.md §9).
+    public var customMirror: Mirror {
+        Mirror(self, children: [
+            "name": name as Any,
+            "platform": platform as Any,
+            "token": SensitiveRendering.child(token),
+        ], displayStyle: .struct)
+    }
+
+    public var description: String { SensitiveRendering.describe("RegisterDeviceRequest", customMirror) }
+
+    public var debugDescription: String { description }
+}

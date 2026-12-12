@@ -130,6 +130,23 @@ let flow = MagicLinkFlow(
 #endif
 ```
 
+## Secrets in printed values
+
+A member the spec marks as a bearer value (`x-fizzy-sensitive` with
+`bearer: true`: an access token's `token`, a session's `sessionToken`, a
+pending authentication's token, a webhook's `signingSecret`, a magic-link
+`code`, a device's push `token` and a push subscription's `authKey`)
+prints as `[REDACTED]` in `print`, string interpolation,
+`String(reflecting:)` and `dump`, nested in arrays, optionals and
+dictionaries too. The member keeps its value: reading it, encoding it and
+comparing it are unchanged, and an empty or absent value prints as itself.
+
+A `FizzyError.validation` prints its 422 body as its size
+(`<64 bytes withheld>`), since a rejected write can echo a bearer value back;
+`error.body` still returns the text. So a hook that logs what it is handed
+logs no bearer value. A value you copy into a type of your own is yours to
+render.
+
 ## Request options
 
 Every generated operation, page sibling (`listPage` and friends) and
