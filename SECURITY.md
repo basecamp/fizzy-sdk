@@ -60,6 +60,8 @@ Operations in Ruby answer Hashes and in TypeScript plain objects, which print ev
 
 Not covered: an error's message and hint are the server's own words, taken from its validation messages and `error_description`, and print as the server wrote them. A server message that quoted a submitted secret would carry it; the SDK cannot tell which words of a message are a value, and redacting by matching the request's bearer values would mean holding every one of them for the life of each error.
 
+Not covered: Go's `slog.JSONHandler` given a slice, map or struct of your own that holds one of these types. It encodes the container with `encoding/json`, the wire encoding, and never calls the elements' `LogValue`, so logging the list `Webhooks().List` returns prints each `signing_secret`. Log the elements one by one, or use `slog.TextHandler` or an `fmt` verb, which redact inside containers.
+
 Not covered: `UnregisterDevice` sends the push token as a path segment (`DELETE /{accountId}/devices/{deviceToken}`), so a hook or logger that prints the request URL carries it. The flag marks members, not path labels; redacting it needs a URL rule of its own.
 
 ## Webhook Signature Verification

@@ -389,6 +389,24 @@ describe("a redirect of a write", () => {
     }
   });
 
+  it("a redirect settles while a custom fetch still holds the other copy of its body", async () => {
+    // Cancelling one branch of a tee settles only once the other is done, so
+    // a transport that keeps a clone for its logs must not hold up the call.
+    for (const location of [undefined, "/999/elsewhere"]) {
+      const kept: Response[] = [];
+      const answer = async () => {
+        const response = new Response("moved", { status: 307, headers: location ? { Location: location } : {} });
+        kept.push(response);
+        return response.clone();
+      };
+      const request = new Request("https://fizzy.do/999/boards/abc123", { method: "PUT", body: '{"a":1}' });
+      const call = fetchOnOrigin("https://fizzy.do", request, answer as typeof fetch).then(() => "answered", (e: unknown) => (e as FizzyError).code);
+      const pending = new Promise((resolve) => setTimeout(resolve, 500, "still pending"));
+      expect(await Promise.race([call, pending]), String(location)).toBe("api_error");
+      expect(await kept[0]!.text()).toBe("moved");
+    }
+  });
+
   it("a write's thrown redirect leaves no buffered body in the retry middleware", async () => {
     const bodies = new Map<string, ArrayBuffer | null>();
     const raw = createClient<Record<string, never>>({

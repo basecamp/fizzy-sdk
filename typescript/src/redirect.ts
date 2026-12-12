@@ -108,6 +108,14 @@ export async function fetchOnOrigin(
     request = outcome;
   }
 
+  /**
+   * Drops a redirect's body. Not awaited: a transport may keep the other
+   * branch of a tee, and a branch's cancel settles only once both are done.
+   */
+  function discard(response: Response): void {
+    void response.body?.cancel().catch(() => {});
+  }
+
   /** Sends one hop: the response to hand back, or the request for the next hop. */
   async function hop(request: Request, hops: number): Promise<Response | Request> {
     // Each request derived here follows its source's signal only weakly
@@ -142,7 +150,7 @@ export async function fetchOnOrigin(
       // the write's terminal answer, Location or not: handed back, a retry
       // policy listing its status would resend the write.
       if (isRead(request.method)) return answeredFrom(response, sent.url);
-      await response.body?.cancel().catch(() => {});
+      discard(response);
       const status = response.status;
       throw new FizzyError(
         "api_error",
@@ -151,7 +159,7 @@ export async function fetchOnOrigin(
       );
     }
 
-    await response.body?.cancel().catch(() => {});
+    discard(response);
 
     let next: URL;
     try {
