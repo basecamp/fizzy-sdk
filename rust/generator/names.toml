@@ -8,16 +8,11 @@
 # the ones Go names differently. The generator fails when an id matches no rule, when two
 # operations in one service end up with the same method name, or when a name is a keyword.
 
-# Fields the model leaves as plain strings but which are credentials all the same: access
-# and session tokens, the pending-authentication token, a magic-link code, a webhook's
-# signing secret. Each becomes a SensitiveString until the Smithy model annotates it.
-sensitive_fields = [
-    "AccessToken.token",
-    "PendingAuthentication.pending_authentication_token",
-    "RedeemMagicLinkRequestContent.code",
-    "SessionAuthorization.session_token",
-    "Webhook.signing_secret",
-]
+# Fields the model leaves as plain strings but which are credentials all the same. Each
+# becomes a SensitiveString until the Smithy model annotates it with @fizzySensitive. None
+# today: the access and session tokens, the pending-authentication token, the magic-link
+# code and the webhook signing secret now carry @fizzySensitive(..., bearer: true).
+sensitive_fields = []
 
 service_suffixes = [
     { suffix = "CommentReactions", service = "reactions" },
