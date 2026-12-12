@@ -1037,10 +1037,18 @@ extension Suite {
                 let response = try await executor.execute(request)
                 if response.status != status {
                     failures.append("\(method) answered \(status): executor returned \(response.status), not the \(status)")
+                } else if let id = header(response, "X-Request-Id"), id == "req-\(status)" {
+                    // The 3xx as the server sent it, its request id included.
+                } else {
+                    failures.append("\(method) answered \(status): the \(status) came back without its X-Request-Id req-\(status) (got \(header(response, "X-Request-Id") ?? "none"))")
                 }
             } catch let error as FizzyError where conformanceCode(error) == "api_error" && error.httpStatusCode == status {
                 // The SDK's own verdict on an unfollowed write redirect,
-                // which a client surfaces as it is.
+                // which a client surfaces as it is, carrying the server's
+                // request id.
+                if error.requestId != "req-\(status)" {
+                    failures.append("\(method) answered \(status): the api_error carries request id \(error.requestId ?? "nil"), not req-\(status)")
+                }
             } catch {
                 failures.append("\(method) answered \(status): executor threw \(error) instead of returning the \(status)")
             }
@@ -1065,6 +1073,8 @@ extension Suite {
             } catch let error as FizzyError {
                 if conformanceCode(error) != "api_error" || error.httpStatusCode != 302 {
                     failures.append("client: a board update answered 302 surfaced as \(conformanceCode(error)) (HTTP \(error.httpStatusCode.map(String.init) ?? "nil")), not api_error 302")
+                } else if error.requestId != "req-302" {
+                    failures.append("client: a board update answered 302 surfaced request id \(error.requestId ?? "nil"), not req-302")
                 }
             } catch {
                 failures.append("client: a board update answered 302 threw \(error), not api_error 302")

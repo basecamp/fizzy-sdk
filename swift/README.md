@@ -556,8 +556,9 @@ run slower; it changes no verdict.
 
 - write-redirect-not-followed sends a PUT answered 302 and a POST answered
   307, both pointing on the same origin, then a board update through a
-  client answered 302. The executor must return the 3xx (or throw the SDK's
-  `api` error carrying it) and send nothing to the Location. A URLSession
+  client answered 302. The executor must return the 3xx with its
+  `X-Request-Id` (or throw the SDK's `api` error carrying its status and
+  request id) and send nothing to the Location. A URLSession
   delegate that follows same-origin redirects follows writes too unless it
   checks the method: return `nil` from `willPerformHTTPRedirection` unless
   `task.originalRequest?.httpMethod` is GET or HEAD.
