@@ -5,5 +5,5 @@
 /// table is for anything that handles the JSON itself.
 pub static PATHS: &[(&str, &[&str])] = &[
     ("CreateSessionRequestContent", &["$.email_address"]),
-    ("Widget", &["$.owner_name"]),
+    ("Widget", &["$.owner_name", "$.push_token"]),
 ];

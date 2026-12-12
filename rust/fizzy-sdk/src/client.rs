@@ -1661,16 +1661,24 @@ impl Client {
         }
     }
 
-    /// Sends one request and follows the redirects it is answered with, up to
+    /// Sends one request and follows the redirects a GET or HEAD is answered with, up to
     /// [`MAX_REDIRECTS`] hops, as long as they stay on the Fizzy origin. Hands back the
     /// URL the answer came from along with the answer, and whether the request that drew
     /// it carried `Cache-Control: only-if-cached`.
     ///
     /// A hop off the origin is refused rather than followed: Fizzy's API never sends one,
     /// and following it would carry the credentials — the ones the client puts on, and any
-    /// the transport adds of its own — somewhere they were never meant to go. A 301, 302
-    /// or 303 turns anything but a GET or HEAD into a GET without its body; a 307 or 308
-    /// keeps both.
+    /// the transport adds of its own — somewhere they were never meant to go. A default
+    /// executor's request to a localhost URL off the base origin, which
+    /// [`Client::execute_default`] lets through for a loopback test server, may also hop
+    /// within that URL's own origin, where its credentials have already gone.
+    ///
+    /// A write's redirect is never followed, on any origin (basecamp-sdk SPEC §13 "Redirect
+    /// Handling"): after the refusals above, the 3xx answering anything but a GET or HEAD is
+    /// handed back as the answer, which maps to `api_error` carrying its status and request
+    /// id, and nothing is sent to its `Location`. Resending a write there (a 307 or 308)
+    /// applies it somewhere the caller never chose; turning it into a GET (a 301, 302 or 303)
+    /// reads that place back as the write's success though nothing was written.
     ///
     /// `base` is the request as the SDK built it, before the caller's options, and
     /// whether its `If-None-Match` is the cache's. Each hop is built from it, then gets
@@ -1691,6 +1699,8 @@ impl Client {
         let mut upload = operation.upload.as_ref();
         loop {
             let cache_only = only_if_cached(request.headers());
+            // The method on the wire, after the caller's `configure`: what a redirect answers.
+            let follows = matches!(*request.method(), Method::GET | Method::HEAD);
             let response = match upload {
                 Some(body) if body.as_bytes().is_none() => {
                     Box::pin(self.send_upload(operation, request, body)).await?
@@ -1725,12 +1735,20 @@ impl Client {
                             operation.id
                         )));
                     }
-                    if !is_same_origin(&next, &self.shared.base_url) {
+                    let loopback =
+                        operation.as_given && is_localhost(&url) && is_same_origin(&next, &url);
+                    if !is_same_origin(&next, &self.shared.base_url) && !loopback {
                         return Err(Error::usage(format!(
                             "{} redirected off the Fizzy origin to {}",
                             operation.id,
                             next.origin().ascii_serialization()
                         )));
+                    }
+                    // A write's redirect is the answer: never resent, never turned into a
+                    // GET. After the refusals, so a foreign or credentialed Location is
+                    // still the usage error for every method.
+                    if !follows {
+                        return Ok((url, response, cache_only, hops > 0));
                     }
                     // After the origin checks, so a foreign hop at the limit is
                     // still the usage refusal, never the retryable limit error.
@@ -2767,6 +2785,141 @@ mod tests {
 
         assert_eq!(error.code(), ErrorCode::Usage);
         assert_eq!(http.sent().len(), MAX_REDIRECTS + 1);
+    }
+
+    fn redirect_with(status: u16, location: &str, request_id: &str) -> HttpResponse<Body> {
+        let mut response = answer(status, "");
+        let headers = response.headers_mut();
+        headers.insert("location", HeaderValue::from_str(location).unwrap());
+        headers.insert("x-request-id", HeaderValue::from_str(request_id).unwrap());
+        response
+    }
+
+    /// A client that would resend a 302, 307 or 503: none of which a write's 3xx gets.
+    fn retrying_client_over(http: Arc<Canned>) -> Client {
+        Client::builder(Config::default().with_base_url("https://fizzy.test"))
+            .token_provider(StaticTokenProvider::new("secret"))
+            .http_client(http)
+            .max_jitter(Duration::ZERO)
+            .base_delay(Duration::from_millis(1))
+            .build()
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_same_origin_redirect_of_a_write_is_the_answer_and_nothing_goes_to_its_location() {
+        // 307 and 308 would resend the body; 301, 302 and 303 would turn the write into a
+        // GET whose 200 reads as success. Every other path answers 200, so a follower passes
+        // the call and sends a second request.
+        for (method, status) in [
+            (Method::PATCH, 302),
+            (Method::POST, 307),
+            (Method::PUT, 308),
+            (Method::POST, 303),
+            (Method::DELETE, 301),
+        ] {
+            let request_id = format!("req-{status}");
+            let id = request_id.clone();
+            let http = Canned::new(move |request| {
+                if request.uri().path() == "/999/boards/1.json" {
+                    redirect_with(status, "/999/boards/2.json", &id)
+                } else {
+                    answer(200, r#"{"followed":true}"#)
+                }
+            });
+            let client = retrying_client_over(http.clone());
+            let mut operation = client.request(method.clone(), "/999/boards/1.json");
+            operation
+                .json(&serde_json::json!({ "name": "Redirected" }))
+                .unwrap();
+
+            let error = client.send::<Value>(operation).await.unwrap_err();
+
+            assert_eq!(error.code(), ErrorCode::ApiError, "{method} {status}");
+            assert_eq!(error.http_status(), Some(status), "{method} {status}");
+            assert_eq!(
+                error.request_id(),
+                Some(request_id.as_str()),
+                "{method} {status}"
+            );
+            assert!(!error.is_retryable(), "{method} {status}");
+            let sent = http.sent();
+            assert_eq!(sent.len(), 1, "{method} {status}: {sent:?}");
+            assert_eq!(sent[0].0, method);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_writes_redirect_off_the_origin_or_carrying_credentials_is_still_the_usage_refusal() {
+        for location in [
+            "https://evil.test/999/boards/2.json",
+            "https://user:s3cret@fizzy.test/999/boards/2.json",
+        ] {
+            let target = location.to_string();
+            let http = Canned::new(move |_| redirect_with(307, &target, "req-307"));
+            let client = retrying_client_over(http.clone());
+            let mut operation = client.request(Method::POST, "/999/boards.json");
+            operation.json(&serde_json::json!({ "name": "B" })).unwrap();
+
+            let error = client.send::<Value>(operation).await.unwrap_err();
+
+            assert_eq!(error.code(), ErrorCode::Usage, "{location}");
+            assert!(!error.to_string().contains("s3cret"));
+            assert_eq!(http.sent().len(), 1, "{location}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_head_follows_a_same_origin_redirect_as_a_get_does() {
+        let http = Canned::new(|request| {
+            if request.uri().path() == "/old.json" {
+                redirect_with(307, "/new.json", "req-307")
+            } else {
+                answer(200, "")
+            }
+        });
+        let client = client_over(http.clone());
+
+        let response = client
+            .execute(client.request(Method::HEAD, "/old.json"))
+            .await
+            .unwrap();
+
+        assert_eq!(response.url.as_str(), "https://fizzy.test/new.json");
+        let sent = http.sent();
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[1].0, Method::HEAD);
+    }
+
+    #[tokio::test]
+    async fn a_default_executors_hop_from_the_base_origin_to_loopback_is_refused() {
+        // The loopback latitude is for a request the executor was handed on a loopback URL,
+        // hopping within that URL's origin; a hop from the base origin down to loopback is
+        // off the Fizzy origin like any other.
+        let http = Canned::new(|_| redirect_with(302, "http://127.0.0.1:4000/x.json", "req-302"));
+        let executor = client_over(http.clone()).default_executor().unwrap();
+        let request = ExecutorRequest::new(
+            OperationInfo {
+                service: "Boards".into(),
+                operation: "GetBoard".into(),
+                resource_type: "board".into(),
+                is_mutation: false,
+                resource_id: None,
+            },
+            Method::GET,
+            Url::parse("https://fizzy.test/999/boards/1").unwrap(),
+        );
+
+        let crate::ExecutorError::Other(cause) = executor.execute(request).await.unwrap_err()
+        else {
+            panic!("expected the SDK's own error");
+        };
+
+        assert_eq!(
+            cause.downcast_ref::<Error>().unwrap().code(),
+            ErrorCode::Usage
+        );
+        assert_eq!(http.sent().len(), 1);
     }
 
     #[test]
