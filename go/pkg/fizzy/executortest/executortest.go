@@ -1,16 +1,21 @@
 // Package executortest is the executor conformance suite (README, "Request
 // executor"; basecamp-sdk SPEC §13 "Request Executor"): an app runs it against its own fizzy.Executor to
 // show the executor sends what the SDK built, answers every status as a
-// response, sends a non-idempotent request once, reports a cache-only miss
-// without sending the request to the origin as an ordinary read, resolves its
-// own revalidation, streams a body whole and once, and honours cancellation by
+// response, sends a non-idempotent request once, returns a write's redirect
+// rather than following it, reports a cache-only miss without sending the
+// request to the origin as an ordinary read, resolves its own revalidation,
+// keeps what it stored through a 5xx, stores a redirected read as the
+// redirect or the response it leads to (never the redirect's empty body as a
+// 2xx), streams a body whole and once, and honours cancellation by
 // abandoning the request at the server, and that the SDK it runs against hands
 // an executor's own error to the caller unwrapped.
 //
 // Check needs no test framework and returns a Report; Run adapts it to
-// testing.TB. Both start a loopback HTTP server, so the executor must be able
-// to send to http://127.0.0.1 (fizzy.NewDefaultExecutor can: loopback is
-// exempt from its HTTPS and origin checks).
+// testing.TB. Each case runs within a budget, DefaultCaseTimeout unless
+// WithCaseTimeout gives another (CheckWith, RunWith). Both start a loopback
+// HTTP server, so the executor must be able to send to http://127.0.0.1
+// (fizzy.NewDefaultExecutor can: loopback is exempt from its HTTPS and origin
+// checks, and a redirect it follows may stay on that loopback origin).
 package executortest
 
 import (
@@ -39,8 +44,18 @@ const (
 	CaseSendsAsGiven        = "sends-as-given"
 	CaseStatusesPassThrough = "statuses-pass-through" // #nosec G101 -- a case name, not a credential
 	CaseNonIdempotentOnce   = "non-idempotent-once"
-	CaseCacheMiss           = "cache-miss"
-	CaseRevalidation        = "revalidation"
+	// CaseWriteRedirectNotFollowed is a write answered by a redirect: the
+	// executor returns the 3xx and sends nothing to its Location.
+	CaseWriteRedirectNotFollowed = "write-redirect-not-followed"
+	CaseCacheMiss                = "cache-miss"
+	CaseRevalidation             = "revalidation"
+	// CaseErrorKeepsStored is a stored read answered 503, then 500: the
+	// executor's stored copy is neither replaced nor removed.
+	CaseErrorKeepsStored = "error-keeps-stored"
+	// CaseRedirectedReadWhole is a generated read answered by a long-lived
+	// 302: every answer is the redirect as sent or the response it leads to,
+	// never the redirect's empty body as a 2xx.
+	CaseRedirectedReadWhole = "redirected-read-whole"
 	CaseStreamingBody       = "streaming-body"
 	CaseCancellation        = "cancellation"
 	CaseErrorsPassThrough   = "errors-pass-through" // #nosec G101 -- a case name, not a credential
@@ -49,10 +64,19 @@ const (
 // accountID is the account the client-level checks address.
 const accountID = "999"
 
-// caseTimeout bounds each case, so an executor that hangs fails the case
-// rather than the suite. It covers the default executor's own retries of an
-// idempotent 503 at its default backoff.
-const caseTimeout = 30 * time.Second
+// DefaultCaseTimeout is each case's budget unless WithCaseTimeout gives
+// another: a deadline set when the case starts and shared by every call it
+// makes, so an executor that hangs fails the case rather than the suite.
+// basecamp-sdk SPEC §13 rule 2 lets an executor resend an idempotent request
+// under its own policy, and a read-retry policy like Ktor's default (three
+// retries at 1, 2 and 4 s plus up to 1 s jitter each, ~10 s per failing read)
+// spends ~20 s in error-keeps-stored, which reads two 5xx; 60 s leaves room
+// for that, and for the client reads statuses-pass-through and
+// non-idempotent-once answer 500 or 503, which pay the same waits. An
+// executor whose policy waits longer passes a larger budget, or, better,
+// shortens its backoff for a conformance run: keep the retry rule (what is
+// resent, how many times) and shorten only the wait.
+const DefaultCaseTimeout = 60 * time.Second
 
 // cancelGrace is how long a cancelled call may take to return.
 const cancelGrace = 3 * time.Second
@@ -105,10 +129,38 @@ func (r Report) String() string {
 	return b.String()
 }
 
+// Option configures CheckWith and RunWith.
+type Option func(*config)
+
+type config struct {
+	caseTimeout time.Duration
+}
+
+// WithCaseTimeout sets each case's budget: the whole case, every call it
+// makes and every wait between an executor's own resends, must finish within
+// d. It is the deadline of every context the case passes, so it binds an
+// executor that honours its context; Check reports a case that ran past it
+// once the case returns. d <= 0 means DefaultCaseTimeout, so it also undoes
+// an earlier WithCaseTimeout in the same options.
+func WithCaseTimeout(d time.Duration) Option {
+	// Settled here, not in the closure, so one option shared by parallel
+	// runs only ever writes each run's own config.
+	if d <= 0 {
+		d = DefaultCaseTimeout
+	}
+	return func(c *config) { c.caseTimeout = d }
+}
+
 // Run runs Check against e and reports each failed case through t.
 func Run(t testing.TB, e fizzy.Executor) Report {
 	t.Helper()
-	report := Check(e)
+	return RunWith(t, e)
+}
+
+// RunWith is Run with options, such as WithCaseTimeout.
+func RunWith(t testing.TB, e fizzy.Executor, opts ...Option) Report {
+	t.Helper()
+	report := CheckWith(e, opts...)
 	for _, c := range report.Cases {
 		for _, f := range c.Failures {
 			t.Errorf("executor conformance %s: %s", c.Name, f)
@@ -117,8 +169,18 @@ func Run(t testing.TB, e fizzy.Executor) Report {
 	return report
 }
 
-// Check runs every case against e and returns the report.
-func Check(e fizzy.Executor) Report {
+// Check runs every case against e, each within DefaultCaseTimeout, and
+// returns the report.
+func Check(e fizzy.Executor) Report { return CheckWith(e) }
+
+// CheckWith runs every case against e, each within its budget
+// (DefaultCaseTimeout unless WithCaseTimeout says otherwise), and returns the
+// report. A case that runs past its budget fails, saying so.
+func CheckWith(e fizzy.Executor, opts ...Option) Report {
+	cfg := config{caseTimeout: DefaultCaseTimeout}
+	for _, opt := range opts {
+		opt(&cfg)
+	}
 	cases := []struct {
 		name string
 		fn   func(*suite)
@@ -126,15 +188,18 @@ func Check(e fizzy.Executor) Report {
 		{CaseSendsAsGiven, (*suite).sendsAsGiven},
 		{CaseStatusesPassThrough, (*suite).statusesPassThrough},
 		{CaseNonIdempotentOnce, (*suite).nonIdempotentOnce},
+		{CaseWriteRedirectNotFollowed, (*suite).writeRedirectNotFollowed},
 		{CaseCacheMiss, (*suite).cacheMiss},
 		{CaseRevalidation, (*suite).revalidation},
+		{CaseErrorKeepsStored, (*suite).errorKeepsStored},
+		{CaseRedirectedReadWhole, (*suite).redirectedReadWhole},
 		{CaseStreamingBody, (*suite).streamingBody},
 		{CaseCancellation, (*suite).cancellation},
 		{CaseErrorsPassThrough, (*suite).errorsPassThrough},
 	}
 	var report Report
 	for _, c := range cases {
-		s := newSuite(e)
+		s := newSuite(e, cfg.caseTimeout)
 		func() {
 			defer s.close()
 			defer func() {
@@ -144,6 +209,9 @@ func Check(e fizzy.Executor) Report {
 			}()
 			c.fn(s)
 		}()
+		if !time.Now().Before(s.deadline) {
+			s.failf("did not finish within %s, the case's budget (WithCaseTimeout)", cfg.caseTimeout)
+		}
 		report.Cases = append(report.Cases, CaseResult{Name: c.name, Passed: len(s.failures) == 0, Failures: s.failures})
 	}
 	return report
@@ -157,10 +225,13 @@ type suite struct {
 	handler  http.HandlerFunc
 	hits     atomic.Int64
 	failures []string
+	// deadline is the case's budget from its start: every call the case
+	// makes, and every wait, ends by it.
+	deadline time.Time
 }
 
-func newSuite(e fizzy.Executor) *suite {
-	s := &suite{e: e}
+func newSuite(e fizzy.Executor, budget time.Duration) *suite {
+	s := &suite{e: e, deadline: time.Now().Add(budget)}
 	s.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.hits.Add(1)
 		s.mu.Lock()
@@ -176,6 +247,16 @@ func newSuite(e fizzy.Executor) *suite {
 }
 
 func (s *suite) close() { s.srv.Close() }
+
+// grace is cancelGrace, or what is left of the case's budget when less.
+func (s *suite) grace() time.Duration {
+	return max(min(cancelGrace, time.Until(s.deadline)), 0)
+}
+
+// callContext bounds a call by the case's deadline.
+func (s *suite) callContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithDeadline(ctx, s.deadline)
+}
 
 func (s *suite) serve(h http.HandlerFunc) {
 	s.mu.Lock()
@@ -227,7 +308,7 @@ func (s *suite) request(method, pathAndQuery string, idempotent bool, body *fizz
 	}
 }
 
-// execute calls the executor directly, under the case timeout, and returns
+// execute calls the executor directly, by the case's deadline, and returns
 // the response with its body read.
 // answered is what a case reads of a response: execute has already read and
 // closed the body.
@@ -237,7 +318,7 @@ type answered struct {
 }
 
 func (s *suite) execute(ctx context.Context, req *fizzy.ExecutorRequest) (*answered, []byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, caseTimeout)
+	ctx, cancel := s.callContext(ctx)
 	defer cancel()
 	resp, err := s.e.Execute(ctx, req)
 	if err != nil {
@@ -248,6 +329,11 @@ func (s *suite) execute(ctx context.Context, req *fizzy.ExecutorRequest) (*answe
 	}
 	if resp == nil {
 		return nil, nil, errors.New("executor returned neither a response nor an error")
+	}
+	// A response with no Body (a redirect an executor built itself, say) is
+	// read as empty.
+	if resp.Body == nil {
+		return &answered{StatusCode: resp.StatusCode, Header: resp.Header}, nil, nil
 	}
 	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(resp.Body)
@@ -268,14 +354,20 @@ func (c *countingExecutor) Execute(ctx context.Context, req *fizzy.ExecutorReque
 // account returns an account client on the executor under test, wrapped to
 // count executes.
 func (s *suite) account(opts ...fizzy.ClientOption) (*fizzy.AccountClient, *countingExecutor) {
-	counter := &countingExecutor{inner: s.e}
+	return s.accountOn(accountID, s.e, opts...)
+}
+
+// accountOn is account for the account id, over e: the executor under test
+// or a wrapper of it.
+func (s *suite) accountOn(id string, e fizzy.Executor, opts ...fizzy.ClientOption) (*fizzy.AccountClient, *countingExecutor) {
+	counter := &countingExecutor{inner: e}
 	// The client fills each request's retry policy from its own settings, and
 	// an executor honouring it waits that long: a millisecond keeps the
 	// suite's retry checks quick.
 	opts = append([]fizzy.ClientOption{fizzy.WithExecutor(counter),
 		fizzy.WithBaseDelay(time.Millisecond), fizzy.WithMaxJitter(time.Millisecond)}, opts...)
 	client := fizzy.NewClient(&fizzy.Config{BaseURL: s.srv.URL}, nil, opts...)
-	return client.ForAccount(accountID), counter
+	return client.ForAccount(id), counter
 }
 
 func (s *suite) sendsAsGiven() {
@@ -418,7 +510,7 @@ func (s *suite) statusesPassThrough() {
 		// hooks: an executor that drops it there hides the server's delay.
 		hooks := &retryAfterHooks{}
 		account, _ := s.account(fizzy.WithHooks(hooks))
-		ctx, cancel := context.WithTimeout(context.Background(), caseTimeout)
+		ctx, cancel := s.callContext(context.Background())
 		_, _, err = account.Boards().Create(ctx, &generated.CreateBoardRequest{Name: "conformance"})
 		cancel()
 		var sdkErr *fizzy.Error
@@ -462,7 +554,7 @@ func (s *suite) nonIdempotentOnce() {
 	}
 
 	account, counter := s.account()
-	ctx, cancel := context.WithTimeout(context.Background(), caseTimeout)
+	ctx, cancel := s.callContext(context.Background())
 	defer cancel()
 	_, _, err = account.Boards().List(ctx, "")
 	var sdkErr *fizzy.Error
@@ -471,6 +563,123 @@ func (s *suite) nonIdempotentOnce() {
 	}
 	if n := counter.calls.Load(); n != 1 {
 		s.failf("client made %d executes for one idempotent call answered 503, want 1", n)
+	}
+}
+
+// writeRedirectPaths are the write-redirect-not-followed server's paths: a
+// PATCH answered 302, a POST answered 307, the client's board update (account
+// and board writeRedirectAccount) answered 302, and the Location all three
+// name, which answers anything so a followed hop succeeds and is counted there.
+const (
+	writeRedirectPatch   = "/write-redirect/patch"
+	writeRedirectPost    = "/write-redirect/post"
+	writeRedirectLanded  = "/write-redirect/landed"
+	writeRedirectAccount = "302"
+)
+
+// pathCounts counts the requests the server saw at each path.
+type pathCounts struct {
+	mu     sync.Mutex
+	counts map[string]int
+}
+
+func (p *pathCounts) add(path string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.counts == nil {
+		p.counts = map[string]int{}
+	}
+	p.counts[path]++
+}
+
+func (p *pathCounts) of(path string) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.counts[path]
+}
+
+// writeRedirectNotFollowed: a write answered by a same-origin redirect,
+// directly (a PATCH answered 302, a POST answered 307) and through a client
+// (UpdateBoard answered 302). The executor returns the 3xx and sends nothing
+// to its Location (basecamp-sdk SPEC §13 "Request Executor" rule 4, "Redirect
+// Handling"): a followed write is a different write (a PATCH resent to
+// another resource) or a bodiless GET whose 200 reads as the write's
+// success. Any request at the Location counts, whatever its method.
+func (s *suite) writeRedirectNotFollowed() {
+	clientPath := "/" + writeRedirectAccount + "/boards/" + writeRedirectAccount
+	var seen pathCounts
+	s.serve(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		seen.add(r.URL.Path)
+		switch r.URL.Path {
+		case writeRedirectPatch, clientPath:
+			w.Header().Set("Location", writeRedirectLanded)
+			w.Header().Set("X-Request-Id", "req-302")
+			w.WriteHeader(http.StatusFound)
+		case writeRedirectPost:
+			w.Header().Set("Location", writeRedirectLanded)
+			w.Header().Set("X-Request-Id", "req-307")
+			w.WriteHeader(http.StatusTemporaryRedirect)
+		case writeRedirectLanded:
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, storedBody)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+
+	for _, wr := range []struct {
+		method, path string
+		status       int
+	}{
+		{http.MethodPatch, writeRedirectPatch, http.StatusFound},
+		{http.MethodPost, writeRedirectPost, http.StatusTemporaryRedirect},
+	} {
+		before := seen.of(writeRedirectLanded)
+		// Fizzy's PATCH updates are idempotent, retried like reads.
+		req := s.request(wr.method, wr.path, wr.method == http.MethodPatch, fizzy.BytesBody("application/json", []byte(`{"name":"redirected"}`)))
+		req.Operation = fizzy.OperationInfo{Service: "Conformance", Operation: "Redirected" + wr.method, ResourceType: "conformance", IsMutation: true}
+		resp, _, err := s.execute(context.Background(), req)
+		// A wrapped default executor may say the 3xx as the SDK's own
+		// api_error carrying that status: the same verdict, not a follow.
+		var verdict *fizzy.Error
+		switch {
+		case err != nil && errors.As(err, &verdict) && verdict.Code == fizzy.CodeAPI && verdict.HTTPStatus == wr.status:
+		case err != nil:
+			s.failf("%s answered %d: Execute returned an error instead of the %d: %v", wr.method, wr.status, wr.status, err)
+		case resp.StatusCode != wr.status:
+			s.failf("%s answered %d: executor returned %d, not the %d", wr.method, wr.status, resp.StatusCode, wr.status)
+		}
+		if sent := seen.of(wr.path); sent != 1 {
+			s.failf("%s answered %d reached the server %d times, not once", wr.method, wr.status, sent)
+		}
+		if followed := seen.of(writeRedirectLanded) - before; followed != 0 {
+			s.failf("%s answered %d was followed: %d request(s) reached its Location; a write's redirect is returned, never followed", wr.method, wr.status, followed)
+		}
+	}
+
+	account, counter := s.accountOn(writeRedirectAccount, s.e)
+	before := seen.of(writeRedirectLanded)
+	ctx, cancel := s.callContext(context.Background())
+	defer cancel()
+	_, _, err := account.Boards().Update(ctx, writeRedirectAccount, &generated.UpdateBoardRequest{Name: "redirected"})
+	var sdkErr *fizzy.Error
+	switch {
+	case err == nil:
+		s.failf("client: a board update answered 302 succeeded")
+	case !errors.As(err, &sdkErr):
+		s.failf("client: a board update answered 302 returned %v, not api_error 302", err)
+	case sdkErr.Code != fizzy.CodeAPI || sdkErr.HTTPStatus != http.StatusFound:
+		s.failf("client: a board update answered 302 surfaced as %s (HTTP %d), not api_error 302", sdkErr.Code, sdkErr.HTTPStatus)
+	}
+	if n := counter.calls.Load(); n != 1 {
+		s.failf("client: %d executes for one update, not 1", n)
+	}
+	if sent := seen.of(clientPath); sent != 1 {
+		s.failf("client: the update reached the server %d times, not once", sent)
+	}
+	if followed := seen.of(writeRedirectLanded) - before; followed != 0 {
+		s.failf("client: the update's 302 was followed: %d request(s) reached its Location", followed)
 	}
 }
 
@@ -492,7 +701,7 @@ func (s *suite) revalidation() {
 	})
 	account, counter := s.account()
 	for read := 1; read <= 2; read++ {
-		ctx, cancel := context.WithTimeout(context.Background(), caseTimeout)
+		ctx, cancel := s.callContext(context.Background())
 		board, _, err := account.Boards().Get(ctx, "7")
 		cancel()
 		switch {
@@ -579,7 +788,7 @@ func (s *suite) cacheMiss() {
 	s.hits.Store(0)
 
 	account, counter := s.account()
-	ctx, cancel := context.WithTimeout(context.Background(), caseTimeout)
+	ctx, cancel := s.callContext(context.Background())
 	defer cancel()
 	ctx = fizzy.WithRequestOptions(ctx, fizzy.RequestOptions{Header: http.Header{"Cache-Control": {"only-if-cached"}}})
 	_, _, err = account.Boards().List(ctx, "")
@@ -599,6 +808,311 @@ func (s *suite) cacheMiss() {
 		s.failf("a client cache-only call reached the server %d times, want at most 1", n)
 	}
 	checkArrivals("client")
+}
+
+// The board error-keeps-stored reads: 200 with an ETag until the case turns
+// its failure on. Its body has a space after each colon, so a store that
+// re-encodes it is told apart from one that keeps the bytes.
+const (
+	storedAccount = "1"
+	storedBoardID = "9"
+	storedPath    = "/1/boards/9"
+	storedETag    = `"v9"`
+	storedName    = "Stored"
+	storedBody    = `{"id": "9", "name": "Stored", "all_access": true, ` +
+		`"created_at": "2026-01-01T00:00:00Z", "url": "https://fizzy.do/1/boards/9"}`
+)
+
+// failingStatuses are the 5xx statuses error-keeps-stored answers a read of
+// its stored board with, in order.
+var failingStatuses = []int{http.StatusServiceUnavailable, http.StatusInternalServerError}
+
+// writeStatus answers with status and the suite's JSON error body.
+func writeStatus(w http.ResponseWriter, status int) {
+	w.Header().Set("X-Request-Id", "req-"+strconv.Itoa(status))
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = io.WriteString(w, `{"error":"conformance status"}`)
+}
+
+// cachedRead is what a cache-only read through a client came back with:
+// hit with the board's name, a miss, or other, saying what it was.
+type cachedRead struct {
+	hit, miss bool
+	name      string
+	// body is what the executor returned for the hit, byte for byte.
+	body  string
+	other string
+}
+
+// bodyRecorder keeps the body the executor under test last returned for the
+// stored board, so a hit is judged by the bytes stored, not only by what
+// decodes from them.
+type bodyRecorder struct {
+	inner fizzy.Executor
+	mu    sync.Mutex
+	last  []byte
+}
+
+func (b *bodyRecorder) Execute(ctx context.Context, req *fizzy.ExecutorRequest) (*http.Response, error) {
+	resp, err := b.inner.Execute(ctx, req)
+	if err != nil || resp == nil || resp.Body == nil || req.URL.Path != storedPath {
+		return resp, err
+	}
+	body, readErr := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if readErr != nil {
+		return nil, readErr
+	}
+	b.mu.Lock()
+	b.last = body
+	b.mu.Unlock()
+	resp.Body = io.NopCloser(bytes.NewReader(body))
+	return resp, nil
+}
+
+func (b *bodyRecorder) take() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	body := string(b.last)
+	b.last = nil
+	return body
+}
+
+func (s *suite) readStored(account *fizzy.AccountClient, policy fizzy.CachePolicy) (*generated.Board, error) {
+	ctx, cancel := s.callContext(context.Background())
+	defer cancel()
+	ctx = fizzy.WithRequestOptions(ctx, fizzy.RequestOptions{CachePolicy: policy})
+	board, _, err := account.Boards().Get(ctx, storedBoardID)
+	return board, err
+}
+
+func (s *suite) cachedRead(account *fizzy.AccountClient, bodies *bodyRecorder) cachedRead {
+	bodies.take()
+	board, err := s.readStored(account, fizzy.CachePolicyCacheOnly)
+	var sdkErr *fizzy.Error
+	switch {
+	case err == nil:
+		return cachedRead{hit: true, name: board.Name, body: bodies.take()}
+	case errors.As(err, &sdkErr) && sdkErr.Code == fizzy.CodeCacheMiss:
+		return cachedRead{miss: true}
+	case errors.As(err, &sdkErr):
+		return cachedRead{other: fmt.Sprintf("surfaced %s (HTTP %d)", sdkErr.Code, sdkErr.HTTPStatus)}
+	default:
+		return cachedRead{other: fmt.Sprintf("returned %v", err)}
+	}
+}
+
+// errorKeepsStored: a board read stored, then the same read answered 503
+// (then 500), through a client, as a reactive read does: CachePolicyNetworkOnly
+// to fetch, CachePolicyCacheOnly to read what is stored. The 5xx surfaces as
+// api_error and leaves the stored copy alone (basecamp-sdk SPEC §13 "Request
+// Executor" rule 3): an executor that answered the cache-only read before the
+// 5xx answers it the same after, not with the error and not with a miss. One
+// that stores nothing (a cache-only miss after the first read) must still
+// miss after the 5xx, not serve the error it stored. A hit is the body the
+// server sent, byte for byte, not merely one that decodes to the same name.
+func (s *suite) errorKeepsStored() {
+	var failing atomic.Int64
+	defer failing.Store(0)
+	s.serve(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		// RFC 9111 §5.2.1.7: nothing is stored here, so only-if-cached is a
+		// 504.
+		if onlyIfCached(r.Header) {
+			w.WriteHeader(http.StatusGatewayTimeout)
+			return
+		}
+		if r.URL.Path != storedPath {
+			http.NotFound(w, r)
+			return
+		}
+		// Once the case says so, every read that reaches the server is a
+		// 5xx, conditional or not.
+		if status := int(failing.Load()); status != 0 {
+			writeStatus(w, status)
+			return
+		}
+		w.Header().Set("ETag", storedETag)
+		// Fresh for an hour, so an HTTP-cache-style store answers
+		// only-if-cached from it.
+		w.Header().Set("Cache-Control", "max-age=3600")
+		if r.Header.Get("If-None-Match") == storedETag {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, storedBody)
+	})
+
+	bodies := &bodyRecorder{inner: s.e}
+	account, _ := s.accountOn(storedAccount, bodies)
+	board, err := s.readStored(account, fizzy.CachePolicyNetworkOnly)
+	if err != nil {
+		s.failf("the first read failed: %v", err)
+		return
+	}
+	if board.Name != storedName {
+		s.failf("the first read came back as %s", board.Name)
+	}
+	var stores bool
+	switch first := s.cachedRead(account, bodies); {
+	case first.hit:
+		stores = true
+		switch {
+		case first.name != storedName:
+			s.failf("the cache-only read after the first read came back as %s", first.name)
+		case first.body != storedBody:
+			s.failf("the cache-only read after the first read came back with a body other than the one the server sent: %q", first.body)
+		}
+	case first.miss:
+		stores = false
+	default:
+		s.failf("the cache-only read after the first read %s, not the stored copy or cache_miss", first.other)
+		return
+	}
+	for _, status := range failingStatuses {
+		failing.Store(int64(status))
+		_, err := s.readStored(account, fizzy.CachePolicyNetworkOnly)
+		var sdkErr *fizzy.Error
+		switch {
+		case err == nil:
+			s.failf("%d: the read answered %d succeeded", status, status)
+		case !errors.As(err, &sdkErr):
+			s.failf("%d: the read returned %v, not api_error %d", status, err, status)
+		case sdkErr.Code != fizzy.CodeAPI || sdkErr.HTTPStatus != status:
+			s.failf("%d: the read surfaced %s (HTTP %d), not api_error %d", status, sdkErr.Code, sdkErr.HTTPStatus, status)
+		}
+		switch after := s.cachedRead(account, bodies); {
+		case after.hit && stores && after.name == storedName && after.body == storedBody:
+		case after.hit && stores && after.name == storedName:
+			s.failf("%d: the cache-only read after it came back with a body other than the stored copy's: %q", status, after.body)
+		case after.hit:
+			s.failf("%d: the cache-only read after it came back as %s, not the stored copy", status, after.name)
+		case after.miss && stores:
+			s.failf("%d: the cache-only read after it missed: the %d removed the stored copy, which a 5xx leaves alone", status, status)
+		case after.miss:
+		default:
+			s.failf("%d: the cache-only read after it %s: the %d replaced the stored copy", status, after.other, status)
+		}
+	}
+}
+
+// The redirected-read-whole reads: GetBoard of redirectedBoardID, answered
+// with a long-lived 302 and no body, and the target it leads to on the same
+// origin, at a signed-style URL whose query is part of the address. Fizzy has
+// no download flow, so this is basecamp-sdk's download hop 1 case built on a
+// plain generated read.
+const (
+	redirectedBoardID   = "moved"
+	redirectedReadPath  = "/999/boards/moved"
+	redirectedTarget    = "/redirected-read/board"
+	redirectedTargetURL = redirectedTarget + "?sig=conformance"
+	// redirectedBody is never empty, so an empty body is never the target's.
+	redirectedBody = `{"id":"8","name":"Redirected","all_access":true,"created_at":"2026-01-01T00:00:00Z","url":"https://fizzy.do/999/boards/8"}`
+)
+
+// leadsTo reports whether location, resolved against from, is the server's
+// absolute URL for pathAndQuery, compared whole as a string: scheme,
+// userinfo, host, port, escaped path and query.
+func (s *suite) leadsTo(from *url.URL, location, pathAndQuery string) bool {
+	if location == "" {
+		return false
+	}
+	ref, err := url.Parse(location)
+	if err != nil {
+		return false
+	}
+	return from.ResolveReference(ref).String() == s.url(pathAndQuery).String()
+}
+
+// errReadCaptured stops the SDK's read once it has handed the request over.
+var errReadCaptured = errors.New("executortest: read captured")
+
+// redirectedRead is the GetBoard read exactly as the SDK hands it to an
+// executor: a real Boards().Get on a client whose executor keeps the request
+// it is given and sends nothing. Its operation, headers, retry policy under
+// the client's settings and absent request options are the SDK's, not the
+// suite's.
+func (s *suite) redirectedRead() (*fizzy.ExecutorRequest, error) {
+	var captured *fizzy.ExecutorRequest
+	capture := fizzy.ExecutorFunc(func(_ context.Context, req *fizzy.ExecutorRequest) (*http.Response, error) {
+		if captured == nil {
+			c := *req
+			captured = &c
+		}
+		return nil, errReadCaptured
+	})
+	client := fizzy.NewClient(&fizzy.Config{BaseURL: s.srv.URL}, nil, fizzy.WithExecutor(capture),
+		fizzy.WithBaseDelay(time.Millisecond), fizzy.WithMaxJitter(time.Millisecond))
+	ctx, cancel := s.callContext(context.Background())
+	defer cancel()
+	if _, _, err := client.ForAccount(accountID).Boards().Get(ctx, redirectedBoardID); captured == nil {
+		return nil, fmt.Errorf("the SDK's Boards().Get handed the executor no request: %w", err)
+	}
+	return captured, nil
+}
+
+// redirectedReadWhole: a GetBoard read as the SDK sends it, answered with a
+// long-lived 302 (Cache-Control: max-age=3600) and no body to a same-origin
+// URL carrying a signed-style query, executed three times, so an executor
+// that stores the first answer serves the later ones from its store. Each
+// answer is the redirect exactly as sent (a 302 whose Location resolves to
+// the target's whole URL, query included) or the target's 200 with exactly
+// its body (the executor followed it). A 2xx with any other body is what the
+// SDK hands the caller as the read's answer: an executor that keeps the
+// redirect's empty body under the read's URL as a 2xx serves an empty read.
+func (s *suite) redirectedReadWhole() {
+	s.serve(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == redirectedReadPath:
+			w.Header().Set("Location", redirectedTargetURL)
+			w.Header().Set("Cache-Control", "max-age=3600")
+			// No body: net/http writes the one Content-Length: 0 itself.
+			w.WriteHeader(http.StatusFound)
+		case r.URL.Path == redirectedTarget && r.URL.Query().Get("sig") == "conformance":
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Cache-Control", "max-age=3600")
+			w.Header().Set("ETag", `"vtarget"`)
+			_, _ = io.WriteString(w, redirectedBody)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	read, err := s.redirectedRead()
+	if err != nil {
+		s.failf("%v", err)
+		return
+	}
+	for n := 1; n <= 3; n++ {
+		// A fresh copy each time, so nothing an executor did to one read's
+		// request reaches the next.
+		req := *read
+		req.Header = read.Header.Clone()
+		u := *read.URL
+		req.URL = &u
+		resp, body, err := s.execute(context.Background(), &req)
+		switch {
+		case err != nil:
+			s.failf("read %d: Execute returned an error: %v", n, err)
+		case resp.StatusCode >= 300 && resp.StatusCode <= 399:
+			// The redirect as the server sent it: its 302, and a Location
+			// that resolves against the read to the target's whole URL.
+			location := resp.Header.Get("Location")
+			if resp.StatusCode != http.StatusFound || !s.leadsTo(read.URL, location, redirectedTargetURL) {
+				if location == "" {
+					location = "missing"
+				}
+				s.failf("read %d: returned %d with Location %s, not the redirect the server sent", n, resp.StatusCode, location)
+			}
+		case resp.StatusCode >= 200 && resp.StatusCode <= 299:
+			if string(body) != redirectedBody {
+				s.failf("read %d: returned %d with %d bytes that are not the target's; a redirect's empty body kept as a %d is handed to the caller as the read's answer", n, resp.StatusCode, len(body), resp.StatusCode)
+			}
+		default:
+			s.failf("read %d: returned %d, not the redirect or the target", n, resp.StatusCode)
+		}
+	}
 }
 
 // streamSize is the streaming case's body length: 1 MiB.
@@ -727,7 +1241,7 @@ func (s *suite) cancellation() {
 			// executor.
 			panic(http.ErrAbortHandler)
 		case <-release:
-		case <-time.After(caseTimeout):
+		case <-time.After(time.Until(s.deadline)):
 		}
 		w.WriteHeader(http.StatusOK)
 	})
@@ -737,9 +1251,13 @@ func (s *suite) cancellation() {
 	defer close(release)
 
 	run := func(label string, call func(ctx context.Context) error) {
+		if !time.Now().Before(s.deadline) {
+			// The budget is spent: Check reports it, and no probe starts after it.
+			return
+		}
 		held := &heldRun{received: make(chan struct{}, 1), ended: make(chan struct{}, 1)}
 		current.Store(held)
-		ctx, cancel := context.WithCancel(context.Background())
+		ctx, cancel := s.callContext(context.Background())
 		done := make(chan error, 1)
 		go func() {
 			// A panic here would end the caller's test binary: Check's own
@@ -757,7 +1275,7 @@ func (s *suite) cancellation() {
 			cancel()
 			s.failf("%s: returned before the server answered: %v", label, err)
 			return
-		case <-time.After(caseTimeout):
+		case <-time.After(time.Until(s.deadline)):
 			cancel()
 			s.failf("%s: the request never reached the server", label)
 			return
@@ -772,12 +1290,12 @@ func (s *suite) cancellation() {
 			case errors.As(err, &sdkErr):
 				s.failf("%s: cancellation surfaced as a %s *fizzy.Error, want it unwrapped", label, sdkErr.Code)
 			}
-		case <-time.After(cancelGrace):
+		case <-time.After(s.grace()):
 			s.failf("%s: did not return within %s of its context being cancelled", label, cancelGrace)
 		}
 		// Returning is not enough: every exchange the call opened must end at
 		// the server too, counted against the arrivals at the verdict.
-		deadline := time.After(cancelGrace)
+		deadline := time.After(s.grace())
 		for open := true; open && held.closed.Load() < held.arrived.Load(); {
 			select {
 			case <-held.ended:
@@ -824,7 +1342,7 @@ func (s *suite) errorsPassThrough() {
 		return nil, thrown
 	})
 	client := fizzy.NewClient(&fizzy.Config{BaseURL: s.srv.URL}, nil, fizzy.WithExecutor(throwing))
-	ctx, cancel := context.WithTimeout(context.Background(), caseTimeout)
+	ctx, cancel := s.callContext(context.Background())
 	defer cancel()
 	_, _, err := client.ForAccount(accountID).Boards().List(ctx, "")
 	var sdkErr *fizzy.Error

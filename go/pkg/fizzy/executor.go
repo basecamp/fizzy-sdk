@@ -35,6 +35,13 @@ import (
 // returns its own transport's failures as one. The response's Request, when
 // set, names where the final response came from (after any redirect the
 // executor followed); the caller of Execute closes the response body.
+//
+// Follow a GET's or HEAD's redirects as you like, but never a write's: a 3xx
+// answering any other method comes back as that 3xx, with nothing sent to its
+// Location (with net/http, a CheckRedirect that returns
+// http.ErrUseLastResponse when via[0].Method is neither GET nor HEAD). A
+// resent write is a different write, and a write turned into a GET reads
+// back a 200 though nothing was written.
 type Executor interface {
 	Execute(ctx context.Context, req *ExecutorRequest) (*http.Response, error)
 }
@@ -471,6 +478,12 @@ func errCacheMissStatus(requestID string) *Error {
 // rather than replace it: the auth strategy, the retry policy for idempotent
 // requests (Retry-After honoured), the ETag cache, the redirect policy and
 // the transport, all configured with the same ClientOptions as NewClient.
+//
+// Its redirect policy is the client's: a same-origin redirect of a GET or
+// HEAD is followed, one off the origin or to a URL carrying userinfo is
+// refused with a usage *Error, and a write's redirect is never followed: the
+// 3xx is returned as the response, unretried, with nothing sent to its
+// Location.
 //
 // A client built without WithExecutor does not route through a
 // DefaultExecutor; it keeps its own stack, which this one mirrors.
