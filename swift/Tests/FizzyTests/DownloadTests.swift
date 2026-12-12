@@ -2,6 +2,11 @@ import Foundation
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
+#if canImport(Darwin)
+import Darwin
+#else
+import Glibc
+#endif
 import Testing
 import Fizzy
 @testable import FizzySDKCore
@@ -676,5 +681,185 @@ struct UpdateUserBodyTests {
         let object = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
         #expect(Set(object.keys) == Set(want.keys), "\(name): \(String(decoding: body, as: UTF8.self))")
         for (key, value) in want { #expect(object[key] as? String == value, "\(name): \(key)") }
+    }
+}
+
+
+/// A transport of the app's own, implementing `data(for:)` alone: it never
+/// sees the SDK's no-redirect policy, so it answers as it likes.
+final class ScriptedDownloadTransport: Transport, @unchecked Sendable {
+    typealias Script = @Sendable (URLRequest) -> (Data, HTTPURLResponse)
+    private let script: Script
+    private let storage: (any Transport)?
+    private let lock = NSLock()
+    private var _calls = 0
+    var calls: Int { lock.withLock { _calls } }
+
+    init(storage: (any Transport)? = nil, _ script: @escaping Script) {
+        self.script = script
+        self.storage = storage
+    }
+
+    func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+        lock.withLock { _calls += 1 }
+        return script(request)
+    }
+
+    var storageTransport: any Transport { storage ?? StorageTransport.shared }
+
+    static func answer(
+        _ url: URL, _ status: Int, headers: [String: String] = [:], body: Data = Data()
+    ) -> (Data, HTTPURLResponse) {
+        (body, HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!)
+    }
+}
+
+@Suite("Uploads: the download over transports that answer their own way", .serialized)
+struct DownloadTransportTests {
+    static let base = "https://fizzy.example.test"
+
+    static func client(_ transport: any Transport) -> FizzyClient {
+        FizzyClient(
+            auth: BearerAuth(tokenProvider: StaticTokenProvider("SECRET-TOKEN")), userAgent: "download-test/1.0",
+            config: FizzyConfig(baseURL: base), transport: transport)
+    }
+
+    /// "FILE", gzipped (`printf FILE | gzip -n`): 24 bytes on the wire.
+    static let gzippedFile: [UInt8] = [
+        31, 139, 8, 0, 0, 0, 0, 0, 0, 3, 115, 243, 244, 113, 5, 0, 164, 219, 10, 186, 4, 0, 0, 0,
+    ]
+
+    static func sendBytes(_ connection: Int32, _ bytes: [UInt8]) {
+        var offset = 0
+        while offset < bytes.count {
+            #if canImport(Darwin)
+            let count = bytes[offset...].withUnsafeBytes { Darwin.send(connection, $0.baseAddress, $0.count, 0) }
+            #else
+            let count = bytes[offset...].withUnsafeBytes { Glibc.send(connection, $0.baseAddress, $0.count, Int32(MSG_NOSIGNAL)) }
+            #endif
+            guard count > 0 else { return }
+            offset += count
+        }
+    }
+
+    @Test("a transport that followed hop 1's redirect is a usage error naming no URL past its origin, and is not resent")
+    func refusesAFollowedRedirect() async throws {
+        for landed in [
+            "/rails/active_storage/disk/PATHTOKEN/a.png?disposition=attachment&sig=SECRETSIG",
+            "/session/new?SECRETSIG",
+        ] {
+            let transport = ScriptedDownloadTransport { request in
+                ScriptedDownloadTransport.answer(
+                    URL(string: Self.base + landed)!, 200, headers: ["Content-Type": "text/html"],
+                    body: Data("<html>sign in</html>".utf8))
+            }
+            let error = await DownloadTests.failure {
+                _ = try await Self.client(transport).uploads.download(DownloadTests.blobPath)
+            }
+            guard let fizzy = error as? FizzyError, case .usage = fizzy else {
+                Issue.record("\(landed): \(String(describing: error))")
+                continue
+            }
+            let text = rendered(fizzy)
+            #expect(fizzy.message.contains("followed the download's redirect (answered from another URL on \(Self.base))"), "\(fizzy.message)")
+            #expect(!text.contains("SECRETSIG") && !text.contains("PATHTOKEN") && !text.contains("/session")
+                && !text.contains("active_storage"), "\(text)")
+            #expect(transport.calls == 1, "never resent")
+        }
+    }
+
+    @Test("a transport that followed hop 1's redirect off the origin is named by both origins")
+    func namesBothOrigins() async throws {
+        let transport = ScriptedDownloadTransport { _ in
+            ScriptedDownloadTransport.answer(URL(string: "https://storage.example.test/k?sig=SECRETSIG")!, 200)
+        }
+        let error = await DownloadTests.failure {
+            _ = try await Self.client(transport).uploads.download(DownloadTests.blobPath)
+        }
+        let fizzy = try #require(error as? FizzyError)
+        #expect(fizzy.message.contains("answered from https://storage.example.test, not \(Self.base)"), "\(fizzy.message)")
+        #expect(!rendered(fizzy).contains("SECRETSIG"))
+    }
+
+    @Test("a URL with no path, answered by URLSession from '/', is not taken for a followed redirect")
+    func acceptsAPathlessURL() async throws {
+        let api = try DownloadServer([DownloadServer.file("ROOT")])
+        defer { api.stop() }
+        let result = try await DownloadTests.client(api).uploads.download(api.origin)
+        #expect(try await result.body.data() == Data("ROOT".utf8))
+    }
+
+    @Test("a transport that hands hop 1's 2xx back from the URL it was sent to still delivers the file")
+    func acceptsAnUnredirectedAnswer() async throws {
+        let transport = ScriptedDownloadTransport { request in
+            ScriptedDownloadTransport.answer(request.url!, 200, body: Data("DIRECT".utf8))
+        }
+        let result = try await Self.client(transport).uploads.download("/999/exports/notes.csv")
+        #expect(try await result.body.data() == Data("DIRECT".utf8))
+    }
+
+    @Test("a Retry-After no sleep can hold hands the answer back at once instead of trapping or waiting")
+    func handsBackAnUnsleepableRetryAfter() async throws {
+        let api = try DownloadServer([
+            DownloadServer.answer(503, headers: ["Retry-After": "99999999999999999"]), DownloadServer.file("FILE"),
+        ])
+        defer { api.stop() }
+        let hooks = RecordingHooks()
+        let error = await DownloadTests.failure {
+            _ = try await DownloadTests.client(api, hooks: hooks).uploads.download(DownloadTests.blobPath)
+        }
+        #expect((error as? FizzyError)?.httpStatusCode == 503, "\(String(describing: error))")
+        #expect(api.heads.count == 1)
+        #expect(hooks.events.filter { $0.hasPrefix("retry") }.isEmpty, "no retry announced")
+    }
+
+    @Test("sleepNanoseconds converts what a UInt64 holds and refuses the rest")
+    func sleepNanosecondsBounds() {
+        #expect(HTTPClient.sleepNanoseconds(0) == 0)
+        #expect(HTTPClient.sleepNanoseconds(1.5) == 1_500_000_000)
+        #expect(HTTPClient.sleepNanoseconds(99_999_999_999_999_999) == nil)
+        #expect(HTTPClient.sleepNanoseconds(.infinity) == nil)
+        #expect(HTTPClient.sleepNanoseconds(.nan) == nil)
+        #expect(HTTPClient.sleepNanoseconds(-1) == nil)
+    }
+
+    @Test("a gzip answer on hop 1 reports the decoded bytes' length, not its compressed Content-Length")
+    func gzipHop1ReportsTheBytesHeld() async throws {
+        let api = try DownloadServer([{ connection, _ in
+            let head = [
+                "HTTP/1.1 200 OK", "Connection: close", "Content-Type: text/plain", "Content-Encoding: gzip",
+                "Content-Length: \(Self.gzippedFile.count)",
+            ].joined(separator: "\r\n") + "\r\n\r\n"
+            Self.sendBytes(connection, Array(head.utf8) + Self.gzippedFile)
+        }])
+        defer { api.stop() }
+        let result = try await DownloadTests.client(api).uploads.download("/999/exports/notes.txt")
+        let data = try await result.body.data()
+        #expect(data == Data("FILE".utf8))
+        #expect(result.contentLength == Int64(data.count))
+    }
+
+    @Test("a body read whole reports the bytes it holds, on hop 1 and on hop 2 over an app's storage transport")
+    func bufferedResultsReportTheBytesHeld() async throws {
+        // What Foundation hands back for a gzip answer: the decoded bytes
+        // with the compressed Content-Length still on the response.
+        let decoded = ["Content-Type": "text/plain", "Content-Encoding": "gzip", "Content-Length": "24"]
+        let direct = ScriptedDownloadTransport { request in
+            ScriptedDownloadTransport.answer(request.url!, 200, headers: decoded, body: Data("FILE".utf8))
+        }
+        let hop1 = try await Self.client(direct).uploads.download("/999/exports/notes.txt")
+        #expect(hop1.contentLength == 4)
+
+        let storage = ScriptedDownloadTransport { request in
+            ScriptedDownloadTransport.answer(request.url!, 200, headers: decoded, body: Data("FILE".utf8))
+        }
+        let redirecting = ScriptedDownloadTransport(storage: storage) { request in
+            ScriptedDownloadTransport.answer(
+                request.url!, 302, headers: ["Location": "https://storage.example.test/k/notes.txt?sig=S"])
+        }
+        let hop2 = try await Self.client(redirecting).uploads.download("/999/exports/notes.txt")
+        #expect(try await hop2.body.data() == Data("FILE".utf8))
+        #expect(hop2.contentLength == 4)
+        #expect(storage.calls == 1)
     }
 }

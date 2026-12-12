@@ -824,7 +824,10 @@ package final class HTTPClient: Sendable {
     /// `URLCache`, and no redirect followed, so a redirect comes back as the
     /// answer for the caller to dispatch on. Resent on a network error and on
     /// the policy's statuses (429, 502, 503, 504; never 500), honouring
-    /// `Retry-After` at each; a non-retryable `FizzyError` is never resent.
+    /// `Retry-After` at each (a wait no sleep can represent hands the answer
+    /// back instead); a non-retryable `FizzyError` is never resent. A 2xx
+    /// answered from another URL than the one sent (a transport of the app's
+    /// that followed the redirect) is a usage error.
     /// `FizzyConfig/timeoutInterval` is the request's `timeoutInterval`:
     /// URLSession's idle timer, so it bounds the wait for the answer, and a
     /// direct 2xx's body only where it delivers no byte for that long. Hooks
@@ -874,6 +877,18 @@ package final class HTTPClient: Sendable {
                 }
                 ended(http.statusCode)
                 let status = http.statusCode
+                // The redirect-free policy rides only this SDK's own
+                // transport: one of the app's (`data(for:)` alone, or a
+                // wrapper) may follow hop 1's redirect, carrying the
+                // credential to a same-origin Disk URL or answering with the
+                // sign-in page as the file. A 2xx from another URL is that.
+                if (200..<300).contains(status), let answered = http.url, !Self.isSameResource(answered, url) {
+                    let landed = Self.origin(of: answered)
+                    let from = landed == display ? "another URL on \(display)" : "\(landed), not \(display)"
+                    throw FizzyError.usage(
+                        message: "The transport followed the download's redirect (answered from \(from)); not read as the file",
+                        hint: "A download needs a transport that hands every redirect back as its answer, as URLSessionTransport does for a download")
+                }
                 // A redirect, a 2xx, or a status no resend changes: the
                 // caller's to read. A 500 is never resent.
                 guard status != 500, policy.retryOn.contains(status), attempt < maxAttempts else {
@@ -883,6 +898,10 @@ package final class HTTPClient: Sendable {
                     status: status, data: data, headers: http.allHeaderFields as? [String: String] ?? [:],
                     requestId: http.value(forHTTPHeaderField: "X-Request-Id"))
                 delay = Self.downloadRetryAfter(http.value(forHTTPHeaderField: "Retry-After"))
+                // A wait no sleep can represent is not waited for: the
+                // answer is handed back as the last one would be, before any
+                // retry is announced.
+                if let delay, Self.sleepNanoseconds(delay) == nil { return Answer(data, http) }
             case .failure(let error):
                 ended(0)
                 if Self.isCancellation(error) || Task.isCancelled { throw CancellationError() }
@@ -902,10 +921,35 @@ package final class HTTPClient: Sendable {
                 attempt: attempt, baseDelayMs: policy.baseDelayMs, backoff: policy.backoff,
                 retryAfterHeader: nil, statusCode: nil)
             safeInvokeHooks { $0.onRetry(info, attempt: attempt, error: failure, delaySeconds: seconds) }
-            if seconds > 0 { try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000)) }
+            if let nanoseconds = Self.sleepNanoseconds(seconds), nanoseconds > 0 {
+                try await Task.sleep(nanoseconds: nanoseconds)
+            }
             try Task.checkCancellation()
         }
         throw FizzyError.network(message: "Download failed after \(maxAttempts) attempts", cause: nil)
+    }
+
+    /// A wait in seconds as `Task.sleep`'s nanoseconds, or nil when it is
+    /// negative, not finite, or past what a `UInt64` holds (about 584
+    /// years), where the conversion would trap.
+    package static func sleepNanoseconds(_ seconds: TimeInterval) -> UInt64? {
+        let nanoseconds = seconds * 1_000_000_000
+        guard nanoseconds.isFinite, nanoseconds >= 0, nanoseconds < Double(UInt64.max) else { return nil }
+        return UInt64(nanoseconds)
+    }
+
+    /// Whether two URLs name the same resource: the same origin and the same
+    /// percent-encoded path and query, byte for byte (hop 2's rule,
+    /// `UploadsService.isSameResource`), but that an empty path is "/", as
+    /// URLSession reports a URL sent with none.
+    package static func isSameResource(_ a: URL, _ b: URL) -> Bool {
+        guard let ca = URLComponents(url: a, resolvingAgainstBaseURL: true),
+              let cb = URLComponents(url: b, resolvingAgainstBaseURL: true)
+        else { return false }
+        func path(_ c: URLComponents) -> String { c.percentEncodedPath.isEmpty ? "/" : c.percentEncodedPath }
+        return origin(of: a) == origin(of: b)
+            && path(ca) == path(cb)
+            && ca.percentEncodedQuery == cb.percentEncodedQuery
     }
 
     /// `Retry-After` as seconds for a download's resend: an integer, 0

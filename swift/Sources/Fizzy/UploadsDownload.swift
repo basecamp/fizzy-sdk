@@ -37,7 +37,11 @@ public struct DownloadResult: Sendable {
     public let body: DownloadBody
     /// The answer's `Content-Type`, empty when it named none.
     public let contentType: String
-    /// The answer's `Content-Length`, -1 when unknown.
+    /// The file's length in bytes, -1 when unknown. A body read whole (a
+    /// 2xx on hop 1, or hop 2 on a transport that answers whole) reports the
+    /// bytes it holds, not the header: Foundation decodes a gzip answer but
+    /// keeps its compressed `Content-Length`. A streamed hop 2 reports the
+    /// answer's `Content-Length`.
     public let contentLength: Int64
     /// The URL's last non-empty path segment, percent-decoded once, or
     /// "download" when there is none or it would name a directory (empty,
@@ -143,7 +147,11 @@ extension UploadsService {
     /// missing, doesn't parse, carries a username or password, or isn't
     /// `https` (plain `http` only where the base URL's policy allows it) is
     /// `FizzyError/api(message:httpStatus:hint:requestId:retryable:)` with the
-    /// redirect's status, rendering none of it. A 2xx is the file itself. Any
+    /// redirect's status, rendering none of it. A 2xx is the file itself, but
+    /// on the client's transport one answered from another URL than hop 1's
+    /// (a transport of the app's that followed the redirect itself) is
+    /// `FizzyError/usage(message:hint:)`: a download needs a transport that
+    /// hands redirects back. Any
     /// other status is mapped as for any request.
     ///
     /// Hop 2 is one GET to the redirect's target on the client's storage
@@ -185,7 +193,7 @@ extension UploadsService {
             return DownloadResult(
                 body: DownloadBody(buffered: data),
                 contentType: response.value(forHTTPHeaderField: "Content-Type") ?? "",
-                contentLength: Self.contentLength(response.value(forHTTPHeaderField: "Content-Length")) ?? Int64(data.count),
+                contentLength: Int64(data.count),
                 filename: filename)
         }
         throw Self.downloadStatusError(status, data: data, response: response)
@@ -231,11 +239,6 @@ extension UploadsService {
         let namesDirectory = decoded.isEmpty || decoded == "." || decoded == ".."
             || decoded.contains("/") || decoded.contains("\\")
         return namesDirectory ? "download" : decoded
-    }
-
-    static func contentLength(_ value: String?) -> Int64? {
-        guard let value, let length = Int64(value.trimmingCharacters(in: .whitespaces)), length >= 0 else { return nil }
-        return length
     }
 
     /// A hop-1 status that is neither a redirect nor a 2xx, mapped as for any
@@ -375,7 +378,7 @@ extension UploadsService {
         return DownloadResult(
             body: DownloadBody(buffered: data),
             contentType: response.value(forHTTPHeaderField: "Content-Type") ?? "",
-            contentLength: Self.contentLength(response.value(forHTTPHeaderField: "Content-Length")) ?? Int64(data.count),
+            contentLength: Int64(data.count),
             filename: filename)
     }
 
