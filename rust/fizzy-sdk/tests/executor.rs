@@ -119,7 +119,25 @@ async fn the_default_executor_passes_the_conformance_suite() {
     let client = quick_stack();
     let report = executor_conformance::run(client.default_executor().unwrap()).await;
     assert!(report.passed(), "{report}");
-    assert_eq!(report.cases.len(), 9, "{report}");
+    let names: Vec<&str> = report.cases.iter().map(|case| case.name).collect();
+    assert_eq!(
+        names,
+        [
+            "sends-as-given",
+            "statuses-pass-through",
+            "non-idempotent-once",
+            "write-redirect-not-followed",
+            "cache-miss",
+            "revalidation",
+            "error-keeps-stored",
+            "redirected-read-whole",
+            "streaming-body",
+            "cancellation",
+            "errors-pass-through",
+            "not-modified",
+        ],
+        "{report}"
+    );
 }
 
 /// Sends a POST twice: the mistake non-idempotent-once is there to catch.
@@ -2306,8 +2324,9 @@ async fn the_suite_passes_an_executor_that_resolves_its_304s_marked_or_not() {
     let report = executor_conformance::run(marked.clone()).await;
     assert!(report.passed(), "{report}");
     // The second client read, the second probe and the network-only probe were each a 304 it
-    // answered, flagged.
-    assert_eq!(marked.flagged(), 3);
+    // answered, flagged; so were redirected-read-whole's second and third reads, whose stored
+    // tag went along the redirect and drew the target's 304 during that execute.
+    assert_eq!(marked.flagged(), 5);
 }
 
 #[tokio::test]
@@ -2572,4 +2591,513 @@ async fn the_suite_catches_an_executor_that_marks_a_changed_network_only_read() 
         )),
         "{report}"
     );
+}
+
+// write-redirect-not-followed, error-keeps-stored, redirected-read-whole
+
+/// Follows every redirect the default executor returns, writes included, with the same
+/// method, headers and body: what a stack that hands back every hop does to a PATCH.
+struct FollowsRedirects(fizzy_sdk::DefaultExecutor);
+
+#[async_trait]
+impl RequestExecutor for FollowsRedirects {
+    async fn execute(&self, request: ExecutorRequest) -> Result<ExecutorResponse, ExecutorError> {
+        let mut current = request;
+        let mut answer = self.0.execute(current.clone()).await?;
+        for _ in 0..5 {
+            if !answer.status.is_redirection() {
+                break;
+            }
+            let Some(next) = answer
+                .headers
+                .get(fizzy_sdk::http::header::LOCATION)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|location| current.url.join(location).ok())
+            else {
+                break;
+            };
+            current.url = next;
+            answer = self.0.execute(current.clone()).await?;
+        }
+        Ok(answer)
+    }
+}
+
+#[tokio::test]
+async fn the_suite_catches_an_executor_that_follows_a_writes_redirect() {
+    let report =
+        executor_conformance::run(FollowsRedirects(quick_stack().default_executor().unwrap()))
+            .await;
+    let failures = &report.case("write-redirect-not-followed").unwrap().failures;
+    for prefix in ["PATCH answered 302", "POST answered 307", "client:"] {
+        assert!(
+            failures
+                .iter()
+                .any(|failure| failure.starts_with(prefix) && failure.contains("was followed")),
+            "{prefix}: {report}"
+        );
+    }
+}
+
+/// Returns a write's 3xx as the SDK's own `api_error` carrying it, as a wrapped default
+/// stack's verdict would.
+struct RejectsWriteRedirects(fizzy_sdk::DefaultExecutor);
+
+#[async_trait]
+impl RequestExecutor for RejectsWriteRedirects {
+    async fn execute(&self, request: ExecutorRequest) -> Result<ExecutorResponse, ExecutorError> {
+        let method = request.method.clone();
+        let answer = self.0.execute(request).await?;
+        if method != Method::GET && answer.status.is_redirection() {
+            return Err(Error::from_response(
+                answer.status,
+                &method,
+                &answer.headers,
+                &answer.body,
+            )
+            .into());
+        }
+        Ok(answer)
+    }
+}
+
+#[tokio::test]
+async fn an_executor_that_rejects_a_writes_redirect_with_the_sdks_api_error_passes() {
+    let report = executor_conformance::run(RejectsWriteRedirects(
+        quick_stack().default_executor().unwrap(),
+    ))
+    .await;
+    assert!(
+        report.case("write-redirect-not-followed").unwrap().passed(),
+        "{report}"
+    );
+}
+
+/// redirected-read-whole's read and the target its redirect leads to.
+const REDIRECTED_PATH: &str = "/999/boards/7000";
+const REDIRECTED_TARGET_LOCATION: &str = "/999/boards/7001?sig=conformance";
+
+/// Answers redirected-read-whole's read with a redirect other than the one the server sent:
+/// a 302 to another path ending in the target's, a 302 dropping the signed query, a 307 to
+/// the right one, or (`USERINFO`) a 302 to the right URL with userinfo added.
+struct RewritesRedirect(StatusCode, &'static str);
+
+const USERINFO: &str = "userinfo";
+
+#[async_trait]
+impl RequestExecutor for RewritesRedirect {
+    async fn execute(&self, request: ExecutorRequest) -> Result<ExecutorResponse, ExecutorError> {
+        if request.url.path() != REDIRECTED_PATH {
+            return quick_stack()
+                .default_executor()
+                .unwrap()
+                .execute(request)
+                .await;
+        }
+        let location = if self.1 == USERINFO {
+            let mut url = request.url.join(REDIRECTED_TARGET_LOCATION).unwrap();
+            url.set_username("user").unwrap();
+            url.to_string()
+        } else {
+            self.1.to_string()
+        };
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            fizzy_sdk::http::header::LOCATION,
+            HeaderValue::from_str(&location).unwrap(),
+        );
+        Ok(ExecutorResponse::new(self.0, headers, Bytes::new()))
+    }
+}
+
+#[tokio::test]
+async fn the_suite_catches_a_read_redirect_the_server_did_not_send() {
+    for (status, location) in [
+        (
+            StatusCode::FOUND,
+            "/elsewhere/999/boards/7001?sig=conformance",
+        ),
+        (StatusCode::FOUND, "/999/boards/7001"),
+        (StatusCode::TEMPORARY_REDIRECT, REDIRECTED_TARGET_LOCATION),
+    ] {
+        let report = executor_conformance::run(RewritesRedirect(status, location)).await;
+        let expected: Vec<String> = (1..=3)
+            .map(|read| {
+                format!(
+                    "read {read}: returned {} with Location {location}, not the redirect the server sent",
+                    status.as_u16()
+                )
+            })
+            .collect();
+        assert_eq!(
+            report.case("redirected-read-whole").unwrap().failures,
+            expected,
+            "{report}"
+        );
+    }
+    let report = executor_conformance::run(RewritesRedirect(StatusCode::FOUND, USERINFO)).await;
+    let failures = &report.case("redirected-read-whole").unwrap().failures;
+    assert_eq!(failures.len(), 3, "{report}");
+    assert!(
+        failures.iter().all(|failure| failure.contains("://user@")
+            && failure.ends_with("not the redirect the server sent")),
+        "{report}"
+    );
+}
+
+/// The default executor for everything but a GET, which goes out once on the SDK's own
+/// reqwest transport (built with no redirect policy) and comes back as it was answered, a
+/// 3xx included: a stack that hands a read's redirect back, as basecamp-sdk's Rust default
+/// executor does, so a store over it sees the 302 rather than where it leads.
+struct HandsBackReadRedirects {
+    default: fizzy_sdk::DefaultExecutor,
+    http: ReqwestClient,
+}
+
+#[async_trait]
+impl RequestExecutor for HandsBackReadRedirects {
+    async fn execute(&self, request: ExecutorRequest) -> Result<ExecutorResponse, ExecutorError> {
+        if request.method != Method::GET {
+            return self.default.execute(request).await;
+        }
+        let mut outgoing = fizzy_sdk::http::Request::builder()
+            .method(Method::GET)
+            .uri(request.url.as_str())
+            .body(Bytes::new())
+            .unwrap();
+        *outgoing.headers_mut() = request.headers.clone();
+        let response = fizzy_sdk::HttpClient::send(&self.http, outgoing).await?;
+        let (status, headers) = (response.status(), response.headers().clone());
+        let body = response
+            .into_body()
+            .collect(4 * 1024 * 1024, || {
+                Error::new(ErrorCode::ApiError, "too large")
+            })
+            .await?;
+        Ok(ExecutorResponse::new(status, headers, body))
+    }
+}
+
+/// What a [`StoringExecutor`] keeps of a GET's answer.
+#[derive(Clone, Copy, PartialEq)]
+enum Keeps {
+    /// A 2xx or 3xx as the origin sent it; a 5xx leaves the entry.
+    WhatTheOriginSent,
+    /// Wrong: whatever came back, a 5xx included.
+    EveryStatus,
+    /// Wrong: removes the entry on any status but a 2xx or 3xx.
+    DropsOnError,
+    /// Wrong: a 3xx as a 200 with the 3xx's (empty) body.
+    RedirectsAs200,
+    /// Wrong: a 2xx's JSON body re-encoded, the same fields in other bytes.
+    Reencodes,
+}
+
+/// An app executor with a store of its own, keyed by URL, over [`HandsBackReadRedirects`].
+/// The policy is the request's `Cache-Control`, which the SDK sets from the call's
+/// [`fizzy_sdk::CachePolicy`] on a client with no response cache: a GET carrying
+/// `only-if-cached` (CacheOnly) is answered from the store or misses; one carrying
+/// `no-cache` (NetworkOnly) goes to the origin; any other is answered from the store when it
+/// holds the URL. What it stores is its mode's.
+struct StoringExecutor {
+    inner: HandsBackReadRedirects,
+    keeps: Keeps,
+    store: Mutex<std::collections::HashMap<String, ExecutorResponse>>,
+    answered: Mutex<Vec<String>>,
+}
+
+impl StoringExecutor {
+    fn new(keeps: Keeps) -> Arc<StoringExecutor> {
+        Arc::new(StoringExecutor {
+            inner: HandsBackReadRedirects {
+                default: quick_stack().default_executor().unwrap(),
+                http: ReqwestClient::default(),
+            },
+            keeps,
+            store: Mutex::default(),
+            answered: Mutex::default(),
+        })
+    }
+
+    /// How many of the requests for `path` the store answered.
+    fn store_answers(&self, path: &str) -> usize {
+        self.answered
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|answered| *answered == path)
+            .count()
+    }
+}
+
+fn carries(request: &ExecutorRequest, directive: &str) -> bool {
+    request
+        .headers
+        .get_all(fizzy_sdk::http::header::CACHE_CONTROL)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .any(|candidate| candidate.trim().eq_ignore_ascii_case(directive))
+}
+
+#[async_trait]
+impl RequestExecutor for StoringExecutor {
+    async fn execute(&self, request: ExecutorRequest) -> Result<ExecutorResponse, ExecutorError> {
+        let get = request.method == Method::GET;
+        let cache_only = carries(&request, "only-if-cached");
+        let network_only = carries(&request, "no-cache");
+        let key = request.url.to_string();
+        if get && !network_only {
+            let hit = self.store.lock().unwrap().get(&key).cloned();
+            if let Some(hit) = hit {
+                self.answered
+                    .lock()
+                    .unwrap()
+                    .push(request.url.path().to_string());
+                return Ok(hit);
+            }
+            if cache_only {
+                return Err(ExecutorError::CacheMiss);
+            }
+        }
+        let answer = self.inner.execute(request).await?;
+        if get {
+            let status = answer.status;
+            let kept = status.is_success() || status.is_redirection();
+            let mut store = self.store.lock().unwrap();
+            match self.keeps {
+                Keeps::WhatTheOriginSent => {
+                    if kept {
+                        store.insert(key, answer.clone());
+                    }
+                }
+                Keeps::EveryStatus => {
+                    store.insert(key, answer.clone());
+                }
+                Keeps::DropsOnError => {
+                    if kept {
+                        store.insert(key, answer.clone());
+                    } else {
+                        store.remove(&key);
+                    }
+                }
+                Keeps::RedirectsAs200 => {
+                    if status.is_success() {
+                        store.insert(key, answer.clone());
+                    } else if status.is_redirection() {
+                        store.insert(
+                            key,
+                            ExecutorResponse::new(
+                                StatusCode::OK,
+                                answer.headers.clone(),
+                                answer.body.clone(),
+                            ),
+                        );
+                    }
+                }
+                Keeps::Reencodes => {
+                    if status.is_success() && !answer.body.is_empty() {
+                        let value: serde_json::Value =
+                            serde_json::from_slice(&answer.body).unwrap();
+                        store.insert(
+                            key,
+                            ExecutorResponse::new(
+                                status,
+                                answer.headers.clone(),
+                                serde_json::to_vec_pretty(&value).unwrap(),
+                            ),
+                        );
+                    }
+                }
+            }
+        }
+        Ok(answer)
+    }
+}
+
+const STORED_PATH: &str = "/1/boards/9";
+
+#[tokio::test]
+async fn a_storing_executor_passes_from_its_store() {
+    let executor = StoringExecutor::new(Keeps::WhatTheOriginSent);
+    let report = executor_conformance::run(executor.clone()).await;
+    for name in [
+        "write-redirect-not-followed",
+        "error-keeps-stored",
+        "redirected-read-whole",
+    ] {
+        assert!(report.case(name).unwrap().passed(), "{name}: {report}");
+    }
+    assert_eq!(
+        executor.store_answers(STORED_PATH),
+        3,
+        "the cache-only reads came from the store: {report}"
+    );
+    assert_eq!(
+        executor.store_answers(REDIRECTED_PATH),
+        2,
+        "reads 2 and 3 were the stored 302: {report}"
+    );
+}
+
+#[tokio::test]
+async fn the_suite_catches_an_executor_that_stores_a_5xx() {
+    let report = executor_conformance::run(StoringExecutor::new(Keeps::EveryStatus)).await;
+    assert_eq!(
+        report.case("error-keeps-stored").unwrap().failures,
+        [
+            "503: the cache-only read after it surfaced api_error (HTTP 503): the 503 replaced the stored copy",
+            "500: the cache-only read after it surfaced api_error (HTTP 500): the 500 replaced the stored copy",
+        ],
+        "{report}"
+    );
+}
+
+#[tokio::test]
+async fn the_suite_catches_an_executor_that_drops_its_entry_on_a_5xx() {
+    let report = executor_conformance::run(StoringExecutor::new(Keeps::DropsOnError)).await;
+    assert_eq!(
+        report.case("error-keeps-stored").unwrap().failures,
+        [
+            "503: the cache-only read after it missed: the 503 removed the stored copy, which a 5xx leaves alone",
+            "500: the cache-only read after it missed: the 500 removed the stored copy, which a 5xx leaves alone",
+        ],
+        "{report}"
+    );
+}
+
+#[tokio::test]
+async fn the_suite_catches_an_executor_that_stores_other_bytes_than_the_origin_sent() {
+    let report = executor_conformance::run(StoringExecutor::new(Keeps::Reencodes)).await;
+    let other = "as Stored, but not byte for byte the body the server sent";
+    assert_eq!(
+        report.case("error-keeps-stored").unwrap().failures,
+        [
+            format!("the cache-only read after the first read came back {other}"),
+            format!("503: the cache-only read after it came back {other}, not the stored copy"),
+            format!("500: the cache-only read after it came back {other}, not the stored copy"),
+        ],
+        "{report}"
+    );
+}
+
+#[tokio::test]
+async fn the_suite_catches_an_executor_that_keeps_a_redirect_as_an_empty_200() {
+    let report = executor_conformance::run(StoringExecutor::new(Keeps::RedirectsAs200)).await;
+    assert_eq!(
+        report.case("redirected-read-whole").unwrap().failures,
+        [
+            "read 2: returned 200 with 0 bytes that are not the target's; a redirect's empty body kept as a 200 is decoded as the read's answer",
+            "read 3: returned 200 with 0 bytes that are not the target's; a redirect's empty body kept as a 200 is decoded as the read's answer",
+        ],
+        "{report}"
+    );
+}
+
+/// The waits between a slow-retrying executor's attempts: a read-retry policy like Ktor's
+/// `HttpRequestRetry` (three retries at 1, 2 and 4 s plus jitter), scaled down.
+const RETRY_WAITS: [std::time::Duration; 3] = [
+    std::time::Duration::from_millis(100),
+    std::time::Duration::from_millis(200),
+    std::time::Duration::from_millis(400),
+];
+
+/// An app executor with a read-retry policy of its own (basecamp-sdk SPEC §13 rule 2) over a
+/// storing one: an idempotent request answered 5xx goes again, up to three more times, after
+/// a real wait. It counts each attempt by path. Each attempt caps the default stack under
+/// the store at one send, so these retries are the only ones and each attempt that passes
+/// the store reaches the origin once.
+struct SlowlyRetries {
+    inner: Arc<StoringExecutor>,
+    attempts: Mutex<std::collections::HashMap<String, usize>>,
+}
+
+impl SlowlyRetries {
+    fn new(keeps: Keeps) -> Arc<SlowlyRetries> {
+        Arc::new(SlowlyRetries {
+            inner: StoringExecutor::new(keeps),
+            attempts: Mutex::default(),
+        })
+    }
+
+    /// How many of the attempts for `path` went past the store to the origin.
+    fn sent(&self, path: &str) -> usize {
+        let attempts = self.attempts.lock().unwrap().get(path).copied();
+        attempts.unwrap_or_default() - self.inner.store_answers(path)
+    }
+}
+
+#[async_trait]
+impl RequestExecutor for SlowlyRetries {
+    async fn execute(&self, request: ExecutorRequest) -> Result<ExecutorResponse, ExecutorError> {
+        let mut waits = RETRY_WAITS.iter();
+        loop {
+            *self
+                .attempts
+                .lock()
+                .unwrap()
+                .entry(request.url.path().to_string())
+                .or_default() += 1;
+            let mut once = request.retry_policy();
+            once.attempts = 1;
+            let answer = self
+                .inner
+                .execute(request.clone().with_retry_policy(once))
+                .await?;
+            match waits.next() {
+                Some(wait) if request.idempotent && answer.status.is_server_error() => {
+                    tokio::time::sleep(*wait).await;
+                }
+                _ => return Ok(answer),
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_storing_executor_that_retries_its_5xx_reads_slowly_still_passes() {
+    let bare = executor_conformance::run(StoringExecutor::new(Keeps::WhatTheOriginSent)).await;
+    let executor = SlowlyRetries::new(Keeps::WhatTheOriginSent);
+    let report = executor_conformance::run(executor.clone()).await;
+    // Every case comes out as it does bare: the retried client reads of
+    // statuses-pass-through and non-idempotent-once included.
+    assert_eq!(report.cases.len(), bare.cases.len(), "{report}");
+    for case in &bare.cases {
+        assert_eq!(
+            report.case(case.name).unwrap().failures,
+            case.failures,
+            "{}: {report}",
+            case.name
+        );
+    }
+    for name in [
+        "statuses-pass-through",
+        "non-idempotent-once",
+        "error-keeps-stored",
+    ] {
+        assert!(report.case(name).unwrap().passed(), "{name}: {report}");
+    }
+    assert_eq!(
+        executor.inner.store_answers(STORED_PATH),
+        3,
+        "the cache-only reads came from the store: {report}"
+    );
+    assert_eq!(
+        executor.sent(STORED_PATH),
+        9,
+        "the first read once, then the 503 and the 500 four times each: {report}"
+    );
+}
+
+#[tokio::test]
+async fn the_suite_catches_a_wrong_store_behind_a_slow_retry_as_it_does_bare() {
+    for keeps in [Keeps::EveryStatus, Keeps::DropsOnError] {
+        let bare = executor_conformance::run(StoringExecutor::new(keeps)).await;
+        let retried = executor_conformance::run(SlowlyRetries::new(keeps)).await;
+        let failures = |report: &executor_conformance::Report| {
+            report.case("error-keeps-stored").unwrap().failures.clone()
+        };
+        assert!(!failures(&bare).is_empty(), "{bare}");
+        assert_eq!(failures(&retried), failures(&bare), "{retried}");
+    }
 }

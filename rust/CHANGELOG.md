@@ -17,6 +17,11 @@ what a Rust consumer needs to know before upgrading.
   as before. A `DefaultExecutor` handed a localhost URL off its base origin (a loopback test
   server) now follows a read's redirect within that URL's own origin, where before it refused
   it as off the Fizzy origin.
+- `executor_conformance::run` checks three more cases: `write-redirect-not-followed`,
+  `error-keeps-stored` (a stored copy survives a 503 and a 500 byte for byte) and
+  `redirected-read-whole` (a read's long-lived 302 is never kept as an empty 200). An app
+  executor that follows a write's redirect, stores a 5xx over a good copy, drops its copy on a
+  5xx, re-encodes what it stores, or stores a redirect as an empty 200 now fails the suite.
 
 ## 0.4.1
 

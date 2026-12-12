@@ -526,9 +526,26 @@ let client = Client::builder(Config::default())
 # }
 ```
 
+An executor follows no redirect of a write either: the 3xx answering a PATCH, POST, PUT or
+DELETE comes back as the answer, as `DefaultExecutor` returns it (an executor that rejects it
+with the SDK's own `api_error` carrying its status passes too), and nothing goes to its
+`Location`. An executor with a store keeps
+what the origin sent: a 5xx leaves a stored copy as it was, and a redirect is stored as the
+redirect (or not at all), never as a 200 with the redirect's empty body.
+
 Check an executor with `fizzy_sdk::executor_conformance::run(executor).await`, which reports
-each case: sends-as-given, statuses-pass-through, non-idempotent-once, cache-miss, revalidation,
-streaming-body, cancellation, errors-pass-through, not-modified. The last executes one resource
+each case: sends-as-given, statuses-pass-through, non-idempotent-once,
+write-redirect-not-followed (a PATCH's 302, a POST's 307 and a client's board update answered
+302 each reach the server once, with nothing sent to the `Location`), cache-miss, revalidation,
+error-keeps-stored (through a client, a board read stored under `CachePolicy::NetworkOnly`,
+then read under `CachePolicy::CacheOnly`; after a 503 and a 500 a cache-only read that hit
+before hits again with the body the server sent, byte for byte, and one that missed misses),
+redirected-read-whole (a board read answered by a long-lived same-origin 302 and executed three
+times: each answer is that 302 or its target's 200 with the target's body, never the 302's
+empty body kept as a 200), streaming-body, cancellation, errors-pass-through, not-modified. The
+suite bounds no case: an executor that retries a failing read under its own policy only makes
+the run longer, and the server answers every attempt alike, so retries never change a verdict.
+The last executes one resource
 twice directly, then primes a second and reads it again cache-only (`only-if-cached`, which the
 loopback server answers 504): a response marked `not_modified` fails unless the server answered
 the last request that execute sent 304, and the response is the stored 200. So a cache-only
