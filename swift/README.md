@@ -200,14 +200,20 @@ an existing `Transport` keeps compiling and ignores the values.
 - Neither headers nor `configure` cross an origin: `URLSessionTransport`
   never follows a redirect off the API origin, and the SDK refuses one a custom
   transport hands back.
+- `URLSessionTransport` follows only a read's redirect (GET or HEAD). A
+  write's redirect (POST, PUT, PATCH, DELETE) is never followed, on the API
+  origin either: a 307 or 308 would resend the write to a resource you never
+  named, and a 301, 302 or 303 would turn it into a GET whose answer reads as
+  the write's. The 3xx is the answer, `FizzyError.api` with its status and
+  request id, sent once and not retried. A redirect off the origin, or to a
+  URL carrying a user or password, is still `FizzyError.usage` for every
+  method.
 - A same-origin redirect `URLSessionTransport` follows is sent like the first
   request: from the SDK's request, with your headers, then `configure` over
   the hop's own URL, so a header `configure` signs or derives from the URL is
-  the hop's. The hop carries the SDK's body (a 303's GET goes without it),
-  so a `configure` that rewrites the body rewrites it once per hop. A
-  `configure` that changes a request's or a hop's origin or method, or puts
-  a user or password in its URL, stops the call with `FizzyError.usage`,
-  nothing more sent. A custom `Transport` that
+  the hop's. A `configure` that changes a request's or a hop's origin or
+  method, or puts a user or password in its URL, stops the call with
+  `FizzyError.usage`, nothing more sent. A custom `Transport` that
   follows redirects itself gets none of this: it is handed the first request
   only.
 
