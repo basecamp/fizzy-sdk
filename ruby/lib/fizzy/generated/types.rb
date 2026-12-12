@@ -85,6 +85,17 @@ module Fizzy
       def to_json(*args)
         to_wire.to_json(*args)
       end
+
+      # Every bearer member (x-fizzy-sensitive bearer: true) as [REDACTED];
+      # a nil or empty one as itself. The value and the wire are unchanged.
+      def inspect
+        "#<data #{self.class.name} id=#{id.inspect}, description=#{description.inspect}, permission=#{permission.inspect}, created_at=#{created_at.inspect}, token=#{token.nil? || token.to_s.empty? ? token.inspect : "[REDACTED]"}>"
+      end
+      alias_method :to_s, :inspect
+
+      def pretty_print(pp)
+        pp.text(inspect)
+      end
     end
 
     # What an access token may do.
@@ -1117,6 +1128,17 @@ module Fizzy
       def to_json(*args)
         to_wire.to_json(*args)
       end
+
+      # Every bearer member (x-fizzy-sensitive bearer: true) as [REDACTED];
+      # a nil or empty one as itself. The value and the wire are unchanged.
+      def inspect
+        "#<data #{self.class.name} endpoint=#{endpoint.inspect}, p256dh_key=#{p256dh_key.inspect}, auth_key=#{auth_key.nil? || auth_key.to_s.empty? ? auth_key.inspect : "[REDACTED]"}>"
+      end
+      alias_method :to_s, :inspect
+
+      def pretty_print(pp)
+        pp.text(inspect)
+      end
     end
 
     # @generated
@@ -1746,6 +1768,17 @@ module Fizzy
       def to_json(*args)
         to_wire.to_json(*args)
       end
+
+      # Every bearer member (x-fizzy-sensitive bearer: true) as [REDACTED];
+      # a nil or empty one as itself. The value and the wire are unchanged.
+      def inspect
+        "#<data #{self.class.name} pending_authentication_token=#{pending_authentication_token.nil? || pending_authentication_token.to_s.empty? ? pending_authentication_token.inspect : "[REDACTED]"}>"
+      end
+      alias_method :to_s, :inspect
+
+      def pretty_print(pp)
+        pp.text(inspect)
+      end
     end
 
     # @generated
@@ -1824,6 +1857,17 @@ module Fizzy
       def to_json(*args)
         to_wire.to_json(*args)
       end
+
+      # Every bearer member (x-fizzy-sensitive bearer: true) as [REDACTED];
+      # a nil or empty one as itself. The value and the wire are unchanged.
+      def inspect
+        "#<data #{self.class.name} code=#{code.nil? || code.to_s.empty? ? code.inspect : "[REDACTED]"}>"
+      end
+      alias_method :to_s, :inspect
+
+      def pretty_print(pp)
+        pp.text(inspect)
+      end
     end
 
     # @generated
@@ -1853,6 +1897,17 @@ module Fizzy
 
       def to_json(*args)
         to_wire.to_json(*args)
+      end
+
+      # Every bearer member (x-fizzy-sensitive bearer: true) as [REDACTED];
+      # a nil or empty one as itself. The value and the wire are unchanged.
+      def inspect
+        "#<data #{self.class.name} token=#{token.nil? || token.to_s.empty? ? token.inspect : "[REDACTED]"}, platform=#{platform.inspect}, name=#{name.inspect}>"
+      end
+      alias_method :to_s, :inspect
+
+      def pretty_print(pp)
+        pp.text(inspect)
       end
     end
 
@@ -1929,6 +1984,17 @@ module Fizzy
 
       def to_json(*args)
         to_wire.to_json(*args)
+      end
+
+      # Every bearer member (x-fizzy-sensitive bearer: true) as [REDACTED];
+      # a nil or empty one as itself. The value and the wire are unchanged.
+      def inspect
+        "#<data #{self.class.name} session_token=#{session_token.nil? || session_token.to_s.empty? ? session_token.inspect : "[REDACTED]"}, requires_signup_completion=#{requires_signup_completion.inspect}>"
+      end
+      alias_method :to_s, :inspect
+
+      def pretty_print(pp)
+        pp.text(inspect)
       end
     end
 
@@ -2586,6 +2652,17 @@ module Fizzy
 
       def to_json(*args)
         to_wire.to_json(*args)
+      end
+
+      # Every bearer member (x-fizzy-sensitive bearer: true) as [REDACTED];
+      # a nil or empty one as itself. The value and the wire are unchanged.
+      def inspect
+        "#<data #{self.class.name} id=#{id.inspect}, name=#{name.inspect}, payload_url=#{payload_url.inspect}, url=#{url.inspect}, subscribed_actions=#{subscribed_actions.inspect}, signing_secret=#{signing_secret.nil? || signing_secret.to_s.empty? ? signing_secret.inspect : "[REDACTED]"}, active=#{active.inspect}, created_at=#{created_at.inspect}, updated_at=#{updated_at.inspect}, board=#{board.inspect}>"
+      end
+      alias_method :to_s, :inspect
+
+      def pretty_print(pp)
+        pp.text(inspect)
       end
     end
 

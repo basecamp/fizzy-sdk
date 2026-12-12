@@ -203,7 +203,9 @@ final class LoopbackServer: @unchecked Sendable {
         switch status {
         case 200: "OK"
         case 201: "Created"
+        case 302: "Found"
         case 304: "Not Modified"
+        case 307: "Temporary Redirect"
         case 401: "Unauthorized"
         case 403: "Forbidden"
         case 404: "Not Found"

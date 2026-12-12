@@ -29,8 +29,10 @@ type RequestBody struct {
 	// Path is a file source, opened afresh for each send.
 	Path string
 	// Open is a stream source. It may be called again for a resend (a retry
-	// attempt, a 307/308 redirect), and must then yield the same bytes from
-	// the start.
+	// attempt, or a transport rewind onto a fresh connection), and must then
+	// yield the same bytes from the start. A redirect the SDK refuses (a
+	// write's, or one off the origin) never reopens it. Close may be called
+	// more than once on a stream.
 	Open func() (io.ReadCloser, error)
 	// OnProgress, when set, is told how many bytes have been read for the
 	// send in progress, and the total when known (-1 otherwise). A resend

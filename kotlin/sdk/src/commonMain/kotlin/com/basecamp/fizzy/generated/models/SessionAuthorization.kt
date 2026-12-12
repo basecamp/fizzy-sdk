@@ -12,4 +12,8 @@ import kotlinx.serialization.Serializable
 data class SessionAuthorization(
     @SerialName("session_token") val sessionToken: String,
     @SerialName("requires_signup_completion") val requiresSignupCompletion: Boolean
-)
+) {
+    /** Renders every redacted member as [REDACTED]. */
+    override fun toString(): String =
+        "SessionAuthorization(sessionToken=${if (sessionToken.isEmpty()) sessionToken else "[REDACTED]"}, requiresSignupCompletion=${requiresSignupCompletion})"
+}

@@ -16,3 +16,18 @@ public struct CreatePushSubscriptionRequest: Codable, Sendable {
         self.p256dhKey = p256dhKey
     }
 }
+
+extension CreatePushSubscriptionRequest: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    /// Every redacted member as [REDACTED] (basecamp-sdk SPEC.md §9).
+    public var customMirror: Mirror {
+        Mirror(self, children: [
+            "authKey": SensitiveRendering.child(authKey),
+            "endpoint": endpoint as Any,
+            "p256dhKey": p256dhKey as Any,
+        ], displayStyle: .struct)
+    }
+
+    public var description: String { SensitiveRendering.describe("CreatePushSubscriptionRequest", customMirror) }
+
+    public var debugDescription: String { description }
+}

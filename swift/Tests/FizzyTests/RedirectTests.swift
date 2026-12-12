@@ -518,50 +518,52 @@ struct RedirectTests {
         "HTTP/1.1 \(status) Redirect\r\nLocation: \(location)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
     }
 
-    /// A 307 or 308 keeps the method and the body. The hop is rebuilt from the
-    /// SDK's request, body included, so a `configure` that rewrites the body is
-    /// handed on the hop exactly what it was handed on the first request, and
-    /// the server receives the body rewritten once on each.
-    @Test("A 307 or 308 hop is rebuilt from the SDK's request, body and all", arguments: [307, 308])
-    func rebuildsABodyPreservingHop(status: Int) async throws {
-        let api = try Listener { head in
-            head.hasPrefix("POST /999/boards.json ") ? Self.redirect(status, "/999/boards/moved.json") : Self.ok(Self.board)
+    static func redirect(_ status: Int, _ location: String, requestId: String) -> String {
+        "HTTP/1.1 \(status) Redirect\r\nLocation: \(location)\r\nX-Request-Id: \(requestId)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    }
+
+    static let redirectStatuses = [301, 302, 303, 307, 308]
+
+    /// The three writes a board takes, each answered by a same-origin redirect.
+    enum Write: String, CaseIterable, Sendable {
+        case post = "POST", patch = "PATCH", delete = "DELETE"
+
+        var requestLine: String {
+            switch self {
+            case .post: "POST /999/boards.json "
+            case .patch: "PATCH /999/boards/abc123 "
+            case .delete: "DELETE /999/boards/abc123 "
+            }
         }
-        defer { api.stop() }
 
-        let log = HandedLog()
-        let client = FizzyClient(
-            auth: CookieAuth(sessionToken: "session-secret"),
-            userAgent: "redirect-tests/1.0",
-            config: FizzyConfig(baseURL: api.origin)
-        )
-        _ = try await client.boards.create(
-            accountId: "999", req: CreateBoardRequest(name: "Board"), requestOptions: Self.bodyRewriting(log))
-
-        let requests = api.requests
-        try #require(requests.count == 2, "\(requests)")
-        #expect(requests[1].hasPrefix("POST /999/boards/moved.json "))
-        let handed = log.all
-        try #require(handed.count == 2)
-        #expect(handed[0].body == #"{"name":"Board"}"#)
-        #expect(handed[1] == handed[0], "configure was handed \(handed[1]) on the hop, \(handed[0]) first")
-        #expect(api.bodies == [
-            #"{"name":"Board"}#signed /999/boards.json"#, #"{"name":"Board"}#signed /999/boards/moved.json"#,
-        ])
-        for (request, body) in zip(requests, api.bodies) {
-            #expect(Self.header("Content-Length", in: request) == String(body.utf8.count))
-            #expect(Self.header("Content-Type", in: request) == "application/json")
-            #expect(Self.header("Cookie", in: request) == "session_token=session-secret")
+        func send(_ client: FizzyClient, _ options: RequestOptions) async throws {
+            switch self {
+            case .post:
+                _ = try await client.boards.create(
+                    accountId: "999", req: CreateBoardRequest(name: "Board"), requestOptions: options)
+            case .patch:
+                _ = try await client.boards.update(
+                    accountId: "999", boardId: "abc123", req: UpdateBoardRequest(name: "Board"), requestOptions: options)
+            case .delete:
+                try await client.boards.delete(accountId: "999", boardId: "abc123", requestOptions: options)
+            }
         }
     }
 
-    /// A 303 turns the hop to a GET with no body. The hop is still rebuilt from
-    /// the SDK's request, so the body and its `Content-Type` are dropped with the
-    /// method, and `configure` is handed the SDK's GET.
-    @Test("A 303 hop is a GET without the body or its Content-Type")
-    func dropsTheBodyOnASeeOtherHop() async throws {
+    /// A write's redirect is never followed, on the origin either (basecamp-sdk
+    /// SPEC §13 "Redirect Handling"): a 307 or 308 would resend the body to a
+    /// resource the caller never named, and a 301, 302 or 303 would turn the
+    /// write into a GET whose 200 reads as its answer though nothing was
+    /// written. The 3xx is the answer, `api_error` with its status and request
+    /// id, after exactly one request: not retried, nothing sent to the
+    /// Location, and `configure` handed only the first request.
+    @Test("A write's same-origin redirect is not followed",
+          arguments: Write.allCases, [301, 302, 303, 307, 308])
+    func doesNotFollowAWritesRedirect(write: Write, status: Int) async throws {
         let api = try Listener { head in
-            head.hasPrefix("POST /999/boards.json ") ? Self.redirect(303, "/999/boards/abc123") : Self.ok(Self.board)
+            head.hasPrefix(write.requestLine)
+                ? Self.redirect(status, "/999/boards/moved.json", requestId: "req-\(status)")
+                : Self.ok(Self.board)
         }
         defer { api.stop() }
 
@@ -571,25 +573,115 @@ struct RedirectTests {
             userAgent: "redirect-tests/1.0",
             config: FizzyConfig(baseURL: api.origin)
         )
-        _ = try await client.boards.create(
-            accountId: "999", req: CreateBoardRequest(name: "Board"), requestOptions: Self.bodyRewriting(log))
+        do {
+            try await write.send(client, Self.bodyRewriting(log))
+            Issue.record("\(write.rawValue) answered \(status) succeeded")
+        } catch let error as FizzyError {
+            guard case .api = error else {
+                Issue.record("\(write.rawValue) answered \(status) surfaced \(error), not api_error")
+                return
+            }
+            #expect(error.httpStatusCode == status)
+            #expect(error.requestId == "req-\(status)")
+        }
 
         let requests = api.requests
+        #expect(requests.count == 1, "followed or retried: \(requests)")
+        #expect(requests.first?.hasPrefix(write.requestLine) == true)
+        #expect(log.all.count == 1, "configure was handed a hop: \(log.all)")
+    }
+
+    /// The same with no request options, the transport's plain path.
+    @Test("A write's same-origin redirect is not followed without request options", arguments: [302, 307])
+    func doesNotFollowAWritesRedirectWithoutOptions(status: Int) async throws {
+        let api = try Listener { head in
+            head.hasPrefix("PATCH ")
+                ? Self.redirect(status, "/999/boards/moved.json", requestId: "req-\(status)")
+                : Self.ok(Self.board)
+        }
+        defer { api.stop() }
+
+        let client = FizzyClient(
+            accessToken: "bearer-secret", userAgent: "redirect-tests/1.0", config: FizzyConfig(baseURL: api.origin))
+        do {
+            _ = try await client.boards.update(accountId: "999", boardId: "abc123", req: UpdateBoardRequest(name: "Board"))
+            Issue.record("PATCH answered \(status) succeeded")
+        } catch let error as FizzyError {
+            #expect(error.httpStatusCode == status, "\(error)")
+            #expect(error.requestId == "req-\(status)")
+        }
+        #expect(api.requests.count == 1, "followed or retried: \(api.requests)")
+    }
+
+    /// The fizzy refusals come first for a write too: a write redirected off
+    /// the origin is still the usage refusal, not `api_error`.
+    @Test("A write's redirect off the origin is still the usage refusal")
+    func refusesAWritesRedirectOffTheOrigin() async throws {
+        let other = try Listener { _ in Self.ok(Self.board) }
+        defer { other.stop() }
+        let api = try Listener { _ in Self.redirect(307, "\(other.origin)/999/boards/moved.json", requestId: "req-307") }
+        defer { api.stop() }
+
+        let client = FizzyClient(
+            accessToken: "bearer-secret", userAgent: "redirect-tests/1.0", config: FizzyConfig(baseURL: api.origin))
+        let message = await Self.usageMessage {
+            _ = try await client.boards.create(accountId: "999", req: CreateBoardRequest(name: "Board"))
+        }
+        #expect(message == "Redirect off the Fizzy origin to \(other.origin) refused")
+        #expect(api.requests.count == 1)
+        #expect(other.requests.isEmpty, "sent off the origin: \(other.requests)")
+    }
+
+    /// A read's same-origin redirect is still followed, whatever its status.
+    @Test("A read's same-origin redirect is followed", arguments: [301, 302, 303, 307, 308])
+    func followsAReadsRedirect(status: Int) async throws {
+        let api = try Listener { head in
+            head.hasPrefix("GET /999/boards/abc123 ")
+                ? Self.redirect(status, "/999/boards/moved", requestId: "req-\(status)")
+                : Self.ok(Self.board)
+        }
+        defer { api.stop() }
+
+        let client = FizzyClient(
+            accessToken: "bearer-secret", userAgent: "redirect-tests/1.0", config: FizzyConfig(baseURL: api.origin))
+        let board = try await client.boards.get(accountId: "999", boardId: "abc123")
+        #expect(board.name == "Board")
+        let requests = api.requests
         try #require(requests.count == 2, "\(requests)")
-        #expect(requests[1].hasPrefix("GET /999/boards/abc123 "))
-        #expect(api.bodies == [#"{"name":"Board"}#signed /999/boards.json"#, ""])
-        #expect(Self.header("Content-Type", in: requests[1]) == nil)
-        #expect(Self.header("Content-Length", in: requests[1]).map { $0 == "0" } ?? true)
-        #expect(Self.header("Cookie", in: requests[1]) == "session_token=session-secret")
-        let handed = log.all
-        try #require(handed.count == 2)
-        #expect(handed[1].method == "GET")
-        #expect(handed[1].body == nil)
-        #expect(!handed[1].hasBodyStream)
-        #expect(handed[1].headers["Content-Type"] == nil)
-        // Everything else is the SDK's, as on the first request.
-        #expect(handed[1].timeout == handed[0].timeout)
-        #expect(handed[1].cachePolicy == handed[0].cachePolicy)
+        #expect(requests[1].hasPrefix("GET /999/boards/moved "))
+    }
+
+    /// The default executor hands a write's redirect back as the response it
+    /// is (basecamp-sdk SPEC §13 "Request Executor" rule 4), one request, and a
+    /// client on it maps it to `api_error`.
+    @Test("The default executor returns a write's same-origin redirect", arguments: [302, 307])
+    func defaultExecutorReturnsAWritesRedirect(status: Int) async throws {
+        let api = try Listener { head in
+            head.hasPrefix("PATCH ")
+                ? Self.redirect(status, "/999/boards/moved.json", requestId: "req-\(status)")
+                : Self.ok(Self.board)
+        }
+        defer { api.stop() }
+
+        let executor = DefaultExecutor(
+            accessToken: "bearer-secret", userAgent: "redirect-tests/1.0", config: FizzyConfig(baseURL: api.origin))
+        let response = try await executor.execute(ExecutorRequest(
+            operation: OperationInfo(service: "Boards", operation: "UpdateBoard", resourceType: "board", isMutation: true),
+            method: "PATCH", url: URL(string: "\(api.origin)/999/boards/abc123")!,
+            headers: ["User-Agent": "redirect-tests/1.0", "Accept": "application/json", "Content-Type": "application/json"],
+            body: .data(Data(#"{"name":"Board"}"#.utf8), contentType: "application/json"), idempotent: true))
+        #expect(response.status == status)
+        #expect(api.requests.count == 1, "followed: \(api.requests)")
+
+        let client = try FizzyClient(executor: executor, userAgent: "redirect-tests/1.0", config: FizzyConfig(baseURL: api.origin))
+        do {
+            _ = try await client.boards.update(accountId: "999", boardId: "abc123", req: UpdateBoardRequest(name: "Board"))
+            Issue.record("PATCH answered \(status) succeeded")
+        } catch let error as FizzyError {
+            #expect(error.httpStatusCode == status, "\(error)")
+            #expect(error.requestId == "req-\(status)")
+        }
+        #expect(api.requests.count == 2, "the client's update was followed or retried: \(api.requests)")
     }
 
     /// URLSession drops `Authorization` from the request it builds for a
@@ -941,8 +1033,116 @@ struct RedirectTests {
         #expect(api.requests.count == sent, "a cache-only walk sends nothing")
     }
 
-    @Test("Every hop after a 303 is a GET without the body's framing, through the default executor")
-    func aRedirectChainAfterA303KeepsTheBodysFramingOff() async throws {
+    /// The default executor waives loopback (the shipped conformance suite
+    /// serves from 127.0.0.1 while the executor is configured for the real
+    /// API), and a loopback request's redirect to its own origin is handed back
+    /// as the response, not refused as off the Fizzy origin. A loopback
+    /// request's redirect to another loopback origin is still refused.
+    @Test("A default executor for the real API returns a loopback write's same-origin redirect, and refuses another origin's")
+    func defaultExecutorOnLoopbackKeepsTheRedirectRule() async throws {
+        let other = try Listener { _ in Self.ok(Self.board) }
+        defer { other.stop() }
+        let api = try Listener { head in
+            head.hasPrefix("PATCH /999/boards/abc123 ")
+                ? Self.redirect(302, "/999/boards/moved.json", requestId: "req-302")
+                : Self.redirect(307, "\(other.origin)/999/boards/moved.json", requestId: "req-307")
+        }
+        defer { api.stop() }
+
+        let executor = DefaultExecutor(accessToken: "bearer-secret", userAgent: "redirect-tests/1.0")
+        func request(_ path: String) -> ExecutorRequest {
+            ExecutorRequest(
+                operation: OperationInfo(service: "Boards", operation: "UpdateBoard", resourceType: "board", isMutation: true),
+                method: "PATCH", url: URL(string: "\(api.origin)\(path)")!,
+                headers: ["User-Agent": "redirect-tests/1.0", "Accept": "application/json", "Content-Type": "application/json"],
+                body: .data(Data(#"{"name":"Board"}"#.utf8), contentType: "application/json"), idempotent: true)
+        }
+        let response = try await executor.execute(request("/999/boards/abc123"))
+        #expect(response.status == 302)
+        #expect(api.requests.count == 1, "followed: \(api.requests)")
+
+        let message = await Self.usageMessage { _ = try await executor.execute(request("/999/boards/away")) }
+        #expect(message == "Redirect off the Fizzy origin to \(other.origin) refused")
+        #expect(other.requests.isEmpty, "sent to the other origin: \(other.requests)")
+    }
+
+    /// The other side of the loopback waiver: a request on the API's own
+    /// (non-loopback) origin whose redirect a transport hands back pointing at
+    /// loopback is still off the Fizzy origin.
+    @Test("A redirect from the API origin to loopback is still refused")
+    func redirectFromTheAPIOriginToLoopbackIsRefused() async throws {
+        struct HandsBackLoopback: Transport {
+            func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+                let response = HTTPURLResponse(
+                    url: request.url!, statusCode: 307, httpVersion: "HTTP/1.1",
+                    headerFields: ["Location": "http://127.0.0.1:9/999/boards.json", "X-Request-Id": "req-307"])!
+                return (Data(), response)
+            }
+        }
+        let executor = DefaultExecutor(
+            accessToken: "bearer-secret", userAgent: "redirect-tests/1.0", transport: HandsBackLoopback())
+        let request = ExecutorRequest(
+            operation: OperationInfo(service: "Boards", operation: "CreateBoard", resourceType: "board", isMutation: true),
+            method: "POST", url: URL(string: "https://app.fizzy.do/999/boards.json")!,
+            headers: ["User-Agent": "redirect-tests/1.0", "Accept": "application/json", "Content-Type": "application/json"],
+            body: .data(Data(#"{"name":"Board"}"#.utf8), contentType: "application/json"), idempotent: false)
+        let message = await Self.usageMessage { _ = try await executor.execute(request) }
+        #expect(message == "Redirect off the Fizzy origin to http://127.0.0.1:9 refused")
+    }
+
+    /// A write's unfollowed 3xx is the answer, whatever retry set the caller's
+    /// policy lists: resending it would only repeat the write to the URL that
+    /// redirected it.
+    @Test("A write's same-origin redirect is not retried, even when the retry policy lists its status", arguments: [302, 307])
+    func aWritesRedirectIsNotRetried(status: Int) async throws {
+        let api = try Listener { _ in Self.redirect(status, "/999/boards/moved", requestId: "req-\(status)") }
+        defer { api.stop() }
+        let executor = DefaultExecutor(
+            accessToken: "bearer-secret", userAgent: "redirect-tests/1.0", config: FizzyConfig(baseURL: api.origin))
+        let request = ExecutorRequest(
+            operation: OperationInfo(service: "Boards", operation: "UpdateBoard", resourceType: "board", isMutation: true),
+            method: "PATCH", url: URL(string: "\(api.origin)/999/boards/abc123")!,
+            headers: ["User-Agent": "redirect-tests/1.0", "Accept": "application/json", "Content-Type": "application/json"],
+            body: .data(Data(#"{"name":"Board"}"#.utf8), contentType: "application/json"), idempotent: true,
+            retryPolicy: RetryConfig(maxAttempts: 3, baseDelayMs: 1, backoff: .constant, retryOn: [302, 307]))
+        let response = try await executor.execute(request)
+        #expect(response.status == status)
+        #expect(api.requests.count == 1, "resent: \(api.requests)")
+    }
+
+    /// A redirect chain that starts on a loopback origin the default executor
+    /// waived stays on that origin: a read hops on it, then a 302 to the
+    /// configured API origin is refused, and nothing is sent there. The
+    /// transport hands that hop back (it compares each hop with the task's
+    /// first request); the client must refuse it, not read it as the answer.
+    @Test("A read chain that starts on loopback is refused when it hops to the API origin")
+    func aLoopbackChainCannotHopToTheAPIOrigin() async throws {
+        let apiOrigin = try Listener { _ in Self.ok(Self.board) }
+        defer { apiOrigin.stop() }
+        let start = try Listener { head in
+            head.hasPrefix("GET /999/boards/start ")
+                ? Self.redirect(302, "/999/boards/step", requestId: "req-1")
+                : Self.redirect(302, "\(apiOrigin.origin)/999/boards/abc123", requestId: "req-2")
+        }
+        defer { start.stop() }
+
+        let executor = DefaultExecutor(
+            accessToken: "bearer-secret", userAgent: "redirect-tests/1.0", config: FizzyConfig(baseURL: apiOrigin.origin))
+        let request = ExecutorRequest(
+            operation: OperationInfo(service: "Boards", operation: "GetBoard", resourceType: "board", isMutation: false),
+            method: "GET", url: URL(string: "\(start.origin)/999/boards/start")!,
+            headers: ["User-Agent": "redirect-tests/1.0", "Accept": "application/json"], idempotent: true)
+        let message = await Self.usageMessage { _ = try await executor.execute(request) }
+        #expect(message == "Redirect off the Fizzy origin to \(apiOrigin.origin) refused")
+        #expect(start.requests.count == 2, "the same-origin hop is followed: \(start.requests)")
+        #expect(apiOrigin.requests.isEmpty, "sent to the API origin: \(apiOrigin.requests)")
+    }
+
+    /// A POST answered 303 was once followed as a GET chain; a write's redirect
+    /// is no longer followed (basecamp-sdk SPEC §13 "Redirect Handling"), so the
+    /// default executor returns the 303 itself and sends nothing to its Location.
+    @Test("A POST's 303 comes back from the default executor unfollowed")
+    func aPostsSeeOtherComesBackUnfollowed() async throws {
         let api = try Listener { head in
             if head.hasPrefix("POST /999/boards.json ") { return "HTTP/1.1 303 See Other\r\nLocation: /999/step\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" }
             if head.hasPrefix("GET /999/step ") { return Self.found("/999/final") }
@@ -958,14 +1158,14 @@ struct RedirectTests {
             method: "POST", url: URL(string: "\(api.origin)/999/boards.json")!,
             headers: ["User-Agent": "redirect-tests/1.0", "Accept": "application/json", "Content-Type": "application/json"],
             body: .data(body, contentType: "application/json"), idempotent: false))
-        #expect(response.status == 200)
+        #expect(response.status == 303)
+        #expect(header(response, "Location") == "/999/step")
         let requests = api.requests
-        try #require(requests.count == 3, "\(requests)")
-        #expect(requests[1].hasPrefix("GET /999/step ") && requests[2].hasPrefix("GET /999/final "))
-        for hop in requests.dropFirst() {
-            #expect(Self.header("Content-Type", in: hop) == nil, "\(hop)")
-            #expect(Self.header("Content-Length", in: hop) == nil || Self.header("Content-Length", in: hop) == "0", "\(hop)")
-            #expect(Self.header("Authorization", in: hop) == "Bearer secret", "the SDK's credential rides each hop")
-        }
+        #expect(requests.count == 1, "followed: \(requests)")
+        #expect(requests.first?.hasPrefix("POST /999/boards.json ") == true)
+    }
+
+    private func header(_ response: ExecutorResponse, _ name: String) -> String? {
+        response.headers.first { $0.key.caseInsensitiveCompare(name) == .orderedSame }?.value
     }
 }

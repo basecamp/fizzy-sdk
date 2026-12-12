@@ -615,14 +615,18 @@ describe("review round 1: identity, middleware, redirects and step-aside", () =>
     });
   }
 
-  it("a write under cache-only that a 303 turns into a GET asks for no cache directive", async () => {
+  it("a write under cache-only answered 303 asks for no cache directive and is never turned into a GET", async () => {
+    // A write's redirect is never followed (basecamp-sdk SPEC §13 "Redirect
+    // Handling"), so no GET under the write's policy is ever sent.
     const t = scripted([
-      () => new Response(null, { status: 303, headers: { Location: `${BASE}/boards/1.json` } }),
+      () => new Response(null, { status: 303, headers: { Location: `${BASE}/boards/1.json`, "X-Request-Id": "req-303" } }),
       json(board(1)),
     ]);
-    await client(t.fetch).boards.create({ name: "x" }, cacheOnly);
-    expect(t.seen.map((s) => [s.method, s.headers["cache-control"]])).toEqual([["POST", undefined], ["GET", undefined]]);
-    expect(t.seen[1]!.options?.values?.[CACHE_POLICY]).toBe("default");
+    const error = await failure(client(t.fetch).boards.create({ name: "x" }, cacheOnly));
+    expect(error).toBeInstanceOf(FizzyError);
+    expect((error as FizzyError).code).toBe("api_error");
+    expect((error as FizzyError).httpStatus).toBe(303);
+    expect(t.seen.map((s) => [s.method, s.headers["cache-control"]])).toEqual([["POST", undefined]]);
   });
 });
 

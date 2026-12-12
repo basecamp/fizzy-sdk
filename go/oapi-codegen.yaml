@@ -15,6 +15,11 @@ compatibility:
   # value added later never renames an existing constant.
   always-prefix-enum-values: true
 output-options:
+  # typedef.tmpl adds Format and LogValue to a type with a bearer member
+  # (x-fizzy-sensitive bearer: true), rendering it [REDACTED]. Only this
+  # template is fizzy's; the rest are oapi-codegen's own.
+  user-templates:
+    typedef.tmpl: templates/typedef.tmpl
   skip-fmt: false
   skip-prune: false
   prefer-skip-optional-pointer: true

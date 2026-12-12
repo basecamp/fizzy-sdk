@@ -11,4 +11,8 @@ import kotlinx.serialization.Serializable
 @Serializable
 data class PendingAuthentication(
     @SerialName("pending_authentication_token") val pendingAuthenticationToken: String
-)
+) {
+    /** Renders every redacted member as [REDACTED]. */
+    override fun toString(): String =
+        "PendingAuthentication(pendingAuthenticationToken=${if (pendingAuthenticationToken.isEmpty()) pendingAuthenticationToken else "[REDACTED]"})"
+}

@@ -69,3 +69,25 @@ public struct Webhook: Codable, Sendable {
         try container.encodeWireInstantIfPresent(self.updatedAt, forKey: "updatedAt")
     }
 }
+
+extension Webhook: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    /// Every redacted member as [REDACTED] (basecamp-sdk SPEC.md §9).
+    public var customMirror: Mirror {
+        Mirror(self, children: [
+            "active": active as Any,
+            "createdAt": createdAt as Any,
+            "id": id as Any,
+            "name": name as Any,
+            "payloadUrl": payloadUrl as Any,
+            "signingSecret": SensitiveRendering.child(signingSecret),
+            "subscribedActions": subscribedActions as Any,
+            "url": url as Any,
+            "board": board as Any,
+            "updatedAt": updatedAt as Any,
+        ], displayStyle: .struct)
+    }
+
+    public var description: String { SensitiveRendering.describe("Webhook", customMirror) }
+
+    public var debugDescription: String { description }
+}

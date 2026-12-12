@@ -102,7 +102,16 @@ class TypeEmitter {
         }
 
         sb.appendLine(lines.joinToString(",\n"))
-        sb.appendLine(")")
+        // basecamp-sdk SPEC.md §9 "Bearer Members Render Redacted": a body's
+        // toString redacts what a model's does.
+        val toString = redactedToString(className, props.map { RenderedMember(it.name.snakeToCamelCase(), it.redacted, nullable = !it.required) })
+        if (toString == null) {
+            sb.appendLine(")")
+        } else {
+            sb.appendLine(") {")
+            sb.appendLine(toString)
+            sb.appendLine("}")
+        }
         return sb.toString()
     }
 

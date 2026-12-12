@@ -49,3 +49,29 @@ client.cards.create(account_id: "12345", board_id: board_id, title: "Diagram",
   error, log or hook names more than its origin.
 - **Failures.** A 403, 404 or 422 from the storage service carries a hint. A failed PUT leaves the created
   blob unattached, and Active Storage purges it. Start a new upload.
+
+## Executor conformance
+
+`Fizzy::ExecutorConformance.run(executor)` is the shipped suite (the repository's
+[README](../README.md#ruby) lists every case). Three of its cases are about redirects
+and what an executor stores:
+
+- `write-redirect-not-followed`: a PUT answered 302, a POST answered 307, and a client's
+  board update answered 302 each reach the server once, and nothing is sent to the
+  `Location`. The executor returns the 3xx, or raises the SDK's own `Fizzy::APIError`
+  carrying it, as a wrapped `DefaultExecutor` does.
+- `error-keeps-stored`: a board read under `CachePolicy::NETWORK_ONLY`, then answered 503
+  and 500. A `CachePolicy::CACHE_ONLY` read that hit before the 5xx hits after it, with
+  the bytes the server sent (a copy re-encoded from parsed JSON fails). One that missed
+  must still miss.
+- `redirected-read-whole`: the SDK's own board read, answered by a long-lived 302 with
+  no body to a same-origin URL with a signed query, executed three times. Each answer is
+  that 302 or the target's 200 with the target's body, and never the 302's empty body
+  stored as a 200.
+
+Each case has 60 seconds (`ExecutorConformance::DEFAULT_CASE_TIMEOUT`), retries
+included. An executor that resends a 5xx read spends its backoff twice in
+`error-keeps-stored`, and again on the 500 and 503 reads of `statuses-pass-through` and
+`non-idempotent-once`. If your policy waits longer than about 25 seconds per failing read,
+pass `case_timeout:` (seconds), or shorten the backoff for the conformance run (same
+retry rule, shorter waits).

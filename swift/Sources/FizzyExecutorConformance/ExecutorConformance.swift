@@ -21,14 +21,24 @@ import FoundationNetworking
 /// suite's URLs are on that origin) and may authenticate them however it
 /// likes. Cases that answer 429 or 503 carry `Retry-After: 1`, so an executor
 /// that retries those for idempotent requests takes a few seconds.
+///
+/// No case has a time limit but cancellation's own bound (basecamp-sdk SPEC §13
+/// "Each case's time budget": Swift's suite bounds no case). An executor may
+/// resend an idempotent read's 5xx under its own policy (SPEC §13 "Request
+/// Executor" rule 2), and that backoff only makes a case slower: the server
+/// answers every attempt at those reads with the case's status and counts none
+/// of them, so retries never change a verdict.
 public enum ExecutorConformance {
     /// The cases, in the order they run.
     public static let caseNames = [
         "sends-as-given",
         "statuses-pass-through",
         "non-idempotent-once",
+        "write-redirect-not-followed",
         "cache-miss",
         "revalidation",
+        "error-keeps-stored",
+        "redirected-read-whole",
         "streaming-body",
         "cancellation",
         "errors-pass-through",
@@ -37,23 +47,27 @@ public enum ExecutorConformance {
     /// Runs every case against `executor` and reports each.
     public static func run(_ executor: any RequestExecutor) async -> ExecutorConformanceReport {
         let changed = ChangedProbe()
+        let stored = StoredBoard()
         let server: LoopbackServer
         do {
-            server = try LoopbackServer { request in changed.reply(request) ?? route(request) }
+            server = try LoopbackServer { request in changed.reply(request) ?? stored.reply(request) ?? route(request) }
         } catch {
             return ExecutorConformanceReport(cases: [
                 .init(name: "setup", failures: ["could not start the loopback server: \(error)"])
             ])
         }
         defer { server.stop() }
-        let suite = Suite(server: server, executor: executor, changed: changed)
+        let suite = Suite(server: server, executor: executor, changed: changed, stored: stored)
         var cases: [ExecutorConformanceReport.Case] = []
         cases.append(.init(name: "sends-as-given", failures: await suite.sendsAsGiven()))
         cases.append(.init(name: "statuses-pass-through", failures: await suite.statusesPassThrough()))
         cases.append(.init(name: "non-idempotent-once", failures: await suite.nonIdempotentOnce()))
+        cases.append(.init(name: "write-redirect-not-followed", failures: await suite.writeRedirectNotFollowed()))
         cases.append(.init(name: "cache-miss", failures: await suite.cacheMiss()))
         cases.append(.init(name: "revalidation", failures: await suite.revalidation() + suite.revalidationFlag()
             + suite.revalidationFlagUnderPolicy() + suite.revalidationFlagWhenChanged()))
+        cases.append(.init(name: "error-keeps-stored", failures: await suite.errorKeepsStored()))
+        cases.append(.init(name: "redirected-read-whole", failures: await suite.redirectedReadWhole()))
         cases.append(.init(name: "streaming-body", failures: await suite.streamingBody()))
         cases.append(.init(name: "cancellation", failures: await suite.cancellation()))
         cases.append(.init(name: "errors-pass-through", failures: await suite.errorsPassThrough()))
@@ -87,6 +101,33 @@ public enum ExecutorConformance {
             return .respond(status: 504, headers: [], body: Data())
         }
         let segments = request.path.split(separator: "/").map(String.init)
+        // write-redirect-not-followed: every write here is answered with a
+        // same-origin redirect to /write-redirect/landed, which answers
+        // anything (so a followed hop succeeds, and is counted there).
+        if request.path == "/write-redirect/put" || writeRedirectBoardPaths.contains(request.path) {
+            return .respond(status: 302, headers: [("Location", writeRedirectLanded), ("X-Request-Id", "req-302")], body: Data())
+        }
+        if request.path == "/write-redirect/post" {
+            return .respond(status: 307, headers: [("Location", writeRedirectLanded), ("X-Request-Id", "req-307")], body: Data())
+        }
+        if request.path == writeRedirectLanded {
+            return .respond(status: 200, headers: [("Content-Type", "application/json")], body: Data(revalidationBody.utf8))
+        }
+        // redirected-read-whole: a board read answered with a long-lived 302
+        // and no body, to a same-origin URL with a signed-style query, served
+        // only with that query.
+        if redirectedReadPaths.contains(request.path) {
+            return .respond(
+                status: 302,
+                headers: [("Location", redirectedTarget), ("Cache-Control", "max-age=3600")],
+                body: Data())
+        }
+        if request.target == redirectedTarget {
+            return .respond(
+                status: 200,
+                headers: [("Content-Type", "application/json"), ("Cache-Control", "max-age=3600"), ("ETag", #""vtarget""#)],
+                body: Data(redirectedTargetBody.utf8))
+        }
         if segments.first == "echo" {
             return .respond(
                 status: 201,
@@ -212,6 +253,7 @@ private struct Suite {
     let server: LoopbackServer
     let executor: any RequestExecutor
     let changed: ChangedProbe
+    let stored: StoredBoard
 
     static let userAgent = "fizzy-executor-conformance/1"
     static let onlyIfCached = ["Cache-Control": "only-if-cached"]
@@ -954,6 +996,330 @@ extension Suite {
         }
         if response.status != 200 || response.body != Data(ChangedProbe.body("b").utf8) {
             failures.append("changed probe, the network-only read: notModified set on HTTP \(response.status) without version b's body; a revalidation returns the stored 200 of the representation the server confirmed")
+        }
+        return failures
+    }
+}
+
+// MARK: - write-redirect-not-followed
+
+extension ExecutorConformance {
+    /// The account and board of write-redirect-not-followed's client call, a
+    /// board update answered 302.
+    static let writeRedirectAccount = 302
+    static var writeRedirectBoardPaths: [String] {
+        ["/\(writeRedirectAccount)/boards/\(writeRedirectAccount)", "/\(writeRedirectAccount)/boards/\(writeRedirectAccount).json"]
+    }
+    /// Where every write redirect points; it answers anything 200.
+    static let writeRedirectLanded = "/write-redirect/landed"
+}
+
+extension Suite {
+    /// A write answered by a same-origin redirect, direct (a PUT answered 302,
+    /// a POST answered 307) and through a client (a board update answered
+    /// 302). The executor returns the 3xx (or throws the SDK's own `api_error`
+    /// carrying it, a wrapped default executor's verdict) and sends nothing to
+    /// its Location (basecamp-sdk SPEC §13 "Request Executor" rule 4, "Redirect
+    /// Handling"): a followed write is a different write, or a bodiless GET
+    /// whose 200 reads as the write's success. Any request at the Location
+    /// counts, whatever its method.
+    func writeRedirectNotFollowed() async -> [String] {
+        var failures: [String] = []
+        let landed = ExecutorConformance.writeRedirectLanded
+        for (method, path, status) in [("PUT", "/write-redirect/put", 302), ("POST", "/write-redirect/post", 307)] {
+            let before = server.count(path: landed)
+            let request = ExecutorRequest(
+                operation: operation("Redirected\(method)", mutation: true), method: method, url: server.url(path),
+                headers: ["User-Agent": Self.userAgent, "Accept": "application/json", "Content-Type": "application/json"],
+                body: .data(Data(#"{"name":"redirected"}"#.utf8), contentType: "application/json"),
+                idempotent: method == "PUT")
+            do {
+                let response = try await executor.execute(request)
+                if response.status != status {
+                    failures.append("\(method) answered \(status): executor returned \(response.status), not the \(status)")
+                } else if let id = header(response, "X-Request-Id"), id == "req-\(status)" {
+                    // The 3xx as the server sent it, its request id included.
+                } else {
+                    failures.append("\(method) answered \(status): the \(status) came back without its X-Request-Id req-\(status) (got \(header(response, "X-Request-Id") ?? "none"))")
+                }
+            } catch let error as FizzyError where conformanceCode(error) == "api_error" && error.httpStatusCode == status {
+                // The SDK's own verdict on an unfollowed write redirect,
+                // which a client surfaces as it is, carrying the server's
+                // request id.
+                if error.requestId != "req-\(status)" {
+                    failures.append("\(method) answered \(status): the api_error carries request id \(error.requestId ?? "nil"), not req-\(status)")
+                }
+            } catch {
+                failures.append("\(method) answered \(status): executor threw \(error) instead of returning the \(status)")
+            }
+            let sent = server.count(path: path)
+            if sent != 1 { failures.append("\(method) answered \(status) reached the server \(sent) times, not once") }
+            let followed = server.count(path: landed) - before
+            if followed != 0 {
+                failures.append("\(method) answered \(status) was followed: \(followed) request(s) reached its Location; a write's redirect is returned, never followed")
+            }
+        }
+
+        let counting = CountingExecutor(executor)
+        do {
+            let client = try self.client(counting)
+            let account = String(ExecutorConformance.writeRedirectAccount)
+            let before = server.count(path: landed)
+            let sentBefore = ExecutorConformance.writeRedirectBoardPaths.map(server.count(path:)).reduce(0, +)
+            do {
+                _ = try await client.boards.update(
+                    accountId: account, boardId: account, req: UpdateBoardRequest(name: "redirected"))
+                failures.append("client: a board update answered 302 succeeded")
+            } catch let error as FizzyError {
+                if conformanceCode(error) != "api_error" || error.httpStatusCode != 302 {
+                    failures.append("client: a board update answered 302 surfaced as \(conformanceCode(error)) (HTTP \(error.httpStatusCode.map(String.init) ?? "nil")), not api_error 302")
+                } else if error.requestId != "req-302" {
+                    failures.append("client: a board update answered 302 surfaced request id \(error.requestId ?? "nil"), not req-302")
+                }
+            } catch {
+                failures.append("client: a board update answered 302 threw \(error), not api_error 302")
+            }
+            if counting.count != 1 { failures.append("client: \(counting.count) executes for one update, not 1") }
+            let sent = ExecutorConformance.writeRedirectBoardPaths.map(server.count(path:)).reduce(0, +) - sentBefore
+            if sent != 1 { failures.append("client: the update reached the server \(sent) times, not once") }
+            let followed = server.count(path: landed) - before
+            if followed != 0 {
+                failures.append("client: the update's 302 was followed: \(followed) request(s) reached its Location")
+            }
+        } catch {
+            failures.append("client construction threw \(error)")
+        }
+        return failures
+    }
+}
+
+// MARK: - error-keeps-stored
+
+/// The board error-keeps-stored reads: 200 with an ETag and an hour's
+/// freshness, or 304 to a request carrying that ETag, until the case turns its
+/// failure on; then every read of it that reaches the server is that 5xx,
+/// conditional or not. One per run, so concurrent runs don't share it.
+final class StoredBoard: @unchecked Sendable {
+    static let boardId = 11
+    static var path: String { "/1/boards/\(boardId)" }
+    static let etag = #""v11""#
+    static let name = "Stored"
+    static let body = """
+        {"id": "11", "name": "Stored", "all_access": true, \
+        "created_at": "2025-01-01T00:00:00Z", "url": "https://fizzy.do/1/boards/11"}
+        """
+    /// The 5xx statuses error-keeps-stored answers the read with, in order.
+    static let failingStatuses = [503, 500]
+
+    private let lock = NSLock()
+    // Guarded by lock.
+    private var failing: Int?
+
+    /// The status every read of the board is answered with, or nil while it
+    /// answers 200.
+    var failingStatus: Int? {
+        get { lock.withLock { failing } }
+        set { lock.withLock { failing = newValue } }
+    }
+
+    /// Every account's board 11 lands here. An only-if-cached request is a
+    /// 504, as on every route: nothing is stored on this server.
+    func reply(_ request: LoopbackServer.Request) -> LoopbackServer.Reply? {
+        let segments = request.path.split(separator: "/").map(String.init)
+        guard segments.count == 3, segments[1] == "boards",
+              ["\(Self.boardId)", "\(Self.boardId).json"].contains(segments[2]) else { return nil }
+        if let cacheControl = request.combined("Cache-Control"),
+           cacheControl.lowercased().contains("only-if-cached") {
+            return .respond(status: 504, headers: [], body: Data())
+        }
+        if let status = failingStatus { return ExecutorConformance.statusReply(status) }
+        if request.header("If-None-Match") == Self.etag {
+            return .respond(status: 304, headers: [("ETag", Self.etag)], body: Data())
+        }
+        // Fresh for an hour, so a cache that serves only-if-cached from fresh
+        // entries alone holds it through the 5xx.
+        return .respond(
+            status: 200,
+            headers: [("Content-Type", "application/json"), ("ETag", Self.etag), ("Cache-Control", "max-age=3600")],
+            body: Data(Self.body.utf8))
+    }
+}
+
+/// Keeps the body of the last response the executor it wraps returned, so
+/// error-keeps-stored compares a cache-only hit with the stored body byte for
+/// byte, not only by the name it decodes to.
+final class BodyRecorder: RequestExecutor, @unchecked Sendable {
+    let inner: any RequestExecutor
+    private let lock = NSLock()
+    // Guarded by lock.
+    private var body: Data?
+
+    init(_ inner: any RequestExecutor) { self.inner = inner }
+
+    var last: Data? { lock.withLock { body } }
+    func reset() { lock.withLock { body = nil } }
+
+    func execute(_ request: ExecutorRequest) async throws -> ExecutorResponse {
+        let response = try await inner.execute(request)
+        lock.withLock { body = response.body }
+        return response
+    }
+}
+
+extension Suite {
+    /// What a cache-only read through a client came back with: on a hit, the
+    /// decoded name and the body bytes the executor returned for it.
+    enum CachedRead {
+        case hit(name: String, body: Data?)
+        case miss
+        case other(String)
+    }
+
+    func cachedRead(_ client: FizzyClient, _ bodies: BodyRecorder) async -> CachedRead {
+        bodies.reset()
+        do {
+            let board = try await client.boards.get(
+                accountId: "1", boardId: String(StoredBoard.boardId),
+                requestOptions: RequestOptions().with(CachePolicy.Key.self, .cacheOnly))
+            return .hit(name: board.name, body: bodies.last)
+        } catch let error as FizzyError where conformanceCode(error) == "cache_miss" {
+            return .miss
+        } catch let error as FizzyError {
+            return .other("surfaced \(conformanceCode(error)) (HTTP \(error.httpStatusCode.map(String.init) ?? "none"))")
+        } catch {
+            return .other("threw \(error)")
+        }
+    }
+
+    /// A read stored, then the same read answered 503 (then 500), through a
+    /// client, as `observe` reads: `.networkOnly` to fetch, `.cacheOnly` to
+    /// read what is stored. The 5xx surfaces as `api_error` and leaves the
+    /// stored copy alone (basecamp-sdk SPEC §13 "Request Executor" rule 3): an
+    /// executor that answered the cache-only read before the 5xx answers it the
+    /// same after, not with the error and not with a miss, and with the body
+    /// the server sent, byte for byte. One that stores nothing (a cache-only
+    /// miss after the first read) must still miss after the 5xx, not serve the
+    /// error it stored.
+    func errorKeepsStored() async -> [String] {
+        var failures: [String] = []
+        let client: FizzyClient
+        let bodies = BodyRecorder(executor)
+        do { client = try self.client(bodies) } catch { return ["client construction threw \(error)"] }
+        let id = String(StoredBoard.boardId)
+        let storedBody = Data(StoredBoard.body.utf8)
+        let networkOnly = RequestOptions().with(CachePolicy.Key.self, .networkOnly)
+        defer { stored.failingStatus = nil }
+        do {
+            let board = try await client.boards.get(accountId: "1", boardId: id, requestOptions: networkOnly)
+            if board.name != StoredBoard.name { failures.append("the first read came back as \(board.name)") }
+        } catch {
+            return ["the first read failed: \(error)"]
+        }
+        let stores: Bool
+        switch await cachedRead(client, bodies) {
+        case .hit(let name, let body):
+            stores = true
+            if name != StoredBoard.name {
+                failures.append("the cache-only read after the first read came back as \(name)")
+            } else if body != storedBody {
+                failures.append("the cache-only read after the first read came back with \(body?.count ?? 0) bytes that are not the stored body")
+            }
+        case .miss:
+            stores = false
+        case .other(let what):
+            return failures + ["the cache-only read after the first read \(what), not the stored copy or cache_miss"]
+        }
+        for status in StoredBoard.failingStatuses {
+            stored.failingStatus = status
+            do {
+                _ = try await client.boards.get(accountId: "1", boardId: id, requestOptions: networkOnly)
+                failures.append("\(status): the read answered \(status) succeeded")
+            } catch let error as FizzyError {
+                if conformanceCode(error) != "api_error" || error.httpStatusCode != status {
+                    failures.append("\(status): the read surfaced \(conformanceCode(error)) (HTTP \(error.httpStatusCode.map(String.init) ?? "none")), not api_error \(status)")
+                }
+            } catch {
+                failures.append("\(status): the read threw \(error), not api_error \(status)")
+            }
+            switch (await cachedRead(client, bodies), stores) {
+            case (.hit(let name, let body), true) where name == StoredBoard.name && body == storedBody:
+                break
+            case (.hit(let name, let body), true) where name == StoredBoard.name:
+                failures.append("\(status): the cache-only read after it came back with \(body?.count ?? 0) bytes that are not the stored body")
+            case (.hit(let name, _), _):
+                failures.append("\(status): the cache-only read after it came back as \(name), not the stored copy")
+            case (.miss, true):
+                failures.append("\(status): the cache-only read after it missed: the \(status) removed the stored copy, which a 5xx leaves alone")
+            case (.miss, false):
+                break
+            case (.other(let what), _):
+                failures.append("\(status): the cache-only read after it \(what): the \(status) replaced the stored copy")
+            }
+        }
+        return failures
+    }
+}
+
+// MARK: - redirected-read-whole
+
+extension ExecutorConformance {
+    /// The board read redirected-read-whole executes, as the SDK sends
+    /// `GetBoard`: answered with a long-lived 302 and no body.
+    static let redirectedReadBoardId = 12
+    static var redirectedReadPath: String { "/1/boards/\(redirectedReadBoardId)" }
+    static var redirectedReadPaths: [String] { [redirectedReadPath, redirectedReadPath + ".json"] }
+    /// Where the 302 points: a same-origin URL carrying a query, as a signed
+    /// URL does, served only with it, so a redirect stored without its query
+    /// leads nowhere.
+    static let redirectedTarget = "/redirected/board?sig=conformance"
+    /// The target's body: never empty, so an empty body is never the target's.
+    static let redirectedTargetBody = """
+        {"id": "12", "name": "Redirected", "all_access": true, \
+        "created_at": "2025-01-01T00:00:00Z", "url": "https://fizzy.do/1/boards/12"}
+        """
+}
+
+extension Suite {
+    /// A board read as the SDK sends a generated read (a GET carrying
+    /// User-Agent and Accept, default policy), answered with a long-lived
+    /// same-origin 302 and no body, executed three times, so an executor that
+    /// stores the first answer serves the later ones from its store. Each
+    /// answer is the redirect itself (its Location resolving to the target with
+    /// its query; the SDK reads it) or the target's 200 with exactly the
+    /// target's body (the executor followed it). A 2xx with any other body is
+    /// what the SDK decodes as the read's answer: an executor that keeps the
+    /// redirect's empty body under the read's URL as a 2xx answers it with
+    /// nothing (basecamp-sdk SPEC §13 "Request Executor" rule 3).
+    func redirectedReadWhole() async -> [String] {
+        var failures: [String] = []
+        let target = Data(ExecutorConformance.redirectedTargetBody.utf8)
+        let request = ExecutorRequest(
+            operation: OperationInfo(service: "Boards", operation: "GetBoard", resourceType: "board", isMutation: false),
+            method: "GET", url: server.url(ExecutorConformance.redirectedReadPath),
+            headers: ["User-Agent": Self.userAgent, "Accept": "application/json"], idempotent: true)
+        for read in 1...3 {
+            let label = "read \(read)"
+            let response: ExecutorResponse
+            do {
+                response = try await executor.execute(request)
+            } catch {
+                failures.append("\(label): execute threw \(error)")
+                continue
+            }
+            switch response.status {
+            case 300...399:
+                let location = header(response, "Location") ?? ""
+                let resolved = URL(string: location, relativeTo: request.url)?.absoluteURL
+                if response.status != 302 || resolved != server.url(ExecutorConformance.redirectedTarget) {
+                    failures.append("\(label): returned \(response.status) with Location \(location.isEmpty ? "missing" : location), not the redirect the server sent")
+                }
+            case 200...299:
+                if response.body != target {
+                    failures.append("\(label): returned \(response.status) with \(response.body.count) bytes that are not the target's; a redirect's empty body kept as a \(response.status) is decoded as the read's answer")
+                }
+            default:
+                failures.append("\(label): returned \(response.status), not the redirect or its target")
+            }
         }
         return failures
     }

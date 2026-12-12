@@ -53,6 +53,8 @@ data class BodyProperty(
     val formatHint: String?,
     /** For a member that is itself an object (a `$ref` to an object model), its own members; [type] is then that model's name. */
     val nested: List<BodyProperty>? = null,
+    /** x-fizzy-sensitive marks a bearer member (see isRedactedMember). */
+    val redacted: Boolean = false,
 )
 
 data class ServiceDefinition(
@@ -251,7 +253,11 @@ class OperationParser(private val api: OpenApiParser) {
                 propObj["format"]?.jsonPrimitive?.content == "date-time" -> "ISO 8601"
                 else -> null
             }
-            BodyProperty(name, type, name in required, desc, formatHint, nested)
+            val redacted = isRedactedMember(propObj)
+            require(!redacted || type == "String") {
+                "$schemaRef.$name is a bearer member of type $type; only a String renders redacted"
+            }
+            BodyProperty(name, type, name in required, desc, formatHint, nested, redacted)
         }
     }
 

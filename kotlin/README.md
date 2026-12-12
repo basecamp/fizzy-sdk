@@ -74,3 +74,51 @@ only), and once the storage service refuses it as expired, prepare a new one.
 Its `signedId` names the blob before any byte is sent: keep the file unchanged
 until its PUT has answered, and once a PUT has answered 2xx, never send that
 prepared upload again.
+
+## Redirects
+
+The SDK follows a redirect only while it stays on the base URL's origin, and
+only for a `GET` or `HEAD`. A redirect off the origin, or to a `Location`
+carrying userinfo or one that does not parse, is refused with
+`FizzyException.Usage` on every method, before anything is sent there. A
+same-origin redirect answering a write (`POST`, `PUT`, `PATCH`, `DELETE`)
+is never followed, whatever its status: the 3xx is the answer, and the call
+throws `FizzyException.Api` carrying its `httpStatus` and `requestId`, sent
+once and never retried. Following it would resend the write to a resource you
+didn't name (307, 308), or turn it into a `GET` whose `200` reads as success
+though nothing was written (301, 302, 303).
+
+`DefaultExecutor` returns that 3xx as its response, with nothing sent to the
+`Location`; a client on an executor that wraps it maps it to the same
+`FizzyException.Api`. An executor of your own must do the same: never follow
+a redirect of a method other than `GET` or `HEAD` (an OkHttp client with
+`followRedirects` on fails this).
+
+## Checking an executor
+
+`com.basecamp.fizzy.testing.ExecutorConformance` (JVM) runs a
+test-framework-free suite against your `RequestExecutor` over a loopback
+server. Among its cases: `write-redirect-not-followed` (a PUT's 302, a POST's
+307 and a client's board update answered 302 each reach the server once and
+come back as the 3xx, or as the SDK's `api_error` carrying it, with nothing
+sent to the `Location`), `error-keeps-stored` (a 503 or 500 leaves a stored
+copy alone: a cache-only read that hit before the error hits after it with the
+body the server sent, byte for byte, and one that missed still misses), and
+`redirected-read-whole` (a board read answered by a long-lived same-origin 302
+comes back as that redirect or the target's body on every read, never the
+302's empty body stored as a 200).
+
+```kotlin
+val report = ExecutorConformance.check { baseUrl -> MyExecutor(okHttp) }
+assertTrue(report.passed, report.toString())
+```
+
+Each case has 60 s (`ExecutorConformance.DEFAULT_CASE_TIMEOUT`). An executor
+that retries a read's 5xx spends its backoff inside that: Ktor's
+`HttpRequestRetry` defaults take about 10 s a failing read, and
+`error-keeps-stored` reads two. Retry only the origin's failures: a 504
+answering an `only-if-cached` read is the cache's miss, and resending it fails
+`cache-miss`. Keep the retry rule and shorten the wait for the conformance run,
+or pass a larger budget:
+`ExecutorConformance.check(2.minutes) { baseUrl -> … }`, or from Java
+`ExecutorConformance.check(Duration.ofMinutes(2), baseUrl -> …)`.

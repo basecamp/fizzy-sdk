@@ -381,5 +381,126 @@
       "security",
       "redirect"
     ]
+  },
+  {
+    "name": "A same-origin redirect of an API write is not followed",
+    "description": "A redirected write is never the write the caller asked for: a stack that resends a PATCH to the Location applies it to another resource, and one that turns a 301, 302 or 303 into a GET reads that resource back as the write's answer though nothing was written. No SDK follows a redirect of a request other than GET or HEAD, on any origin: the 3xx surfaces as api_error carrying its status and request id, and the Location is never requested. The second mock response is what a follower would get back, so a follower fails on requestCount rather than passing on a 200. A redirect off the origin, or to a Location carrying userinfo, stays the usage refusal it is for every method.",
+    "operation": "UpdateBoard",
+    "method": "PATCH",
+    "path": "/{accountId}/boards/{boardId}.json",
+    "pathParams": {
+      "accountId": "999",
+      "boardId": 1
+    },
+    "requestBody": {
+      "name": "Redirected"
+    },
+    "mockResponses": [
+      {
+        "status": 302,
+        "headers": {
+          "Location": "/999/boards/2.json",
+          "X-Request-Id": "req-302"
+        }
+      },
+      {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "id": "1",
+          "name": "Board",
+          "all_access": true,
+          "created_at": "2026-01-01T00:00:00Z",
+          "url": "https://fizzy.do/999/boards/1"
+        }
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 1
+      },
+      {
+        "type": "errorCode",
+        "expected": "api_error"
+      },
+      {
+        "type": "errorField",
+        "path": "httpStatus",
+        "expected": 302
+      },
+      {
+        "type": "errorField",
+        "path": "requestId",
+        "expected": "req-302"
+      }
+    ],
+    "tags": [
+      "security",
+      "redirect",
+      "same-origin"
+    ]
+  },
+  {
+    "name": "A same-origin 307 answering an API POST is not followed",
+    "description": "A 307 or 308 asks for the same method and body at the Location: following it would create the board somewhere the caller did not ask, or create it twice. The 3xx surfaces as api_error carrying its status and request id, with exactly one request sent (see the previous case).",
+    "operation": "CreateBoard",
+    "method": "POST",
+    "path": "/{accountId}/boards.json",
+    "pathParams": {
+      "accountId": "999"
+    },
+    "requestBody": {
+      "name": "New Board"
+    },
+    "mockResponses": [
+      {
+        "status": 307,
+        "headers": {
+          "Location": "/999/boards/elsewhere.json",
+          "X-Request-Id": "req-307"
+        }
+      },
+      {
+        "status": 201,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "id": "1",
+          "name": "Board",
+          "all_access": true,
+          "created_at": "2026-01-01T00:00:00Z",
+          "url": "https://fizzy.do/999/boards/1"
+        }
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 1
+      },
+      {
+        "type": "errorCode",
+        "expected": "api_error"
+      },
+      {
+        "type": "errorField",
+        "path": "httpStatus",
+        "expected": 307
+      },
+      {
+        "type": "errorField",
+        "path": "requestId",
+        "expected": "req-307"
+      }
+    ],
+    "tags": [
+      "security",
+      "redirect",
+      "same-origin"
+    ]
   }
 ]

@@ -1,26 +1,64 @@
 {{range .Types}}
 {{ if .Schema.Description }}{{ toGoComment .Schema.Description .TypeName  }}{{ else }}// {{.TypeName}} defines model for {{.JsonName}}.{{ end }}
 type {{.TypeName}} {{if .IsAlias }}={{end}} {{.Schema.TypeDecl}}
+{{- /* Bearer members render redacted (basecamp-sdk SPEC.md §9 "Bearer
+  Members Render Redacted"): a struct with a member whose x-fizzy-sensitive
+  says bearer renders it as [REDACTED] under every fmt verb and in slog, as
+  Rust's SensitiveString prints in Debug. The member keeps its type and
+  value, so reading it, encoding it as JSON and comparing are unchanged. */}}
+{{- if not .IsAlias}}{{$redacted := false}}{{range .Schema.Properties}}{{with index .Extensions "x-fizzy-sensitive"}}{{if eq (index . "bearer") true}}{{$redacted = true}}{{end}}{{end}}{{end}}
+{{- if $redacted}}
+
+// Format renders every bearer member of {{.TypeName}} as [REDACTED].
+func (v {{.TypeName}}) Format(f fmt.State, verb rune) {
+	type plain {{.TypeName}}
+	formatRedacted(f, verb, "generated.plain", "generated.{{.TypeName}}", plain(v.redacted()))
+}
+
+// LogValue renders every bearer member of {{.TypeName}} as [REDACTED] in slog.
+func (v {{.TypeName}}) LogValue() slog.Value {
+	type plain {{.TypeName}}
+	return slog.AnyValue(plain(v.redacted()))
+}
+
+func (v {{.TypeName}}) redacted() {{.TypeName}} {
+{{- range $p := .Schema.Properties}}{{with index $p.Extensions "x-fizzy-sensitive"}}{{if eq (index . "bearer") true}}
+	v.{{$p.GoFieldName}} = redactedMember(v.{{$p.GoFieldName}}){{end}}{{end}}{{end}}
+	return v
+}
+{{- end}}{{end}}
 {{end}}
 
-// SensitiveString is a string type that redacts its value in logs.
-// Used for fields marked with x-fizzy-sensitive in the OpenAPI spec.
-type SensitiveString string
+// redactedText is what a bearer member renders as.
+const redactedText = "[REDACTED]"
 
-// String returns a redacted representation for logging.
-func (s SensitiveString) String() string {
-	if len(s) == 0 {
-		return ""
+// redactedMember is a bearer member's stand-in: [REDACTED], or the value
+// itself when it is empty or nil, as SensitiveString renders, since whether it
+// is set is not the secret. The constraint keeps the template from compiling
+// against a bearer member of any other type, where a stand-in would be a
+// silent miss.
+func redactedMember[T string | *string](v T) T {
+	switch p := any(&v).(type) {
+	case *string:
+		if *p != "" {
+			*p = redactedText
+		}
+	case **string:
+		if *p != nil && **p != "" {
+			s := redactedText
+			*p = &s
+		}
 	}
-	return "[REDACTED]"
+	return v
 }
 
-// LogValue implements slog.LogValuer to redact sensitive values in structured logs.
-func (s SensitiveString) LogValue() slog.Value {
-	return slog.StringValue(s.String())
-}
-
-// Value returns the actual string value when needed for API calls.
-func (s SensitiveString) Value() string {
-	return string(s)
+// formatRedacted writes v, a redacted copy typed as a method-less local type,
+// under the verb and flags fmt called Format with. Under %#v it names the
+// public type rather than the local one.
+func formatRedacted(f fmt.State, verb rune, plainName, publicName string, v any) {
+	out := fmt.Sprintf(fmt.FormatString(f, verb), v)
+	if verb == 'v' && f.Flag('#') {
+		out = strings.Replace(out, plainName+"{", publicName+"{", 1)
+	}
+	_, _ = fmt.Fprint(f, out)
 }

@@ -62,8 +62,8 @@ struct MagicLinkFlowSkipAuthTests {
 
     /// Fizzy's answers: start sets the pending cookie (and another, which a
     /// cookie store would replay) with Set-Cookie, as the real app does; the
-    /// first redeem at `?hop` absent goes through a same-origin 307 when
-    /// `redirectRedeem` is set.
+    /// first redeem at `?hop` absent is answered with a same-origin 307 when
+    /// `redirectRedeem` is set, which a write's redirect never follows.
     static func listener(redirectRedeem: Bool = false) throws -> RedirectTests.Listener {
         try RedirectTests.Listener { head in
             let requestLine = head.components(separatedBy: "\r\n").first ?? ""
@@ -155,7 +155,10 @@ struct MagicLinkFlowSkipAuthTests {
         #expect(auth.calls == 0)
     }
 
-    @Test("A resumed flow's redeem carries only the pending cookie, on the redirect hop too", arguments: strategies)
+    /// The redeem is a POST, so its same-origin 307 is not followed (basecamp-sdk
+    /// SPEC §13 "Redirect Handling"): the 307 is the answer, an `api` error,
+    /// and the one request sent carried only the pending cookie.
+    @Test("A resumed flow's redeem carries only the pending cookie, and its redirect is not followed", arguments: strategies)
     func resumedFlow(strategy: String) async throws {
         let api = try Self.listener(redirectRedeem: true)
         defer { api.stop() }
@@ -163,11 +166,16 @@ struct MagicLinkFlowSkipAuthTests {
         let flow = MagicLinkFlow.resume(
             pendingToken: "p;1", baseURL: api.origin, userAgent: "app/1.0", executor: Self.executor(api.origin, auth: auth))
 
-        _ = try await flow.redeem(code: "123456")
+        do {
+            _ = try await flow.redeem(code: "123456")
+            Issue.record("a redeem answered 307 succeeded")
+        } catch let error as FizzyError {
+            #expect(error.httpStatusCode == 307, "\(error)")
+        }
 
         let heads = api.requests
-        try #require(heads.count == 2, "the redeem and its 307 hop: \(heads)")
-        #expect(heads[1].hasPrefix("POST /session/magic_link.json?hop=1 "))
+        try #require(heads.count == 1, "the redeem's 307 was followed: \(heads)")
+        #expect(heads[0].hasPrefix("POST /session/magic_link.json "))
         for head in heads {
             #expect(Self.values("Cookie", in: head) == ["pending_authentication_token=p%3B1"], "redeem: \(head)")
             Self.expectNoAmbientCredential(head)
