@@ -6,6 +6,15 @@ what a Rust consumer needs to know before upgrading.
 
 ## Unreleased
 
+- **Breaking:** `RegisterDeviceRequestContent::token` and
+  `CreatePushSubscriptionRequestContent::auth_key` are `SensitiveString` (were `String`): the
+  push token and the push subscription's auth key are bearer members (basecamp-sdk SPEC §9
+  "Bearer Members Render Redacted"), so `{:?}` prints them `[REDACTED]`. Build them with
+  `.into()` from a `String` or `&str` (or `SensitiveString::new`) and read them with
+  `expose()`; the wire form and equality are unchanged, and an empty value still prints `""`.
+  The access and session tokens, the pending-authentication token, the magic-link code and a
+  webhook's signing secret were already `SensitiveString` and are now marked bearer in the
+  model itself rather than by the generator's own list.
 - **Behaviour change:** a redirect answering a write (any method but GET or HEAD) is no longer
   followed, on any origin. A redirect off the Fizzy origin, or to a `Location` carrying
   userinfo, is still the `usage` refusal for every method; after those, a same-origin 3xx
