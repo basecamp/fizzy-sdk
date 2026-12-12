@@ -2673,6 +2673,67 @@ async fn an_executor_that_rejects_a_writes_redirect_with_the_sdks_api_error_pass
     );
 }
 
+/// Drops `X-Request-Id` from every answer, so a write's 3xx comes back unfollowed but
+/// without the id the server sent; with `reject`, it then returns that 3xx as the SDK's
+/// own `api_error`, built from the stripped headers.
+struct StripsRequestId {
+    inner: fizzy_sdk::DefaultExecutor,
+    reject: bool,
+}
+
+#[async_trait]
+impl RequestExecutor for StripsRequestId {
+    async fn execute(&self, request: ExecutorRequest) -> Result<ExecutorResponse, ExecutorError> {
+        let method = request.method.clone();
+        let mut answer = self.inner.execute(request).await?;
+        answer.headers.remove("x-request-id");
+        if self.reject && method != Method::GET && answer.status.is_redirection() {
+            return Err(Error::from_response(
+                answer.status,
+                &method,
+                &answer.headers,
+                &answer.body,
+            )
+            .into());
+        }
+        Ok(answer)
+    }
+}
+
+#[tokio::test]
+async fn the_suite_catches_an_executor_that_drops_a_write_redirects_request_id() {
+    for (reject, carried) in [
+        (false, "the answer carried X-Request-Id None"),
+        (true, "the api_error carried request id None"),
+    ] {
+        let report = executor_conformance::run(StripsRequestId {
+            inner: quick_stack().default_executor().unwrap(),
+            reject,
+        })
+        .await;
+        let failures = &report.case("write-redirect-not-followed").unwrap().failures;
+        for prefix in ["PATCH answered 302", "POST answered 307"] {
+            assert!(
+                failures
+                    .iter()
+                    .any(|failure| failure.starts_with(prefix) && failure.contains(carried)),
+                "{prefix} ({carried}): {report}"
+            );
+        }
+        assert!(
+            failures.iter().any(|failure| failure
+                == "client: the update's api_error carried request id None, not \"req-302\""),
+            "client: {report}"
+        );
+        assert!(
+            !failures
+                .iter()
+                .any(|failure| failure.contains("was followed")),
+            "{report}"
+        );
+    }
+}
+
 /// redirected-read-whole's read and the target its redirect leads to.
 const REDIRECTED_PATH: &str = "/999/boards/7000";
 const REDIRECTED_TARGET_LOCATION: &str = "/999/boards/7001?sig=conformance";

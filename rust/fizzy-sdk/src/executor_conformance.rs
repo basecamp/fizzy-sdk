@@ -557,8 +557,19 @@ async fn write_redirect_not_followed(
                     "application/json",
                     Bytes::from_static(br#"{"name":"redirected"}"#),
                 ));
+                let request_id = format!("req-{status}");
                 match executor.execute(sent).await {
-                    Ok(answer) if answer.status.as_u16() == status => {}
+                    Ok(answer) if answer.status.as_u16() == status => {
+                        let carried = answer
+                            .headers
+                            .get("x-request-id")
+                            .and_then(|value| value.to_str().ok());
+                        if carried != Some(request_id.as_str()) {
+                            failures.push(format!(
+                                "{method} answered {status}: the answer carried X-Request-Id {carried:?}, not {request_id:?}"
+                            ));
+                        }
+                    }
                     Ok(answer) => failures.push(format!(
                         "{method} answered {status}: executor returned {}, not the {status}",
                         answer.status.as_u16()
@@ -569,7 +580,17 @@ async fn write_redirect_not_followed(
                         if error.downcast_ref::<crate::Error>().is_some_and(|error| {
                             error.code() == ErrorCode::ApiError
                                 && error.http_status() == Some(status)
-                        }) => {}
+                        }) =>
+                    {
+                        let carried = error
+                            .downcast_ref::<crate::Error>()
+                            .and_then(crate::Error::request_id);
+                        if carried != Some(request_id.as_str()) {
+                            failures.push(format!(
+                                "{method} answered {status}: the api_error carried request id {carried:?}, not {request_id:?}"
+                            ));
+                        }
+                    }
                     Err(error) => failures.push(format!(
                         "{method} answered {status}: executor threw {error} instead of returning the {status}"
                     )),
@@ -604,7 +625,15 @@ async fn write_redirect_not_followed(
             match account.boards().update(WRITE_REDIRECT_BOARD, &update).await {
                 Ok(_) => failures.push("client: a board update answered 302 succeeded".into()),
                 Err(error)
-                    if error.code() == ErrorCode::ApiError && error.http_status() == Some(302) => {}
+                    if error.code() == ErrorCode::ApiError && error.http_status() == Some(302) =>
+                {
+                    if error.request_id() != Some("req-302") {
+                        failures.push(format!(
+                            "client: the update's api_error carried request id {:?}, not \"req-302\"",
+                            error.request_id()
+                        ));
+                    }
+                }
                 Err(error) => failures.push(format!(
                     "client: a board update answered 302 surfaced as {} (HTTP {}), not api_error 302",
                     error.code(),
