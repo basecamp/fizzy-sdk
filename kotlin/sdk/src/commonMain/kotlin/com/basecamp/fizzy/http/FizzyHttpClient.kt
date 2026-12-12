@@ -504,7 +504,12 @@ internal class FizzyHttpClient(
         // request asked not to reach the origin, so a resend cannot change the
         // answer. Never retried, whatever the declared set.
         val cacheMiss = status == 504 && carriesOnlyIfCached(response.request.headers)
-        val shouldRetry = config.enableRetry && isRetryable && !cacheMiss && status in retryOn
+        // A write's same-origin 3xx comes back unfollowed (followOnOrigin): it
+        // is the write's answer, and resending the write to the URL that
+        // redirected it cannot change that. Terminal whatever the declared set,
+        // so a caller's policy listing 302 or 307 sends the write once.
+        val unfollowedWriteRedirect = status in 300..399 && method != HttpMethod.Get && method != HttpMethod.Head
+        val shouldRetry = config.enableRetry && isRetryable && !cacheMiss && !unfollowedWriteRedirect && status in retryOn
         val maxAttempts = policy?.maxAttempts ?: computeMaxAttempts(config.maxRetries, opRetry?.maxRetries)
         val baseDelayMs = policy?.baseDelayMs ?: opRetry?.baseDelayMs ?: config.baseRetryDelay.inWholeMilliseconds
         val backoff = policy?.backoff ?: RetryPolicy.Backoff.from(opRetry?.backoff)

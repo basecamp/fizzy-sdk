@@ -164,6 +164,41 @@ class WriteRedirectTest {
         method != HttpMethod.Post, RequestOptions.Default,
     )
 
+    /**
+     * A caller's retry policy that lists a redirect status does not resend a
+     * write its 3xx answered: the 3xx is terminal for any method but GET and
+     * HEAD, whatever the declared set. The server answers every attempt with
+     * the 3xx, so a resend would show as a second request.
+     */
+    @Test
+    fun aRetryPolicyListingARedirectStatusDoesNotResendAWrite() = runTest {
+        val policy = RetryPolicy(maxAttempts = 3, retryOn = setOf(302, 307, 503), baseDelayMs = 1, backoff = RetryPolicy.Backoff.Constant)
+        for (status in listOf(HttpStatusCode.Found, HttpStatusCode.TemporaryRedirect)) {
+            for (method in listOf(HttpMethod.Patch, HttpMethod.Put, HttpMethod.Delete, HttpMethod.Post)) {
+                val label = "${method.value} ${status.value}"
+                val sent = mutableListOf<HttpRequestData>()
+                val executor = DefaultExecutor {
+                    accessToken("secret")
+                    baseUrl = base
+                    engine = MockEngine { request ->
+                        sent += request
+                        respond("", status, headersOf(HttpHeaders.Location to listOf("/999/boards/2.json"), "X-Request-Id" to listOf("req-${status.value}")))
+                    }
+                }
+                val write = writeRequest(method, "/999/boards/1")
+                // Idempotent on the caller's word, POST included, so only the redirect rule can stop the resend.
+                val request = ExecutorRequest(
+                    write.operation, write.method, write.url, write.headers, write.body,
+                    idempotent = true, requestOptions = write.requestOptions, retryPolicy = policy,
+                )
+                val response = executor.execute(request)
+                assertEquals(status.value, response.status, label)
+                assertEquals(1, sent.size, "$label: sent ${sent.size} times")
+                executor.close()
+            }
+        }
+    }
+
     /** DefaultExecutor returns a write's 3xx whole, sent once, nothing sent to its Location. */
     @Test
     fun theDefaultExecutorReturnsAWritesRedirect() = runTest {
