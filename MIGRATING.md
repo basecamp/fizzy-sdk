@@ -19,6 +19,14 @@ neither.
   value: `name: Some(name)`.
 - Go, TypeScript, Ruby, Swift and Kotlin callers that pass a name compile unchanged.
 
+## Swift: `FizzyError.api` carries `retryable`
+
+`FizzyError.api` has a fifth associated value, `retryable: Bool? = nil`, which overrides
+what `isRetryable` reads from the status where the SDK knows better: `uploads.download`
+never resends a 500, so its 500 is not retryable. Code that builds `.api` compiles
+unchanged; a pattern that binds its four values needs a fifth:
+`case .api(let message, let status, _, _, _)`.
+
 ---
 
 # v0.4.0
