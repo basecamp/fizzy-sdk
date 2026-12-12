@@ -130,6 +130,23 @@ let flow = MagicLinkFlow(
 #endif
 ```
 
+## Secrets in printed values
+
+A member the spec marks as a bearer value (`x-fizzy-sensitive` with
+`bearer: true`: an access token's `token`, a session's `sessionToken`, a
+pending authentication's token, a webhook's `signingSecret`, a magic-link
+`code`, a device's push `token` and a push subscription's `authKey`)
+prints as `[REDACTED]` in `print`, string interpolation,
+`String(reflecting:)` and `dump`, nested in arrays, optionals and
+dictionaries too. The member keeps its value: reading it, encoding it and
+comparing it are unchanged, and an empty or absent value prints as itself.
+
+A `FizzyError.validation` prints its 422 body as its size
+(`<64 bytes withheld>`), since a rejected write can echo a bearer value back;
+`error.body` still returns the text. So a hook that logs what it is handed
+logs no bearer value. A value you copy into a type of your own is yours to
+render.
+
 ## Request options
 
 Every generated operation, page sibling (`listPage` and friends) and
@@ -200,14 +217,20 @@ an existing `Transport` keeps compiling and ignores the values.
 - Neither headers nor `configure` cross an origin: `URLSessionTransport`
   never follows a redirect off the API origin, and the SDK refuses one a custom
   transport hands back.
+- `URLSessionTransport` follows only a read's redirect (GET or HEAD). A
+  write's redirect (POST, PUT, PATCH, DELETE) is never followed, on the API
+  origin either: a 307 or 308 would resend the write to a resource you never
+  named, and a 301, 302 or 303 would turn it into a GET whose answer reads as
+  the write's. The 3xx is the answer, `FizzyError.api` with its status and
+  request id, sent once and not retried. A redirect off the origin, or to a
+  URL carrying a user or password, is still `FizzyError.usage` for every
+  method.
 - A same-origin redirect `URLSessionTransport` follows is sent like the first
   request: from the SDK's request, with your headers, then `configure` over
   the hop's own URL, so a header `configure` signs or derives from the URL is
-  the hop's. The hop carries the SDK's body (a 303's GET goes without it),
-  so a `configure` that rewrites the body rewrites it once per hop. A
-  `configure` that changes a request's or a hop's origin or method, or puts
-  a user or password in its URL, stops the call with `FizzyError.usage`,
-  nothing more sent. A custom `Transport` that
+  the hop's. A `configure` that changes a request's or a hop's origin or
+  method, or puts a user or password in its URL, stops the call with
+  `FizzyError.usage`, nothing more sent. A custom `Transport` that
   follows redirects itself gets none of this: it is handed the first request
   only.
 
@@ -477,9 +500,13 @@ let client = try FizzyClient(executor: AppExecutor(), userAgent: "my-app/1.0")
   credential is fetched or anything is sent. Loopback (localhost, 127.0.0.1,
   ::1) is the exception, on any port, so the conformance suite below can run
   against an executor configured for the real API; a `developmentHTTPHosts`
-  host gets no such waiver, only the HTTPS exemption on the base origin. A same-origin redirect
-  its `URLSessionTransport` follows is rebuilt per hop as on a client with no
-  executor, with the request's whole header set and then `configure`. Its ETag cache, like
+  host gets no such waiver, only the HTTPS exemption on the base origin. A
+  loopback request's redirect may stay only on that same loopback origin; a
+  redirect to another port, or from the API origin to loopback, is still
+  refused. A same-origin redirect of a read its `URLSessionTransport` follows
+  is rebuilt per hop as on a client with no executor, with the request's whole
+  header set and then `configure`; a write's redirect comes back as the
+  response, unfollowed. Its ETag cache, like
   a client's, keys each entry by the URL and every credential the SDK sees on
   the request when it builds it (`Authorization`, `Cookie` and any other header
   the client's auth strategy set, each by name and value; a credential a layer
@@ -521,8 +548,31 @@ let report = await ExecutorConformance.run(AppExecutor())
 ```
 
 Its cases: sends-as-given, statuses-pass-through, non-idempotent-once,
-cache-miss, revalidation, streaming-body, cancellation and
-errors-pass-through. Revalidation reads one board twice through a client
+write-redirect-not-followed, cache-miss, revalidation, error-keeps-stored,
+redirected-read-whole, streaming-body, cancellation and errors-pass-through.
+No case has a time limit but cancellation's own, so a read-retry policy of
+your own (resending an idempotent read's 5xx after a backoff) only makes the
+run slower; it changes no verdict.
+
+- write-redirect-not-followed sends a PUT answered 302 and a POST answered
+  307, both pointing on the same origin, then a board update through a
+  client answered 302. The executor must return the 3xx (or throw the SDK's
+  `api` error carrying it) and send nothing to the Location. A URLSession
+  delegate that follows same-origin redirects follows writes too unless it
+  checks the method: return `nil` from `willPerformHTTPRedirection` unless
+  `task.originalRequest?.httpMethod` is GET or HEAD.
+- error-keeps-stored reads a board under `.networkOnly`, then under
+  `.cacheOnly`, then answers the same read 503 and then 500. Each 5xx must
+  surface as `api` and leave the stored copy alone: an executor whose
+  cache-only read hit before the 5xx must hit after it, with the bytes the
+  server sent. One that stores nothing must miss before and after.
+- redirected-read-whole executes a board read three times, answered with a
+  same-origin 302 that is fresh for an hour, has no body, and points at a
+  URL with a query. Each answer must be that 302 or the target's 200 with
+  the target's body. An executor that keeps a redirect's empty body as a 2xx
+  under the read's URL fails it.
+
+Revalidation reads one board twice through a client
 (an executor that sends `If-None-Match` must answer the 304 from its own
 stored 200, since a raw 304 reaches the caller as an `api` error), then
 executes a second board twice directly: a response carrying `notModified`

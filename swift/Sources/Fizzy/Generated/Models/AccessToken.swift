@@ -44,3 +44,18 @@ public struct AccessToken: Codable, Sendable {
         try container.encodeIfPresent(self.token, forKey: "token")
     }
 }
+
+extension AccessToken: CustomDebugStringConvertible, CustomReflectable {
+    /// Every redacted member as [REDACTED] (basecamp-sdk SPEC.md §9).
+    public var customMirror: Mirror {
+        Mirror(self, children: [
+            "createdAt": createdAt as Any,
+            "description": description as Any,
+            "id": id as Any,
+            "permission": permission as Any,
+            "token": SensitiveRendering.child(token),
+        ], displayStyle: .struct)
+    }
+
+    public var debugDescription: String { SensitiveRendering.describe("AccessToken", customMirror) }
+}

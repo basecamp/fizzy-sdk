@@ -117,7 +117,13 @@ struct ExecutorTests {
         struct Stripping: RequestExecutor {
             let inner = DefaultExecutor(accessToken: "token", userAgent: "fizzy-executor-conformance/1")
             func execute(_ request: ExecutorRequest) async throws -> ExecutorResponse {
-                guard request.header("Cache-Control") != nil else { return try await inner.execute(request) }
+                // Only a cache-only read (basecamp-sdk's StripsOnlyIfCached): a
+                // .networkOnly read's Cache-Control goes through, so
+                // error-keeps-stored's reads reach the server.
+                guard request.header("Cache-Control")?.contains("only-if-cached") == true
+                        || request.requestOptions[CachePolicy.Key.self] == .cacheOnly else {
+                    return try await inner.execute(request)
+                }
                 let stripped = request.headers.filter { $0.key.caseInsensitiveCompare("Cache-Control") != .orderedSame }
                 _ = try await inner.execute(ExecutorRequest(
                     operation: request.operation, method: request.method, url: request.url,
