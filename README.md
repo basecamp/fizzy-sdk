@@ -775,8 +775,10 @@ It is basecamp-sdk's two-hop download (its SPEC §14), on Fizzy's Active Storage
   relative and names its account: `/123/rails/active_storage/blobs/redirect/…`) is resolved
   against the base URL. An absolute `http` or `https` URL has its origin replaced by the
   base URL's, keeping its path and query. Anything else is a usage error before any
-  request. The URL names the account; none is added. `filename` is the URL's last path
-  segment, percent-decoded, or `download`. A user's `avatar_url` is not a download URL:
+  request. The URL names the account; none is added. `filename` is the last non-empty segment
+  of the URL's path, percent-decoded once, or `download` when there is none or it would
+  name a directory (empty, `.`, `..`, or holding `/` or `\` once decoded). It is still the
+  server's text: make it safe for your file system before writing to it. A user's `avatar_url` is not a download URL:
   an uploaded avatar redirects to a resized variant, which redirects again, and hop 2 follows
   no redirect.
 - **Hop 1 is the API.** An authenticated `GET` with the client's credentials and

@@ -471,6 +471,11 @@ describe("uploads.download", () => {
       ["https://x/y/", "y"],
       ["/1/export.zip", "export.zip"],
       ["/1/bad%zzname", "bad%zzname"],
+      ["/1/s/%2e%2e%2fetc%2fpasswd", "download"],
+      ["/1/s/a%5Cb", "download"],
+      // WHATWG URL parsing removes a ".." segment before the request is sent,
+      // so "/1/s/.." requests (and names) "/1/".
+      ["/1/s/..", "1"],
     ] as const) {
       expect(filenameFromURL(downloadURL(raw, origin)), raw).toBe(want);
     }

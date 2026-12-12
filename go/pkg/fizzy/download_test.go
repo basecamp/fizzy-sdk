@@ -516,9 +516,13 @@ func wait(r *http.Request, release <-chan struct{}) {
 func TestDownloadFilename(t *testing.T) {
 	for raw, want := range map[string]string{
 		"/1/rails/active_storage/blobs/redirect/s/a%20b.png?disposition=attachment": "a b.png",
-		"/":             "download",
-		"https://x/y/":  "y",
-		"/1/export.zip": "export.zip",
+		"/":                                "download",
+		"https://x/y/":                     "y",
+		"/1/export.zip":                    "export.zip",
+		"/1/blobs/s/%2e%2e%2fetc%2fpasswd": "download",
+		"/1/blobs/s/..":                    "download",
+		"/1/blobs/s/a%5Cb":                 "download",
+		"/1/blobs/s/100%25":                "100%",
 	} {
 		if got := filenameFromURL(raw); got != want {
 			t.Errorf("%q: %q, want %q", raw, got, want)

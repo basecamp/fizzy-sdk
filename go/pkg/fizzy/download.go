@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
-	"path"
 	"strings"
 	"sync"
 	"time"
@@ -498,19 +497,21 @@ func (b *signedBody) Close() error {
 	return err
 }
 
-// filenameFromURL is the last segment of rawURL's path, percent-decoded, or
-// "download" when it has none.
+// filenameFromURL is the last non-empty segment of rawURL's path as sent, percent-decoded
+// once, or "download" when there is none or it would name a directory: empty,
+// ".", "..", or holding a slash or backslash once decoded.
 func filenameFromURL(rawURL string) string {
 	u, err := url.Parse(rawURL)
 	if err != nil {
 		return "download"
 	}
-	base := path.Base(u.Path)
-	if base == "" || base == "." || base == "/" {
+	escaped := strings.TrimRight(u.EscapedPath(), "/")
+	name := escaped[strings.LastIndex(escaped, "/")+1:]
+	if unescaped, err := url.PathUnescape(name); err == nil {
+		name = unescaped
+	}
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\") {
 		return "download"
 	}
-	if unescaped, err := url.PathUnescape(base); err == nil {
-		return unescaped
-	}
-	return base
+	return name
 }

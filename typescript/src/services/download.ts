@@ -203,16 +203,21 @@ export function downloadURL(rawUrl: string, apiOrigin: string): URL {
   return rewritten;
 }
 
-/** The last segment of `url`'s path, percent-decoded, or "download" when it has none. */
+/**
+ * The last non-empty segment of `url`'s path as sent, percent-decoded once, or "download" when
+ * there is none or it would name a directory: empty, ".", "..", or holding a slash or
+ * backslash once decoded.
+ */
 export function filenameFromURL(url: URL): string {
-  const segments = url.pathname.split("/").filter((segment) => segment !== "");
-  const last = segments[segments.length - 1];
-  if (last === undefined || last === "." || last === "..") return "download";
+  const path = url.pathname.replace(/\/+$/, "");
+  const segment = path.slice(path.lastIndexOf("/") + 1);
+  let name = segment;
   try {
-    return decodeURIComponent(last);
+    name = decodeURIComponent(segment);
   } catch {
-    return last;
+    name = segment;
   }
+  return name === "" || name === "." || name === ".." || /[\\/]/.test(name) ? "download" : name;
 }
 
 /** Hop 1's answer, and the release of its bound: called once the answer has been dealt with. */

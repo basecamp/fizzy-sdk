@@ -65,7 +65,7 @@ if err != nil {
 	return err
 }
 defer result.Body.Close()
-out, err := os.Create(result.Filename)
+out, err := os.Create(filepath.Join(downloadsDir, result.Filename)) // Filename names no directory
 if err != nil {
 	return err
 }

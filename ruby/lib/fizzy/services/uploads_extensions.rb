@@ -439,14 +439,23 @@ module Fizzy
         "#{Security.origin(http.base_url)}#{uri.path.empty? ? "/" : uri.path}#{query}"
       end
 
-      # The last segment of the URL's percent-decoded path, as Go takes it
-      # (path.Base of the decoded path), so it never holds a slash; or
-      # "download" when there is none, or it is "." or "..".
+      # The last non-empty segment of the URL's path as sent, percent-decoded once, or
+      # "download" when there is none or it would name a directory: empty, ".",
+      # "..", or holding a slash or backslash once decoded.
       def download_filename(target)
-        name = URI.decode_uri_component(URI.parse(target).path).split("/").reject(&:empty?).last
-        name.nil? || name == "." || name == ".." ? "download" : name
-      rescue URI::InvalidURIError, ArgumentError
+        segment = URI.parse(target).path.to_s.split("/").reject(&:empty?).last.to_s
+        name = decoded_segment(segment)
+        name.empty? || name == "." || name == ".." || name.match?(%r{[/\\]}) ? "download" : name
+      rescue URI::InvalidURIError
         "download"
+      end
+
+      # segment percent-decoded, or as it is when it doesn't decode to UTF-8.
+      def decoded_segment(segment)
+        decoded = URI.decode_uri_component(segment)
+        decoded.valid_encoding? ? decoded : segment
+      rescue ArgumentError
+        segment
       end
 
       # The answer's Content-Length, nil when it names none or is content-

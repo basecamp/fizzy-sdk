@@ -609,7 +609,9 @@ class UploadsDownloadTest < Minitest::Test
       "https://fizzy.example/a/b/" => "b",
       "https://fizzy.example/" => "download",
       "https://fizzy.example/a/.." => "download",
-      "https://fizzy.example/a/..%2F..%2Fetc%2Fpasswd" => "passwd",
+      "https://fizzy.example/a/..%2F..%2Fetc%2Fpasswd" => "download",
+      "https://fizzy.example/a/%2e%2e" => "download",
+      "https://fizzy.example/a/a%5Cb" => "download",
       "https://fizzy.example/1/rails/active_storage/blobs/redirect/s/a%20b.png?disposition=attachment" => "a b.png",
       "https://x/y/" => "y",
       "https://fizzy.example/1/export.zip" => "export.zip"
