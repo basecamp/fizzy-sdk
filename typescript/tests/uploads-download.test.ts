@@ -367,6 +367,15 @@ describe("uploads.download", () => {
     expect(performance.now() - started).toBeLessThan(2000);
   });
 
+  it("resends hop 1 under the default executor when it fails to send", async () => {
+    const storage = await serve(file200("FILE", "text/plain"));
+    const api = await serve((req) => req.socket.destroy(), redirectTo(`${storage.origin}/k`));
+    const sdk = defaultExecutor({ accessToken: "test-token", baseUrl: api.origin });
+    const result = await uploads(api, { executor: sdk }).download(BLOB_PATH);
+    expect(await text(result)).toBe("FILE");
+    expect(api.seen).toHaveLength(2);
+  });
+
   it("takes hop 1's listener off the caller's signal once a direct 2xx's body ends", async () => {
     const api = await serve(file200("one", "text/plain"), file200("two", "text/plain"));
     const controller = new AbortController();

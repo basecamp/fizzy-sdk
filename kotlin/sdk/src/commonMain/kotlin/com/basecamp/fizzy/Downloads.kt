@@ -202,7 +202,8 @@ private fun stallError(watchdog: StallWatchdog, phase: StoragePhase, origin: Str
 
 /**
  * Downloads the file behind [url], a URL Fizzy serves behind the client's
- * credential (an attachment's or an avatar's): a path starting with a single
+ * credential (an attachment's or an export's; not a user's avatarUrl, which
+ * redirects twice): a path starting with a single
  * `/`, resolved against the client's base URL, or an absolute http(s) URL,
  * whose origin is replaced by the base URL's (its path and query kept, any
  * fragment dropped). The credential never goes anywhere but the API's origin.

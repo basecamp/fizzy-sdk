@@ -211,7 +211,7 @@ export function downloadURL(rawUrl: string, apiOrigin: string): URL {
 export function filenameFromURL(url: URL): string {
   const path = url.pathname.replace(/\/+$/, "");
   const segment = path.slice(path.lastIndexOf("/") + 1);
-  let name = segment;
+  let name: string;
   try {
     name = decodeURIComponent(segment);
   } catch {

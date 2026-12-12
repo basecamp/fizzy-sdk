@@ -264,7 +264,6 @@ class UploadsDownloadTest < Minitest::Test
   end
 
   def test_a_same_origin_disk_redirect_carries_no_credentials
-    api = nil
     api = listen do |s, target, _|
       target.start_with?("/rails/") ? respond(s, 200, PDF) : redirect(s, SIGNED)
     end
@@ -566,6 +565,15 @@ class UploadsDownloadTest < Minitest::Test
       assert_raises(Timeout::Error) { Timeout.timeout(0.2) { file.body.read(1) } }
       release << true
       assert_equal "cd", file.body.read, "the cut read's chunk is the next read's"
+    end
+  end
+
+  def test_readpartial_takes_zero_and_refuses_a_negative_length
+    api = listen { |s, _, _| respond(s, 200, PDF) }
+    client(api.origin).uploads.download("/999/f/a.pdf") do |file|
+      assert_equal "".b, file.body.readpartial(0)
+      assert_raises(ArgumentError) { file.body.readpartial(-1) }
+      assert_equal PDF, file.body.read, "neither consumed a byte"
     end
   end
 

@@ -81,10 +81,16 @@ module Fizzy
     # @raise [EOFError] at the end
     def readpartial(maxlen, outbuf = nil)
       check_open
-      fill if @buffer.empty? && !@eof
-      raise EOFError, "end of file reached" if @buffer.empty?
+      raise ArgumentError, "negative length #{maxlen} given" if maxlen.negative?
 
-      data = take(maxlen)
+      data = if maxlen.zero?
+        +"".b
+      else
+        fill if @buffer.empty? && !@eof
+        raise EOFError, "end of file reached" if @buffer.empty?
+
+        take(maxlen)
+      end
       outbuf ? outbuf.replace(data) : data
     end
 

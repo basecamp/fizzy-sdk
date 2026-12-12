@@ -21,7 +21,7 @@ import { directive, policyOf } from "./cache/cache-policy.js";
 import { fetchOnOrigin } from "./redirect.js";
 import { assertCredentialBaseUrl, isLocalhost, normalizeDevelopmentHttpHosts } from "./security.js";
 import { applyConfigure, bindRequestOptions, eitherAborts, requestOptionsFor, type RequestOptions } from "./request-options.js";
-import { metadata, retryConfigFor, retryDelay, sleepUnlessAborted, type RetryConfig } from "./retry.js";
+import { calculateBackoffDelay, metadata, retryConfigFor, retryDelay, sleepUnlessAborted, type RetryConfig } from "./retry.js";
 
 /**
  * Where a body's bytes come from: bytes, a `Blob` (or `File`), or a function
@@ -565,7 +565,18 @@ export function defaultExecutor(options: DefaultExecutorOptions = {}): RequestEx
 
     try {
       for (let tries = 0; ; tries++) {
-        const response = await attempt();
+        let response: Response;
+        try {
+          response = await attempt();
+        } catch (error) {
+          // A download's hop 1 is resent on a failure to send, as on the
+          // client's own stack; never past a cancel, the deadline, the app's
+          // own throw, or the SDK's final refusal.
+          const final = !downloadHop || error instanceof AppThrow || signal.aborted || tries >= maxAttempts - 1;
+          if (final || (error instanceof FizzyError && !error.retryable)) throw error;
+          await sleepUnlessAborted(calculateBackoffDelay(declared, tries), signal);
+          continue;
+        }
         if (
           !declared.retryOn.includes(response.status) ||
           isOnlyIfCachedMiss(response) ||

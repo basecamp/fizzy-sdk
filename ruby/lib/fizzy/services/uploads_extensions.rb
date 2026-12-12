@@ -156,8 +156,8 @@ module Fizzy
       end
 
       # Downloads a file Fizzy serves behind an authenticated URL (README
-      # "Downloads"): a rich-text attachment's +download_url+, a user's
-      # +avatar_url+, and the like, as a path ("/1234/...") or an absolute
+      # "Downloads"): a rich-text attachment's +url+ or an export's
+      # +download_url+, as a path ("/1234/...") or an absolute
       # URL. An absolute http(s) URL is sent to the client's own base URL, its
       # path and query kept (its origin replaced, its fragment dropped), so
       # the credential never leaves the API origin. Anything else (empty, a
