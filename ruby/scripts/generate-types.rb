@@ -250,9 +250,49 @@ class TypeGenerator
     lines << "  def to_json(*args)"
     lines << "    to_wire.to_json(*args)"
     lines << "  end"
+    lines.concat(redacted_rendering(fields)) if fields.any? { |f| bearer_member?(f[:schema]) }
     lines << "end"
 
     lines
+  end
+
+  # Whether a member is a bearer member: its x-fizzy-sensitive carries
+  # bearer: true. Every SDK renders exactly that set as [REDACTED]
+  # (basecamp-sdk SPEC.md §9 "Bearer Members Render Redacted"), keyed on the
+  # spec, never on a hand list.
+  def bearer_member?(schema)
+    sensitive = schema && schema["x-fizzy-sensitive"]
+    sensitive.is_a?(Hash) && sensitive["bearer"] == true
+  end
+
+  # inspect (and so p, irb and string interpolation of the value, through
+  # to_s) and pretty_print (pp) for a type with a bearer member: each bearer
+  # member as [REDACTED], a nil or empty one as itself, every other member as
+  # Data shows it. Data defines its own to_s and pretty_print, so both are
+  # replaced too. The value, to_h, to_wire, to_json and equality are
+  # unchanged.
+  def redacted_rendering(fields)
+    parts = fields.map do |f|
+      n = f[:name]
+      if bearer_member?(f[:schema])
+        "#{n}=" + '#{' + n + ".nil? || " + n + '.to_s.empty? ? ' + n + '.inspect : "[REDACTED]"}'
+      else
+        "#{n}=" + '#{' + n + ".inspect}"
+      end
+    end
+    [
+      "",
+      "  # Every bearer member (x-fizzy-sensitive bearer: true) as [REDACTED];",
+      "  # a nil or empty one as itself. The value and the wire are unchanged.",
+      "  def inspect",
+      '    "#<data #{self.class.name} ' + parts.join(", ") + '>"',
+      "  end",
+      "  alias_method :to_s, :inspect",
+      "",
+      "  def pretty_print(pp)",
+      "    pp.text(inspect)",
+      "  end"
+    ]
   end
 
   # How from_json reads one member. An open-enum member, and an array of them,
