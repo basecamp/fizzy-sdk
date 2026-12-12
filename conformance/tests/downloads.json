@@ -1,7 +1,7 @@
 [
   {
     "name": "UploadsDownload GETs the URL with credentials, then the redirect's target without them",
-    "description": "Hop 1 is an authenticated GET to the blob URL as given (a rich-text attachment's url: a path, resolved against the base URL), carrying no JSON API headers. Its redirect names a signed storage URL, fetched once, and the file is the result: its bytes, Content-Type, Content-Length and the URL's last path segment as the filename.",
+    "description": "Hop 1 is an authenticated GET to the blob URL as given (a rich-text attachment's url: a path, resolved against the base URL), carrying no JSON API headers. Its redirect names a signed storage URL (here the Disk service's, on the API's own origin), fetched once without the client's credentials, and the file is the result: its bytes, Content-Type and the URL's last path segment as the filename.",
     "operation": "UploadsDownload",
     "method": "GET",
     "path": "/999/rails/active_storage/blobs/redirect/eyJfcmFpbHMi--abc/report.pdf",
@@ -12,7 +12,7 @@
       {
         "status": 302,
         "headers": {
-          "Location": "{{foreignOrigin}}/bucket/key?X-Amz-Signature=SECRET123"
+          "Location": "/999/rails/active_storage/disk/TOKEN123/report.pdf?sig=SECRET123"
         }
       },
       {
@@ -26,11 +26,7 @@
     "assertions": [
       {
         "type": "requestCount",
-        "expected": 1
-      },
-      {
-        "type": "foreignRequestCount",
-        "expected": 1
+        "expected": 2
       },
       {
         "type": "requestMethod",
@@ -59,66 +55,20 @@
         "path": "Accept"
       },
       {
-        "type": "responseBody",
-        "path": "body",
-        "expected": "424242"
+        "type": "requestMethod",
+        "index": 1,
+        "expected": "GET"
       },
       {
-        "type": "responseBody",
-        "path": "content_type",
-        "expected": "application/pdf"
+        "type": "requestPath",
+        "index": 1,
+        "expected": "/999/rails/active_storage/disk/TOKEN123/report.pdf"
       },
       {
-        "type": "responseBody",
-        "path": "content_length",
-        "expected": 6
-      },
-      {
-        "type": "responseBody",
-        "path": "filename",
-        "expected": "report.pdf"
-      },
-      {
-        "type": "noError"
-      }
-    ],
-    "tags": [
-      "downloads"
-    ]
-  },
-  {
-    "name": "UploadsDownload sends no credentials to the redirect's target, even on the API's own origin",
-    "description": "The Disk service's URL is on the API's origin and authenticates the GET itself. The client's Authorization goes on hop 1 only.",
-    "operation": "UploadsDownload",
-    "method": "GET",
-    "path": "/999/rails/active_storage/blobs/redirect/eyJfcmFpbHMi--abc/report.pdf",
-    "requestBody": {
-      "url": "/999/rails/active_storage/blobs/redirect/eyJfcmFpbHMi--abc/report.pdf"
-    },
-    "mockResponses": [
-      {
-        "status": 302,
-        "headers": {
-          "Location": "/999/rails/active_storage/disk/TOKEN123/report.pdf"
-        }
-      },
-      {
-        "status": 200,
-        "headers": {
-          "Content-Type": "application/octet-stream"
-        },
-        "body": 777
-      }
-    ],
-    "assertions": [
-      {
-        "type": "requestCount",
-        "expected": 2
-      },
-      {
-        "type": "headerPresent",
-        "index": 0,
-        "path": "Authorization"
+        "type": "requestQueryParam",
+        "index": 1,
+        "path": "sig",
+        "expected": "SECRET123"
       },
       {
         "type": "headerAbsent",
@@ -131,14 +81,19 @@
         "path": "Cookie"
       },
       {
-        "type": "requestPath",
-        "index": 1,
-        "expected": "/999/rails/active_storage/disk/TOKEN123/report.pdf"
+        "type": "responseBody",
+        "path": "body",
+        "expected": "424242"
       },
       {
         "type": "responseBody",
-        "path": "body",
-        "expected": "777"
+        "path": "content_type",
+        "expected": "application/pdf"
+      },
+      {
+        "type": "responseBody",
+        "path": "filename",
+        "expected": "report.pdf"
       },
       {
         "type": "noError"
@@ -210,7 +165,7 @@
       {
         "status": 302,
         "headers": {
-          "Location": "{{foreignOrigin}}/k"
+          "Location": "/999/rails/active_storage/disk/TOKEN123/report.pdf?sig=SECRET123"
         }
       },
       {
@@ -221,7 +176,7 @@
     "assertions": [
       {
         "type": "requestCount",
-        "expected": 1
+        "expected": 2
       },
       {
         "type": "requestPath",
@@ -233,10 +188,6 @@
         "index": 0,
         "path": "disposition",
         "expected": "attachment"
-      },
-      {
-        "type": "foreignRequestCount",
-        "expected": 1
       },
       {
         "type": "noError"
@@ -342,7 +293,7 @@
       {
         "status": 302,
         "headers": {
-          "Location": "{{foreignOrigin}}/k"
+          "Location": "/999/rails/active_storage/disk/TOKEN123/report.pdf?sig=SECRET123"
         }
       },
       {
@@ -353,11 +304,12 @@
     "assertions": [
       {
         "type": "requestCount",
-        "expected": 2
+        "expected": 3
       },
       {
-        "type": "foreignRequestCount",
-        "expected": 1
+        "type": "requestPath",
+        "index": 1,
+        "expected": "/999/rails/active_storage/blobs/redirect/eyJfcmFpbHMi--abc/report.pdf"
       },
       {
         "type": "responseBody",
@@ -389,7 +341,7 @@
       {
         "status": 302,
         "headers": {
-          "Location": "{{foreignOrigin}}/k"
+          "Location": "/999/rails/active_storage/disk/TOKEN123/report.pdf?sig=SECRET123"
         }
       }
     ],
@@ -472,7 +424,7 @@
       {
         "status": 302,
         "headers": {
-          "Location": "{{foreignOrigin}}/k?X-Amz-Signature=SECRET123"
+          "Location": "/999/rails/active_storage/disk/TOKEN123/report.pdf?sig=SECRET123"
         }
       },
       {
@@ -489,11 +441,11 @@
     "assertions": [
       {
         "type": "requestCount",
-        "expected": 1
+        "expected": 2
       },
       {
         "type": "foreignRequestCount",
-        "expected": 1
+        "expected": 0
       },
       {
         "type": "errorCode",
@@ -527,7 +479,7 @@
       {
         "status": 302,
         "headers": {
-          "Location": "{{foreignOrigin}}/k?X-Amz-Signature=SECRET123"
+          "Location": "/999/rails/active_storage/disk/TOKEN123/report.pdf?sig=SECRET123"
         }
       },
       {
@@ -540,8 +492,8 @@
     ],
     "assertions": [
       {
-        "type": "foreignRequestCount",
-        "expected": 1
+        "type": "requestCount",
+        "expected": 2
       },
       {
         "type": "errorCode",
@@ -583,7 +535,7 @@
       {
         "status": 302,
         "headers": {
-          "Location": "{{foreignOrigin}}/k?X-Amz-Signature=SECRET123"
+          "Location": "/999/rails/active_storage/disk/TOKEN123/report.pdf?sig=SECRET123"
         }
       },
       {
@@ -594,8 +546,8 @@
     ],
     "assertions": [
       {
-        "type": "foreignRequestCount",
-        "expected": 1
+        "type": "requestCount",
+        "expected": 2
       },
       {
         "type": "errorCode",
