@@ -79,11 +79,49 @@ describe("runExecutorConformance", () => {
       const rejecting: RequestExecutor = async (r) => {
         const response = await followsRedirectsOnce(r);
         if (r.method !== "GET" && response.status >= 300 && response.status <= 399) {
-          throw new FizzyError("api_error", "not followed", { httpStatus: response.status });
+          throw new FizzyError("api_error", "not followed", {
+            httpStatus: response.status,
+            requestId: response.headers.get("X-Request-Id") ?? undefined,
+          });
         }
         return response;
       };
       expect((await runExecutorConformance(rejecting, { only: ["write-redirect-not-followed"] })).failed).toEqual([]);
+    });
+
+    it("an executor that returns a write's 3xx without its X-Request-Id fails, direct and through the client", async () => {
+      const stripping: RequestExecutor = async (r) => {
+        const response = await followsRedirectsOnce(r);
+        if (r.method === "GET" || response.status < 300 || response.status > 399) return response;
+        const headers = new Headers(response.headers);
+        headers.delete("X-Request-Id");
+        await response.arrayBuffer();
+        return new Response(null, { status: response.status, headers });
+      };
+      const report = await runExecutorConformance(stripping, { only: ["write-redirect-not-followed"] });
+      expect(report.failed).toEqual(["write-redirect-not-followed"]);
+      expect(report.cases[0]?.detail).toBe([
+        "PUT answered 302: the returned 302 carries X-Request-Id none, not the server's req-302",
+        "POST answered 307: the returned 307 carries X-Request-Id none, not the server's req-307",
+        "client: the api_error 302 carries request id none, not the server's req-302",
+      ].join("\n"));
+    });
+
+    it("an executor that rejects a write's redirect with api_error but no request id fails", async () => {
+      const rejecting: RequestExecutor = async (r) => {
+        const response = await followsRedirectsOnce(r);
+        if (r.method !== "GET" && response.status >= 300 && response.status <= 399) {
+          throw new FizzyError("api_error", "not followed", { httpStatus: response.status });
+        }
+        return response;
+      };
+      const report = await runExecutorConformance(rejecting, { only: ["write-redirect-not-followed"] });
+      expect(report.failed).toEqual(["write-redirect-not-followed"]);
+      expect(report.cases[0]?.detail).toBe([
+        "PUT answered 302: the api_error carries request id none, not the server's req-302",
+        "POST answered 307: the api_error carries request id none, not the server's req-307",
+        "client: the api_error 302 carries request id none, not the server's req-302",
+      ].join("\n"));
     });
 
     it("an executor that returns a write's 3xx unfollowed passes", async () => {

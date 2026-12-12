@@ -475,7 +475,9 @@ const CASES: Record<ExecutorConformanceCaseName, CaseFn> = {
    * (basecamp-sdk SPEC §13 "Request Executor" rule 4, "Redirect Handling"): a
    * followed write is a different write (a PATCH resent to another board) or
    * a bodiless GET whose 200 reads as the write's success. Any request at the
-   * Location counts, whatever its method.
+   * Location counts, whatever its method. The 3xx (or the api_error) keeps
+   * the server's X-Request-Id, and the client's api_error carries it as its
+   * request id.
    */
   async "write-redirect-not-followed"(executor, loopback) {
     const clientPath = `/${WRITE_REDIRECT_ACCOUNT}/boards/${WRITE_REDIRECT_ACCOUNT}`;
@@ -516,6 +518,8 @@ const CASES: Record<ExecutorConformanceCaseName, CaseFn> = {
         await response.arrayBuffer().catch(() => undefined);
         if (response.status !== status) {
           failures.push(`${method} answered ${status}: executor returned ${response.status}, not the ${status}`);
+        } else if (response.headers.get("X-Request-Id") !== `req-${status}`) {
+          failures.push(`${method} answered ${status}: the returned ${status} carries X-Request-Id ${response.headers.get("X-Request-Id") ?? "none"}, not the server's req-${status}`);
         }
       } catch (error) {
         // The SDK's own verdict on an unfollowed write redirect (defaultExecutor
@@ -523,6 +527,8 @@ const CASES: Record<ExecutorConformanceCaseName, CaseFn> = {
         // redirect), which a client surfaces as it is. Any other throw fails.
         if (!(error instanceof FizzyError && error.code === "api_error" && error.httpStatus === status)) {
           failures.push(`${method} answered ${status}: executor threw ${describe(error)} instead of returning the ${status}`);
+        } else if (error.requestId !== `req-${status}`) {
+          failures.push(`${method} answered ${status}: the api_error carries request id ${error.requestId ?? "none"}, not the server's req-${status}`);
         }
       }
       const sent = countAt(loopback, path);
@@ -547,6 +553,8 @@ const CASES: Record<ExecutorConformanceCaseName, CaseFn> = {
         failures.push(`client: a board update answered 302 threw ${describe(error)}, not api_error 302`);
       } else if (error.code !== "api_error" || error.httpStatus !== 302) {
         failures.push(`client: a board update answered 302 surfaced as ${surfaced(error)}, not api_error 302`);
+      } else if (error.requestId !== "req-302") {
+        failures.push(`client: the api_error 302 carries request id ${error.requestId ?? "none"}, not the server's req-302`);
       }
     }
     if (executes !== 1) failures.push(`client: ${executes} executes for one update, not 1`);
