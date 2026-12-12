@@ -947,6 +947,10 @@ func TestSecurityUnderTheDefaultExecutor(t *testing.T) {
 		"RedirectOffTheOriginAtTheHopLimitIsAUsageError":    TestRedirectOffTheOriginAtTheHopLimitIsAUsageError,
 		"RedirectDownToHTTPIsRefused":                       TestRedirectDownToHTTPIsRefused,
 		"RedirectToAnUnparsableLocationIsRefusedWithoutIt":  TestRedirectToAnUnparsableLocationIsRefusedWithoutIt,
+		"RedirectOfAWriteIsNeverFollowed":                   TestRedirectOfAWriteIsNeverFollowed,
+		"RedirectOfAReadIsStillFollowed":                    TestRedirectOfAReadIsStillFollowed,
+		"RedirectFromTheBaseOriginToLoopbackIsRefused":      TestRedirectFromTheBaseOriginToLoopbackIsRefused,
+		"RedirectOfAWriteKeepsTheUsageRefusalsFirst":        TestRedirectOfAWriteKeepsTheUsageRefusalsFirst,
 		"CallerAbsoluteURLRendersNoSignedURL":               TestCallerAbsoluteURLRendersNoSignedURL,
 		"CallerInsecureURLRendersNoSignedURL":               TestCallerInsecureURLRendersNoSignedURL,
 	} {
@@ -1267,9 +1271,9 @@ func (describingAuth) Authenticate(_ context.Context, req *http.Request) error {
 }
 
 // The executor request's Accept, User-Agent and Content-Type win over the
-// auth strategy's on every send, a retry and a 303 hop included, while the
-// credentials stay the strategy's; a 303 that turns a POST into a GET keeps
-// its Content-Type dropped.
+// auth strategy's on every send, a retry and a redirect hop included, while
+// the credentials stay the strategy's. The hop is a read's: a write's
+// redirect is never followed (TestRedirectOfAWriteIsNeverFollowed).
 func TestDefaultExecutor_RequestsDescriptiveHeadersWinOverTheAuthStrategys(t *testing.T) {
 	type send struct {
 		method, path                          string
@@ -1281,13 +1285,14 @@ func TestDefaultExecutor_RequestsDescriptiveHeadersWinOverTheAuthStrategys(t *te
 		want []send
 	}{
 		{
-			name: "POST answered 303, then GET",
+			name: "GET answered 302, then its Location",
 			call: func(c *Client) error {
-				_, err := c.Post(context.Background(), "/999/boards.json", map[string]string{"name": "New"})
+				_, err := c.Get(context.Background(), "/999/boards/old")
 				return err
 			},
 			want: []send{
-				{"POST", "/999/boards.json", []string{"application/json"}, []string{"app/1.0"}, []string{"application/json"}, []string{"Bearer token"}, []string{"session_token=auth"}},
+				{"GET", "/999/boards/old", []string{"application/json"}, []string{"app/1.0"}, []string{"application/json"}, []string{"Bearer token"}, []string{"session_token=auth"}},
+				// net/http drops Content-Type on a 302's hop, which carries no body.
 				{"GET", "/999/boards/b1", []string{"application/json"}, []string{"app/1.0"}, nil, []string{"Bearer token"}, []string{"session_token=auth"}},
 			},
 		},
@@ -1314,8 +1319,8 @@ func TestDefaultExecutor_RequestsDescriptiveHeadersWinOverTheAuthStrategys(t *te
 				n := len(sent)
 				mu.Unlock()
 				switch {
-				case r.Method == http.MethodPost:
-					http.Redirect(w, r, "/999/boards/b1", http.StatusSeeOther)
+				case r.URL.Path == "/999/boards/old":
+					http.Redirect(w, r, "/999/boards/b1", http.StatusFound)
 				case r.Method == http.MethodPut && n == 1:
 					w.Header().Set("Retry-After", "0")
 					w.WriteHeader(http.StatusServiceUnavailable)

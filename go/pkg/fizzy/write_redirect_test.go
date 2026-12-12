@@ -1,0 +1,396 @@
+package fizzy
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// redirectStatuses are every status net/http follows: 301, 302 and 303 turn a
+// write into a GET, and 307 and 308 resend it with its body.
+var redirectStatuses = []int{
+	http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther,
+	http.StatusTemporaryRedirect, http.StatusPermanentRedirect,
+}
+
+// writeCall is one write through the raw client.
+type writeCall struct {
+	method string
+	do     func(*Client) (*Response, error)
+}
+
+var writeCalls = []writeCall{
+	{http.MethodPost, func(c *Client) (*Response, error) {
+		return c.Post(context.Background(), "/999/boards.json", map[string]string{"name": "x"})
+	}},
+	{http.MethodPatch, func(c *Client) (*Response, error) {
+		return c.Patch(context.Background(), "/999/boards/1.json", map[string]string{"name": "x"})
+	}},
+	{http.MethodPut, func(c *Client) (*Response, error) {
+		return c.Put(context.Background(), "/999/boards/1.json", map[string]string{"name": "x"})
+	}},
+	{http.MethodDelete, func(c *Client) (*Response, error) {
+		return c.Delete(context.Background(), "/999/boards/1.json")
+	}},
+}
+
+// writeRedirectAPI answers every request but one at its Location with status
+// and a same-origin Location, and records what it saw.
+type writeRedirectAPI struct {
+	srv  *httptest.Server
+	mu   sync.Mutex
+	seen []string
+}
+
+const redirectLanded = "/999/boards/2.json"
+
+func newWriteRedirectAPI(t *testing.T, status int) *writeRedirectAPI {
+	t.Helper()
+	a := &writeRedirectAPI{}
+	a.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		a.mu.Lock()
+		a.seen = append(a.seen, r.Method+" "+r.URL.Path)
+		a.mu.Unlock()
+		if r.URL.Path == redirectLanded {
+			// What a follower would get back: a success, so following is
+			// caught by the request count, never passed on a 200.
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"id":"2","name":"Elsewhere"}`)
+			return
+		}
+		w.Header().Set("Location", redirectLanded)
+		w.Header().Set("X-Request-Id", fmt.Sprintf("req-%d", status))
+		w.WriteHeader(status)
+	}))
+	t.Cleanup(a.srv.Close)
+	return a
+}
+
+func (a *writeRedirectAPI) requests() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return append([]string(nil), a.seen...)
+}
+
+// A same-origin redirect of a write is never followed, whatever its status:
+// the 3xx surfaces as an api_error carrying its status and request id, sent
+// once (PATCH, PUT and DELETE are retry-eligible, and are not retried), with
+// nothing sent to the Location (basecamp-sdk SPEC §13 "Redirect Handling",
+// conformance/tests/security.json).
+func TestRedirectOfAWriteIsNeverFollowed(t *testing.T) {
+	for _, status := range redirectStatuses {
+		for _, call := range writeCalls {
+			t.Run(fmt.Sprintf("%s %d", call.method, status), func(t *testing.T) {
+				api := newWriteRedirectAPI(t, status)
+				client := testNewClient(&Config{BaseURL: api.srv.URL}, &StaticTokenProvider{Token: "t"},
+					WithMaxRetries(3), WithBaseDelay(time.Millisecond), WithMaxJitter(time.Millisecond))
+				_, err := call.do(client)
+				var apiErr *Error
+				if !errors.As(err, &apiErr) || apiErr.Code != CodeAPI || apiErr.HTTPStatus != status {
+					t.Fatalf("err = %#v, want an api_error carrying %d", err, status)
+				}
+				if apiErr.Retryable {
+					t.Errorf("a write's %d is retryable, want not", status)
+				}
+				if want := fmt.Sprintf("req-%d", status); apiErr.RequestID != want {
+					t.Errorf("RequestID = %q, want the 3xx's %q", apiErr.RequestID, want)
+				}
+				if seen := api.requests(); len(seen) != 1 || !strings.HasPrefix(seen[0], call.method+" ") || strings.HasSuffix(seen[0], redirectLanded) {
+					t.Fatalf("requests = %q, want the write alone: its Location must never be requested", seen)
+				}
+			})
+		}
+	}
+}
+
+// A GET's and a HEAD's same-origin redirects are still followed.
+func TestRedirectOfAReadIsStillFollowed(t *testing.T) {
+	for _, status := range redirectStatuses {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			api := newWriteRedirectAPI(t, status)
+			client := testNewClient(&Config{BaseURL: api.srv.URL}, &StaticTokenProvider{Token: "t"})
+			resp, err := client.Get(context.Background(), "/999/boards/1.json")
+			if err != nil {
+				t.Fatalf("a read's same-origin %d should be followed: %v", status, err)
+			}
+			if string(resp.Data) != `{"id":"2","name":"Elsewhere"}` {
+				t.Fatalf("body %s, want the Location's", resp.Data)
+			}
+			if seen := api.requests(); len(seen) != 2 || seen[1] != "GET "+redirectLanded {
+				t.Fatalf("requests = %q, want the read and its hop", seen)
+			}
+		})
+	}
+	// HEAD has no raw-client method; the default executor sends one.
+	api := newWriteRedirectAPI(t, http.StatusFound)
+	d := NewDefaultExecutor(&Config{BaseURL: api.srv.URL}, &StaticTokenProvider{Token: "t"})
+	resp, err := d.Execute(context.Background(), &ExecutorRequest{Method: http.MethodHead, URL: mustParseURL(t, api.srv.URL+"/999/boards/1.json"), Header: http.Header{}, Idempotent: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || len(api.requests()) != 2 {
+		t.Fatalf("HEAD: status %d after %q, want the hop followed", resp.StatusCode, api.requests())
+	}
+}
+
+// The default executor returns a write's 3xx as the response, unretried,
+// whether it was handed the request directly or by a client on it.
+func TestDefaultExecutor_ReturnsAWritesRedirect(t *testing.T) {
+	for _, status := range redirectStatuses {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			api := newWriteRedirectAPI(t, status)
+			d := NewDefaultExecutor(&Config{BaseURL: api.srv.URL}, &StaticTokenProvider{Token: "t"},
+				WithBaseDelay(time.Millisecond), WithMaxJitter(time.Millisecond))
+			// PATCH is idempotent, under the retry policy a client sends
+			// with it: the write's redirect is its one answer.
+			resp, err := d.Execute(context.Background(), &ExecutorRequest{
+				Method: http.MethodPatch, URL: mustParseURL(t, api.srv.URL+"/999/boards/1.json"),
+				Header: http.Header{"Content-Type": {"application/json"}}, Body: BytesBody("application/json", []byte(`{"name":"x"}`)),
+				Idempotent:  true,
+				RetryPolicy: RetryPolicy{MaxAttempts: 3, RetryOn: []int{429, 502, 503, 504}, BaseDelay: time.Millisecond, Backoff: "exponential"},
+			})
+			if err != nil {
+				t.Fatalf("Execute: %v, want the %d", err, status)
+			}
+			_ = resp.Body.Close()
+			if resp.StatusCode != status {
+				t.Fatalf("status %d, want %d", resp.StatusCode, status)
+			}
+			if seen := api.requests(); len(seen) != 1 {
+				t.Fatalf("requests = %q, want the write alone", seen)
+			}
+		})
+	}
+}
+
+// The default executor's loopback exemption lets it send to a local server
+// off its base origin; a read's redirect on that same loopback origin is
+// followed, and a write's is returned, as on the base origin. The latitude
+// is that origin's alone: a hop to another loopback port, or carrying
+// userinfo, is still refused, with nothing sent there.
+func TestDefaultExecutor_LoopbackRedirectStaysOnItsOrigin(t *testing.T) {
+	d := NewDefaultExecutor(&Config{BaseURL: "https://fizzy.example"}, &StaticTokenProvider{Token: "t"})
+	execute := func(method, rawURL string) (*http.Response, error) {
+		var body *RequestBody
+		if method != http.MethodGet {
+			body = BytesBody("application/json", []byte(`{"name":"x"}`))
+		}
+		return d.Execute(context.Background(), &ExecutorRequest{Method: method, URL: mustParseURL(t, rawURL), Header: http.Header{}, Body: body, Idempotent: method == http.MethodGet})
+	}
+
+	api := newWriteRedirectAPI(t, http.StatusFound)
+	resp, err := execute(http.MethodGet, api.srv.URL+"/999/boards/1.json")
+	if err != nil {
+		t.Fatalf("GET: %v, want the same-loopback hop followed", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || len(api.requests()) != 2 {
+		t.Fatalf("GET: status %d after %q, want the hop followed", resp.StatusCode, api.requests())
+	}
+
+	api = newWriteRedirectAPI(t, http.StatusTemporaryRedirect)
+	resp, err = execute(http.MethodPost, api.srv.URL+"/999/boards.json")
+	if err != nil {
+		t.Fatalf("POST: %v, want the 307", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusTemporaryRedirect || len(api.requests()) != 1 {
+		t.Fatalf("POST: status %d after %q, want the 307 unfollowed", resp.StatusCode, api.requests())
+	}
+
+	other := newForeignRecorder(t)
+	for name, location := range map[string]string{
+		"another loopback port": other.server.URL + "/collect",
+		"userinfo":              "", // set per request below
+	} {
+		t.Run(name, func(t *testing.T) {
+			var hits int
+			var srv *httptest.Server
+			srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				hits++
+				loc := location
+				if loc == "" {
+					loc = strings.Replace(srv.URL, "http://", "http://user:pass@", 1) + "/moved"
+				}
+				w.Header().Set("Location", loc)
+				w.WriteHeader(http.StatusFound)
+			}))
+			defer srv.Close()
+			resp, err := execute(http.MethodGet, srv.URL+"/999/boards.json")
+			if resp != nil {
+				_ = resp.Body.Close()
+			}
+			var apiErr *Error
+			if !errors.As(err, &apiErr) || apiErr.Code != CodeUsage {
+				t.Fatalf("err = %#v, want the usage refusal", err)
+			}
+			if hits != 1 || other.count() != 0 {
+				t.Fatalf("API saw %d, the other port %d; want 1 and 0", hits, other.count())
+			}
+		})
+	}
+}
+
+// offOriginTransport answers every request to the base origin it fronts with
+// a 302 to a loopback server, and sends anything else on.
+type offOriginTransport struct{ location string }
+
+func (o offOriginTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.URL.Host != "fizzy.example" {
+		return http.DefaultTransport.RoundTrip(req)
+	}
+	if req.Body != nil {
+		_ = req.Body.Close()
+	}
+	return &http.Response{StatusCode: http.StatusFound, Header: http.Header{"Location": {o.location}}, Body: http.NoBody, Request: req}, nil
+}
+
+// The loopback latitude is for a request sent to loopback: one sent to the
+// base origin and redirected to a loopback server is refused, read or write.
+func TestRedirectFromTheBaseOriginToLoopbackIsRefused(t *testing.T) {
+	local := newForeignRecorder(t)
+	for _, method := range []string{http.MethodGet, http.MethodPost} {
+		t.Run(method, func(t *testing.T) {
+			client := testNewClient(&Config{BaseURL: "https://fizzy.example"}, &StaticTokenProvider{Token: "t"},
+				WithTransport(offOriginTransport{location: local.server.URL + "/collect"}), WithMaxRetries(1))
+			var err error
+			if method == http.MethodGet {
+				_, err = client.Get(context.Background(), "/999/boards.json")
+			} else {
+				_, err = client.Post(context.Background(), "/999/boards.json", map[string]string{"name": "x"})
+			}
+			var apiErr *Error
+			if !errors.As(err, &apiErr) || apiErr.Code != CodeUsage {
+				t.Fatalf("err = %#v, want the usage refusal", err)
+			}
+			if local.count() != 0 {
+				t.Fatalf("the loopback server received %d request(s)", local.count())
+			}
+		})
+	}
+}
+
+// The usage refusals come before the write rule: a write redirected off the
+// origin, to a Location carrying userinfo, or to one that does not parse, is
+// the usage refusal it is for a read, never the 3xx as an api_error.
+func TestRedirectOfAWriteKeepsTheUsageRefusalsFirst(t *testing.T) {
+	foreign := newForeignRecorder(t)
+	for name, location := range map[string]string{
+		"off the origin": foreign.server.URL + "/collect",
+		"userinfo":       "",
+		"unparsable":     "http://[::1/x?sig=SECRETVALUE",
+	} {
+		for _, status := range []int{http.StatusFound, http.StatusTemporaryRedirect} {
+			t.Run(fmt.Sprintf("%s %d", name, status), func(t *testing.T) {
+				var hits int
+				var api *httptest.Server
+				api = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					hits++
+					_, _ = io.Copy(io.Discard, r.Body)
+					loc := location
+					if loc == "" {
+						loc = strings.Replace(api.URL, "http://", "http://user:pass@", 1) + "/moved"
+					}
+					w.Header().Set("Location", loc)
+					w.WriteHeader(status)
+				}))
+				defer api.Close()
+				client := testNewClient(&Config{BaseURL: api.URL}, &StaticTokenProvider{Token: "t"}, WithMaxRetries(3), WithBaseDelay(1), WithMaxJitter(1))
+				_, err := client.Patch(context.Background(), "/999/boards/1.json", map[string]string{"name": "x"})
+				var apiErr *Error
+				if !errors.As(err, &apiErr) || apiErr.Code != CodeUsage || apiErr.Retryable {
+					t.Fatalf("err = %#v, want the non-retryable usage refusal", err)
+				}
+				if hits != 1 || foreign.count() != 0 {
+					t.Fatalf("API saw %d, the foreign origin %d; want 1 and 0", hits, foreign.count())
+				}
+			})
+		}
+	}
+}
+
+// countedStream counts the opens and closes of a stream body.
+type countedStream struct {
+	mu            sync.Mutex
+	opens, closes int
+}
+
+func (s *countedStream) open() (io.ReadCloser, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.opens++
+	return &countedReader{Reader: strings.NewReader("payload"), s: s}, nil
+}
+
+type countedReader struct {
+	io.Reader
+	s    *countedStream
+	once sync.Once
+}
+
+func (r *countedReader) Close() error {
+	r.once.Do(func() {
+		r.s.mu.Lock()
+		r.s.closes++
+		r.s.mu.Unlock()
+	})
+	return nil
+}
+
+// A refused 307 or 308 leaks no body: net/http reopens a streamed body
+// (GetBody) for the hop before the redirect check refuses it. On a write's
+// same-origin redirect the SDK closes it (net/http returns the 3xx without
+// doing so); off the origin net/http closes it itself, so that subtest pins
+// net/http's behaviour rather than the SDK's.
+func TestRedirect_RefusedResendClosesReopenedBody(t *testing.T) {
+	foreign := newForeignRecorder(t)
+	for name, location := range map[string]string{
+		"same origin": "/999/uploads/elsewhere",
+		"off origin":  foreign.server.URL + "/collect",
+	} {
+		for _, status := range []int{http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+			t.Run(fmt.Sprintf("%s %d", name, status), func(t *testing.T) {
+				var hits int
+				api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					hits++
+					_, _ = io.Copy(io.Discard, r.Body)
+					w.Header().Set("Location", location)
+					w.WriteHeader(status)
+				}))
+				defer api.Close()
+				d := NewDefaultExecutor(&Config{BaseURL: api.URL}, &StaticTokenProvider{Token: "t"})
+				s := &countedStream{}
+				resp, err := d.Execute(context.Background(), &ExecutorRequest{
+					Method: http.MethodPost, URL: mustParseURL(t, api.URL+"/999/uploads"),
+					Header: http.Header{}, Body: StreamBody("application/octet-stream", 7, s.open),
+				})
+				if resp != nil {
+					_ = resp.Body.Close()
+				}
+				if name == "same origin" && (err != nil || resp.StatusCode != status) {
+					t.Fatalf("err %v, want the %d returned", err, status)
+				}
+				if name == "off origin" && err == nil {
+					t.Fatalf("status %d, want the usage refusal", resp.StatusCode)
+				}
+				if hits != 1 || foreign.count() != 0 {
+					t.Fatalf("API saw %d, the foreign origin %d; want 1 and 0", hits, foreign.count())
+				}
+				s.mu.Lock()
+				defer s.mu.Unlock()
+				if s.opens < 2 || s.opens != s.closes {
+					t.Fatalf("stream opened %d times, closed %d; want the hop's reopen and every open closed", s.opens, s.closes)
+				}
+			})
+		}
+	}
+}
