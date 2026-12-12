@@ -1367,10 +1367,24 @@
     }
   },
   "redaction": {
+    "AccessToken": [
+      {
+        "path": "$.token",
+        "category": "credential",
+        "redact": true
+      }
+    ],
     "BoardAccessUser": [
       {
         "path": "$.email_address",
         "category": "pii",
+        "redact": true
+      }
+    ],
+    "CreatePushSubscriptionInput": [
+      {
+        "path": "$.auth_key",
+        "category": "credential",
         "redact": true
       }
     ],
@@ -1388,6 +1402,27 @@
         "redact": true
       }
     ],
+    "PendingAuthentication": [
+      {
+        "path": "$.pending_authentication_token",
+        "category": "credential",
+        "redact": true
+      }
+    ],
+    "RedeemMagicLinkInput": [
+      {
+        "path": "$.code",
+        "category": "credential",
+        "redact": true
+      }
+    ],
+    "RegisterDeviceInput": [
+      {
+        "path": "$.token",
+        "category": "pii",
+        "redact": true
+      }
+    ],
     "RequestEmailAddressChangeInput": [
       {
         "path": "$.email_address",
@@ -1395,10 +1430,24 @@
         "redact": true
       }
     ],
+    "SessionAuthorization": [
+      {
+        "path": "$.session_token",
+        "category": "credential",
+        "redact": true
+      }
+    ],
     "User": [
       {
         "path": "$.email_address",
         "category": "pii",
+        "redact": true
+      }
+    ],
+    "Webhook": [
+      {
+        "path": "$.signing_secret",
+        "category": "credential",
         "redact": true
       }
     ]
