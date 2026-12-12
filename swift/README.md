@@ -426,7 +426,9 @@ error and on 429, 502, 503 and 504 under the client's retry setting,
 honouring `Retry-After`. A 500 is never resent and is not retryable
 (`FizzyError.api` with `retryable: false`). Under a `RequestExecutor` it is one
 `execute` whose `retryPolicy` leaves out 500, and an executor that followed the
-redirect itself has fetched the file. Hooks see the request's URL as its origin
+redirect itself has fetched the file. `DefaultExecutor` sends no downloads:
+under it, or a wrapper that hands it the request, `download` throws
+`FizzyError.usage` before any request. Hooks see the request's URL as its origin
 alone, and no error renders its path or query. `FizzyConfig.timeoutInterval`
 bounds it as URLSession's idle timer (no byte for that long). `Transport`
 answers whole, so a URL that answers with the file itself (a 2xx, no redirect)
@@ -560,7 +562,8 @@ let client = try FizzyClient(executor: AppExecutor(), userAgent: "my-app/1.0")
   transaction, and a fresh 200 has no 304, so neither is flagged. Missing a
   revalidation costs only a redraw.
 - `DefaultExecutor` is the SDK's own stack (auth, retry, ETag cache) as an
-  executor, to wrap rather than replace:
+  executor, to wrap rather than replace. It sends no downloads (see
+  [Downloads](#downloads)):
 
   ```swift
   let inner = DefaultExecutor(accessToken: token, userAgent: "my-app/1.0")

@@ -626,43 +626,52 @@ async fn an_executors_request_and_answer_render_no_signed_url() {
     assert!(!shown.contains(BLOB), "{shown}");
 }
 
+/// Hands the default executor a request of its own making.
+#[derive(Clone)]
+struct Rebuilding<E>(E);
+
+#[async_trait]
+impl<E: RequestExecutor> RequestExecutor for Rebuilding<E> {
+    async fn execute(&self, request: ExecutorRequest) -> Result<ExecutorResponse, ExecutorError> {
+        let mut rebuilt = ExecutorRequest::new(request.operation, request.method, request.url);
+        rebuilt.headers = request.headers;
+        self.0.execute(rebuilt).await
+    }
+}
+
+/// The default executor sends no downloads: a usage error before any request, from it and
+/// through a wrapper that rebuilt the request.
 #[tokio::test]
-async fn the_default_executor_sends_hop_1_with_the_credential_and_answers_its_redirect() {
+async fn the_default_executor_refuses_a_download() {
     let server = MockServer::start().await;
     redirect_then(&server, SIGNED).await;
     storage_answers(&server, ResponseTemplate::new(200).set_body_string("ok")).await;
-    let stack = builder(&server)
-        .build()
-        .unwrap()
-        .default_executor()
-        .unwrap();
-    let client = Client::builder(Config::default().with_base_url(server.uri())).executor(stack);
-    let (body, _) = download(client, BLOB).await.unwrap();
-    assert_eq!(body, "ok");
-    let sent = server.received_requests().await.unwrap();
-    assert_eq!(sent.len(), 2);
-    assert_eq!(
-        sent[0].headers.get("authorization").unwrap(),
-        &format!("Bearer {TOKEN}")
-    );
-    assert!(
-        sent[0]
-            .headers
-            .get("accept")
-            .is_none_or(|accept| !accept.to_str().unwrap().contains("json"))
-    );
-    assert!(sent[1].headers.get("authorization").is_none());
+    let stack = || {
+        builder(&server)
+            .build()
+            .unwrap()
+            .default_executor()
+            .unwrap()
+    };
+    let on = || Client::builder(Config::default().with_base_url(server.uri()));
+    for client in [on().executor(stack()), on().executor(Rebuilding(stack()))] {
+        let error = fails(client, BLOB).await;
+        assert_eq!(error.code(), ErrorCode::Usage, "{error:?}");
+        assert!(!error.is_retryable(), "{error:?}");
+        assert!(
+            error
+                .to_string()
+                .contains("the default executor sends no downloads"),
+            "{error}"
+        );
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
 }
 
-/// The default executor resends hop 1 as the direct path does: the `Retry-After` read on every
-/// resent status (429/502/503/504), not on 429 and 503 alone.
-fn default_executor_over(server: &MockServer, stack: ClientBuilder) -> ClientBuilder {
-    let stack = stack.build().unwrap().default_executor().unwrap();
-    Client::builder(Config::default().with_base_url(server.uri())).executor(stack)
-}
-
+/// The `Retry-After` is read on every resent status (429/502/503/504), not on 429 and 503
+/// alone.
 #[tokio::test]
-async fn the_default_executor_waits_hop_1s_retry_after_on_a_502() {
+async fn hop_1_waits_its_retry_after_on_a_502() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path(BLOB))
@@ -674,9 +683,7 @@ async fn the_default_executor_waits_hop_1s_retry_after_on_a_502() {
     redirect_then(&server, SIGNED).await;
     storage_answers(&server, ResponseTemplate::new(200).set_body_string("ok")).await;
     let started = std::time::Instant::now();
-    let (body, _) = download(default_executor_over(&server, builder(&server)), BLOB)
-        .await
-        .unwrap();
+    let (body, _) = download(builder(&server), BLOB).await.unwrap();
     assert_eq!(body, "ok");
     assert_eq!(requests(&server, BLOB).await, 2);
     // The backoff is 20 ms: only the server's wait takes this long.
@@ -688,30 +695,24 @@ async fn the_default_executor_waits_hop_1s_retry_after_on_a_502() {
 }
 
 #[tokio::test]
-async fn the_default_executor_hands_back_hop_1s_504_asking_past_max_retry_after() {
+async fn hop_1s_504_asking_past_max_retry_after_is_final() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path(BLOB))
         .respond_with(ResponseTemplate::new(504).insert_header("Retry-After", "2"))
         .mount(&server)
         .await;
-    let stack = builder(&server).max_retry_after(Duration::from_secs(1));
-    let error = fails(default_executor_over(&server, stack), BLOB).await;
+    let client = builder(&server).max_retry_after(Duration::from_secs(1));
+    let error = fails(client, BLOB).await;
     assert_eq!(error.http_status(), Some(504), "{error:?}");
     assert_eq!(requests(&server, BLOB).await, 1);
 }
 
 #[tokio::test]
-async fn the_default_executor_treats_an_unparsable_location_as_final() {
+async fn an_unparsable_location_is_final() {
     let server = MockServer::start().await;
     redirect_then(&server, "https://%zz/k?sig=SECRET123").await;
-    let stack = builder(&server)
-        .build()
-        .unwrap()
-        .default_executor()
-        .unwrap();
-    let client = Client::builder(Config::default().with_base_url(server.uri())).executor(stack);
-    let error = fails(client, BLOB).await;
+    let error = fails(builder(&server), BLOB).await;
     assert_eq!(error.code(), ErrorCode::ApiError, "{error:?}");
     assert_eq!(error.http_status(), Some(302));
     renders_no_target(&error);
@@ -764,17 +765,9 @@ async fn api_with_a_broken_redirect_body_to(location: &'static str, hold: bool) 
     base
 }
 
-async fn default_executor_download_over_a_broken_redirect_body(hold: bool) {
+async fn download_over_a_broken_redirect_body(hold: bool) {
     let base = api_with_a_broken_redirect_body(hold).await;
-    let stack = Client::builder(Config::default().with_base_url(base.clone()))
-        .access_token(TOKEN)
-        .timeout(Duration::from_millis(500))
-        .max_attempts(1)
-        .build()
-        .unwrap()
-        .default_executor()
-        .unwrap();
-    let client = Client::builder(Config::default().with_base_url(base)).executor(stack);
+    let client = client_at(&base, Duration::from_millis(500));
     let (body, _) = download(client, BLOB).await.unwrap();
     assert_eq!(body, "ok");
 }
@@ -782,115 +775,31 @@ async fn default_executor_download_over_a_broken_redirect_body(hold: bool) {
 /// A download's hop-1 redirect is answered from its status and headers alone: a body that
 /// breaks off is never read, so it can't fail the download before the file is fetched.
 #[tokio::test]
-async fn the_default_executor_follows_a_redirect_whose_body_breaks_off() {
-    default_executor_download_over_a_broken_redirect_body(false).await;
+async fn hop_1s_redirect_is_followed_though_its_body_breaks_off() {
+    download_over_a_broken_redirect_body(false).await;
 }
 
 /// Nor can a redirect body that stops moving hold hop 1 until the client's timeout fails it.
 #[tokio::test]
-async fn the_default_executor_follows_a_redirect_whose_body_stalls() {
-    default_executor_download_over_a_broken_redirect_body(true).await;
+async fn hop_1s_redirect_is_followed_though_its_body_stalls() {
+    download_over_a_broken_redirect_body(true).await;
 }
 
 /// A redirect the download can't follow is that error, not its body's: here on a transport of
 /// the caller's, which bounds nothing.
 #[tokio::test]
-async fn the_default_executor_reads_no_body_of_a_redirect_it_cannot_follow() {
+async fn a_redirect_that_cannot_be_followed_has_no_body_read() {
     for hold in [false, true] {
         let base = api_with_a_broken_redirect_body_to("https://%zz/k", hold).await;
-        let stack = Client::builder(Config::default().with_base_url(base.clone()))
+        let client = Client::builder(Config::default().with_base_url(base))
             .access_token(TOKEN)
-            .http_client(Shared(Recording::over_reqwest()))
-            .build()
-            .unwrap()
-            .default_executor()
-            .unwrap();
-        let client = Client::builder(Config::default().with_base_url(base)).executor(stack);
+            .http_client(Shared(Recording::over_reqwest()));
         let error = tokio::time::timeout(Duration::from_secs(5), fails(client, BLOB))
             .await
             .expect("the redirect's body held the download");
         assert_eq!(error.http_status(), Some(302), "{error:?}");
         renders_no_target(&error);
     }
-}
-
-/// Hands the default executor a request of its own making.
-#[derive(Clone)]
-struct Rebuilding<E>(E);
-
-#[async_trait]
-impl<E: RequestExecutor> RequestExecutor for Rebuilding<E> {
-    async fn execute(&self, request: ExecutorRequest) -> Result<ExecutorResponse, ExecutorError> {
-        let mut rebuilt = ExecutorRequest::new(request.operation, request.method, request.url);
-        rebuilt.headers = request.headers;
-        rebuilt.headers.insert("x-trace", "1".parse().unwrap());
-        self.0.execute(rebuilt).await
-    }
-}
-
-#[tokio::test]
-async fn a_request_a_wrapper_rebuilt_is_still_a_download() {
-    let server = MockServer::start().await;
-    redirect_then(&server, "/storage/k?sig=SECRET123").await;
-    storage_answers(&server, ResponseTemplate::new(200).set_body_string("ok")).await;
-    let stack = builder(&server)
-        .build()
-        .unwrap()
-        .default_executor()
-        .unwrap();
-    let client =
-        Client::builder(Config::default().with_base_url(server.uri())).executor(Rebuilding(stack));
-    let (body, _) = download(client, BLOB).await.unwrap();
-    assert_eq!(body, "ok");
-    let sent = server.received_requests().await.unwrap();
-    assert_eq!(sent.len(), 2);
-    assert_eq!(sent[0].headers.get("x-trace").unwrap(), "1");
-    assert!(sent[0].headers.contains_key("authorization"));
-    assert!(!sent[1].headers.contains_key("authorization"));
-    assert!(!sent[1].headers.contains_key("x-trace"));
-}
-
-#[tokio::test]
-async fn the_default_executor_caches_nothing_and_sends_no_validator() {
-    let server = MockServer::start().await;
-    Mock::given(method("GET"))
-        .and(path("/999/exports/notes"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .insert_header("ETag", "\"v1\"")
-                .set_body_string("plain"),
-        )
-        .mount(&server)
-        .await;
-    let stack = builder(&server)
-        .build()
-        .unwrap()
-        .default_executor()
-        .unwrap();
-    let client = Client::builder(Config::default().with_base_url(server.uri()))
-        .executor(stack)
-        .build()
-        .unwrap();
-    for _ in 0..2 {
-        let file = client
-            .for_account(ACCOUNT)
-            .unwrap()
-            .uploads()
-            .download("/999/exports/notes")
-            .await
-            .unwrap();
-        assert_eq!(
-            &file
-                .body
-                .collect(1024, || Error::usage("big"))
-                .await
-                .unwrap()[..],
-            b"plain"
-        );
-    }
-    let sent = server.received_requests().await.unwrap();
-    assert_eq!(sent.len(), 2);
-    assert!(sent[1].headers.get("if-none-match").is_none());
 }
 
 /// A cache with an entry for every key, as after an earlier read of the same URL.
@@ -923,11 +832,6 @@ async fn a_download_never_asks_the_cache() {
         .mount(&server)
         .await;
     let (body, _) = download(builder(&server).cache(Full), BLOB).await.unwrap();
-    assert_eq!(body, "plain");
-    let stack = builder(&server).cache(Full);
-    let (body, _) = download(default_executor_over(&server, stack), BLOB)
-        .await
-        .unwrap();
     assert_eq!(body, "plain");
     for sent in server.received_requests().await.unwrap() {
         assert!(sent.headers.get("if-none-match").is_none());
@@ -1069,34 +973,28 @@ async fn api_answering_the_file(answering: Answering) -> (String, Arc<AtomicUsiz
     (base, count)
 }
 
-fn default_executor_client(base: &str, timeout: Duration) -> ClientBuilder {
-    let stack = Client::builder(Config::default().with_base_url(base.to_string()))
+fn client_at(base: &str, timeout: Duration) -> ClientBuilder {
+    Client::builder(Config::default().with_base_url(base.to_string()))
         .access_token(TOKEN)
         .timeout(timeout)
         .max_attempts(1)
-        .build()
-        .unwrap()
-        .default_executor()
-        .unwrap();
-    Client::builder(Config::default().with_base_url(base.to_string())).executor(stack)
 }
 
-/// Under the default executor, as without one, the client's timeout bounds hop 1 until its
-/// answer comes, never the reading of a file the API answers itself.
+/// The client's timeout bounds hop 1 until its answer comes, never the reading of a file the API answers itself.
 #[tokio::test]
-async fn the_default_executor_reads_a_file_that_trickles_past_the_client_timeout() {
+async fn a_file_hop_1_answers_may_trickle_past_the_client_timeout() {
     let (base, count) =
         api_answering_the_file(Answering::Trickle(Duration::from_millis(100))).await;
-    let client = default_executor_client(&base, Duration::from_millis(300));
+    let client = client_at(&base, Duration::from_millis(300));
     let (body, _) = download(client, BLOB).await.unwrap();
     assert_eq!(body, "0123456789");
     assert_eq!(count.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]
-async fn the_default_executor_fails_hop_1_whose_answer_never_comes_at_the_client_timeout() {
+async fn hop_1_whose_answer_never_comes_fails_at_the_client_timeout() {
     let (base, count) = api_answering_the_file(Answering::Silent).await;
-    let client = default_executor_client(&base, Duration::from_millis(300));
+    let client = client_at(&base, Duration::from_millis(300));
     let started = std::time::Instant::now();
     let error = fails(client, BLOB).await;
     let waited = started.elapsed();
@@ -1112,12 +1010,12 @@ async fn the_default_executor_fails_hop_1_whose_answer_never_comes_at_the_client
 /// A failure's body that stops coming is read no longer than the client's timeout: the
 /// status error comes with what arrived of it, or none.
 #[tokio::test]
-async fn the_default_executor_bounds_a_failure_body_that_stalls_by_the_client_timeout() {
+async fn a_failure_body_that_stalls_is_bounded_by_the_client_timeout() {
     let (base, count) = api_answering_the_file(Answering::Holding(
         b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 100\r\n\r\npartial",
     ))
     .await;
-    let client = default_executor_client(&base, Duration::from_millis(300));
+    let client = client_at(&base, Duration::from_millis(300));
     let started = std::time::Instant::now();
     let error = fails(client, BLOB).await;
     let waited = started.elapsed();

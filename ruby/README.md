@@ -122,8 +122,8 @@ end
 - **Under an app executor**, hop 1 is one `execute` with operation id `"UploadsDownload"`, the User-Agent
   as its only header, and a `RetryPolicy` whose retry-on set is 429, 502, 503 and 504. If the executor
   followed the redirect itself, its 2xx is the file. An `ExecutorResponse` body is a String, so that file
-  is held in memory whole. `Fizzy::DefaultExecutor` sends the download as the client does: it refuses no
-  redirect and follows none.
+  is held in memory whole. `Fizzy::DefaultExecutor` sends no downloads: under it, or a wrapper that
+  hands it the request, `download` raises `Fizzy::UsageError` before any request.
 - **Bounds.** Neither hop is bounded as a whole. Each wait in which no bytes move is bounded, and the body is
   read off the socket only while you are reading it, so time between your reads isn't counted.
   - Hop 1 is bounded by the API connection's Net::HTTP timers: 10 seconds to connect, and `Config#timeout`

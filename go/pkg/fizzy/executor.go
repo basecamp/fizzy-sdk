@@ -72,8 +72,8 @@ type ExecutorRequest struct {
 	// Service and Operation ("Boards", "List"). Zero for a request no
 	// generated operation built: a walk's or page read's later pages and the
 	// raw Client.Get family. A download's hop 1 is Uploads, Download, with
-	// OperationID "UploadsDownload": keep them when rebuilding its request,
-	// since they are what makes it a download.
+	// OperationID "UploadsDownload": an executor of your own sends it, since
+	// DefaultExecutor refuses it.
 	Operation OperationInfo
 	// OperationID is the generated operation's ID ("ListBoards"), empty when
 	// Operation is zero.
@@ -575,6 +575,12 @@ func (d *DefaultExecutor) Execute(ctx context.Context, req *ExecutorRequest) (*h
 	if req == nil || req.URL == nil {
 		return nil, ErrUsage("executor request has no URL")
 	}
+	// Refused rather than sent as an API GET, which would follow a same-origin
+	// redirect to the Disk service with the credential on (README "Downloads").
+	if req.isDownloadHop() {
+		return nil, ErrUsageHint("fizzy: the default executor sends no downloads",
+			"Download on a client with no executor, or send the UploadsDownload operation from an executor of your own")
+	}
 	// A URL carrying a username or password is refused on any origin, before
 	// the credential provider or the wire is touched, as the client refuses
 	// one (requireAPIOrigin): net/http would send it as Basic Authorization.
@@ -586,14 +592,6 @@ func (d *DefaultExecutor) Execute(ctx context.Context, req *ExecutorRequest) (*h
 	// development and the conformance suite).
 	if target := req.URL.String(); !isLocalhost(target) && !isSameOrigin(target, c.cfg.BaseURL) {
 		return nil, ErrUsage("fizzy: the default executor sends only API requests; " + describeOrigin(target) + " is not the configured base URL's origin")
-	}
-
-	// A download's hop 1 says what it is in its operation, so a wrapper that
-	// rebuilds the request keeps it one, and an SDK call made on ctx from
-	// inside an executor is not mistaken for one. It is sent as the default
-	// stack sends it, by the same code (download.go).
-	if req.isDownloadHop() {
-		return c.sendDownload(ctx, req)
 	}
 
 	// The policy is the request's own, all of it: a wrapper that narrows or

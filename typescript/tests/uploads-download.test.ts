@@ -317,53 +317,47 @@ describe("uploads.download", () => {
     expect(storage.seen).toHaveLength(2);
   });
 
-  it("runs hop 1 under the default executor without following its redirect", async () => {
-    const storage = await serve(file200("FILE", "text/plain"));
-    let api = await serve(redirectTo(`${storage.origin}/k?X-Amz-Signature=${SECRET}`));
-    let sdk = defaultExecutor({ accessToken: "test-token", baseUrl: api.origin });
-    // A wrapper passing on a copy keeps the download mark.
-    let result = await uploads(api, { executor: (request) => sdk({ ...request }) }).download(BLOB_PATH);
-    expect(await text(result)).toBe("FILE");
-    expect(api.seen).toHaveLength(1);
-    expect(api.seen[0]!.headers.authorization).toBe("Bearer test-token");
-    expect(api.seen[0]!.headers.accept).not.toBe("application/json");
-    expect(api.seen[0]!.headers["cache-control"]).toBeUndefined();
-    expect(storage.seen).toHaveLength(1);
-    expect(storage.seen[0]!.headers.authorization).toBeUndefined();
+  it("is refused by the default executor before any request, and through a wrapper around it", async () => {
+    const api = await serve(file200("WRONG", "text/plain"));
+    const sdk = defaultExecutor({ accessToken: "test-token", baseUrl: api.origin });
+    const rebuilding: RequestExecutor = ({ operation, method, url, headers, body, idempotent, skipAuth, retryPolicy, requestOptions }) =>
+      sdk({ operation, method, url, headers: new Headers(headers), body, idempotent, skipAuth, retryPolicy, requestOptions });
+    for (const executor of [sdk, rebuilding]) {
+      const error = await failure(uploads(api, { executor }).download(BLOB_PATH));
+      expect(error).toMatchObject({ code: "usage", retryable: false, message: "The default executor sends no downloads" });
+      expect(error.hint).toContain("executor of your own");
+    }
+    expect(api.seen).toHaveLength(0);
+  });
 
-    // A same-origin Disk redirect is hop 2 too: the executor doesn't follow it with the credential.
-    api = await serve(redirectTo(`/999/rails/active_storage/disk/${SECRET}/q3.pdf`), file200("DISK", "text/plain"));
-    sdk = defaultExecutor({ accessToken: "test-token", baseUrl: api.origin });
-    result = await uploads(api, { executor: sdk }).download(BLOB_PATH);
-    expect(await text(result)).toBe("DISK");
+  it("fetches a same-origin Disk redirect without the credential, and never resends an unparsable Location", async () => {
+    let api = await serve(redirectTo(`/999/rails/active_storage/disk/${SECRET}/q3.pdf`), file200("DISK", "text/plain"));
+    expect(await text(await uploads(api).download(BLOB_PATH))).toBe("DISK");
     expect(api.seen).toHaveLength(2);
+    expect(api.seen[0]!.headers.authorization).toBe("Bearer test-token");
     expect(api.seen[1]!.headers.authorization).toBeUndefined();
 
-    // A Location that doesn't parse is final, never resent.
-    api = await serve(redirectTo("https://%zz"), redirectTo(`${storage.origin}/k`));
-    sdk = defaultExecutor({ accessToken: "test-token", baseUrl: api.origin });
-    const error = await failure(uploads(api, { executor: sdk }).download(BLOB_PATH));
+    api = await serve(redirectTo("https://%zz"), file200("WRONG", "text/plain"));
+    const error = await failure(uploads(api).download(BLOB_PATH));
     expect(error).toMatchObject({ code: "api_error", retryable: false, httpStatus: 302 });
     expect(api.seen).toHaveLength(1);
+  });
 
-    // Its timeout ends once a 2xx's headers have come: the body is the caller's to read.
-    api = await serve((_req, res) => {
+  it("ends hop 1's timeout once a 2xx's headers have come, and holds an error's body to it", async () => {
+    let api = await serve((_req, res) => {
       res.writeHead(200, { "Content-Type": "text/plain" });
       res.write("slow ");
       setTimeout(() => res.end("body"), 300);
     });
-    sdk = defaultExecutor({ accessToken: "test-token", baseUrl: api.origin, requestTimeoutMs: 100 });
-    result = await uploads(api, { executor: sdk }).download("/999/files/notes");
+    const result = await uploads(api, { requestTimeoutMs: 100 }).download("/999/files/notes");
     expect(await text(result)).toBe("slow body");
 
-    // An error's body is still read under it: a 500 that stalls mid-body fails at the timeout.
     api = await serve((_req, res) => {
       res.writeHead(500, { "Content-Type": "application/json", "Content-Length": "100" });
       res.write('{"error":');
     });
-    sdk = defaultExecutor({ accessToken: "test-token", baseUrl: api.origin, requestTimeoutMs: 100 });
     const started = performance.now();
-    await uploads(api, { executor: sdk }).download("/999/files/notes").catch((e: unknown) => e);
+    await failure(uploads(api, { requestTimeoutMs: 100 }).download("/999/files/notes"));
     expect(performance.now() - started).toBeLessThan(2000);
   });
 
@@ -378,63 +372,13 @@ describe("uploads.download", () => {
     expect(error).toBe(controller.signal.reason);
   });
 
-  it("honours Retry-After at a resent status under the default executor", async () => {
+  it("honours Retry-After at a resent status, each attempt with its own deadline", async () => {
     const storage = await serve(file200("FILE", "text/plain"));
-    const api = await serve(status(503, { "Retry-After": "1" }), redirectTo(`${storage.origin}/k`));
-    const sdk = defaultExecutor({ accessToken: "test-token", baseUrl: api.origin });
+    const api = await serve(status(502, { "Retry-After": "1" }), redirectTo(`${storage.origin}/k`));
     const started = performance.now();
-    expect(await text(await uploads(api, { executor: sdk }).download(BLOB_PATH))).toBe("FILE");
+    expect(await text(await uploads(api, { requestTimeoutMs: 300 }).download(BLOB_PATH))).toBe("FILE");
     expect(performance.now() - started).toBeGreaterThanOrEqual(900);
-  });
-
-  it("gives each hop-1 attempt its own deadline under the default executor", async () => {
-    const storage = await serve(file200("FILE", "text/plain"));
-    const api = await serve(status(503, { "Retry-After": "1" }), redirectTo(`${storage.origin}/k`));
-    const sdk = defaultExecutor({ accessToken: "test-token", baseUrl: api.origin, requestTimeoutMs: 300 });
-    expect(await text(await uploads(api, { executor: sdk }).download(BLOB_PATH))).toBe("FILE");
     expect(api.seen).toHaveLength(2);
-  });
-
-  it("resends hop 1 under the default executor when it fails to send", async () => {
-    const storage = await serve(file200("FILE", "text/plain"));
-    const api = await serve((req) => req.socket.destroy(), redirectTo(`${storage.origin}/k`));
-    const sdk = defaultExecutor({ accessToken: "test-token", baseUrl: api.origin });
-    const result = await uploads(api, { executor: sdk }).download(BLOB_PATH);
-    expect(await text(result)).toBe("FILE");
-    expect(api.seen).toHaveLength(2);
-  });
-
-  it("resends hop 1 under the default executor when an attempt times out", async () => {
-    const storage = await serve(file200("FILE", "text/plain"));
-    let api = await serve(never, redirectTo(`${storage.origin}/k`));
-    let sdk = defaultExecutor({ accessToken: "test-token", baseUrl: api.origin, requestTimeoutMs: 200 });
-    expect(await text(await uploads(api, { executor: sdk }).download(BLOB_PATH))).toBe("FILE");
-    expect(api.seen).toHaveLength(2);
-
-    api = await serve(never);
-    sdk = defaultExecutor({ accessToken: "test-token", baseUrl: api.origin, requestTimeoutMs: 100, enableRetry: false });
-    const error = await failure(uploads(api, { executor: sdk }).download(BLOB_PATH));
-    expect(error).toMatchObject({ code: "network", retryable: true });
-    expect(rendered(error)).not.toContain("eyJfcmFpbHMi");
-  });
-
-  it("is marked on the request: a hand-built copy is a download, skipAuth obeyed, and a call beside it is not", async () => {
-    const storage = await serve(file200("FILE", "text/plain"));
-    const api = await serve(
-      redirectTo("/999/boards/moved"),
-      file200('{"id":"b1","name":"Moved"}', "application/json"),
-      redirectTo(`${storage.origin}/k`),
-    );
-    const sdk = defaultExecutor({ accessToken: "test-token", baseUrl: api.origin });
-    const inner = createFizzyClient({ accountId: "999", accessToken: "test-token", baseUrl: api.origin });
-    const executor: RequestExecutor = async (request) => {
-      expect((await inner.boards.get("b1")).name).toBe("Moved");
-      const { operation, method, url, headers, body, idempotent, retryPolicy, requestOptions } = request;
-      return sdk({ operation, method, url, headers, body, idempotent, retryPolicy, requestOptions, skipAuth: true });
-    };
-    expect(await text(await uploads(api, { executor }).download(BLOB_PATH))).toBe("FILE");
-    expect(api.seen).toHaveLength(3);
-    expect(api.seen[2]!.headers.authorization).toBeUndefined();
   });
 
   it("never waits less than asked for a Retry-After past setTimeout's range", async () => {

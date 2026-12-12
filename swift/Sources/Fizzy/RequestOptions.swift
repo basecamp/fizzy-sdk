@@ -71,7 +71,14 @@ public struct RequestOptions: Sendable {
     /// off it, so the redirect comes back as the answer. The redirect is
     /// where the file is, and its target (the Disk service on the API's own
     /// origin, too) must not get the client's credential.
-    package var followsNoRedirect = false
+    private(set) var followsNoRedirect = false
+
+    /// No caller's options, following no redirect.
+    package static func followingNoRedirect() -> RequestOptions {
+        var options = RequestOptions()
+        options.followsNoRedirect = true
+        return options
+    }
 
     /// Extra headers sent on every request the call makes. A same-named header
     /// the SDK set but does not own (such as an ETag-cache `If-None-Match`) is

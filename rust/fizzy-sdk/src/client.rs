@@ -106,8 +106,8 @@ pub(crate) struct Shared {
     /// [`ClientBuilder::timeout`]: what a download's hop 1 waits for its answer on the
     /// shipped client (`crate::download`).
     pub(crate) timeout: Duration,
-    /// What a download's hop 1 goes out on, with no executor or through this client's
-    /// [`Client::default_executor`] (`crate::download`).
+    /// What a download's hop 1 goes out on (`crate::download`). Never an executor's: the
+    /// default executor sends no downloads.
     pub(crate) download: DownloadHttp,
 }
 
@@ -116,12 +116,11 @@ pub(crate) struct Shared {
 /// its whole-request timeout ([`crate::http::ReqwestClient`]), built on the first download,
 /// so a file the API answers itself is not cut off at [`ClientBuilder::timeout`]. The
 /// download bounds the wait for the shipped client's answer with that timeout instead.
-#[derive(Clone)]
 pub(crate) enum DownloadHttp {
     /// The caller's own, the one every API request goes out on.
     Named(Arc<dyn HttpClient>),
     /// The shipped client's download twin, built once on the first download.
-    Shipped(Arc<std::sync::OnceLock<Arc<dyn HttpClient>>>),
+    Shipped(std::sync::OnceLock<Arc<dyn HttpClient>>),
 }
 
 impl DownloadHttp {
@@ -668,7 +667,7 @@ impl ClientBuilder {
             Some(http) => (http.clone(), DownloadHttp::Named(http)),
             None => (
                 shipped_http_client(self.timeout)?,
-                DownloadHttp::Shipped(Arc::default()),
+                DownloadHttp::Shipped(std::sync::OnceLock::new()),
             ),
         };
         let cache =
@@ -849,7 +848,9 @@ impl Client {
     /// This client's own stack as a [`DefaultExecutor`]: its credentials, retries,
     /// redirects, response cache and HTTP client, to wrap and hand to another client's
     /// [`ClientBuilder::executor`]. It fires none of this client's hooks, and carries no
-    /// request options of its own. `None` for a client built on an executor, which has no
+    /// request options of its own. It sends no downloads: `Uploads::download` on a client
+    /// built on it, or on a wrapper that hands it the download's request, is a `usage` error
+    /// before anything is sent. `None` for a client built on an executor, which has no
     /// stack of its own.
     pub fn default_executor(&self) -> Option<DefaultExecutor> {
         if self.shared.executor.is_some() {
@@ -875,7 +876,7 @@ impl Client {
             storage: shared.storage.clone(),
             development_http_hosts: shared.development_http_hosts.clone(),
             timeout: shared.timeout,
-            download: shared.download.clone(),
+            download: DownloadHttp::Named(Arc::new(NoHttpClient)),
         };
         Some(DefaultExecutor {
             client: Client {
@@ -1223,6 +1224,11 @@ impl Client {
             skip_auth,
             retry_policy,
         } = request;
+        // Refused rather than sent as an API GET, which would follow a same-origin redirect
+        // to the Disk service with the credential on.
+        if method == Method::GET && crate::download::is_hop(&info) {
+            return Err(crate::download::refused_by_default_executor());
+        }
         require_secure_endpoint_allowing(&url, &self.shared.development_http_hosts)?;
         if !url.username().is_empty() || url.password().is_some() {
             return Err(Error::usage(format!(
@@ -1264,11 +1270,6 @@ impl Client {
         operation.skip_auth = skip_auth;
         operation.options =
             Carried((!request_options.is_empty()).then(|| Arc::new(request_options)));
-        // A download's hop 1, which its operation names: sent by the code that sends it with
-        // no executor, its redirect answered rather than followed, nothing cached.
-        if operation.method == Method::GET && crate::download::is_hop(&operation.info) {
-            return Box::pin(crate::download::execute(self, operation, &url)).await;
-        }
 
         let answered = self.attempt(&operation, &url, &[]).await?;
         // A cache-only read the store answered went nowhere: its fabricated 304 is answered
@@ -1742,10 +1743,6 @@ impl Client {
     /// the caller's headers and `configure` as the first did, so a caller's own
     /// validator goes along, and the cache's, which belonged to the URL the request left,
     /// does not.
-    ///
-    /// A download's hop 1 goes out on its own transport instead
-    /// ([`Client::download_transport`]), is never redirected here, and hands back the deadline
-    /// its diagnostic read is held to, if any; nothing else has one.
     async fn transmit(
         &self,
         operation: &Operation,
@@ -2508,12 +2505,7 @@ struct Backoff {
     delay: Duration,
 }
 
-pub(crate) async fn read_body(
-    body: Body,
-    limit: usize,
-    method: &Method,
-    path: &str,
-) -> Result<Bytes, Error> {
+async fn read_body(body: Body, limit: usize, method: &Method, path: &str) -> Result<Bytes, Error> {
     body.collect(limit, || Error::response_too_large(limit, method, path))
         .await
 }

@@ -20,6 +20,10 @@ module Fizzy
   # comes back as the 304. A wrapper that answers that 304 from its own
   # store returns the stored 200 marked +not_modified: true+.
   #
+  # It sends no downloads: +uploads.download+ on a client built on it, or on
+  # a wrapper that hands it the download's request, raises {UsageError}
+  # before anything is sent.
+  #
   # Public so an app can wrap it rather than replace it: to log, or to send
   # some operations through its own runtime and the rest through this.
   #

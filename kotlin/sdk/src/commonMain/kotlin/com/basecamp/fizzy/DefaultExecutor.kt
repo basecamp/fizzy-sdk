@@ -15,6 +15,10 @@ package com.basecamp.fizzy
  * `Location` carrying userinfo or one that does not parse) throws
  * [FizzyException.Usage] instead, on every method.
  *
+ * It sends no downloads: `uploads.download` on a client built on it, or on a
+ * wrapper that hands it the download's request, throws [FizzyException.Usage]
+ * before anything is sent.
+ *
  * It exists to be wrapped: an app that wants to log every request, or route
  * some operations to its own runtime and the rest to the SDK's, builds one and
  * calls it from its own executor.

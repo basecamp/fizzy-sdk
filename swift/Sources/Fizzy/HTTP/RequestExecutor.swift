@@ -96,20 +96,18 @@ public struct ExecutorRequest: Sendable {
         case operation(retryConfig: RetryConfig?)
         /// A walk's follow-up page: one send, no retry, as before the seam.
         case page
-        /// A download's hop 1 (`UploadsService/download(_:)`): `User-Agent`
-        /// alone, no ETag cache, no redirect followed, resent on network
-        /// errors and 429, 502, 503 and 504 (never 500).
-        case download
     }
 
-    /// What a download's hop 1 says it is. No generated operation is named so.
-    package static let downloadOperation = OperationInfo(
-        service: "Uploads", operation: "UploadsDownload", resourceType: "upload", isMutation: false)
+    /// Whether this is a download's hop 1 (`UploadsService/download(_:)`), by
+    /// what it says it is, so a request a wrapper rebuilt is one too. No
+    /// generated operation is named so. `DefaultExecutor` refuses it.
+    package var isDownloadHop: Bool {
+        operation.operation == "UploadsDownload" && method.uppercased() == "GET"
+    }
 
     /// A request for an executor. With no `retryPolicy`, the one the default
     /// stack gives the operation: its behavior-model retry, capped at one
-    /// attempt when the request is not idempotent. A download is told by its
-    /// operation and method, so a request rebuilt from one is a download too.
+    /// attempt when the request is not idempotent.
     public init(
         operation: OperationInfo,
         method: String,
@@ -121,16 +119,11 @@ public struct ExecutorRequest: Sendable {
         retryPolicy: RetryConfig? = nil,
         skipAuth: Bool = false
     ) {
-        let download = operation.operation == Self.downloadOperation.operation
-            && method.uppercased() == "GET"
         self.init(
             operation: operation, method: method, url: url, headers: headers, body: body,
             idempotent: idempotent, requestOptions: requestOptions,
-            kind: download
-                ? .download
-                : .operation(retryConfig: retryPolicy ?? Metadata.retryConfig(for: operation.operation)),
+            kind: .operation(retryConfig: retryPolicy ?? Metadata.retryConfig(for: operation.operation)),
             skipAuth: skipAuth)
-        if download, idempotent, let retryPolicy { self.retryPolicy = retryPolicy }
     }
 
     package init(
@@ -184,7 +177,6 @@ public struct ExecutorRequest: Sendable {
         case .page: base = RetryConfig(
             maxAttempts: 1, baseDelayMs: RetryConfig.default.baseDelayMs,
             backoff: RetryConfig.default.backoff, retryOn: [])
-        case .download: base = HTTPClient.downloadRetryPolicy
         }
         guard idempotent else {
             return RetryConfig(maxAttempts: 1, baseDelayMs: base.baseDelayMs, backoff: base.backoff, retryOn: base.retryOn)
@@ -362,6 +354,12 @@ public struct RequestBody: Sendable {
 /// without the cookie store and the ETag cache: its own `Cookie`, if any,
 /// is the only credential sent.
 ///
+/// It sends no downloads: `UploadsService/download(_:)` on a client built on
+/// it, or on a wrapper that hands it the download's request, is
+/// `FizzyError/usage(message:hint:)` before anything is sent. A client with no
+/// executor downloads, and so does an executor of your own that sends the
+/// `UploadsDownload` operation itself.
+///
 /// With its ETag cache on, a GET under `CachePolicy.cacheOnly` is answered
 /// from the cache, or throws `ExecutorError.cacheMiss`, sending nothing.
 /// Without it, a cache-only read (`Cache-Control: only-if-cached`) the origin answers
@@ -423,6 +421,13 @@ public final class DefaultExecutor: RequestExecutor {
     }
 
     public func execute(_ request: ExecutorRequest) async throws -> ExecutorResponse {
+        // Refused rather than sent as an API GET, which would follow a
+        // same-origin redirect to the Disk service with the credential on.
+        if request.isDownloadHop {
+            throw FizzyError.usage(
+                message: "The default executor sends no downloads",
+                hint: "Download on a client with no executor, or send the UploadsDownload operation from an executor of your own")
+        }
         let answer: HTTPClient.Answer
         do {
             // The origin's own answer to only-if-cached (a 504) comes back as

@@ -52,7 +52,7 @@ const downloadOperationID = "UploadsDownload"
 
 // isDownloadHop reports whether req is a download's hop 1, by what it says it
 // is and never by the context it runs under, which an SDK call made from
-// inside an executor shares.
+// inside an executor shares. DefaultExecutor refuses it.
 func (req *ExecutorRequest) isDownloadHop() bool {
 	return req.OperationID == downloadOperationID && req.Method == http.MethodGet
 }
@@ -80,7 +80,8 @@ func (c *Client) downloadRetryPolicy(ctx context.Context) RetryPolicy {
 // redirect followed. Network errors and 429, 502, 503 and 504 are resent under
 // the client's retry settings (Retry-After honoured; WithNoRetry is one
 // attempt); a 500 is not. Under an executor hop 1 is one Execute, and an
-// executor that followed the redirect has fetched the file. The client's
+// executor that followed the redirect has fetched the file; a DefaultExecutor
+// refuses it as a usage error, before any request. The client's
 // timeout bounds hop 1 until its answer has come; the request hooks see it
 // projected to its origin.
 //
@@ -194,15 +195,11 @@ func (c *Client) requestDownloadHop(ctx context.Context, target string) (*http.R
 }
 
 // sendDownload sends a download's hop 1 on this client's own stack, under the
-// request's retry policy, and returns its final answer, whatever its status:
-// the client's own send, and DefaultExecutor's. It follows no redirect, reads
-// no cache, and shows the hooks the URL's origin alone.
+// request's retry policy, and returns its final answer, whatever its status.
+// It follows no redirect, reads no cache, and shows the hooks the URL's origin
+// alone.
 func (c *Client) sendDownload(ctx context.Context, req *ExecutorRequest) (*http.Response, error) {
-	// A request built by hand carries no policy and runs on this client's.
 	policy := req.RetryPolicy
-	if policy.MaxAttempts == 0 {
-		policy = c.downloadRetryPolicy(ctx)
-	}
 	if !req.Idempotent {
 		policy.MaxAttempts = 1
 	}

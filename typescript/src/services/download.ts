@@ -234,7 +234,6 @@ async function requestDownloadHop(
     authenticate: hop.authenticate,
     transport: hop.transport,
     requestTimeoutMs: hop.requestTimeoutMs,
-    enableRetry: settings.enableRetry,
     hooks: hop.hooks,
   });
 }

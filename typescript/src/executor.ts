@@ -16,12 +16,12 @@
 import { FizzyError, Errors, noteCacheDirective, isOnlyIfCachedMiss } from "./errors.js";
 import type { OperationInfo } from "./hooks.js";
 import { type AuthStrategy, bearerAuth } from "./auth-strategy.js";
-import { CREDENTIAL_HEADERS, authenticate } from "./credentials.js";
+import { authenticate } from "./credentials.js";
 import { directive, policyOf } from "./cache/cache-policy.js";
 import { fetchOnOrigin } from "./redirect.js";
 import { assertCredentialBaseUrl, isLocalhost, normalizeDevelopmentHttpHosts } from "./security.js";
 import { applyConfigure, bindRequestOptions, eitherAborts, requestOptionsFor, type RequestOptions } from "./request-options.js";
-import { downloadForExecutor, isDownloadHop } from "./services/download-hop.js";
+import { isDownloadHop } from "./services/download-hop.js";
 import { metadata, retryConfigFor, retryDelay, sleepUnlessAborted, type RetryConfig } from "./retry.js";
 
 /**
@@ -346,6 +346,9 @@ function sendFailure(error: unknown): FizzyError {
   return Errors.network(`The request executor failed to send the request (${detail})`, cause);
 }
 
+/** The headers the auth strategy owns: a request's own value never replaces them. */
+const CREDENTIAL_HEADERS = new Set(["authorization", "cookie"]);
+
 /** Something the app's own code threw while an attempt was prepared (its auth strategy, its configure). */
 class AppThrow {
   constructor(readonly reason: unknown) {}
@@ -406,6 +409,10 @@ function openBody(body: ExecutorRequestBody): {
  * response with {@link markNotModified}, and fires no hooks of its own: a
  * client built on any executor fires request hooks once per execute.
  *
+ * It sends no downloads: `uploads.download` on a client built on it, or on a
+ * wrapper that hands it the download's request, rejects as `usage` before
+ * anything is sent.
+ *
  * @example
  * ```ts
  * const sdk = defaultExecutor({ accessToken });
@@ -452,16 +459,11 @@ export function defaultExecutor(options: DefaultExecutorOptions = {}): RequestEx
         { hint: "A request executor may not move a request off the API origin; pass defaultExecutor({ baseUrl }) to name it." },
       );
     }
-    // A download's hop 1 is sent as the client's own stack sends it, by the
-    // same code: no redirect followed (its target is hop 2, which the SDK
-    // fetches without credentials), no cache directive, no configure.
+    // Refused rather than sent as an API GET, which would follow a same-origin
+    // redirect to the Disk service with the credential on.
     if (isDownloadHop(request)) {
-      return downloadForExecutor(request, {
-        authenticate: (headers) => authenticate(authStrategy, headers),
-        transport,
-        requestTimeoutMs,
-        enableRetry,
-        timeoutError: () => new TimeoutError(),
+      throw new FizzyError("usage", "The default executor sends no downloads", {
+        hint: "Download on a client with no executor, or send the UploadsDownload operation from an executor of your own",
       });
     }
     // A hand-built request may lack the policy; fall back to the metadata.

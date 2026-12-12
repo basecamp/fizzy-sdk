@@ -344,111 +344,38 @@ func TestDownloadUnderAnAppExecutor(t *testing.T) {
 	}
 }
 
-func TestDownloadUnderTheDefaultExecutor(t *testing.T) {
-	storage := newDLServer(t, file200("FILE", "text/plain"))
-	api := newDLServer(t, redirectTo(storage.srv.URL+"/k?X-Amz-Signature="+downloadSecret))
+// DefaultExecutor sends no downloads: the call is a usage error before any
+// request, from the executor itself and through a wrapper that rebuilds the
+// request. An ordinary call the wrapper makes during a download still runs.
+func TestDownloadUnderTheDefaultExecutorIsRefused(t *testing.T) {
+	api := newDLServer(t, file200(`{"id":"b1","name":"Board"}`, "application/json"))
 	cfg := &Config{BaseURL: api.srv.URL}
-	tokens := &StaticTokenProvider{Token: "test-token"}
-	account := NewClient(cfg, nil, WithExecutor(NewDefaultExecutor(cfg, tokens))).ForAccount("999")
-	result, err := account.Uploads().Download(context.Background(), blobPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := readAll(t, result); got != "FILE" {
-		t.Errorf("body = %q", got)
-	}
-	if r := api.requests(); len(r) != 1 || r[0].Header.Get("Authorization") != "Bearer test-token" || r[0].Header.Get("Accept") != "" {
-		t.Errorf("hop 1 = %+v", r)
-	}
-	if r := storage.requests(); len(r) != 1 || r[0].Header.Get("Authorization") != "" {
-		t.Errorf("hop 2 = %+v", r)
-	}
-
-	// A Location that doesn't parse is final, never resent.
-	api = newDLServer(t, func(w http.ResponseWriter, _ *http.Request) {
-		w.Header()["Location"] = []string{"https://%zz"}
-		w.WriteHeader(http.StatusFound)
-	}, redirectTo(storage.srv.URL+"/k"))
-	cfg = &Config{BaseURL: api.srv.URL}
-	account = NewClient(cfg, nil, WithExecutor(NewDefaultExecutor(cfg, tokens, WithBaseDelay(time.Millisecond)))).ForAccount("999")
-	_, err = account.Uploads().Download(context.Background(), blobPath)
-	var e *Error
-	if !errors.As(err, &e) || e.Code != CodeAPI || e.Retryable {
-		t.Errorf("unparsable Location: err = %v", err)
-	}
-	if n := len(api.requests()); n != 1 {
-		t.Errorf("unparsable Location: hop 1 sent %d times", n)
-	}
-}
-
-// What makes hop 1 a download is the request, not the context: a call an
-// executor makes on its ctx during a download follows its own redirect, and a
-// download rebuilt by hand is still one, its SkipAuth obeyed.
-func TestDownloadIsMarkedOnTheRequest(t *testing.T) {
-	storage := newDLServer(t, file200("FILE", "text/plain"))
-	api := newDLServer(t,
-		redirectTo("/999/boards/moved"),
-		file200(`{"id":"b1","name":"Moved"}`, "application/json"),
-		redirectTo(storage.srv.URL+"/k"))
-	cfg := &Config{BaseURL: api.srv.URL}
-	tokens := &StaticTokenProvider{Token: "test-token"}
-	inner := NewClient(cfg, tokens).ForAccount("999")
-	def := NewDefaultExecutor(cfg, tokens)
-	exec := ExecutorFunc(func(ctx context.Context, req *ExecutorRequest) (*http.Response, error) {
-		board, _, err := inner.Boards().Get(ctx, "b1")
-		if err != nil {
-			return nil, err
+	def := NewDefaultExecutor(cfg, &StaticTokenProvider{Token: "test-token"})
+	refused := func(exec Executor) {
+		t.Helper()
+		_, err := NewClient(cfg, nil, WithExecutor(exec)).ForAccount("999").Uploads().Download(context.Background(), blobPath)
+		var e *Error
+		if !errors.As(err, &e) || e.Code != CodeUsage || e.Retryable || !strings.Contains(e.Message, "default executor sends no downloads") {
+			t.Errorf("err = %v", err)
 		}
-		if board.Name != "Moved" {
-			t.Errorf("nested read = %+v", board)
+	}
+
+	refused(def)
+	if n := len(api.requests()); n != 0 {
+		t.Errorf("%d requests sent; want none", n)
+	}
+
+	nested := NewClient(cfg, nil, WithExecutor(def)).ForAccount("999")
+	refused(ExecutorFunc(func(ctx context.Context, req *ExecutorRequest) (*http.Response, error) {
+		if board, _, err := nested.Boards().Get(ctx, "b1"); err != nil || board.Name != "Board" {
+			t.Errorf("nested read = %+v, %v", board, err)
 		}
 		return def.Execute(ctx, &ExecutorRequest{
-			Operation: req.Operation, OperationID: req.OperationID, Method: req.Method,
-			URL: req.URL, Header: req.Header, Idempotent: req.Idempotent, SkipAuth: true,
+			Operation: req.Operation, OperationID: req.OperationID, Method: req.Method, URL: req.URL, Header: req.Header,
 		})
-	})
-	result, err := NewClient(cfg, nil, WithExecutor(exec)).ForAccount("999").Uploads().Download(context.Background(), blobPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := readAll(t, result); got != "FILE" {
-		t.Errorf("body = %q", got)
-	}
-	r := api.requests()
-	if len(r) != 3 || !strings.Contains(r[0].Header.Get("Accept"), "json") || r[1].Path != "/999/boards/moved" {
-		t.Fatalf("requests = %+v", r)
-	}
-	if r[2].Header.Get("Authorization") != "" || r[2].Header.Get("Accept") != "" {
-		t.Errorf("hop 1 with SkipAuth = %+v", r[2])
-	}
-}
-
-type freshContextHooks struct{ NoopHooks }
-
-func (freshContextHooks) OnRequestStart(context.Context, RequestInfo) context.Context {
-	return context.Background()
-}
-
-// A hook that hands back a context of its own doesn't unmark hop 1: the
-// default executor still follows no redirect, so a same-origin Disk URL gets
-// no credential.
-func TestDownloadUnderTheDefaultExecutorSurvivesAHooksOwnContext(t *testing.T) {
-	api := newDLServer(t,
-		redirectTo("/999/rails/active_storage/disk/"+downloadSecret+"/q3.pdf"),
-		file200("DISK", "application/octet-stream"))
-	cfg := &Config{BaseURL: api.srv.URL}
-	tokens := &StaticTokenProvider{Token: "test-token"}
-	account := NewClient(cfg, nil, WithExecutor(NewDefaultExecutor(cfg, tokens)), WithHooks(freshContextHooks{})).ForAccount("999")
-	result, err := account.Uploads().Download(context.Background(), blobPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := readAll(t, result); got != "DISK" {
-		t.Errorf("body = %q", got)
-	}
-	r := api.requests()
-	if len(r) != 2 || r[1].Header.Get("Authorization") != "" {
-		t.Errorf("requests = %+v", r)
+	}))
+	if r := api.requests(); len(r) != 1 || r[0].Path != "/999/boards/b1" {
+		t.Errorf("requests = %+v; want the nested read alone", r)
 	}
 }
 
@@ -482,15 +409,12 @@ func TestDownloadClosesTheRedirectBodyUnread(t *testing.T) {
 	}
 }
 
-// A cache policy in the context never reaches a download: under a cached
-// DefaultExecutor, CacheOnly would otherwise answer a miss without a request.
+// A cache policy in the context never reaches a download: CacheOnly would
+// otherwise answer a miss without a request.
 func TestDownloadIgnoresTheCachePolicy(t *testing.T) {
 	storage := newDLServer(t, file200("FILE", "text/plain"))
 	api := newDLServer(t, redirectTo(storage.srv.URL+"/k"))
-	cfg := &Config{BaseURL: api.srv.URL}
-	tokens := &StaticTokenProvider{Token: "test-token"}
-	exec := NewDefaultExecutor(cfg, tokens, WithCache(NewCache(t.TempDir())))
-	account := NewClient(cfg, nil, WithExecutor(exec)).ForAccount("999")
+	account := dlAccount(api, WithCache(NewCache(t.TempDir())))
 	result, err := account.Uploads().Download(policyCtx(CachePolicyCacheOnly), blobPath)
 	if err != nil {
 		t.Fatal(err)

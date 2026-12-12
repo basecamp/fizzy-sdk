@@ -1,14 +1,12 @@
 /**
  * A download's hop 1 (download.ts, README "Downloads"): the request that says
- * it is one, and the one way the SDK's own stack sends it. The client's
- * download and the default executor (executor.ts) both send it here, so
- * wrapping the default executor changes nothing a download does.
+ * it is one, and how a client with no executor sends it. An app executor is
+ * handed the same request; the default executor (executor.ts) refuses it.
  */
 
 import { Errors, FizzyError, errorFromResponse } from "../errors.js";
 import type { FizzyHooks, RequestInfo, RequestResult } from "../hooks.js";
 import type { ExecutorRequest, RetryPolicy } from "../executor.js";
-import { CREDENTIAL_HEADERS } from "../credentials.js";
 import { DEFAULT_RETRY_CONFIG, calculateBackoffDelay, downloadRetryAfterMs, sleepUnlessAborted, type RetryConfig } from "../retry.js";
 
 /** The operation an executor and the hooks are told hop 1 is. No spec operation has the name. */
@@ -68,11 +66,8 @@ export interface DownloadHopStack {
   transport: (request: Request) => Promise<Response>;
   /** Bounds each attempt until its answer's headers have come. */
   requestTimeoutMs: number;
-  enableRetry: boolean;
   /** See each attempt, at its origin. */
   hooks?: FizzyHooks;
-  /** The error a timed-out last attempt rejects with. Defaults to `network`, naming the origin. */
-  timeoutError?: () => Error;
 }
 
 /** Hop 1's answer, and the release of its bound: called once the answer has been dealt with. */
@@ -106,22 +101,17 @@ export function hookResult(startTime: number, statusCode: number, error?: unknow
  * redirect (never followed), a 2xx, or a status no resend changed.
  */
 export async function sendDownloadHop(request: ExecutorRequest, stack: DownloadHopStack): Promise<HopAnswer> {
-  const { signal } = request;
+  const { signal, retryPolicy: policy } = request;
   const { hooks } = stack;
   const origin = new URL(request.url).origin;
-  // A hand-built request may lack the policy.
-  const policy = request.retryPolicy ?? downloadRetryPolicy(stack.enableRetry);
   const backoff: RetryConfig = { ...policy, retryOn: [...policy.retryOn] };
-  const maxAttempts = stack.enableRetry && request.idempotent ? policy.maxAttempts : 1;
 
   for (let attempt = 1; ; attempt++) {
     const info: RequestInfo = { method: "GET", url: origin, attempt };
     const headers = new Headers();
-    if (!request.skipAuth) await stack.authenticate(headers);
-    // The request's own headers go on after the strategy's, whose credentials they never replace.
-    request.headers.forEach((value, name) => {
-      if (!CREDENTIAL_HEADERS.has(name) || (request.skipAuth && name === "cookie")) headers.set(name, value);
-    });
+    await stack.authenticate(headers);
+    // The request's own header, the User-Agent, goes on after the strategy's.
+    request.headers.forEach((value, name) => headers.set(name, value));
 
     // The timeout bounds hop 1 until its answer's headers have come, and for
     // anything but a 2xx until its body has been dealt with.
@@ -146,7 +136,6 @@ export async function sendDownloadHop(request: ExecutorRequest, stack: DownloadH
         : error instanceof FizzyError
           ? error
           : Errors.network(`The download request to ${origin} failed`, withheldCause(error));
-    const final = (failure: Error): Error => (timedOut && stack.timeoutError ? stack.timeoutError() : failure);
 
     const startTime = performance.now();
     callHook(() => hooks?.onRequestStart?.(info));
@@ -168,7 +157,7 @@ export async function sendDownloadHop(request: ExecutorRequest, stack: DownloadH
       }
       const failure = interrupted(error);
       callHook(() => hooks?.onRequestEnd?.(info, hookResult(startTime, 0, failure)));
-      if (attempt >= maxAttempts) throw final(failure);
+      if (attempt >= policy.maxAttempts) throw failure;
       const delay = calculateBackoffDelay(backoff, attempt - 1);
       callHook(() => hooks?.onRetry?.(info, attempt + 1, failure, delay));
       await sleepUnlessAborted(delay, signal);
@@ -182,7 +171,7 @@ export async function sendDownloadHop(request: ExecutorRequest, stack: DownloadH
       if (!ok) detach();
     };
     if (ok) release();
-    if (attempt >= maxAttempts || !policy.retryOn.includes(response.status)) return { response, release, detach };
+    if (attempt >= policy.maxAttempts || !policy.retryOn.includes(response.status)) return { response, release, detach };
 
     const retryAfter = downloadRetryAfterMs(response);
     let failure: FizzyError;
@@ -196,27 +185,6 @@ export async function sendDownloadHop(request: ExecutorRequest, stack: DownloadH
     callHook(() => hooks?.onRetry?.(info, attempt + 1, failure, delay));
     await sleepUnlessAborted(delay, signal);
   }
-}
-
-/**
- * {@link sendDownloadHop} for the default executor, which hands a Response
- * alone: its bound and its listener on the caller's signal end with its body.
- */
-export async function downloadForExecutor(request: ExecutorRequest, stack: DownloadHopStack): Promise<Response> {
-  const { response, release, detach } = await sendDownloadHop(request, stack);
-  const done = () => {
-    release();
-    detach();
-  };
-  if (!response.body) {
-    done();
-    return response;
-  }
-  return new Response(endingWith(response.body, done), {
-    status: response.status,
-    statusText: response.statusText,
-    headers: response.headers,
-  });
 }
 
 /**

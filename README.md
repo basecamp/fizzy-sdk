@@ -632,7 +632,8 @@ END
   guards) wrapped as an executor. An app executor can delegate to it for what it doesn't
   handle itself. A client built with an executor refuses `enableCache` and a custom
   transport: caching and the wire are the executor's job (or the default executor's,
-  where an SDK's default executor takes a cache).
+  where an SDK's default executor takes a cache). It sends no downloads: `uploads.download`
+  under it is a usage error before any request (see [Downloads](#downloads)).
 - **What the SDK maps.** A timeout, a cache miss, cancellation, and every HTTP status
   the executor returns become the SDK's usual errors. Anything else the executor throws
   is the app's own error and **passes through unchanged**, not wrapped. Rust, whose
@@ -797,9 +798,10 @@ It is basecamp-sdk's two-hop download (its SPEC §14), on Fizzy's Active Storage
 - **Hop 1 is the API.** An authenticated `GET` with the client's credentials and
   `User-Agent` alone: no JSON headers, no request-option headers, no ETag cache, and no
   redirect followed. It is resent on network errors and 429, 502, 503 and 504 under the
-  client's retry settings (`Retry-After` honoured); a 500 is not. Under a request executor
-  it is one execute, and an executor that followed the redirect itself has fetched the
-  file. The API's request timeout bounds it until its answer has come. The request hooks
+  client's retry settings (`Retry-After` honoured); a 500 is not. Under an executor of your
+  own it is one execute, and an executor that followed the redirect itself has fetched the
+  file. The default executor sends no downloads: under one, or a wrapper that hands it the
+  request, a download is a usage error before any request. The API's request timeout bounds it until its answer has come. The request hooks
   see it at its origin alone.
 - **What hop 1 answers.** A redirect is hop 2's target. A redirect to Fizzy's sign-in
   (`/session/…` on the API's origin, which is how Fizzy answers a lapsed cookie session)

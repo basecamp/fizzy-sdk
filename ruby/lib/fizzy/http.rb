@@ -219,26 +219,10 @@ module Fizzy
     # failure that outlives the retries, or a refusal, raises its
     # {Fizzy::Error}.
     # @api private
-    #
-    # A download's hop 1 (+operation_id+ {DOWNLOAD_OPERATION_ID}, a GET) is
-    # sent as the download sends it on this stack ({#download_attempts}):
-    # the request's headers and the credential, no redirect refused or
-    # followed, the request's RetryPolicy honoured (429/502/503/504 when it
-    # carries none), and its body read whole into the response.
     # @param request [ExecutorRequest]
     # @return [ExecutorResponse]
     def execute_default(request)
-      download_request?(request) ? execute_download(request) : execute_api_request(request)
-    end
-
-    # Whether an executor request is a download's hop 1.
-    # @api private
-    def download_request?(request)
-      request.operation_id == DOWNLOAD_OPERATION_ID && request.method.to_s.casecmp?("GET")
-    end
-
-    # An API request as the default executor sends it ({#execute_default}).
-    def execute_api_request(request)
+      refuse_download!(request)
       url = default_executor_url!(request.url.to_s)
       method = request.method.to_s.downcase.to_sym
       options = request.request_options
@@ -293,7 +277,18 @@ module Fizzy
         ExecutorResponse.new(status: response.status, headers: response.headers, body: response.body.to_s,
           url: response.url)
     end
-    private :execute_api_request
+
+    # Refuses a download's hop 1 (+operation_id+ {DOWNLOAD_OPERATION_ID}, a
+    # GET) before anything is sent. Refused rather than sent as an API GET,
+    # which answers the redirect that names hop 2 as an error when it leaves the
+    # API origin.
+    def refuse_download!(request)
+      if request.operation_id == DOWNLOAD_OPERATION_ID && request.method.to_s.casecmp?("GET")
+        raise Fizzy::UsageError.new("The default executor sends no downloads", \
+          hint: "Download on a client with no executor, or send the UploadsDownload operation from an executor of your own")
+      end
+    end
+    private :refuse_download!
 
     # The URL a default-executor request may go to. It is the one entry that
     # does not come through #request: an app wrapping the executor builds the
@@ -477,9 +472,9 @@ module Fizzy
     DOWNLOAD_RETRY_STATUSES = [ 429, 502, 503, 504 ].freeze
 
     # The operation id a download's hop 1 carries to an executor
-    # ({ExecutorRequest#operation_id}): the mark by which {DefaultExecutor}
-    # sends it as the download does (no redirect refused, none followed),
-    # and by which an app executor can tell it from an API call.
+    # ({ExecutorRequest#operation_id}): the mark by which an app
+    # executor can tell it from an API call, and by which {DefaultExecutor}
+    # refuses it.
     DOWNLOAD_OPERATION_ID = "UploadsDownload"
 
     # The Faraday context key that marks a download's hop 2 on the storage
@@ -490,10 +485,9 @@ module Fizzy
 
     # What a download's hop 1 settled on: a redirect (+location+ in
     # +headers+), a 2xx whose +body+ is the file (a source for
-    # {DownloadBody}), or any other status, with +error+ the mapped error and
-    # +text+ the start of its body.
+    # {DownloadBody}), or any other status, with +error+ the mapped error.
     # @api private
-    DownloadAnswer = Data.define(:status, :headers, :body, :text, :error)
+    DownloadAnswer = Data.define(:status, :headers, :body, :error)
 
     # @api private
     # A download's hop 1 (README "Downloads"): an authenticated GET to +url+,
@@ -918,19 +912,14 @@ module Fizzy
       error.is_a?(Fizzy::NetworkError) || STORAGE_RETRY_STATUSES.include?(error.http_status)
     end
 
-    # The default stack's hop 1 ({#download_hop}), and the default executor's
-    # ({#execute_download}): resent on a network failure and on +policy+'s
-    # statuses (DOWNLOAD_RETRY_STATUSES by default), up to its attempts or
-    # +Config#max_retries+, a Retry-After winning over the backoff. A 401
-    # that refreshed the token is sent again once with it, outside the count,
-    # unless +skip_auth+. Any other error (a refusal of the credential, a
-    # failure that is not the network's) is raised at once.
-    # base_headers: the default executor's request headers, sent as given
-    # with the credential added ({#callers_over_auth}); otherwise the
-    # User-Agent and the credential alone.
-    def download_attempts(url, base_headers: nil, policy: nil, skip_auth: false)
-      max_attempts = [ policy ? policy.max_attempts : @config.max_retries.to_i, 1 ].max
-      retry_on = policy ? policy.retry_on : DOWNLOAD_RETRY_STATUSES
+    # The default stack's hop 1 ({#download_hop}): resent on a network failure
+    # and on DOWNLOAD_RETRY_STATUSES, up to +Config#max_retries+, a
+    # Retry-After winning over the backoff. A 401 that refreshed the token is
+    # sent again once with it, outside the count. Any other error (a refusal
+    # of the credential, a failure that is not the network's) is raised at
+    # once.
+    def download_attempts(url)
+      max_attempts = [ @config.max_retries.to_i, 1 ].max
       origin = Security.origin(url)
       attempt = 0
       replayed = false
@@ -938,13 +927,12 @@ module Fizzy
       until answer
         attempt += 1 unless replayed == :now
         replayed = true if replayed == :now
-        outcome, retry_after = download_attempt(url, origin, attempt, base_headers, refresh: !(replayed || skip_auth),
-          skip_auth: skip_auth)
+        outcome, retry_after = download_attempt(url, origin, attempt, refresh: !replayed)
         error = outcome.is_a?(DownloadAnswer) ? outcome.error : outcome
         if outcome.is_a?(DownloadAnswer) && !replayed && replay_after_refresh?(error)
           replayed = :now
-        elsif attempt < max_attempts && download_resent?(outcome, retry_on)
-          delay = calculate_delay(attempt, retry_after, policy)
+        elsif attempt < max_attempts && download_resent?(outcome)
+          delay = calculate_delay(attempt, retry_after)
           @hooks.on_retry(RequestInfo.new(method: "GET", url: origin, attempt: attempt), attempt + 1, error, delay)
           sleep(delay)
         elsif outcome.is_a?(DownloadAnswer)
@@ -957,10 +945,10 @@ module Fizzy
     end
 
     # Whether a hop-1 outcome is resent, attempts permitting: a network
-    # failure, or a status the policy names (never a redirect or a 2xx).
-    def download_resent?(outcome, retry_on)
+    # failure, or one of DOWNLOAD_RETRY_STATUSES.
+    def download_resent?(outcome)
       if outcome.is_a?(DownloadAnswer)
-        !outcome.error.nil? && retry_on.include?(outcome.status)
+        DOWNLOAD_RETRY_STATUSES.include?(outcome.status)
       else
         outcome.is_a?(Fizzy::NetworkError)
       end
@@ -970,14 +958,13 @@ module Fizzy
     # origin. Returns [DownloadAnswer or the failure, retry_after]. A 2xx's
     # body stays open, the caller's; a redirect's is never read; any other
     # status's is read up to MAX_ERROR_BODY_BYTES for its message.
-    def download_attempt(url, origin, attempt, base_headers, refresh:, skip_auth:)
+    def download_attempt(url, origin, attempt, refresh:)
       info = RequestInfo.new(method: "GET", url: origin, attempt: attempt)
       pair = RequestPair.new(@hooks)
       pair.start(info)
       started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       handed = false
-      headers = base_headers ? callers_over_auth(base_headers.to_h, skip_auth: skip_auth) : \
-        authenticate({ "User-Agent" => USER_AGENT })
+      headers = authenticate({ "User-Agent" => USER_AGENT })
       stream = StreamedGet.new(@faraday, url, headers, params_encoder: VerbatimQuery,
         failure: ->(error, headed) { download_request_failure(error, headed, origin) })
       head, failure = stream.head
@@ -987,13 +974,13 @@ module Fizzy
       elsif status.between?(200, 299)
         stream.stream!
         handed = true
-        [ DownloadAnswer.new(status: status, headers: head.headers, body: stream, text: "", error: nil), nil ]
+        [ DownloadAnswer.new(status: status, headers: head.headers, body: stream, error: nil), nil ]
       elsif REDIRECT_STATUSES.include?(status)
-        [ DownloadAnswer.new(status: status, headers: head.headers, body: nil, text: "", error: nil), nil ]
+        [ DownloadAnswer.new(status: status, headers: head.headers, body: nil, error: nil), nil ]
       else
         text = stream.drain(Security::MAX_ERROR_BODY_BYTES)
         error = download_status_error(status, text, head.headers, refresh_on_401: refresh)
-        [ DownloadAnswer.new(status: status, headers: head.headers, body: nil, text: text, error: error),
+        [ DownloadAnswer.new(status: status, headers: head.headers, body: nil, error: error),
           parse_retry_after(head.headers["Retry-After"]) ]
       end
       duration = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
@@ -1128,30 +1115,8 @@ module Fizzy
         error = status.between?(200, 299) || REDIRECT_STATUSES.include?(status) ? nil : \
           download_status_error(status, text, headers, refresh_on_401: false)
         body = status.between?(200, 299) ? DownloadBody::Bytes.new(text) : nil
-        [ DownloadAnswer.new(status: status, headers: headers, body: body, text: text, error: error), nil ]
+        [ DownloadAnswer.new(status: status, headers: headers, body: body, error: error), nil ]
       end
-    end
-
-    # A download's hop 1 handed to the default executor ({#execute_default}):
-    # {#download_attempts} with the request's headers and policy (resent only
-    # when it is idempotent), its 2xx body read whole into the response.
-    def execute_download(request)
-      url = default_executor_url!(request.url.to_s)
-      policy = request.idempotent? ? (request.retry_policy || download_retry_policy) : RetryPolicy.once
-      answer = download_attempts(url, base_headers: request.headers, policy: policy, skip_auth: request.skip_auth?)
-      ExecutorResponse.new(status: answer.status, headers: answer.headers.to_h,
-        body: answer.body ? read_whole(answer.body) : answer.text, url: url)
-    end
-
-    # Every chunk of a source, joined, then closed.
-    def read_whole(source)
-      body = +"".b
-      while (chunk = source.next_chunk)
-        body << chunk
-      end
-      body
-    ensure
-      source.close
     end
 
     def request(method, path, params: {}, body: nil, retryable: nil, operation: nil, request_options: nil)

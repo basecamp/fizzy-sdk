@@ -88,6 +88,16 @@ neither.
 
 ---
 
+## Every SDK: `uploads.download` is refused under the default executor
+
+`uploads.download` is new. On a client built on the SDK's default executor, or on a
+wrapper that hands the default executor the download's request, it is a usage error
+before any request. Download on a client built without an executor, or have your wrapper
+send the download's `GET` itself, following no redirect: `UploadsDownload` in the
+request's operation, or in Rust the operation `Download` of the service `Uploads`.
+
+---
+
 ## Swift: `FizzyError.api` carries `retryable`
 
 `FizzyError.api` has a fifth associated value, `retryable: Bool? = nil`, which overrides

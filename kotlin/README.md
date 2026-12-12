@@ -169,8 +169,9 @@ stack the request and socket timeouts of the client's `HttpTimeout` (yours too,
 on an `httpClient` you supplied) are lifted for that request. Hooks see hop 1's
 URL as its origin alone. Under a `RequestExecutor` hop 1 is one `execute` of a
 request carrying the User-Agent alone, whose `retryPolicy` retries 429, 502,
-503 and 504, never 500; `DefaultExecutor` sends it as above, following no
-redirect. An executor returns its answer read whole (`ExecutorResponse.body` is a
+503 and 504, never 500. `DefaultExecutor` sends no downloads: under it, or a
+wrapper that hands it the request, `download` throws `FizzyException.Usage`
+before any request. An executor returns its answer read whole (`ExecutorResponse.body` is a
 `ByteArray`), so a file it answers directly, having followed the redirect
 itself, is held in memory and is not under the bounds below.
 

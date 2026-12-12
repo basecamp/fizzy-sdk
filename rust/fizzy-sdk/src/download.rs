@@ -26,11 +26,9 @@ use futures_util::future::{self, Either};
 use percent_encoding::percent_decode_str;
 use url::Url;
 
-use crate::client::{Client, RequestEnd, dressed, read_body};
+use crate::client::{Client, RequestEnd, dressed};
 use crate::error::{Error, ErrorCode, MAX_ERROR_BODY_BYTES, retry_after_seconds};
-use crate::executor::{
-    ExecutorRequest, ExecutorResponse, RequestExecutor, final_status, map_executor_error,
-};
+use crate::executor::{ExecutorRequest, RequestExecutor, final_status, map_executor_error};
 use crate::generated::services::uploads::UploadsService;
 use crate::http::header::{CONTENT_LENGTH, CONTENT_TYPE, LOCATION, USER_AGENT};
 use crate::http::{
@@ -64,10 +62,9 @@ pub struct DownloadResult {
     pub filename: String,
 }
 
-/// The operation hop 1 is handed to an executor as. No generated operation is named so; the
-/// default executor sends a request named so as given, answers its redirect rather than
-/// following it, and caches nothing (`Client::execute_default`), so the download carries no
-/// request options to say so.
+/// The operation hop 1 is handed to an executor as. No generated operation is named so. The
+/// default executor refuses a request named so (`Client::execute_default`), so a wrapper that
+/// rebuilds the request and hands it on gets the same answer.
 const SERVICE: &str = "Uploads";
 const OPERATION: &str = "Download";
 
@@ -84,6 +81,13 @@ fn operation_info() -> OperationInfo {
 /// Whether an executor request is a download's hop 1.
 pub(crate) fn is_hop(operation: &OperationInfo) -> bool {
     operation.service == SERVICE && operation.operation == OPERATION
+}
+
+/// The default executor's answer to a download: it sends none. An executor of the app's own does.
+pub(crate) fn refused_by_default_executor() -> Error {
+    Error::usage("the default executor sends no downloads").with_hint(
+        "download on a client with no executor, or send the Uploads Download operation from an executor of your own",
+    )
 }
 
 /// A timeout's fixed text, naming an origin at most: the cause of a `network` timeout.
@@ -294,21 +298,8 @@ struct Answer {
     body: Body,
 }
 
-/// What hop 1 settled on.
-enum Hop1 {
-    Answer(Answer),
-    /// Any other status, its resends spent or none due: its error, and what arrived.
-    Refused {
-        error: Error,
-        status: StatusCode,
-        headers: HeaderMap,
-        /// The start of its body.
-        prefix: Bytes,
-    },
-}
-
 /// Hop 1 as the client sends it itself: the `User-Agent` alone, under the client's own retry
-/// settings. It is what the default executor is handed for a download ([`execute`]).
+/// settings.
 fn hop1_operation(client: &Client, target: &Url) -> Result<Operation, Error> {
     let shared = &client.shared;
     let mut operation = Operation::at(Method::GET, target.clone());
@@ -342,17 +333,11 @@ async fn diagnostic(body: Body, deadline: Option<tokio::time::Instant>) -> Bytes
 /// One attempt at hop 1, its answer awaited by the deadline when there is one.
 async fn hop1_send(
     http: &dyn HttpClient,
-    operation: &Operation,
     request: Request<Bytes>,
     deadline: Option<tokio::time::Instant>,
     origin: &str,
 ) -> Result<Response<Body>, Error> {
-    let sending = async {
-        match operation.options.get() {
-            Some(options) => http.send_with_options(request, options).await,
-            None => http.send(request).await,
-        }
-    };
+    let sending = http.send(request);
     match deadline {
         Some(deadline) => tokio::time::timeout_at(deadline, sending)
             .await
@@ -362,14 +347,14 @@ async fn hop1_send(
     .map_err(|error| hop1_failed(&error, origin))
 }
 
-/// Hop 1 on the client's own stack, for a client with no executor and for the default executor
-/// ([`execute`]) alike: the operation's headers and the auth strategy's credentials, resent on
-/// a retryable transport failure or a status its retry policy names (429/502/503/504; a 500
-/// never, whatever the policy) within the client's attempt cap, backoff and `Retry-After`
-/// ceiling. The hooks see each attempt at the URL's origin. The shipped client's wait for an
+/// Hop 1 on the client's own stack, for a client with no executor: the operation's headers and
+/// the auth strategy's credentials, resent on a retryable transport failure or a status its
+/// retry policy names (429/502/503/504; never a 500) within the client's attempt cap, backoff
+/// and `Retry-After` ceiling. A redirect or a 2xx is its answer, its body unread; any other
+/// status, its resends spent or none due, is that status's error. The hooks see each attempt at the URL's origin. The shipped client's wait for an
 /// answer is bounded by the client's timeout, which also bounds the reading of a failure's
 /// diagnostic prefix; a 2xx's body is the file, the caller's to read for as long as it takes.
-async fn hop1(client: &Client, operation: &Operation, target: &Url) -> Result<Hop1, Error> {
+async fn hop1(client: &Client, operation: &Operation, target: &Url) -> Result<Answer, Error> {
     let shared = &client.shared;
     let (http, bound) = shared.download.get(shared.timeout)?;
     let policy = client.policy_for(operation);
@@ -388,7 +373,7 @@ async fn hop1(client: &Client, operation: &Operation, target: &Url) -> Result<Ho
         };
         let mut end = RequestEnd::start(&shared.hooks, &info);
         let deadline = bound.map(|bound| tokio::time::Instant::now() + bound);
-        let sent = hop1_send(http.as_ref(), operation, request, deadline, &origin).await;
+        let sent = hop1_send(http.as_ref(), request, deadline, &origin).await;
         let (error, wait) = match sent {
             Err(error) => {
                 let retryable = error.is_retryable();
@@ -418,16 +403,15 @@ async fn hop1(client: &Client, operation: &Operation, target: &Url) -> Result<Ho
                         retryable: false,
                         retry_after: None,
                     });
-                    return Ok(Hop1::Answer(Answer {
+                    return Ok(Answer {
                         status,
                         headers,
                         body,
-                    }));
+                    });
                 }
                 let prefix = diagnostic(body, deadline).await;
                 let error = status_error(status, &headers, &prefix);
-                let resent = status != StatusCode::INTERNAL_SERVER_ERROR
-                    && policy.retry_on.contains(&status.as_u16());
+                let resent = policy.retry_on.contains(&status.as_u16());
                 let retry_after = resent.then(|| retry_after_seconds(&headers)).flatten();
                 let wait = retry_after
                     .filter(|seconds| *seconds > 0)
@@ -443,12 +427,7 @@ async fn hop1(client: &Client, operation: &Operation, target: &Url) -> Result<Ho
                     || attempt >= policy.attempts
                     || wait.is_some_and(|wait| wait > shared.max_retry_after)
                 {
-                    return Ok(Hop1::Refused {
-                        error,
-                        status,
-                        headers,
-                        prefix,
-                    });
+                    return Err(error);
                 }
                 (error, wait)
             }
@@ -459,41 +438,6 @@ async fn hop1(client: &Client, operation: &Operation, target: &Url) -> Result<Ho
         delay = client.next_delay(delay);
         attempt += 1;
     }
-}
-
-/// The default executor's hop 1: [`hop1`] over the request it was handed, answered as an
-/// executor answers. A redirect's body is dropped unread, whatever its `Location`; a 2xx's, the
-/// file, is read whole up to the client's limit, and a read that fails is not resent.
-pub(crate) async fn execute(
-    client: &Client,
-    mut operation: Operation,
-    target: &Url,
-) -> Result<ExecutorResponse, Error> {
-    operation.no_cache = true;
-    let (status, headers, body) = match hop1(client, &operation, target).await? {
-        Hop1::Answer(answer) if answer.status.is_success() => {
-            let limit = client.shared.max_response_body_bytes;
-            let origin = origin(target);
-            let file = read_body(answer.body, limit, &Method::GET, &origin)
-                .await
-                .map_err(|error| {
-                    if error.is_response_too_large() {
-                        error
-                    } else {
-                        hop1_failed(&error, &origin)
-                    }
-                })?;
-            (answer.status, answer.headers, file)
-        }
-        Hop1::Answer(answer) => (answer.status, answer.headers, Bytes::new()),
-        Hop1::Refused {
-            status,
-            headers,
-            prefix,
-            ..
-        } => (status, headers, prefix),
-    };
-    Ok(ExecutorResponse::new(status, headers, body))
 }
 
 /// Hop 1 through the app's executor: one `execute`, with the `User-Agent` alone and a retry
@@ -845,10 +789,9 @@ impl UploadsService<'_> {
     /// not retryable. On the shipped client, [`ClientBuilder::timeout`] bounds it until its answer
     /// has come; a client named with [`ClientBuilder::http_client`] keeps its own timeouts. Under a
     /// request executor it is one `execute`, whose retry policy excludes 500; an executor that
-    /// followed the redirect itself has fetched the file. A [`Client::default_executor`] sends it
-    /// as the client it came from would, timeout included, then holds a file it answers itself
-    /// in memory, up to that client's response size cap. The request hooks see it at the URL's
-    /// origin alone.
+    /// followed the redirect itself has fetched the file. A [`Client::default_executor`] sends no
+    /// downloads: under one, or a wrapper that hands it the request, this is a `usage` error
+    /// before any request. The request hooks see hop 1 at the URL's origin alone.
     ///
     /// A redirect is hop 2's target. A redirect to Fizzy's sign-in is `auth_required`. A
     /// `Location` that is missing, doesn't parse, carries a username or password, or isn't
@@ -897,10 +840,7 @@ impl UploadsService<'_> {
             Box::pin(hop1_executor(client, executor.as_ref(), &target)).await?
         } else {
             let operation = hop1_operation(client, &target)?;
-            match Box::pin(hop1(client, &operation, &target)).await? {
-                Hop1::Answer(answer) => answer,
-                Hop1::Refused { error, .. } => return Err(error),
-            }
+            Box::pin(hop1(client, &operation, &target)).await?
         };
         if answer.status.is_success() {
             let content_type = answer

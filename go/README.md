@@ -76,6 +76,8 @@ _, err = io.Copy(out, result.Body)
 The URL is a path (resolved against the base URL) or an absolute URL (moved to the base
 URL's origin). Hop 1 is an authenticated GET through the client's transport, hooks and
 executor, following no redirect; a redirect to Fizzy's sign-in is a `CodeAuth` error.
+`DefaultExecutor` sends no downloads: under it, or a wrapper that hands it the request,
+`Download` is a `CodeUsage` error before any request.
 Hop 2 fetches the redirect's signed target over the same transport `Upload`'s PUT uses,
 never `WithTransport`'s, `WithHTTPClient`'s or an executor's, with no credential, and is
 never resent by the SDK (net/http itself replays a GET once when a pooled connection

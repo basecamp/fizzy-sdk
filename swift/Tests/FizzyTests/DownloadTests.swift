@@ -333,57 +333,39 @@ struct DownloadTests {
         #expect(following.requests.count == 1)
     }
 
-    @Test("under the default executor: the credential on hop 1 only, and an unparsable Location is final")
-    func underTheDefaultExecutor() async throws {
-        let storage = try DownloadServer([DownloadServer.file("FILE")])
-        defer { storage.stop() }
-        let api = try DownloadServer([DownloadServer.redirect(storage.origin + "/k?X-Amz-Signature=\(Self.secret)")])
+    @Test("the default executor sends no downloads: a usage error before any request, from it and through a wrapper that rebuilt the request")
+    func theDefaultExecutorRefuses() async throws {
+        let api = try DownloadServer([DownloadServer.file("FILE"), DownloadServer.file("FILE")])
         defer { api.stop() }
         let config = FizzyConfig(baseURL: api.origin)
-        let executor = DefaultExecutor(accessToken: "test-token", userAgent: "download-test/1.0", config: config)
-        let client = try FizzyClient(executor: executor, userAgent: "download-test/1.0", config: config)
-        let result = try await client.uploads.download(Self.blobPath)
-        #expect(try await result.body.data() == Data("FILE".utf8))
-        #expect(api.heads.count == 1)
-        #expect(header(api.heads[0], "Authorization") == "Bearer test-token")
-        #expect(storage.heads.count == 1)
-        #expect(header(storage.heads[0], "Authorization") == nil)
+        let inner = DefaultExecutor(accessToken: "test-token", userAgent: "download-test/1.0", config: config)
+        let executors: [any RequestExecutor] = [inner, RebuildingExecutor(inner: inner)]
+        for executor in executors {
+            let client = try FizzyClient(executor: executor, userAgent: "download-test/1.0", config: config)
+            let error = await Self.failure { _ = try await client.uploads.download(Self.blobPath) }
+            let fizzy = try #require(error as? FizzyError)
+            guard case .usage(let message, _) = fizzy else {
+                Issue.record("\(fizzy)")
+                continue
+            }
+            #expect(message == "The default executor sends no downloads")
+            #expect(!fizzy.isRetryable)
+        }
+        #expect(api.heads.isEmpty, "nothing is sent")
+    }
 
-        let bad = try DownloadServer([DownloadServer.redirect("https://[::1/k"), DownloadServer.redirect(storage.origin + "/k")])
-        defer { bad.stop() }
-        let badConfig = FizzyConfig(baseURL: bad.origin)
-        let badClient = try FizzyClient(
-            executor: DefaultExecutor(accessToken: "test-token", userAgent: "download-test/1.0", config: badConfig),
-            userAgent: "download-test/1.0", config: badConfig)
-        let error = await Self.failure { _ = try await badClient.uploads.download(Self.blobPath) }
+    @Test("a Location that doesn't parse is final, never resent")
+    func unparsableLocationIsFinal() async throws {
+        let api = try DownloadServer([DownloadServer.redirect("https://[::1/k"), DownloadServer.file("FILE")])
+        defer { api.stop() }
+        let error = await Self.failure { _ = try await Self.client(api).uploads.download(Self.blobPath) }
         let fizzy = try #require(error as? FizzyError)
         guard case .api(_, 302?, _, _, _) = fizzy else {
             Issue.record("\(fizzy)")
             return
         }
         #expect(!fizzy.isRetryable)
-        #expect(bad.heads.count == 1)
-    }
-
-    @Test("a download the wrapper rebuilt through the public initializer is still a download")
-    func aRebuiltRequestIsStillADownload() async throws {
-        // The redirect stays on the API's origin, as a Disk service's does:
-        // sent as an ordinary GET, it would be followed with the credential.
-        let api = try DownloadServer([
-            DownloadServer.redirect("/rails/active_storage/disk/k?sig=\(Self.secret)"), DownloadServer.file("FILE"),
-        ])
-        defer { api.stop() }
-        let config = FizzyConfig(baseURL: api.origin)
-        let rebuilding = RebuildingExecutor(
-            inner: DefaultExecutor(accessToken: "test-token", userAgent: "download-test/1.0", config: config))
-        let client = try FizzyClient(executor: rebuilding, userAgent: "download-test/1.0", config: config)
-        let result = try await client.uploads.download(Self.blobPath)
-        #expect(try await result.body.data() == Data("FILE".utf8))
-        #expect(api.heads.count == 2)
-        #expect(header(api.heads[0], "Authorization") == "Bearer test-token")
-        #expect(header(api.heads[0], "X-Trace") == "1")
-        #expect(header(api.heads[1], "Authorization") == nil, "hop 2 carries no credential")
-        #expect(header(api.heads[1], "X-Trace") == nil)
+        #expect(api.heads.count == 1)
     }
 
     @Test("a hop 1 that never answers lapses at the API timeout and is resent; the error names the origin alone")
@@ -661,6 +643,40 @@ struct StreamingFlowControlTests {
         download.urlSession(session, dataTask: task, didReceive: Data([1, 2, 3]))
         try await Self.settle { firstResult.get() != nil }
         #expect(firstResult.get() == .some(Data([1, 2, 3])), "the first read must get the data: \(String(describing: firstResult.get()))")
+    }
+
+    @available(macOS, deprecated: 10.15)
+    @available(iOS, deprecated: 13.0)
+    @Test("a read started as the first is woken never takes its chunk")
+    func aReadAtTheWakeNeverTakesTheChunk() async throws {
+        let url = try #require(URL(string: "https://storage.example/blob"))
+        let response = try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: [:]))
+        for round in 0..<300 {
+            let task = GatedTask()
+            let session = GatedSession(task)
+            let watchdog = StorageWatchdog(limit: 60, connectLimit: nil, expected: 0, observesSends: false, phase: .connecting)
+            let download = StreamingDownload(watchdog: watchdog, origin: "https://storage.example")
+            defer { download.close() }
+            let answered = Task { try await download.start(session: session, request: URLRequest(url: url)) }
+            await Self.wait(task.started)
+            download.urlSession(session, dataTask: task, didReceive: response) { _ in }
+            _ = try await answered.value
+
+            let first = Task { try await download.next() }
+            try await Task.sleep(nanoseconds: 2_000_000)
+            // The chunk that wakes the first read, and a second read racing
+            // it to the buffer.
+            download.urlSession(session, dataTask: task, didReceive: Data([1]))
+            let second = Task { try await download.next() }
+            try await Task.sleep(nanoseconds: 1_000_000)
+            download.urlSession(session, dataTask: task, didReceive: Data([2]))
+
+            let got = try await first.value
+            let late: Data?
+            do { late = try await second.value } catch FizzyError.usage { late = nil }
+            #expect(got == Data([1]), "round \(round): the first read got \(String(describing: got))")
+            #expect(late == nil || late == Data([2]), "round \(round): the second read got \(String(describing: late))")
+        }
     }
 
     /// Polls `done` for up to two seconds.

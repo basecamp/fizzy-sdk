@@ -360,86 +360,79 @@ class DownloadsTest {
         assertEquals(0, following.requests.size)
     }
 
+    /**
+     * The default executor sends no downloads: a usage error before any
+     * request, from it and through a wrapper that rebuilds the request. A call
+     * the wrapper makes of its own while the download is under way still runs.
+     */
     @Test
-    fun underTheDefaultExecutor() = runTest {
-        val disk = "/rails/active_storage/disk/TOKEN/report.pdf"
-        val api = Wire { _, _ -> redirect(disk) }
-        val storageWire = Wire { _, _ -> file("disk file") }
+    fun theDefaultExecutorRefuses() = runTest {
+        val api = Wire { _, _ -> respond("[]", headers = headersOf(HttpHeaders.ContentType, "application/json")) }
         val inner = DefaultExecutor { accessToken("t"); baseUrl = base; engine = api.engine }
-        val client = FizzyClient { baseUrl = base; executor = inner; storageEngine = storageWire.engine }
-        val result = client.forAccount("999").uploads.download(path)
-        assertEquals("disk file", result.body.readBytes().decodeToString())
-        assertEquals(1, api.requests.size, "the default executor follows no redirect of a download, on the origin or off it")
-        assertEquals("Bearer t", api.requests.single().headers[HttpHeaders.Authorization])
-        assertNull(api.requests.single().headers[HttpHeaders.Accept])
-        assertEquals(base + disk, storageWire.requests.single().url.toString())
-        assertNull(storageWire.requests.single().headers[HttpHeaders.Authorization])
+        val nested = mutableListOf<Int>()
+        val wrapper = RequestExecutor { r ->
+            nested += inner.execute(ExecutorRequest(
+                operation = OperationInfo("Boards", "ListBoards", "board", false), method = r.method,
+                url = "$base/999/boards", headers = headersOf(HttpHeaders.Accept, "application/json"), body = null,
+                idempotent = true, requestOptions = RequestOptions.Default,
+            )).status
+            inner.execute(ExecutorRequest(
+                operation = r.operation, method = r.method, url = r.url, headers = r.headers, body = r.body,
+                idempotent = r.idempotent, requestOptions = r.requestOptions,
+            ))
+        }
+        for (executor in listOf(inner, wrapper)) {
+            val client = FizzyClient { baseUrl = base; this.executor = executor; storageEngine = api.engine }
+            val e = assertFailsWith<FizzyException.Usage> { client.forAccount("999").uploads.download(path) }
+            assertEquals("The default executor sends no downloads", e.message)
+            assertFalse(e.retryable)
+        }
+        assertEquals(listOf(200), nested)
+        assertEquals(listOf("$base/999/boards"), api.requests.map { it.url.toString() }, "the nested read alone was sent")
+    }
 
-        // An unparsable Location is the final answer, sent once.
-        val bad = Wire { _, _ -> redirect("https://%zz") }
-        val badClient = FizzyClient { baseUrl = base; executor = DefaultExecutor { accessToken("t"); baseUrl = base; engine = bad.engine }; storageEngine = storageWire.engine }
-        val e = assertFailsWith<FizzyException.Api> { badClient.forAccount("999").uploads.download(path) }
+    @Test
+    fun anUnparsableLocationIsFinal() = runTest {
+        val wire = Wire { _, _ -> redirect("https://%zz") }
+        val e = assertFailsWith<FizzyException.Api> { client(wire).forAccount("999").uploads.download(path) }
         assertEquals(302, e.httpStatus)
-        assertEquals(1, bad.requests.size)
-
-        // A 500 under the default executor is not resent either.
-        val five = Wire { _, _ -> respond("", HttpStatusCode.InternalServerError) }
-        val fiveClient = FizzyClient { baseUrl = base; executor = DefaultExecutor { accessToken("t"); baseUrl = base; engine = five.engine }; storageEngine = storageWire.engine }
-        val e500 = assertFailsWith<FizzyException.Api> { fiveClient.forAccount("999").uploads.download(path) }
-        assertFalse(e500.retryable)
-        assertEquals(1, five.requests.size)
+        assertEquals(1, wire.requests.size)
     }
 
     /**
-     * Hop 1 is what its request says it is, never the coroutine it runs in: an
-     * SDK call an executor makes while a download is under way is its own.
+     * An engine or a plugin that throws the SDK's own errors is believed: the
+     * kind survives, and hop 1 is resent only for one a resend can help.
      */
     @Test
-    fun aCallMadeInsideADownloadsExecutorIsNotADownload() = runTest {
-        val api = Wire { i, _ ->
-            when (i) {
-                0 -> redirect("$base/999/boards/moved")
-                1 -> respond("[]", headers = headersOf(HttpHeaders.ContentType, "application/json"))
-                else -> redirect(storage)
-            }
+    fun aTypedErrorFromTheEngineKeepsItsKind() = runTest {
+        for (thrown in listOf(
+            FizzyException.Usage("not here"), FizzyException.Auth("no token"),
+            FizzyException.Api("boom", 500), FizzyException.CacheMiss(),
+        )) {
+            val wire = Wire { _, _ -> throw thrown }
+            val e = assertFailsWith<FizzyException> { client(wire).forAccount("999").uploads.download(path) }
+            assertEquals(thrown::class, e::class)
+            assertEquals(thrown.message, e.message)
+            assertEquals(1, wire.requests.size, "${thrown::class.simpleName} is not resent")
         }
-        val inner = DefaultExecutor { accessToken("t"); baseUrl = base; engine = api.engine }
-        val nested = mutableListOf<Int>()
-        val wrapper = RequestExecutor { request ->
-            val read = ExecutorRequest(
-                operation = OperationInfo("Boards", "ListBoards", "board", false), method = io.ktor.http.HttpMethod.Get,
-                url = "$base/999/boards", headers = headersOf(HttpHeaders.Accept, "application/json"), body = null,
-                idempotent = true, requestOptions = RequestOptions.Default,
-            )
-            nested += inner.execute(read).status
-            inner.execute(request)
-        }
-        val files = Wire { _, _ -> file() }
-        val client = FizzyClient { baseUrl = base; executor = wrapper; storageEngine = files.engine }
-        assertEquals("file data", client.forAccount("999").uploads.download(path).body.readBytes().decodeToString())
-        assertEquals(3, api.requests.size)
-        assertEquals("application/json", api.requests[0].headers[HttpHeaders.Accept], "the nested call keeps its own headers")
-        assertEquals(listOf(200), nested, "the nested call follows its own redirect")
-    }
 
-    /** A wrapper may rebuild the request: what it changes is what the default executor sends. */
-    @Test
-    fun theDefaultExecutorSendsTheDownloadTheWrapperRebuilt() = runTest {
-        val api = Wire { _, _ -> respond("", HttpStatusCode.ServiceUnavailable) }
-        val inner = DefaultExecutor { accessToken("t"); baseUrl = base; engine = api.engine }
-        val wrapper = RequestExecutor { r ->
-            inner.execute(ExecutorRequest(
-                operation = r.operation, method = r.method, url = r.url,
-                headers = io.ktor.http.Headers.build { appendAll(r.headers); append("X-Trace", "1") },
-                body = r.body, idempotent = false, requestOptions = r.requestOptions, retryPolicy = r.retryPolicy, skipAuth = true,
-            ))
+        for (thrown in listOf(
+            FizzyException.Network("offline", hint = "turn it on", cause = IOException("GET $base$path?sig=$secret")),
+            FizzyException.RateLimit(0), FizzyException.Api("busy", 503),
+        )) {
+            val wire = Wire { i, _ -> if (i == 0) throw thrown else file() }
+            val spy = Spy()
+            assertEquals("file data", client(wire, spy).forAccount("999").uploads.download(path).body.readBytes().decodeToString())
+            assertEquals(2, wire.requests.size, "${thrown::class.simpleName} is resent")
+            assertFalse(spy.seen.any { secret in it }, "${spy.seen}")
+
+            val always = Wire { _, _ -> throw thrown }
+            val e = assertFailsWith<FizzyException> { client(always, enableRetry = false).forAccount("999").uploads.download(path) }
+            assertEquals(thrown::class, e::class)
+            assertEquals(thrown.message, e.message)
+            assertEquals(thrown.hint, e.hint)
+            assertRendersNoTarget(e)
         }
-        val client = FizzyClient { baseUrl = base; executor = wrapper; storageEngine = api.engine }
-        assertFailsWith<FizzyException.Api> { client.forAccount("999").uploads.download(path) }
-        val sent = api.requests.single()
-        assertNull(sent.headers[HttpHeaders.Authorization], "skipAuth sends no credential")
-        assertEquals("1", sent.headers["X-Trace"])
-        assertEquals("test", client.config.userAgent.let { if (sent.headers[HttpHeaders.UserAgent] == it) "test" else "other" })
     }
 
     /** A download's path is a signed blob id and a file name: its request renders the origin alone. */

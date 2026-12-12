@@ -883,7 +883,14 @@ internal class FizzyHttpClient(
      */
     internal suspend fun executeOnStack(request: ExecutorRequest): ExecutorResponse {
         requireSameOrigin(request.url)
-        if (request.isDownloadHop) return downloadOnStack(request)
+        // Refused rather than sent as an API GET, which would follow a
+        // same-origin redirect to the Disk service with the credential on.
+        if (request.isDownloadHop) {
+            throw FizzyException.Usage(
+                "The default executor sends no downloads",
+                hint = "Download on a client with no executor, or send the UploadsDownload operation from an executor of your own",
+            )
+        }
         // A hand-built request with no policy gets the operation's declared one.
         val policy = if (request.retryPolicy === RetryPolicy.OPERATION_DEFAULT) {
             retryPolicyFor(Metadata.operations[request.operation.operation]?.retry, request.idempotent)
@@ -925,7 +932,31 @@ internal class FizzyHttpClient(
                     // strategy credential on any attempt or hop, so its own
                     // Cookie, if any, is the only one sent.
                     if (!request.skipAuth) authenticate(this)
-                    applyOwnHeaders(this, request)
+                    // A credential the auth strategy set (Authorization, Cookie)
+                    // wins over a same-named one the request carries (a hand-built
+                    // or wrapper's credential), as on the SDK's own path, where a
+                    // caller can't send one. Any other header the request carries,
+                    // Accept and User-Agent included, replaces the strategy's on
+                    // every attempt and hop: the request describes itself, and the
+                    // SDK's own path applies the caller's headers after auth (SPEC
+                    // §13 "Order on each request").
+                    // Transport headers (framing, routing) are the transport's,
+                    // whatever the request carries.
+                    val strategyCredentials = headers.names().filter { set ->
+                        RequestOptions.CREDENTIAL_HEADERS.any { it.equals(set, ignoreCase = true) }
+                    }
+                    request.headers.forEach { name, values ->
+                        // The body's own content type is set with it below, and
+                        // Ktor sends it over any the strategy set; the request's
+                        // Content-Type header is never replayed.
+                        if (!name.equals(HttpHeaders.ContentType, ignoreCase = true) &&
+                            strategyCredentials.none { it.equals(name, ignoreCase = true) } &&
+                            RequestOptions.TRANSPORT_HEADERS.none { it.equals(name, ignoreCase = true) }
+                        ) {
+                            headers.remove(name)
+                            headers.appendAll(name, values)
+                        }
+                    }
                     directive?.let { headers[HttpHeaders.CacheControl] = it }
                     request.body?.let { setRequestBody(this, it) }
                     // The caller's headers already sit in request.headers, as the
@@ -937,36 +968,6 @@ internal class FizzyHttpClient(
                 e.response
             }
         }
-
-    /**
-     * Puts [request]'s own headers on [builder], after its authentication.
-     *
-     * A credential the auth strategy set (Authorization, Cookie) wins over a
-     * same-named one the request carries (a hand-built or wrapper's
-     * credential), as on the SDK's own path, where a caller can't send one. Any
-     * other header the request carries, Accept and User-Agent included,
-     * replaces the strategy's on every attempt and hop: the request describes
-     * itself, and the SDK's own path applies the caller's headers after auth
-     * (SPEC §13 "Order on each request"). Transport headers (framing, routing)
-     * are the transport's, whatever the request carries.
-     */
-    private fun applyOwnHeaders(builder: HttpRequestBuilder, request: ExecutorRequest) {
-        val strategyCredentials = builder.headers.names().filter { set ->
-            RequestOptions.CREDENTIAL_HEADERS.any { it.equals(set, ignoreCase = true) }
-        }
-        request.headers.forEach { name, values ->
-            // The body's own content type is set with it, and Ktor sends it
-            // over any the strategy set; the request's Content-Type header is
-            // never replayed.
-            if (!name.equals(HttpHeaders.ContentType, ignoreCase = true) &&
-                strategyCredentials.none { it.equals(name, ignoreCase = true) } &&
-                RequestOptions.TRANSPORT_HEADERS.none { it.equals(name, ignoreCase = true) }
-            ) {
-                builder.headers.remove(name)
-                builder.headers.appendAll(name, values)
-            }
-        }
-    }
 
     /**
      * Sets [body] on [builder]: bytes as they are, a file or stream as a
@@ -1032,16 +1033,18 @@ internal class FizzyHttpClient(
     /**
      * Sends [request], a download's hop 1, on the SDK's own stack and returns
      * its final answer held open: a redirect, a 2xx (its body the file), or a
-     * status no resend changed. The caller closes it. The client's own
-     * download and [DefaultExecutor]'s both come here.
+     * status no resend changed. The caller closes it. For a client with no
+     * executor alone: [DefaultExecutor] sends no downloads.
      *
-     * Each attempt is one GET with the auth strategy's credential (unless the
-     * request skips auth) and the request's own headers: no Accept
-     * ([DownloadHopHeaders]), no caller options, no ETag store, and no redirect
-     * followed, on the origin or off it. A network error, or a status in the
-     * request's policy, is resent while attempts remain, after the Retry-After (whole seconds, at any status in the set)
-     * or the backoff. Whatever the auth strategy throws passes as itself, and
-     * is not resent.
+     * Each attempt is one GET with the auth strategy's credential and the
+     * request's User-Agent: no Accept ([DownloadHopHeaders]), no caller
+     * options, no ETag store, and no redirect followed, on the origin or off
+     * it. A network error, or a status in the request's policy, is resent
+     * while attempts remain, after the Retry-After (whole seconds, at any
+     * status in the set) or the backoff. Whatever the auth strategy throws
+     * passes as itself, and is not resent. A [FizzyException] the engine or a
+     * plugin throws keeps its own kind, and is resent only when it says a
+     * resend can help (never for a status outside the policy).
      *
      * The client's timeout bounds each attempt until its answer's headers have
      * come and, for anything but a 2xx, until it is closed: a 2xx's body is the
@@ -1051,9 +1054,8 @@ internal class FizzyHttpClient(
      */
     internal suspend fun downloadHop(request: ExecutorRequest): HeldResponse {
         val origin = displayOrigin(request.url)
-        // A hand-built request with no policy gets a download's own.
-        val policy = if (request.retryPolicy === RetryPolicy.OPERATION_DEFAULT) downloadRetryPolicy() else request.retryPolicy
-        val maxAttempts = if (request.idempotent) policy.maxAttempts else 1
+        val policy = request.retryPolicy
+        val maxAttempts = policy.maxAttempts
         val headerTimeout = config.timeout.takeIf { it.isFinite() && it.isPositive() }
         var attempt = 1
         while (true) {
@@ -1071,8 +1073,9 @@ internal class FizzyHttpClient(
                     signedUrl(request.url)
                     method = HttpMethod.Get
                     attributes.put(DownloadHopAttribute, Unit)
-                    if (!request.skipAuth) authenticate(this)
-                    applyOwnHeaders(this, request)
+                    authenticate(this)
+                    // After auth, as on every request: the User-Agent is the client's.
+                    request.headers[HttpHeaders.UserAgent]?.let { headers[HttpHeaders.UserAgent] = it }
                     if (httpClient.pluginOrNull(HttpTimeout) != null) {
                         timeout {
                             requestTimeoutMillis = HttpTimeoutConfig.INFINITE_TIMEOUT_MS
@@ -1110,10 +1113,16 @@ internal class FizzyHttpClient(
                 }
                 // The transport's rendering can carry the URL (Ktor's timeouts
                 // quote it): a fixed message naming the origin alone, no cause.
-                failure = if (fired.fired) {
-                    FizzyException.Network("Network timeout", hint = "The download request to $origin timed out")
-                } else {
-                    FizzyException.Network(
+                failure = when {
+                    fired.fired ->
+                        FizzyException.Network("Network timeout", hint = "The download request to $origin timed out")
+                    // The SDK's own kind of error, from an engine or a plugin of
+                    // the app's: its verdict stands. A Network's cause is the
+                    // transport's, URL and all, so it goes without.
+                    e is FizzyException.Network ->
+                        FizzyException.Network(e.message ?: "Network error", hint = e.hint)
+                    e is FizzyException -> e
+                    else -> FizzyException.Network(
                         "Network error",
                         hint = "The download request to $origin failed in transit (${e::class.simpleName ?: "transport error"})",
                     )
@@ -1124,8 +1133,10 @@ internal class FizzyHttpClient(
             if (held == null) {
                 val error = failure!!
                 ended(0, error)
-                if (attempt >= maxAttempts) throw error
-                val delayMs = calculateBackoffDelay(policy.baseDelayMs, attempt, policy.backoff)
+                val resendable = error.retryable && (error.httpStatus == null || error.httpStatus in policy.retryOn)
+                if (!resendable || attempt >= maxAttempts) throw error
+                val delayMs = (error as? FizzyException.RateLimit)?.retryAfterSeconds?.takeIf { it >= 0 }?.let { it * 1000L }
+                    ?: calculateBackoffDelay(policy.baseDelayMs, attempt, policy.backoff)
                 hooks.safeOnRetry(info, attempt + 1, error, delayMs)
                 delay(delayMs)
                 attempt++
@@ -1142,27 +1153,6 @@ internal class FizzyHttpClient(
             hooks.safeOnRetry(info, attempt + 1, FizzyException.Api("HTTP $status", status), delayMs)
             delay(delayMs)
             attempt++
-        }
-    }
-
-    /**
-     * [DefaultExecutor]'s send of a download's hop 1: [downloadHop], its final
-     * answer read whole as an executor's response is.
-     */
-    private suspend fun downloadOnStack(request: ExecutorRequest): ExecutorResponse {
-        val held = downloadHop(request)
-        try {
-            val response = held.response
-            val status = response.status.value
-            return ExecutorResponse(
-                status = status,
-                headers = response.headers,
-                // A redirect's body is never the file, and is not read.
-                body = if (status in REDIRECT_STATUS_CODES) ByteArray(0) else response.readRawBytes(),
-                url = null,
-            )
-        } finally {
-            held.close()
         }
     }
 
@@ -1291,7 +1281,8 @@ internal class FizzyHttpClient(
 /**
  * Whether this is a download's hop 1, by what the request says it is, as
  * basecamp-sdk's does: a wrapper that rebuilds it keeps it one, and an SDK call
- * made from inside an executor is not taken for one.
+ * made from inside an executor is not taken for one. [DefaultExecutor] refuses
+ * it.
  */
 internal val ExecutorRequest.isDownloadHop: Boolean
     get() = operation.operation == FizzyHttpClient.DOWNLOAD_OPERATION.operation && method == HttpMethod.Get

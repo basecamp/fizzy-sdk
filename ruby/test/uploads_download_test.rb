@@ -393,39 +393,23 @@ class UploadsDownloadTest < Minitest::Test
     assert_equal 1, executor.requests.size
   end
 
-  def test_under_the_default_executor
+  def test_the_default_executor_refuses_a_download
     api, storage = two_hops
-    config = Fizzy::Config.new(base_url: api.origin, base_delay: 0.0, max_jitter: 0.0)
-    default = Fizzy::DefaultExecutor.new(config: config, token_provider: Fizzy::StaticTokenProvider.new("secret-token"))
-    client(api.origin, executor: default).uploads.download("/f/a.pdf") { |file| assert_equal PDF, file.body.read }
-    hop1 = sole(api.seen)
-    assert_equal "Bearer secret-token", hop1.headers["authorization"]
-    assert_nil hop1.headers["accept"]
-    assert_nil sole(storage.seen).headers["authorization"]
-
-    bad = listen { |s, _, _| redirect(s, "https://%zz/x") }
-    config = Fizzy::Config.new(base_url: bad.origin, base_delay: 0.0, max_jitter: 0.0)
-    default = Fizzy::DefaultExecutor.new(config: config, token_provider: Fizzy::StaticTokenProvider.new("t"))
-    error = assert_raises(Fizzy::APIError) { client(bad.origin, executor: default).uploads.download("/f/a") }
-    assert_equal 302, error.http_status
-    assert_equal 1, bad.seen.size, "an unparsable Location is not resent"
-  end
-
-  def test_a_request_a_wrapper_rebuilt_is_still_a_download
-    api = listen { |s, target, _| target.start_with?("/f/") ? redirect(s, SIGNED) : respond(s, 200, PDF) }
     config = Fizzy::Config.new(base_url: api.origin, base_delay: 0.0, max_jitter: 0.0)
     default = Fizzy::DefaultExecutor.new(config: config, token_provider: Fizzy::StaticTokenProvider.new("secret-token"))
     rebuilding = Object.new
     rebuilding.define_singleton_method(:call) do |request|
       default.call(Fizzy::ExecutorRequest.new(method: request.method, url: request.url, operation: request.operation,
-        operation_id: request.operation_id, headers: request.headers.merge("X-Trace" => "1"), idempotent: true))
+        operation_id: request.operation_id, headers: request.headers, idempotent: true))
     end
-    client(api.origin, executor: rebuilding).uploads.download("/f/a.pdf") { |file| assert_equal PDF, file.body.read }
-    hop1, hop2 = api.seen
-    assert_equal "Bearer secret-token", hop1.headers["authorization"]
-    assert_equal "1", hop1.headers["x-trace"]
-    assert_nil hop2.headers["authorization"]
-    assert_nil hop2.headers["x-trace"]
+    [ default, rebuilding ].each do |executor|
+      error = assert_raises(Fizzy::UsageError) { client(api.origin, executor: executor).uploads.download("/f/a.pdf") }
+      assert_equal "The default executor sends no downloads", error.message
+      assert_match(/an executor of your own/, error.hint)
+      refute error.retryable?
+    end
+    assert_empty api.seen
+    assert_empty storage.seen
   end
 
   def test_hop1_timeout_is_resent_then_a_network_error

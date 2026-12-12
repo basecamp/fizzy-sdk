@@ -108,6 +108,8 @@ It is resent on a network error and on 429, 502, 503 and 504 under the client's
 `enableRetry`, honouring `Retry-After`; a 500 is never resent and isn't
 retryable. Under a request executor it is one `execute`, whose retry policy leaves
 out 500; an executor that followed the redirect itself has fetched the file.
+`defaultExecutor` sends no downloads: under it, or a wrapper that hands it the
+request, `download` rejects as `usage` before any request.
 `requestTimeoutMs` bounds hop 1 until its headers have come, not the body of a 2xx.
 The request hooks see it at its origin alone. A redirect to Fizzy's sign-in
 (`/session` or `/session/…` on the API's origin) is `auth_required`. A

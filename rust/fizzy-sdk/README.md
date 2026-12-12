@@ -339,11 +339,12 @@ file from the storage service", and "timed out while connecting to the storage s
 the storage client's own connect bound lapses.
 Dropping the body, read or not, closes the connection.
 
-Two things differ from the contract on the wire. reqwest adds `Accept: */*` to every request that
+The default executor (`Client::default_executor`) sends no downloads: under it, or a wrapper that
+hands it the request, `download` is a `usage` error before any request.
+
+One thing differs from the contract on the wire. reqwest adds `Accept: */*` to every request that
 names no `Accept` and offers no way to drop it, so both hops carry it on the shipped client; it
-asks for no particular type, as no `Accept` would. And under the default executor
-(`Client::default_executor`), a 2xx from hop 1 is read whole before it is handed over, bounded by
-`max_response_body_bytes`, since the executor answers a body of bytes.
+asks for no particular type, as no `Accept` would.
 
 ## Errors
 
@@ -539,7 +540,7 @@ sends it.
 | `ExecutorResponse` | `status`, `headers`, `body`, `url` (`with_url`) when it followed a redirect, and `not_modified` (`with_not_modified`) when it is a revalidation. |
 | `RequestBody` | `bytes`, `file` or `stream`, with `with_length` and `on_progress`; `open` / `open_with_progress` read it. |
 | `ExecutorError` | `CacheMiss` (`cache_miss`), `Timeout` (a retryable `network` error, `is_timeout()`), `Other(box)` (a `network` error, not retryable, whose `executor_error()` is that same box: the app's error gains no classification from the SDK; an SDK `Error` boxed here surfaces as itself). |
-| `DefaultExecutor` | The SDK's own stack, from `Client::default_executor()`, to wrap. |
+| `DefaultExecutor` | The SDK's own stack, from `Client::default_executor()`, to wrap. It sends no downloads. |
 | `executor_conformance::run` | The suite to run an executor against (feature `executor-conformance`). |
 
 Under an app executor the client sends each request once: no credentials (given ones are
