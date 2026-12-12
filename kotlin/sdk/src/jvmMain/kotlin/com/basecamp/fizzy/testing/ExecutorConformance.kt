@@ -543,6 +543,7 @@ object ExecutorConformance {
             Triple(HttpMethod.Post, REDIRECTED_POST_PATH, 307),
         )) {
             val name = method.value
+            val requestId = "req-$status"
             val before = server.count(LANDED_PATH)
             val request = request(
                 server,
@@ -560,6 +561,9 @@ object ExecutorConformance {
                 val response = executor.execute(request)
                 if (response.status != status) {
                     failures += "$name answered $status: executor returned ${response.status}, not the $status"
+                } else if (response.headers["X-Request-Id"] != requestId) {
+                    failures += "$name answered $status: the returned $status carries X-Request-Id " +
+                        "${response.headers["X-Request-Id"]}, not $requestId"
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -568,6 +572,9 @@ object ExecutorConformance {
                 if (e.code != FizzyException.CODE_API || e.httpStatus != status) {
                     failures += "$name answered $status: executor threw ${e.code} (HTTP ${e.httpStatus ?: "none"}) " +
                         "instead of returning the $status"
+                } else if (e.requestId != requestId) {
+                    failures += "$name answered $status: executor threw api_error $status with request id " +
+                        "${e.requestId}, not $requestId"
                 }
             } catch (e: Exception) {
                 failures += "$name answered $status: executor threw ${e::class.simpleName} (${e.message}) instead of returning the $status"
