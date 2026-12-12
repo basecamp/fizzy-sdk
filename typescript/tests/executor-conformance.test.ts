@@ -4,13 +4,15 @@
  * basecamp-sdk's tests of the same suite. basecamp-sdk checks the notModified
  * flag inside its revalidation case; here it is a case of its own,
  * `not-modified`, appended after the others, then `not-modified-cache-only`
- * and `not-modified-network-only` after it.
+ * and `not-modified-network-only` after it. `redirected-read-whole` is built
+ * on an API read rather than a download's first hop: Fizzy has no download flow.
  */
 import { describe, it, expect } from "vitest";
-import { CacheMissError, FizzyError, defaultExecutor, isNotModified, markNotModified, type RequestExecutor } from "../src/index.js";
+import { CACHE_POLICY, CacheMissError, FizzyError, createFizzyClient, defaultExecutor, isNotModified, markNotModified, type RequestExecutor } from "../src/index.js";
 import {
   runExecutorConformance,
   EXECUTOR_CONFORMANCE_CASES,
+  EXECUTOR_CONFORMANCE_CASE_TIMEOUT_MS,
   type ExecutorConformanceCaseName,
 } from "../src/executor-conformance/index.js";
 
@@ -19,12 +21,313 @@ const base = defaultExecutor({ accessToken: "tok" });
 const board = JSON.stringify({ id: "1", name: "B", all_access: true, created_at: "2025-01-01T00:00:00Z", url: "x" });
 
 describe("runExecutorConformance", () => {
-  it("the default executor passes all eleven cases", async () => {
+  it("the default executor passes all fourteen cases", async () => {
     const report = await runExecutorConformance(base);
     expect(report.cases.map((c) => c.name)).toEqual([...EXECUTOR_CONFORMANCE_CASES]);
     expect(report.cases.filter((c) => !c.passed)).toEqual([]);
-    expect(report.passed).toHaveLength(11);
-  }, 60_000);
+    expect(report.passed).toHaveLength(14);
+  }, 120_000);
+
+  it("runs the cases in order, the three redirect and store cases among them", () => {
+    expect([...EXECUTOR_CONFORMANCE_CASES]).toEqual([
+      "sends-as-given",
+      "statuses-pass-through",
+      "non-idempotent-once",
+      "write-redirect-not-followed",
+      "cache-miss",
+      "revalidation",
+      "error-keeps-stored",
+      "redirected-read-whole",
+      "streaming-body",
+      "cancellation",
+      "errors-pass-through",
+      "not-modified",
+      "not-modified-cache-only",
+      "not-modified-network-only",
+    ]);
+  });
+
+  describe("write-redirect-not-followed, error-keeps-stored, redirected-read-whole", () => {
+    const STORED_PATH = "/1/boards/9";
+    const READ_PATH = "/999/boards/redirected";
+
+    it("an executor that follows a write's redirect fails write-redirect-not-followed", async () => {
+      const report = await runExecutorConformance(followsRedirects, { only: ["write-redirect-not-followed"] });
+      expect(report.failed).toEqual(["write-redirect-not-followed"]);
+      const failures = report.cases[0]?.detail?.split("\n") ?? [];
+      expect(failures.some((f) => f.startsWith("PUT answered 302") && f.includes("was followed")), report.cases[0]?.detail).toBe(true);
+      expect(failures.some((f) => f.startsWith("POST answered 307") && f.includes("was followed")), report.cases[0]?.detail).toBe(true);
+      expect(failures.some((f) => f.startsWith("client:") && f.includes("was followed")), report.cases[0]?.detail).toBe(true);
+    });
+
+    it("an executor that rejects a write's redirect with an error other than the SDK's api_error carrying it fails", async () => {
+      const throwing: RequestExecutor = async (r) => {
+        const response = await followsRedirectsOnce(r);
+        if (r.method !== "GET" && response.status >= 300 && response.status <= 399) throw new Error(`HTTP ${response.status}`);
+        return response;
+      };
+      const report = await runExecutorConformance(throwing, { only: ["write-redirect-not-followed"] });
+      expect(report.failed).toEqual(["write-redirect-not-followed"]);
+      expect(report.cases[0]?.detail).toBe([
+        "PUT answered 302: executor threw Error: HTTP 302 instead of returning the 302",
+        "POST answered 307: executor threw Error: HTTP 307 instead of returning the 307",
+        "client: a board update answered 302 threw Error: HTTP 302, not api_error 302",
+      ].join("\n"));
+    });
+
+    it("an executor that rejects a write's redirect with the SDK's api_error carrying its status passes", async () => {
+      const rejecting: RequestExecutor = async (r) => {
+        const response = await followsRedirectsOnce(r);
+        if (r.method !== "GET" && response.status >= 300 && response.status <= 399) {
+          throw new FizzyError("api_error", "not followed", { httpStatus: response.status });
+        }
+        return response;
+      };
+      expect((await runExecutorConformance(rejecting, { only: ["write-redirect-not-followed"] })).failed).toEqual([]);
+    });
+
+    it("an executor that returns a write's 3xx unfollowed passes", async () => {
+      expect((await runExecutorConformance(followsRedirectsOnce, { only: ["write-redirect-not-followed"] })).failed).toEqual([]);
+    });
+
+    it("the default executor rejects a write's redirect with api_error carrying its status, sending nothing to its Location", async () => {
+      const outcomes: string[] = [];
+      const recording: RequestExecutor = async (r) => {
+        try {
+          const response = await base(r);
+          outcomes.push(`${r.method} resolved ${response.status}`);
+          return response;
+        } catch (error) {
+          outcomes.push(`${r.method} rejected ${error instanceof FizzyError ? `${error.code} ${error.httpStatus}` : String(error)}`);
+          throw error;
+        }
+      };
+      expect((await runExecutorConformance(recording, { only: ["write-redirect-not-followed"] })).failed).toEqual([]);
+      expect(outcomes).toEqual(["PUT rejected api_error 302", "POST rejected api_error 307", "PATCH rejected api_error 302"]);
+    });
+
+    it("a storing executor passes from its store", async () => {
+      const storing = storingExecutor("keepsWhatTheOriginSent");
+      const report = await runExecutorConformance(storing.executor, {
+        only: ["write-redirect-not-followed", "error-keeps-stored", "redirected-read-whole"],
+      });
+      expect(report.cases.filter((c) => !c.passed)).toEqual([]);
+      expect(report.passed).toEqual(["write-redirect-not-followed", "error-keeps-stored", "redirected-read-whole"]);
+      // The cache-only reads before and after each 5xx came from the store.
+      expect(storing.storeAnswers(STORED_PATH)).toBe(3);
+      // Reads 2 and 3 were the stored 302.
+      expect(storing.storeAnswers(READ_PATH)).toBe(2);
+    }, 30_000);
+
+    it("the default executor passes redirected-read-whole by following the redirect to the target's 200", async () => {
+      const statuses: number[] = [];
+      const recording: RequestExecutor = async (r) => {
+        const response = await base(r);
+        statuses.push(response.status);
+        return response;
+      };
+      expect((await runExecutorConformance(recording, { only: ["redirected-read-whole"] })).failed).toEqual([]);
+      expect(statuses).toEqual([200, 200, 200]);
+    });
+
+    it("an executor that stores a 5xx fails error-keeps-stored", async () => {
+      const report = await runExecutorConformance(storingExecutor("storesEveryStatus").executor, { only: ["error-keeps-stored"] });
+      expect(report.failed).toEqual(["error-keeps-stored"]);
+      expect(report.cases[0]?.detail).toBe([
+        "503: the cache-only read after it surfaced api_error (HTTP 503): the 503 replaced the stored copy",
+        "500: the cache-only read after it surfaced api_error (HTTP 500): the 500 replaced the stored copy",
+      ].join("\n"));
+    }, 30_000);
+
+    it("an executor that drops its entry on a 5xx fails error-keeps-stored", async () => {
+      const report = await runExecutorConformance(storingExecutor("dropsOnError").executor, { only: ["error-keeps-stored"] });
+      expect(report.failed).toEqual(["error-keeps-stored"]);
+      expect(report.cases[0]?.detail).toBe([
+        "503: the cache-only read after it missed: the 503 removed the stored copy, which a 5xx leaves alone",
+        "500: the cache-only read after it missed: the 500 removed the stored copy, which a 5xx leaves alone",
+      ].join("\n"));
+    }, 30_000);
+
+    describe("under an executor that retries a read's 5xx with real waits", () => {
+      it("the budget is 60 s by default", () => {
+        expect(EXECUTOR_CONFORMANCE_CASE_TIMEOUT_MS).toBe(60_000);
+      });
+
+      it("a storing executor passes every case it passes bare, error-keeps-stored from its store, within the default budget", async () => {
+        const bare = await runExecutorConformance(storingExecutor("keepsWhatTheOriginSent").executor);
+        expect(bare.passed).toContain("error-keeps-stored");
+        const storing = storingExecutor("keepsWhatTheOriginSent");
+        const slow = slowRetrying(storing.executor);
+        // No caseTimeoutMs: the default budget.
+        const report = await runExecutorConformance(slow.executor);
+        await slow.settled();
+        expect(report.passed).toEqual(bare.passed);
+        expect(report.failed).toEqual(bare.failed);
+        // The hit path: every cache-only read in the case came from the store.
+        expect(storing.storeAnswers(STORED_PATH)).toBe(3);
+        // 1 first read + 4 sends of each of the 503 and the 500 (and the 3 cache-only reads).
+        expect(slow.attemptsAt(STORED_PATH)).toBeGreaterThanOrEqual(9);
+        expect(slow.resendsAt(STORED_PATH)).toBe(6);
+      }, 60_000);
+
+      for (const [mode, detail] of [
+        ["storesEveryStatus", "the 503 replaced the stored copy"],
+        ["dropsOnError", "the 503 removed the stored copy"],
+      ] as const) {
+        it(`an executor that ${mode === "storesEveryStatus" ? "stores a 5xx" : "drops its entry on a 5xx"} still fails error-keeps-stored, as it does bare`, async () => {
+          const bare = await runExecutorConformance(storingExecutor(mode).executor, { only: ["error-keeps-stored"] });
+          const slow = slowRetrying(storingExecutor(mode).executor);
+          const report = await runExecutorConformance(slow.executor, { only: ["error-keeps-stored"] });
+          await slow.settled();
+          expect(report.failed).toEqual(["error-keeps-stored"]);
+          expect(report.cases[0]?.detail).toBe(bare.cases[0]?.detail);
+          expect(report.cases[0]?.detail).toContain(detail);
+          // At least the 503's and the 500's three each (a stored 5xx answering a cache-only read is resent too).
+          expect(slow.resendsAt(STORED_PATH)).toBeGreaterThanOrEqual(6);
+        }, 30_000);
+      }
+
+      it("statuses-pass-through and non-idempotent-once pass, their client reads of a 500 and 503 resent", async () => {
+        const only = ["statuses-pass-through", "non-idempotent-once"] as const;
+        const bare = await runExecutorConformance(followsRedirectsOnce, { only });
+        expect(bare.failed).toEqual([]);
+        const slow = slowRetrying(followsRedirectsOnce);
+        const report = await runExecutorConformance(slow.executor, { only });
+        await slow.settled();
+        expect(report.cases.filter((c) => !c.passed)).toEqual([]);
+        // The 500 and 503 of statuses-pass-through and the 503 of non-idempotent-once, three resends each.
+        expect(slow.resendsAt("/999/boards/1")).toBe(9);
+      }, 30_000);
+
+      it("fails error-keeps-stored on the budget when the budget is shorter than its waits", async () => {
+        // Each failing read waits 100 + 200 + 400 ms; the case reads two.
+        const slow = slowRetrying(storingExecutor("keepsWhatTheOriginSent").executor);
+        const report = await runExecutorConformance(slow.executor, { only: ["error-keeps-stored"], caseTimeoutMs: 500 });
+        // The case runs on past its verdict; let its retries finish before the next test.
+        await slow.settled();
+        expect(report.failed).toEqual(["error-keeps-stored"]);
+        expect(report.cases[0]?.detail).toBe("the case did not finish within 500ms");
+      }, 30_000);
+    });
+
+    it("an executor whose cache-only hit carries the right name in another body fails error-keeps-stored", async () => {
+      // Re-serializes what it stored: the decoded board is the same, the bytes are not.
+      const inner = storingExecutor("keepsWhatTheOriginSent").executor;
+      const reserializing: RequestExecutor = async (r) => {
+        const response = await inner(r);
+        const cacheOnly = r.requestOptions.values?.[CACHE_POLICY] === "cache-only";
+        if (!cacheOnly || !r.url.endsWith(STORED_PATH)) return response;
+        return new Response(JSON.stringify(await response.json()), { status: response.status, headers: response.headers });
+      };
+      const report = await runExecutorConformance(reserializing, { only: ["error-keeps-stored"] });
+      expect(report.failed).toEqual(["error-keeps-stored"]);
+      const lines = report.cases[0]?.detail?.split("\n") ?? [];
+      expect(lines.map((l) => l.replace(/ came back with .*, not/, " came back with …, not"))).toEqual([
+        "the cache-only read after the first read came back with …, not the stored body the server sent",
+        "503: the cache-only read after it came back with …, not the stored body the server sent",
+        "500: the cache-only read after it came back with …, not the stored body the server sent",
+      ]);
+    });
+
+    it("an executor that keeps a redirect as an empty 200 fails redirected-read-whole", async () => {
+      const report = await runExecutorConformance(storingExecutor("keepsRedirectsAs200").executor, { only: ["redirected-read-whole"] });
+      expect(report.failed).toEqual(["redirected-read-whole"]);
+      expect(report.cases[0]?.detail).toBe([
+        "read 2: returned 200 with 0 bytes that are not the target's body; a redirect's empty body kept as a 200 is handed to the caller as the read's answer",
+        "read 3: returned 200 with 0 bytes that are not the target's body; a redirect's empty body kept as a 200 is handed to the caller as the read's answer",
+      ].join("\n"));
+    });
+
+    it("an executor that answers the read with another body as a 200 fails redirected-read-whole", async () => {
+      const rewriting: RequestExecutor = async (r) => {
+        const response = await base(r);
+        if (!r.url.endsWith(READ_PATH)) return response;
+        await response.arrayBuffer();
+        return new Response('{"id":"target"}', { status: 200, headers: { "Content-Type": "application/json" } });
+      };
+      const report = await runExecutorConformance(rewriting, { only: ["redirected-read-whole"] });
+      expect(report.failed).toEqual(["redirected-read-whole"]);
+      expect(report.cases[0]?.detail).toBe([1, 2, 3].map((n) =>
+        `read ${n}: returned 200 with 15 bytes that are not the target's body; a redirect's empty body kept as a 200 is handed to the caller as the read's answer`).join("\n"));
+    });
+
+    for (const [label, status, location] of [
+      ["a 302 whose Location is another path", 302, "/elsewhere/999/boards/target"],
+      ["a 307 with the right Location", 307, "/999/boards/target?sig=conformance"],
+      ["a 302 whose Location drops the query", 302, "/999/boards/target"],
+    ] as const) {
+      it(`an executor that answers the read with ${label} fails redirected-read-whole`, async () => {
+        const rewriting: RequestExecutor = async (r) => {
+          const response = await followsRedirectsOnce(r);
+          if (!r.url.endsWith(READ_PATH)) return response;
+          await response.arrayBuffer();
+          return new Response(null, { status, headers: { Location: location } });
+        };
+        const report = await runExecutorConformance(rewriting, { only: ["redirected-read-whole"] });
+        expect(report.failed).toEqual(["redirected-read-whole"]);
+        expect(report.cases[0]?.detail).toBe([1, 2, 3].map((n) =>
+          `read ${n}: returned ${status} with Location ${location}, not the redirect the server sent`).join("\n"));
+      });
+    }
+
+    it("an executor that answers the read with a Location that adds userinfo fails redirected-read-whole", async () => {
+      let location = "";
+      const rewriting: RequestExecutor = async (r) => {
+        const response = await followsRedirectsOnce(r);
+        if (!r.url.endsWith(READ_PATH)) return response;
+        await response.arrayBuffer();
+        const target = new URL("/999/boards/target?sig=conformance", r.url);
+        target.username = "user";
+        location = target.href;
+        return new Response(null, { status: 302, headers: { Location: location } });
+      };
+      const report = await runExecutorConformance(rewriting, { only: ["redirected-read-whole"] });
+      expect(report.failed).toEqual(["redirected-read-whole"]);
+      expect(location).toMatch(/^http:\/\/user@127\.0\.0\.1:\d+\/999\/boards\/target\?sig=conformance$/);
+      expect(report.cases[0]?.detail).toBe([1, 2, 3].map((n) =>
+        `read ${n}: returned 302 with Location ${location}, not the redirect the server sent`).join("\n"));
+    });
+
+    it("the redirected read's probe is the request the client's boards.get hands an executor", async () => {
+      const seen: Array<Parameters<RequestExecutor>[0]> = [];
+      const recording = (inner: RequestExecutor): RequestExecutor => async (r) => {
+        seen.push(r);
+        return inner(r);
+      };
+      await runExecutorConformance(recording(followsRedirectsOnce), { only: ["redirected-read-whole"] });
+      const probe = seen[0]!;
+      const recorded: Array<Parameters<RequestExecutor>[0]> = [];
+      const origin = new URL(probe.url).origin;
+      const client = createFizzyClient({
+        baseUrl: `${origin}/999`,
+        executor: async (r) => {
+          recorded.push(r);
+          return new Response(null, { status: 404 });
+        },
+      });
+      await client.boards.get("redirected").catch(() => undefined);
+      const real = recorded[0]!;
+      const shape = (r: Parameters<RequestExecutor>[0]) => ({
+        operation: r.operation,
+        method: r.method,
+        url: r.url,
+        headerNames: [...r.headers.keys()].sort(),
+        body: r.body,
+        idempotent: r.idempotent,
+        retryPolicy: r.retryPolicy,
+        requestOptions: { ...r.requestOptions },
+        signal: r.signal instanceof AbortSignal,
+      });
+      expect(shape(probe)).toEqual(shape(real));
+    });
+
+    it("the default executor holds no store: its cache-only reads miss before and after each 5xx", async () => {
+      // defaultExecutor keeps no ETag cache, and a client refuses enableCache
+      // with an executor, so there is no SDK store to check here.
+      const report = await runExecutorConformance(base, { only: ["error-keeps-stored"] });
+      expect(report.cases.filter((c) => !c.passed)).toEqual([]);
+    }, 30_000);
+  });
 
   it("errors-pass-through comes after cancellation and checks the SDK, never calling the given executor", async () => {
     expect(EXECUTOR_CONFORMANCE_CASES.slice(-5, -3)).toEqual(["cancellation", "errors-pass-through"]);
@@ -496,7 +799,9 @@ describe("runExecutorConformance", () => {
       };
       const executor: RequestExecutor = async (r) => {
         const response = await inner(r);
-        if (r.headers.get("Cache-Control") === "no-cache") flags.push(isNotModified(response));
+        // error-keeps-stored reads its board network-only too; it holds no
+        // flag to account, so its reads are left out of what these tests count.
+        if (r.headers.get("Cache-Control") === "no-cache" && !r.url.endsWith("/1/boards/9")) flags.push(isNotModified(response));
         return response;
       };
       return { executor, flags };
@@ -516,10 +821,15 @@ describe("runExecutorConformance", () => {
       expect(t.flags).toEqual([true, false]);
     });
 
-    it("an executor that flags a network-only local hit fails this case alone", async () => {
+    it("an executor that flags a network-only local hit fails this case (and error-keeps-stored, which its store answers)", async () => {
       const t = caching("hit");
       const report = await runExecutorConformance(t.executor);
-      expect(report.failed).toEqual(["not-modified-network-only"]);
+      // And error-keeps-stored, for its own reason: a network-only read
+      // answered from the store never surfaces the server's 5xx.
+      expect(report.failed).toEqual(["error-keeps-stored", "not-modified-network-only"]);
+      expect(report.cases.find((c) => c.name === "error-keeps-stored")?.detail).toBe(
+        "503: the read answered 503 succeeded\n500: the read answered 500 succeeded",
+      );
       expect(report.cases.at(-1)?.detail).toMatch(/network-only read was flagged notModified, but no request reached the server/);
       expect(t.flags).toEqual([true]);
     }, 60_000);
@@ -542,3 +852,142 @@ describe("runExecutorConformance", () => {
     }, 60_000);
   });
 });
+
+
+/** The request's body as something fetch sends, opened once. */
+function sendable(body: Parameters<RequestExecutor>[0]["body"]): RequestInit["body"] | undefined {
+  if (!body) return undefined;
+  return typeof body.source === "function" ? body.source() : (body.source as RequestInit["body"]);
+}
+
+/** One send over fetch, following no redirect: a 3xx comes back as it is. */
+function sendUnfollowed(r: Parameters<RequestExecutor>[0], url = r.url, body = sendable(r.body)): Promise<Response> {
+  return fetch(url, {
+    method: r.method,
+    headers: r.headers,
+    body,
+    redirect: "manual",
+    signal: r.signal,
+    ...(body instanceof ReadableStream ? { duplex: "half" } : {}),
+  } as RequestInit);
+}
+
+/** One send, its redirect returned unfollowed. */
+const followsRedirectsOnce: RequestExecutor = (r) => sendUnfollowed(r);
+
+/**
+ * Follows every redirect, writes included, with the same method, headers and
+ * body: what a stack that hands back every hop does to a PUT.
+ */
+const followsRedirects: RequestExecutor = async (r) => {
+  // The body is bytes in these cases, so it can be sent again.
+  const body = sendable(r.body);
+  let url = r.url;
+  let response = await sendUnfollowed(r, url, body);
+  for (let hops = 0; response.status >= 300 && response.status <= 399 && hops < 5; hops++) {
+    const location = response.headers.get("Location");
+    if (!location) break;
+    await response.arrayBuffer();
+    url = new URL(location, url).toString();
+    response = await sendUnfollowed(r, url, body);
+  }
+  return response;
+};
+
+type StoreMode =
+  /** Keeps a 2xx or 3xx as the origin sent it; a 5xx leaves the entry. */
+  | "keepsWhatTheOriginSent"
+  /** Wrong: keeps whatever came back, a 5xx included. */
+  | "storesEveryStatus"
+  /** Wrong: removes the entry on any status but a 2xx or 3xx. */
+  | "dropsOnError"
+  /** Wrong: keeps a 3xx as a 200 with the 3xx's (empty) body. */
+  | "keepsRedirectsAs200";
+
+/**
+ * An app executor with a store of its own, keyed by URL, over a fetch that
+ * follows no redirect. A GET under cache-only is answered from the store or
+ * misses; under network-only it goes to the origin; under the default policy
+ * the store answers when it holds the URL. What it stores is its mode's.
+ */
+function storingExecutor(mode: StoreMode) {
+  const store = new Map<string, { status: number; headers: [string, string][]; body: ArrayBuffer }>();
+  const answered: string[] = [];
+  const replay = (entry: { status: number; headers: [string, string][]; body: ArrayBuffer }) =>
+    new Response(entry.status === 204 || entry.status === 304 ? null : entry.body.slice(0), { status: entry.status, headers: entry.headers });
+  const executor: RequestExecutor = async (r) => {
+    const policy = r.requestOptions.values?.[CACHE_POLICY] ?? "default";
+    const hit = r.method === "GET" && policy !== "network-only" ? store.get(r.url) : undefined;
+    if (hit) {
+      answered.push(new URL(r.url).pathname);
+      return replay(hit);
+    }
+    if (r.method === "GET" && policy === "cache-only") throw new CacheMissError();
+    const response = await sendUnfollowed(r);
+    if (r.method !== "GET") return response;
+    const entry = { status: response.status, headers: [...response.headers], body: await response.arrayBuffer() };
+    const kept = response.status >= 200 && response.status <= 399;
+    if (mode === "keepsWhatTheOriginSent") {
+      if (kept) store.set(r.url, entry);
+    } else if (mode === "storesEveryStatus") {
+      store.set(r.url, entry);
+    } else if (mode === "dropsOnError") {
+      if (kept) store.set(r.url, entry);
+      else store.delete(r.url);
+    } else if (response.status >= 200 && response.status <= 299) {
+      store.set(r.url, entry);
+    } else if (response.status >= 300 && response.status <= 399) {
+      store.set(r.url, { ...entry, status: 200 });
+    }
+    return replay(entry);
+  };
+  return { executor, storeAnswers: (path: string) => answered.filter((p) => p === path).length };
+}
+
+/** Whether the request asks for only-if-cached: its 504 is a miss, which a resend cannot change. */
+const onlyIfCached = (r: Parameters<RequestExecutor>[0]) =>
+  (r.headers.get("Cache-Control") ?? "").toLowerCase().split(",").some((d) => d.trim() === "only-if-cached");
+
+/**
+ * An app executor's read-retry policy over `inner`: an idempotent request
+ * answered 500..599 is sent again up to three more times, after real waits of
+ * 100, 200 and 400 ms (a scaled-down Ktor HttpRequestRetry). Like the SDK's own
+ * retry, it never resends an only-if-cached request (basecamp-sdk's double
+ * needs no such rule: its cache-miss case asks with the policy, which the
+ * storing double answers without sending). Counts the sends at each path, and
+ * the resends among them.
+ */
+function slowRetrying(inner: RequestExecutor) {
+  const waits = [100, 200, 400];
+  const attempts: string[] = [];
+  const resends: string[] = [];
+  const inFlight = new Set<Promise<unknown>>();
+  const send = async (r: Parameters<RequestExecutor>[0]): Promise<Response> => {
+    const path = new URL(r.url).pathname;
+    attempts.push(path);
+    let response = await inner(r);
+    for (const wait of waits) {
+      if (!r.idempotent || onlyIfCached(r) || response.status < 500 || response.status > 599 || r.signal?.aborted) break;
+      await response.arrayBuffer();
+      await new Promise((resolve) => setTimeout(resolve, wait));
+      attempts.push(path);
+      resends.push(path);
+      response = await inner(r);
+    }
+    return response;
+  };
+  const executor: RequestExecutor = (r) => {
+    const sent = send(r);
+    const tracked = sent.catch(() => undefined);
+    inFlight.add(tracked);
+    void tracked.finally(() => inFlight.delete(tracked));
+    return sent;
+  };
+  return {
+    executor,
+    attemptsAt: (path: string) => attempts.filter((p) => p === path).length,
+    resendsAt: (path: string) => resends.filter((p) => p === path).length,
+    /** Resolves once every send has finished, a timed-out case's included. */
+    settled: async () => { while (inFlight.size > 0) await Promise.all([...inFlight]); },
+  };
+}
