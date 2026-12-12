@@ -148,8 +148,14 @@ export class FizzyError extends Error {
    * The response body of a 422: Fizzy describes the fields it objected to
    * there, as Rails' `{"field": ["message", ...]}`. Undefined for every other
    * error, and for a 422 with an empty body.
+   *
+   * Not enumerable: the caller reads it, but `util.inspect`, `console.log`
+   * and a spread leave it out, so a hook that renders the error it was handed
+   * (or a log line of it) never prints the 422's text, which may echo a bearer
+   * value from the request (a device's push token; basecamp-sdk SPEC §9
+   * "Bearer Members Render Redacted"). `toJSON` never carried it.
    */
-  readonly body?: string;
+  declare readonly body?: string;
   declare readonly cause?: Error;
 
   constructor(code: ErrorCode, message: string, options?: FizzyErrorOptions) {
@@ -162,7 +168,7 @@ export class FizzyError extends Error {
     this.retryAfter = options?.retryAfter;
     this.requestId = options?.requestId;
     if (options?.body !== undefined) {
-      this.body = options.body;
+      Object.defineProperty(this, "body", { value: options.body, enumerable: false, writable: false, configurable: true });
     }
 
     if (options?.cause) {
