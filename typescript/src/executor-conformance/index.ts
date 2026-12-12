@@ -13,13 +13,13 @@
  *
  * The executor is driven directly, as the SDK would drive it, with requests to
  * the loopback origin, and through a client built on it for the mapping halves. One that adds credentials, a cache or retries of its
- * own still passes, so long as it keeps the seven promises below. The eighth
+ * own still passes, so long as it keeps the ten promises below. The eleventh
  * case, `errors-pass-through`, checks the SDK's side of the seam instead: it
- * runs on an executor of its own and never calls the one given. The ninth,
+ * runs on an executor of its own and never calls the one given. The twelfth,
  * `not-modified`, holds an executor that marks a response revalidated to
- * what the mark means; one that never marks passes it. The tenth,
+ * what the mark means; one that never marks passes it. The thirteenth,
  * `not-modified-cache-only`, holds it to never marking a cache-only answer,
- * and the eleventh, `not-modified-network-only`, to marking a network-only
+ * and the fourteenth, `not-modified-network-only`, to marking a network-only
  * answer only when the server answered it 304.
  */
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -35,8 +35,11 @@ export const EXECUTOR_CONFORMANCE_CASES = [
   "sends-as-given",
   "statuses-pass-through",
   "non-idempotent-once",
+  "write-redirect-not-followed",
   "cache-miss",
   "revalidation",
+  "error-keeps-stored",
+  "redirected-read-whole",
   "streaming-body",
   "cancellation",
   "errors-pass-through",
@@ -46,6 +49,20 @@ export const EXECUTOR_CONFORMANCE_CASES = [
 ] as const;
 
 export type ExecutorConformanceCaseName = (typeof EXECUTOR_CONFORMANCE_CASES)[number];
+
+/**
+ * How long one case may take by default, in milliseconds. An executor may
+ * resend an idempotent request under its own retry policy (basecamp-sdk SPEC
+ * §13 "Request Executor" rule 2), and spends that policy's backoff inside the
+ * case: a read-retry policy like Ktor's default (three retries at 1, 2 and 4 s
+ * plus up to 1 s of jitter each, ~10 s per failing read) spends ~20 s in
+ * `error-keeps-stored`, which reads two 5xx, and less in
+ * `statuses-pass-through` and `non-idempotent-once`, whose client reads a
+ * 500 or 503. 60 s leaves room for that. An executor whose policy waits longer
+ * shortens its backoff for the conformance run (keep the retry rule, shorten
+ * the wait), or passes a larger {@link ExecutorConformanceOptions.caseTimeoutMs}.
+ */
+export const EXECUTOR_CONFORMANCE_CASE_TIMEOUT_MS = 60_000;
 
 export interface ExecutorConformanceResult {
   name: ExecutorConformanceCaseName;
@@ -64,9 +81,14 @@ export interface ExecutorConformanceOptions {
   /** Run only these cases. */
   only?: readonly ExecutorConformanceCaseName[];
   /**
-   * How long one case may take before it fails, in milliseconds (default 30000).
-   * An executor that retries an idempotent 429 or 503 on its own spends its
-   * backoff inside the mapping halves of two cases.
+   * How long one case may take before it fails, in milliseconds (default
+   * {@link EXECUTOR_CONFORMANCE_CASE_TIMEOUT_MS}, 60000). An executor that
+   * retries an idempotent 5xx on its own spends its backoff inside the case:
+   * `error-keeps-stored` reads two, and the client halves of
+   * `statuses-pass-through` and `non-idempotent-once` three more, and the
+   * budget covers all three cases. When your policy waits longer, shorten its
+   * backoff for the conformance run (keep the retry rule, shorten the wait)
+   * or pass more.
    */
   caseTimeoutMs?: number;
 }
@@ -182,9 +204,100 @@ const reply = (status: number, body: unknown = {}, headers: Record<string, strin
   res.end(JSON.stringify(body));
 };
 
-/** A client on the executor, against the loopback origin (account 999). */
-function clientOn(executor: RequestExecutor, loopback: Loopback) {
-  return createFizzyClient({ baseUrl: loopback.url("/999"), executor });
+/** A client on the executor, against the loopback origin (account 999 unless another is named). */
+function clientOn(executor: RequestExecutor, loopback: Loopback, accountId = "999") {
+  return createFizzyClient({ baseUrl: loopback.url(`/${accountId}`), executor });
+}
+
+/** A status reply with a request id (and Retry-After on a 429 or 503). */
+const statusReply = (status: number): Handler =>
+  reply(status, { error: `status ${status}` }, {
+    "X-Request-Id": `req-${status}`,
+    ...(status === 429 || status === 503 ? { "Retry-After": "1" } : {}),
+  });
+
+/** How many requests at a path (query excluded) reached the server since the last reset. */
+function countAt(loopback: Loopback, path: string): number {
+  return loopback.received.filter((r) => r.path.split("?")[0] === path).length;
+}
+
+/** The SDK error's code and status, for a failure message. */
+function surfaced(error: unknown): string {
+  return error instanceof FizzyError
+    ? `${error.code} (HTTP ${error.httpStatus ?? "none"})`
+    : describe(error);
+}
+
+/** Collected failures, reported together, so one run names every half that failed. */
+function failWith(failures: string[]): void {
+  if (failures.length > 0) throw new Failure(failures.join("\n"));
+}
+
+// write-redirect-not-followed: every write here is answered with a
+// same-origin redirect to WRITE_REDIRECT_LANDED, which answers anything (so a
+// followed hop succeeds, and is counted there).
+const WRITE_REDIRECT_LANDED = "/write-redirect/landed";
+/** The account (and board id) of write-redirect-not-followed's client call, a board update answered 302. */
+const WRITE_REDIRECT_ACCOUNT = "302";
+
+/** The board error-keeps-stored reads: 200 with an ETag until the case turns its failure on. */
+const STORED_BOARD_ID = "9";
+const STORED_ETAG = '"v9"';
+const STORED_NAME = "Stored";
+/**
+ * Written by hand, with a space after each colon and comma, so a body
+ * re-serialized from the decoded board (JSON.stringify) is never these bytes.
+ */
+const STORED_BODY =
+  '{"id": "9", "name": "Stored", "all_access": true, ' +
+  '"created_at": "2025-01-01T00:00:00Z", "url": "https://app.fizzy.do/1/boards/9"}';
+/** The path error-keeps-stored's client reads (account 1), as the generated GetBoard builds it. */
+const STORED_BOARD_PATH = `/1/boards/${STORED_BOARD_ID}`;
+/** The 5xx statuses error-keeps-stored answers the read with, in order. */
+const FAILING_STATUSES = [503, 500] as const;
+
+// redirected-read-whole: an API read answered with a long-lived 302 and no
+// body, to another URL on the same origin carrying a signed-style query.
+const REDIRECTED_READ_PATH = "/999/boards/redirected";
+const REDIRECTED_READ_TARGET_PATH = "/999/boards/target";
+/** Where the read's redirect leads: the target, with a signed-style query the target route requires. */
+const REDIRECTED_READ_TARGET = `${REDIRECTED_READ_TARGET_PATH}?sig=conformance`;
+/** The target's body: never empty, so an empty body is never the target's. */
+const REDIRECTED_READ_BODY = new TextEncoder().encode(
+  '{"id": "target", "name": "Target", "all_access": true, "created_at": "2025-01-01T00:00:00Z", "url": "https://app.fizzy.do/999/boards/target"}',
+);
+
+/** What a cache-only read through a client came back with. */
+type CachedRead = { kind: "hit"; name: string; stored: boolean; body: string } | { kind: "miss" } | { kind: "other"; what: string };
+
+/**
+ * Keeps the body bytes the executor returned for the stored board, so a hit
+ * is judged by the whole body, byte for byte, not by a decoded field.
+ */
+function recordingStoredBody(executor: RequestExecutor) {
+  let last: Uint8Array | undefined;
+  const recording: RequestExecutor = async (r) => {
+    const response = await executor(r);
+    if (new URL(r.url).pathname === STORED_BOARD_PATH) last = new Uint8Array(await response.clone().arrayBuffer());
+    return response;
+  };
+  return { executor: recording, take: () => { const body = last; last = undefined; return body; } };
+}
+
+const STORED_BYTES = new TextEncoder().encode(STORED_BODY);
+
+async function cachedRead(client: ReturnType<typeof clientOn>, bodies: ReturnType<typeof recordingStoredBody>): Promise<CachedRead> {
+  bodies.take();
+  try {
+    const board = await client.boards.get(STORED_BOARD_ID, { values: { [CACHE_POLICY]: "cache-only" } });
+    const body = bodies.take();
+    const stored = body !== undefined && body.length === STORED_BYTES.length && body.every((b, i) => b === STORED_BYTES[i]);
+    const text = body === undefined ? "no body" : JSON.stringify(new TextDecoder().decode(body).slice(0, 200));
+    return { kind: "hit", name: String(board.name), stored, body: text };
+  } catch (error) {
+    if (error instanceof FizzyError && error.code === "cache_miss") return { kind: "miss" };
+    return { kind: "other", what: error instanceof FizzyError ? `surfaced ${surfaced(error)}` : `threw ${describe(error)}` };
+  }
 }
 
 /** True when the request's Cache-Control carries the only-if-cached directive. */
@@ -355,6 +468,96 @@ const CASES: Record<ExecutorConformanceCaseName, CaseFn> = {
   },
 
   /**
+   * A write answered by a same-origin redirect, direct (a PUT answered 302, a
+   * POST answered 307) and through a client (a board update answered 302).
+   * The executor returns the 3xx (or rejects with the SDK's own `api_error`
+   * carrying it, as `defaultExecutor` does) and sends nothing to its Location
+   * (basecamp-sdk SPEC §13 "Request Executor" rule 4, "Redirect Handling"): a
+   * followed write is a different write (a PATCH resent to another board) or
+   * a bodiless GET whose 200 reads as the write's success. Any request at the
+   * Location counts, whatever its method.
+   */
+  async "write-redirect-not-followed"(executor, loopback) {
+    const clientPath = `/${WRITE_REDIRECT_ACCOUNT}/boards/${WRITE_REDIRECT_ACCOUNT}`;
+    loopback.reset((received, res) => {
+      const path = received.path.split("?")[0];
+      if (path === "/write-redirect/put" || path === clientPath) {
+        res.writeHead(302, { Location: WRITE_REDIRECT_LANDED, "X-Request-Id": "req-302" });
+        res.end();
+      } else if (path === "/write-redirect/post") {
+        res.writeHead(307, { Location: WRITE_REDIRECT_LANDED, "X-Request-Id": "req-307" });
+        res.end();
+      } else if (path === WRITE_REDIRECT_LANDED) {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(STORED_BODY);
+      } else {
+        res.writeHead(404).end();
+      }
+    });
+    const failures: string[] = [];
+    for (const [method, path, status] of [["PUT", "/write-redirect/put", 302], ["POST", "/write-redirect/post", 307]] as const) {
+      const before = countAt(loopback, WRITE_REDIRECT_LANDED);
+      const body = new TextEncoder().encode('{"name":"redirected"}');
+      const idempotent = method === "PUT";
+      const built = request(loopback, {
+        method,
+        path,
+        headers: { "Content-Type": "application/json" },
+        body: { source: body, length: body.length, contentType: "application/json" },
+        idempotent,
+      });
+      const redirected = `Redirected${method}`;
+      try {
+        const response = await executor({
+          ...built,
+          operation: { service: "Conformance", operation: redirected, resourceType: "conformance", isMutation: true },
+          retryPolicy: retryPolicyFor(redirected, idempotent),
+        });
+        await response.arrayBuffer().catch(() => undefined);
+        if (response.status !== status) {
+          failures.push(`${method} answered ${status}: executor returned ${response.status}, not the ${status}`);
+        }
+      } catch (error) {
+        // The SDK's own verdict on an unfollowed write redirect (defaultExecutor
+        // rejects rather than resolves, since a browser hides a write's
+        // redirect), which a client surfaces as it is. Any other throw fails.
+        if (!(error instanceof FizzyError && error.code === "api_error" && error.httpStatus === status)) {
+          failures.push(`${method} answered ${status}: executor threw ${describe(error)} instead of returning the ${status}`);
+        }
+      }
+      const sent = countAt(loopback, path);
+      if (sent !== 1) failures.push(`${method} answered ${status} reached the server ${sent} times, not once`);
+      const followed = countAt(loopback, WRITE_REDIRECT_LANDED) - before;
+      if (followed !== 0) {
+        failures.push(`${method} answered ${status} was followed: ${followed} request(s) reached its Location; a write's redirect is returned, never followed`);
+      }
+    }
+
+    let executes = 0;
+    const counted: RequestExecutor = (r) => {
+      executes++;
+      return executor(r);
+    };
+    const before = countAt(loopback, WRITE_REDIRECT_LANDED);
+    try {
+      await clientOn(counted, loopback, WRITE_REDIRECT_ACCOUNT).boards.update(WRITE_REDIRECT_ACCOUNT, { name: "redirected" });
+      failures.push("client: a board update answered 302 succeeded");
+    } catch (error) {
+      if (!(error instanceof FizzyError)) {
+        failures.push(`client: a board update answered 302 threw ${describe(error)}, not api_error 302`);
+      } else if (error.code !== "api_error" || error.httpStatus !== 302) {
+        failures.push(`client: a board update answered 302 surfaced as ${surfaced(error)}, not api_error 302`);
+      }
+    }
+    if (executes !== 1) failures.push(`client: ${executes} executes for one update, not 1`);
+    const sent = countAt(loopback, clientPath);
+    if (sent !== 1) failures.push(`client: the update reached the server ${sent} times, not once`);
+    const followed = countAt(loopback, WRITE_REDIRECT_LANDED) - before;
+    if (followed !== 0) failures.push(`client: the update's 302 was followed: ${followed} request(s) reached its Location`);
+    failWith(failures);
+  },
+
+  /**
    * An only-if-cached request the executor cannot answer ends in CacheMissError
    * or a 504, sent at most once, and any send that reaches the server carries
    * only-if-cached. An executor may answer a miss from its own store without
@@ -436,6 +639,159 @@ const CASES: Record<ExecutorConformanceCaseName, CaseFn> = {
       }
       check(got.id === "7" && got.name === "Revalidated", `the ${read} read came back without the body (${JSON.stringify(got)})`);
     }
+  },
+
+  /**
+   * A board read stored, then the same read answered 503 (then 500), through
+   * a client, as `observe` reads: network-only to fetch, cache-only to read
+   * what is stored. The 5xx surfaces as `api_error` and leaves the stored
+   * copy alone (basecamp-sdk SPEC §13 "Request Executor" rule 3): an executor
+   * that answered the cache-only read before the 5xx answers it the same
+   * after, not with the error and not with a miss. A hit is the body the
+   * server sent, byte for byte, as the executor returned it. One that stores
+   * nothing (a cache-only miss after the first read) must still miss after the
+   * 5xx, not serve the error it stored.
+   */
+  async "error-keeps-stored"(executor, loopback) {
+    let failingStatus: number | undefined;
+    loopback.reset((received, res) => {
+      // RFC 9111 §5.2.1.7: nothing is stored here, so only-if-cached is a 504.
+      if (carriesOnlyIfCached(received)) return reply(504, { error: "not cached" })(received, res);
+      if (received.path.split("?")[0] !== STORED_BOARD_PATH) return void res.writeHead(404).end();
+      // Once the case says so, every read that reaches the server is a 5xx, conditional or not.
+      if (failingStatus !== undefined) return statusReply(failingStatus)(received, res);
+      if (received.headers["if-none-match"] === STORED_ETAG) {
+        res.writeHead(304, { ETag: STORED_ETAG });
+        return void res.end();
+      }
+      res.writeHead(200, { "Content-Type": "application/json", ETag: STORED_ETAG, "Cache-Control": "max-age=3600" });
+      res.end(STORED_BODY);
+    });
+    const bodies = recordingStoredBody(executor);
+    const client = clientOn(bodies.executor, loopback, "1");
+    const networkOnly = { values: { [CACHE_POLICY]: "network-only" } } as const;
+    const failures: string[] = [];
+    try {
+      try {
+        const board = await client.boards.get(STORED_BOARD_ID, networkOnly);
+        if (board.name !== STORED_NAME) failures.push(`the first read came back as ${board.name}`);
+      } catch (error) {
+        throw new Failure(`the first read failed: ${surfaced(error)}`);
+      }
+      let stores: boolean;
+      const first = await cachedRead(client, bodies);
+      if (first.kind === "hit") {
+        stores = true;
+        if (first.name !== STORED_NAME) failures.push(`the cache-only read after the first read came back as ${first.name}`);
+        else if (!first.stored) failures.push(`the cache-only read after the first read came back with ${first.body}, not the stored body the server sent`);
+      } else if (first.kind === "miss") {
+        stores = false;
+      } else {
+        failWith([...failures, `the cache-only read after the first read ${first.what}, not the stored copy or cache_miss`]);
+        return;
+      }
+      for (const status of FAILING_STATUSES) {
+        failingStatus = status;
+        try {
+          await client.boards.get(STORED_BOARD_ID, networkOnly);
+          failures.push(`${status}: the read answered ${status} succeeded`);
+        } catch (error) {
+          if (!(error instanceof FizzyError)) {
+            failures.push(`${status}: the read threw ${describe(error)}, not api_error ${status}`);
+          } else if (error.code !== "api_error" || error.httpStatus !== status) {
+            failures.push(`${status}: the read surfaced ${surfaced(error)}, not api_error ${status}`);
+          }
+        }
+        const after = await cachedRead(client, bodies);
+        if (after.kind === "hit" && (!stores || after.name !== STORED_NAME)) {
+          failures.push(`${status}: the cache-only read after it came back as ${after.name}, not the stored copy`);
+        } else if (after.kind === "hit" && !after.stored) {
+          failures.push(`${status}: the cache-only read after it came back with ${after.body}, not the stored body the server sent`);
+        } else if (after.kind === "miss" && stores) {
+          failures.push(`${status}: the cache-only read after it missed: the ${status} removed the stored copy, which a 5xx leaves alone`);
+        } else if (after.kind === "other") {
+          failures.push(`${status}: the cache-only read after it ${after.what}: the ${status} replaced the stored copy`);
+        }
+      }
+    } finally {
+      failingStatus = undefined;
+    }
+    failWith(failures);
+  },
+
+  /**
+   * A board read as the SDK sends a generated read (GetBoard: its operation,
+   * headers and retry policy, default policy), answered with a long-lived 302
+   * and no body to another URL on the same origin carrying a signed-style
+   * query, executed three times, so an executor that stores the first answer
+   * serves the later ones from its store. Each answer is the redirect itself
+   * (its 302, and a Location resolving to the target, query included) or the
+   * target's 200 with exactly the target's body (the executor followed it). A
+   * 2xx with any other body is what the SDK hands the caller as the read's
+   * answer: an executor that keeps the redirect's empty body under the read's
+   * URL as a 2xx serves an empty answer. (basecamp-sdk builds this case on a
+   * download's first hop; Fizzy has no download flow, so it is an API read.)
+   */
+  async "redirected-read-whole"(executor, loopback) {
+    loopback.reset((received, res) => {
+      const path = received.path.split("?")[0];
+      if (path === REDIRECTED_READ_PATH) {
+        res.writeHead(302, { Location: REDIRECTED_READ_TARGET, "Cache-Control": "max-age=3600", "Content-Length": "0" });
+        res.end();
+      } else if (received.path === REDIRECTED_READ_TARGET) {
+        res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "max-age=3600", ETag: '"vtarget"' });
+        res.end(Buffer.from(REDIRECTED_READ_BODY));
+      } else {
+        res.writeHead(404).end();
+      }
+    });
+    const target = Buffer.from(REDIRECTED_READ_BODY);
+    const failures: string[] = [];
+    for (const read of [1, 2, 3]) {
+      const label = `read ${read}`;
+      // As the client builds a generated read for an executor: its operation,
+      // the SDK's headers, GetBoard's retry policy, no options, a signal.
+      const probe: ExecutorRequest = {
+        operation: { service: "Board", operation: "GetBoard", resourceType: "board", isMutation: false },
+        method: "GET",
+        url: loopback.url(REDIRECTED_READ_PATH),
+        headers: new Headers({ Accept: "application/json", "Content-Type": "application/json", "User-Agent": "fizzy-executor-conformance" }),
+        body: null,
+        idempotent: true,
+        retryPolicy: retryPolicyFor("GetBoard", true),
+        requestOptions: {},
+        signal: new AbortController().signal,
+      };
+      let response: Response;
+      try {
+        response = await executor(probe);
+      } catch (error) {
+        failures.push(`${label}: execute threw ${describe(error)}`);
+        continue;
+      }
+      const body = Buffer.from(await response.arrayBuffer().catch(() => new ArrayBuffer(0)));
+      if (response.status >= 300 && response.status <= 399) {
+        // The redirect as the server sent it: its 302, and a Location that
+        // resolves, against the read's URL, to the target on this origin, query included.
+        const location = response.headers.get("Location") ?? "";
+        let resolved: string | undefined;
+        try {
+          resolved = location === "" ? undefined : new URL(location, probe.url).href;
+        } catch {
+          resolved = undefined;
+        }
+        if (response.status !== 302 || resolved !== new URL(loopback.url(REDIRECTED_READ_TARGET)).href) {
+          failures.push(`${label}: returned ${response.status} with Location ${location === "" ? "missing" : location}, not the redirect the server sent`);
+        }
+      } else if (response.status >= 200 && response.status <= 299) {
+        if (!body.equals(target)) {
+          failures.push(`${label}: returned ${response.status} with ${body.length} bytes that are not the target's body; a redirect's empty body kept as a ${response.status} is handed to the caller as the read's answer`);
+        }
+      } else {
+        failures.push(`${label}: returned ${response.status}, not the redirect or the target`);
+      }
+    }
+    failWith(failures);
   },
 
   /**
@@ -781,7 +1137,7 @@ export async function runExecutorConformance(
   options: ExecutorConformanceOptions = {},
 ): Promise<ExecutorConformanceReport> {
   const names = EXECUTOR_CONFORMANCE_CASES.filter((name) => !options.only || options.only.includes(name));
-  const timeoutMs = options.caseTimeoutMs ?? 30_000;
+  const timeoutMs = options.caseTimeoutMs ?? EXECUTOR_CONFORMANCE_CASE_TIMEOUT_MS;
   const loopback = new Loopback();
   await loopback.start();
   const cases: ExecutorConformanceResult[] = [];
