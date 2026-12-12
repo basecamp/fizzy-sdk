@@ -226,7 +226,8 @@ let saved: Option<String> = page.next().map(str::to_string);   // persist, resum
 
 `account.uploads().upload(source, options)` puts a file into Fizzy in one call: it hashes
 the file, creates the direct upload, then PUTs the bytes to the storage URL Fizzy answered.
-The `UploadedFile` it returns carries the `signed_id` a card's image takes, and
+The `UploadedFile` it returns carries the `signed_id` a card's image and a user's avatar
+(`UpdateUserRequestContent::avatar`) take, and
 `rich_text_tag(caption)` renders the `<action-text-attachment>` that embeds the file in a
 description or comment.
 

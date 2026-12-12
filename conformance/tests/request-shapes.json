@@ -662,5 +662,36 @@
       { "type": "noError" }
     ],
     "tags": ["request-shapes", "omit-false"]
+  },
+  {
+    "name": "UpdateUser sets the avatar alone from an upload's signed id",
+    "operation": "UpdateUser",
+    "method": "PATCH",
+    "path": "/{accountId}/users/{userId}",
+    "pathParams": { "accountId": "999", "userId": "u1" },
+    "requestBody": { "avatar": "signed-123" },
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": { "Content-Type": "application/json" },
+        "body": {
+          "id": "u1",
+          "name": "Kevin",
+          "role": "admin",
+          "active": true,
+          "email_address": "kevin@example.com",
+          "created_at": "2026-01-01T00:00:00Z",
+          "url": "https://app.fizzy.do/999/users/u1",
+          "avatar_url": "https://app.fizzy.do/999/users/u1/avatar"
+        }
+      }
+    ],
+    "assertions": [
+      { "type": "requestMethod", "expected": "PATCH" },
+      { "type": "requestPath", "expected": "/999/users/u1" },
+      { "type": "requestBodyField", "expected": "avatar", "value": "signed-123" },
+      { "type": "noError" }
+    ],
+    "tags": ["request-shapes"]
   }
 ]

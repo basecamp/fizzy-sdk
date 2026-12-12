@@ -1080,6 +1080,7 @@ var typedRequestBodies = map[string]func() any{
 	"CreateWebhook":         func() any { return new(generated.CreateWebhookRequest) },
 	"UpdateBoard":           func() any { return new(generated.UpdateBoardRequest) },
 	"UpdateStep":            func() any { return new(generated.UpdateStepRequest) },
+	"UpdateUser":            func() any { return new(generated.UpdateUserRequest) },
 	"UpdateWebhook":         func() any { return new(generated.UpdateWebhookRequest) },
 }
 
