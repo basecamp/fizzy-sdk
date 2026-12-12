@@ -427,11 +427,109 @@ func (r *countedReader) Close() error {
 	return nil
 }
 
-// A refused 307 or 308 leaks no body: net/http reopens a streamed body
-// (GetBody) for the hop before the redirect check refuses it. On a write's
-// same-origin redirect the SDK closes it (net/http returns the 3xx without
-// doing so); off the origin net/http closes it itself, so that subtest pins
-// net/http's behaviour rather than the SDK's.
+// failsSecondOpen is a stream source whose every open after the first fails,
+// as a file deleted, or a stream that cannot be replayed, after its send.
+type failsSecondOpen struct {
+	mu    sync.Mutex
+	opens int
+}
+
+func (s *failsSecondOpen) open() (io.ReadCloser, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.opens++
+	if s.opens > 1 {
+		return nil, errors.New("source cannot be reopened")
+	}
+	return io.NopCloser(strings.NewReader("payload")), nil
+}
+
+// A write's 307 or 308 comes back as the 3xx with its request id, sent once,
+// even when its body cannot be reopened: the refused hop never reopens it.
+// An idempotent PUT included, which a network error in its place would retry.
+func TestDefaultExecutor_WriteRedirectNeedsNoReopen(t *testing.T) {
+	for _, tc := range []struct {
+		method     string
+		status     int
+		idempotent bool
+	}{
+		{http.MethodPut, http.StatusTemporaryRedirect, true},
+		{http.MethodPatch, http.StatusPermanentRedirect, true},
+		{http.MethodPost, http.StatusTemporaryRedirect, false},
+	} {
+		t.Run(fmt.Sprintf("%s %d", tc.method, tc.status), func(t *testing.T) {
+			var hits atomic.Int32
+			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				hits.Add(1)
+				_, _ = io.Copy(io.Discard, r.Body)
+				w.Header().Set("Location", "/999/uploads/elsewhere")
+				w.Header().Set("X-Request-Id", "req-reopen")
+				w.WriteHeader(tc.status)
+			}))
+			defer api.Close()
+			d := NewDefaultExecutor(&Config{BaseURL: api.URL}, &StaticTokenProvider{Token: "t"},
+				WithBaseDelay(time.Millisecond), WithMaxJitter(time.Millisecond))
+			src := &failsSecondOpen{}
+			resp, err := d.Execute(context.Background(), &ExecutorRequest{
+				Method: tc.method, URL: mustParseURL(t, api.URL+"/999/uploads/1"), Header: http.Header{},
+				Body:        StreamBody("application/octet-stream", 7, src.open),
+				Idempotent:  tc.idempotent,
+				RetryPolicy: RetryPolicy{MaxAttempts: 3, BaseDelay: time.Millisecond, Backoff: "constant", RetryOn: []int{http.StatusServiceUnavailable}},
+			})
+			if err != nil {
+				t.Fatalf("err = %v, want the %d", err, tc.status)
+			}
+			_ = resp.Body.Close()
+			if resp.StatusCode != tc.status || resp.Header.Get("X-Request-Id") != "req-reopen" {
+				t.Fatalf("status %d, request id %q; want the %d with req-reopen", resp.StatusCode, resp.Header.Get("X-Request-Id"), tc.status)
+			}
+			if hits.Load() != 1 {
+				t.Fatalf("sent %d times, want once", hits.Load())
+			}
+			src.mu.Lock()
+			defer src.mu.Unlock()
+			if src.opens != 1 {
+				t.Fatalf("source opened %d times, want once, for the send", src.opens)
+			}
+		})
+	}
+}
+
+// The default executor's GetBody opens nothing until read, and then yields
+// the body from its start: what a transport rewind reads.
+func TestExecutorRequest_GetBodyOpensOnRead(t *testing.T) {
+	s := &countedStream{}
+	hr, err := (&ExecutorRequest{Method: http.MethodPut, URL: mustParseURL(t, "https://fizzy.example/x"), Header: http.Header{},
+		Body: StreamBody("application/octet-stream", 7, s.open)}).NewHTTPRequest(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = hr.Body.Close()
+	unread, err := hr.GetBody()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = unread.Close()
+	reread, err := hr.GetBody()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(reread)
+	_ = reread.Close()
+	if err != nil || string(got) != "payload" {
+		t.Fatalf("rewound body %q, %v; want payload", got, err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.opens != 2 || s.closes != 2 {
+		t.Fatalf("opened %d, closed %d; want the send's and the read rewind's, not the unread one's", s.opens, s.closes)
+	}
+}
+
+// A refused 307 or 308 reopens no body: net/http calls GetBody for the hop
+// before the redirect check refuses it, and the default executor's GetBody
+// opens nothing until read, so the stream is opened once, for the send, and
+// closed.
 func TestRedirect_RefusedResendClosesReopenedBody(t *testing.T) {
 	foreign := newForeignRecorder(t)
 	for name, location := range map[string]string{
@@ -468,8 +566,8 @@ func TestRedirect_RefusedResendClosesReopenedBody(t *testing.T) {
 				}
 				s.mu.Lock()
 				defer s.mu.Unlock()
-				if s.opens < 2 || s.opens != s.closes {
-					t.Fatalf("stream opened %d times, closed %d; want the hop's reopen and every open closed", s.opens, s.closes)
+				if s.opens != 1 || s.closes != 1 {
+					t.Fatalf("stream opened %d times, closed %d; want one open, for the send, closed", s.opens, s.closes)
 				}
 			})
 		}

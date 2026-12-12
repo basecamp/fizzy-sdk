@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -259,9 +260,54 @@ func (req *ExecutorRequest) NewHTTPRequest(ctx context.Context) (*http.Request, 
 			hr.Body = http.NoBody
 		}
 		b := req.Body
-		hr.GetBody = func() (io.ReadCloser, error) { return b.Reader() }
+		// GetBody opens nothing until read. net/http calls it for a 307 or
+		// 308 before the redirect check runs, and the check returns a
+		// write's 3xx unread: an eager reopen there would open a file or a
+		// caller's stream for nothing, and a failure to reopen would replace
+		// the 3xx, its status and request id with a network error (which an
+		// idempotent request would retry, sending the write again). A
+		// transport rewind (a retry on a fresh connection, HTTP/2's
+		// included) reads the body, so it opens then as before.
+		hr.GetBody = func() (io.ReadCloser, error) { return &lazyBody{open: b.Reader}, nil }
 	}
 	return hr, nil
+}
+
+// lazyBody opens its source on the first Read, so a body handed out and
+// closed unread (a write's refused redirect) never opens it.
+type lazyBody struct {
+	open   func() (io.ReadCloser, error)
+	mu     sync.Mutex
+	rc     io.ReadCloser
+	err    error
+	closed bool
+}
+
+func (l *lazyBody) Read(p []byte) (int, error) {
+	l.mu.Lock()
+	if l.rc == nil && l.err == nil {
+		if l.closed {
+			l.err = errors.New("fizzy: request body read after close")
+		} else {
+			l.rc, l.err = l.open()
+		}
+	}
+	rc, err := l.rc, l.err
+	l.mu.Unlock()
+	if err != nil {
+		return 0, err
+	}
+	return rc.Read(p)
+}
+
+func (l *lazyBody) Close() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.closed = true
+	if l.rc != nil {
+		return l.rc.Close()
+	}
+	return nil
 }
 
 // WithExecutor sends every API request the client makes through e (README,
