@@ -160,11 +160,11 @@ func TestDownloadRefusesABadURLBeforeAnyRequest(t *testing.T) {
 
 func TestDownloadReturnsADirectAnswer(t *testing.T) {
 	api := newDLServer(t, file200("<svg/>", "image/svg+xml"))
-	result, err := dlAccount(api).Uploads().Download(context.Background(), "/999/users/1/avatar")
+	result, err := dlAccount(api).Uploads().Download(context.Background(), "/999/files/notes")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := readAll(t, result); got != "<svg/>" || result.ContentType != "image/svg+xml" || result.Filename != "avatar" {
+	if got := readAll(t, result); got != "<svg/>" || result.ContentType != "image/svg+xml" || result.Filename != "notes" {
 		t.Errorf("result = %+v, body %q", result, got)
 	}
 }
@@ -362,6 +362,71 @@ func TestDownloadUnderTheDefaultExecutor(t *testing.T) {
 	}
 	if r := storage.requests(); len(r) != 1 || r[0].Header.Get("Authorization") != "" {
 		t.Errorf("hop 2 = %+v", r)
+	}
+
+	// A Location that doesn't parse is final, never resent.
+	api = newDLServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header()["Location"] = []string{"https://%zz"}
+		w.WriteHeader(http.StatusFound)
+	}, redirectTo(storage.srv.URL+"/k"))
+	cfg = &Config{BaseURL: api.srv.URL}
+	account = NewClient(cfg, nil, WithExecutor(NewDefaultExecutor(cfg, tokens, WithBaseDelay(time.Millisecond)))).ForAccount("999")
+	_, err = account.Uploads().Download(context.Background(), blobPath)
+	var e *Error
+	if !errors.As(err, &e) || e.Code != CodeAPI || e.Retryable {
+		t.Errorf("unparsable Location: err = %v", err)
+	}
+	if n := len(api.requests()); n != 1 {
+		t.Errorf("unparsable Location: hop 1 sent %d times", n)
+	}
+}
+
+func TestDownloadHop1TimeoutAndNetworkErrors(t *testing.T) {
+	// A hop 1 that never answers fails once the client's timeout lapses, and
+	// is resent like any network error.
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	storage := newDLServer(t, file200("ok", "text/plain"))
+	api := newDLServer(t, func(_ http.ResponseWriter, r *http.Request) { wait(r, release) }, redirectTo(storage.srv.URL+"/k"))
+	hooks := &recordingHooks{}
+	result, err := dlAccount(api, WithTimeout(100*time.Millisecond), WithHooks(hooks)).Uploads().Download(context.Background(), blobPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = readAll(t, result)
+	if n := len(api.requests()); n != 2 || hooks.retries != 1 {
+		t.Errorf("hop 1 sent %d times with %d retries; want 2 and 1", n, hooks.retries)
+	}
+
+	// With one attempt, the timeout is the error: retryable, network, naming
+	// the origin alone.
+	api = newDLServer(t, func(_ http.ResponseWriter, r *http.Request) { wait(r, release) })
+	_, err = dlAccount(api, WithTimeout(100*time.Millisecond), WithMaxRetries(1)).Uploads().Download(context.Background(), blobPath+"?sig="+downloadSecret)
+	var e *Error
+	if !errors.As(err, &e) || e.Code != CodeNetwork || !e.Retryable {
+		t.Fatalf("timeout: err = %v", err)
+	}
+	if text := rendered(err) + e.Hint; strings.Contains(text, downloadSecret) || strings.Contains(text, "eyJfcmFpbHMi") {
+		t.Errorf("the timeout renders the URL: %s", text)
+	}
+
+	// A dial failure renders none of the path or query either.
+	closed := httptest.NewServer(http.NotFoundHandler())
+	base := closed.URL
+	closed.Close()
+	hooks = &recordingHooks{}
+	account := NewClient(&Config{BaseURL: base}, &StaticTokenProvider{Token: "t"},
+		WithMaxRetries(2), WithBaseDelay(time.Millisecond), WithMaxJitter(time.Millisecond), WithHooks(hooks)).ForAccount("999")
+	_, err = account.Uploads().Download(context.Background(), blobPath+"?sig="+downloadSecret)
+	if !errors.As(err, &e) || e.Code != CodeNetwork {
+		t.Fatalf("dial failure: err = %v", err)
+	}
+	if hooks.retries != 1 {
+		t.Errorf("dial failure resent %d times, want 1", hooks.retries)
+	}
+	text := rendered(err) + e.Hint + strings.Join(hooks.errs, "\n") + strings.Join(hooks.urls, "\n")
+	if strings.Contains(text, downloadSecret) || strings.Contains(text, "eyJfcmFpbHMi") {
+		t.Errorf("the network error renders the URL: %s", text)
 	}
 }
 

@@ -248,12 +248,12 @@
   },
   {
     "name": "UploadsDownload returns hop 1's own 2xx as the file",
-    "description": "A URL that answers with the file itself (a user's default avatar) needs no second hop.",
+    "description": "A URL that answers with the file itself needs no second hop.",
     "operation": "UploadsDownload",
     "method": "GET",
     "path": "/999/rails/active_storage/blobs/redirect/eyJfcmFpbHMi--abc/report.pdf",
     "requestBody": {
-      "url": "/999/users/u1/avatar"
+      "url": "/999/files/notes"
     },
     "mockResponses": [
       {
@@ -277,7 +277,7 @@
       {
         "type": "responseBody",
         "path": "filename",
-        "expected": "avatar"
+        "expected": "notes"
       },
       {
         "type": "noError"

@@ -627,7 +627,12 @@ func (d *DefaultExecutor) Execute(ctx context.Context, req *ExecutorRequest) (*h
 			// default stack.
 			var mapped *Error
 			if download && errors.As(err, &mapped) {
-				// sendDownloadHop's own error, already rendering no URL.
+				// sendDownloadHop's own error, already rendering no URL. One
+				// that isn't retryable (a Location that doesn't parse) is
+				// final.
+				if !mapped.Retryable {
+					return nil, mapped
+				}
 				lastErr = mapped
 			} else {
 				lastErr = networkError(err, c.trustedOrigin(ctx))
