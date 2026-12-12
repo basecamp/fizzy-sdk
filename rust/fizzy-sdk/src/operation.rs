@@ -51,7 +51,7 @@ impl RetryPolicy {
 /// A request the client has not sent yet. Generated service methods build one from a
 /// [`Route`]; [`crate::Client::request`] builds one for anything the model does not cover.
 #[derive(Clone)]
-// Independent per-request switches (idempotent, no_cache, as_given, skip_auth), not states
+// Independent per-request switches (idempotent, no_cache, as_given, skip_auth, download_hop), not states
 // of one machine: an enum would only rename them.
 #[allow(clippy::struct_excessive_bools)]
 pub struct Operation {
@@ -83,6 +83,9 @@ pub struct Operation {
     /// Sent without the client's auth strategy: the request carries only the credentials
     /// in its own headers. Set by the magic-link flow, which signs in before there are any.
     pub(crate) skip_auth: bool,
+    /// A download's hop 1 handed to the default executor (`crate::download`): sent as
+    /// given, answered as it comes, its redirect not followed and nothing cached.
+    pub(crate) download_hop: bool,
 }
 
 #[derive(Clone)]
@@ -153,6 +156,7 @@ impl Operation {
             upload: None,
             as_given: false,
             skip_auth: false,
+            download_hop: false,
         })
     }
 
@@ -188,6 +192,7 @@ impl Operation {
             upload: None,
             as_given: false,
             skip_auth: false,
+            download_hop: false,
         }
     }
 

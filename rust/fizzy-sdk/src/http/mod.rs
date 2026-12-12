@@ -121,6 +121,11 @@ impl Body {
         Body::from(Bytes::new())
     }
 
+    /// The chunks as a stream, for a body the SDK hands on rewrapped (a download's).
+    pub(crate) fn into_stream(self) -> Pin<Box<dyn Stream<Item = Result<Bytes, Error>> + Send>> {
+        self.stream
+    }
+
     /// What the transport declared the body's length to be, when it declared one.
     pub fn content_length(&self) -> Option<u64> {
         self.content_length
