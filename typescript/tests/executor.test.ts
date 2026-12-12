@@ -434,6 +434,19 @@ describe("defaultExecutor", () => {
     }
   });
 
+  it("never resends a write's redirect that carries no Location, even under a policy that lists its status", async () => {
+    const policy = { maxAttempts: 3, retryOn: [302, 307, 503], baseDelayMs: 0, backoff: "constant" as const };
+    for (const [method, status] of [["PUT", 307], ["PATCH", 302], ["DELETE", 307], ["POST", 302]] as const) {
+      let n = 0;
+      server.use(http.all(`${BASE_URL}/boards/1`, () => { n++; return new HttpResponse(null, { status, headers: { "X-Request-Id": "req-bare" } }); }));
+      const execute = defaultExecutor({ accessToken: "t", baseUrl: BASE_URL });
+      const error = await execute(hand({ url: `${BASE_URL}/boards/1`, method, idempotent: true, retryPolicy: policy })).catch((e: unknown) => e);
+      expect(error, method).toBeInstanceOf(FizzyError);
+      const e = error as FizzyError;
+      expect([method, e.code, e.httpStatus, e.requestId, e.retryable, n]).toEqual([method, "api_error", status, "req-bare", false, 1]);
+    }
+  });
+
   it("refuses a request off its origin before the auth strategy runs, naming only the origin", async () => {
     let authenticated = 0;
     const execute = defaultExecutor({ auth: { authenticate: async () => { authenticated++; } }, baseUrl: BASE_URL });

@@ -1288,14 +1288,18 @@ type FailureReporter = (options: { request: Request; error: unknown }) => void;
 /** The owned headers that describe the request rather than carry credentials. */
 const DESCRIPTIVE_HEADERS = ["Accept", "User-Agent", "Content-Type"] as const;
 
-function createRetryMiddleware(
+/**
+ * Internal (not re-exported from the package index): exported for the tests,
+ * which pass their own `bodyCache` to see what the middleware still holds.
+ */
+export function createRetryMiddleware(
   sendApplied: (request: Request, requestOptions: RequestOptions | undefined) => Promise<Response>,
   hooks?: FizzyHooks,
   authStrategy?: AuthStrategy,
   onFailure?: FailureReporter,
   credentialNames?: Set<string>,
+  bodyCache: Map<string, ArrayBuffer | null> = new Map(),
 ): Middleware {
-  const bodyCache = new Map<string, ArrayBuffer | null>();
 
   return {
     async onRequest({ request }) {
@@ -1396,6 +1400,14 @@ function createRetryMiddleware(
       } finally {
         cleanupBody();
       }
+    },
+
+    // A write whose first send throws (a redirect of a write, refused)
+    // never reaches onResponse, so its buffered body is dropped here. Returns
+    // nothing, so the error goes on as it was.
+    onError({ request }) {
+      const requestId = request.headers.get("X-Request-Id");
+      if (requestId) bodyCache.delete(requestId);
     },
   };
 }
