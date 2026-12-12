@@ -18,4 +18,8 @@ data class AccessToken(
     val permission: AccessTokenPermission,
     @SerialName("created_at") val createdAt: Instant,
     val token: String? = null
-)
+) {
+    /** Renders every redacted member as [REDACTED]. */
+    override fun toString(): String =
+        "AccessToken(id=${id}, description=${description}, permission=${permission}, createdAt=${createdAt}, token=${if (token.isNullOrEmpty()) token else "[REDACTED]"})"
+}
