@@ -488,4 +488,20 @@ describe("the default executor's redirects of a request let through to localhost
     expect((error as FizzyError).code).toBe("usage");
     expect(api).toEqual([]);
   });
+
+  it("refuses a baseUrl read's redirect to a loopback origin, sending nothing there", async () => {
+    const local: string[] = [];
+    const loop = await listen((req, res) => {
+      local.push(req.url ?? "");
+      res.writeHead(200).end("{}");
+    });
+    const apiOrigin = await listen((_req, res) => {
+      res.writeHead(302, { Location: `${loop.replace("127.0.0.1", "localhost")}/999/boards/2` }).end();
+    });
+    const sdk = defaultExecutor({ accessToken: "tok", baseUrl: apiOrigin });
+    const error = await sdk(request(`${apiOrigin}/999/boards/1`)).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(FizzyError);
+    expect((error as FizzyError).code).toBe("usage");
+    expect(local).toEqual([]);
+  });
 });
