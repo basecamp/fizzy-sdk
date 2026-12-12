@@ -31,6 +31,26 @@ struct ExecutorConformanceCasesTests {
         #expect(failures.contains { $0.hasPrefix("client:") && $0.contains("was followed") }, "\(report)")
     }
 
+    @Test("An executor that drops a write redirect's X-Request-Id fails write-redirect-not-followed on every probe")
+    func droppingTheRequestIdFails() async {
+        let report = await ExecutorConformance.run(StripsRequestId(Self.defaultExecutor()))
+        #expect(report["write-redirect-not-followed"]?.failures == [
+            "PUT answered 302: the 302 came back without its X-Request-Id req-302 (got none)",
+            "POST answered 307: the 307 came back without its X-Request-Id req-307 (got none)",
+            "client: a board update answered 302 surfaced request id nil, not req-302",
+        ], "\(report)")
+    }
+
+    @Test("An executor that throws the SDK's api_error without the request id fails write-redirect-not-followed")
+    func throwingWithoutTheRequestIdFails() async {
+        let report = await ExecutorConformance.run(ThrowsOnWriteRedirect(Self.defaultExecutor(), keepsRequestId: false))
+        #expect(report["write-redirect-not-followed"]?.failures == [
+            "PUT answered 302: the api_error carries request id nil, not req-302",
+            "POST answered 307: the api_error carries request id nil, not req-307",
+            "client: a board update answered 302 surfaced request id nil, not req-302",
+        ], "\(report)")
+    }
+
     @Test("An executor that throws the SDK's api_error for a write's redirect passes write-redirect-not-followed")
     func throwingTheSDKsApiErrorPasses() async {
         let report = await ExecutorConformance.run(ThrowsOnWriteRedirect(Self.defaultExecutor()))
@@ -196,13 +216,35 @@ private struct FollowsRedirects: RequestExecutor {
 /// a write, as TypeScript's default executor rejects one.
 private struct ThrowsOnWriteRedirect: RequestExecutor {
     let inner: any RequestExecutor
-    init(_ inner: any RequestExecutor) { self.inner = inner }
+    /// Whether the thrown error carries the 3xx's X-Request-Id, as it must.
+    let keepsRequestId: Bool
+    init(_ inner: any RequestExecutor, keepsRequestId: Bool = true) {
+        self.inner = inner
+        self.keepsRequestId = keepsRequestId
+    }
     func execute(_ request: ExecutorRequest) async throws -> ExecutorResponse {
         let response = try await inner.execute(request)
         if (300...399).contains(response.status), request.method != "GET", request.method != "HEAD" {
-            throw FizzyError.api(message: "redirect not followed", httpStatus: response.status, hint: nil, requestId: nil)
+            let requestId = response.headers.first { $0.key.caseInsensitiveCompare("X-Request-Id") == .orderedSame }?.value
+            throw FizzyError.api(
+                message: "redirect not followed", httpStatus: response.status, hint: nil,
+                requestId: keepsRequestId ? requestId : nil)
         }
         return response
+    }
+}
+
+/// Returns every response without its X-Request-Id, as an executor that
+/// rebuilds headers from a fixed list would.
+private struct StripsRequestId: RequestExecutor {
+    let inner: any RequestExecutor
+    init(_ inner: any RequestExecutor) { self.inner = inner }
+    func execute(_ request: ExecutorRequest) async throws -> ExecutorResponse {
+        let response = try await inner.execute(request)
+        return ExecutorResponse(
+            status: response.status,
+            headers: response.headers.filter { $0.key.caseInsensitiveCompare("X-Request-Id") != .orderedSame },
+            body: response.body, url: response.url, notModified: response.notModified)
     }
 }
 
