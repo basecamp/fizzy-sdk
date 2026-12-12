@@ -443,3 +443,49 @@ describe("a redirect of a write", () => {
     });
   });
 });
+
+describe("the default executor's redirects of a request let through to localhost", () => {
+  // A request on localhost is let through whatever baseUrl is, for
+  // development; its redirects are judged against its own origin, as
+  // basecamp-sdk's transport judges them (`new URL(request.url).origin`).
+  const request = (url: string) => ({
+    operation: { service: "Board", operation: "GetBoard", resourceType: "board", isMutation: false },
+    method: "GET",
+    url,
+    headers: new Headers({ Accept: "application/json" }),
+    body: null,
+    idempotent: true,
+    requestOptions: {},
+  });
+
+  it("follows a read's redirect on the localhost origin, which baseUrl's origin is not", async () => {
+    const hits: string[] = [];
+    const origin = await listen((req, res) => {
+      hits.push(req.url ?? "");
+      if (req.url === "/999/boards/1") res.writeHead(302, { Location: "/999/boards/2" }).end();
+      else res.writeHead(200, { "Content-Type": "application/json" }).end('{"id":"2"}');
+    });
+    const sdk = defaultExecutor({ accessToken: "tok", baseUrl: "https://app.fizzy.do" });
+    const response = await sdk(request(`${origin}/999/boards/1`));
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe('{"id":"2"}');
+    expect(hits).toEqual(["/999/boards/1", "/999/boards/2"]);
+  });
+
+  it("refuses a localhost read's redirect to another origin, baseUrl's included, sending nothing there", async () => {
+    const api: string[] = [];
+    const apiOrigin = await listen((req, res) => {
+      api.push(req.url ?? "");
+      res.writeHead(200).end("{}");
+    });
+    const local = await listen((_req, res) => {
+      res.writeHead(302, { Location: `${apiOrigin}/999/boards/2` }).end();
+    });
+    // The API origin is a 127.0.0.1 port too, so name the local listener as localhost: another origin.
+    const sdk = defaultExecutor({ accessToken: "tok", baseUrl: apiOrigin });
+    const error = await sdk(request(local.replace("127.0.0.1", "localhost") + "/999/boards/1")).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(FizzyError);
+    expect((error as FizzyError).code).toBe("usage");
+    expect(api).toEqual([]);
+  });
+});

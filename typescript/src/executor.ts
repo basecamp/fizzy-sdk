@@ -522,7 +522,12 @@ export function defaultExecutor(options: DefaultExecutorOptions = {}): RequestEx
       // the app's own, as from the auth strategy. The response is marked from
       // the headers the last hop sent.
       let sent = built.headers;
-      const answered = await fetchOnOrigin(apiOrigin, built, transport as typeof fetch, (hop) => {
+      // Redirects are followed only on the request's own origin, which the
+      // check above admitted: the API origin, or the localhost origin a
+      // development request was let through to (as basecamp-sdk follows on
+      // the request's origin). A localhost request's redirect to any other
+      // origin, the API's included, is refused like any off-origin hop.
+      const answered = await fetchOnOrigin(originOf(request.url), built, transport as typeof fetch, (hop) => {
         try {
           const configured = applyConfigure(hop, requestOptionsFor(hop));
           sent = configured.headers;
