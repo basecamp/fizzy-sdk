@@ -40,8 +40,11 @@ public enum FizzyError: Error, Sendable, LocalizedError {
     /// Network connectivity error. Retryable.
     case network(message: String, cause: (any Error & Sendable)?)
 
-    /// Server or API error (typically 5xx).
-    case api(message: String, httpStatus: Int?, hint: String?, requestId: String?)
+    /// Server or API error (typically 5xx). `retryable` overrides what
+    /// `isRetryable` reads from the status, where the SDK knows better: a
+    /// download's hop-1 500 is not retryable, nor is a download's refused
+    /// signed hop. Nil for every other error.
+    case api(message: String, httpStatus: Int?, hint: String?, requestId: String?, retryable: Bool? = nil)
 
     /// Validation error (HTTP 400, 422). `body` is the response body of a 422
     /// (see `FizzyError.body`); nil for a 400.
@@ -67,7 +70,7 @@ public enum FizzyError: Error, Sendable, LocalizedError {
         switch self {
         case .rateLimit: true
         case .network: true
-        case .api(_, let status, _, _): status.map { $0 >= 500 } ?? false
+        case .api(_, let status, _, _, let retryable): retryable ?? status.map { $0 >= 500 } ?? false
         case .ambiguous: false
         default: false
         }
@@ -81,7 +84,7 @@ public enum FizzyError: Error, Sendable, LocalizedError {
         case .notFound: 404
         case .rateLimit: 429
         case .validation(_, let status, _, _, _): status
-        case .api(_, let status, _, _): status
+        case .api(_, let status, _, _, _): status
         case .ambiguous: nil
         case .network: nil
         case .usage: nil
@@ -113,7 +116,7 @@ public enum FizzyError: Error, Sendable, LocalizedError {
         case .notFound(_, let hint, _): hint
         case .rateLimit(_, _, let hint, _): hint
         case .network: "Check your network connection"
-        case .api(_, _, let hint, _): hint
+        case .api(_, _, let hint, _, _): hint
         case .ambiguous(_, _, let hint): hint
         case .validation(_, _, let hint, _, _): hint
         case .usage(_, let hint): hint
@@ -129,7 +132,7 @@ public enum FizzyError: Error, Sendable, LocalizedError {
         case .notFound(let msg, _, _): msg
         case .rateLimit(let msg, _, _, _): msg
         case .network(let msg, _): msg
-        case .api(let msg, _, _, _): msg
+        case .api(let msg, _, _, _, _): msg
         case .ambiguous(let resource, _, _): "Ambiguous \(resource)"
         case .validation(let msg, _, _, _, _): msg
         case .usage(let msg, _): msg
@@ -144,7 +147,7 @@ public enum FizzyError: Error, Sendable, LocalizedError {
         case .forbidden(_, _, let id): id
         case .notFound(_, _, let id): id
         case .rateLimit(_, _, _, let id): id
-        case .api(_, _, _, let id): id
+        case .api(_, _, _, let id, _): id
         case .ambiguous: nil
         case .validation(_, _, _, let id, _): id
         case .network: nil

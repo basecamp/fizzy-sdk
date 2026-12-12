@@ -370,6 +370,76 @@ and rejects a changed file. The blob's `signedId` exists before the PUT: don't
 change the file until the send has finished, and don't send a prepared upload
 again once it has succeeded.
 
+## Downloads
+
+`client.uploads.download` fetches a file Fizzy serves behind an authenticated
+URL: a rich-text attachment's `url` (`/{account}/rails/active_storage/blobs/redirect/…`),
+an export's `download_url`, or any other blob URL on the API. The URL names the
+account itself, so the call takes none.
+
+```swift
+let file = try await client.uploads.download(attachment.url)
+let handle = try FileHandle(forWritingTo: destination)
+defer { try? handle.close() }
+for try await chunk in file.body { try handle.write(contentsOf: chunk) }
+print(file.filename, file.contentType, file.contentLength)  // -1 when unknown
+```
+
+`url` is a path beginning with a single `/`, resolved against the base URL, or
+an absolute `http` or `https` URL, whose origin is replaced by the base URL's
+(path and query kept, fragment dropped). Anything else (empty, `//host`,
+relative, another scheme) is a `FizzyError.usage` before any request. The
+result's `body` is a `DownloadBody`, an `AsyncSequence` of `Data` chunks:
+read it, or take it whole with `data()`, and `close()` it when you stop early
+(it closes when it goes, too). `filename` is the URL's last non-empty path
+segment, percent-decoded once, or `"download"` when there is none or it would
+name a directory: empty, `.`, `..`, or holding a `/` or `\` (an escaped
+`%2e%2e%2fetc%2fpasswd` included).
+
+Hop 1 is a GET to that URL with the client's auth strategy and `User-Agent`
+and nothing else: no JSON `Accept`, no `requestOptions`, no ETag cache, and no
+redirect followed, not even on the API's own origin. It is resent on a network
+error and on 429, 502, 503 and 504 under the client's retry setting,
+honouring `Retry-After`. A 500 is never resent and is not retryable
+(`FizzyError.api` with `retryable: false`). Under a `RequestExecutor` it is one
+`execute` whose `retryPolicy` leaves out 500, and an executor that followed the
+redirect itself has fetched the file. Hooks see the request's URL as its origin
+alone, and no error renders its path or query. `FizzyConfig.timeoutInterval`
+bounds it as URLSession's idle timer (no byte for that long). `Transport`
+answers whole, so a URL that answers with the file itself (a 2xx, no redirect)
+is read into memory before the call returns.
+
+A redirect is hop 2's target, its `Location` resolved against hop 1's URL. A
+redirect to Fizzy's sign-in (`/session` or `/session/…` on the API's origin) is
+`FizzyError.auth`, with no hop 2. A `Location` that is missing, doesn't parse,
+carries a username or password, or isn't `https` (plain `http` only where the
+base URL's policy allows it: localhost, or `FizzyConfig.developmentHTTPHosts`)
+is a `FizzyError.api` with the redirect's status that renders none of it. Any
+other status is mapped as for any request.
+
+Hop 2 is one GET on `Transport.storageTransport` (the SDK's bare session by
+default; see Uploads), whatever the target's origin: `User-Agent` only, no
+credential, executor, hooks or resend. It follows no redirect ("redirect N on
+the signed download hop is not followed"), and a non-2xx is "download failed
+with status N", its body unread; both are non-retryable `FizzyError.api`. It is
+bounded wherever no bytes move, never as a whole: two minutes to connect and
+answer, and two minutes for a read of the body to get a byte. The clock runs
+only while a read waits for the network, so time you spend between reads is not
+counted, and up to 4 MiB the session delivered meanwhile waits in memory (the
+transfer is suspended past that). URLSession reports no connection apart from
+the answer, so there is no separate 40-second connect bound: connecting and
+waiting share the two minutes. It may also hold the answer back until the body's
+first bytes come (without a `Content-Type`, its first 512), and that time counts
+as waiting for the answer. A stall is a retryable `FizzyError.network` naming
+the phase and the target's origin (its cause a `URLError(.timedOut)`), thrown by
+`download` before the answer and by a read of the body after it. Cancelling the
+task that reads ends the transfer with `CancellationError`. The streamed body
+needs the task delegate to hear the answer, which only Darwin's URLSession does.
+On Linux the SDK's own session reads the body whole, bounded by URLSession's
+idle timer at two minutes. A `storageTransport` of your own also answers whole,
+timed from the handover to its whole answer by the two minutes. No error or
+hook renders more of the target than its origin.
+
 ## Request executor
 
 To own how requests are sent (your own auth, retry, cache, a shared

@@ -188,6 +188,28 @@ final class StorageWatchdog: @unchecked Sendable {
         }
     }
 
+    /// Stops the clock while a download's caller isn't reading its body
+    /// (`UploadsService/download(_:)`): in any phase, unlike `pause()`, since
+    /// the body is read once the answer has come. A read that has to wait
+    /// for the network starts it again (`release()`).
+    func hold() {
+        lock.withLock {
+            if pausedAt == nil { pausedAt = DispatchTime.now().uptimeNanoseconds }
+        }
+    }
+
+    /// Restarts the clock after `hold()`: the time held is not counted, and
+    /// bytes that arrived while it was held count as progress from now.
+    func release() {
+        lock.withLock {
+            guard let paused = pausedAt else { return }
+            let now = DispatchTime.now().uptimeNanoseconds
+            last = last >= paused ? now : last &+ (now &- paused)
+            pausedAt = nil
+            if armed, !stopped { schedule(after: remaining(now: now)) }
+        }
+    }
+
     /// Runs `body`, a call into the caller's source that hands over no
     /// bytes (opening it, or making a fresh one), with the clock stopped.
     func excluding<T>(_ body: () throws -> T) rethrows -> T {

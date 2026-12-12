@@ -363,7 +363,7 @@ struct ExecutorTests {
         do {
             _ = try await Self.client(app, hooks: hooks).boards.get(accountId: "999", boardId: "1")
             Issue.record("expected api_error")
-        } catch let FizzyError.api(_, status, _, _) {
+        } catch let FizzyError.api(_, status, _, _, _) {
             #expect(status == 503)
         }
         #expect(app.requests.count == 1)
@@ -488,7 +488,7 @@ struct ExecutorTests {
         do {
             _ = try await Self.client(app).boards.list(accountId: "999")
             Issue.record("expected api_error")
-        } catch FizzyError.api(_, let status, _, _) {
+        } catch FizzyError.api(_, let status, _, _, _) {
             #expect(status == 504)
         } catch {
             Issue.record("expected api_error, got \(error)")

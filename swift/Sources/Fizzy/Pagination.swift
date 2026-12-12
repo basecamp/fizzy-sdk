@@ -162,7 +162,7 @@ func resolveURL(base: String, target: String) -> String {
 }
 
 /// Checks whether two absolute URLs share the same origin (scheme + host + port).
-func isSameOrigin(_ a: String, _ b: String) -> Bool {
+package func isSameOrigin(_ a: String, _ b: String) -> Bool {
     guard let urlA = URLComponents(string: a),
           let urlB = URLComponents(string: b)
     else { return false }

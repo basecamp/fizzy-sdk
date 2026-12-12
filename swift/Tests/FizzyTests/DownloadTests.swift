@@ -1,0 +1,534 @@
+import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+import Testing
+import Fizzy
+@testable import FizzySDKCore
+@testable import FizzyUploads
+
+// The two-hop download (README "Downloads"), mirroring Go's download_test.go.
+// Both hops run against raw HTTP servers on 127.0.0.1: hop 1 on the client's
+// URLSession transport, hop 2 on the SDK's own storage session (the streamed
+// path), so a redirect the session would follow, or a credential it would
+// carry, reaches a socket the test reads.
+
+/// A server answering its Nth connection with the Nth answer (500 past them),
+/// recording each request's head. Every answer closes its connection, so each
+/// request rides a connection of its own.
+final class DownloadServer: @unchecked Sendable {
+    typealias Answer = @Sendable (_ connection: Int32, _ server: RawServer) -> Void
+    let raw: RawServer
+
+    init(_ answers: [Answer]) throws {
+        raw = try RawServer { connection, index, server in
+            guard RawServer.take(connection, server) else { return }
+            if index < answers.count {
+                answers[index](connection, server)
+            } else {
+                RawServer.send(connection, DownloadServer.response(500, body: "past the script"))
+            }
+        }
+    }
+
+    var origin: String { raw.origin }
+    var heads: [String] { raw.requests }
+    func stop() { raw.stop() }
+
+    static func response(_ status: Int, headers: [String: String] = [:], body: String = "") -> String {
+        var lines = ["HTTP/1.1 \(status) Status", "Connection: close"]
+        if headers.keys.first(where: { $0.lowercased() == "content-length" }) == nil {
+            lines.append("Content-Length: \(body.utf8.count)")
+        }
+        lines += headers.map { "\($0.key): \($0.value)" }
+        return lines.joined(separator: "\r\n") + "\r\n\r\n" + body
+    }
+
+    static func answer(_ status: Int, headers: [String: String] = [:], body: String = "") -> Answer {
+        { connection, _ in RawServer.send(connection, response(status, headers: headers, body: body)) }
+    }
+
+    static func redirect(_ location: String, status: Int = 302) -> Answer { answer(status, headers: ["Location": location]) }
+
+    static func file(_ body: String, type: String = "text/plain") -> Answer {
+        answer(200, headers: ["Content-Type": type], body: body)
+    }
+
+    /// Takes the request and answers nothing until the server stops.
+    static let silent: Answer = { _, server in RawServer.hold(server) }
+}
+
+/// A request head's header, by name.
+func header(_ head: String, _ name: String) -> String? {
+    head.split(separator: "\r\n").dropFirst().compactMap { line -> String? in
+        let parts = line.split(separator: ":", maxSplits: 1)
+        guard parts.count == 2, parts[0].lowercased() == name.lowercased() else { return nil }
+        return parts[1].trimmingCharacters(in: .whitespaces)
+    }.first
+}
+
+/// A request head's target: "GET /path?query HTTP/1.1" gives "/path?query".
+func target(_ head: String) -> String {
+    let line = head.split(separator: "\r\n").first.map(String.init) ?? ""
+    let parts = line.split(separator: " ")
+    return parts.count > 1 ? String(parts[1]) : ""
+}
+
+@Suite("Uploads: the two-hop download", .serialized)
+struct DownloadTests {
+    static let blobPath = "/999/rails/active_storage/blobs/redirect/eyJfcmFpbHMiOnt9fQ--sig/report.pdf"
+    static let secret = "SECRETSIG"
+
+    static func client(
+        _ api: DownloadServer, auth: (any AuthStrategy)? = nil, retry: Bool = true, timeout: TimeInterval = 30,
+        hooks: (any FizzyHooks)? = nil, stall: TimeInterval? = nil
+    ) -> FizzyClient {
+        let client = FizzyClient(
+            auth: auth ?? BearerAuth(tokenProvider: StaticTokenProvider("SECRET-TOKEN")), userAgent: "download-test/1.0",
+            config: FizzyConfig(baseURL: api.origin, enableRetry: retry, timeoutInterval: timeout), hooks: hooks)
+        if let stall { client.httpClient.overrideStorageStall(stall) }
+        return client
+    }
+
+    /// The error `body` threw, failing the test when it threw none.
+    static func failure(_ body: () async throws -> Void, sourceLocation: SourceLocation = #_sourceLocation) async -> (any Error)? {
+        do {
+            try await body()
+            Issue.record("expected an error", sourceLocation: sourceLocation)
+            return nil
+        } catch {
+            return error
+        }
+    }
+
+    @Test("hop 1 carries the credential and nothing else; hop 2 carries none and streams the file")
+    func followsTheRedirectWithoutCredentials() async throws {
+        for auth: any AuthStrategy in [BearerAuth(tokenProvider: StaticTokenProvider("SECRET-TOKEN")), CookieAuth(sessionToken: "SECRET-SESSION")] {
+            let storage = try DownloadServer([DownloadServer.answer(200, headers: ["Content-Type": "application/pdf"], body: "FILE")])
+            defer { storage.stop() }
+            let api = try DownloadServer([DownloadServer.redirect(storage.origin + "/k/report.pdf?X-Amz-Signature=\(Self.secret)")])
+            defer { api.stop() }
+            let hooks = RecordingHooks()
+            let result = try await Self.client(api, auth: auth, hooks: hooks).uploads.download(Self.blobPath)
+            #expect(try await result.body.data() == Data("FILE".utf8))
+            #expect(result.contentType == "application/pdf")
+            #expect(result.contentLength == 4)
+            #expect(result.filename == "report.pdf")
+
+            let hop1 = try #require(api.heads.first)
+            #expect(api.heads.count == 1)
+            #expect(target(hop1) == Self.blobPath)
+            #expect(header(hop1, "Authorization") != nil || header(hop1, "Cookie") != nil, "\(hop1)")
+            #expect(header(hop1, "User-Agent") == "download-test/1.0")
+            #expect(header(hop1, "Accept") == nil || header(hop1, "Accept") == "*/*", "no JSON Accept: \(hop1)")
+            #expect(header(hop1, "Content-Type") == nil)
+
+            let hop2 = try #require(storage.heads.first)
+            #expect(storage.heads.count == 1)
+            #expect(target(hop2) == "/k/report.pdf?X-Amz-Signature=\(Self.secret)")
+            #expect(header(hop2, "Authorization") == nil, "\(hop2)")
+            #expect(header(hop2, "Cookie") == nil, "\(hop2)")
+            #expect(header(hop2, "User-Agent") == "download-test/1.0")
+
+            // The hooks see hop 1 as its origin, and never hop 2.
+            let events = hooks.events.joined(separator: "\n")
+            #expect(events.contains("start GET \(api.origin)"), "\(events)")
+            #expect(!events.contains("rails"), "\(events)")
+            #expect(!events.contains(storage.origin), "\(events)")
+        }
+    }
+
+    @Test("an absolute URL is requested on the API's origin, its path and query kept, its fragment dropped")
+    func rewritesAnAbsoluteURLToTheAPIOrigin() async throws {
+        let api = try DownloadServer([DownloadServer.file("FILE")])
+        defer { api.stop() }
+        let result = try await Self.client(api).uploads.download("https://elsewhere.example:8443/999/exports/7/download?part=1#top")
+        _ = try await result.body.data()
+        #expect(api.heads.map(target) == ["/999/exports/7/download?part=1"])
+    }
+
+    @Test("an empty, protocol-relative, relative or non-http URL is a usage error before any request")
+    func refusesABadURLBeforeAnyRequest() async throws {
+        let api = try DownloadServer([])
+        defer { api.stop() }
+        let client = Self.client(api)
+        for raw in ["", "//evil.example/x", "relative/x", "ftp://x.example/y", "mailto:x@example.com", "https:///nohost"] {
+            let error = await Self.failure { _ = try await client.uploads.download(raw) }
+            guard case .usage? = error as? FizzyError else {
+                Issue.record("\(raw.debugDescription): \(String(describing: error))")
+                continue
+            }
+        }
+        #expect(api.raw.connections == 0)
+    }
+
+    @Test("a 2xx on hop 1 is the file itself")
+    func returnsADirectAnswer() async throws {
+        let api = try DownloadServer([DownloadServer.file("DIRECT", type: "text/csv")])
+        defer { api.stop() }
+        let result = try await Self.client(api).uploads.download("/999/exports/notes.csv")
+        #expect(try await result.body.data() == Data("DIRECT".utf8))
+        #expect(result.contentType == "text/csv")
+        #expect(result.contentLength == 6)
+        #expect(result.filename == "notes.csv")
+    }
+
+    @Test("a redirect to sign in is an auth error, with no hop 2")
+    func redirectToSignInIsAnAuthError() async throws {
+        for location in ["/session/new", "/session"] {
+            let api = try DownloadServer([DownloadServer.redirect(location)])
+            defer { api.stop() }
+            let error = await Self.failure { _ = try await Self.client(api).uploads.download(Self.blobPath) }
+            guard case .auth? = error as? FizzyError else {
+                Issue.record("\(location): \(String(describing: error))")
+                continue
+            }
+            #expect(api.heads.count == 1)
+        }
+    }
+
+    @Test("a same-origin Disk redirect is not followed by the transport with the credential: hop 2 carries none")
+    func followsASameOriginDiskRedirectWithoutCredentials() async throws {
+        // Under a cookie session too: URLSession drops a hand-set
+        // Authorization on a redirect it follows, but keeps a Cookie, so only
+        // this catches hop 1's transport following the redirect itself.
+        for auth: any AuthStrategy in [BearerAuth(tokenProvider: StaticTokenProvider("SECRET-TOKEN")), CookieAuth(sessionToken: "SECRET-SESSION")] {
+            let api = try DownloadServer([
+                DownloadServer.redirect("/rails/active_storage/disk/TOKEN/a.png?disposition=attachment"),
+                DownloadServer.file("PNG", type: "image/png"),
+            ])
+            defer { api.stop() }
+            let result = try await Self.client(api, auth: auth).uploads.download(Self.blobPath)
+            #expect(try await result.body.data() == Data("PNG".utf8))
+            let heads = api.heads
+            #expect(heads.count == 2)
+            #expect(header(heads[0], "Authorization") != nil || header(heads[0], "Cookie") != nil)
+            #expect(target(heads[1]) == "/rails/active_storage/disk/TOKEN/a.png?disposition=attachment")
+            #expect(header(heads[1], "Authorization") == nil, "\(heads[1])")
+            #expect(header(heads[1], "Cookie") == nil, "\(heads[1])")
+        }
+    }
+
+    @Test("a missing, unparsable, userinfo or plain-HTTP Location is an api error with the redirect's status, rendering none of it")
+    func refusesAnUnsafeLocation() async throws {
+        let cases: [(String?, Int)] = [
+            (nil, 302),
+            ("http://evil.example/k?X-Amz-Signature=\(Self.secret)", 302),
+            ("https://user:\(Self.secret)@storage.example/k", 307),
+            ("https://[::1/k?\(Self.secret)", 303),
+            ("ftp://storage.example/k?\(Self.secret)", 301),
+        ]
+        for (location, status) in cases {
+            let api = try DownloadServer([DownloadServer.answer(status, headers: location.map { ["Location": $0] } ?? [:])])
+            defer { api.stop() }
+            let error = await Self.failure { _ = try await Self.client(api).uploads.download(Self.blobPath) }
+            guard let fizzy = error as? FizzyError, case .api(_, let code, _, _, _) = fizzy else {
+                Issue.record("\(String(describing: location)): \(String(describing: error))")
+                continue
+            }
+            #expect(code == status)
+            #expect(!fizzy.isRetryable)
+            let text = rendered(fizzy)
+            #expect(!text.contains(Self.secret) && !text.contains("evil.example") && !text.contains("storage.example"), "\(text)")
+            #expect(api.heads.count == 1, "never resent")
+        }
+    }
+
+    @Test("hop 1 is resent on 429, 502, 503 and 504 (Retry-After honoured), never on 500 or a 4xx, and not at all with retry off")
+    func hop1RetryPolicy() async throws {
+        for status in [429, 502, 503, 504] {
+            let storage = try DownloadServer([DownloadServer.file("FILE")])
+            defer { storage.stop() }
+            let api = try DownloadServer([
+                DownloadServer.answer(status, headers: ["Retry-After": "0"]), DownloadServer.redirect(storage.origin + "/k"),
+            ])
+            defer { api.stop() }
+            let hooks = RecordingHooks()
+            let result = try await Self.client(api, hooks: hooks).uploads.download(Self.blobPath)
+            #expect(try await result.body.data() == Data("FILE".utf8), "\(status)")
+            #expect(api.heads.count == 2, "\(status)")
+            #expect(hooks.events.filter { $0.hasPrefix("retry") }.count == 1, "\(status)")
+        }
+        for status in [500, 401, 404] {
+            let api = try DownloadServer([DownloadServer.answer(status, body: "{}"), DownloadServer.file("FILE")])
+            defer { api.stop() }
+            let error = await Self.failure { _ = try await Self.client(api).uploads.download(Self.blobPath) }
+            let fizzy = try #require(error as? FizzyError)
+            #expect(fizzy.httpStatusCode == status, "\(fizzy)")
+            #expect(!fizzy.isRetryable, "\(status) is not retryable")
+            #expect(api.heads.count == 1, "\(status) is never resent")
+        }
+        let api = try DownloadServer([DownloadServer.answer(503, headers: ["Retry-After": "0"]), DownloadServer.file("FILE")])
+        defer { api.stop() }
+        let error = await Self.failure { _ = try await Self.client(api, retry: false).uploads.download(Self.blobPath) }
+        #expect((error as? FizzyError)?.httpStatusCode == 503)
+        #expect(api.heads.count == 1)
+    }
+
+    @Test("hop 2 follows no redirect and is never resent; a non-2xx is 'download failed with status N', rendering no URL")
+    func hop2IsNeverResentAndNeverFollowsARedirect() async throws {
+        let beyond = try DownloadServer([DownloadServer.file("ELSEWHERE")])
+        defer { beyond.stop() }
+        let storage = try DownloadServer([DownloadServer.redirect(beyond.origin + "/elsewhere")])
+        defer { storage.stop() }
+        let api = try DownloadServer([DownloadServer.redirect(storage.origin + "/k?X-Amz-Signature=\(Self.secret)")])
+        defer { api.stop() }
+        let error = await Self.failure { _ = try await Self.client(api).uploads.download(Self.blobPath) }
+        let fizzy = try #require(error as? FizzyError)
+        #expect(fizzy.message == "redirect 302 on the signed download hop is not followed", "\(fizzy)")
+        #expect(fizzy.httpStatusCode == 302)
+        #expect(!fizzy.isRetryable)
+        #expect(beyond.raw.connections == 0, "the redirect was followed")
+        #expect(storage.heads.count == 1)
+
+        for status in [503, 403, 404] {
+            let storage = try DownloadServer([
+                DownloadServer.answer(status, body: "<Error><Url>\(Self.secret)</Url></Error>"), DownloadServer.file("FILE"),
+            ])
+            defer { storage.stop() }
+            let api = try DownloadServer([DownloadServer.redirect(storage.origin + "/k?X-Amz-Signature=\(Self.secret)")])
+            defer { api.stop() }
+            let error = await Self.failure { _ = try await Self.client(api).uploads.download(Self.blobPath) }
+            let fizzy = try #require(error as? FizzyError)
+            #expect(fizzy.message == "download failed with status \(status)")
+            #expect(fizzy.httpStatusCode == status)
+            #expect(!fizzy.isRetryable)
+            #expect(!rendered(fizzy).contains(Self.secret))
+            #expect(storage.heads.count == 1, "hop 2 is never resent")
+        }
+    }
+
+    @Test("under an app executor hop 1 is one execute with no JSON headers and no 500 in its policy; an executor that followed the redirect fetched the file")
+    func underAnAppExecutor() async throws {
+        let storage = try DownloadServer([DownloadServer.file("FILE")])
+        defer { storage.stop() }
+        let executor = ExecutorTests.AppExecutor { _, _ in
+            ExecutorResponse(status: 302, headers: ["Location": storage.origin + "/k"], body: Data())
+        }
+        let client = try FizzyClient(executor: executor, userAgent: "download-test/1.0", config: FizzyConfig(baseURL: "https://fizzy.do"))
+        let result = try await client.uploads.download(Self.blobPath)
+        #expect(try await result.body.data() == Data("FILE".utf8))
+        let seen = try #require(executor.requests.first)
+        #expect(executor.requests.count == 1)
+        #expect(seen.method == "GET")
+        #expect(seen.url.absoluteString == "https://fizzy.do" + Self.blobPath)
+        #expect(seen.header("Accept") == nil && seen.header("Content-Type") == nil, "\(seen.headers)")
+        #expect(seen.header("User-Agent") == "download-test/1.0")
+        #expect(!seen.retryPolicy.retryOn.contains(500))
+        #expect(seen.retryPolicy.retryOn.isSuperset(of: [429, 502, 503, 504]))
+        #expect(storage.heads.count == 1)
+        #expect(header(storage.heads[0], "Authorization") == nil)
+
+        let following = ExecutorTests.AppExecutor { _, _ in
+            ExecutorResponse(status: 200, headers: ["Content-Type": "text/plain"], body: Data("FOLLOWED".utf8))
+        }
+        let followed = try FizzyClient(executor: following, userAgent: "download-test/1.0", config: FizzyConfig(baseURL: "https://fizzy.do"))
+        let file = try await followed.uploads.download(Self.blobPath)
+        #expect(try await file.body.data() == Data("FOLLOWED".utf8))
+        #expect(following.requests.count == 1)
+    }
+
+    @Test("under the default executor: the credential on hop 1 only, and an unparsable Location is final")
+    func underTheDefaultExecutor() async throws {
+        let storage = try DownloadServer([DownloadServer.file("FILE")])
+        defer { storage.stop() }
+        let api = try DownloadServer([DownloadServer.redirect(storage.origin + "/k?X-Amz-Signature=\(Self.secret)")])
+        defer { api.stop() }
+        let config = FizzyConfig(baseURL: api.origin)
+        let executor = DefaultExecutor(accessToken: "test-token", userAgent: "download-test/1.0", config: config)
+        let client = try FizzyClient(executor: executor, userAgent: "download-test/1.0", config: config)
+        let result = try await client.uploads.download(Self.blobPath)
+        #expect(try await result.body.data() == Data("FILE".utf8))
+        #expect(api.heads.count == 1)
+        #expect(header(api.heads[0], "Authorization") == "Bearer test-token")
+        #expect(storage.heads.count == 1)
+        #expect(header(storage.heads[0], "Authorization") == nil)
+
+        let bad = try DownloadServer([DownloadServer.redirect("https://[::1/k"), DownloadServer.redirect(storage.origin + "/k")])
+        defer { bad.stop() }
+        let badConfig = FizzyConfig(baseURL: bad.origin)
+        let badClient = try FizzyClient(
+            executor: DefaultExecutor(accessToken: "test-token", userAgent: "download-test/1.0", config: badConfig),
+            userAgent: "download-test/1.0", config: badConfig)
+        let error = await Self.failure { _ = try await badClient.uploads.download(Self.blobPath) }
+        let fizzy = try #require(error as? FizzyError)
+        guard case .api(_, 302?, _, _, _) = fizzy else {
+            Issue.record("\(fizzy)")
+            return
+        }
+        #expect(!fizzy.isRetryable)
+        #expect(bad.heads.count == 1)
+    }
+
+    @Test("a hop 1 that never answers lapses at the API timeout and is resent; the error names the origin alone")
+    func hop1TimeoutAndNetworkErrors() async throws {
+        let storage = try DownloadServer([DownloadServer.file("ok")])
+        defer { storage.stop() }
+        let api = try DownloadServer([DownloadServer.silent, DownloadServer.redirect(storage.origin + "/k")])
+        defer { api.stop() }
+        let hooks = RecordingHooks()
+        let result = try await Self.client(api, timeout: 0.5, hooks: hooks).uploads.download(Self.blobPath)
+        _ = try await result.body.data()
+        #expect(api.heads.count == 2)
+        #expect(hooks.events.filter { $0.hasPrefix("retry") }.count == 1)
+
+        // With retry off, the timeout is the error: retryable, network,
+        // naming the origin alone.
+        let silent = try DownloadServer([DownloadServer.silent])
+        defer { silent.stop() }
+        let error = await Self.failure {
+            _ = try await Self.client(silent, retry: false, timeout: 0.5).uploads.download(Self.blobPath + "?sig=\(Self.secret)")
+        }
+        let fizzy = try #require(error as? FizzyError)
+        guard case .network = fizzy else {
+            Issue.record("\(fizzy)")
+            return
+        }
+        #expect(fizzy.isRetryable)
+        let text = rendered(fizzy)
+        #expect(!text.contains(Self.secret) && !text.contains("eyJfcmFpbHMi"), "\(text)")
+
+        // A refused connection renders none of the path or query either,
+        // in the error or the hooks.
+        let closed = try DownloadServer([])
+        let gone = closed
+        closed.stop()
+        let refusedHooks = RecordingHooks()
+        let refused = await Self.failure {
+            _ = try await Self.client(gone, hooks: refusedHooks).uploads.download(Self.blobPath + "?sig=\(Self.secret)")
+        }
+        let network = try #require(refused as? FizzyError)
+        guard case .network = network else {
+            Issue.record("\(network)")
+            return
+        }
+        #expect(refusedHooks.events.contains { $0.hasPrefix("retry") }, "a network error is resent")
+        let all = rendered(network) + refusedHooks.events.joined(separator: "\n")
+        #expect(!all.contains(Self.secret) && !all.contains("eyJfcmFpbHMi"), "\(all)")
+    }
+
+    @Test("hop 2's clock runs only while a read waits: a pause between reads loses nothing, a stalled read fails naming the phase")
+    func hop2StallBounds() async throws {
+        let stall: TimeInterval = 0.3
+        let storage = try DownloadServer([{ connection, server in
+            RawServer.send(connection, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/octet-stream\r\nContent-Length: 100\r\n\r\npartial")
+            RawServer.hold(server)
+        }])
+        defer { storage.stop() }
+        let api = try DownloadServer([DownloadServer.redirect(storage.origin + "/k?X-Amz-Signature=\(Self.secret)")])
+        defer { api.stop() }
+        let result = try await Self.client(api, stall: stall).uploads.download(Self.blobPath)
+        defer { result.body.close() }
+        #expect(result.contentLength == 100)
+        // Time between reads is the caller's.
+        try await Task.sleep(nanoseconds: UInt64(3 * stall * 1e9))
+        let first = try await result.body.next()
+        #expect(first == Data("partial".utf8))
+        let start = Date()
+        let error = await Self.failure { while try await result.body.next() != nil {} }
+        StorageStallTests.expectTimeout(try #require(error), naming: "reading the file from the storage service")
+        // The stall is timed from this read, not from the answer: a clock that
+        // ran through the pause would have fired already.
+        let elapsed = Date().timeIntervalSince(start)
+        #expect(elapsed >= stall * 0.8, "the clock ran while the caller wasn't reading: \(elapsed)")
+        #expect(elapsed < 20 * stall)
+
+        // No answer at all fails download itself, naming the wait, once.
+        let silent = try DownloadServer([DownloadServer.silent])
+        defer { silent.stop() }
+        let quiet = try DownloadServer([DownloadServer.redirect(silent.origin + "/k?X-Amz-Signature=\(Self.secret)")])
+        defer { quiet.stop() }
+        let waited = await Self.failure { _ = try await Self.client(quiet, stall: stall).uploads.download(Self.blobPath) }
+        StorageStallTests.expectTimeout(try #require(waited), naming: "waiting for its answer")
+        #expect(silent.heads.count == 1)
+    }
+
+    @Test("cancelling the reading task mid-body ends the download with CancellationError")
+    func cancelledMidBody() async throws {
+        let storage = try DownloadServer([{ connection, server in
+            RawServer.send(connection, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/octet-stream\r\n\r\nx")
+            RawServer.hold(server)
+        }])
+        defer { storage.stop() }
+        let api = try DownloadServer([DownloadServer.redirect(storage.origin + "/k")])
+        defer { api.stop() }
+        let result = try await Self.client(api).uploads.download(Self.blobPath)
+        defer { result.body.close() }
+        #expect(result.contentLength == -1)
+        #expect(try await result.body.next() == Data("x".utf8))
+        let reader = Task { try await result.body.data() }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        reader.cancel()
+        do {
+            _ = try await reader.value
+            Issue.record("the read finished")
+        } catch {
+            #expect(error is CancellationError, "\(error)")
+        }
+    }
+
+    @Test("the filename never names a directory: an escaped traversal, a bare '..', and a plain name")
+    func filenameNeverNamesADirectory() throws {
+        let cases = [
+            "/1/rails/active_storage/blobs/redirect/s/%2e%2e%2fetc%2fpasswd": "download",
+            "/1/rails/active_storage/blobs/redirect/s/a%20b.png": "a b.png",
+            "/1/rails/active_storage/blobs/redirect/s/..": "download",
+            "/1/x/%2e%2e": "download",
+            "/1/x/a%5cb": "download",
+            "/1/x/%zz.txt": "%zz.txt",
+        ]
+        for (path, want) in cases {
+            let url = try #require(URL(string: "https://fizzy.do" + path))
+            #expect(UploadsService.downloadFilename(url) == want, "\(path)")
+        }
+    }
+
+    @Test("the filename is the last path segment, percent-decoded, or 'download'")
+    func filename() throws {
+        let cases = [
+            "/1/rails/active_storage/blobs/redirect/s/a%20b.png?disposition=attachment": "a b.png",
+            "/": "download",
+            "https://x/y/": "y",
+            "/1/export.zip": "export.zip",
+        ]
+        for (raw, want) in cases {
+            let url = try UploadsService.downloadTarget(raw, baseURL: "https://fizzy.do")
+            #expect(UploadsService.downloadFilename(url) == want, "\(raw)")
+        }
+    }
+}
+
+@Suite("Users: UpdateUser sends only the fields given")
+struct UpdateUserBodyTests {
+    final class Recorder: Transport, @unchecked Sendable {
+        private let lock = NSLock()
+        private var _sent: [URLRequest] = []
+        var sent: [URLRequest] { lock.withLock { _sent } }
+
+        func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+            lock.withLock { _sent.append(request) }
+            let body = #"{"id":"u1","name":"Kevin","role":"member","active":true,"email_address":"k@example.com","created_at":"2026-01-01T00:00:00Z","url":"https://fizzy.do/999/users/u1","avatar_url":"https://fizzy.do/999/users/u1/avatar"}"#
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+            return (Data(body.utf8), response)
+        }
+    }
+
+    @Test(arguments: [
+        ("avatar alone", UpdateUserRequest(avatar: "signed-123"), ["avatar": "signed-123"]),
+        ("name alone", UpdateUserRequest(name: "Kevin"), ["name": "Kevin"]),
+        ("both", UpdateUserRequest(avatar: "signed-123", name: "Kevin"), ["avatar": "signed-123", "name": "Kevin"]),
+    ])
+    func sendsOnlyTheFieldsGiven(_ name: String, _ req: UpdateUserRequest, _ want: [String: String]) async throws {
+        let recorder = Recorder()
+        let client = FizzyClient(tokenProvider: StaticTokenProvider("t"), userAgent: "users-test/1.0", transport: recorder)
+        let user = try await client.users.update(accountId: "999", userId: "u1", req: req)
+        #expect(user.id == "u1")
+        let sent = try #require(recorder.sent.first)
+        #expect(sent.httpMethod == "PATCH")
+        #expect(sent.url?.path == "/999/users/u1")
+        let body = try #require(sent.httpBody)
+        let object = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        #expect(Set(object.keys) == Set(want.keys), "\(name): \(String(decoding: body, as: UTF8.self))")
+        for (key, value) in want { #expect(object[key] as? String == value, "\(name): \(key)") }
+    }
+}

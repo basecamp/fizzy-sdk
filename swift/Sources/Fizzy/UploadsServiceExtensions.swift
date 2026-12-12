@@ -927,8 +927,8 @@ extension UploadsService {
             return .auth(message: prefix + message, hint: hint, requestId: requestId)
         case .rateLimit(let message, let retryAfter, let hint, let requestId):
             return .rateLimit(message: prefix + message, retryAfterSeconds: retryAfter, hint: hint, requestId: requestId)
-        case .api(let message, let status, let hint, let requestId):
-            return .api(message: prefix + message, httpStatus: status, hint: hint, requestId: requestId)
+        case .api(let message, let status, let hint, let requestId, let retryable):
+            return .api(message: prefix + message, httpStatus: status, hint: hint, requestId: requestId, retryable: retryable)
         default:
             return error
         }
