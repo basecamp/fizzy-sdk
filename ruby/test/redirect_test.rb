@@ -214,6 +214,27 @@ class FizzyRedirectTest < Minitest::Test
     assert_equal "#{api.origin}/999/boards/abc123.json", response.url, "the URL Faraday sent the write to"
   end
 
+  # A caller's retry policy that lists a 3xx does not make a write's redirect retryable:
+  # the 3xx answering any method but GET or HEAD is terminal, sent once and returned
+  # as it was.
+  {
+    "patch_302" => [ "PATCH", 302, "/999/boards/abc123" ],
+    "put_307" => [ "PUT", 307, "/999/boards/abc123.json" ]
+  }.each do |name, (method, status, path)|
+    define_method("test_a_writes_redirect_is_not_retried_under_a_policy_listing_it_#{name}") do
+      api = listen { |head| head.include?(LANDED) ? ok(BOARD) : redirect(status, LANDED, "req-#{status}") }
+      policy = Fizzy::RetryPolicy.new(max_attempts: 3, retry_on: [ 302, 307, 503 ], base_delay_ms: 1,
+        backoff: "constant")
+      request = executor_request(method, "#{api.origin}#{path}", body: '{"name":"x"}').with(idempotent: true,
+        retry_policy: policy)
+
+      response = default_executor_for_fizzy.call(request)
+
+      assert_equal status, response.status
+      assert_equal [ "#{method} #{path}" ], targets(api), "sent once, and nothing sent to the Location"
+    end
+  end
+
   # A loopback request is held to its own starting loopback origin, never the base
   # URL's: one redirected to the API origin is refused, whether it is the first request
   # or the next hop a wrapper sent on loopback after following a loopback redirect.

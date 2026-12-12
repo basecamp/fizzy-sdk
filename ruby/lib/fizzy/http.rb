@@ -1145,7 +1145,7 @@ module Fizzy
             single_request(method, url, params: params, body: body, attempt: attempt, request_options: request_options,
               base_headers: base_headers, skip_auth: skip_auth, store: store)
         rescue Fizzy::RateLimitError, Fizzy::NetworkError, Fizzy::APIError => e
-          raise e unless retry_eligible?(e, policy)
+          raise e unless retry_eligible?(e, policy, method)
 
           last_error = e
 
@@ -1167,9 +1167,14 @@ module Fizzy
     end
 
     # A status a policy names is retried, attempts permitting; a status-less
-    # failure (the network) by the taxonomy. A cache-only miss never is.
-    def retry_eligible?(error, policy)
-      if policy && error.http_status
+    # failure (the network) by the taxonomy. A cache-only miss never is. A
+    # redirect answering a write (any method but GET or HEAD; see
+    # #write_redirect_error) never is either, whatever the policy lists: its
+    # 3xx is the answer, returned or raised as it is.
+    def retry_eligible?(error, policy, method)
+      if REDIRECT_STATUSES.include?(error.http_status) && !REDIRECT_READ_METHODS.include?(method.to_s.downcase.to_sym)
+        false
+      elsif policy && error.http_status
         policy.retry_on.include?(error.http_status)
       else
         error.retryable?
