@@ -210,10 +210,12 @@ func NewClient(cfg *Config, tokenProvider TokenProvider, opts ...ClientOption) *
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			err := c.checkRedirect(req, via)
 			if err == http.ErrUseLastResponse && req.Body != nil && req.Body != http.NoBody {
-				// On a write's 307 or 308 net/http has already reopened the body
-				// (GetBody) for the hop, and on ErrUseLastResponse it returns
-				// without closing it: a file or a caller's stream would leak. On
-				// any other refusal net/http closes it itself.
+				// On a write's 307 or 308 net/http has already called GetBody
+				// for the hop, and on ErrUseLastResponse it returns without
+				// closing what it got. The default executor's GetBody opens
+				// nothing until read, but a GetBody of another kind (a body
+				// net/http built itself) may have: close it. On any other
+				// refusal net/http closes it itself.
 				_ = req.Body.Close()
 			}
 			return err
