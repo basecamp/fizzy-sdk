@@ -155,4 +155,82 @@ struct SensitiveRenderingTests {
         // A sensitive member that is not bearer (a user's email) does not redact.
         #expect(!emitEntityModel(schemaName: "User", schemas: schemas).contains("CustomReflectable"))
     }
+
+    /// A 422's body can echo what was sent; every rendering of the error shows
+    /// its size, and `body` keeps the text.
+    @Test("A validation error renders its body as its size, and keeps it readable")
+    func aValidationErrorWithholdsItsBodyInRenderings() {
+        let body = #"{"error":"Validation failed","token":"\#(Self.secret)"}"#
+        let error = FizzyError.validation(
+            message: "Validation failed", httpStatus: 422, hint: nil, requestId: "req-1", body: body)
+        var all = Self.renderings(error)
+        all["localizedDescription"] = error.localizedDescription
+        all["nested in network"] = String(reflecting: FizzyError.network(message: "wrapped", cause: error))
+        for (how, text) in all {
+            #expect(!text.contains(Self.secret), "\(how) renders the body: \(text)")
+        }
+        #expect(error.body == body)
+        #expect(String(describing: error)
+            == #"validation(message: "Validation failed", httpStatus: 422, hint: nil, requestId: Optional("req-1"), body: Optional(<\#(body.utf8.count) bytes withheld>))"#)
+        #expect(String(reflecting: error).hasPrefix("FizzySDKCore.FizzyError.validation(message: "))
+        #expect(String(describing: FizzyError.notFound(message: "gone", hint: nil, requestId: nil))
+            == #"notFound(message: "gone", hint: nil, requestId: nil)"#)
+    }
+
+    // MARK: - Hooks
+
+    /// Everything the SDK hands a hook, as a hook that logs it would render it.
+    final class Recording: FizzyHooks, @unchecked Sendable {
+        private let lock = NSLock()
+        private var _lines: [String] = []
+        var lines: [String] { lock.withLock { _lines } }
+        private func add(_ line: String) { lock.withLock { _lines.append(line) } }
+        func onOperationStart(_ info: OperationInfo) { add(String(reflecting: info)) }
+        func onOperationEnd(_ info: OperationInfo, result: OperationResult) { add("\(String(reflecting: info)) \(String(reflecting: result))") }
+        func onRequestStart(_ info: RequestInfo) { add(String(reflecting: info)) }
+        func onRequestEnd(_ info: RequestInfo, result: RequestResult) { add("\(String(reflecting: info)) \(String(reflecting: result))") }
+        func onRetry(_ info: RequestInfo, attempt: Int, error: any Error, delaySeconds: TimeInterval) { add("\(String(reflecting: info)) \(String(reflecting: error))") }
+    }
+
+    struct Answering: Transport {
+        let status: Int
+        let body: String
+        func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+            let response = HTTPURLResponse(
+                url: request.url!, statusCode: status, httpVersion: "HTTP/1.1",
+                headerFields: ["Content-Type": "application/json"])!
+            return (Data(body.utf8), response)
+        }
+    }
+
+    static func client(_ status: Int, _ body: String, _ hooks: Recording) -> FizzyClient {
+        FizzyClient(
+            tokenProvider: StaticTokenProvider("token"), userAgent: "test/1.0",
+            config: FizzyConfig(baseURL: "https://app.fizzy.do", enableRetry: false), hooks: hooks,
+            transport: Answering(status: status, body: body))
+    }
+
+    @Test("Hooks never carry a bearer value, on success or on a 422 that echoes it")
+    func hooksNeverCarryABearerValue() async throws {
+        let secret = Self.secret
+        // Success: the session token comes back in the response.
+        let ok = Recording()
+        let session = try await Self.client(200, #"{"session_token":"\#(secret)","requires_signup_completion":false}"#, ok)
+            .sessions.redeemMagicLink(req: RedeemMagicLinkRequest(code: secret))
+        #expect(session.sessionToken == secret)
+        // Failure: a 422 whose body echoes the device token sent.
+        let failed = Recording()
+        await #expect {
+            try await Self.client(422, #"{"error":"Validation failed","token":"\#(secret)"}"#, failed)
+                .devices.register(accountId: "1", req: RegisterDeviceRequest(platform: "apple", token: secret))
+        } throws: { error in
+            (error as? FizzyError)?.httpStatusCode == 422
+        }
+        for (name, hooks) in [("success", ok), ("failure", failed)] {
+            #expect(!hooks.lines.isEmpty, "\(name): no hook fired")
+            for line in hooks.lines {
+                #expect(!line.contains(secret), "\(name): a hook carries the secret: \(line)")
+            }
+        }
+    }
 }
