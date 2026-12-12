@@ -265,12 +265,15 @@ class ExecutorConformanceTest {
         override suspend fun execute(request: ExecutorRequest): ExecutorResponse {
             val get = request.method == HttpMethod.Get
             val policy = request.requestOptions[CachePolicy.Key]
+            // Fizzy's suite asks for a cache-only read by the CachePolicy
+            // option or by the only-if-cached directive alone; both are one.
+            val cacheOnlyRead = get && (policy == CachePolicy.CacheOnly || cacheOnly(request))
             val hit = if (get && policy != CachePolicy.NetworkOnly) store[request.url] else null
             if (hit != null) {
                 answered.add(java.net.URI(request.url).path)
                 return hit
             }
-            if (get && policy == CachePolicy.CacheOnly) throw ExecutorException.CacheMiss()
+            if (cacheOnlyRead) throw ExecutorException.CacheMiss()
             val response = send(client, request)
             if (!get) return response
             // A 304 is no representation of the resource; this store keeps none.
@@ -506,8 +509,6 @@ class ExecutorConformanceTest {
      * [waits].size more times, waiting each of [waits] first: an app
      * executor's own read retry (SPEC §13 rule 2), as Ktor's HttpRequestRetry
      * does, with real waits. It counts each status [inner] answered, per path.
-     * An `only-if-cached` request is never resent: its 504 is the cache's
-     * answer, not the origin failing (the cache-miss case requires one send).
      */
     private class SlowRetrying(
         private val inner: RequestExecutor,
@@ -521,9 +522,7 @@ class ExecutorConformanceTest {
         override suspend fun execute(request: ExecutorRequest): ExecutorResponse {
             var response = send(request)
             for (wait in waits) {
-                val cacheOnly = request.headers.getAll("Cache-Control").orEmpty().flatMap { it.split(',') }
-                    .any { it.trim().equals("only-if-cached", ignoreCase = true) }
-                if (!request.idempotent || request.body != null || cacheOnly || response.status !in 500..599) break
+                if (!request.idempotent || request.body != null || response.status !in 500..599) break
                 delay(wait)
                 response = send(request)
             }

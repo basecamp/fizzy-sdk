@@ -116,7 +116,9 @@ assertTrue(report.passed, report.toString())
 Each case has 60 s (`ExecutorConformance.DEFAULT_CASE_TIMEOUT`). An executor
 that retries a read's 5xx spends its backoff inside that: Ktor's
 `HttpRequestRetry` defaults take about 10 s a failing read, and
-`error-keeps-stored` reads two. Keep the retry rule and shorten the wait for
-the conformance run, or pass a larger budget:
+`error-keeps-stored` reads two. Retry only the origin's failures: a 504
+answering an `only-if-cached` read is the cache's miss, and resending it fails
+`cache-miss`. Keep the retry rule and shorten the wait for the conformance run,
+or pass a larger budget:
 `ExecutorConformance.check(2.minutes) { baseUrl -> … }`, or from Java
 `ExecutorConformance.check(Duration.ofMinutes(2), baseUrl -> …)`.
