@@ -698,6 +698,7 @@ structure Webhook {
     url: URL
     @required
     subscribed_actions: WebhookActions
+    @fizzySensitive(category: "credential", redact: true, bearer: true)
     @required
     signing_secret: String
     @required
@@ -772,11 +773,13 @@ list WebhookDeliveryList {
 }
 
 structure PendingAuthentication {
+    @fizzySensitive(category: "credential", redact: true, bearer: true)
     @required
     pending_authentication_token: String
 }
 
 structure SessionAuthorization {
+    @fizzySensitive(category: "credential", redact: true, bearer: true)
     @required
     session_token: String
     @required
@@ -863,6 +866,7 @@ structure AccessToken {
     permission: AccessTokenPermission
     @required
     created_at: ISO8601Timestamp
+    @fizzySensitive(category: "credential", redact: true, bearer: true)
     token: String
 }
 
@@ -3100,6 +3104,7 @@ structure CreatePushSubscriptionInput {
     @required
     p256dh_key: String
 
+    @fizzySensitive(category: "credential", redact: true, bearer: true)
     @required
     auth_key: String
 }
@@ -3448,6 +3453,7 @@ operation RedeemMagicLink {
 
 structure RedeemMagicLinkInput {
     /// The code from the magic-link email.
+    @fizzySensitive(category: "credential", redact: true, bearer: true)
     @required
     code: String
 }
@@ -3508,6 +3514,7 @@ structure RegisterDeviceInput {
     @httpLabel
     accountId: AccountId
 
+    @fizzySensitive(category: "pii", redact: true, bearer: true)
     @required
     token: String
 
