@@ -142,7 +142,11 @@ class MagicLinkFlow(
      */
     data class MagicLinkRequest(
         val pendingAuthenticationToken: String,
-    )
+    ) {
+        /** Renders the token as [REDACTED], as a generated bearer member does (basecamp-sdk SPEC.md §9). */
+        override fun toString(): String =
+            "MagicLinkRequest(pendingAuthenticationToken=${if (pendingAuthenticationToken.isEmpty()) pendingAuthenticationToken else "[REDACTED]"})"
+    }
 
     /**
      * Result of redeeming a magic-link code.
@@ -153,7 +157,12 @@ class MagicLinkFlow(
     data class MagicLinkSession(
         val sessionToken: String,
         val requiresSignupCompletion: Boolean,
-    )
+    ) {
+        /** Renders the token as [REDACTED], as a generated bearer member does (basecamp-sdk SPEC.md §9). */
+        override fun toString(): String =
+            "MagicLinkSession(sessionToken=${if (sessionToken.isEmpty()) sessionToken else "[REDACTED]"}, " +
+                "requiresSignupCompletion=$requiresSignupCompletion)"
+    }
 
     /**
      * Starts a sign-in: Fizzy emails [emailAddress] a code and answers the pending token,
