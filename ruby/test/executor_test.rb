@@ -1675,13 +1675,49 @@ class FizzyExecutorTest < Minitest::Test
     raising = lambda do |request|
       inner.call(request).tap do |response|
         if request.method != "GET" && response.status.between?(300, 399)
-          raise Fizzy::APIError.from_status(response.status, "Redirect (HTTP #{response.status}) not followed")
+          error = Fizzy::APIError.from_status(response.status, "Redirect (HTTP #{response.status}) not followed")
+          error.instance_variable_set(:@request_id, response.headers["X-Request-Id"])
+          raise error
         end
       end
     end
     report = Fizzy::ExecutorConformance.run(raising, cases: %w[write-redirect-not-followed])
 
     assert report.passed?, report.to_s
+  end
+
+  # The 302 and 307 carry X-Request-Id req-302 and req-307: an executor that drops
+  # it returns the 3xx without it, and the client's api_error carries no request id.
+  def test_an_executor_that_strips_the_request_id_fails_write_redirect_not_followed
+    inner = default_executor
+    stripping = lambda do |request|
+      inner.call(request).then do |response|
+        response.with(headers: response.headers.to_h.reject { |name, _| name.to_s.casecmp?("X-Request-Id") })
+      end
+    end
+    report = Fizzy::ExecutorConformance.run(stripping, cases: %w[write-redirect-not-followed])
+
+    assert_equal [
+      "PUT answered 302: the 302 came back with X-Request-Id nil, not \"req-302\"",
+      "POST answered 307: the 307 came back with X-Request-Id nil, not \"req-307\"",
+      "client: a board update answered 302 surfaced api_error 302 with request id nil, not \"req-302\""
+    ].join("; "), report["write-redirect-not-followed"].message
+  end
+
+  # A wrapper raising the SDK's api_error for the 3xx without the request id fails too.
+  def test_an_executor_raising_an_api_error_without_the_request_id_fails_write_redirect_not_followed
+    inner = default_executor
+    raising = lambda do |request|
+      inner.call(request).tap do |response|
+        if request.method != "GET" && response.status.between?(300, 399)
+          raise Fizzy::APIError.from_status(response.status, "Redirect (HTTP #{response.status}) not followed")
+        end
+      end
+    end
+    report = Fizzy::ExecutorConformance.run(raising, cases: %w[write-redirect-not-followed])
+
+    assert_match(/PUT answered 302: the api_error carried request id nil, not "req-302"/,
+      report["write-redirect-not-followed"].message.to_s)
   end
 
   def test_an_executor_raising_another_error_for_a_writes_redirect_fails_write_redirect_not_followed

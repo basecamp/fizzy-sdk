@@ -1145,7 +1145,7 @@ module Fizzy
             single_request(method, url, params: params, body: body, attempt: attempt, request_options: request_options,
               base_headers: base_headers, skip_auth: skip_auth, store: store)
         rescue Fizzy::RateLimitError, Fizzy::NetworkError, Fizzy::APIError => e
-          raise e unless retry_eligible?(e, policy)
+          raise e unless retry_eligible?(e, policy, method)
 
           last_error = e
 
@@ -1167,9 +1167,14 @@ module Fizzy
     end
 
     # A status a policy names is retried, attempts permitting; a status-less
-    # failure (the network) by the taxonomy. A cache-only miss never is.
-    def retry_eligible?(error, policy)
-      if policy && error.http_status
+    # failure (the network) by the taxonomy. A cache-only miss never is. A
+    # redirect answering a write (any method but GET or HEAD; see
+    # #write_redirect_error) never is either, whatever the policy lists: its
+    # 3xx is the answer, returned or raised as it is.
+    def retry_eligible?(error, policy, method)
+      if REDIRECT_STATUSES.include?(error.http_status) && !REDIRECT_READ_METHODS.include?(method.to_s.downcase.to_sym)
+        false
+      elsif policy && error.http_status
         policy.retry_on.include?(error.http_status)
       else
         error.retryable?
@@ -1535,15 +1540,19 @@ module Fizzy
     # Returned rather than raised, so on_request_end sees it as it sees any error.
     #
     # A request sent to a localhost URL (which only {#default_executor_url!} lets
-    # off the base URL's origin) may be redirected on that URL's own origin: the
+    # off the base URL's origin) is held to that URL's own origin instead: the
     # executor conformance suite serves its cases from 127.0.0.1 to an app's
-    # DefaultExecutor configured for the real API. That latitude is localhost's
-    # alone, and never reaches a request sent to the API's own origin.
+    # DefaultExecutor configured for the real API. Every hop is compared with the
+    # request's starting localhost origin, never the base URL's, so a loopback
+    # request redirected to the API origin (directly, or after hops a wrapper
+    # followed on loopback, each sent as its own request from that origin) is
+    # refused. That latitude is localhost's alone, and never reaches a request
+    # sent to the API's own origin.
     def off_origin_redirect_refusal(response, url)
       location = response.headers["location"].to_s
       target = Security.resolve_url(url, location) if REDIRECT_STATUSES.include?(response.status) && !location.empty?
-      on_origin = target && (Security.same_origin?(target, @config.base_url) || \
-        (Security.localhost?(url) && Security.same_origin?(target, url)))
+      allowed = Security.localhost?(url) ? url : @config.base_url
+      on_origin = target && Security.same_origin?(target, allowed)
       if target && !on_origin
         Fizzy::UsageError.new("Redirect off the Fizzy origin to #{Security.origin(target)} refused")
       elsif target && Security.userinfo?(target)
@@ -1565,14 +1574,16 @@ module Fizzy
     # api_error, carrying the status and X-Request-Id, and never retried (no
     # retry policy names a 3xx). Checked after the off-origin and userinfo
     # refusals, which stay usage errors for every method. Carries the response
-    # for DefaultExecutor, which hands the 3xx back as the answer.
+    # for DefaultExecutor, which hands the 3xx back as the answer, with the URL
+    # Faraday sent it to, as every other response it returns carries.
     # The APIError, or nil.
     def write_redirect_error(method, response, url)
       if REDIRECT_STATUSES.include?(response.status) && !REDIRECT_READ_METHODS.include?(method.to_s.downcase.to_sym)
         body = Fizzy.body_text(response.body)
         status_3xx_error(response.status, body, response.headers, url).tap do |err|
           err.instance_variable_set(:@executor_response, \
-            ExecutorResponse.new(status: response.status, headers: response.headers, body: body))
+            ExecutorResponse.new(status: response.status, headers: response.headers, body: body,
+              url: response.env&.url&.to_s))
         end
       end
     end
