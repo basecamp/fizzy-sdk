@@ -3168,7 +3168,7 @@ structure RequestEmailAddressChangeInput {
 @tags(["Users"])
 @fizzyRetry(maxAttempts: 1)
 @fizzyDestructive(false)
-@fizzyOpenWorld(false)
+@fizzyOpenWorld(true)
 @fizzyUntrustedContent(false)
 operation ConfirmEmailAddressChange {
     input: ConfirmEmailAddressChangeInput

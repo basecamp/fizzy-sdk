@@ -47,9 +47,16 @@
 // (ReopenCard, UnTriageCard, UngoldCard, UnwatchCard), while UnpublishBoard,
 // ResetJoinCode, and UpdateBoard and MoveCard (which can take people's access
 // and the pins, watches and notifications Fizzy keeps for them) destroy
-// something no later call restores. OpenWorld marks the operation that opens
-// a way out of the account (publishing, a webhook or push destination, a
-// mailed link), not the later writes that travel it.
+// something no later call restores.
+//
+// OpenWorld means the operation creates or changes a destination outside
+// Fizzy that account content will be sent to: a new place starts receiving
+// content (a published board, a webhook, a push subscription or device, a
+// confirmed new email address, a mailed link), whoever that place belongs to,
+// since an agent misled by injected text can register one that isn't the
+// person's. Sending more or less often to a destination already in place
+// (UpdateNotificationSettings) is not open-world, and neither is a later
+// write that travels a destination an earlier call opened.
 package catalog
 
 import (
@@ -105,8 +112,8 @@ type Operation struct {
 	// Never nil here.
 	Destructive *bool `json:"destructive,omitempty"`
 	// OpenWorld reports whether the operation can reach outside the Fizzy
-	// account: publish to anyone with a link, name a webhook or push
-	// destination, or mail an address the caller names (@fizzyOpenWorld).
+	// account by creating or changing a destination account content will be
+	// sent to (@fizzyOpenWorld; see the package doc).
 	// Never nil here.
 	OpenWorld *bool `json:"openWorld,omitempty"`
 	// UntrustedContent reports whether the response can carry text written by

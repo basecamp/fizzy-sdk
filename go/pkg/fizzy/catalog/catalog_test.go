@@ -180,6 +180,8 @@ func TestEffectTraitsMatchThePackageDoc(t *testing.T) {
 		{"CreateWebhook", false, true, true},
 		{"CreateComment", false, false, true},
 		{"CompleteJoin", true, false, false},
+		{"ConfirmEmailAddressChange", false, true, false},
+		{"UpdateNotificationSettings", false, false, false},
 		{"GetCard", false, false, true},
 		{"ListWebhookDeliveries", false, false, true},
 		{"ListAccessTokens", false, false, false},

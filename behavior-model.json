@@ -94,7 +94,7 @@
       },
       "tag": "Users",
       "destructive": false,
-      "open_world": false,
+      "open_world": true,
       "untrusted_content": false
     },
     "CreateAccessToken": {

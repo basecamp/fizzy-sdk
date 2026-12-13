@@ -216,15 +216,18 @@ enum wireFormat {
 @specificationExtension(as: "x-fizzy-destructive")
 boolean fizzyDestructive
 
-/// Whether a write itself opens a way out of the Fizzy account: opening
-/// account data to anyone with a link (publishing a board), naming a
-/// destination outside Fizzy that account events go to (creating, changing or
-/// reactivating a webhook; registering a push subscription or device, whose
-/// notifications carry card titles and comment excerpts through a push
-/// service), or mailing an address the caller names (a sign-in link, an
-/// email-address confirmation). This is MCP's openWorldHint, and the half of
-/// the "lethal trifecta" (private data + untrusted content + a way out) that
-/// is a way out.
+/// Whether a write creates or changes a destination outside Fizzy that
+/// account content will be sent to. The test is whether a new place starts
+/// receiving content, not whose place it is: an agent misled by injected text
+/// can register a destination that isn't the person's own. So publishing a
+/// board (anyone with the link), creating, changing or reactivating a webhook,
+/// registering a push subscription or device, confirming an email-address
+/// change (it moves where digests and mailed links go), and mailing an address
+/// the caller names (a sign-in link, an email-address confirmation) are all
+/// open-world. Changing how often content goes to a destination already in
+/// place (notification settings) is not. This is MCP's openWorldHint, and the
+/// half of the "lethal trifecta" (private data + untrusted content + a way
+/// out) that is a way out.
 ///
 /// The trait marks the operation that opens the way, not every write that
 /// later travels it. Once a board is published or a webhook is active, an

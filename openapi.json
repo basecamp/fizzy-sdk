@@ -12872,7 +12872,7 @@
                     }
                 },
                 "x-fizzy-destructive": false,
-                "x-fizzy-open-world": false,
+                "x-fizzy-open-world": true,
                 "x-fizzy-retry": {
                     "maxAttempts": 1
                 },
