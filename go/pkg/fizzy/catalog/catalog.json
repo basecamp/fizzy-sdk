@@ -1,0 +1,4951 @@
+{
+  "$schema": "https://fizzy.do/schemas/catalog.json",
+  "version": "1.0.0",
+  "modelVersion": "1.0.0",
+  "generated": true,
+  "operations": [
+    {
+      "operationId": "ActivateWebhook",
+      "tag": "Webhooks",
+      "method": "POST",
+      "path": "/{accountId}/boards/{boardId}/webhooks/{webhookId}/activation.json",
+      "readonly": false,
+      "idempotent": true,
+      "destructive": false,
+      "openWorld": true,
+      "untrustedContent": true,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "boardId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "webhookId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    {
+      "operationId": "AssignCard",
+      "tag": "Cards",
+      "method": "POST",
+      "path": "/{accountId}/cards/{cardNumber}/assignments.json",
+      "doc": "Assigns the user to the card, or unassigns them if they are already assigned. This is a toggle: calling it again undoes it, and both outcomes return 204, so a retry or a repeat reverses the first call. Check the card first when the outcome matters.",
+      "readonly": false,
+      "idempotent": false,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": false,
+      "retry": {
+        "max": 1
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "cardNumber",
+          "in": "path",
+          "required": true,
+          "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+          "schema": {
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+            "format": "int64",
+            "type": "integer"
+          }
+        }
+      ],
+      "body": {
+        "properties": {
+          "assignee_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "assignee_id"
+        ],
+        "type": "object"
+      },
+      "bodyRequired": true
+    },
+    {
+      "operationId": "BulkReadNotifications",
+      "tag": "Notifications",
+      "method": "POST",
+      "path": "/{accountId}/notifications/bulk_reading.json",
+      "doc": "Marks every unread notification of the caller read. It takes no selection.",
+      "readonly": false,
+      "idempotent": false,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": false,
+      "retry": {
+        "max": 1
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "body": {
+        "properties": {
+          "notification_ids": {
+            "description": "Ignored: Fizzy reads no ids and marks every unread notification read whatever this holds.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "operationId": "CloseCard",
+      "tag": "Cards",
+      "method": "POST",
+      "path": "/{accountId}/cards/{cardNumber}/closure.json",
+      "readonly": false,
+      "idempotent": true,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": false,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "cardNumber",
+          "in": "path",
+          "required": true,
+          "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+          "schema": {
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+            "format": "int64",
+            "type": "integer"
+          }
+        }
+      ]
+    },
+    {
+      "operationId": "CompleteJoin",
+      "tag": "Sessions",
+      "method": "POST",
+      "path": "/users/joins.json",
+      "readonly": false,
+      "idempotent": false,
+      "destructive": true,
+      "openWorld": false,
+      "untrustedContent": false,
+      "retry": {
+        "max": 1
+      },
+      "body": {
+        "properties": {
+          "name": {
+            "format": "password",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "bodyRequired": true
+    },
+    {
+      "operationId": "CompleteSignup",
+      "tag": "Sessions",
+      "method": "POST",
+      "path": "/signup/completion.json",
+      "readonly": false,
+      "idempotent": false,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": false,
+      "retry": {
+        "max": 1
+      },
+      "body": {
+        "properties": {
+          "full_name": {
+            "format": "password",
+            "type": "string"
+          }
+        },
+        "required": [
+          "full_name"
+        ],
+        "type": "object"
+      },
+      "bodyRequired": true
+    },
+    {
+      "operationId": "ConfirmEmailAddressChange",
+      "tag": "Users",
+      "method": "POST",
+      "path": "/{accountId}/users/{userId}/email_addresses/{emailAddressToken}/confirmation.json",
+      "readonly": false,
+      "idempotent": false,
+      "destructive": false,
+      "openWorld": true,
+      "untrustedContent": false,
+      "retry": {
+        "max": 1
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "userId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "emailAddressToken",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    {
+      "operationId": "CreateAccessToken",
+      "tag": "AccessTokens",
+      "method": "POST",
+      "path": "/my/access_tokens.json",
+      "readonly": false,
+      "idempotent": false,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": false,
+      "retry": {
+        "max": 1
+      },
+      "body": {
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "permission": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "description",
+          "permission"
+        ],
+        "type": "object"
+      },
+      "bodyRequired": true
+    },
+    {
+      "operationId": "CreateAccountExport",
+      "tag": "Account",
+      "method": "POST",
+      "path": "/{accountId}/account/exports.json",
+      "readonly": false,
+      "idempotent": false,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": false,
+      "retry": {
+        "max": 1
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    {
+      "operationId": "CreateBoard",
+      "tag": "Boards",
+      "method": "POST",
+      "path": "/{accountId}/boards.json",
+      "readonly": false,
+      "idempotent": false,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": false,
+      "retry": {
+        "max": 1
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "body": {
+        "properties": {
+          "all_access": {
+            "type": "boolean"
+          },
+          "auto_postpone_period_in_days": {
+            "description": "Days of inactivity before a card is auto-postponed. One of 3, 7, 11, 30, 90 or 365; any other value is rejected with 422.",
+            "format": "int32",
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "public_description": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "bodyRequired": true
+    },
+    {
+      "operationId": "CreateCard",
+      "tag": "Cards",
+      "method": "POST",
+      "path": "/{accountId}/cards.json",
+      "readonly": false,
+      "idempotent": false,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": true,
+      "retry": {
+        "max": 1
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "body": {
+        "properties": {
+          "board_id": {
+            "description": "The board to create the card on. Required: without it the request is a 404.",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "image": {
+            "description": "The signed blob id of an image uploaded with CreateDirectUpload. A caller that can't make the upload has no value to send here.",
+            "type": "string"
+          },
+          "last_active_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "board_id",
+          "title"
+        ],
+        "type": "object"
+      },
+      "bodyRequired": true
+    },
+    {
+      "operationId": "CreateCardReaction",
+      "tag": "Reactions",
+      "method": "POST",
+      "path": "/{accountId}/cards/{cardNumber}/reactions.json",
+      "readonly": false,
+      "idempotent": false,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": false,
+      "retry": {
+        "max": 1
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "cardNumber",
+          "in": "path",
+          "required": true,
+          "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+          "schema": {
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+            "format": "int64",
+            "type": "integer"
+          }
+        }
+      ],
+      "body": {
+        "properties": {
+          "content": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "content"
+        ],
+        "type": "object"
+      },
+      "bodyRequired": true
+    },
+    {
+      "operationId": "CreateColumn",
+      "tag": "Columns",
+      "method": "POST",
+      "path": "/{accountId}/boards/{boardId}/columns.json",
+      "readonly": false,
+      "idempotent": false,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": false,
+      "retry": {
+        "max": 1
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "boardId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "body": {
+        "properties": {
+          "color": {
+            "description": "The column color, as its CSS value: \"var(--color-card-default)\" (Blue), \"var(--color-card-1)\" (Gray), \"var(--color-card-2)\" (Tan), \"var(--color-card-3)\" (Yellow), \"var(--color-card-4)\" (Lime), \"var(--color-card-5)\" (Aqua), \"var(--color-card-6)\" (Violet), \"var(--color-card-7)\" (Purple) or \"var(--color-card-8)\" (Pink). Any other value is stored but reads back as Blue.",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "bodyRequired": true
+    },
+    {
+      "operationId": "CreateComment",
+      "tag": "Comments",
+      "method": "POST",
+      "path": "/{accountId}/cards/{cardNumber}/comments.json",
+      "readonly": false,
+      "idempotent": false,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": true,
+      "retry": {
+        "max": 1
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "cardNumber",
+          "in": "path",
+          "required": true,
+          "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+          "schema": {
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+            "format": "int64",
+            "type": "integer"
+          }
+        }
+      ],
+      "body": {
+        "properties": {
+          "body": {
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "body"
+        ],
+        "type": "object"
+      },
+      "bodyRequired": true
+    },
+    {
+      "operationId": "CreateCommentReaction",
+      "tag": "Reactions",
+      "method": "POST",
+      "path": "/{accountId}/cards/{cardNumber}/comments/{commentId}/reactions.json",
+      "readonly": false,
+      "idempotent": false,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": false,
+      "retry": {
+        "max": 1
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "cardNumber",
+          "in": "path",
+          "required": true,
+          "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+          "schema": {
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        {
+          "name": "commentId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "body": {
+        "properties": {
+          "content": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "content"
+        ],
+        "type": "object"
+      },
+      "bodyRequired": true
+    },
+    {
+      "operationId": "CreateDirectUpload",
+      "tag": "Uploads",
+      "method": "POST",
+      "path": "/{accountId}/rails/active_storage/direct_uploads",
+      "readonly": false,
+      "idempotent": false,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": false,
+      "retry": {
+        "max": 1
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "body": {
+        "properties": {
+          "blob": {
+            "description": "A file's metadata, sent to CreateDirectUpload before its bytes go to storage.",
+            "properties": {
+              "byte_size": {
+                "format": "int64",
+                "type": "integer"
+              },
+              "checksum": {
+                "description": "The Base64-encoded MD5 digest of the file's bytes.",
+                "type": "string"
+              },
+              "content_type": {
+                "type": "string"
+              },
+              "filename": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "byte_size",
+              "checksum",
+              "content_type",
+              "filename"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "blob"
+        ],
+        "type": "object"
+      },
+      "bodyRequired": true
+    },
+    {
+      "operationId": "CreatePushSubscription",
+      "tag": "Users",
+      "method": "POST",
+      "path": "/{accountId}/users/{userId}/push_subscriptions.json",
+      "readonly": false,
+      "idempotent": false,
+      "destructive": false,
+      "openWorld": true,
+      "untrustedContent": false,
+      "retry": {
+        "max": 1
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "userId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "body": {
+        "properties": {
+          "auth_key": {
+            "type": "string",
+            "x-fizzy-sensitive": {
+              "bearer": true,
+              "category": "credential",
+              "redact": true
+            }
+          },
+          "endpoint": {
+            "type": "string"
+          },
+          "p256dh_key": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "auth_key",
+          "endpoint",
+          "p256dh_key"
+        ],
+        "type": "object"
+      },
+      "bodyRequired": true
+    },
+    {
+      "operationId": "CreateSession",
+      "tag": "Sessions",
+      "method": "POST",
+      "path": "/session.json",
+      "doc": "Starts a magic-link sign-in and answers the pending authentication token.\n\nFizzy answers 201 and also sets the token as the pending_authentication_token cookie, which\nRedeemMagicLink reads.",
+      "readonly": false,
+      "idempotent": false,
+      "destructive": false,
+      "openWorld": true,
+      "untrustedContent": false,
+      "retry": {
+        "max": 1
+      },
+      "body": {
+        "properties": {
+          "email_address": {
+            "format": "password",
+            "type": "string",
+            "x-fizzy-sensitive": {
+              "category": "pii",
+              "redact": true
+            }
+          }
+        },
+        "required": [
+          "email_address"
+        ],
+        "type": "object"
+      },
+      "bodyRequired": true
+    },
+    {
+      "operationId": "CreateStep",
+      "tag": "Steps",
+      "method": "POST",
+      "path": "/{accountId}/cards/{cardNumber}/steps.json",
+      "readonly": false,
+      "idempotent": false,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": false,
+      "retry": {
+        "max": 1
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "cardNumber",
+          "in": "path",
+          "required": true,
+          "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+          "schema": {
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+            "format": "int64",
+            "type": "integer"
+          }
+        }
+      ],
+      "body": {
+        "properties": {
+          "completed": {
+            "type": "boolean"
+          },
+          "content": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "content"
+        ],
+        "type": "object"
+      },
+      "bodyRequired": true
+    },
+    {
+      "operationId": "CreateUserDataExport",
+      "tag": "Users",
+      "method": "POST",
+      "path": "/{accountId}/users/{userId}/data_exports.json",
+      "readonly": false,
+      "idempotent": false,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": false,
+      "retry": {
+        "max": 1
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "userId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    {
+      "operationId": "CreateWebhook",
+      "tag": "Webhooks",
+      "method": "POST",
+      "path": "/{accountId}/boards/{boardId}/webhooks.json",
+      "readonly": false,
+      "idempotent": false,
+      "destructive": false,
+      "openWorld": true,
+      "untrustedContent": true,
+      "retry": {
+        "max": 1
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "boardId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "body": {
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "subscribed_actions": {
+            "description": "The events to deliver, from: \"card_assigned\", \"card_closed\", \"card_postponed\", \"card_auto_postponed\", \"card_board_changed\", \"card_published\", \"card_reopened\", \"card_sent_back_to_triage\", \"card_triaged\", \"card_unassigned\" and \"comment_created\". Unknown actions are dropped silently. A webhook created without any receives no deliveries.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "url"
+        ],
+        "type": "object"
+      },
+      "bodyRequired": true
+    },
+    {
+      "operationId": "DeactivateUser",
+      "tag": "Users",
+      "method": "DELETE",
+      "path": "/{accountId}/users/{userId}",
+      "readonly": false,
+      "idempotent": true,
+      "destructive": true,
+      "openWorld": false,
+      "untrustedContent": false,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "userId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    {
+      "operationId": "DeleteAccessToken",
+      "tag": "AccessTokens",
+      "method": "DELETE",
+      "path": "/my/access_tokens/{accessTokenId}",
+      "readonly": false,
+      "idempotent": true,
+      "destructive": true,
+      "openWorld": false,
+      "untrustedContent": false,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "params": [
+        {
+          "name": "accessTokenId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    {
+      "operationId": "DeleteBoard",
+      "tag": "Boards",
+      "method": "DELETE",
+      "path": "/{accountId}/boards/{boardId}",
+      "readonly": false,
+      "idempotent": true,
+      "destructive": true,
+      "openWorld": false,
+      "untrustedContent": false,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "boardId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    {
+      "operationId": "DeleteCard",
+      "tag": "Cards",
+      "method": "DELETE",
+      "path": "/{accountId}/cards/{cardNumber}",
+      "readonly": false,
+      "idempotent": true,
+      "destructive": true,
+      "openWorld": false,
+      "untrustedContent": false,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "cardNumber",
+          "in": "path",
+          "required": true,
+          "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+          "schema": {
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+            "format": "int64",
+            "type": "integer"
+          }
+        }
+      ]
+    },
+    {
+      "operationId": "DeleteCardImage",
+      "tag": "Cards",
+      "method": "DELETE",
+      "path": "/{accountId}/cards/{cardNumber}/image.json",
+      "readonly": false,
+      "idempotent": true,
+      "destructive": true,
+      "openWorld": false,
+      "untrustedContent": false,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "cardNumber",
+          "in": "path",
+          "required": true,
+          "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+          "schema": {
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+            "format": "int64",
+            "type": "integer"
+          }
+        }
+      ]
+    },
+    {
+      "operationId": "DeleteCardReaction",
+      "tag": "Reactions",
+      "method": "DELETE",
+      "path": "/{accountId}/cards/{cardNumber}/reactions/{reactionId}",
+      "readonly": false,
+      "idempotent": true,
+      "destructive": true,
+      "openWorld": false,
+      "untrustedContent": false,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "cardNumber",
+          "in": "path",
+          "required": true,
+          "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+          "schema": {
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        {
+          "name": "reactionId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    {
+      "operationId": "DeleteColumn",
+      "tag": "Columns",
+      "method": "DELETE",
+      "path": "/{accountId}/boards/{boardId}/columns/{columnId}",
+      "readonly": false,
+      "idempotent": true,
+      "destructive": true,
+      "openWorld": false,
+      "untrustedContent": false,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "boardId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "columnId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    {
+      "operationId": "DeleteComment",
+      "tag": "Comments",
+      "method": "DELETE",
+      "path": "/{accountId}/cards/{cardNumber}/comments/{commentId}",
+      "readonly": false,
+      "idempotent": true,
+      "destructive": true,
+      "openWorld": false,
+      "untrustedContent": false,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "cardNumber",
+          "in": "path",
+          "required": true,
+          "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+          "schema": {
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        {
+          "name": "commentId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    {
+      "operationId": "DeleteCommentReaction",
+      "tag": "Reactions",
+      "method": "DELETE",
+      "path": "/{accountId}/cards/{cardNumber}/comments/{commentId}/reactions/{reactionId}",
+      "readonly": false,
+      "idempotent": true,
+      "destructive": true,
+      "openWorld": false,
+      "untrustedContent": false,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "cardNumber",
+          "in": "path",
+          "required": true,
+          "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+          "schema": {
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        {
+          "name": "commentId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "reactionId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    {
+      "operationId": "DeletePushSubscription",
+      "tag": "Users",
+      "method": "DELETE",
+      "path": "/{accountId}/users/{userId}/push_subscriptions/{pushSubscriptionId}",
+      "readonly": false,
+      "idempotent": true,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": false,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "userId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "pushSubscriptionId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    {
+      "operationId": "DeleteStep",
+      "tag": "Steps",
+      "method": "DELETE",
+      "path": "/{accountId}/cards/{cardNumber}/steps/{stepId}",
+      "readonly": false,
+      "idempotent": true,
+      "destructive": true,
+      "openWorld": false,
+      "untrustedContent": false,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "cardNumber",
+          "in": "path",
+          "required": true,
+          "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+          "schema": {
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        {
+          "name": "stepId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    {
+      "operationId": "DeleteUserAvatar",
+      "tag": "Users",
+      "method": "DELETE",
+      "path": "/{accountId}/users/{userId}/avatar",
+      "readonly": false,
+      "idempotent": true,
+      "destructive": true,
+      "openWorld": false,
+      "untrustedContent": false,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "userId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    {
+      "operationId": "DeleteWebhook",
+      "tag": "Webhooks",
+      "method": "DELETE",
+      "path": "/{accountId}/boards/{boardId}/webhooks/{webhookId}",
+      "readonly": false,
+      "idempotent": true,
+      "destructive": true,
+      "openWorld": false,
+      "untrustedContent": false,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "boardId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "webhookId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    {
+      "operationId": "DestroySession",
+      "tag": "Sessions",
+      "method": "DELETE",
+      "path": "/session.json",
+      "readonly": false,
+      "idempotent": true,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": false,
+      "retry": {
+        "max": 1
+      }
+    },
+    {
+      "operationId": "GetAccountExport",
+      "tag": "Account",
+      "method": "GET",
+      "path": "/{accountId}/account/exports/{exportId}",
+      "readonly": true,
+      "idempotent": false,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": false,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "exportId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    {
+      "operationId": "GetAccountSettings",
+      "tag": "Account",
+      "method": "GET",
+      "path": "/{accountId}/account/settings.json",
+      "readonly": true,
+      "idempotent": false,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": true,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    {
+      "operationId": "GetBoard",
+      "tag": "Boards",
+      "method": "GET",
+      "path": "/{accountId}/boards/{boardId}",
+      "readonly": true,
+      "idempotent": false,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": true,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "boardId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    {
+      "operationId": "GetCard",
+      "tag": "Cards",
+      "method": "GET",
+      "path": "/{accountId}/cards/{cardNumber}",
+      "readonly": true,
+      "idempotent": false,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": true,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "cardNumber",
+          "in": "path",
+          "required": true,
+          "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+          "schema": {
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+            "format": "int64",
+            "type": "integer"
+          }
+        }
+      ]
+    },
+    {
+      "operationId": "GetColumn",
+      "tag": "Columns",
+      "method": "GET",
+      "path": "/{accountId}/boards/{boardId}/columns/{columnId}",
+      "readonly": true,
+      "idempotent": false,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": true,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "boardId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "columnId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    {
+      "operationId": "GetComment",
+      "tag": "Comments",
+      "method": "GET",
+      "path": "/{accountId}/cards/{cardNumber}/comments/{commentId}",
+      "readonly": true,
+      "idempotent": false,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": true,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "cardNumber",
+          "in": "path",
+          "required": true,
+          "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+          "schema": {
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        {
+          "name": "commentId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    {
+      "operationId": "GetJoinCode",
+      "tag": "Account",
+      "method": "GET",
+      "path": "/{accountId}/account/join_code.json",
+      "readonly": true,
+      "idempotent": false,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": false,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    {
+      "operationId": "GetMyIdentity",
+      "tag": "Identity",
+      "method": "GET",
+      "path": "/my/identity.json",
+      "readonly": true,
+      "idempotent": false,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": true,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      }
+    },
+    {
+      "operationId": "GetNotificationSettings",
+      "tag": "Notifications",
+      "method": "GET",
+      "path": "/{accountId}/notifications/settings.json",
+      "readonly": true,
+      "idempotent": false,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": false,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    {
+      "operationId": "GetNotificationTray",
+      "tag": "Notifications",
+      "method": "GET",
+      "path": "/{accountId}/notifications/tray.json",
+      "readonly": true,
+      "idempotent": false,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": true,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "include_read",
+          "in": "query",
+          "schema": {
+            "type": "boolean"
+          }
+        }
+      ]
+    },
+    {
+      "operationId": "GetStep",
+      "tag": "Steps",
+      "method": "GET",
+      "path": "/{accountId}/cards/{cardNumber}/steps/{stepId}",
+      "readonly": true,
+      "idempotent": false,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": true,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "cardNumber",
+          "in": "path",
+          "required": true,
+          "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+          "schema": {
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        {
+          "name": "stepId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    {
+      "operationId": "GetUser",
+      "tag": "Users",
+      "method": "GET",
+      "path": "/{accountId}/users/{userId}",
+      "readonly": true,
+      "idempotent": false,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": true,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "userId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    {
+      "operationId": "GetUserDataExport",
+      "tag": "Users",
+      "method": "GET",
+      "path": "/{accountId}/users/{userId}/data_exports/{exportId}",
+      "readonly": true,
+      "idempotent": false,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": false,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "userId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "exportId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    {
+      "operationId": "GetWebhook",
+      "tag": "Webhooks",
+      "method": "GET",
+      "path": "/{accountId}/boards/{boardId}/webhooks/{webhookId}",
+      "readonly": true,
+      "idempotent": false,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": true,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "boardId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "webhookId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    {
+      "operationId": "GoldCard",
+      "tag": "Cards",
+      "method": "POST",
+      "path": "/{accountId}/cards/{cardNumber}/goldness.json",
+      "readonly": false,
+      "idempotent": true,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": false,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "cardNumber",
+          "in": "path",
+          "required": true,
+          "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+          "schema": {
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+            "format": "int64",
+            "type": "integer"
+          }
+        }
+      ]
+    },
+    {
+      "operationId": "ListAccessTokens",
+      "tag": "AccessTokens",
+      "method": "GET",
+      "path": "/my/access_tokens.json",
+      "readonly": true,
+      "idempotent": false,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": false,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      }
+    },
+    {
+      "operationId": "ListActivities",
+      "tag": "Activities",
+      "method": "GET",
+      "path": "/{accountId}/activities.json",
+      "readonly": true,
+      "idempotent": false,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": true,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "pagination": {
+        "style": "link",
+        "page_param": "page"
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "creator_ids[]",
+          "in": "query",
+          "schema": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        {
+          "name": "board_ids[]",
+          "in": "query",
+          "schema": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        }
+      ]
+    },
+    {
+      "operationId": "ListBoardAccesses",
+      "tag": "Boards",
+      "method": "GET",
+      "path": "/{accountId}/boards/{boardId}/accesses.json",
+      "readonly": true,
+      "idempotent": false,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": true,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "boardId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "page",
+          "in": "query",
+          "schema": {
+            "format": "int32",
+            "type": "integer"
+          }
+        }
+      ]
+    },
+    {
+      "operationId": "ListBoards",
+      "tag": "Boards",
+      "method": "GET",
+      "path": "/{accountId}/boards.json",
+      "readonly": true,
+      "idempotent": false,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": true,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "pagination": {
+        "style": "link",
+        "page_param": "page"
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    {
+      "operationId": "ListCardReactions",
+      "tag": "Reactions",
+      "method": "GET",
+      "path": "/{accountId}/cards/{cardNumber}/reactions.json",
+      "readonly": true,
+      "idempotent": false,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": true,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "cardNumber",
+          "in": "path",
+          "required": true,
+          "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+          "schema": {
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+            "format": "int64",
+            "type": "integer"
+          }
+        }
+      ]
+    },
+    {
+      "operationId": "ListCards",
+      "tag": "Cards",
+      "method": "GET",
+      "path": "/{accountId}/cards.json",
+      "readonly": true,
+      "idempotent": false,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": true,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "pagination": {
+        "style": "link",
+        "page_param": "page"
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "board_ids[]",
+          "in": "query",
+          "schema": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        {
+          "name": "tag_ids[]",
+          "in": "query",
+          "schema": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        {
+          "name": "assignee_ids[]",
+          "in": "query",
+          "schema": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        {
+          "name": "creator_ids[]",
+          "in": "query",
+          "schema": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        {
+          "name": "closer_ids[]",
+          "in": "query",
+          "schema": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        {
+          "name": "card_ids[]",
+          "in": "query",
+          "schema": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        {
+          "name": "column_ids[]",
+          "in": "query",
+          "schema": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        {
+          "name": "indexed_by",
+          "in": "query",
+          "description": "Which cards to list. Only published cards are ever listed. By default closed cards and cards postponed to Not Now are left out: \"closed\", closure or closer_ids brings closed cards in, \"not_now\" lists postponed ones, and naming cards in card_ids lifts both exclusions for those cards. Each index then selects among what remains. \"all\" (default): no further selection. \"maybe\": open, not-postponed cards awaiting triage (in no column). \"stalled\" and \"postponing_soon\": open, not-postponed cards of that kind, even where closure, closer_ids or card_ids would bring others in. \"golden\": golden cards. \"closed\": closed cards. \"not_now\": open cards postponed to Not Now, always most recently active first (sorted_by has no effect). \"draft\" lists nothing, since drafts are never listed. Any other value lists the same cards as \"all\".",
+          "schema": {
+            "description": "Which cards to list. Only published cards are ever listed. By default closed cards and cards postponed to Not Now are left out: \"closed\", closure or closer_ids brings closed cards in, \"not_now\" lists postponed ones, and naming cards in card_ids lifts both exclusions for those cards. Each index then selects among what remains. \"all\" (default): no further selection. \"maybe\": open, not-postponed cards awaiting triage (in no column). \"stalled\" and \"postponing_soon\": open, not-postponed cards of that kind, even where closure, closer_ids or card_ids would bring others in. \"golden\": golden cards. \"closed\": closed cards. \"not_now\": open cards postponed to Not Now, always most recently active first (sorted_by has no effect). \"draft\" lists nothing, since drafts are never listed. Any other value lists the same cards as \"all\".",
+            "type": "string"
+          }
+        },
+        {
+          "name": "sorted_by",
+          "in": "query",
+          "description": "\"latest\" (default, most recently active first), \"newest\" or \"oldest\" (by creation). Any other value sorts as \"latest\".",
+          "schema": {
+            "description": "\"latest\" (default, most recently active first), \"newest\" or \"oldest\" (by creation). Any other value sorts as \"latest\".",
+            "type": "string"
+          }
+        },
+        {
+          "name": "assignment_status",
+          "in": "query",
+          "description": "\"unassigned\" lists only cards with no assignee; any other value is ignored.",
+          "schema": {
+            "description": "\"unassigned\" lists only cards with no assignee; any other value is ignored.",
+            "type": "string"
+          }
+        },
+        {
+          "name": "creation",
+          "in": "query",
+          "description": "Created within: \"today\", \"yesterday\", \"thisweek\", \"lastweek\", \"thismonth\", \"lastmonth\", \"thisyear\" or \"lastyear\"; any other value is ignored.",
+          "schema": {
+            "description": "Created within: \"today\", \"yesterday\", \"thisweek\", \"lastweek\", \"thismonth\", \"lastmonth\", \"thisyear\" or \"lastyear\"; any other value is ignored.",
+            "type": "string"
+          }
+        },
+        {
+          "name": "closure",
+          "in": "query",
+          "description": "Closed within: \"today\", \"yesterday\", \"thisweek\", \"lastweek\", \"thismonth\", \"lastmonth\", \"thisyear\" or \"lastyear\"; any other value is ignored.",
+          "schema": {
+            "description": "Closed within: \"today\", \"yesterday\", \"thisweek\", \"lastweek\", \"thismonth\", \"lastmonth\", \"thisyear\" or \"lastyear\"; any other value is ignored.",
+            "type": "string"
+          }
+        },
+        {
+          "name": "terms[]",
+          "in": "query",
+          "schema": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        }
+      ]
+    },
+    {
+      "operationId": "ListClosedCards",
+      "tag": "Boards",
+      "method": "GET",
+      "path": "/{accountId}/boards/{boardId}/columns/closed.json",
+      "readonly": true,
+      "idempotent": false,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": true,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "pagination": {
+        "style": "link",
+        "page_param": "page"
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "boardId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    {
+      "operationId": "ListColumnCards",
+      "tag": "Cards",
+      "method": "GET",
+      "path": "/{accountId}/boards/{boardId}/columns/{columnId}/cards.json",
+      "readonly": true,
+      "idempotent": false,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": true,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "pagination": {
+        "style": "link",
+        "page_param": "page"
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "boardId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "columnId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    {
+      "operationId": "ListColumns",
+      "tag": "Columns",
+      "method": "GET",
+      "path": "/{accountId}/boards/{boardId}/columns.json",
+      "readonly": true,
+      "idempotent": false,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": true,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "boardId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    {
+      "operationId": "ListCommentReactions",
+      "tag": "Reactions",
+      "method": "GET",
+      "path": "/{accountId}/cards/{cardNumber}/comments/{commentId}/reactions.json",
+      "readonly": true,
+      "idempotent": false,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": true,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "cardNumber",
+          "in": "path",
+          "required": true,
+          "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+          "schema": {
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        {
+          "name": "commentId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    {
+      "operationId": "ListComments",
+      "tag": "Comments",
+      "method": "GET",
+      "path": "/{accountId}/cards/{cardNumber}/comments.json",
+      "readonly": true,
+      "idempotent": false,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": true,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "pagination": {
+        "style": "link",
+        "page_param": "page"
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "cardNumber",
+          "in": "path",
+          "required": true,
+          "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+          "schema": {
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+            "format": "int64",
+            "type": "integer"
+          }
+        }
+      ]
+    },
+    {
+      "operationId": "ListNotifications",
+      "tag": "Notifications",
+      "method": "GET",
+      "path": "/{accountId}/notifications.json",
+      "doc": "Lists the caller's notifications. It takes no read/unread filter: the first page holds up to 100 unread notifications followed by a page of read ones, and later pages hold read ones only.",
+      "readonly": true,
+      "idempotent": false,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": true,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "pagination": {
+        "style": "link",
+        "page_param": "page"
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    {
+      "operationId": "ListPins",
+      "tag": "Pins",
+      "method": "GET",
+      "path": "/{accountId}/my/pins.json",
+      "readonly": true,
+      "idempotent": false,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": true,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    {
+      "operationId": "ListPostponedCards",
+      "tag": "Boards",
+      "method": "GET",
+      "path": "/{accountId}/boards/{boardId}/columns/not_now.json",
+      "readonly": true,
+      "idempotent": false,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": true,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "pagination": {
+        "style": "link",
+        "page_param": "page"
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "boardId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    {
+      "operationId": "ListSteps",
+      "tag": "Steps",
+      "method": "GET",
+      "path": "/{accountId}/cards/{cardNumber}/steps.json",
+      "readonly": true,
+      "idempotent": false,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": true,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "cardNumber",
+          "in": "path",
+          "required": true,
+          "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+          "schema": {
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+            "format": "int64",
+            "type": "integer"
+          }
+        }
+      ]
+    },
+    {
+      "operationId": "ListStreamCards",
+      "tag": "Boards",
+      "method": "GET",
+      "path": "/{accountId}/boards/{boardId}/columns/stream.json",
+      "readonly": true,
+      "idempotent": false,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": true,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "pagination": {
+        "style": "link",
+        "page_param": "page"
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "boardId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    {
+      "operationId": "ListTags",
+      "tag": "Tags",
+      "method": "GET",
+      "path": "/{accountId}/tags.json",
+      "readonly": true,
+      "idempotent": false,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": true,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "pagination": {
+        "style": "link",
+        "page_param": "page"
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    {
+      "operationId": "ListUsers",
+      "tag": "Users",
+      "method": "GET",
+      "path": "/{accountId}/users.json",
+      "readonly": true,
+      "idempotent": false,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": true,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "pagination": {
+        "style": "link",
+        "page_param": "page"
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    {
+      "operationId": "ListWebhookDeliveries",
+      "tag": "Webhooks",
+      "method": "GET",
+      "path": "/{accountId}/boards/{boardId}/webhooks/{webhookId}/deliveries.json",
+      "readonly": true,
+      "idempotent": false,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": true,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "pagination": {
+        "style": "link",
+        "page_param": "page"
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "boardId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "webhookId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    {
+      "operationId": "ListWebhooks",
+      "tag": "Webhooks",
+      "method": "GET",
+      "path": "/{accountId}/boards/{boardId}/webhooks.json",
+      "doc": "Lists the board's webhooks. Fizzy pages this list (a Link header with rel=\"next\"); this operation returns the first page.",
+      "readonly": true,
+      "idempotent": false,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": true,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "pagination": {
+        "style": "link",
+        "page_param": "page"
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "boardId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    {
+      "operationId": "MarkCardRead",
+      "tag": "Cards",
+      "method": "POST",
+      "path": "/{accountId}/cards/{cardNumber}/reading.json",
+      "doc": "Marks the caller's notification for the card read. When the caller has no notification for the card, the call succeeds without changing anything.",
+      "readonly": false,
+      "idempotent": true,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": false,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "cardNumber",
+          "in": "path",
+          "required": true,
+          "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+          "schema": {
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+            "format": "int64",
+            "type": "integer"
+          }
+        }
+      ]
+    },
+    {
+      "operationId": "MarkCardUnread",
+      "tag": "Cards",
+      "method": "DELETE",
+      "path": "/{accountId}/cards/{cardNumber}/reading.json",
+      "doc": "Marks the caller's notification for the card unread. When the caller has no notification for the card, the call succeeds without changing anything.",
+      "readonly": false,
+      "idempotent": true,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": false,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "cardNumber",
+          "in": "path",
+          "required": true,
+          "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+          "schema": {
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+            "format": "int64",
+            "type": "integer"
+          }
+        }
+      ]
+    },
+    {
+      "operationId": "MoveCard",
+      "tag": "Cards",
+      "method": "PATCH",
+      "path": "/{accountId}/cards/{cardNumber}/board.json",
+      "readonly": false,
+      "idempotent": true,
+      "destructive": true,
+      "openWorld": false,
+      "untrustedContent": true,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "cardNumber",
+          "in": "path",
+          "required": true,
+          "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+          "schema": {
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+            "format": "int64",
+            "type": "integer"
+          }
+        }
+      ],
+      "body": {
+        "properties": {
+          "board_id": {
+            "description": "The destination board. No column can be named: a card moved to another board arrives there in no column. A published, open card that isn't postponed then awaits triage; a draft, closed or postponed card keeps its state. Naming the board the card is already on changes nothing.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "board_id"
+        ],
+        "type": "object"
+      },
+      "bodyRequired": true
+    },
+    {
+      "operationId": "MoveColumnLeft",
+      "tag": "Columns",
+      "method": "POST",
+      "path": "/{accountId}/columns/{columnId}/left_position.json",
+      "doc": "Swaps the column with its left neighbor. Each call moves it again, so it is not idempotent; at the leftmost edge there is no neighbor and the call succeeds without changing anything.",
+      "readonly": false,
+      "idempotent": false,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": false,
+      "retry": {
+        "max": 1
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "columnId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    {
+      "operationId": "MoveColumnRight",
+      "tag": "Columns",
+      "method": "POST",
+      "path": "/{accountId}/columns/{columnId}/right_position.json",
+      "doc": "Swaps the column with its right neighbor. Each call moves it again, so it is not idempotent; at the rightmost edge there is no neighbor and the call succeeds without changing anything.",
+      "readonly": false,
+      "idempotent": false,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": false,
+      "retry": {
+        "max": 1
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "columnId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    {
+      "operationId": "PinCard",
+      "tag": "Cards",
+      "method": "POST",
+      "path": "/{accountId}/cards/{cardNumber}/pin.json",
+      "readonly": false,
+      "idempotent": true,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": false,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "cardNumber",
+          "in": "path",
+          "required": true,
+          "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+          "schema": {
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+            "format": "int64",
+            "type": "integer"
+          }
+        }
+      ]
+    },
+    {
+      "operationId": "PostponeCard",
+      "tag": "Cards",
+      "method": "POST",
+      "path": "/{accountId}/cards/{cardNumber}/not_now.json",
+      "doc": "Moves the card to Not Now. Each call records an event, which notifies webhooks and adds a system comment to the card, even when the card's state doesn't change, so it is not safe to retry.",
+      "readonly": false,
+      "idempotent": false,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": false,
+      "retry": {
+        "max": 1
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "cardNumber",
+          "in": "path",
+          "required": true,
+          "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+          "schema": {
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+            "format": "int64",
+            "type": "integer"
+          }
+        }
+      ]
+    },
+    {
+      "operationId": "PublishBoard",
+      "tag": "Boards",
+      "method": "POST",
+      "path": "/{accountId}/boards/{boardId}/publication.json",
+      "readonly": false,
+      "idempotent": true,
+      "destructive": false,
+      "openWorld": true,
+      "untrustedContent": true,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "boardId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    {
+      "operationId": "PublishCard",
+      "tag": "Cards",
+      "method": "POST",
+      "path": "/{accountId}/cards/{cardNumber}/publish.json",
+      "readonly": false,
+      "idempotent": false,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": false,
+      "retry": {
+        "max": 1
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "cardNumber",
+          "in": "path",
+          "required": true,
+          "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+          "schema": {
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+            "format": "int64",
+            "type": "integer"
+          }
+        }
+      ]
+    },
+    {
+      "operationId": "ReadNotification",
+      "tag": "Notifications",
+      "method": "POST",
+      "path": "/{accountId}/notifications/{notificationId}/reading.json",
+      "readonly": false,
+      "idempotent": true,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": false,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "notificationId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    {
+      "operationId": "RedeemMagicLink",
+      "tag": "Sessions",
+      "method": "POST",
+      "path": "/session/magic_link.json",
+      "doc": "Redeems the code from a magic-link email for a session token.\n\nFizzy reads the pending sign-in from the pending_authentication_token cookie CreateSession\nset, not from the body, so the request must carry it as\n`Cookie: pending_authentication_token=<token>`. The session_token it answers is sent back as\n`Cookie: session_token=<token>`.",
+      "readonly": false,
+      "idempotent": false,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": false,
+      "retry": {
+        "max": 1
+      },
+      "body": {
+        "properties": {
+          "code": {
+            "description": "The code from the magic-link email.",
+            "type": "string",
+            "x-fizzy-sensitive": {
+              "bearer": true,
+              "category": "credential",
+              "redact": true
+            }
+          }
+        },
+        "required": [
+          "code"
+        ],
+        "type": "object"
+      },
+      "bodyRequired": true
+    },
+    {
+      "operationId": "RegisterDevice",
+      "tag": "Devices",
+      "method": "POST",
+      "path": "/{accountId}/devices",
+      "readonly": false,
+      "idempotent": false,
+      "destructive": false,
+      "openWorld": true,
+      "untrustedContent": false,
+      "retry": {
+        "max": 1
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "body": {
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "platform": {
+            "type": "string"
+          },
+          "token": {
+            "type": "string",
+            "x-fizzy-sensitive": {
+              "bearer": true,
+              "category": "pii",
+              "redact": true
+            }
+          }
+        },
+        "required": [
+          "platform",
+          "token"
+        ],
+        "type": "object"
+      },
+      "bodyRequired": true
+    },
+    {
+      "operationId": "ReopenCard",
+      "tag": "Cards",
+      "method": "DELETE",
+      "path": "/{accountId}/cards/{cardNumber}/closure.json",
+      "readonly": false,
+      "idempotent": true,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": false,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "cardNumber",
+          "in": "path",
+          "required": true,
+          "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+          "schema": {
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+            "format": "int64",
+            "type": "integer"
+          }
+        }
+      ]
+    },
+    {
+      "operationId": "RequestEmailAddressChange",
+      "tag": "Users",
+      "method": "POST",
+      "path": "/{accountId}/users/{userId}/email_addresses.json",
+      "readonly": false,
+      "idempotent": false,
+      "destructive": false,
+      "openWorld": true,
+      "untrustedContent": false,
+      "retry": {
+        "max": 1
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "userId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "body": {
+        "properties": {
+          "email_address": {
+            "format": "password",
+            "type": "string",
+            "x-fizzy-sensitive": {
+              "category": "pii",
+              "redact": true
+            }
+          }
+        },
+        "required": [
+          "email_address"
+        ],
+        "type": "object"
+      },
+      "bodyRequired": true
+    },
+    {
+      "operationId": "ResetJoinCode",
+      "tag": "Account",
+      "method": "DELETE",
+      "path": "/{accountId}/account/join_code.json",
+      "doc": "Replaces the join code with a newly generated one and resets its usage count. Each call mints a different code and invalidates the previous one, so a retry invalidates the code the first call issued: not idempotent.",
+      "readonly": false,
+      "idempotent": false,
+      "destructive": true,
+      "openWorld": false,
+      "untrustedContent": false,
+      "retry": {
+        "max": 1
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    {
+      "operationId": "SearchCards",
+      "tag": "Search",
+      "method": "GET",
+      "path": "/{accountId}/search.json",
+      "readonly": true,
+      "idempotent": false,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": true,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "pagination": {
+        "style": "link",
+        "page_param": "page"
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "q",
+          "in": "query",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    {
+      "operationId": "SelfAssignCard",
+      "tag": "Cards",
+      "method": "POST",
+      "path": "/{accountId}/cards/{cardNumber}/self_assignment.json",
+      "doc": "Assigns the caller to the card, or unassigns them if they are already assigned. This is a toggle: calling it again undoes it, and both outcomes return 204, so a retry or a repeat reverses the first call. Check the card first when the outcome matters.",
+      "readonly": false,
+      "idempotent": false,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": false,
+      "retry": {
+        "max": 1
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "cardNumber",
+          "in": "path",
+          "required": true,
+          "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+          "schema": {
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+            "format": "int64",
+            "type": "integer"
+          }
+        }
+      ]
+    },
+    {
+      "operationId": "TagCard",
+      "tag": "Cards",
+      "method": "POST",
+      "path": "/{accountId}/cards/{cardNumber}/taggings.json",
+      "doc": "Tags the card, or untags it if it already has the tag. The tag is created when the account has none with that title. This is a toggle: calling it again undoes it, and both outcomes return 204, so a retry or a repeat reverses the first call. Check the card first when the outcome matters.",
+      "readonly": false,
+      "idempotent": false,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": false,
+      "retry": {
+        "max": 1
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "cardNumber",
+          "in": "path",
+          "required": true,
+          "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+          "schema": {
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+            "format": "int64",
+            "type": "integer"
+          }
+        }
+      ],
+      "body": {
+        "properties": {
+          "tag_title": {
+            "description": "The tag's title; surrounding whitespace and a leading \"#\" are stripped.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tag_title"
+        ],
+        "type": "object"
+      },
+      "bodyRequired": true
+    },
+    {
+      "operationId": "TriageCard",
+      "tag": "Cards",
+      "method": "POST",
+      "path": "/{accountId}/cards/{cardNumber}/triage.json",
+      "doc": "Triages the card into a column of its board. Each call records an event, which notifies webhooks and adds a system comment to the card, even when the card's state doesn't change, so it is not safe to retry.",
+      "readonly": false,
+      "idempotent": false,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": false,
+      "retry": {
+        "max": 1
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "cardNumber",
+          "in": "path",
+          "required": true,
+          "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+          "schema": {
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+            "format": "int64",
+            "type": "integer"
+          }
+        }
+      ],
+      "body": {
+        "properties": {
+          "column_id": {
+            "description": "A column on the card's board. Required: the controller finds it unconditionally.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "column_id"
+        ],
+        "type": "object"
+      },
+      "bodyRequired": true
+    },
+    {
+      "operationId": "UnTriageCard",
+      "tag": "Cards",
+      "method": "DELETE",
+      "path": "/{accountId}/cards/{cardNumber}/triage.json",
+      "doc": "Sends the card back to triage (Maybe?). Each call records an event, which notifies webhooks and adds a system comment to the card, even when the card's state doesn't change, so it is not safe to retry.",
+      "readonly": false,
+      "idempotent": false,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": false,
+      "retry": {
+        "max": 1
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "cardNumber",
+          "in": "path",
+          "required": true,
+          "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+          "schema": {
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+            "format": "int64",
+            "type": "integer"
+          }
+        }
+      ]
+    },
+    {
+      "operationId": "UngoldCard",
+      "tag": "Cards",
+      "method": "DELETE",
+      "path": "/{accountId}/cards/{cardNumber}/goldness.json",
+      "readonly": false,
+      "idempotent": true,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": false,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "cardNumber",
+          "in": "path",
+          "required": true,
+          "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+          "schema": {
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+            "format": "int64",
+            "type": "integer"
+          }
+        }
+      ]
+    },
+    {
+      "operationId": "UnpinCard",
+      "tag": "Cards",
+      "method": "DELETE",
+      "path": "/{accountId}/cards/{cardNumber}/pin.json",
+      "doc": "Unpins the card for the caller. Unpinning a card the caller hasn't pinned currently fails with a 500, so a retry after a success fails: not idempotent.",
+      "readonly": false,
+      "idempotent": false,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": false,
+      "retry": {
+        "max": 1
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "cardNumber",
+          "in": "path",
+          "required": true,
+          "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+          "schema": {
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+            "format": "int64",
+            "type": "integer"
+          }
+        }
+      ]
+    },
+    {
+      "operationId": "UnpublishBoard",
+      "tag": "Boards",
+      "method": "DELETE",
+      "path": "/{accountId}/boards/{boardId}/publication.json",
+      "readonly": false,
+      "idempotent": true,
+      "destructive": true,
+      "openWorld": false,
+      "untrustedContent": false,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "boardId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    {
+      "operationId": "UnreadNotification",
+      "tag": "Notifications",
+      "method": "DELETE",
+      "path": "/{accountId}/notifications/{notificationId}/reading.json",
+      "readonly": false,
+      "idempotent": true,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": false,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "notificationId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    {
+      "operationId": "UnregisterDevice",
+      "tag": "Devices",
+      "method": "DELETE",
+      "path": "/{accountId}/devices/{deviceToken}",
+      "readonly": false,
+      "idempotent": true,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": false,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "deviceToken",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    {
+      "operationId": "UnwatchCard",
+      "tag": "Cards",
+      "method": "DELETE",
+      "path": "/{accountId}/cards/{cardNumber}/watch.json",
+      "readonly": false,
+      "idempotent": true,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": false,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "cardNumber",
+          "in": "path",
+          "required": true,
+          "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+          "schema": {
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+            "format": "int64",
+            "type": "integer"
+          }
+        }
+      ]
+    },
+    {
+      "operationId": "UpdateAccountEntropy",
+      "tag": "Account",
+      "method": "PUT",
+      "path": "/{accountId}/account/entropy.json",
+      "readonly": false,
+      "idempotent": true,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": true,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "body": {
+        "properties": {
+          "auto_postpone_period_in_days": {
+            "description": "Days of inactivity before a card is auto-postponed. One of 3, 7, 11, 30, 90 or 365; any other value is rejected with 422. Required: an empty body is a 400.",
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "auto_postpone_period_in_days"
+        ],
+        "type": "object"
+      },
+      "bodyRequired": true
+    },
+    {
+      "operationId": "UpdateAccountSettings",
+      "tag": "Account",
+      "method": "PATCH",
+      "path": "/{accountId}/account/settings.json",
+      "readonly": false,
+      "idempotent": true,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": false,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "body": {
+        "properties": {
+          "name": {
+            "description": "The account name. Required: an empty body is a 400.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "bodyRequired": true
+    },
+    {
+      "operationId": "UpdateBoard",
+      "tag": "Boards",
+      "method": "PATCH",
+      "path": "/{accountId}/boards/{boardId}",
+      "doc": "Updates a board. Send at least one of name, all_access, auto_postpone_period_in_days or public_description: a body without any of them (including one carrying only user_ids) is a 400.",
+      "readonly": false,
+      "idempotent": true,
+      "destructive": true,
+      "openWorld": false,
+      "untrustedContent": true,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "boardId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "body": {
+        "properties": {
+          "all_access": {
+            "type": "boolean"
+          },
+          "auto_postpone_period_in_days": {
+            "description": "Days of inactivity before a card is auto-postponed. One of 3, 7, 11, 30, 90 or 365; any other value is rejected with 422.",
+            "format": "int32",
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "public_description": {
+            "type": "string"
+          },
+          "user_ids": {
+            "description": "Replaces the membership of a board whose all_access is false (after this update's all_access, if sent, applies): the users listed are granted access and every current member not listed loses it, the caller included, in which case the reply is a 204 with no board. On a board whose access is open to everyone (all_access true), it revokes nobody: every active user keeps access and the list changes nothing. Ids that aren't active users of the account are ignored. Omit it to leave access unchanged. It can't be sent alone (see the operation).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "operationId": "UpdateBoardEntropy",
+      "tag": "Boards",
+      "method": "PUT",
+      "path": "/{accountId}/boards/{boardId}/entropy.json",
+      "readonly": false,
+      "idempotent": true,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": true,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "boardId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "body": {
+        "properties": {
+          "auto_postpone_period_in_days": {
+            "description": "Days of inactivity before a card is auto-postponed. One of 3, 7, 11, 30, 90 or 365; any other value is rejected with 422. Required: an empty body is a 400.",
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "auto_postpone_period_in_days"
+        ],
+        "type": "object"
+      },
+      "bodyRequired": true
+    },
+    {
+      "operationId": "UpdateBoardInvolvement",
+      "tag": "Boards",
+      "method": "PATCH",
+      "path": "/{accountId}/boards/{boardId}/involvement.json",
+      "readonly": false,
+      "idempotent": true,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": false,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "boardId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "body": {
+        "properties": {
+          "involvement": {
+            "description": "The caller's involvement with the board: \"access_only\" or \"watching\". Required.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "involvement"
+        ],
+        "type": "object"
+      },
+      "bodyRequired": true
+    },
+    {
+      "operationId": "UpdateCard",
+      "tag": "Cards",
+      "method": "PATCH",
+      "path": "/{accountId}/cards/{cardNumber}",
+      "doc": "Updates a card. Send at least one of title, description, image or created_at: an empty body is a 400. Moving a card between columns is TriageCard, and between boards MoveCard.",
+      "readonly": false,
+      "idempotent": true,
+      "destructive": true,
+      "openWorld": false,
+      "untrustedContent": true,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "cardNumber",
+          "in": "path",
+          "required": true,
+          "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+          "schema": {
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+            "format": "int64",
+            "type": "integer"
+          }
+        }
+      ],
+      "body": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "image": {
+            "description": "The signed blob id of an image uploaded with CreateDirectUpload. A caller that can't make the upload has no value to send here.",
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "operationId": "UpdateColumn",
+      "tag": "Columns",
+      "method": "PATCH",
+      "path": "/{accountId}/boards/{boardId}/columns/{columnId}",
+      "doc": "Updates a column. Send at least one of name or color: an empty body is a 400.",
+      "readonly": false,
+      "idempotent": true,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": true,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "boardId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "columnId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "body": {
+        "properties": {
+          "color": {
+            "description": "The column color, as its CSS value: \"var(--color-card-default)\" (Blue), \"var(--color-card-1)\" (Gray), \"var(--color-card-2)\" (Tan), \"var(--color-card-3)\" (Yellow), \"var(--color-card-4)\" (Lime), \"var(--color-card-5)\" (Aqua), \"var(--color-card-6)\" (Violet), \"var(--color-card-7)\" (Purple) or \"var(--color-card-8)\" (Pink). Any other value is stored but reads back as Blue.",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "operationId": "UpdateComment",
+      "tag": "Comments",
+      "method": "PATCH",
+      "path": "/{accountId}/cards/{cardNumber}/comments/{commentId}",
+      "readonly": false,
+      "idempotent": true,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": true,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "cardNumber",
+          "in": "path",
+          "required": true,
+          "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+          "schema": {
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        {
+          "name": "commentId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "body": {
+        "properties": {
+          "body": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "body"
+        ],
+        "type": "object"
+      },
+      "bodyRequired": true
+    },
+    {
+      "operationId": "UpdateJoinCode",
+      "tag": "Account",
+      "method": "PATCH",
+      "path": "/{accountId}/account/join_code.json",
+      "readonly": false,
+      "idempotent": true,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": false,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "body": {
+        "properties": {
+          "usage_limit": {
+            "description": "How many times the join code can be redeemed, up to 10,000,000,000. Required: an empty body is a 400.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "usage_limit"
+        ],
+        "type": "object"
+      },
+      "bodyRequired": true
+    },
+    {
+      "operationId": "UpdateMyTimezone",
+      "tag": "Identity",
+      "method": "PATCH",
+      "path": "/{accountId}/my/timezone.json",
+      "doc": "Sets the caller's time zone. The name isn't validated: an unrecognized one is stored, succeeds with 204, and reads back as UTC.",
+      "readonly": false,
+      "idempotent": true,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": false,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "body": {
+        "properties": {
+          "timezone_name": {
+            "description": "An IANA or Rails time zone name, such as \"America/Chicago\" or \"Central Time (US & Canada)\".",
+            "type": "string"
+          }
+        },
+        "required": [
+          "timezone_name"
+        ],
+        "type": "object"
+      },
+      "bodyRequired": true
+    },
+    {
+      "operationId": "UpdateNotificationSettings",
+      "tag": "Notifications",
+      "method": "PATCH",
+      "path": "/{accountId}/notifications/settings.json",
+      "readonly": false,
+      "idempotent": true,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": false,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "body": {
+        "properties": {
+          "bundle_email_frequency": {
+            "description": "\"never\", \"every_few_hours\", \"daily\" or \"weekly\". Required: an empty body is a 400.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "bundle_email_frequency"
+        ],
+        "type": "object"
+      },
+      "bodyRequired": true
+    },
+    {
+      "operationId": "UpdateStep",
+      "tag": "Steps",
+      "method": "PATCH",
+      "path": "/{accountId}/cards/{cardNumber}/steps/{stepId}",
+      "doc": "Updates a step. Send at least one of content or completed: an empty body is a 400.",
+      "readonly": false,
+      "idempotent": true,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": true,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "cardNumber",
+          "in": "path",
+          "required": true,
+          "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+          "schema": {
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        {
+          "name": "stepId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "body": {
+        "properties": {
+          "completed": {
+            "type": "boolean"
+          },
+          "content": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "operationId": "UpdateUser",
+      "tag": "Users",
+      "method": "PATCH",
+      "path": "/{accountId}/users/{userId}",
+      "readonly": false,
+      "idempotent": true,
+      "destructive": true,
+      "openWorld": false,
+      "untrustedContent": true,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "userId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "body": {
+        "properties": {
+          "avatar": {
+            "description": "The signed blob id of an image uploaded with CreateDirectUpload (`uploads.upload`'s `signedId`), to set as the user's avatar. A JPEG, PNG, GIF or WebP no larger than 4096 by 4096 pixels; anything else is a 422. To remove the avatar, use DeleteUserAvatar. (The endpoint also takes the file itself as a multipart upload, which this operation doesn't model: an upload sends it as JSON.)",
+            "type": "string"
+          },
+          "name": {
+            "description": "The user's display name. Send it, `avatar`, or both: Fizzy answers 400 to a body with neither, and 422 to a blank name.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "operationId": "UpdateUserRole",
+      "tag": "Users",
+      "method": "PATCH",
+      "path": "/{accountId}/users/{userId}/role.json",
+      "readonly": false,
+      "idempotent": true,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": false,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "userId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "body": {
+        "properties": {
+          "role": {
+            "description": "\"member\" or \"admin\". Any other value, including \"owner\", sets the role to \"member\", so a typo demotes.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "role"
+        ],
+        "type": "object"
+      },
+      "bodyRequired": true
+    },
+    {
+      "operationId": "UpdateWebhook",
+      "tag": "Webhooks",
+      "method": "PATCH",
+      "path": "/{accountId}/boards/{boardId}/webhooks/{webhookId}",
+      "doc": "Updates a webhook's name or subscribed actions. Send at least one: an empty body is a 400. The URL can't change after creation; delete the webhook and create a new one.",
+      "readonly": false,
+      "idempotent": true,
+      "destructive": false,
+      "openWorld": true,
+      "untrustedContent": true,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "boardId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "webhookId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "body": {
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "subscribed_actions": {
+            "description": "The events to deliver, from: \"card_assigned\", \"card_closed\", \"card_postponed\", \"card_auto_postponed\", \"card_board_changed\", \"card_published\", \"card_reopened\", \"card_sent_back_to_triage\", \"card_triaged\", \"card_unassigned\" and \"comment_created\". Unknown actions are dropped silently. The list replaces the current subscription.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "operationId": "WatchCard",
+      "tag": "Cards",
+      "method": "POST",
+      "path": "/{accountId}/cards/{cardNumber}/watch.json",
+      "readonly": false,
+      "idempotent": true,
+      "destructive": false,
+      "openWorld": false,
+      "untrustedContent": false,
+      "retry": {
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          500,
+          503
+        ]
+      },
+      "params": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "cardNumber",
+          "in": "path",
+          "required": true,
+          "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+          "schema": {
+            "description": "A card's number: the one shown on it, sequential within the account. Fizzy\nstores it as a 64-bit integer.",
+            "format": "int64",
+            "type": "integer"
+          }
+        }
+      ]
+    }
+  ]
+}

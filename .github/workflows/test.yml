@@ -29,6 +29,8 @@ jobs:
         run: ./scripts/check-service-drift.sh
       - name: Test codegen inputs (open-enum collapse, wire formats)
         run: ./scripts/test-go-oapi-codegen
+      - name: Check tool catalog freshness
+        run: make catalog-check
       - name: Check type freshness
         run: |
           cd go && go generate ./...

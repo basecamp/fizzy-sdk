@@ -52,3 +52,32 @@ API requests, not this PUT. The URL is a credential until it expires (when is
 the server's setting), so errors and logs name only its origin; a 403, 404 or 422 from storage carries a hint. A failed
 upload leaves an unattached blob, which Active Storage purges on its own: start a new
 upload.
+
+## Operation catalog
+
+Package `catalog` (`github.com/basecamp/fizzy-sdk/go/pkg/fizzy/catalog`) embeds every
+operation the SDK generates, for tool gateways (an MCP server, a CLI's agent mode) that
+list, describe and dispatch operations by name rather than call the typed services:
+
+```go
+cat, err := catalog.Load()
+if err != nil {
+	return err
+}
+op, _ := cat.Operation("DeleteCard")
+// op.Method "DELETE", op.Path "/{accountId}/cards/{cardNumber}", op.Tag "Cards",
+// op.IsDestructive() true, op.IsOpenWorld() false, op.HasUntrustedContent() false
+```
+
+Each `Operation` carries its operationId, tag, method, path template, description (where
+the spec has one), `readonly`, `idempotent`, the effect traits, retry and pagination
+policy, and its path, query and body JSON schemas with every `$ref` inlined. The effect
+traits come from the spec, which declares them on every operation
+(`spec/fizzy-traits.smithy`): `destructive` (it can remove a record, an attachment or
+someone's access with no way back), `openWorld` (it opens a way out of the account: a
+public link, a webhook or push destination, an email address) and `untrustedContent` (its response can carry text
+someone other than the caller wrote). They are the MCP tool annotations' sources.
+
+`catalog.json` is generated (`make catalog`, from `openapi.json` and
+`behavior-model.json`) and checked byte for byte (`make catalog-check`); its shape is
+basecamp-sdk's catalog's, plus `openWorld` and `untrustedContent`.

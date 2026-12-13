@@ -39,14 +39,20 @@ jobs:
       - name: Validate spec
         run: cd spec && smithy validate
 
+      - name: Test the effect-trait validators
+        run: make behavior-traits-test
+
       - name: Build OpenAPI
         run: make smithy-build
 
+      # make smithy-build regenerates the behavior model and the Go catalog
+      # too, so their own freshness checks below compare fresh output with
+      # itself. The diff against the checkout is what catches a stale commit.
       - name: Check freshness
         run: |
-          if ! git diff --quiet openapi.json; then
-            echo "::error::openapi.json is out of date. Run 'make smithy-build' and commit."
-            git diff openapi.json
+          if ! git diff --quiet openapi.json behavior-model.json go/pkg/fizzy/catalog/catalog.json; then
+            echo "::error::openapi.json, behavior-model.json or the Go catalog is out of date. Run 'make smithy-build' and commit."
+            git diff --stat openapi.json behavior-model.json go/pkg/fizzy/catalog/catalog.json
             exit 1
           fi
 

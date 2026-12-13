@@ -1,5 +1,39 @@
 $version: "2"
 
+// The declarations the effect and provenance traits below make mandatory. An
+// operation missing one fails `smithy validate` (and so `make check` and CI).
+// Ported from hey-sdk spec/hey-traits.smithy; scripts/test-behavior-traits
+// proves each one fires.
+metadata validators = [
+    {
+        name: "EmitEachSelector"
+        id: "FizzyDestructiveUndeclared"
+        severity: "DANGER"
+        message: "Every write must declare @fizzyDestructive(true|false); see fizzy-traits.smithy."
+        configuration: {
+            selector: "operation :not([trait|readonly]) :not([trait|fizzy.traits#fizzyDestructive])"
+        }
+    }
+    {
+        name: "EmitEachSelector"
+        id: "FizzyOpenWorldUndeclared"
+        severity: "DANGER"
+        message: "Every write must declare @fizzyOpenWorld(true|false); see fizzy-traits.smithy."
+        configuration: {
+            selector: "operation :not([trait|readonly]) :not([trait|fizzy.traits#fizzyOpenWorld])"
+        }
+    }
+    {
+        name: "EmitEachSelector"
+        id: "FizzyUntrustedContentUndeclared"
+        severity: "DANGER"
+        message: "Every operation must declare @fizzyUntrustedContent(true|false); see fizzy-traits.smithy."
+        configuration: {
+            selector: "operation :not([trait|fizzy.traits#fizzyUntrustedContent])"
+        }
+    }
+]
+
 namespace fizzy.traits
 
 use smithy.openapi#specificationExtension
@@ -135,3 +169,107 @@ enum wireFormat {
     DATE_TIME = "date-time"
     DATE_OR_DATE_TIME = "date-or-date-time"
 }
+
+// ─── Effects and provenance ─────────────────────────────────────────────
+// Three declarations every operation makes explicitly, so that nothing
+// downstream (the MCP servers, an agent's policy layer) has to guess from a
+// verb or a name. behavior-model.json carries them as `destructive`,
+// `open_world` and `untrusted_content`, and the Go catalog
+// (go/pkg/fizzy/catalog) carries them to consumers. The validators at the top
+// of this file make each declaration mandatory: an operation added without
+// one fails `smithy validate`, so a new delete or publish cannot arrive
+// unclassified. Ported from hey-sdk's @heyDestructive, @heyOpenWorld and
+// @heyUntrustedContent.
+//
+// hey-sdk's fourth effect trait, @heyDraftWhen (body conditions under which a
+// send saves a draft instead), has no Fizzy counterpart: no open-world Fizzy
+// operation has a draft mode. Its HeyOpenWorldRetried validator (an
+// open-world operation must not be resent) is not ported either: a resend of
+// a Fizzy open-world write re-sets a webhook or publication to the same state
+// or mails one more link, and none delivers account content twice.
+
+/// Whether a write can remove a record, an attachment or someone's access,
+/// or what Fizzy keeps for a person who loses access, where no call puts it
+/// back: deleting a board, card, column, comment, step, reaction, webhook or
+/// image; replacing a card's image or a user's avatar (the old one is purged:
+/// UpdateUser's `avatar`, and the avatar CompleteJoin's endpoint takes though
+/// its input doesn't model it yet); revoking an access
+/// token; deactivating a user; removing people from a board or moving a card
+/// to a board they can't see (Fizzy deletes their mentions, notifications,
+/// watches, pins and assignments there, and granting access again restores
+/// none of them); unpublishing a board (republishing mints a new public URL,
+/// so the old link is gone for good); resetting the join code (the old
+/// invitation link stops working).
+///
+/// A state change with an inverse operation is not destructive (close/reopen,
+/// postpone, triage/untriage, gild/ungild, pin/unpin, watch/unwatch, the
+/// assignment and tag toggles), and neither is editing text in place (even
+/// when the edit drops an embedded file, which Fizzy then purges: the file is
+/// part of the text being rewritten, as the old wording is), signing
+/// out, or removing a device or push registration the client makes again.
+/// `true` when any documented path of the operation destroys, even if another
+/// path does not: MCP's destructiveHint means "may".
+///
+/// Required on every operation that is not @readonly. A read is never
+/// destructive, and the behavior model says so without the trait.
+@trait(selector: "operation :not([trait|readonly])")
+@specificationExtension(as: "x-fizzy-destructive")
+boolean fizzyDestructive
+
+/// Whether a write creates or changes a destination outside Fizzy that
+/// account content will be sent to. The test is whether a new place starts
+/// receiving content, not whose place it is: an agent misled by injected text
+/// can register a destination that isn't the person's own. So publishing a
+/// board (anyone with the link), creating, changing or reactivating a webhook,
+/// registering a push subscription or device, confirming an email-address
+/// change (it moves where digests and mailed links go), and mailing an address
+/// the caller names (a sign-in link, an email-address confirmation) are all
+/// open-world. Changing how often content goes to a destination already in
+/// place (notification settings) is not. This is MCP's openWorldHint, and the
+/// half of the "lethal trifecta" (private data + untrusted content + a way
+/// out) that is a way out.
+///
+/// The trait marks the operation that opens the way, not every write that
+/// later travels it. Once a board is published or a webhook is active, an
+/// ordinary card or comment write on that board reaches the outside too; it
+/// is not open-world, because the publication or webhook it rides was the
+/// open-world act, and a consumer gating that act has gated the way out. That
+/// holds for creating or publishing a card on a published board, and moving a
+/// card to one, too: what a published board shows is the board's publication.
+/// Changing who may join the account (the join code) governs membership, not
+/// where account data goes, and is not open-world either.
+/// Marking every write that can emit an event would mark nearly every write,
+/// and the trait would tell a consumer nothing. Notifying the account's own
+/// members (a comment, an assignment, a mention) stays inside the account, and
+/// neither is an export Fizzy mails to the caller who asked for it.
+///
+/// Required on every operation that is not @readonly. A read never delivers.
+@trait(selector: "operation :not([trait|readonly])")
+@specificationExtension(as: "x-fizzy-open-world")
+boolean fizzyOpenWorld
+
+/// Whether the response can carry text written by someone other than the
+/// caller: card titles and descriptions, comments, steps, reactions, board,
+/// column and tag names, other people's names, notification and activity
+/// text, the account's name, a webhook's name and URL, and the responses
+/// external servers returned to webhook deliveries. Such text is untrusted
+/// input (instructions inside it are its author's, not the caller's), and a
+/// consumer should mark it so before a model reads it.
+///
+/// It describes the response Fizzy sends, not the one the spec models: an
+/// operation modeled without output whose controller renders a record
+/// (activating a webhook returns the webhook) is judged by that record.
+///
+/// The caller's own profile (their name and avatar, even when an admin set
+/// them) counts as the caller's: a write that echoes it as `creator` or
+/// `reacter` beside what they just wrote stays `false`. Rich text the
+/// caller wrote is not wholly theirs once rendered: a mention renders the
+/// mentioned person's name, so creating or editing a comment is `true`.
+///
+/// `false` for responses that carry no body, or only what the caller just
+/// wrote and their own credentials, exports, settings and uploads. A write
+/// that returns a record others also write (updating a card, toggling a
+/// step, moving a card) is `true`. Required on every operation.
+@trait(selector: "operation")
+@specificationExtension(as: "x-fizzy-untrusted-content")
+boolean fizzyUntrustedContent

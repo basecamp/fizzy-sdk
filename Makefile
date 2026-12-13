@@ -26,6 +26,7 @@ smithy-build: smithy-mapper ## Build OpenAPI from Smithy
 	@echo "==> OpenAPI spec generated: openapi.json"
 	@$(MAKE) sync-api-version
 	@$(MAKE) behavior-model
+	@$(MAKE) catalog
 
 smithy-check: smithy-validate smithy-mapper
 	@echo "==> Checking OpenAPI freshness..."
@@ -44,7 +45,7 @@ smithy-clean:
 # Behavior Model
 #---
 
-.PHONY: behavior-model behavior-model-check
+.PHONY: behavior-model behavior-model-check behavior-traits-test
 
 behavior-model:
 	@echo "==> Generating behavior model..."
@@ -54,6 +55,48 @@ behavior-model:
 behavior-model-check:
 	@echo "==> Checking behavior model freshness..."
 	@./scripts/generate-behavior-model --check
+
+# Prove the effect-trait validators in spec/fizzy-traits.smithy fire: breaks
+# the model one declaration at a time and fails unless smithy validate refuses
+# each break. Needs the smithy CLI and the mapper plugin (make smithy-mapper).
+behavior-traits-test:
+	@echo "==> Testing the effect-trait validators..."
+	@./scripts/test-behavior-traits
+
+#---
+# Tool catalog
+#---
+
+.PHONY: catalog catalog-check
+
+# Generate go/pkg/fizzy/catalog/catalog.json, the embedded tool catalog: one
+# entry per operation, joined from openapi.json and behavior-model.json, with
+# request-body $refs inlined, that catalog consumers (fizzy-mcp-server,
+# fizzy-cli) load from the pinned SDK module. `go run` uses the go.work module
+# scripts/gen-catalog (stdlib only). Ported from basecamp-sdk's `make catalog`;
+# see scripts/gen-catalog for the join contract.
+#
+# The catalog states open enums as {type, enum, x-fizzy-open-enum}, so both
+# targets read openapi.json through scripts/collapse-open-enums; gen-catalog
+# refuses the anyOf wire form.
+catalog:
+	@echo "==> Generating tool catalog..."
+	@work=$$(mktemp -d) && trap 'rm -rf "$${work:?}"' EXIT && \
+		./scripts/collapse-open-enums openapi.json "$$work/openapi.json" && \
+		go run ./scripts/gen-catalog/ "$$work/openapi.json" behavior-model.json go/pkg/fizzy/catalog/catalog.json
+
+# Byte-for-byte, like the behavior-model and url-routes gates: the catalog is
+# a pure function of the two model files. Runs the generator's own tests first.
+catalog-check:
+	@echo "==> Running catalog generator tests..."
+	@go test ./scripts/gen-catalog/
+	@echo "==> Checking tool catalog freshness..."
+	@work=$$(mktemp -d) && trap 'rm -rf "$${work:?}"' EXIT && \
+		./scripts/collapse-open-enums openapi.json "$$work/openapi.json" && \
+		go run ./scripts/gen-catalog/ "$$work/openapi.json" behavior-model.json "$$work/catalog.json" > /dev/null && \
+		(diff -q go/pkg/fizzy/catalog/catalog.json "$$work/catalog.json" > /dev/null 2>&1 || \
+			(echo "ERROR: go/pkg/fizzy/catalog/catalog.json is out of date. Run 'make catalog'" && exit 1))
+	@echo "catalog.json is up to date"
 
 #---
 # URL Routes
@@ -497,13 +540,13 @@ audit-check:
 
 .PHONY: check-mvp check-full
 
-check-mvp: smithy-check behavior-model-check url-routes-check resource-routes-check sync-api-version-check go-check
+check-mvp: smithy-check behavior-model-check behavior-traits-test catalog-check url-routes-check resource-routes-check sync-api-version-check go-check
 	@echo "==> MVP checks passed"
 
 check-full: check-mvp provenance-check audit-check ts-check rb-check swift-check kt-check rs-check conformance
 	@echo "==> Full checks passed"
 
-check: smithy-check behavior-model-check url-routes-check resource-routes-check sync-api-version-check provenance-check audit-check go-check go-check-drift ts-check ts-check-drift rb-check rb-check-drift swift-check swift-check-drift kt-check kt-check-drift rs-check rs-check-drift conformance
+check: smithy-check behavior-model-check behavior-traits-test catalog-check url-routes-check resource-routes-check sync-api-version-check provenance-check audit-check go-check go-check-drift ts-check ts-check-drift rb-check rb-check-drift swift-check swift-check-drift kt-check kt-check-drift rs-check rs-check-drift conformance
 	@echo "==> All checks passed"
 
 clean: smithy-clean go-clean ts-clean rb-clean swift-clean kt-clean rs-clean
@@ -522,6 +565,9 @@ help:
 	@echo "Behavior Model:"
 	@echo "  behavior-model       Generate behavior-model.json from Smithy spec"
 	@echo "  behavior-model-check Verify behavior-model.json is up to date"
+	@echo "  behavior-traits-test Prove the effect-trait validators fire"
+	@echo "  catalog              Generate go/pkg/fizzy/catalog/catalog.json"
+	@echo "  catalog-check        Verify catalog.json is up to date"
 	@echo ""
 	@echo "URL Routes:"
 	@echo "  url-routes           Generate url-routes.json from OpenAPI spec"

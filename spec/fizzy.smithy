@@ -10,6 +10,9 @@ use fizzy.traits#fizzyNoContentSuccess
 use fizzy.traits#fizzySensitive
 use fizzy.traits#fizzyResourceRoute
 use fizzy.traits#wireFormat
+use fizzy.traits#fizzyDestructive
+use fizzy.traits#fizzyOpenWorld
+use fizzy.traits#fizzyUntrustedContent
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Service
@@ -958,6 +961,7 @@ list AccessTokenList { member: AccessToken }
 @http(method: "GET", uri: "/my/identity.json")
 @tags(["Identity"])
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
+@fizzyUntrustedContent(true)
 operation GetMyIdentity {
     output: GetMyIdentityOutput
     errors: [UnauthorizedError]
@@ -973,6 +977,9 @@ structure GetMyIdentityOutput {
 @tags(["Identity"])
 @fizzyIdempotent(natural: true)
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
+@fizzyDestructive(false)
+@fizzyOpenWorld(false)
+@fizzyUntrustedContent(false)
 operation UpdateMyTimezone {
     input: UpdateMyTimezoneInput
     errors: [UnauthorizedError, ValidationError]
@@ -996,6 +1003,7 @@ structure UpdateMyTimezoneInput {
 @http(method: "GET", uri: "/my/access_tokens.json")
 @tags(["AccessTokens"])
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
+@fizzyUntrustedContent(false)
 operation ListAccessTokens {
     output: ListAccessTokensOutput
     errors: [UnauthorizedError]
@@ -1009,6 +1017,9 @@ structure ListAccessTokensOutput {
 @http(method: "POST", uri: "/my/access_tokens.json")
 @tags(["AccessTokens"])
 @fizzyRetry(maxAttempts: 1)
+@fizzyDestructive(false)
+@fizzyOpenWorld(false)
+@fizzyUntrustedContent(false)
 operation CreateAccessToken {
     input: CreateAccessTokenInput
     output: CreateAccessTokenOutput
@@ -1033,6 +1044,9 @@ structure CreateAccessTokenOutput {
 @tags(["AccessTokens"])
 @fizzyIdempotent(natural: true)
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
+@fizzyDestructive(true)
+@fizzyOpenWorld(false)
+@fizzyUntrustedContent(false)
 operation DeleteAccessToken {
     input: DeleteAccessTokenInput
     errors: [UnauthorizedError, NotFoundError]
@@ -1052,6 +1066,7 @@ structure DeleteAccessTokenInput {
 @http(method: "GET", uri: "/{accountId}/account/settings.json")
 @tags(["Account"])
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
+@fizzyUntrustedContent(true)
 operation GetAccountSettings {
     input: AccountIdInput
     output: GetAccountSettingsOutput
@@ -1067,6 +1082,9 @@ structure GetAccountSettingsOutput {
 @tags(["Account"])
 @fizzyIdempotent(natural: true)
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
+@fizzyDestructive(false)
+@fizzyOpenWorld(false)
+@fizzyUntrustedContent(false)
 operation UpdateAccountSettings {
     input: UpdateAccountSettingsInput
     errors: [UnauthorizedError, ForbiddenError, ValidationError]
@@ -1086,6 +1104,7 @@ structure UpdateAccountSettingsInput {
 @http(method: "GET", uri: "/{accountId}/account/join_code.json")
 @tags(["Account"])
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
+@fizzyUntrustedContent(false)
 operation GetJoinCode {
     input: AccountIdInput
     output: GetJoinCodeOutput
@@ -1101,6 +1120,9 @@ structure GetJoinCodeOutput {
 @tags(["Account"])
 @fizzyIdempotent(natural: true)
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
+@fizzyDestructive(false)
+@fizzyOpenWorld(false)
+@fizzyUntrustedContent(false)
 operation UpdateJoinCode {
     input: UpdateJoinCodeInput
     errors: [UnauthorizedError, ForbiddenError, ValidationError]
@@ -1121,6 +1143,9 @@ structure UpdateJoinCodeInput {
 @http(method: "DELETE", uri: "/{accountId}/account/join_code.json")
 @tags(["Account"])
 @fizzyRetry(maxAttempts: 1)
+@fizzyDestructive(true)
+@fizzyOpenWorld(false)
+@fizzyUntrustedContent(false)
 operation ResetJoinCode {
     input: AccountIdInput
     errors: [UnauthorizedError, ForbiddenError]
@@ -1131,6 +1156,9 @@ operation ResetJoinCode {
 @tags(["Account"])
 @fizzyIdempotent(natural: true)
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
+@fizzyDestructive(false)
+@fizzyOpenWorld(false)
+@fizzyUntrustedContent(true)
 operation UpdateAccountEntropy {
     input: UpdateAccountEntropyInput
     output: UpdateAccountEntropyOutput
@@ -1155,6 +1183,9 @@ structure UpdateAccountEntropyOutput {
 @http(method: "POST", uri: "/{accountId}/account/exports.json")
 @tags(["Account"])
 @fizzyRetry(maxAttempts: 1)
+@fizzyDestructive(false)
+@fizzyOpenWorld(false)
+@fizzyUntrustedContent(false)
 operation CreateAccountExport {
     input: AccountIdInput
     output: CreateAccountExportOutput
@@ -1171,6 +1202,7 @@ structure CreateAccountExportOutput {
 @tags(["Account"])
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
 @fizzyResourceRoute(kind: "AccountExport")
+@fizzyUntrustedContent(false)
 operation GetAccountExport {
     input: GetAccountExportInput
     output: GetAccountExportOutput
@@ -1208,6 +1240,7 @@ structure AccountIdInput {
 @tags(["Boards"])
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
 @fizzyPagination(style: "link", pageParam: "page")
+@fizzyUntrustedContent(true)
 operation ListBoards {
     input: ListBoardsInput
     output: ListBoardsOutput
@@ -1228,6 +1261,9 @@ structure ListBoardsOutput {
 @http(method: "POST", uri: "/{accountId}/boards.json")
 @tags(["Boards"])
 @fizzyRetry(maxAttempts: 1)
+@fizzyDestructive(false)
+@fizzyOpenWorld(false)
+@fizzyUntrustedContent(false)
 operation CreateBoard {
     input: CreateBoardInput
     output: CreateBoardOutput
@@ -1260,6 +1296,7 @@ structure CreateBoardOutput {
 @tags(["Boards"])
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
 @fizzyResourceRoute(kind: "Board")
+@fizzyUntrustedContent(true)
 operation GetBoard {
     input: GetBoardInput
     output: GetBoardOutput
@@ -1270,6 +1307,7 @@ operation GetBoard {
 @http(method: "GET", uri: "/{accountId}/boards/{boardId}/accesses.json")
 @tags(["Boards"])
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
+@fizzyUntrustedContent(true)
 operation ListBoardAccesses {
     input: ListBoardAccessesInput
     output: ListBoardAccessesOutput
@@ -1315,6 +1353,9 @@ structure GetBoardOutput {
 @fizzyIdempotent(natural: true)
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
 @fizzyNoContentSuccess(when: "the update removes the caller's own access to the board")
+@fizzyDestructive(true)
+@fizzyOpenWorld(false)
+@fizzyUntrustedContent(true)
 operation UpdateBoard {
     input: UpdateBoardInput
     output: UpdateBoardOutput
@@ -1353,6 +1394,9 @@ structure UpdateBoardOutput {
 @tags(["Boards"])
 @fizzyIdempotent(natural: true)
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
+@fizzyDestructive(true)
+@fizzyOpenWorld(false)
+@fizzyUntrustedContent(false)
 operation DeleteBoard {
     input: DeleteBoardInput
     errors: [UnauthorizedError, ForbiddenError, NotFoundError]
@@ -1372,6 +1416,9 @@ structure DeleteBoardInput {
 @tags(["Boards"])
 @fizzyIdempotent(natural: true)
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
+@fizzyDestructive(false)
+@fizzyOpenWorld(true)
+@fizzyUntrustedContent(true)
 operation PublishBoard {
     input: BoardIdInput
     output: PublishBoardOutput
@@ -1389,6 +1436,9 @@ structure PublishBoardOutput {
 @tags(["Boards"])
 @fizzyIdempotent(natural: true)
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
+@fizzyDestructive(true)
+@fizzyOpenWorld(false)
+@fizzyUntrustedContent(false)
 operation UnpublishBoard {
     input: BoardIdInput
     errors: [UnauthorizedError, ForbiddenError, NotFoundError]
@@ -1398,6 +1448,9 @@ operation UnpublishBoard {
 @tags(["Boards"])
 @fizzyIdempotent(natural: true)
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
+@fizzyDestructive(false)
+@fizzyOpenWorld(false)
+@fizzyUntrustedContent(false)
 operation UpdateBoardInvolvement {
     input: UpdateBoardInvolvementInput
     errors: [UnauthorizedError, ForbiddenError, NotFoundError, ValidationError]
@@ -1422,6 +1475,9 @@ structure UpdateBoardInvolvementInput {
 @tags(["Boards"])
 @fizzyIdempotent(natural: true)
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
+@fizzyDestructive(false)
+@fizzyOpenWorld(false)
+@fizzyUntrustedContent(true)
 operation UpdateBoardEntropy {
     input: UpdateBoardEntropyInput
     output: UpdateBoardEntropyOutput
@@ -1452,6 +1508,7 @@ structure UpdateBoardEntropyOutput {
 @tags(["Boards"])
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
 @fizzyPagination(style: "link", pageParam: "page")
+@fizzyUntrustedContent(true)
 operation ListStreamCards {
     input: BoardIdInput
     output: ListStreamCardsOutput
@@ -1468,6 +1525,7 @@ structure ListStreamCardsOutput {
 @tags(["Boards"])
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
 @fizzyPagination(style: "link", pageParam: "page")
+@fizzyUntrustedContent(true)
 operation ListPostponedCards {
     input: BoardIdInput
     output: ListPostponedCardsOutput
@@ -1484,6 +1542,7 @@ structure ListPostponedCardsOutput {
 @tags(["Boards"])
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
 @fizzyPagination(style: "link", pageParam: "page")
+@fizzyUntrustedContent(true)
 operation ListClosedCards {
     input: BoardIdInput
     output: ListClosedCardsOutput
@@ -1514,6 +1573,7 @@ structure BoardIdInput {
 @http(method: "GET", uri: "/{accountId}/boards/{boardId}/columns.json")
 @tags(["Columns"])
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
+@fizzyUntrustedContent(true)
 operation ListColumns {
     input: ListColumnsInput
     output: ListColumnsOutput
@@ -1540,6 +1600,7 @@ structure ListColumnsOutput {
 @tags(["Cards"])
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
 @fizzyPagination(style: "link", pageParam: "page")
+@fizzyUntrustedContent(true)
 operation ListColumnCards {
     input: ListColumnCardsInput
     output: ListColumnCardsOutput
@@ -1568,6 +1629,9 @@ structure ListColumnCardsOutput {
 @http(method: "POST", uri: "/{accountId}/boards/{boardId}/columns.json")
 @tags(["Columns"])
 @fizzyRetry(maxAttempts: 1)
+@fizzyDestructive(false)
+@fizzyOpenWorld(false)
+@fizzyUntrustedContent(false)
 operation CreateColumn {
     input: CreateColumnInput
     output: CreateColumnOutput
@@ -1600,6 +1664,7 @@ structure CreateColumnOutput {
 @tags(["Columns"])
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
 @fizzyResourceRoute(kind: "Column")
+@fizzyUntrustedContent(true)
 operation GetColumn {
     input: GetColumnInput
     output: GetColumnOutput
@@ -1630,6 +1695,9 @@ structure GetColumnOutput {
 @tags(["Columns"])
 @fizzyIdempotent(natural: true)
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
+@fizzyDestructive(false)
+@fizzyOpenWorld(false)
+@fizzyUntrustedContent(true)
 operation UpdateColumn {
     input: UpdateColumnInput
     output: UpdateColumnOutput
@@ -1665,6 +1733,9 @@ structure UpdateColumnOutput {
 @tags(["Columns"])
 @fizzyIdempotent(natural: true)
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
+@fizzyDestructive(true)
+@fizzyOpenWorld(false)
+@fizzyUntrustedContent(false)
 operation DeleteColumn {
     input: DeleteColumnInput
     errors: [UnauthorizedError, ForbiddenError, NotFoundError]
@@ -1688,6 +1759,9 @@ structure DeleteColumnInput {
 @http(method: "POST", uri: "/{accountId}/columns/{columnId}/left_position.json")
 @tags(["Columns"])
 @fizzyRetry(maxAttempts: 1)
+@fizzyDestructive(false)
+@fizzyOpenWorld(false)
+@fizzyUntrustedContent(false)
 operation MoveColumnLeft {
     input: ColumnPositionInput
     errors: [UnauthorizedError, ForbiddenError, NotFoundError]
@@ -1697,6 +1771,9 @@ operation MoveColumnLeft {
 @http(method: "POST", uri: "/{accountId}/columns/{columnId}/right_position.json")
 @tags(["Columns"])
 @fizzyRetry(maxAttempts: 1)
+@fizzyDestructive(false)
+@fizzyOpenWorld(false)
+@fizzyUntrustedContent(false)
 operation MoveColumnRight {
     input: ColumnPositionInput
     errors: [UnauthorizedError, ForbiddenError, NotFoundError]
@@ -1721,6 +1798,7 @@ structure ColumnPositionInput {
 @tags(["Cards"])
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
 @fizzyPagination(style: "link", pageParam: "page")
+@fizzyUntrustedContent(true)
 operation ListCards {
     input: ListCardsInput
     output: ListCardsOutput
@@ -1785,6 +1863,9 @@ structure ListCardsOutput {
 @http(method: "POST", uri: "/{accountId}/cards.json")
 @tags(["Cards"])
 @fizzyRetry(maxAttempts: 1)
+@fizzyDestructive(false)
+@fizzyOpenWorld(false)
+@fizzyUntrustedContent(true)
 operation CreateCard {
     input: CreateCardInput
     output: CreateCardOutput
@@ -1827,6 +1908,7 @@ structure CreateCardOutput {
 @tags(["Cards"])
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
 @fizzyResourceRoute(kind: "Card")
+@fizzyUntrustedContent(true)
 operation GetCard {
     input: GetCardInput
     output: GetCardOutput
@@ -1853,6 +1935,9 @@ structure GetCardOutput {
 @tags(["Cards"])
 @fizzyIdempotent(natural: true)
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
+@fizzyDestructive(true)
+@fizzyOpenWorld(false)
+@fizzyUntrustedContent(true)
 operation UpdateCard {
     input: UpdateCardInput
     output: UpdateCardOutput
@@ -1888,6 +1973,9 @@ structure UpdateCardOutput {
 @tags(["Cards"])
 @fizzyIdempotent(natural: true)
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
+@fizzyDestructive(true)
+@fizzyOpenWorld(false)
+@fizzyUntrustedContent(false)
 operation DeleteCard {
     input: DeleteCardInput
     errors: [UnauthorizedError, ForbiddenError, NotFoundError]
@@ -1909,6 +1997,9 @@ structure DeleteCardInput {
 @tags(["Cards"])
 @fizzyIdempotent(natural: true)
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
+@fizzyDestructive(false)
+@fizzyOpenWorld(false)
+@fizzyUntrustedContent(false)
 operation CloseCard {
     input: CardNumberInput
     errors: [UnauthorizedError, ForbiddenError, NotFoundError]
@@ -1919,6 +2010,9 @@ operation CloseCard {
 @tags(["Cards"])
 @fizzyIdempotent(natural: true)
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
+@fizzyDestructive(false)
+@fizzyOpenWorld(false)
+@fizzyUntrustedContent(false)
 operation ReopenCard {
     input: CardNumberInput
     errors: [UnauthorizedError, ForbiddenError, NotFoundError]
@@ -1928,6 +2022,9 @@ operation ReopenCard {
 @http(method: "POST", uri: "/{accountId}/cards/{cardNumber}/not_now.json")
 @tags(["Cards"])
 @fizzyRetry(maxAttempts: 1)
+@fizzyDestructive(false)
+@fizzyOpenWorld(false)
+@fizzyUntrustedContent(false)
 operation PostponeCard {
     input: CardNumberInput
     errors: [UnauthorizedError, ForbiddenError, NotFoundError]
@@ -1937,6 +2034,9 @@ operation PostponeCard {
 @http(method: "POST", uri: "/{accountId}/cards/{cardNumber}/triage.json")
 @tags(["Cards"])
 @fizzyRetry(maxAttempts: 1)
+@fizzyDestructive(false)
+@fizzyOpenWorld(false)
+@fizzyUntrustedContent(false)
 operation TriageCard {
     input: TriageCardInput
     errors: [UnauthorizedError, ForbiddenError, NotFoundError]
@@ -1961,6 +2061,9 @@ structure TriageCardInput {
 @http(method: "DELETE", uri: "/{accountId}/cards/{cardNumber}/triage.json")
 @tags(["Cards"])
 @fizzyRetry(maxAttempts: 1)
+@fizzyDestructive(false)
+@fizzyOpenWorld(false)
+@fizzyUntrustedContent(false)
 operation UnTriageCard {
     input: CardNumberInput
     errors: [UnauthorizedError, ForbiddenError, NotFoundError]
@@ -1970,6 +2073,9 @@ operation UnTriageCard {
 @tags(["Cards"])
 @fizzyIdempotent(natural: true)
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
+@fizzyDestructive(false)
+@fizzyOpenWorld(false)
+@fizzyUntrustedContent(false)
 operation GoldCard {
     input: CardNumberInput
     errors: [UnauthorizedError, ForbiddenError, NotFoundError]
@@ -1980,6 +2086,9 @@ operation GoldCard {
 @tags(["Cards"])
 @fizzyIdempotent(natural: true)
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
+@fizzyDestructive(false)
+@fizzyOpenWorld(false)
+@fizzyUntrustedContent(false)
 operation UngoldCard {
     input: CardNumberInput
     errors: [UnauthorizedError, ForbiddenError, NotFoundError]
@@ -1989,6 +2098,9 @@ operation UngoldCard {
 @http(method: "POST", uri: "/{accountId}/cards/{cardNumber}/assignments.json")
 @tags(["Cards"])
 @fizzyRetry(maxAttempts: 1)
+@fizzyDestructive(false)
+@fizzyOpenWorld(false)
+@fizzyUntrustedContent(false)
 operation AssignCard {
     input: AssignCardInput
     errors: [UnauthorizedError, ForbiddenError, NotFoundError, ValidationError]
@@ -2011,6 +2123,9 @@ structure AssignCardInput {
 @http(method: "POST", uri: "/{accountId}/cards/{cardNumber}/self_assignment.json")
 @tags(["Cards"])
 @fizzyRetry(maxAttempts: 1)
+@fizzyDestructive(false)
+@fizzyOpenWorld(false)
+@fizzyUntrustedContent(false)
 operation SelfAssignCard {
     input: CardNumberInput
     errors: [UnauthorizedError, ForbiddenError, NotFoundError]
@@ -2020,6 +2135,9 @@ operation SelfAssignCard {
 @http(method: "POST", uri: "/{accountId}/cards/{cardNumber}/taggings.json")
 @tags(["Cards"])
 @fizzyRetry(maxAttempts: 1)
+@fizzyDestructive(false)
+@fizzyOpenWorld(false)
+@fizzyUntrustedContent(false)
 operation TagCard {
     input: TagCardInput
     errors: [UnauthorizedError, ForbiddenError, NotFoundError, ValidationError]
@@ -2043,6 +2161,9 @@ structure TagCardInput {
 @tags(["Cards"])
 @fizzyIdempotent(natural: true)
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
+@fizzyDestructive(false)
+@fizzyOpenWorld(false)
+@fizzyUntrustedContent(false)
 operation WatchCard {
     input: CardNumberInput
     errors: [UnauthorizedError, ForbiddenError, NotFoundError]
@@ -2053,6 +2174,9 @@ operation WatchCard {
 @tags(["Cards"])
 @fizzyIdempotent(natural: true)
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
+@fizzyDestructive(false)
+@fizzyOpenWorld(false)
+@fizzyUntrustedContent(false)
 operation UnwatchCard {
     input: CardNumberInput
     errors: [UnauthorizedError, ForbiddenError, NotFoundError]
@@ -2062,6 +2186,9 @@ operation UnwatchCard {
 @tags(["Cards"])
 @fizzyIdempotent(natural: true)
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
+@fizzyDestructive(false)
+@fizzyOpenWorld(false)
+@fizzyUntrustedContent(false)
 operation PinCard {
     input: CardNumberInput
     errors: [UnauthorizedError, ForbiddenError, NotFoundError]
@@ -2072,6 +2199,9 @@ operation PinCard {
 @http(method: "DELETE", uri: "/{accountId}/cards/{cardNumber}/pin.json")
 @tags(["Cards"])
 @fizzyRetry(maxAttempts: 1)
+@fizzyDestructive(false)
+@fizzyOpenWorld(false)
+@fizzyUntrustedContent(false)
 operation UnpinCard {
     input: CardNumberInput
     errors: [UnauthorizedError, ForbiddenError, NotFoundError]
@@ -2081,6 +2211,9 @@ operation UnpinCard {
 @tags(["Cards"])
 @fizzyIdempotent(natural: true)
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
+@fizzyDestructive(true)
+@fizzyOpenWorld(false)
+@fizzyUntrustedContent(true)
 operation MoveCard {
     input: MoveCardInput
     output: MoveCardOutput
@@ -2111,6 +2244,9 @@ structure MoveCardOutput {
 @tags(["Cards"])
 @fizzyIdempotent(natural: true)
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
+@fizzyDestructive(true)
+@fizzyOpenWorld(false)
+@fizzyUntrustedContent(false)
 operation DeleteCardImage {
     input: CardNumberInput
     errors: [UnauthorizedError, ForbiddenError, NotFoundError]
@@ -2121,6 +2257,9 @@ operation DeleteCardImage {
 @tags(["Cards"])
 @fizzyIdempotent(natural: true)
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
+@fizzyDestructive(false)
+@fizzyOpenWorld(false)
+@fizzyUntrustedContent(false)
 operation MarkCardRead {
     input: CardNumberInput
     errors: [UnauthorizedError, ForbiddenError, NotFoundError]
@@ -2132,6 +2271,9 @@ operation MarkCardRead {
 @tags(["Cards"])
 @fizzyIdempotent(natural: true)
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
+@fizzyDestructive(false)
+@fizzyOpenWorld(false)
+@fizzyUntrustedContent(false)
 operation MarkCardUnread {
     input: CardNumberInput
     errors: [UnauthorizedError, ForbiddenError, NotFoundError]
@@ -2140,6 +2282,9 @@ operation MarkCardUnread {
 @http(method: "POST", uri: "/{accountId}/cards/{cardNumber}/publish.json")
 @tags(["Cards"])
 @fizzyRetry(maxAttempts: 1)
+@fizzyDestructive(false)
+@fizzyOpenWorld(false)
+@fizzyUntrustedContent(false)
 operation PublishCard {
     input: CardNumberInput
     errors: [UnauthorizedError, ForbiddenError, NotFoundError]
@@ -2165,6 +2310,7 @@ structure CardNumberInput {
 @tags(["Comments"])
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
 @fizzyPagination(style: "link", pageParam: "page")
+@fizzyUntrustedContent(true)
 operation ListComments {
     input: ListCommentsInput
     output: ListCommentsOutput
@@ -2189,6 +2335,9 @@ structure ListCommentsOutput {
 @http(method: "POST", uri: "/{accountId}/cards/{cardNumber}/comments.json")
 @tags(["Comments"])
 @fizzyRetry(maxAttempts: 1)
+@fizzyDestructive(false)
+@fizzyOpenWorld(false)
+@fizzyUntrustedContent(true)
 operation CreateComment {
     input: CreateCommentInput
     output: CreateCommentOutput
@@ -2220,6 +2369,7 @@ structure CreateCommentOutput {
 @tags(["Comments"])
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
 @fizzyResourceRoute(kind: "Comment")
+@fizzyUntrustedContent(true)
 operation GetComment {
     input: GetCommentInput
     output: GetCommentOutput
@@ -2249,6 +2399,9 @@ structure GetCommentOutput {
 @tags(["Comments"])
 @fizzyIdempotent(natural: true)
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
+@fizzyDestructive(false)
+@fizzyOpenWorld(false)
+@fizzyUntrustedContent(true)
 operation UpdateComment {
     input: UpdateCommentInput
     output: UpdateCommentOutput
@@ -2282,6 +2435,9 @@ structure UpdateCommentOutput {
 @tags(["Comments"])
 @fizzyIdempotent(natural: true)
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
+@fizzyDestructive(true)
+@fizzyOpenWorld(false)
+@fizzyUntrustedContent(false)
 operation DeleteComment {
     input: DeleteCommentInput
     errors: [UnauthorizedError, ForbiddenError, NotFoundError]
@@ -2309,6 +2465,7 @@ structure DeleteCommentInput {
 @http(method: "GET", uri: "/{accountId}/cards/{cardNumber}/steps.json")
 @tags(["Steps"])
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
+@fizzyUntrustedContent(true)
 operation ListSteps {
     input: CardNumberInput
     output: ListStepsOutput
@@ -2323,6 +2480,9 @@ structure ListStepsOutput {
 @http(method: "POST", uri: "/{accountId}/cards/{cardNumber}/steps.json")
 @tags(["Steps"])
 @fizzyRetry(maxAttempts: 1)
+@fizzyDestructive(false)
+@fizzyOpenWorld(false)
+@fizzyUntrustedContent(false)
 operation CreateStep {
     input: CreateStepInput
     output: CreateStepOutput
@@ -2354,6 +2514,7 @@ structure CreateStepOutput {
 @tags(["Steps"])
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
 @fizzyResourceRoute(kind: "Step")
+@fizzyUntrustedContent(true)
 operation GetStep {
     input: GetStepInput
     output: GetStepOutput
@@ -2384,6 +2545,9 @@ structure GetStepOutput {
 @tags(["Steps"])
 @fizzyIdempotent(natural: true)
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
+@fizzyDestructive(false)
+@fizzyOpenWorld(false)
+@fizzyUntrustedContent(true)
 operation UpdateStep {
     input: UpdateStepInput
     output: UpdateStepOutput
@@ -2418,6 +2582,9 @@ structure UpdateStepOutput {
 @tags(["Steps"])
 @fizzyIdempotent(natural: true)
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
+@fizzyDestructive(true)
+@fizzyOpenWorld(false)
+@fizzyUntrustedContent(false)
 operation DeleteStep {
     input: DeleteStepInput
     errors: [UnauthorizedError, ForbiddenError, NotFoundError]
@@ -2447,6 +2614,7 @@ structure DeleteStepInput {
 @http(method: "GET", uri: "/{accountId}/cards/{cardNumber}/reactions.json")
 @tags(["Reactions"])
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
+@fizzyUntrustedContent(true)
 operation ListCardReactions {
     input: CardNumberInput
     output: ListCardReactionsOutput
@@ -2461,6 +2629,9 @@ structure ListCardReactionsOutput {
 @http(method: "POST", uri: "/{accountId}/cards/{cardNumber}/reactions.json")
 @tags(["Reactions"])
 @fizzyRetry(maxAttempts: 1)
+@fizzyDestructive(false)
+@fizzyOpenWorld(false)
+@fizzyUntrustedContent(false)
 operation CreateCardReaction {
     input: CreateCardReactionInput
     output: CreateCardReactionOutput
@@ -2490,6 +2661,9 @@ structure CreateCardReactionOutput {
 @tags(["Reactions"])
 @fizzyIdempotent(natural: true)
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
+@fizzyDestructive(true)
+@fizzyOpenWorld(false)
+@fizzyUntrustedContent(false)
 operation DeleteCardReaction {
     input: DeleteCardReactionInput
     errors: [UnauthorizedError, ForbiddenError, NotFoundError]
@@ -2515,6 +2689,7 @@ structure DeleteCardReactionInput {
 @http(method: "GET", uri: "/{accountId}/cards/{cardNumber}/comments/{commentId}/reactions.json")
 @tags(["Reactions"])
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
+@fizzyUntrustedContent(true)
 operation ListCommentReactions {
     input: ListCommentReactionsInput
     output: ListCommentReactionsOutput
@@ -2543,6 +2718,9 @@ structure ListCommentReactionsOutput {
 @http(method: "POST", uri: "/{accountId}/cards/{cardNumber}/comments/{commentId}/reactions.json")
 @tags(["Reactions"])
 @fizzyRetry(maxAttempts: 1)
+@fizzyDestructive(false)
+@fizzyOpenWorld(false)
+@fizzyUntrustedContent(false)
 operation CreateCommentReaction {
     input: CreateCommentReactionInput
     output: CreateCommentReactionOutput
@@ -2576,6 +2754,9 @@ structure CreateCommentReactionOutput {
 @tags(["Reactions"])
 @fizzyIdempotent(natural: true)
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
+@fizzyDestructive(true)
+@fizzyOpenWorld(false)
+@fizzyUntrustedContent(false)
 operation DeleteCommentReaction {
     input: DeleteCommentReactionInput
     errors: [UnauthorizedError, ForbiddenError, NotFoundError]
@@ -2609,6 +2790,7 @@ structure DeleteCommentReactionInput {
 @tags(["Notifications"])
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
 @fizzyPagination(style: "link", pageParam: "page")
+@fizzyUntrustedContent(true)
 operation ListNotifications {
     input: ListNotificationsInput
     output: ListNotificationsOutput
@@ -2630,6 +2812,9 @@ structure ListNotificationsOutput {
 @tags(["Notifications"])
 @fizzyIdempotent(natural: true)
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
+@fizzyDestructive(false)
+@fizzyOpenWorld(false)
+@fizzyUntrustedContent(false)
 operation ReadNotification {
     input: ReadNotificationInput
     errors: [UnauthorizedError, ForbiddenError, NotFoundError]
@@ -2650,6 +2835,9 @@ structure ReadNotificationInput {
 @tags(["Notifications"])
 @fizzyIdempotent(natural: true)
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
+@fizzyDestructive(false)
+@fizzyOpenWorld(false)
+@fizzyUntrustedContent(false)
 operation UnreadNotification {
     input: UnreadNotificationInput
     errors: [UnauthorizedError, ForbiddenError, NotFoundError]
@@ -2669,6 +2857,9 @@ structure UnreadNotificationInput {
 @http(method: "POST", uri: "/{accountId}/notifications/bulk_reading.json")
 @tags(["Notifications"])
 @fizzyRetry(maxAttempts: 1)
+@fizzyDestructive(false)
+@fizzyOpenWorld(false)
+@fizzyUntrustedContent(false)
 operation BulkReadNotifications {
     input: BulkReadNotificationsInput
     errors: [UnauthorizedError, ForbiddenError]
@@ -2691,6 +2882,7 @@ list NotificationIdList {
 @http(method: "GET", uri: "/{accountId}/notifications/tray.json")
 @tags(["Notifications"])
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
+@fizzyUntrustedContent(true)
 operation GetNotificationTray {
     input: GetNotificationTrayInput
     output: GetNotificationTrayOutput
@@ -2715,6 +2907,7 @@ structure GetNotificationTrayOutput {
 @http(method: "GET", uri: "/{accountId}/notifications/settings.json")
 @tags(["Notifications"])
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
+@fizzyUntrustedContent(false)
 operation GetNotificationSettings {
     input: GetNotificationSettingsInput
     output: GetNotificationSettingsOutput
@@ -2736,6 +2929,9 @@ structure GetNotificationSettingsOutput {
 @tags(["Notifications"])
 @fizzyIdempotent(natural: true)
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
+@fizzyDestructive(false)
+@fizzyOpenWorld(false)
+@fizzyUntrustedContent(false)
 operation UpdateNotificationSettings {
     input: UpdateNotificationSettingsInput
     errors: [UnauthorizedError, ForbiddenError, ValidationError]
@@ -2760,6 +2956,7 @@ structure UpdateNotificationSettingsInput {
 @tags(["Search"])
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
 @fizzyPagination(style: "link", pageParam: "page")
+@fizzyUntrustedContent(true)
 operation SearchCards {
     input: SearchCardsInput
     output: SearchCardsOutput
@@ -2790,6 +2987,7 @@ structure SearchCardsOutput {
 @tags(["Activities"])
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
 @fizzyPagination(style: "link", pageParam: "page")
+@fizzyUntrustedContent(true)
 operation ListActivities {
     input: ListActivitiesInput
     output: ListActivitiesOutput
@@ -2822,6 +3020,7 @@ structure ListActivitiesOutput {
 @tags(["Tags"])
 @fizzyPagination(style: "link", pageParam: "page")
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
+@fizzyUntrustedContent(true)
 operation ListTags {
     input: ListTagsInput
     output: ListTagsOutput
@@ -2848,6 +3047,7 @@ structure ListTagsOutput {
 @tags(["Users"])
 @fizzyPagination(style: "link", pageParam: "page")
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
+@fizzyUntrustedContent(true)
 operation ListUsers {
     input: ListUsersInput
     output: ListUsersOutput
@@ -2870,6 +3070,7 @@ structure ListUsersOutput {
 @tags(["Users"])
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
 @fizzyResourceRoute(kind: "User")
+@fizzyUntrustedContent(true)
 operation GetUser {
     input: GetUserInput
     output: GetUserOutput
@@ -2895,6 +3096,9 @@ structure GetUserOutput {
 @tags(["Users"])
 @fizzyIdempotent(natural: true)
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
+@fizzyDestructive(true)
+@fizzyOpenWorld(false)
+@fizzyUntrustedContent(true)
 operation UpdateUser {
     input: UpdateUserInput
     output: UpdateUserOutput
@@ -2927,6 +3131,9 @@ structure UpdateUserOutput {
 @tags(["Users"])
 @fizzyIdempotent(natural: true)
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
+@fizzyDestructive(true)
+@fizzyOpenWorld(false)
+@fizzyUntrustedContent(false)
 operation DeactivateUser {
     input: DeactivateUserInput
     errors: [UnauthorizedError, ForbiddenError, NotFoundError]
@@ -2935,6 +3142,9 @@ operation DeactivateUser {
 @http(method: "POST", uri: "/{accountId}/users/{userId}/email_addresses.json")
 @tags(["Users"])
 @fizzyRetry(maxAttempts: 1)
+@fizzyDestructive(false)
+@fizzyOpenWorld(true)
+@fizzyUntrustedContent(false)
 operation RequestEmailAddressChange {
     input: RequestEmailAddressChangeInput
     errors: [UnauthorizedError, ForbiddenError, NotFoundError, BadRequestError, ValidationError, RateLimitError]
@@ -2957,6 +3167,9 @@ structure RequestEmailAddressChangeInput {
 @http(method: "POST", uri: "/{accountId}/users/{userId}/email_addresses/{emailAddressToken}/confirmation.json")
 @tags(["Users"])
 @fizzyRetry(maxAttempts: 1)
+@fizzyDestructive(false)
+@fizzyOpenWorld(true)
+@fizzyUntrustedContent(false)
 operation ConfirmEmailAddressChange {
     input: ConfirmEmailAddressChangeInput
     errors: [NotFoundError, ValidationError, RateLimitError]
@@ -2979,6 +3192,9 @@ structure ConfirmEmailAddressChangeInput {
 @http(method: "POST", uri: "/{accountId}/users/{userId}/data_exports.json")
 @tags(["Users"])
 @fizzyRetry(maxAttempts: 1)
+@fizzyDestructive(false)
+@fizzyOpenWorld(false)
+@fizzyUntrustedContent(false)
 operation CreateUserDataExport {
     input: CreateUserDataExportInput
     output: CreateUserDataExportOutput
@@ -3005,6 +3221,7 @@ structure CreateUserDataExportOutput {
 @tags(["Users"])
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
 @fizzyResourceRoute(kind: "UserDataExport")
+@fizzyUntrustedContent(false)
 operation GetUserDataExport {
     input: GetUserDataExportInput
     output: GetUserDataExportOutput
@@ -3044,6 +3261,9 @@ structure DeactivateUserInput {
 @tags(["Users"])
 @fizzyIdempotent(natural: true)
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
+@fizzyDestructive(false)
+@fizzyOpenWorld(false)
+@fizzyUntrustedContent(false)
 operation UpdateUserRole {
     input: UpdateUserRoleInput
     errors: [UnauthorizedError, ForbiddenError, NotFoundError, ValidationError]
@@ -3068,6 +3288,9 @@ structure UpdateUserRoleInput {
 @tags(["Users"])
 @fizzyIdempotent(natural: true)
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
+@fizzyDestructive(true)
+@fizzyOpenWorld(false)
+@fizzyUntrustedContent(false)
 operation DeleteUserAvatar {
     input: DeleteUserAvatarInput
     errors: [UnauthorizedError, ForbiddenError, NotFoundError]
@@ -3086,6 +3309,9 @@ structure DeleteUserAvatarInput {
 @http(method: "POST", uri: "/{accountId}/users/{userId}/push_subscriptions.json")
 @tags(["Users"])
 @fizzyRetry(maxAttempts: 1)
+@fizzyDestructive(false)
+@fizzyOpenWorld(true)
+@fizzyUntrustedContent(false)
 operation CreatePushSubscription {
     input: CreatePushSubscriptionInput
     errors: [UnauthorizedError, ForbiddenError, NotFoundError, ValidationError]
@@ -3116,6 +3342,9 @@ structure CreatePushSubscriptionInput {
 @tags(["Users"])
 @fizzyIdempotent(natural: true)
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
+@fizzyDestructive(false)
+@fizzyOpenWorld(false)
+@fizzyUntrustedContent(false)
 operation DeletePushSubscription {
     input: DeletePushSubscriptionInput
     errors: [UnauthorizedError, ForbiddenError, NotFoundError]
@@ -3143,6 +3372,7 @@ structure DeletePushSubscriptionInput {
 @http(method: "GET", uri: "/{accountId}/my/pins.json")
 @tags(["Pins"])
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
+@fizzyUntrustedContent(true)
 operation ListPins {
     input: ListPinsInput
     output: ListPinsOutput
@@ -3167,6 +3397,9 @@ structure ListPinsOutput {
 @http(method: "POST", uri: "/{accountId}/rails/active_storage/direct_uploads")
 @tags(["Uploads"])
 @fizzyRetry(maxAttempts: 1)
+@fizzyDestructive(false)
+@fizzyOpenWorld(false)
+@fizzyUntrustedContent(false)
 operation CreateDirectUpload {
     input: CreateDirectUploadInput
     output: CreateDirectUploadOutput
@@ -3214,6 +3447,7 @@ structure CreateDirectUploadOutput {
 @tags(["Webhooks"])
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
 @fizzyPagination(style: "link", pageParam: "page")
+@fizzyUntrustedContent(true)
 operation ListWebhooks {
     input: ListWebhooksInput
     output: ListWebhooksOutput
@@ -3238,6 +3472,9 @@ structure ListWebhooksOutput {
 @http(method: "POST", uri: "/{accountId}/boards/{boardId}/webhooks.json")
 @tags(["Webhooks"])
 @fizzyRetry(maxAttempts: 1)
+@fizzyDestructive(false)
+@fizzyOpenWorld(true)
+@fizzyUntrustedContent(true)
 operation CreateWebhook {
     input: CreateWebhookInput
     output: CreateWebhookOutput
@@ -3273,6 +3510,7 @@ structure CreateWebhookOutput {
 @tags(["Webhooks"])
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
 @fizzyResourceRoute(kind: "Webhook")
+@fizzyUntrustedContent(true)
 operation GetWebhook {
     input: GetWebhookInput
     output: GetWebhookOutput
@@ -3303,6 +3541,9 @@ structure GetWebhookOutput {
 @tags(["Webhooks"])
 @fizzyIdempotent(natural: true)
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
+@fizzyDestructive(false)
+@fizzyOpenWorld(true)
+@fizzyUntrustedContent(true)
 operation UpdateWebhook {
     input: UpdateWebhookInput
     output: UpdateWebhookOutput
@@ -3338,6 +3579,9 @@ structure UpdateWebhookOutput {
 @tags(["Webhooks"])
 @fizzyIdempotent(natural: true)
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
+@fizzyDestructive(true)
+@fizzyOpenWorld(false)
+@fizzyUntrustedContent(false)
 operation DeleteWebhook {
     input: DeleteWebhookInput
     errors: [UnauthorizedError, ForbiddenError, NotFoundError]
@@ -3361,6 +3605,9 @@ structure DeleteWebhookInput {
 @tags(["Webhooks"])
 @fizzyIdempotent(natural: true)
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
+@fizzyDestructive(false)
+@fizzyOpenWorld(true)
+@fizzyUntrustedContent(true)
 operation ActivateWebhook {
     input: ActivateWebhookInput
     errors: [UnauthorizedError, ForbiddenError, NotFoundError]
@@ -3385,6 +3632,7 @@ structure ActivateWebhookInput {
 @tags(["Webhooks"])
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
 @fizzyPagination(style: "link", pageParam: "page")
+@fizzyUntrustedContent(true)
 operation ListWebhookDeliveries {
     input: ListWebhookDeliveriesInput
     output: ListWebhookDeliveriesOutput
@@ -3421,6 +3669,9 @@ structure ListWebhookDeliveriesOutput {
 @http(method: "POST", uri: "/session.json", code: 201)
 @tags(["Sessions"])
 @fizzyRetry(maxAttempts: 1)
+@fizzyDestructive(false)
+@fizzyOpenWorld(true)
+@fizzyUntrustedContent(false)
 operation CreateSession {
     input: CreateSessionInput
     output: CreateSessionOutput
@@ -3447,6 +3698,9 @@ structure CreateSessionOutput {
 @http(method: "POST", uri: "/session/magic_link.json")
 @tags(["Sessions"])
 @fizzyRetry(maxAttempts: 1)
+@fizzyDestructive(false)
+@fizzyOpenWorld(false)
+@fizzyUntrustedContent(false)
 operation RedeemMagicLink {
     input: RedeemMagicLinkInput
     output: RedeemMagicLinkOutput
@@ -3469,6 +3723,9 @@ structure RedeemMagicLinkOutput {
 @http(method: "DELETE", uri: "/session.json", code: 204)
 @tags(["Sessions"])
 @fizzyRetry(maxAttempts: 1)
+@fizzyDestructive(false)
+@fizzyOpenWorld(false)
+@fizzyUntrustedContent(false)
 operation DestroySession {
     errors: [UnauthorizedError]
 }
@@ -3476,6 +3733,9 @@ operation DestroySession {
 @http(method: "POST", uri: "/signup/completion.json", code: 201)
 @tags(["Sessions"])
 @fizzyRetry(maxAttempts: 1)
+@fizzyDestructive(false)
+@fizzyOpenWorld(false)
+@fizzyUntrustedContent(false)
 operation CompleteSignup {
     input: CompleteSignupInput
     errors: [UnauthorizedError, ValidationError]
@@ -3489,6 +3749,9 @@ structure CompleteSignupInput {
 @http(method: "POST", uri: "/users/joins.json", code: 204)
 @tags(["Sessions"])
 @fizzyRetry(maxAttempts: 1)
+@fizzyDestructive(true)
+@fizzyOpenWorld(false)
+@fizzyUntrustedContent(false)
 operation CompleteJoin {
     input: CompleteJoinInput
     errors: [UnauthorizedError, ValidationError]
@@ -3506,6 +3769,9 @@ structure CompleteJoinInput {
 @http(method: "POST", uri: "/{accountId}/devices")
 @tags(["Devices"])
 @fizzyRetry(maxAttempts: 1)
+@fizzyDestructive(false)
+@fizzyOpenWorld(true)
+@fizzyUntrustedContent(false)
 operation RegisterDevice {
     input: RegisterDeviceInput
     errors: [UnauthorizedError, ForbiddenError, ValidationError]
@@ -3531,6 +3797,9 @@ structure RegisterDeviceInput {
 @tags(["Devices"])
 @fizzyIdempotent(natural: true)
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
+@fizzyDestructive(false)
+@fizzyOpenWorld(false)
+@fizzyUntrustedContent(false)
 operation UnregisterDevice {
     input: UnregisterDeviceInput
     errors: [UnauthorizedError, ForbiddenError, NotFoundError]

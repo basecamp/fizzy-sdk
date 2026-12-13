@@ -14,7 +14,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Webhooks",
+      "destructive": false,
+      "open_world": true,
+      "untrusted_content": true
     },
     "AssignCard": {
       "retry": {
@@ -22,7 +26,11 @@
         "base_delay_ms": null,
         "backoff": null,
         "retry_on": null
-      }
+      },
+      "tag": "Cards",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": false
     },
     "BulkReadNotifications": {
       "retry": {
@@ -30,7 +38,11 @@
         "base_delay_ms": null,
         "backoff": null,
         "retry_on": null
-      }
+      },
+      "tag": "Notifications",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": false
     },
     "CloseCard": {
       "idempotent": true,
@@ -43,7 +55,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Cards",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": false
     },
     "CompleteJoin": {
       "retry": {
@@ -51,7 +67,11 @@
         "base_delay_ms": null,
         "backoff": null,
         "retry_on": null
-      }
+      },
+      "tag": "Sessions",
+      "destructive": true,
+      "open_world": false,
+      "untrusted_content": false
     },
     "CompleteSignup": {
       "retry": {
@@ -59,7 +79,11 @@
         "base_delay_ms": null,
         "backoff": null,
         "retry_on": null
-      }
+      },
+      "tag": "Sessions",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": false
     },
     "ConfirmEmailAddressChange": {
       "retry": {
@@ -67,7 +91,11 @@
         "base_delay_ms": null,
         "backoff": null,
         "retry_on": null
-      }
+      },
+      "tag": "Users",
+      "destructive": false,
+      "open_world": true,
+      "untrusted_content": false
     },
     "CreateAccessToken": {
       "retry": {
@@ -75,7 +103,11 @@
         "base_delay_ms": null,
         "backoff": null,
         "retry_on": null
-      }
+      },
+      "tag": "AccessTokens",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": false
     },
     "CreateAccountExport": {
       "retry": {
@@ -83,7 +115,11 @@
         "base_delay_ms": null,
         "backoff": null,
         "retry_on": null
-      }
+      },
+      "tag": "Account",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": false
     },
     "CreateBoard": {
       "retry": {
@@ -91,7 +127,11 @@
         "base_delay_ms": null,
         "backoff": null,
         "retry_on": null
-      }
+      },
+      "tag": "Boards",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": false
     },
     "CreateCard": {
       "retry": {
@@ -99,7 +139,11 @@
         "base_delay_ms": null,
         "backoff": null,
         "retry_on": null
-      }
+      },
+      "tag": "Cards",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": true
     },
     "CreateCardReaction": {
       "retry": {
@@ -107,7 +151,11 @@
         "base_delay_ms": null,
         "backoff": null,
         "retry_on": null
-      }
+      },
+      "tag": "Reactions",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": false
     },
     "CreateColumn": {
       "retry": {
@@ -115,7 +163,11 @@
         "base_delay_ms": null,
         "backoff": null,
         "retry_on": null
-      }
+      },
+      "tag": "Columns",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": false
     },
     "CreateComment": {
       "retry": {
@@ -123,7 +175,11 @@
         "base_delay_ms": null,
         "backoff": null,
         "retry_on": null
-      }
+      },
+      "tag": "Comments",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": true
     },
     "CreateCommentReaction": {
       "retry": {
@@ -131,7 +187,11 @@
         "base_delay_ms": null,
         "backoff": null,
         "retry_on": null
-      }
+      },
+      "tag": "Reactions",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": false
     },
     "CreateDirectUpload": {
       "retry": {
@@ -139,7 +199,11 @@
         "base_delay_ms": null,
         "backoff": null,
         "retry_on": null
-      }
+      },
+      "tag": "Uploads",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": false
     },
     "CreatePushSubscription": {
       "retry": {
@@ -147,7 +211,11 @@
         "base_delay_ms": null,
         "backoff": null,
         "retry_on": null
-      }
+      },
+      "tag": "Users",
+      "destructive": false,
+      "open_world": true,
+      "untrusted_content": false
     },
     "CreateSession": {
       "retry": {
@@ -155,7 +223,11 @@
         "base_delay_ms": null,
         "backoff": null,
         "retry_on": null
-      }
+      },
+      "tag": "Sessions",
+      "destructive": false,
+      "open_world": true,
+      "untrusted_content": false
     },
     "CreateStep": {
       "retry": {
@@ -163,7 +235,11 @@
         "base_delay_ms": null,
         "backoff": null,
         "retry_on": null
-      }
+      },
+      "tag": "Steps",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": false
     },
     "CreateUserDataExport": {
       "retry": {
@@ -171,7 +247,11 @@
         "base_delay_ms": null,
         "backoff": null,
         "retry_on": null
-      }
+      },
+      "tag": "Users",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": false
     },
     "CreateWebhook": {
       "retry": {
@@ -179,7 +259,11 @@
         "base_delay_ms": null,
         "backoff": null,
         "retry_on": null
-      }
+      },
+      "tag": "Webhooks",
+      "destructive": false,
+      "open_world": true,
+      "untrusted_content": true
     },
     "DeactivateUser": {
       "idempotent": true,
@@ -192,7 +276,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Users",
+      "destructive": true,
+      "open_world": false,
+      "untrusted_content": false
     },
     "DeleteAccessToken": {
       "idempotent": true,
@@ -205,7 +293,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "AccessTokens",
+      "destructive": true,
+      "open_world": false,
+      "untrusted_content": false
     },
     "DeleteBoard": {
       "idempotent": true,
@@ -218,7 +310,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Boards",
+      "destructive": true,
+      "open_world": false,
+      "untrusted_content": false
     },
     "DeleteCard": {
       "idempotent": true,
@@ -231,7 +327,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Cards",
+      "destructive": true,
+      "open_world": false,
+      "untrusted_content": false
     },
     "DeleteCardImage": {
       "idempotent": true,
@@ -244,7 +344,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Cards",
+      "destructive": true,
+      "open_world": false,
+      "untrusted_content": false
     },
     "DeleteCardReaction": {
       "idempotent": true,
@@ -257,7 +361,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Reactions",
+      "destructive": true,
+      "open_world": false,
+      "untrusted_content": false
     },
     "DeleteColumn": {
       "idempotent": true,
@@ -270,7 +378,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Columns",
+      "destructive": true,
+      "open_world": false,
+      "untrusted_content": false
     },
     "DeleteComment": {
       "idempotent": true,
@@ -283,7 +395,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Comments",
+      "destructive": true,
+      "open_world": false,
+      "untrusted_content": false
     },
     "DeleteCommentReaction": {
       "idempotent": true,
@@ -296,7 +412,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Reactions",
+      "destructive": true,
+      "open_world": false,
+      "untrusted_content": false
     },
     "DeletePushSubscription": {
       "idempotent": true,
@@ -309,7 +429,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Users",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": false
     },
     "DeleteStep": {
       "idempotent": true,
@@ -322,7 +446,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Steps",
+      "destructive": true,
+      "open_world": false,
+      "untrusted_content": false
     },
     "DeleteUserAvatar": {
       "idempotent": true,
@@ -335,7 +463,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Users",
+      "destructive": true,
+      "open_world": false,
+      "untrusted_content": false
     },
     "DeleteWebhook": {
       "idempotent": true,
@@ -348,7 +480,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Webhooks",
+      "destructive": true,
+      "open_world": false,
+      "untrusted_content": false
     },
     "DestroySession": {
       "idempotent": true,
@@ -357,7 +493,11 @@
         "base_delay_ms": null,
         "backoff": null,
         "retry_on": null
-      }
+      },
+      "tag": "Sessions",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": false
     },
     "GetAccountExport": {
       "readonly": true,
@@ -370,7 +510,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Account",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": false
     },
     "GetAccountSettings": {
       "readonly": true,
@@ -383,7 +527,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Account",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": true
     },
     "GetBoard": {
       "readonly": true,
@@ -396,7 +544,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Boards",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": true
     },
     "GetCard": {
       "readonly": true,
@@ -409,7 +561,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Cards",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": true
     },
     "GetColumn": {
       "readonly": true,
@@ -422,7 +578,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Columns",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": true
     },
     "GetComment": {
       "readonly": true,
@@ -435,7 +595,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Comments",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": true
     },
     "GetJoinCode": {
       "readonly": true,
@@ -448,7 +612,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Account",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": false
     },
     "GetMyIdentity": {
       "readonly": true,
@@ -461,7 +629,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Identity",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": true
     },
     "GetNotificationSettings": {
       "readonly": true,
@@ -474,7 +646,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Notifications",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": false
     },
     "GetNotificationTray": {
       "readonly": true,
@@ -487,7 +663,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Notifications",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": true
     },
     "GetStep": {
       "readonly": true,
@@ -500,7 +680,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Steps",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": true
     },
     "GetUser": {
       "readonly": true,
@@ -513,7 +697,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Users",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": true
     },
     "GetUserDataExport": {
       "readonly": true,
@@ -526,7 +714,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Users",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": false
     },
     "GetWebhook": {
       "readonly": true,
@@ -539,7 +731,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Webhooks",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": true
     },
     "GoldCard": {
       "idempotent": true,
@@ -552,7 +748,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Cards",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": false
     },
     "ListAccessTokens": {
       "readonly": true,
@@ -565,7 +765,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "AccessTokens",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": false
     },
     "ListActivities": {
       "readonly": true,
@@ -583,7 +787,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Activities",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": true
     },
     "ListBoardAccesses": {
       "readonly": true,
@@ -596,7 +804,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Boards",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": true
     },
     "ListBoards": {
       "readonly": true,
@@ -614,7 +826,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Boards",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": true
     },
     "ListCardReactions": {
       "readonly": true,
@@ -627,7 +843,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Reactions",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": true
     },
     "ListCards": {
       "readonly": true,
@@ -645,7 +865,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Cards",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": true
     },
     "ListClosedCards": {
       "readonly": true,
@@ -663,7 +887,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Boards",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": true
     },
     "ListColumnCards": {
       "readonly": true,
@@ -681,7 +909,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Cards",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": true
     },
     "ListColumns": {
       "readonly": true,
@@ -694,7 +926,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Columns",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": true
     },
     "ListCommentReactions": {
       "readonly": true,
@@ -707,7 +943,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Reactions",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": true
     },
     "ListComments": {
       "readonly": true,
@@ -725,7 +965,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Comments",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": true
     },
     "ListNotifications": {
       "readonly": true,
@@ -743,7 +987,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Notifications",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": true
     },
     "ListPins": {
       "readonly": true,
@@ -756,7 +1004,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Pins",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": true
     },
     "ListPostponedCards": {
       "readonly": true,
@@ -774,7 +1026,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Boards",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": true
     },
     "ListSteps": {
       "readonly": true,
@@ -787,7 +1043,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Steps",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": true
     },
     "ListStreamCards": {
       "readonly": true,
@@ -805,7 +1065,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Boards",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": true
     },
     "ListTags": {
       "readonly": true,
@@ -823,7 +1087,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Tags",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": true
     },
     "ListUsers": {
       "readonly": true,
@@ -841,7 +1109,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Users",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": true
     },
     "ListWebhookDeliveries": {
       "readonly": true,
@@ -859,7 +1131,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Webhooks",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": true
     },
     "ListWebhooks": {
       "readonly": true,
@@ -877,7 +1153,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Webhooks",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": true
     },
     "MarkCardRead": {
       "idempotent": true,
@@ -890,7 +1170,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Cards",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": false
     },
     "MarkCardUnread": {
       "idempotent": true,
@@ -903,7 +1187,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Cards",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": false
     },
     "MoveCard": {
       "idempotent": true,
@@ -916,7 +1204,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Cards",
+      "destructive": true,
+      "open_world": false,
+      "untrusted_content": true
     },
     "MoveColumnLeft": {
       "retry": {
@@ -924,7 +1216,11 @@
         "base_delay_ms": null,
         "backoff": null,
         "retry_on": null
-      }
+      },
+      "tag": "Columns",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": false
     },
     "MoveColumnRight": {
       "retry": {
@@ -932,7 +1228,11 @@
         "base_delay_ms": null,
         "backoff": null,
         "retry_on": null
-      }
+      },
+      "tag": "Columns",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": false
     },
     "PinCard": {
       "idempotent": true,
@@ -945,7 +1245,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Cards",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": false
     },
     "PostponeCard": {
       "retry": {
@@ -953,7 +1257,11 @@
         "base_delay_ms": null,
         "backoff": null,
         "retry_on": null
-      }
+      },
+      "tag": "Cards",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": false
     },
     "PublishBoard": {
       "idempotent": true,
@@ -966,7 +1274,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Boards",
+      "destructive": false,
+      "open_world": true,
+      "untrusted_content": true
     },
     "PublishCard": {
       "retry": {
@@ -974,7 +1286,11 @@
         "base_delay_ms": null,
         "backoff": null,
         "retry_on": null
-      }
+      },
+      "tag": "Cards",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": false
     },
     "ReadNotification": {
       "idempotent": true,
@@ -987,7 +1303,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Notifications",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": false
     },
     "RedeemMagicLink": {
       "retry": {
@@ -995,7 +1315,11 @@
         "base_delay_ms": null,
         "backoff": null,
         "retry_on": null
-      }
+      },
+      "tag": "Sessions",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": false
     },
     "RegisterDevice": {
       "retry": {
@@ -1003,7 +1327,11 @@
         "base_delay_ms": null,
         "backoff": null,
         "retry_on": null
-      }
+      },
+      "tag": "Devices",
+      "destructive": false,
+      "open_world": true,
+      "untrusted_content": false
     },
     "ReopenCard": {
       "idempotent": true,
@@ -1016,7 +1344,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Cards",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": false
     },
     "RequestEmailAddressChange": {
       "retry": {
@@ -1024,7 +1356,11 @@
         "base_delay_ms": null,
         "backoff": null,
         "retry_on": null
-      }
+      },
+      "tag": "Users",
+      "destructive": false,
+      "open_world": true,
+      "untrusted_content": false
     },
     "ResetJoinCode": {
       "retry": {
@@ -1032,7 +1368,11 @@
         "base_delay_ms": null,
         "backoff": null,
         "retry_on": null
-      }
+      },
+      "tag": "Account",
+      "destructive": true,
+      "open_world": false,
+      "untrusted_content": false
     },
     "SearchCards": {
       "readonly": true,
@@ -1050,7 +1390,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Search",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": true
     },
     "SelfAssignCard": {
       "retry": {
@@ -1058,7 +1402,11 @@
         "base_delay_ms": null,
         "backoff": null,
         "retry_on": null
-      }
+      },
+      "tag": "Cards",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": false
     },
     "TagCard": {
       "retry": {
@@ -1066,7 +1414,11 @@
         "base_delay_ms": null,
         "backoff": null,
         "retry_on": null
-      }
+      },
+      "tag": "Cards",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": false
     },
     "TriageCard": {
       "retry": {
@@ -1074,7 +1426,11 @@
         "base_delay_ms": null,
         "backoff": null,
         "retry_on": null
-      }
+      },
+      "tag": "Cards",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": false
     },
     "UnTriageCard": {
       "retry": {
@@ -1082,7 +1438,11 @@
         "base_delay_ms": null,
         "backoff": null,
         "retry_on": null
-      }
+      },
+      "tag": "Cards",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": false
     },
     "UngoldCard": {
       "idempotent": true,
@@ -1095,7 +1455,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Cards",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": false
     },
     "UnpinCard": {
       "retry": {
@@ -1103,7 +1467,11 @@
         "base_delay_ms": null,
         "backoff": null,
         "retry_on": null
-      }
+      },
+      "tag": "Cards",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": false
     },
     "UnpublishBoard": {
       "idempotent": true,
@@ -1116,7 +1484,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Boards",
+      "destructive": true,
+      "open_world": false,
+      "untrusted_content": false
     },
     "UnreadNotification": {
       "idempotent": true,
@@ -1129,7 +1501,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Notifications",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": false
     },
     "UnregisterDevice": {
       "idempotent": true,
@@ -1142,7 +1518,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Devices",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": false
     },
     "UnwatchCard": {
       "idempotent": true,
@@ -1155,7 +1535,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Cards",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": false
     },
     "UpdateAccountEntropy": {
       "idempotent": true,
@@ -1168,7 +1552,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Account",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": true
     },
     "UpdateAccountSettings": {
       "idempotent": true,
@@ -1181,7 +1569,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Account",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": false
     },
     "UpdateBoard": {
       "idempotent": true,
@@ -1194,7 +1586,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Boards",
+      "destructive": true,
+      "open_world": false,
+      "untrusted_content": true
     },
     "UpdateBoardEntropy": {
       "idempotent": true,
@@ -1207,7 +1603,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Boards",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": true
     },
     "UpdateBoardInvolvement": {
       "idempotent": true,
@@ -1220,7 +1620,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Boards",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": false
     },
     "UpdateCard": {
       "idempotent": true,
@@ -1233,7 +1637,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Cards",
+      "destructive": true,
+      "open_world": false,
+      "untrusted_content": true
     },
     "UpdateColumn": {
       "idempotent": true,
@@ -1246,7 +1654,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Columns",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": true
     },
     "UpdateComment": {
       "idempotent": true,
@@ -1259,7 +1671,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Comments",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": true
     },
     "UpdateJoinCode": {
       "idempotent": true,
@@ -1272,7 +1688,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Account",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": false
     },
     "UpdateMyTimezone": {
       "idempotent": true,
@@ -1285,7 +1705,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Identity",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": false
     },
     "UpdateNotificationSettings": {
       "idempotent": true,
@@ -1298,7 +1722,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Notifications",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": false
     },
     "UpdateStep": {
       "idempotent": true,
@@ -1311,7 +1739,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Steps",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": true
     },
     "UpdateUser": {
       "idempotent": true,
@@ -1324,7 +1756,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Users",
+      "destructive": true,
+      "open_world": false,
+      "untrusted_content": true
     },
     "UpdateUserRole": {
       "idempotent": true,
@@ -1337,7 +1773,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Users",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": false
     },
     "UpdateWebhook": {
       "idempotent": true,
@@ -1350,7 +1790,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Webhooks",
+      "destructive": false,
+      "open_world": true,
+      "untrusted_content": true
     },
     "WatchCard": {
       "idempotent": true,
@@ -1363,7 +1807,11 @@
           500,
           503
         ]
-      }
+      },
+      "tag": "Cards",
+      "destructive": false,
+      "open_world": false,
+      "untrusted_content": false
     }
   },
   "redaction": {
