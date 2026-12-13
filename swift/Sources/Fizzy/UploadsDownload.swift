@@ -2,6 +2,7 @@ import Foundation
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
+import CoreFoundation
 
 // The two-hop download (README "Downloads"): a hand-written composite, the
 // SDK's one sanctioned download, ported from Go's UploadsService.Download

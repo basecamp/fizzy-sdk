@@ -143,6 +143,14 @@ export async function sendDownloadHop(request: ExecutorRequest, stack: DownloadH
     try {
       const built = new Request(request.url, { method: "GET", headers, redirect: "manual", signal: controller.signal });
       response = await stack.transport(built);
+      if (response.redirected) {
+        // A `fetch` of the app's that rebuilt the request without its
+        // redirect mode: its answer may be the sign-in page, not the file.
+        void response.body?.cancel().catch(() => {});
+        throw new FizzyError("usage", "The client's fetch followed the download's redirect; its answer is not read as the file", {
+          hint: 'A download needs a fetch that keeps the request\'s redirect: "manual"',
+        });
+      }
     } catch (error) {
       clearTimeout(timer);
       detach();

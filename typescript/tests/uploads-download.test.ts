@@ -343,6 +343,18 @@ describe("uploads.download", () => {
     expect(api.seen).toHaveLength(1);
   });
 
+  it("refuses the answer of a fetch option that followed hop 1's redirect itself", async () => {
+    const api = await serve(redirectTo("/session/new"), file200("<h1>Sign in</h1>", "text/html"));
+    const following: typeof fetch = (input) => {
+      const request = input as Request;
+      return fetch(request.url, { headers: request.headers });
+    };
+    const error = await failure(uploads(api, { fetch: following }).download(BLOB_PATH));
+    expect(error).toMatchObject({ code: "usage", retryable: false });
+    expect(rendered(error)).not.toContain("session");
+    expect(api.seen).toHaveLength(2);
+  });
+
   it("ends hop 1's timeout once a 2xx's headers have come, and holds an error's body to it", async () => {
     let api = await serve((_req, res) => {
       res.writeHead(200, { "Content-Type": "text/plain" });

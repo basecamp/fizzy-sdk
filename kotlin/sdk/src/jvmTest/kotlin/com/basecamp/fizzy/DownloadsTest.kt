@@ -2,11 +2,13 @@ package com.basecamp.fizzy
 
 import com.basecamp.fizzy.auth.CookieAuth
 import com.basecamp.fizzy.generated.uploads
+import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.MockRequestHandleScope
 import io.ktor.client.engine.mock.respond
 import io.ktor.client.request.HttpRequestData
 import io.ktor.client.request.HttpResponseData
+import io.ktor.client.plugins.api.createClientPlugin
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
@@ -15,10 +17,12 @@ import io.ktor.utils.io.writeFully
 import io.ktor.utils.io.writer
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.GlobalScope
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
 import java.io.IOException
 import java.util.Collections
 import kotlin.test.Test
@@ -433,6 +437,29 @@ class DownloadsTest {
             assertEquals(thrown.hint, e.hint)
             assertRendersNoTarget(e)
         }
+    }
+
+    /** A body that cannot be set up is never the caller's to close: the download lets the response go. */
+    @Test
+    @OptIn(DelicateCoroutinesApi::class)
+    fun aBodyThatCannotBeSetUpReleasesTheResponse() = runBlocking {
+        val stream = GlobalScope.writer {
+            channel.writeFully("file data".encodeToByteArray())
+            awaitCancellation()
+        }
+        val failing = createClientPlugin("Failing") {
+            transformResponseBody { _, _, _ -> throw IllegalStateException("the plugin's own") }
+        }
+        val http = HttpClient(MockEngine { _ -> respond(stream.channel, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/pdf")) }) { install(failing) }
+        val client = FizzyClient {
+            baseUrl = base
+            accessToken("t")
+            httpClient = http
+        }
+        val e = assertFailsWith<IllegalStateException> { client.forAccount("999").uploads.download(path) }
+        assertEquals("the plugin's own", e.message)
+        // Ktor lets an unread body go once the response is released.
+        withTimeout(5.seconds) { stream.job.join() }
     }
 
     /** A download's path is a signed blob id and a file name: its request renders the origin alone. */

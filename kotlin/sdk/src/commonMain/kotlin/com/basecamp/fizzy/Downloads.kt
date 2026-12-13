@@ -302,7 +302,15 @@ private suspend fun resultOf(
     stall: StallBound?,
     onClose: () -> Unit,
 ): DownloadResult {
-    val body = DownloadBody(response.bodyAsChannel(), held, onClose, stall)
+    val channel = try {
+        response.bodyAsChannel()
+    } catch (e: Throwable) {
+        // The caller gets no body to close.
+        held.close()
+        onClose()
+        throw e
+    }
+    val body = DownloadBody(channel, held, onClose, stall)
     return DownloadResult(
         body = body,
         contentType = response.headers[HttpHeaders.ContentType] ?: "",
