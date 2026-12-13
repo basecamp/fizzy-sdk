@@ -202,6 +202,23 @@ func TestEffectTraitsMatchThePackageDoc(t *testing.T) {
 	}
 }
 
+// TestReadsLeaveIdempotentToReadOnly holds the Idempotent doc: the field is
+// the model's @idempotent trait, which reads don't carry.
+func TestReadsLeaveIdempotentToReadOnly(t *testing.T) {
+	c, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	op, ok := c.Operation("GetCard")
+	if !ok || !op.ReadOnly || op.Idempotent {
+		t.Errorf("GetCard: readonly/idempotent = %v/%v, want true/false", op.ReadOnly, op.Idempotent)
+	}
+	op, ok = c.Operation("DeleteCard")
+	if !ok || op.ReadOnly || !op.Idempotent {
+		t.Errorf("DeleteCard: readonly/idempotent = %v/%v, want false/true", op.ReadOnly, op.Idempotent)
+	}
+}
+
 // TestParseRejectsUnknownFields checks the loader fails loudly on a field the
 // types do not model, rather than dropping it.
 func TestParseRejectsUnknownFields(t *testing.T) {

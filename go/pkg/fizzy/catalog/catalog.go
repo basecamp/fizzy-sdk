@@ -94,8 +94,11 @@ type Operation struct {
 	Doc string `json:"doc,omitempty"`
 	// ReadOnly reports that the operation does not mutate server state.
 	ReadOnly bool `json:"readonly"`
-	// Idempotent reports that repeating the operation has the same effect as
-	// performing it once.
+	// Idempotent is the model's @idempotent trait: a write that has the same
+	// effect repeated as performed once. Reads carry ReadOnly instead and
+	// leave it false, as basecamp-sdk's catalog does; a read is trivially
+	// idempotent, so a consumer computing MCP's idempotentHint, which applies
+	// only when readOnlyHint is false, needs nothing more.
 	Idempotent bool `json:"idempotent"`
 	// Destructive reports whether the operation can remove a record, an
 	// attachment or someone's access with no way back (@fizzyDestructive).
