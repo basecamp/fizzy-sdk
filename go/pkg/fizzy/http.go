@@ -185,6 +185,25 @@ func isProjectedRequest(ctx context.Context) bool {
 	return v
 }
 
+type downloadHopKey struct{}
+
+// markDownloadHop marks ctx as a download's hop 1 (sendDownloadHop).
+func markDownloadHop(ctx context.Context) context.Context {
+	return context.WithValue(ctx, downloadHopKey{}, true)
+}
+
+func isDownloadHop(ctx context.Context) bool {
+	marked, _ := ctx.Value(downloadHopKey{}).(bool)
+	return marked
+}
+
+// keepingCancellation is ctx, also cancelled when from is, with from's cause.
+func keepingCancellation(ctx, from context.Context) context.Context {
+	merged, cancel := context.WithCancelCause(ctx)
+	context.AfterFunc(from, func() { cancel(context.Cause(from)) })
+	return merged
+}
+
 // loggingTransport wraps an http.RoundTripper to log requests and responses,
 // and calls observability hooks for all HTTP requests (including generated client).
 type loggingTransport struct {
@@ -209,6 +228,13 @@ func (t *loggingTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 		// A hook may hand back a context of its own; the redirect net/http derives
 		// from this request must still carry the mark.
 		hookCtx = markProjectedRequest(hookCtx)
+	}
+	if isDownloadHop(req.Context()) {
+		// A download's hop 1 is bounded by its own context alone (its client
+		// has no Timeout), so a hook's detached context must not lift its
+		// timeout or the caller's cancel. That context always ends, when the
+		// hop's body is closed at the latest.
+		hookCtx = keepingCancellation(hookCtx, req.Context())
 	}
 	startTime := time.Now()
 

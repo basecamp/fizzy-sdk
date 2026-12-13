@@ -6,7 +6,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo, Socket } from "node:net";
 import { gzipSync } from "node:zlib";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createFizzyClient, type FizzyClientOptions } from "../src/client.js";
 import { CookieAuth } from "../src/auth/cookie-auth.js";
 import { FizzyError } from "../src/errors.js";
@@ -235,6 +235,31 @@ describe("uploads.download", () => {
       expect(rendered(error), location).not.toContain("storage.example");
       expect(rendered(error), location).not.toContain("%zz");
     }
+  });
+
+  it("holds a typed error the client's fetch throws on hop 1 to the status rule a returned answer follows", async () => {
+    const api = await serve();
+    for (const [httpStatus, calls, retryable] of [
+      [500, 1, false],
+      [501, 1, true],
+    ] as const) {
+      let sent = 0;
+      const throwing: typeof fetch = async () => {
+        sent++;
+        throw new FizzyError("api_error", "boom", { httpStatus, retryable: true });
+      };
+      const error = await failure(uploads(api, { fetch: throwing }).download(BLOB_PATH));
+      expect(error).toMatchObject({ code: "api_error", httpStatus, retryable });
+      expect(sent, String(httpStatus)).toBe(calls);
+    }
+    // A status the policy names is still resent.
+    let sent = 0;
+    const busy: typeof fetch = async () => {
+      sent++;
+      throw new FizzyError("api_error", "busy", { httpStatus: 503, retryable: true });
+    };
+    expect(await failure(uploads(api, { fetch: busy }).download(BLOB_PATH))).toMatchObject({ httpStatus: 503 });
+    expect(sent).toBeGreaterThan(1);
   });
 
   it("resends hop 1 on 429, 502, 503 and 504 under the client's retry settings, never on 500", async () => {
@@ -488,6 +513,62 @@ describe("uploads.download", () => {
     expect(silentError.message).toContain("waiting for the storage service to answer");
     expect(rendered(silentError)).not.toContain(SECRET);
     expect(silent.seen).toHaveLength(1);
+  });
+
+  it("bounds a stalled hop-2 read on a replaced global fetch whose stream ignores the abort", async () => {
+    const stall = 100;
+    const storage = "https://storage.example.test";
+    const api = await serve(redirectTo(`${storage}/k?X-Amz-Signature=${SECRET}`));
+    const original = globalThis.fetch;
+    const spy = vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (!url.startsWith(`${storage}/`)) return original(input, init);
+      // A synthetic stream: part of the file, then nothing, deaf to the fetch's signal.
+      const body = new ReadableStream<Uint8Array>({
+        start: (controller) => controller.enqueue(new TextEncoder().encode("partial")),
+      });
+      return Promise.resolve(new Response(body, { status: 200 }));
+    });
+    try {
+      const result = await uploads(api, {}, { stallTimeoutMs: stall }).download(BLOB_PATH);
+      const reader = result.body.getReader();
+      expect(new TextDecoder().decode((await reader.read()).value)).toBe("partial");
+      const error = await failure(reader.read());
+      expect(error).toMatchObject({ code: "network", retryable: true });
+      expect(error.message).toContain("reading the file from the storage service");
+      expect(rendered(error)).not.toContain(SECRET);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("ends a read of hop 1's direct 2xx on the caller's cancel, under a fetch whose stream ignores the abort", async () => {
+    const api = await serve();
+    const deaf: typeof fetch = async () =>
+      new Response(new ReadableStream<Uint8Array>({ start: (c) => c.enqueue(new TextEncoder().encode("partial")) }), { status: 200 });
+    const controller = new AbortController();
+    const result = await uploads(api, { fetch: deaf }).download(BLOB_PATH, { signal: controller.signal });
+    const reader = result.body.getReader();
+    await reader.read();
+    const reason = new Error("caller cancelled");
+    setTimeout(() => controller.abort(reason), 20);
+    await expect(reader.read()).rejects.toBe(reason);
+  });
+
+  it("maps a failed read of hop 1's direct 2xx to a network error naming the origin alone", async () => {
+    const api = await serve();
+    const failing: typeof fetch = async (input) => {
+      const url = (input as Request).url;
+      const body = new ReadableStream<Uint8Array>({
+        pull: (controller) => controller.error(new Error(`reset reading ${url}?sig=${SECRET}`)),
+      });
+      return new Response(body, { status: 200 });
+    };
+    const result = await uploads(api, { fetch: failing }).download(BLOB_PATH);
+    const error = await failure(new Response(result.body).text());
+    expect(error).toMatchObject({ code: "network", retryable: true });
+    expect(rendered(error)).not.toContain(SECRET);
+    expect(rendered(error)).not.toContain("active_storage");
   });
 
   it("rejects a read with the caller's reason when cancelled mid-body", async () => {

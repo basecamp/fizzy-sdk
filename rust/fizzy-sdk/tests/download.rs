@@ -1024,3 +1024,43 @@ async fn a_failure_body_that_stalls_is_bounded_by_the_client_timeout() {
     assert!(waited < Duration::from_secs(5), "{waited:?}");
     assert_eq!(count.load(Ordering::SeqCst), 1);
 }
+
+/// A transport of the caller's that throws the SDK's own api error at one status, marked
+/// retryable, counting its calls.
+struct ThrowsStatus {
+    status: u16,
+    calls: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl HttpClient for ThrowsStatus {
+    async fn send(&self, _request: Request<Bytes>) -> Result<Response<Body>, Error> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Err(Error::new(ErrorCode::ApiError, "boom")
+            .with_status(self.status)
+            .retryable())
+    }
+}
+
+/// A typed error the caller's transport throws on hop 1 follows the status rule a returned
+/// answer does: resent only at a status the policy names, and a 500 never resent nor
+/// offered as retryable.
+#[tokio::test]
+async fn a_typed_status_error_from_the_transport_follows_hop_1s_status_rule() {
+    let server = MockServer::start().await;
+    for (status, calls, retryable) in [(500, 1, false), (501, 1, true), (503, 3, true)] {
+        let sent = Arc::new(AtomicUsize::new(0));
+        let transport = ThrowsStatus {
+            status,
+            calls: sent.clone(),
+        };
+        let error = fails(
+            builder(&server).max_attempts(3).http_client(transport),
+            BLOB,
+        )
+        .await;
+        assert_eq!(error.http_status(), Some(status));
+        assert_eq!(error.is_retryable(), retryable, "{status}");
+        assert_eq!(sent.load(Ordering::SeqCst), calls, "{status}");
+    }
+}

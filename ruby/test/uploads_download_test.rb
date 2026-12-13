@@ -617,6 +617,27 @@ class UploadsDownloadTest < Minitest::Test
     assert_equal "redirect 302 on the signed download hop is not followed", error.message
   end
 
+  # A typed error an app adapter raises on hop 1 follows the status rule a
+  # returned answer does: a 500 is neither resent nor offered as retryable.
+  def test_a_typed_status_error_from_the_adapter_follows_hop_1s_status_rule
+    [ [ 500, false ], [ 501, true ] ].each do |status, retryable|
+      calls = 0
+      stubs = Faraday::Adapter::Test::Stubs.new do |stub|
+        stub.get("/f/a.pdf") do
+          calls += 1
+          raise Fizzy::APIError.new("boom", http_status: status, retryable: true)
+        end
+      end
+      config = Fizzy::Config.new(base_url: "https://fizzy.example", max_retries: 3, base_delay: 0.0, max_jitter: 0.0)
+      downloads = Fizzy::Client.new(config: config, token_provider: Fizzy::StaticTokenProvider.new("t"),
+        faraday: ->(f) { f.adapter :test, stubs }).uploads
+      error = assert_raises(Fizzy::APIError) { downloads.download("/f/a.pdf") }
+      assert_equal status, error.http_status
+      assert_equal retryable, error.retryable?, status
+      assert_equal 1, calls, "#{status} is not resent"
+    end
+  end
+
   def test_filename
     downloads = client("https://fizzy.example").uploads
     {

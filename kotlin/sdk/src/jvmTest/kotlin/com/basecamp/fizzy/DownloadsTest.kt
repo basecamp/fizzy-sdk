@@ -8,17 +8,20 @@ import io.ktor.client.engine.mock.MockRequestHandleScope
 import io.ktor.client.engine.mock.respond
 import io.ktor.client.request.HttpRequestData
 import io.ktor.client.request.HttpResponseData
+import io.ktor.client.plugins.api.Send
 import io.ktor.client.plugins.api.createClientPlugin
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
+import io.ktor.utils.io.ByteChannel
 import io.ktor.utils.io.ByteReadChannel
 import io.ktor.utils.io.writeFully
 import io.ktor.utils.io.writer
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.GlobalScope
-import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
@@ -439,18 +442,39 @@ class DownloadsTest {
         }
     }
 
-    /** A body that cannot be set up is never the caller's to close: the download lets the response go. */
+    /**
+     * A typed error the engine or a plugin throws on hop 1 follows the status
+     * rule a returned answer does: resent only at a status the policy names,
+     * and a 500 neither resent nor offered as retryable.
+     */
     @Test
-    @OptIn(DelicateCoroutinesApi::class)
-    fun aBodyThatCannotBeSetUpReleasesTheResponse() = runBlocking {
-        val stream = GlobalScope.writer {
-            channel.writeFully("file data".encodeToByteArray())
-            awaitCancellation()
+    fun aTypedStatusErrorFollowsHop1sStatusRule() = runTest {
+        for ((status, calls, retryable) in listOf(Triple(500, 1, false), Triple(501, 1, true), Triple(503, 3, true))) {
+            val wire = Wire { _, _ -> throw FizzyException.Api("boom", status, retryable = true) }
+            val e = assertFailsWith<FizzyException> { client(wire, maxRetries = 3).forAccount("999").uploads.download(path) }
+            assertEquals(status, e.httpStatus)
+            assertEquals(retryable, e.retryable, "$status")
+            assertEquals(calls, wire.requests.size, "$status")
         }
+    }
+
+    /**
+     * A body that cannot be set up is never the caller's to close: the download
+     * lets the response go, ending the coroutine that holds it open. Ktor
+     * cancels the failed body itself, so the holder is what shows it.
+     */
+    @Test
+    fun aBodyThatCannotBeSetUpReleasesTheResponse() = runBlocking {
+        val stream = ByteChannel()
+        stream.writeFully("file data".encodeToByteArray())
+        stream.flush()
+        var holder: Job? = null
         val failing = createClientPlugin("Failing") {
+            // The send runs on the coroutine that holds the response open.
+            on(Send) { request -> holder = currentCoroutineContext()[Job]; proceed(request) }
             transformResponseBody { _, _, _ -> throw IllegalStateException("the plugin's own") }
         }
-        val http = HttpClient(MockEngine { _ -> respond(stream.channel, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/pdf")) }) { install(failing) }
+        val http = HttpClient(MockEngine { _ -> respond(stream, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/pdf")) }) { install(failing) }
         val client = FizzyClient {
             baseUrl = base
             accessToken("t")
@@ -458,8 +482,7 @@ class DownloadsTest {
         }
         val e = assertFailsWith<IllegalStateException> { client.forAccount("999").uploads.download(path) }
         assertEquals("the plugin's own", e.message)
-        // Ktor lets an unread body go once the response is released.
-        withTimeout(5.seconds) { stream.job.join() }
+        withTimeout(5.seconds) { holder!!.join() }
     }
 
     /** A download's path is a signed blob id and a file name: its request renders the origin alone. */

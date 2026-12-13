@@ -262,7 +262,7 @@ var errDownloadHopTimeout = errors.New("fizzy: the download request timed out")
 // as it takes. Its failure is a network error that renders no URL.
 func (c *Client) sendDownloadHop(req *http.Request) (*http.Response, error) {
 	// The transport's hooks and log see the URL projected to its origin.
-	ctx, cancel := context.WithCancelCause(markProjectedRequest(req.Context()))
+	ctx, cancel := context.WithCancelCause(markDownloadHop(markProjectedRequest(req.Context())))
 	timer := time.AfterFunc(c.httpOpts.Timeout, func() { cancel(errDownloadHopTimeout) })
 	release := func() {
 		timer.Stop()

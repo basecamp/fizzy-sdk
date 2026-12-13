@@ -7,6 +7,7 @@
 import { Errors, FizzyError, errorFromResponse } from "../errors.js";
 import type { FizzyHooks, RequestInfo, RequestResult } from "../hooks.js";
 import type { ExecutorRequest, RetryPolicy } from "../executor.js";
+import { readUnlessAborted } from "../md5.js";
 import { DEFAULT_RETRY_CONFIG, calculateBackoffDelay, downloadRetryAfterMs, sleepUnlessAborted, type RetryConfig } from "../retry.js";
 
 /** The operation an executor and the hooks are told hop 1 is. No spec operation has the name. */
@@ -158,10 +159,16 @@ export async function sendDownloadHop(request: ExecutorRequest, stack: DownloadH
         callHook(() => hooks?.onRequestEnd?.(info, hookResult(startTime, 0, signal.reason)));
         throw signal.reason;
       }
-      if (error instanceof FizzyError && !error.retryable) {
-        // The SDK's own refusal, or a transport's, is final.
-        callHook(() => hooks?.onRequestEnd?.(info, hookResult(startTime, 0, error)));
-        throw error;
+      if (
+        error instanceof FizzyError &&
+        (!error.retryable || (error.httpStatus !== undefined && !policy.retryOn.includes(error.httpStatus)))
+      ) {
+        // The SDK's own refusal, or a transport's, is final; so is a typed
+        // error at a status the policy doesn't resend (a 500 among them), as
+        // a returned answer at that status is.
+        const final = neverResent500(error);
+        callHook(() => hooks?.onRequestEnd?.(info, hookResult(startTime, 0, final)));
+        throw final;
       }
       const failure = interrupted(error);
       callHook(() => hooks?.onRequestEnd?.(info, hookResult(startTime, 0, failure)));
@@ -203,17 +210,33 @@ export async function downloadStatusError(response: Response, signal: AbortSigna
   const mapped = await errorFromResponse(response, response.headers.get("X-Request-Id") ?? undefined);
   // The body's read swallows its own interruption: a cancel during it is the caller's.
   if (signal?.aborted) throw signal.reason;
-  if (mapped.httpStatus !== 500 || !mapped.retryable) return mapped;
-  return new FizzyError(mapped.code, mapped.message, {
-    httpStatus: mapped.httpStatus,
+  return neverResent500(mapped);
+}
+
+/**
+ * A hop-1 error as the caller gets it: a 500, whether a status mapped it or
+ * the client's fetch threw it, is not retryable, since hop 1 never resends one.
+ */
+export function neverResent500(error: FizzyError): FizzyError {
+  if (error.httpStatus !== 500 || !error.retryable) return error;
+  return new FizzyError(error.code, error.message, {
+    httpStatus: error.httpStatus,
     retryable: false,
-    ...(mapped.hint !== undefined ? { hint: mapped.hint } : {}),
-    ...(mapped.requestId !== undefined ? { requestId: mapped.requestId } : {}),
+    ...(error.hint !== undefined ? { hint: error.hint } : {}),
+    ...(error.requestId !== undefined ? { requestId: error.requestId } : {}),
   });
 }
 
-/** `source` as it reads, calling `done` once when it ends, fails or is cancelled. */
-export function endingWith(source: ReadableStream<Uint8Array> | null, done: () => void): ReadableStream<Uint8Array> {
+/**
+ * `source` as it reads, calling `done` once when it ends, fails or is
+ * cancelled. A read's failure reaches the caller as `failed` maps it.
+ */
+export function endingWith(
+  source: ReadableStream<Uint8Array> | null,
+  done: () => void,
+  failed: (error: unknown) => unknown,
+  signal: AbortSignal | undefined,
+): ReadableStream<Uint8Array> {
   if (!source) {
     done();
     return emptyBody();
@@ -224,10 +247,12 @@ export function endingWith(source: ReadableStream<Uint8Array> | null, done: () =
       async pull(controller) {
         let chunk: Awaited<ReturnType<typeof reader.read>>;
         try {
-          chunk = await reader.read();
+          // Raced against the caller's signal: a stream that ignores its
+          // fetch's abort (a client fetch's own) still ends on a cancel.
+          chunk = await readUnlessAborted(reader, signal);
         } catch (error) {
           done();
-          controller.error(error);
+          controller.error(failed(error));
           return;
         }
         if (chunk.done) {

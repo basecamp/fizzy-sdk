@@ -715,6 +715,23 @@ final class ScriptedDownloadTransport: Transport, @unchecked Sendable {
     }
 }
 
+/// A transport of the app's own that throws one error on every request.
+final class ThrowingDownloadTransport: Transport, @unchecked Sendable {
+    private let error: any Error
+    private let lock = NSLock()
+    private var _calls = 0
+    var calls: Int { lock.withLock { _calls } }
+
+    init(_ error: any Error) { self.error = error }
+
+    func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+        lock.withLock { _calls += 1 }
+        throw error
+    }
+
+    var storageTransport: any Transport { StorageTransport.shared }
+}
+
 @Suite("Uploads: the download over transports that answer their own way", .serialized)
 struct DownloadTransportTests {
     static let base = "https://fizzy.example.test"
@@ -740,6 +757,24 @@ struct DownloadTransportTests {
             #endif
             guard count > 0 else { return }
             offset += count
+        }
+    }
+
+    @Test("a typed error a transport throws on hop 1 follows the status rule a returned answer does")
+    func aTypedStatusErrorFollowsHop1sStatusRule() async throws {
+        for (status, retryable, resent) in [(500, false, false), (501, true, false), (503, true, true)] {
+            let transport = ThrowingDownloadTransport(
+                FizzyError.api(message: "boom", httpStatus: status, hint: nil, requestId: nil, retryable: true))
+            let error = await DownloadTests.failure {
+                _ = try await Self.client(transport).uploads.download(DownloadTests.blobPath)
+            }
+            guard let fizzy = error as? FizzyError, case .api = fizzy else {
+                Issue.record("\(status): \(String(describing: error))")
+                continue
+            }
+            #expect(fizzy.httpStatusCode == status)
+            #expect(fizzy.isRetryable == retryable, "\(status)")
+            #expect(resent ? transport.calls > 1 : transport.calls == 1, "\(status): \(transport.calls) calls")
         }
     }
 

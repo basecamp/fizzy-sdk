@@ -1134,7 +1134,7 @@ internal class FizzyHttpClient(
                 val error = failure!!
                 ended(0, error)
                 val resendable = error.retryable && (error.httpStatus == null || error.httpStatus in policy.retryOn)
-                if (!resendable || attempt >= maxAttempts) throw error
+                if (!resendable || attempt >= maxAttempts) throw error.neverResent500()
                 val delayMs = (error as? FizzyException.RateLimit)?.retryAfterSeconds?.takeIf { it >= 0 }?.let { it * 1000L }
                     ?: calculateBackoffDelay(policy.baseDelayMs, attempt, policy.backoff)
                 hooks.safeOnRetry(info, attempt + 1, error, delayMs)

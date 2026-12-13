@@ -164,7 +164,8 @@ fn hop1_failed(error: &Error, origin: &str) -> Error {
         Some(status) => rebuilt.with_status(status),
         None => rebuilt,
     };
-    if error.is_retryable() {
+    // Hop 1 never resends a 500, so a transport's typed 500 is not offered as retryable either.
+    if error.is_retryable() && error.http_status() != Some(500) {
         rebuilt.retryable()
     } else {
         rebuilt
@@ -376,7 +377,12 @@ async fn hop1(client: &Client, operation: &Operation, target: &Url) -> Result<An
         let sent = hop1_send(http.as_ref(), request, deadline, &origin).await;
         let (error, wait) = match sent {
             Err(error) => {
-                let retryable = error.is_retryable();
+                // A typed error carrying a status is resent only at a status the policy
+                // resends, as a returned answer is.
+                let retryable = error.is_retryable()
+                    && error
+                        .http_status()
+                        .is_none_or(|status| policy.retry_on.contains(&status));
                 end.end(&RequestResult::failed(
                     None,
                     end.elapsed(),

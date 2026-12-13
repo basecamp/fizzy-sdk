@@ -285,15 +285,22 @@ suspend fun UploadsService.download(url: String): DownloadResult {
             } finally {
                 held.close()
             }
-            // A 500 is not resent here, so it is not offered as retryable either.
-            throw if (status == 500 && error.retryable) {
-                FizzyException.Api(error.message ?: "Internal Server Error", 500, error.hint, retryable = false, requestId = error.requestId)
-            } else {
-                error
-            }
+            throw error.neverResent500()
         }
     }
 }
+
+/**
+ * A hop-1 error as the caller gets it: a 500, whether a status mapped it or an
+ * engine or plugin of the app's threw it, is not retryable, since hop 1 never
+ * resends one.
+ */
+internal fun FizzyException.neverResent500(): FizzyException =
+    if (httpStatus == 500 && retryable) {
+        FizzyException.Api(message ?: "Internal Server Error", 500, hint, retryable = false, requestId = requestId)
+    } else {
+        this
+    }
 
 private suspend fun resultOf(
     response: HttpResponse,

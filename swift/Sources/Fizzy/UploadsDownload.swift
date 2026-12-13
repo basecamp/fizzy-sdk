@@ -268,10 +268,17 @@ extension UploadsService {
         let mapped = FizzyError.fromHTTPResponse(
             status: status, data: data, headers: response.allHeaderFields as? [String: String] ?? [:],
             requestId: response.value(forHTTPHeaderField: "X-Request-Id"))
-        if case .api(let message, 500?, let hint, let requestId, _) = mapped {
+        return downloadNeverResent500(mapped)
+    }
+
+    /// A hop-1 error as the caller gets it: an api 500, whether a status
+    /// mapped it or a transport of the app's threw it, is not retryable,
+    /// since hop 1 never resends one.
+    static func downloadNeverResent500(_ error: FizzyError) -> FizzyError {
+        if case .api(let message, 500?, let hint, let requestId, _) = error {
             return .api(message: message, httpStatus: 500, hint: hint, requestId: requestId, retryable: false)
         }
-        return mapped
+        return error
     }
 
     /// Hop 1's redirect target, resolved against the URL it answered, or why
@@ -558,9 +565,13 @@ extension HTTPClient {
                 if Self.isCancellation(error) || Task.isCancelled { throw CancellationError() }
                 if let fizzyError = error as? FizzyError {
                     // The transport's own verdict: resent only when it says
-                    // a resend can help.
-                    let projected = Self.downloadProjected(fizzyError)
-                    guard fizzyError.isRetryable, attempt < maxAttempts else { throw projected }
+                    // a resend can help, and, for one carrying a status,
+                    // only at a status the policy resends (never 500), as a
+                    // returned answer is.
+                    let projected = UploadsService.downloadNeverResent500(Self.downloadProjected(fizzyError))
+                    let resendable = projected.isRetryable
+                        && (fizzyError.httpStatusCode.map { policy.retryOn.contains($0) && $0 != 500 } ?? true)
+                    guard resendable, attempt < maxAttempts else { throw projected }
                     failure = projected
                 } else {
                     let projected = Self.downloadNetworkError(error, origin: display)

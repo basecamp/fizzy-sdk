@@ -1019,6 +1019,8 @@ module Fizzy
       elsif error.is_a?(Faraday::Error) && !(error.is_a?(Faraday::ClientError) || error.is_a?(Faraday::ServerError))
         network_error("Connection failed", "#{what} failed in transit")
       else
+        # Hop 1 never resends a 500, so an adapter's typed 500 is not offered as retryable either.
+        error.instance_variable_set(:@retryable, false) if error.is_a?(Fizzy::Error) && error.http_status == 500
         error
       end
     end

@@ -575,3 +575,52 @@ func TestDownloadFilename(t *testing.T) {
 		}
 	}
 }
+
+// detachingHooks hands back a context of its own from OnRequestStart.
+type detachingHooks struct{ NoopHooks }
+
+func (detachingHooks) OnRequestStart(context.Context, RequestInfo) context.Context {
+	return context.Background()
+}
+
+func TestDownloadHop1KeepsItsTimeoutUnderAHookContext(t *testing.T) {
+	// A hook that answers a detached context lifts neither hop 1's timeout nor
+	// the caller's cancel.
+	release := make(chan struct{})
+	// Deferred, so it runs before the servers' cleanups wait on their handlers.
+	defer close(release)
+	api := newDLServer(t, func(_ http.ResponseWriter, r *http.Request) { wait(r, release) })
+	account := dlAccount(api, WithTimeout(100*time.Millisecond), WithMaxRetries(1), WithHooks(detachingHooks{}))
+	done := make(chan error, 1)
+	go func() {
+		_, err := account.Uploads().Download(context.Background(), blobPath)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		var e *Error
+		if !errors.As(err, &e) || e.Code != CodeNetwork || !e.Retryable {
+			t.Fatalf("timeout: err = %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("hop 1 outlived its timeout under a hook's detached context")
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	api = newDLServer(t, func(_ http.ResponseWriter, r *http.Request) { wait(r, release) })
+	account = dlAccount(api, WithTimeout(time.Minute), WithMaxRetries(1), WithHooks(detachingHooks{}))
+	go func() {
+		_, err := account.Uploads().Download(ctx, blobPath)
+		done <- err
+	}()
+	time.Sleep(50 * time.Millisecond)
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancel: err = %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("hop 1 outlived the caller's cancel under a hook's detached context")
+	}
+}

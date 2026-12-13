@@ -22,6 +22,7 @@
  */
 
 import { Errors, FizzyError } from "../errors.js";
+import { readUnlessAborted } from "../md5.js";
 import type { FizzyHooks, RequestInfo } from "../hooks.js";
 import { mapExecutorError, type ExecutorRequest, type RequestExecutor } from "../executor.js";
 import {
@@ -142,7 +143,17 @@ export async function download(
     if (status >= 200 && status < 300) {
       release();
       return {
-        body: endingWith(response.body, detach),
+        // A read's failure is the SDK's network error naming the origin
+        // alone (the transport's own can quote the URL), or the caller's
+        // cancellation as itself.
+        body: endingWith(response.body, detach, (error) =>
+          signal?.aborted
+            ? signal.reason
+            : error instanceof FizzyError
+              ? error
+              : Errors.network(`The download from ${apiOrigin} failed in transit`, withheldCause(error)),
+          signal,
+        ),
         contentType: response.headers.get("Content-Type") ?? "",
         contentLength: contentLengthOf(response),
         filename,
@@ -443,7 +454,9 @@ function watchedBody(
         watchdog.readStarted();
         let chunk: Awaited<ReturnType<typeof reader.read>>;
         try {
-          chunk = await reader.read();
+          // Raced against the watchdog's signal: a stream that ignores its
+          // fetch's abort (a replaced fetch's own) still ends on a stall or a cancel.
+          chunk = await readUnlessAborted(reader, watchdog.signal);
         } catch (error) {
           watchdog.stop();
           controller.error(signal?.aborted ? signal.reason : downloadNetworkError(watchdog, error, origin));
