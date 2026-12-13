@@ -6,7 +6,7 @@ you upgrade, not after.
 
 ---
 
-# Unreleased
+# v0.5.0
 
 ## Every SDK: a redirect answering a write is never followed
 
