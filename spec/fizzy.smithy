@@ -3096,7 +3096,7 @@ structure GetUserOutput {
 @tags(["Users"])
 @fizzyIdempotent(natural: true)
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
-@fizzyDestructive(false)
+@fizzyDestructive(true)
 @fizzyOpenWorld(false)
 @fizzyUntrustedContent(true)
 operation UpdateUser {

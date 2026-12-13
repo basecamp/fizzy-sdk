@@ -1758,7 +1758,7 @@
         ]
       },
       "tag": "Users",
-      "destructive": false,
+      "destructive": true,
       "open_world": false,
       "untrusted_content": true
     },

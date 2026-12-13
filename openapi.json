@@ -12283,7 +12283,7 @@
                         }
                     }
                 },
-                "x-fizzy-destructive": false,
+                "x-fizzy-destructive": true,
                 "x-fizzy-idempotent": {
                     "natural": true
                 },

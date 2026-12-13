@@ -191,7 +191,8 @@ enum wireFormat {
 /// Whether a write can remove a record, an attachment or someone's access,
 /// or what Fizzy keeps for a person who loses access, where no call puts it
 /// back: deleting a board, card, column, comment, step, reaction, webhook or
-/// image; replacing a card's image (the old one is purged); revoking an access
+/// image; replacing a card's image or a user's avatar (the old one is purged:
+/// UpdateUser's endpoint takes an avatar its input doesn't model yet); revoking an access
 /// token; deactivating a user; removing people from a board or moving a card
 /// to a board they can't see (Fizzy deletes their mentions, notifications,
 /// watches, pins and assignments there, and granting access again restores
@@ -226,7 +227,11 @@ boolean fizzyDestructive
 /// later travels it. Once a board is published or a webhook is active, an
 /// ordinary card or comment write on that board reaches the outside too; it
 /// is not open-world, because the publication or webhook it rides was the
-/// open-world act, and a consumer gating that act has gated the way out.
+/// open-world act, and a consumer gating that act has gated the way out. That
+/// holds for creating or publishing a card on a published board, and moving a
+/// card to one, too: what a published board shows is the board's publication.
+/// Changing who may join the account (the join code) governs membership, not
+/// where account data goes, and is not open-world either.
 /// Marking every write that can emit an event would mark nearly every write,
 /// and the trait would tell a consumer nothing. Notifying the account's own
 /// members (a comment, an assignment, a mention) stays inside the account, and

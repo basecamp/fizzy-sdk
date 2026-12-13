@@ -4745,7 +4745,7 @@
       "path": "/{accountId}/users/{userId}",
       "readonly": false,
       "idempotent": true,
-      "destructive": false,
+      "destructive": true,
       "openWorld": false,
       "untrustedContent": true,
       "retry": {
