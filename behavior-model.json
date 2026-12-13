@@ -69,7 +69,7 @@
         "retry_on": null
       },
       "tag": "Sessions",
-      "destructive": false,
+      "destructive": true,
       "open_world": false,
       "untrusted_content": false
     },
@@ -179,7 +179,7 @@
       "tag": "Comments",
       "destructive": false,
       "open_world": false,
-      "untrusted_content": false
+      "untrusted_content": true
     },
     "CreateCommentReaction": {
       "retry": {
@@ -1675,7 +1675,7 @@
       "tag": "Comments",
       "destructive": false,
       "open_world": false,
-      "untrusted_content": false
+      "untrusted_content": true
     },
     "UpdateJoinCode": {
       "idempotent": true,

@@ -185,7 +185,7 @@
       "path": "/users/joins.json",
       "readonly": false,
       "idempotent": false,
-      "destructive": false,
+      "destructive": true,
       "openWorld": false,
       "untrustedContent": false,
       "retry": {
@@ -533,7 +533,7 @@
       "idempotent": false,
       "destructive": false,
       "openWorld": false,
-      "untrustedContent": false,
+      "untrustedContent": true,
       "retry": {
         "max": 1
       },
@@ -4489,7 +4489,7 @@
       "idempotent": true,
       "destructive": false,
       "openWorld": false,
-      "untrustedContent": false,
+      "untrustedContent": true,
       "retry": {
         "max": 3,
         "base_delay_ms": 1000,

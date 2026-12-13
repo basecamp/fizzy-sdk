@@ -2337,7 +2337,7 @@ structure ListCommentsOutput {
 @fizzyRetry(maxAttempts: 1)
 @fizzyDestructive(false)
 @fizzyOpenWorld(false)
-@fizzyUntrustedContent(false)
+@fizzyUntrustedContent(true)
 operation CreateComment {
     input: CreateCommentInput
     output: CreateCommentOutput
@@ -2401,7 +2401,7 @@ structure GetCommentOutput {
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
 @fizzyDestructive(false)
 @fizzyOpenWorld(false)
-@fizzyUntrustedContent(false)
+@fizzyUntrustedContent(true)
 operation UpdateComment {
     input: UpdateCommentInput
     output: UpdateCommentOutput
@@ -3749,7 +3749,7 @@ structure CompleteSignupInput {
 @http(method: "POST", uri: "/users/joins.json", code: 204)
 @tags(["Sessions"])
 @fizzyRetry(maxAttempts: 1)
-@fizzyDestructive(false)
+@fizzyDestructive(true)
 @fizzyOpenWorld(false)
 @fizzyUntrustedContent(false)
 operation CompleteJoin {

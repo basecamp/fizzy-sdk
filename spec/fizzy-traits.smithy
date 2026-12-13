@@ -192,7 +192,8 @@ enum wireFormat {
 /// or what Fizzy keeps for a person who loses access, where no call puts it
 /// back: deleting a board, card, column, comment, step, reaction, webhook or
 /// image; replacing a card's image or a user's avatar (the old one is purged:
-/// UpdateUser's endpoint takes an avatar its input doesn't model yet); revoking an access
+/// the UpdateUser and CompleteJoin endpoints take an avatar their inputs don't
+/// model yet); revoking an access
 /// token; deactivating a user; removing people from a board or moving a card
 /// to a board they can't see (Fizzy deletes their mentions, notifications,
 /// watches, pins and assignments there, and granting access again restores
@@ -258,7 +259,9 @@ boolean fizzyOpenWorld
 ///
 /// The caller's own profile (their name and avatar, even when an admin set
 /// them) counts as the caller's: a write that echoes it as `creator` or
-/// `reacter` beside what they just wrote stays `false`.
+/// `reacter` beside what they just wrote stays `false`. Rich text the
+/// caller wrote is not wholly theirs once rendered: a mention renders the
+/// mentioned person's name, so creating or editing a comment is `true`.
 ///
 /// `false` for responses that carry no body, or only what the caller just
 /// wrote and their own credentials, exports, settings and uploads. A write

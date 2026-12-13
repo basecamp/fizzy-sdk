@@ -893,7 +893,7 @@
                         }
                     }
                 },
-                "x-fizzy-destructive": false,
+                "x-fizzy-destructive": true,
                 "x-fizzy-open-world": false,
                 "x-fizzy-retry": {
                     "maxAttempts": 1
@@ -6559,7 +6559,7 @@
                 "x-fizzy-retry": {
                     "maxAttempts": 1
                 },
-                "x-fizzy-untrusted-content": false
+                "x-fizzy-untrusted-content": true
             }
         },
         "/{accountId}/cards/{cardNumber}/comments/{commentId}": {
@@ -6952,7 +6952,7 @@
                         503
                     ]
                 },
-                "x-fizzy-untrusted-content": false
+                "x-fizzy-untrusted-content": true
             }
         },
         "/{accountId}/cards/{cardNumber}/comments/{commentId}/reactions.json": {
