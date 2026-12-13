@@ -39,6 +39,9 @@ jobs:
       - name: Validate spec
         run: cd spec && smithy validate
 
+      - name: Test the effect-trait validators
+        run: make behavior-traits-test
+
       - name: Build OpenAPI
         run: make smithy-build
 

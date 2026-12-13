@@ -3,4 +3,5 @@ go 1.26.12
 use (
 	./conformance/runner/go
 	./go
+	./scripts/gen-catalog
 )

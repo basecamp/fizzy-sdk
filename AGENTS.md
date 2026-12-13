@@ -25,7 +25,15 @@ Never edit `openapi.json` by hand; it is generated from Smithy and the drift che
 
 ```
 spec/fizzy.smithy -> openapi.json -> behavior-model.json -> per-language generators
+                                                         -> go/pkg/fizzy/catalog/catalog.json
 ```
+
+Every operation declares its effects in Smithy: `@fizzyDestructive` and `@fizzyOpenWorld`
+on every write, `@fizzyUntrustedContent` on every operation (`spec/fizzy-traits.smithy`
+says what each means). `smithy validate` refuses an operation missing one, and
+`make behavior-traits-test` proves the validators fire. `make smithy-build` carries them
+into `behavior-model.json` and the embedded Go catalog; `make catalog-check` fails on a
+stale catalog.
 
 ## Development Workflow
 

@@ -19,9 +19,24 @@ if [ ! -f "$AST" ]; then
   exit 1
 fi
 
+# Effect and provenance declarations (spec/fizzy-traits.smithy). The Smithy
+# validators already refuse a model without them; this refuses too, so a
+# validator edited away cannot quietly turn a missing declaration into false
+# here. A read is never destructive or open-world, and says so without the
+# trait. Ported from hey-sdk scripts/generate-behavior-model.
 generate() {
   local dest="$1"
-  jq '{
+  jq 'def declared($op; $trait):
+    .value.traits["fizzy.traits#" + $trait] as $v
+    | if $v == null then error("\($op) does not declare @\($trait); see spec/fizzy-traits.smithy") else $v end;
+  def one_tag($op):
+    (.value.traits["smithy.api#tags"] // []) as $t
+    | if ($t | length) == 1 and ($t[0] | test("\\S")) then $t[0]
+      else error("\($op) must carry exactly one non-blank @tags entry, got \($t)") end;
+  def write_effect($trait):
+    if .value.traits["smithy.api#readonly"] != null then false
+    else declared(.key | split("#")[1]; $trait) end;
+  {
     "$schema": "https://fizzy.do/schemas/behavior-model.json",
     "version": "1.0.0",
     "generated": true,
@@ -30,7 +45,7 @@ generate() {
         select(.value.type == "operation") |
         {
           key: (.key | split("#")[1]),
-          value: {
+          value: ({
             readonly: (if .value.traits["smithy.api#readonly"] != null then true else null end),
             idempotent: (
               if .value.traits["smithy.api#idempotent"] != null then true
@@ -57,6 +72,12 @@ generate() {
               else null end
             )
           } | with_entries(select(.value != null))
+          ) + {
+            tag: one_tag(.key | split("#")[1]),
+            destructive: write_effect("fizzyDestructive"),
+            open_world: write_effect("fizzyOpenWorld"),
+            untrusted_content: declared(.key | split("#")[1]; "fizzyUntrustedContent")
+          }
         }
       ] | from_entries
     ),
