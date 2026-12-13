@@ -192,8 +192,8 @@ enum wireFormat {
 /// or what Fizzy keeps for a person who loses access, where no call puts it
 /// back: deleting a board, card, column, comment, step, reaction, webhook or
 /// image; replacing a card's image or a user's avatar (the old one is purged:
-/// the UpdateUser and CompleteJoin endpoints take an avatar their inputs don't
-/// model yet); revoking an access
+/// UpdateUser's `avatar`, and the avatar CompleteJoin's endpoint takes though
+/// its input doesn't model it yet); revoking an access
 /// token; deactivating a user; removing people from a board or moving a card
 /// to a board they can't see (Fizzy deletes their mentions, notifications,
 /// watches, pins and assignments there, and granting access again restores
