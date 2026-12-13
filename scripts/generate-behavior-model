@@ -45,7 +45,7 @@ generate() {
         select(.value.type == "operation") |
         {
           key: (.key | split("#")[1]),
-          value: ({
+          value: (({
             readonly: (if .value.traits["smithy.api#readonly"] != null then true else null end),
             idempotent: (
               if .value.traits["smithy.api#idempotent"] != null then true
@@ -77,7 +77,7 @@ generate() {
             destructive: write_effect("fizzyDestructive"),
             open_world: write_effect("fizzyOpenWorld"),
             untrusted_content: declared(.key | split("#")[1]; "fizzyUntrustedContent")
-          }
+          })
         }
       ] | from_entries
     ),

@@ -244,7 +244,7 @@ func TestBuildRejectsNonGeneratedVerb(t *testing.T) {
 func TestBuildExcludesStructuralPathKeys(t *testing.T) {
 	oa := doc(t)
 	item := oa.Paths["/{accountId}/things.json"]
-	item["parameters"] = json.RawMessage(`[{"name":"accountId","in":"path"}]`)
+	item["parameters"] = json.RawMessage(`[]`)
 	item["summary"] = json.RawMessage(`"Things path"`)
 	item["description"] = json.RawMessage(`"Everything things"`)
 	item["servers"] = json.RawMessage(`[{"url":"https://example.com"}]`)
@@ -255,6 +255,22 @@ func TestBuildExcludesStructuralPathKeys(t *testing.T) {
 	}
 	if len(cat.Operations) != 2 {
 		t.Errorf("got %d operations, want 2 (structural keys must not become operations)", len(cat.Operations))
+	}
+}
+
+// TestBuildRefusesPathItemParametersAndRefs: the catalog resolves neither, so
+// a path item carrying either would emit operations missing a parameter or
+// drop them.
+func TestBuildRefusesPathItemParametersAndRefs(t *testing.T) {
+	for key, val := range map[string]string{
+		"parameters": `[{"name":"accountId","in":"path","required":true,"schema":{"type":"string"}}]`,
+		"$ref":       `"#/components/pathItems/Things"`,
+	} {
+		oa := doc(t)
+		oa.Paths["/{accountId}/things.json"][key] = json.RawMessage(val)
+		if _, err := Build(oa, fixtureModel(), testVerbs()); err == nil || !strings.Contains(err.Error(), "not supported") {
+			t.Errorf("path-item %s: expected a refusal, got %v", key, err)
+		}
 	}
 }
 

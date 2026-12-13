@@ -353,6 +353,14 @@ func Build(oa *openapiDoc, bm *behaviorModel, verbs map[string]bool) (*Catalog, 
 
 	for path, item := range oa.Paths {
 		for key, raw := range item {
+			// Path-item parameters would bind every operation under the path,
+			// and a path-item $ref would hold the operations elsewhere: the
+			// catalog resolves neither, so it refuses them rather than emit an
+			// operation missing a parameter or skip the operations outright.
+			// Fizzy's export carries neither.
+			if (key == "parameters" || key == "$ref") && string(raw) != "[]" && string(raw) != "null" {
+				return nil, fmt.Errorf("path %s: path-item %q is not supported (put parameters on each operation in the SDK export)", path, key)
+			}
 			// Walk the path item by exclusion: skip its structural members and
 			// extensions; everything else is an operation slot.
 			if isStructuralPathKey(key) {

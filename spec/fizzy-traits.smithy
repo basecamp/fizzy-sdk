@@ -202,7 +202,9 @@ enum wireFormat {
 ///
 /// A state change with an inverse operation is not destructive (close/reopen,
 /// postpone, triage/untriage, gild/ungild, pin/unpin, watch/unwatch, the
-/// assignment and tag toggles), and neither is editing text in place, signing
+/// assignment and tag toggles), and neither is editing text in place (even
+/// when the edit drops an embedded file, which Fizzy then purges: the file is
+/// part of the text being rewritten, as the old wording is), signing
 /// out, or removing a device or push registration the client makes again.
 /// `true` when any documented path of the operation destroys, even if another
 /// path does not: MCP's destructiveHint means "may".
@@ -253,6 +255,10 @@ boolean fizzyOpenWorld
 /// It describes the response Fizzy sends, not the one the spec models: an
 /// operation modeled without output whose controller renders a record
 /// (activating a webhook returns the webhook) is judged by that record.
+///
+/// The caller's own profile (their name and avatar, even when an admin set
+/// them) counts as the caller's: a write that echoes it as `creator` or
+/// `reacter` beside what they just wrote stays `false`.
 ///
 /// `false` for responses that carry no body, or only what the caller just
 /// wrote and their own credentials, exports, settings and uploads. A write
