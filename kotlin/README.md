@@ -6,7 +6,7 @@ covers what is particular to Kotlin.
 ## Uploads
 
 `uploads.upload` uploads a file in one call and returns an `UploadedFile`: its
-`signedId` sets a card's image, and `richTextTag()` (or `richTextTag(caption)`)
+`signedId` sets a card's image or a user's avatar (`UpdateUserBody(avatar = …)`), and `richTextTag()` (or `richTextTag(caption)`)
 is the `<action-text-attachment>` tag to put in a description or comment body.
 
 ```kotlin

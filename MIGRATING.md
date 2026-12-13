@@ -75,6 +75,17 @@ member, don't parse a printed value.
   `String`). Build them with `.into()` from a `String` or `&str` and read them with
   `.expose()`.
 
+## UpdateUser: `name` is optional, beside the new `avatar`
+
+`UpdateUser` now carries `avatar`, the signed id of an upload (`uploads.upload`'s
+`signedId`), so `name` is no longer required: an avatar-only update must not send a name,
+since Fizzy answers 422 to a blank one. Send at least one of them; Fizzy answers 400 to
+neither.
+
+- **Rust:** `UpdateUserRequestContent::name` is `Option<String>` (was `String`). Wrap the
+  value: `name: Some(name)`.
+- Go, TypeScript, Ruby, Swift and Kotlin callers that pass a name compile unchanged.
+
 ---
 
 # v0.4.0

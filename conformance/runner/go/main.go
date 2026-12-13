@@ -1080,6 +1080,7 @@ var typedRequestBodies = map[string]func() any{
 	"CreateWebhook":         func() any { return new(generated.CreateWebhookRequest) },
 	"UpdateBoard":           func() any { return new(generated.UpdateBoardRequest) },
 	"UpdateStep":            func() any { return new(generated.UpdateStepRequest) },
+	"UpdateUser":            func() any { return new(generated.UpdateUserRequest) },
 	"UpdateWebhook":         func() any { return new(generated.UpdateWebhookRequest) },
 }
 
@@ -1148,6 +1149,13 @@ var typedReads = map[string]func(ctx context.Context, account *fizzy.AccountClie
 			return nil, nil, err
 		}
 		return account.Boards().Update(ctx, paramStr(p["boardId"]), req.(*generated.UpdateBoardRequest))
+	},
+	"UpdateUser": func(ctx context.Context, account *fizzy.AccountClient, p map[string]any, body map[string]any) (any, *fizzy.Response, error) {
+		req, err := typedBody(body, new(generated.UpdateUserRequest))
+		if err != nil {
+			return nil, nil, err
+		}
+		return account.Users().Update(ctx, paramStr(p["userId"]), req.(*generated.UpdateUserRequest))
 	},
 }
 

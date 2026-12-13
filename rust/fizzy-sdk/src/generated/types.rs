@@ -2142,11 +2142,11 @@ pub type UpdateStepResponseContent = Step;
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct UpdateUserRequestContent {
     /// `name`.
-    #[serde(
-        default,
-        deserialize_with = "crate::types::null_as_default::deserialize"
-    )]
-    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// `avatar`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<String>,
 }
 
 /// `UpdateUserResponseContent`, as the model names it.

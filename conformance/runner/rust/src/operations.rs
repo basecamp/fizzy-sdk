@@ -9,6 +9,7 @@ use std::time::Duration;
 use fizzy_sdk::http::Method;
 use fizzy_sdk::models::{
     CreateBoardRequestContent, CreateDirectUploadRequestContent, UpdateBoardRequestContent,
+    UpdateUserRequestContent,
 };
 use fizzy_sdk::routes::{Pagination, Route};
 use fizzy_sdk::uploads::{UploadOptions, UploadSource};
@@ -117,7 +118,7 @@ fn page_read_route(case: &TestCase) -> Option<&'static Route> {
 /// method in [`typed_read`]. A `responseBody` case naming any other is refused at
 /// validation, by name: the raw verbs answer the wire body, which would pass a case the
 /// SDK's decoder fails.
-const TYPED_READS: [&str; 8] = [
+const TYPED_READS: [&str; 9] = [
     "CreateDirectUpload",
     "GetAccountExport",
     "GetCard",
@@ -126,6 +127,7 @@ const TYPED_READS: [&str; 8] = [
     "GetUser",
     "PublishBoard",
     "UpdateBoard",
+    "UpdateUser",
 ];
 
 /// A case must agree with the generated route it names: same method, same path template
@@ -640,6 +642,10 @@ async fn typed_read(client: &Client, case: &TestCase) -> Result<Outcome, Error> 
                 Some(board) => serde_json::to_value(board),
                 None => return Ok(Outcome::Absent),
             }
+        }
+        "UpdateUser" => {
+            let body: UpdateUserRequestContent = typed_body(case)?;
+            serde_json::to_value(account.users().update(&param("userId")?, &body).await?)
         }
         other => return Err(Error::usage(format!("no typed dispatch for {other}"))),
     };

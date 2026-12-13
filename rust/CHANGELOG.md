@@ -31,6 +31,9 @@ what a Rust consumer needs to know before upgrading.
   `redirected-read-whole` (a read's long-lived 302 is never kept as an empty 200). An app
   executor that follows a write's redirect, stores a 5xx over a good copy, drops its copy on a
   5xx, re-encodes what it stores, or stores a redirect as an empty 200 now fails the suite.
+- **Breaking:** `UpdateUserRequestContent::name` is `Option<String>` (was `String`), beside the
+  new `avatar: Option<String>`, the signed id of an upload. An avatar-only update sends no name;
+  Fizzy answers 422 to a blank one.
 
 ## 0.4.1
 
