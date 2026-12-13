@@ -2486,7 +2486,7 @@
                         }
                     }
                 },
-                "x-fizzy-destructive": false,
+                "x-fizzy-destructive": true,
                 "x-fizzy-idempotent": {
                     "natural": true
                 },
@@ -4969,7 +4969,7 @@
                         503
                     ]
                 },
-                "x-fizzy-untrusted-content": false
+                "x-fizzy-untrusted-content": true
             }
         },
         "/{accountId}/boards/{boardId}/webhooks/{webhookId}/deliveries.json": {
@@ -5815,7 +5815,7 @@
                         }
                     }
                 },
-                "x-fizzy-destructive": false,
+                "x-fizzy-destructive": true,
                 "x-fizzy-idempotent": {
                     "natural": true
                 },
@@ -6067,7 +6067,7 @@
                         }
                     }
                 },
-                "x-fizzy-destructive": false,
+                "x-fizzy-destructive": true,
                 "x-fizzy-idempotent": {
                     "natural": true
                 },
@@ -10357,7 +10357,7 @@
                     }
                 },
                 "x-fizzy-destructive": false,
-                "x-fizzy-open-world": false,
+                "x-fizzy-open-world": true,
                 "x-fizzy-retry": {
                     "maxAttempts": 1
                 },
@@ -12986,7 +12986,7 @@
                     }
                 },
                 "x-fizzy-destructive": false,
-                "x-fizzy-open-world": false,
+                "x-fizzy-open-world": true,
                 "x-fizzy-retry": {
                     "maxAttempts": 1
                 },

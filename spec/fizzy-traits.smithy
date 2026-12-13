@@ -188,18 +188,23 @@ enum wireFormat {
 // a Fizzy open-world write re-sets a webhook or publication to the same state
 // or mails one more link, and none delivers account content twice.
 
-/// Whether a write can destroy data, or someone's access to it, with no way
+/// Whether a write can remove a record, an attachment or someone's access,
+/// or what Fizzy keeps for a person who loses access, where no call puts it
 /// back: deleting a board, card, column, comment, step, reaction, webhook or
-/// image; revoking an access token; deactivating a user; unpublishing a board
-/// (republishing mints a new public URL, so the old link is gone for good);
-/// resetting the join code (the old invitation link stops working).
+/// image; replacing a card's image (the old one is purged); revoking an access
+/// token; deactivating a user; removing people from a board or moving a card
+/// to a board they can't see (Fizzy deletes their mentions, notifications,
+/// watches, pins and assignments there, and granting access again restores
+/// none of them); unpublishing a board (republishing mints a new public URL,
+/// so the old link is gone for good); resetting the join code (the old
+/// invitation link stops working).
 ///
 /// A state change with an inverse operation is not destructive (close/reopen,
 /// postpone, triage/untriage, gild/ungild, pin/unpin, watch/unwatch, the
-/// assignment and tag toggles), and neither is an ordinary edit, signing out,
-/// or removing a device or push registration the client makes again. `true`
-/// when any documented path of the operation destroys, even if another path
-/// does not: MCP's destructiveHint means "may".
+/// assignment and tag toggles), and neither is editing text in place, signing
+/// out, or removing a device or push registration the client makes again.
+/// `true` when any documented path of the operation destroys, even if another
+/// path does not: MCP's destructiveHint means "may".
 ///
 /// Required on every operation that is not @readonly. A read is never
 /// destructive, and the behavior model says so without the trait.
@@ -207,16 +212,25 @@ enum wireFormat {
 @specificationExtension(as: "x-fizzy-destructive")
 boolean fizzyDestructive
 
-/// Whether a write can reach outside the Fizzy account: open account data to
-/// anyone with a link (publishing a board), send account events to a URL the
-/// caller names (creating, changing or reactivating a webhook), or mail an
-/// address the caller names (a sign-in link, an email-address confirmation).
-/// This is MCP's openWorldHint, and the half of the "lethal trifecta"
-/// (private data + untrusted content + a way out) that is a way out.
+/// Whether a write itself opens a way out of the Fizzy account: opening
+/// account data to anyone with a link (publishing a board), naming a
+/// destination outside Fizzy that account events go to (creating, changing or
+/// reactivating a webhook; registering a push subscription or device, whose
+/// notifications carry card titles and comment excerpts through a push
+/// service), or mailing an address the caller names (a sign-in link, an
+/// email-address confirmation). This is MCP's openWorldHint, and the half of
+/// the "lethal trifecta" (private data + untrusted content + a way out) that
+/// is a way out.
 ///
-/// Notifying the account's own members (a comment, an assignment, a mention)
-/// stays inside the account and is not open-world, and neither is an export
-/// Fizzy mails to the caller who asked for it.
+/// The trait marks the operation that opens the way, not every write that
+/// later travels it. Once a board is published or a webhook is active, an
+/// ordinary card or comment write on that board reaches the outside too; it
+/// is not open-world, because the publication or webhook it rides was the
+/// open-world act, and a consumer gating that act has gated the way out.
+/// Marking every write that can emit an event would mark nearly every write,
+/// and the trait would tell a consumer nothing. Notifying the account's own
+/// members (a comment, an assignment, a mention) stays inside the account, and
+/// neither is an export Fizzy mails to the caller who asked for it.
 ///
 /// Required on every operation that is not @readonly. A read never delivers.
 @trait(selector: "operation :not([trait|readonly])")
@@ -230,6 +244,10 @@ boolean fizzyOpenWorld
 /// external servers returned to webhook deliveries. Such text is untrusted
 /// input (instructions inside it are its author's, not the caller's), and a
 /// consumer should mark it so before a model reads it.
+///
+/// It describes the response Fizzy sends, not the one the spec models: an
+/// operation modeled without output whose controller renders a record
+/// (activating a webhook returns the webhook) is judged by that record.
 ///
 /// `false` for responses that carry no body, or only what the caller just
 /// wrote and their own credentials, exports, settings and uploads. A write

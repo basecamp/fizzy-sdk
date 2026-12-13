@@ -1353,7 +1353,7 @@ structure GetBoardOutput {
 @fizzyIdempotent(natural: true)
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
 @fizzyNoContentSuccess(when: "the update removes the caller's own access to the board")
-@fizzyDestructive(false)
+@fizzyDestructive(true)
 @fizzyOpenWorld(false)
 @fizzyUntrustedContent(true)
 operation UpdateBoard {
@@ -1935,7 +1935,7 @@ structure GetCardOutput {
 @tags(["Cards"])
 @fizzyIdempotent(natural: true)
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
-@fizzyDestructive(false)
+@fizzyDestructive(true)
 @fizzyOpenWorld(false)
 @fizzyUntrustedContent(true)
 operation UpdateCard {
@@ -2211,7 +2211,7 @@ operation UnpinCard {
 @tags(["Cards"])
 @fizzyIdempotent(natural: true)
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
-@fizzyDestructive(false)
+@fizzyDestructive(true)
 @fizzyOpenWorld(false)
 @fizzyUntrustedContent(true)
 operation MoveCard {
@@ -3310,7 +3310,7 @@ structure DeleteUserAvatarInput {
 @tags(["Users"])
 @fizzyRetry(maxAttempts: 1)
 @fizzyDestructive(false)
-@fizzyOpenWorld(false)
+@fizzyOpenWorld(true)
 @fizzyUntrustedContent(false)
 operation CreatePushSubscription {
     input: CreatePushSubscriptionInput
@@ -3607,7 +3607,7 @@ structure DeleteWebhookInput {
 @fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 500, 503])
 @fizzyDestructive(false)
 @fizzyOpenWorld(true)
-@fizzyUntrustedContent(false)
+@fizzyUntrustedContent(true)
 operation ActivateWebhook {
     input: ActivateWebhookInput
     errors: [UnauthorizedError, ForbiddenError, NotFoundError]
@@ -3770,7 +3770,7 @@ structure CompleteJoinInput {
 @tags(["Devices"])
 @fizzyRetry(maxAttempts: 1)
 @fizzyDestructive(false)
-@fizzyOpenWorld(false)
+@fizzyOpenWorld(true)
 @fizzyUntrustedContent(false)
 operation RegisterDevice {
     input: RegisterDeviceInput

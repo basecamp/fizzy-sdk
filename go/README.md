@@ -73,9 +73,9 @@ Each `Operation` carries its operationId, tag, method, path template, descriptio
 the spec has one), `readonly`, `idempotent`, the effect traits, retry and pagination
 policy, and its path, query and body JSON schemas with every `$ref` inlined. The effect
 traits come from the spec, which declares them on every operation
-(`spec/fizzy-traits.smithy`): `destructive` (it can destroy data, or someone's access to
-it, with no way back), `openWorld` (it can reach outside the account: a public link, a
-webhook URL, an email address) and `untrustedContent` (its response can carry text
+(`spec/fizzy-traits.smithy`): `destructive` (it can remove a record, an attachment or
+someone's access with no way back), `openWorld` (it opens a way out of the account: a
+public link, a webhook or push destination, an email address) and `untrustedContent` (its response can carry text
 someone other than the caller wrote). They are the MCP tool annotations' sources.
 
 `catalog.json` is generated (`make catalog`, from `openapi.json` and

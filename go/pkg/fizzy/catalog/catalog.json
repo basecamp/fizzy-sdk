@@ -13,7 +13,7 @@
       "idempotent": true,
       "destructive": false,
       "openWorld": true,
-      "untrustedContent": false,
+      "untrustedContent": true,
       "retry": {
         "max": 3,
         "base_delay_ms": 1000,
@@ -697,7 +697,7 @@
       "readonly": false,
       "idempotent": false,
       "destructive": false,
-      "openWorld": false,
+      "openWorld": true,
       "untrustedContent": false,
       "retry": {
         "max": 1
@@ -3146,7 +3146,7 @@
       "path": "/{accountId}/cards/{cardNumber}/board.json",
       "readonly": false,
       "idempotent": true,
-      "destructive": false,
+      "destructive": true,
       "openWorld": false,
       "untrustedContent": true,
       "retry": {
@@ -3492,7 +3492,7 @@
       "readonly": false,
       "idempotent": false,
       "destructive": false,
-      "openWorld": false,
+      "openWorld": true,
       "untrustedContent": false,
       "retry": {
         "max": 1
@@ -4195,7 +4195,7 @@
       "doc": "Updates a board. Send at least one of name, all_access, auto_postpone_period_in_days or public_description: a body without any of them (including one carrying only user_ids) is a 400.",
       "readonly": false,
       "idempotent": true,
-      "destructive": false,
+      "destructive": true,
       "openWorld": false,
       "untrustedContent": true,
       "retry": {
@@ -4366,7 +4366,7 @@
       "doc": "Updates a card. Send at least one of title, description, image or created_at: an empty body is a 400. Moving a card between columns is TriageCard, and between boards MoveCard.",
       "readonly": false,
       "idempotent": true,
-      "destructive": false,
+      "destructive": true,
       "openWorld": false,
       "untrustedContent": true,
       "retry": {

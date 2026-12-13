@@ -18,7 +18,7 @@
       "tag": "Webhooks",
       "destructive": false,
       "open_world": true,
-      "untrusted_content": false
+      "untrusted_content": true
     },
     "AssignCard": {
       "retry": {
@@ -214,7 +214,7 @@
       },
       "tag": "Users",
       "destructive": false,
-      "open_world": false,
+      "open_world": true,
       "untrusted_content": false
     },
     "CreateSession": {
@@ -1206,7 +1206,7 @@
         ]
       },
       "tag": "Cards",
-      "destructive": false,
+      "destructive": true,
       "open_world": false,
       "untrusted_content": true
     },
@@ -1330,7 +1330,7 @@
       },
       "tag": "Devices",
       "destructive": false,
-      "open_world": false,
+      "open_world": true,
       "untrusted_content": false
     },
     "ReopenCard": {
@@ -1588,7 +1588,7 @@
         ]
       },
       "tag": "Boards",
-      "destructive": false,
+      "destructive": true,
       "open_world": false,
       "untrusted_content": true
     },
@@ -1639,7 +1639,7 @@
         ]
       },
       "tag": "Cards",
-      "destructive": false,
+      "destructive": true,
       "open_world": false,
       "untrusted_content": true
     },

@@ -157,8 +157,9 @@ func TestOperationLookup(t *testing.T) {
 
 // TestEffectTraitsMatchThePackageDoc holds the examples the package doc and
 // spec/fizzy-traits.smithy give: reversible toggles served over DELETE are not
-// destructive, the two non-delete destroyers are, and publishing reaches
-// outside the account while commenting does not.
+// destructive, the non-delete destroyers are, publishing and naming a
+// delivery destination reach outside the account while commenting does not,
+// and a response is judged as Fizzy renders it.
 func TestEffectTraitsMatchThePackageDoc(t *testing.T) {
 	c, err := Load()
 	if err != nil {
@@ -181,6 +182,12 @@ func TestEffectTraitsMatchThePackageDoc(t *testing.T) {
 		{"GetCard", false, false, true},
 		{"ListWebhookDeliveries", false, false, true},
 		{"ListAccessTokens", false, false, false},
+		{"UpdateBoard", true, false, true},
+		{"MoveCard", true, false, true},
+		{"UpdateCard", true, false, true},
+		{"CreatePushSubscription", false, true, false},
+		{"RegisterDevice", false, true, false},
+		{"ActivateWebhook", false, true, true},
 	}
 	for _, w := range want {
 		op, ok := c.Operation(w.id)

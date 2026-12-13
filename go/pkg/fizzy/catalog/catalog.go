@@ -44,8 +44,12 @@
 // basecamp-sdk's catalog, where destructive may be undeclared; in this
 // catalog none is nil. They are curated semantic judgments, deliberately not
 // derived from the HTTP method: Fizzy serves reversible toggles over DELETE
-// (ReopenCard, UnTriageCard, UngoldCard, UnwatchCard), while UnpublishBoard
-// and ResetJoinCode destroy something no later call restores.
+// (ReopenCard, UnTriageCard, UngoldCard, UnwatchCard), while UnpublishBoard,
+// ResetJoinCode, and UpdateBoard and MoveCard (which can take people's access
+// and the pins, watches and notifications Fizzy keeps for them) destroy
+// something no later call restores. OpenWorld marks the operation that opens
+// a way out of the account (publishing, a webhook or push destination, a
+// mailed link), not the later writes that travel it.
 package catalog
 
 import (
@@ -93,12 +97,14 @@ type Operation struct {
 	// Idempotent reports that repeating the operation has the same effect as
 	// performing it once.
 	Idempotent bool `json:"idempotent"`
-	// Destructive reports whether the operation can destroy data, or someone's
-	// access to it, with no way back (@fizzyDestructive). Never nil here.
+	// Destructive reports whether the operation can remove a record, an
+	// attachment or someone's access with no way back (@fizzyDestructive).
+	// Never nil here.
 	Destructive *bool `json:"destructive,omitempty"`
 	// OpenWorld reports whether the operation can reach outside the Fizzy
-	// account: publish to anyone with a link, deliver to a URL, or mail an
-	// address the caller names (@fizzyOpenWorld). Never nil here.
+	// account: publish to anyone with a link, name a webhook or push
+	// destination, or mail an address the caller names (@fizzyOpenWorld).
+	// Never nil here.
 	OpenWorld *bool `json:"openWorld,omitempty"`
 	// UntrustedContent reports whether the response can carry text written by
 	// someone other than the caller (@fizzyUntrustedContent). Never nil here.
