@@ -86,6 +86,18 @@ Recommended sync workflow:
 
 Releases are managed via `make release VERSION=x.y.z`. See the Makefile for details.
 
+Each publish job waits in its own environment (`release-go`, `release-github-packages`,
+`release-npm`, `release-rubygems`, `release-crates`) for a required reviewer.
+`make approve-release VERSION=x.y.z` approves them in one step: `scripts/approve-release`
+refuses a tag whose commit is not on `main`, reads from the release workflows at that commit
+which environment each job enters, waits (up to an hour; run it again to keep waiting) until
+every one is pending on the tag push's own runs, prints them, asks once, checks nothing changed
+while it asked, and approves them as you, one request per run, stopping at the first failure. It
+approves nothing if a run was rejected or failed, if the tag was pushed more than once at that
+commit, or if you aren't a reviewer of every one; `--list` shows the state and approves nothing.
+The reviewers stay where they are, so this removes the clicking, not a control. A person runs it;
+agents don't.
+
 ### Publishing the Rust crate for the first time
 
 `release-rust.yml` publishes `fizzy-sdk` to crates.io through [trusted

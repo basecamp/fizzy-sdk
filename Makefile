@@ -517,6 +517,21 @@ endif
 	git tag "v$(VERSION)"
 	git push origin "v$(VERSION)"
 	@echo "  Released v$(VERSION)"
+	@echo "  Approve every publish at once with: make approve-release VERSION=$(VERSION)"
+
+# Approve every publish of a release tag in one step: make approve-release VERSION=x.y.z
+# Waits until each publish environment the release workflows name is pending,
+# prints them, asks once, then approves them all as you. Each environment keeps
+# its own required reviewers; this only saves the clicking. A person runs it.
+.PHONY: approve-release test-approve-release
+approve-release:
+ifndef VERSION
+	$(error VERSION is required. Usage: make approve-release VERSION=x.y.z)
+endif
+	@./scripts/approve-release "v$(VERSION)"
+
+test-approve-release:
+	@ruby ./scripts/test-approve-release.rb
 
 audit-check:
 	@echo "==> Checking rubric audit..."
@@ -546,7 +561,7 @@ check-mvp: smithy-check behavior-model-check behavior-traits-test catalog-check 
 check-full: check-mvp provenance-check audit-check ts-check rb-check swift-check kt-check rs-check conformance
 	@echo "==> Full checks passed"
 
-check: smithy-check behavior-model-check behavior-traits-test catalog-check url-routes-check resource-routes-check sync-api-version-check provenance-check audit-check go-check go-check-drift ts-check ts-check-drift rb-check rb-check-drift swift-check swift-check-drift kt-check kt-check-drift rs-check rs-check-drift conformance
+check: smithy-check behavior-model-check behavior-traits-test test-approve-release catalog-check url-routes-check resource-routes-check sync-api-version-check provenance-check audit-check go-check go-check-drift ts-check ts-check-drift rb-check rb-check-drift swift-check swift-check-drift kt-check kt-check-drift rs-check rs-check-drift conformance
 	@echo "==> All checks passed"
 
 clean: smithy-clean go-clean ts-clean rb-clean swift-clean kt-clean rs-clean
