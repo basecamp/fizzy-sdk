@@ -157,6 +157,8 @@ class FizzyClientBuilder {
             developmentHttpHosts = developmentHttpHosts,
         )
 
+        requireBaseUrlHost(baseUrl)
+
         // Validate HTTPS (allow localhost and the listed development hosts)
         if (!permitsCleartext(baseUrl, config.normalizedDevelopmentHttpHosts)) {
             val parsed = Url(baseUrl)
@@ -192,6 +194,35 @@ internal fun isLocalhost(url: String): Boolean {
     if (parsed.user != null || parsed.password != null) return false
     val host = parsed.host.lowercase()
     return host == "localhost" || host.endsWith(".localhost") || host == "127.0.0.1" || host == "::1" || host == "[::1]"
+}
+
+/**
+ * Refuses a base URL whose host Ktor would invent. Ktor's `Url` reads a
+ * missing or blank host (`https://:443`, `https://@`, `https:// `) as
+ * `localhost`, so every request, with its credential, would go there; the raw
+ * text is checked, since the parsed URL can't tell. Whitespace or a control
+ * character anywhere in the authority is refused, and a URL Ktor reads as a
+ * localhost host must name that host in its text. Ported from the generated
+ * SDKs' `Security.requireValidBaseUrl` (basecamp/sdk seed).
+ *
+ * @throws IllegalArgumentException as every other builder configuration failure does.
+ */
+internal fun requireBaseUrlHost(baseUrl: String) {
+    val authority = baseUrl.substringAfter("://", "").let { rest ->
+        rest.substring(0, rest.indexOfAny(charArrayOf('/', '?', '#')).let { if (it < 0) rest.length else it })
+    }
+    require(authority.none { it.isWhitespace() || it.isISOControl() }) {
+        "Base URL must not contain whitespace or control characters in its host: $baseUrl"
+    }
+    val parsedHost = try {
+        Url(baseUrl).host.lowercase()
+    } catch (_: Exception) {
+        null
+    }
+    val localHosts = setOf("localhost", "127.0.0.1", "::1", "[::1]")
+    require(parsedHost !in localHosts || rawHost(baseUrl).lowercase() in localHosts) {
+        "Base URL must name its host: $baseUrl"
+    }
 }
 
 /**

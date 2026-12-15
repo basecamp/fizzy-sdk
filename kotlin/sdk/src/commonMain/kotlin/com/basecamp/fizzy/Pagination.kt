@@ -196,7 +196,7 @@ internal fun parseAbsoluteUrl(url: String): Url? {
  * first `/`, `?` or `#`, less any userinfo up to the last `@` and any
  * trailing `:port`. A bracketed IPv6 host (`[::1]:8080`) keeps its brackets.
  */
-private fun rawHost(url: String): String {
+internal fun rawHost(url: String): String {
     val rest = url.substringAfter("://")
     val end = rest.indexOfAny(charArrayOf('/', '?', '#')).let { if (it < 0) rest.length else it }
     val hostPort = rest.substring(0, end).substringAfterLast('@')
