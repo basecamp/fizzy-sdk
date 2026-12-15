@@ -171,7 +171,7 @@ func WithAuthStrategy(strategy AuthStrategy) ClientOption {
 // The client automatically:
 //   - Retries idempotent requests (GET/PUT/PATCH/DELETE) with exponential backoff
 //   - Does NOT retry POST on 429/5xx (to avoid duplicating data)
-//   - Respects Retry-After headers on 429 responses, up to MaxRetryAfter
+//   - Respects Retry-After headers on 429 and 503 responses, up to MaxRetryAfter
 //   - Follows pagination via Link headers
 func NewClient(cfg *Config, tokenProvider TokenProvider, opts ...ClientOption) *Client {
 	cfgCopy := *cfg
@@ -814,13 +814,22 @@ func (c *Client) mapResponse(method, url string, req *http.Request, resp *http.R
 		if isCacheMissResponse(req, resp) {
 			return nil, errCacheMissStatus(requestID)
 		}
-		return nil, &Error{
+		gatewayErr := &Error{
 			Code:       CodeAPI,
 			Message:    fmt.Sprintf("Gateway error (%d)", resp.StatusCode),
 			HTTPStatus: resp.StatusCode,
 			Retryable:  true,
 			RequestID:  requestID,
 		}
+		// A 503's Retry-After is read as a 429's is: the retry loop waits it
+		// out, up to MaxRetryAfter, in place of its own backoff.
+		if resp.StatusCode == http.StatusServiceUnavailable {
+			if retryAfter := parseRetryAfter(resp.Header.Get("Retry-After")); retryAfter > 0 {
+				gatewayErr.Hint = fmt.Sprintf("Try again in %d seconds", retryAfter)
+				return nil, &retryableError{err: gatewayErr, retryAfter: time.Duration(retryAfter) * time.Second}
+			}
+		}
+		return nil, gatewayErr
 
 	default:
 		respBody, _ := limitedReadAll(resp.Body, MaxErrorBodyBytes)
@@ -949,8 +958,8 @@ func (c *Client) backoffDelay(attempt int) time.Duration {
 
 // MaxRetryAfter is the longest Retry-After the client sits out. Past it the
 // request is not resent: the answer comes back as the error it is (a 429 as
-// a rate-limit error), with the server's Retry-After in the hint and in
-// RequestResult.RetryAfter.
+// a rate-limit error, a 503 as an API error), with the server's Retry-After
+// in the hint and in RequestResult.RetryAfter.
 const MaxRetryAfter = 60 * time.Second
 
 // maxRetryAfterSeconds is where a parsed Retry-After saturates, so a value too

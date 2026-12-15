@@ -234,3 +234,116 @@ type retryAfterRecordingHooks struct {
 func (h *retryAfterRecordingHooks) OnRequestEnd(_ context.Context, _ RequestInfo, result RequestResult) {
 	h.retryAfter.Store(int64(result.RetryAfter))
 }
+
+// A 503's Retry-After is read as a 429's is, as the Rust client reads it: one
+// at or under the ceiling replaces the backoff, one past it ends the retries.
+
+func TestClient_ServiceUnavailableRetryAfterIsHonoured(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if requests.Add(1) == 1 {
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer server.Close()
+
+	client := NewClient(&Config{BaseURL: server.URL}, &StaticTokenProvider{Token: "test-token"},
+		WithBaseDelay(time.Millisecond), WithMaxJitter(time.Millisecond))
+	start := time.Now()
+	if _, err := client.Get(context.Background(), "/cards/1"); err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d < 900*time.Millisecond {
+		t.Errorf("resent after %v, before the Retry-After", d)
+	}
+	if got := requests.Load(); got != 2 {
+		t.Errorf("requests = %d, want 2", got)
+	}
+}
+
+func TestClient_ServiceUnavailableRetryAfterPastTheCeilingIsNotWaited(t *testing.T) {
+	for _, tc := range pastCeiling {
+		t.Run(tc.name, func(t *testing.T) {
+			var requests atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if requests.Add(1) == 1 {
+					w.Header().Set("Retry-After", tc.header)
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"ok":true}`))
+			}))
+			defer server.Close()
+
+			client := NewClient(&Config{BaseURL: server.URL}, &StaticTokenProvider{Token: "test-token"},
+				WithMaxRetries(3), WithBaseDelay(time.Millisecond), WithMaxJitter(time.Millisecond))
+			start := time.Now()
+			_, err := client.Get(context.Background(), "/cards/1")
+			if elapsed := time.Since(start); elapsed > 5*time.Second {
+				t.Errorf("took %v: the Retry-After was waited out", elapsed)
+			}
+			var apiErr *Error
+			if !errors.As(err, &apiErr) || apiErr.HTTPStatus != http.StatusServiceUnavailable {
+				t.Fatalf("err = %v, want the 503", err)
+			}
+			if got := requests.Load(); got != 1 {
+				t.Errorf("requests = %d, want 1", got)
+			}
+			if want := fmt.Sprintf("Try again in %d seconds", tc.want); apiErr.Hint != want {
+				t.Errorf("hint %q, want %q", apiErr.Hint, want)
+			}
+		})
+	}
+}
+
+func TestClient_ServiceUnavailableRetryAfterDoesNotResendAPost(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.Header().Set("Retry-After", "1")
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer server.Close()
+
+	client := NewClient(&Config{BaseURL: server.URL}, &StaticTokenProvider{Token: "test-token"},
+		WithBaseDelay(time.Millisecond), WithMaxJitter(time.Millisecond))
+	_, err := client.Post(context.Background(), "/cards.json", map[string]string{"title": "x"})
+	var apiErr *Error
+	if !errors.As(err, &apiErr) || apiErr.HTTPStatus != http.StatusServiceUnavailable {
+		t.Fatalf("err = %v, want the 503", err)
+	}
+	if got := requests.Load(); got != 1 {
+		t.Errorf("requests = %d, want 1", got)
+	}
+}
+
+func TestDefaultExecutor_ServiceUnavailableRetryAfter(t *testing.T) {
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if requests.Add(1) == 1 {
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte("[" + boardJSON + "]"))
+	}))
+	defer srv.Close()
+
+	c := wrappedDefault(t, srv.URL)
+	start := time.Now()
+	if _, _, err := c.ForAccount("999").Boards().List(context.Background(), ""); err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d < 900*time.Millisecond {
+		t.Errorf("resent after %v, before the Retry-After", d)
+	}
+	if got := requests.Load(); got != 2 {
+		t.Errorf("requests = %d, want 2", got)
+	}
+}
