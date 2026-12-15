@@ -261,14 +261,16 @@ describe("a refused cross-origin pagination Link", () => {
       },
     });
     const pages = paginateAll(first, (r) => r.json() as Promise<unknown[]>, undefined, "https://app.fizzy.do");
-    let error: unknown;
-    try {
-      for await (const _ of pages) { /* drain */ }
-    } catch (e) {
-      error = e;
-    }
+    const error = await (async (): Promise<unknown> => {
+      try {
+        for await (const _ of pages) { /* drain */ }
+      } catch (e) {
+        return e;
+      }
+      return undefined;
+    })();
     expect(error).toBeInstanceOf(Error);
-    const message = String(error) + (error as Error).message + JSON.stringify(error);
+    const message = String(error) + (error instanceof Error ? error.message : "") + JSON.stringify(error);
     expect(message).toContain("https://evil.example.com");
     expect(message).not.toContain("link-path-marker");
     expect(message).not.toContain("link-query-marker");

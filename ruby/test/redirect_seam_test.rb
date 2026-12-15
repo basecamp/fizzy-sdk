@@ -191,7 +191,6 @@ class FizzyRedirectSeamTest < Minitest::Test
 
   # Following on the request's own origin is the app's business, and still answers.
   def test_a_response_from_the_requests_own_origin_is_taken
-    api = nil
     api = listen { |head| head.include?("/landed") ? ok(BOARD) : found("/landed") }
     client = Fizzy.client(auth: Fizzy::CookieAuth.new("session-secret"), base_url: api.origin,
       faraday: ->(f) { f.use Hopper })
