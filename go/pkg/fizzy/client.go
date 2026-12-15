@@ -801,7 +801,7 @@ func (c *Client) mapResponse(method, url string, req *http.Request, resp *http.R
 		return nil, &Error{Code: CodeNotFound, Message: fmt.Sprintf("Resource not found: %s", url), HTTPStatus: 404, RequestID: requestID}
 
 	case http.StatusUnprocessableEntity: // 422
-		respBody, _ := limitedReadAll(resp.Body, MaxErrorBodyBytes)
+		respBody := readErrorBody(resp.Body)
 		return nil, validationError(respBody, requestID)
 
 	case http.StatusInternalServerError: // 500
@@ -832,7 +832,7 @@ func (c *Client) mapResponse(method, url string, req *http.Request, resp *http.R
 		return nil, gatewayErr
 
 	default:
-		respBody, _ := limitedReadAll(resp.Body, MaxErrorBodyBytes)
+		respBody := readErrorBody(resp.Body)
 		var apiErr struct {
 			Error   string `json:"error"`
 			Message string `json:"message"`

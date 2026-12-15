@@ -156,6 +156,31 @@ describe("an error body", () => {
     expect(body.state.pulled).toBeLessThanOrEqual(MAX_ERROR_BODY_BYTES + MiB);
   });
 
+  it("that fills the limit exactly and then stalls ends there, and keeps its status's mapping", async () => {
+    // Exactly MAX_ERROR_BODY_BYTES, then nothing more: the server holds the
+    // connection open. The read must end at the limit, not wait for a byte
+    // that never comes.
+    const head = new TextEncoder().encode(JSON.stringify({ error: "Name is too long" }));
+    const chunk = new Uint8Array(MAX_ERROR_BODY_BYTES).fill(0x20);
+    chunk.set(head);
+    const state = { cancelled: false };
+    let sent = false;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (sent) return new Promise<void>(() => {});
+        sent = true;
+        controller.enqueue(chunk);
+      },
+      cancel() { state.cancelled = true; },
+    }, { highWaterMark: 0 });
+    const client = createFizzyClient({ accessToken: "t", baseUrl: BASE_URL, fetch: async () => answer(stream, 422) });
+    const error = await rejection(client.boards.update("1", { name: "x" } as never));
+    expect(error.code).toBe("validation");
+    expect(error.httpStatus).toBe(422);
+    expect(error.message).toContain("Name is too long");
+    expect(state.cancelled).toBe(true);
+  }, 3000);
+
   it("handed to errorFromResponse is read to its prefix", async () => {
     const body = generated(JSON.stringify({ error: "slow down" }), 200 * MiB);
     const error = await errorFromResponse(answer(body.stream, 429, { "Retry-After": "5" }));
@@ -165,4 +190,19 @@ describe("an error body", () => {
     expect(body.state.pulled).toBeLessThanOrEqual(MAX_ERROR_BODY_BYTES + MiB);
     expect(body.state.cancelled).toBe(true);
   });
+});
+
+describe("a bodyless answer", () => {
+  // A HEAD's Content-Length describes the GET's body, and a 304's the stored
+  // one: neither is a body coming, so neither is refused or rewritten.
+  for (const [what, status] of [["a HEAD's 200", 200], ["a 304", 304]] as const) {
+    it(`${what} declaring a length past the limit passes as it is`, async () => {
+      const { limitResponseBody } = await import("../src/body-limit.js");
+      const declared = String(MAX_RESPONSE_BODY_BYTES + 1);
+      const response = new Response(null, { status, headers: { "Content-Length": declared } });
+      const limited = limitResponseBody(response);
+      expect(limited.status).toBe(status);
+      expect(limited.headers.get("Content-Length")).toBe(declared);
+    });
+  }
 });

@@ -751,14 +751,14 @@ module Fizzy
         # its unbounded read would give.
         buffer = +""
         response.read_body do |chunk|
-          if buffer.bytesize + chunk.bytesize <= cap
-            buffer << chunk
-          elsif error
-            buffer << chunk.byteslice(0, cap - buffer.bytesize)
+          raise ResponseTooLarge, cap if !error && buffer.bytesize + chunk.bytesize > cap
+
+          buffer << (error ? chunk.byteslice(0, cap - buffer.bytesize) : chunk)
+          # An error body that fills its cap ends there: waiting for a byte
+          # past it would hang on a server that stops sending.
+          if error && buffer.bytesize >= cap
             keep(response, buffer)
             raise Cut, response
-          else
-            raise ResponseTooLarge, cap
           end
         end
         keep(response, buffer) unless response.body.nil?

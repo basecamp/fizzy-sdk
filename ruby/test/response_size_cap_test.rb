@@ -20,7 +20,9 @@ class ResponseSizeCapTest < Minitest::Test
   # Answers every request with +status+ and +extra+ headers, then the body
   # +body+ describes: [:chunked, n] streams n bytes chunked (it stops early when
   # the client hangs up), [:declared, n] declares a Content-Length of n and
-  # sends nothing, holding the connection open until the client closes it.
+  # sends nothing, holding the connection open until the client closes it,
+  # and [:stalled, n] streams n bytes chunked (a multiple of CHUNK) and then
+  # sends nothing more, the chunked body never ended, until the client closes.
   class Listener
     attr_reader :requests
 
@@ -61,6 +63,12 @@ class ResponseSizeCapTest < Minitest::Test
         socket.write("#{head}Content-Length: #{size}\r\n\r\n")
         socket.read(1) # until the client closes
         0
+      elsif kind == :stalled
+        # n bytes chunked, then nothing: the connection held open, unended.
+        socket.write("#{head}Transfer-Encoding: chunked\r\n\r\n")
+        (size / CHUNK.bytesize).times { socket.write("#{CHUNK.bytesize.to_s(16)}\r\n#{CHUNK}\r\n") }
+        socket.read(1) # until the client closes
+        size
       else
         socket.write("#{head}Transfer-Encoding: chunked\r\n\r\n")
         written = 0
@@ -194,6 +202,32 @@ class ResponseSizeCapTest < Minitest::Test
 
     assert_equal 500, error.http_status
     assert_operator listener.written, :<, ERROR_CAP + SLACK
+  end
+
+  # An error body that fills its cap exactly and then stalls ends at the cap:
+  # its status maps, rather than the read waiting out the timeout (5 s) for a
+  # byte past the cap.
+  def test_an_error_body_that_fills_its_cap_and_stalls_ends_at_the_cap
+    listener = listen(422, [ :stalled, ERROR_CAP ])
+    error, elapsed = timed { assert_raises(Fizzy::ValidationError) { client(listener).http.get("/1/boards.json") } }
+
+    assert_equal 422, error.http_status
+    assert_equal ERROR_CAP, error.body.bytesize
+    assert_operator elapsed, :<, 3
+  end
+
+  # -- a bodyless answer -----------------------------------------------------
+
+  # A HEAD's Content-Length describes the GET's body, not one coming: it is
+  # not refused, however large.
+  def test_a_head_answer_declaring_a_length_past_the_cap_is_not_refused
+    listener = listen(200, [ :declared, SUCCESS_CAP * 4 ])
+    config = Fizzy::Config.new(base_url: listener.origin, max_retries: 3, base_delay: 0.0, max_jitter: 0.0, timeout: 5)
+    executor = Fizzy::DefaultExecutor.new(config: config, token_provider: Fizzy::StaticTokenProvider.new("t"))
+    request = Fizzy::ExecutorRequest.new(method: "HEAD", url: "#{listener.origin}/1/boards.json", idempotent: true)
+    response = executor.call(request)
+
+    assert_equal 200, response.status
   end
 
   # -- the storage answer ----------------------------------------------------

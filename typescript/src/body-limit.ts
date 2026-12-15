@@ -4,8 +4,8 @@
  * MAX_RESPONSE_BODY_BYTES is refused: one declared past it before a byte is
  * read, one that runs past it on the chunk that would cross it, and the
  * stream beneath is cancelled there, so nothing reads on. An error body is
- * read to MAX_ERROR_BODY_BYTES and ends there: the prefix stands in for the
- * body, and the status keeps its mapping.
+ * read to MAX_ERROR_BODY_BYTES and ends there, the moment it fills it: the
+ * prefix stands in for the body, and the status keeps its mapping.
  *
  * The body is limited by handing on a Response whose stream reads through the
  * transport's, rather than by reading it here: openapi-fetch, the ETag store,
@@ -77,6 +77,13 @@ export function limitResponseBody(response: Response): Response {
       if (read + value.byteLength <= limit) {
         read += value.byteLength;
         controller.enqueue(value);
+        // An error body that fills its limit ends here: waiting for a byte
+        // past it would hang on a server that stops sending. A success body
+        // reads on, to tell one exactly at its limit from one past it.
+        if (isError && read === limit) {
+          stop();
+          controller.close();
+        }
         return;
       }
       stop();
