@@ -935,7 +935,7 @@ func TestSlogHooksOmitContinuationQueryFromTransportErrors(t *testing.T) {
 		t.Fatalf("ListPage: %v", err)
 	}
 	out := buf.String()
-	for _, msg := range []string{"fizzy request failed", "fizzy request retry", `error_type="url.Error(Get) / *errors.errorString"`, "/*/boards.json"} {
+	for _, msg := range []string{"fizzy request failed", "fizzy request retry", `error_type="url.Error / *errors.errorString"`, "/*/boards.json"} {
 		if !strings.Contains(out, msg) {
 			t.Fatalf("expected %q in the log, got:\n%s", msg, out)
 		}

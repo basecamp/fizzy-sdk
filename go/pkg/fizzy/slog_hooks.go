@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -182,8 +183,8 @@ func debugURL(rawURL string, projected bool) string {
 // credential (a device token, a signed URL, a query value) in spellings the
 // SDK cannot reliably find, so none of it is logged. What is logged instead:
 //
-//   - error_type: err's Go type, and for a *url.Error its operation and its
-//     cause's type, as "url.Error(Get) / *net.OpError".
+//   - error_type: err's Go type, and for a *url.Error its cause's type, as
+//     "url.Error / *net.OpError".
 //   - error_kind: the SDK's own name for the failure, where it knows one
 //     (see errorKind); absent otherwise.
 //   - error_code: an *Error's code, when it is one of the SDK's codes.
@@ -212,11 +213,12 @@ func errorAttrs(err error, status int) []slog.Attr {
 	return attrs
 }
 
-// errorType is err's Go type; a *url.Error names its operation, as net/http
-// spells it (transportOp), and its cause's type.
+// errorType is err's Go type; a *url.Error names its cause's type too. Its Op
+// is not named: a transport may put any text there, and the request's method
+// is already in the record.
 func errorType(err error) string {
 	if e, ok := err.(*url.Error); ok && e != nil { //nolint:errorlint // the top-level type is what is named
-		return fmt.Sprintf("url.Error(%s) / %T", transportOp(e.Op), e.Err)
+		return fmt.Sprintf("url.Error / %T", e.Err)
 	}
 	return fmt.Sprintf("%T", err)
 }
@@ -253,7 +255,7 @@ func errorKind(err error) (kind, code string, status int) {
 		switch e {
 		case context.Canceled:
 			canceled = true
-		case context.DeadlineExceeded, ErrExecutorTimeout:
+		case context.DeadlineExceeded, os.ErrDeadlineExceeded, ErrExecutorTimeout:
 			timeout = true
 		}
 		switch t := e.(type) { //nolint:errorlint // one node of a bounded walk
@@ -269,16 +271,23 @@ func errorKind(err error) (kind, code string, status int) {
 		case *crossOriginRedirectError:
 			redirect = true
 		}
-		if ne, ok := e.(interface{ Timeout() bool }); ok && ne.Timeout() {
-			timeout = true
-		}
+		var children []error
 		switch u := e.(type) { //nolint:errorlint // one node of a bounded walk
 		case interface{ Unwrap() error }:
-			queue = append(queue, u.Unwrap())
+			if cause := u.Unwrap(); cause != nil {
+				children = []error{cause}
+			}
 		case interface{ Unwrap() []error }:
 			members := u.Unwrap()
-			queue = append(queue, members[:min(len(members), errorWalkLimit)]...)
+			children = members[:min(len(members), errorWalkLimit)]
 		}
+		// Timeout is asked of a leaf alone: a wrapper's Timeout, *url.Error's
+		// among them, delegates to its cause outside this walk's bound, and
+		// never returns on a cause that leads back to the wrapper.
+		if ne, ok := e.(interface{ Timeout() bool }); ok && len(children) == 0 && ne.Timeout() {
+			timeout = true
+		}
+		queue = append(queue, children...)
 	}
 	switch {
 	case canceled:
