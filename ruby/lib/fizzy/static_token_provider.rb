@@ -20,5 +20,14 @@ module Fizzy
     def access_token
       @token
     end
+
+    # The token as [REDACTED].
+    def inspect
+      "#<#{self.class.name} token=#{Security.redacted_inspect(@token)}>"
+    end
+
+    def pretty_print(pp)
+      pp.text(inspect)
+    end
   end
 end
