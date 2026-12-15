@@ -265,3 +265,26 @@ struct CookieHeaderAuth: AuthStrategy {
         return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
     }
 }
+
+extension MagicLinkFlow: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    /// The flow as its pending token alone, [REDACTED] when one is held
+    /// (basecamp-sdk SPEC.md §9); ``pendingToken`` still answers it. The rest
+    /// is configuration and a lock, which say nothing a caller can use.
+    public var customMirror: Mirror {
+        Mirror(self, children: ["pending": SensitiveRendering.child(pendingToken)], displayStyle: .class)
+    }
+    public var description: String { SensitiveRendering.describe("MagicLinkFlow", customMirror) }
+    public var debugDescription: String { description }
+}
+
+/// The flow's cookie, held by the strategy and the executor wrapper that send
+/// it, renders as its name with the value [REDACTED].
+extension CookieHeaderAuth: CustomReflectable {
+    var customMirror: Mirror { Mirror(self, children: ["cookie": cookie.map { ($0.name, SensitiveRendering.child($0.value)) } as Any], displayStyle: .struct) }
+}
+
+extension FlowExecutor: CustomReflectable {
+    var customMirror: Mirror {
+        Mirror(self, children: ["inner": inner, "cookie": cookie.map { ($0.name, SensitiveRendering.child($0.value)) } as Any], displayStyle: .struct)
+    }
+}

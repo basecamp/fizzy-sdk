@@ -426,13 +426,16 @@ open class BaseService: @unchecked Sendable {
         let nextURL = resolveURL(base: response.url?.absoluteString ?? requestURL, target: rawNextURL)
 
         // Checked on the resolved URL (a relative link inherits the base's
-        // userinfo) and before the origin check, whose message quotes it.
+        // userinfo) and before the origin check.
         try Self.refuseUserinfo(nextURL, "Pagination Link header")
 
-        // Validate same-origin to prevent SSRF / token leakage
+        // Validate same-origin to prevent SSRF / token leakage. The refusal
+        // names the link's origin only, as a refused redirect does: the
+        // server chose its path and query, which can carry a token.
         guard isSameOrigin(nextURL, requestURL) else {
+            let origin = URL(string: nextURL).map(HTTPClient.origin(of:)) ?? "an unparsable URL"
             throw FizzyError.api(
-                message: "Pagination Link header points to different origin: \(nextURL)",
+                message: "Pagination Link header points to different origin: \(origin)",
                 httpStatus: nil, hint: nil, requestId: nil
             )
         }

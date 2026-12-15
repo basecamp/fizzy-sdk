@@ -14,6 +14,18 @@ public struct RedactedValue: CustomStringConvertible, CustomDebugStringConvertib
     public var debugDescription: String { "[REDACTED]" }
 }
 
+/// A credential a holder keeps (`StaticTokenProvider`'s token, an auth
+/// strategy's token provider), so the holder renders it as [REDACTED] through
+/// Swift's default rendering of its members: `print` and interpolation
+/// debug-print each member, and `dump` prints a member with no children as
+/// its debug description. Internal, so its conformances cost an app linking
+/// core no exported symbol.
+struct Redacted<Value: Sendable>: Sendable, CustomDebugStringConvertible, CustomReflectable {
+    let value: Value
+    var debugDescription: String { "[REDACTED]" }
+    var customMirror: Mirror { Mirror(self, children: [:]) }
+}
+
 /// What generated models use to render their redacted members.
 public enum SensitiveRendering {
     /// A required redacted member's mirror child. An empty one renders as

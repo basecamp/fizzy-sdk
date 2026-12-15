@@ -917,7 +917,11 @@ package final class HTTPClient: Sendable {
     /// its answer is not stored for the app's later requests.
     ///
     /// Returns the lowercased names of the headers the strategy set or
-    /// changed: the credentials the ETag cache keys an entry by.
+    /// changed: the credentials the ETag cache keys an entry by. A value it set
+    /// with CR, LF or NUL is refused before anything is sent, as `auth` with a
+    /// fixed message that never names the value (basecamp-sdk #1182). Darwin's
+    /// `URLRequest` drops a value with CR or LF rather than set it, so
+    /// `BearerAuth` and `CookieAuth` judge their token before setting it.
     @discardableResult
     private func authenticate(_ request: inout URLRequest, skipAuth: Bool) async throws -> Set<String> {
         if skipAuth {
@@ -926,8 +930,9 @@ package final class HTTPClient: Sendable {
         }
         let before = Self.lowercasedHeaders(request)
         try await authStrategy.authenticate(&request)
-        let after = Self.lowercasedHeaders(request)
-        return Set(after.filter { before[$0.key] != $0.value }.keys)
+        let changed = Self.lowercasedHeaders(request).filter { before[$0.key] != $0.value }
+        try refuseUnsendableCredential(changed.values)
+        return Set(changed.keys)
     }
 
     private static func lowercasedHeaders(_ request: URLRequest) -> [String: String] {
@@ -993,7 +998,18 @@ package final class HTTPClient: Sendable {
     /// and the transport follows only hops on the first request's origin. A
     /// redirect from loopback anywhere else, the configured API origin
     /// included, is refused.
+    ///
+    /// A transport that follows redirects itself (`URLSession.shared`'s
+    /// `data(for:)`) hands back the last hop's answer instead, so a response
+    /// whose URL is on another origin than the request's is refused too, naming
+    /// only that origin. A response naming no URL, or none with a host, is taken
+    /// as unredirected.
     private func refuseOffOriginRedirect(_ response: HTTPURLResponse, requestURL: URL) throws {
+        if let final = response.url, final.host != nil, !isSameOrigin(final.absoluteString, requestURL.absoluteString) {
+            throw FizzyError.usage(
+                message: "Response from \(Self.origin(of: final)) refused: the transport followed a redirect off the request's origin",
+                hint: "A custom Transport must hand a redirect back unfollowed")
+        }
         guard Self.redirectStatuses.contains(response.statusCode),
               let location = response.value(forHTTPHeaderField: "Location"), !location.isEmpty else { return }
         guard let target = URL(string: location, relativeTo: response.url ?? requestURL)?.absoluteURL else {

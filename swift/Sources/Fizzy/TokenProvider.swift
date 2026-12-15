@@ -23,14 +23,15 @@ public protocol TokenProvider: Sendable {
 /// )
 /// ```
 public struct StaticTokenProvider: TokenProvider, Sendable {
-    private let token: String
+    /// [REDACTED] wherever the provider is rendered; ``accessToken()`` answers it.
+    private let token: Redacted<String>
 
     /// Creates a static token provider with the given token.
     public init(_ token: String) {
-        self.token = token
+        self.token = Redacted(value: token)
     }
 
     public func accessToken() async throws -> String {
-        token
+        token.value
     }
 }

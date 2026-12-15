@@ -141,6 +141,18 @@ prints as `[REDACTED]` in `print`, string interpolation,
 dictionaries too. The member keeps its value: reading it, encoding it and
 comparing it are unchanged, and an empty or absent value prints as itself.
 
+The SDK's credential holders print the same way: `StaticTokenProvider`'s
+token, the token provider of a `BearerAuth` or `CookieAuth` (whatever
+provider it is), and a `MagicLinkFlow`'s pending token all print as
+`[REDACTED]`, as does a `FizzyClient` built over them. `accessToken()` and
+`pendingToken` still answer the value.
+
+A `BearerAuth` or `CookieAuth` token containing CR, LF or NUL stops the call
+before anything is sent, with `FizzyError.auth` and a fixed message that
+never names the value; so does such a value any other auth strategy sets,
+where `URLRequest` keeps it (Darwin's drops a value with CR or LF, so the
+request goes without it).
+
 A `FizzyError.validation` prints its 422 body as its size
 (`<64 bytes withheld>`), since a rejected write can echo a bearer value back;
 `error.body` still returns the text. So a hook that logs what it is handed
@@ -231,8 +243,12 @@ an existing `Transport` keeps compiling and ignores the values.
   the hop's. A `configure` that changes a request's or a hop's origin or
   method, or puts a user or password in its URL, stops the call with
   `FizzyError.usage`, nothing more sent. A custom `Transport` that
-  follows redirects itself gets none of this: it is handed the first request
-  only.
+  follows redirects itself (`URLSession.shared.data(for:)`) gets none of
+  this: it is handed the first request only, and whatever its stack carries
+  over a hop (a `Cookie` or a header of your auth strategy's) goes with it. An
+  answer whose URL is on another origin than the request's is refused as
+  `FizzyError.usage` naming only that origin, not retried, but the hop was
+  already sent: a custom `Transport` should hand a redirect back unfollowed.
 
 ## Cached-then-fresh reads
 
