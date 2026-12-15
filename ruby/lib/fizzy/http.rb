@@ -1269,8 +1269,10 @@ module Fizzy
       rescue Faraday::Error => e
         # Only kept: see faraday_failure. A status error answered from
         # another origin is refused before it is mapped, so a foreign 401
-        # refreshes nothing and a foreign 5xx is not retried.
-        foreign = foreign_answer_refusal(e.response.dig(:request, :url), url) if e.response.is_a?(Hash)
+        # refreshes nothing and a foreign 5xx is not retried. headers is nil
+        # when authenticated_headers raised: a token provider's own request
+        # failed, nothing was sent to the API, and that error maps as before.
+        foreign = foreign_answer_refusal(e.response.dig(:request, :url), url) if headers && e.response.is_a?(Hash)
         foreign ? refused(foreign, info: info, start_time: start_time, pair: pair) : failure = e
       rescue ConfigureRefused => e
         refused(e.error, info: info, start_time: start_time, pair: pair)
@@ -1454,8 +1456,10 @@ module Fizzy
       rescue Faraday::Error => e
         # Only kept: see faraday_failure. A status error answered from
         # another origin is refused before it is mapped, so a foreign 401
-        # refreshes nothing and a foreign 5xx is not retried.
-        foreign = foreign_answer_refusal(e.response.dig(:request, :url), url) if e.response.is_a?(Hash)
+        # refreshes nothing and a foreign 5xx is not retried. headers is nil
+        # when authenticated_headers raised: a token provider's own request
+        # failed, nothing was sent to the API, and that error maps as before.
+        foreign = foreign_answer_refusal(e.response.dig(:request, :url), url) if headers && e.response.is_a?(Hash)
         foreign ? refused(foreign, info: info, start_time: start_time, pair: pair) : failure = e
       rescue ConfigureRefused => e
         refused(e.error, info: info, start_time: start_time, pair: pair)

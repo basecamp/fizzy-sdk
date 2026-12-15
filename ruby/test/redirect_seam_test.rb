@@ -154,6 +154,45 @@ class FizzyRedirectSeamTest < Minitest::Test
     end
   end
 
+  # A token provider that fetches its token over Faraday from another origin
+  # (an identity host) can fail with that origin's URL in the error. Nothing was
+  # sent to the API, so that is no foreign answer: it maps as any status error,
+  # here a retryable 503, and is not refused as one.
+  class FailingProvider
+    include Fizzy::TokenProvider
+
+    attr_reader :calls
+
+    def initialize = @calls = 0
+    def refreshable? = false
+
+    def access_token
+      @calls += 1
+      raise Faraday::ServerError.new("identity host down",
+        { status: 503, headers: {}, body: "", request: { method: :post, url: URI("https://identity.example/token") } })
+    end
+  end
+
+  {
+    "json" => ->(http) { http.get("/999/boards/abc123.json") },
+    "raw" => ->(http) { http.post_raw("/999/uploads.json", body: "bytes", content_type: "application/octet-stream") }
+  }.each do |name, call|
+    define_method("test_a_token_providers_own_faraday_failure_is_not_a_foreign_answer_#{name}") do
+      api = listen { |_| ok(BOARD) }
+      provider = FailingProvider.new
+      config = Fizzy::Config.new(base_url: api.origin, timeout: 5, max_retries: 2, base_delay: 0.001,
+        max_jitter: 0.001)
+      http = Fizzy::Http.new(config: config, auth_strategy: Fizzy::BearerAuth.new(provider), token_provider: provider)
+
+      error = assert_raises(Fizzy::Error) { call.call(http) }
+
+      refute_kind_of Fizzy::UsageError, error
+      assert_equal 503, error.http_status
+      assert_equal 0, api.requests.size
+      assert_equal(name == "json" ? 2 : 1, provider.calls, "retried as a 503 is, where the request retries")
+    end
+  end
+
   def test_a_raw_request_answered_from_another_origin_fails_the_call
     foreign = listen { |_| ok(BOARD) }
     api = listen { |_| found("#{foreign.origin}/collect") }

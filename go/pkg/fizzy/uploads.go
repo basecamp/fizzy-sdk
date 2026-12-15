@@ -450,6 +450,13 @@ var defaultStorageTransport = sync.OnceValue(newStorageTransport)
 // certificate is a credential. The session cache goes too, since a resumed
 // session restores the identity an earlier handshake presented. The clone's
 // TLS config is its own, so the process default is left as it was.
+//
+// DialTLSContext and DialTLS stay, as basecamp-sdk's download hop 2 keeps
+// them: a process installs one to make every handshake its own way (a tunnel,
+// another TLS stack, roots kept in the dialer), and clearing it would hand the
+// storage hop to net/http's handshake, which that process may not reach the
+// host with. What such a dialer presents is out of the SDK's sight; scoping a
+// client certificate it presents is the process's own call.
 func newStorageTransport() http.RoundTripper {
 	t := http.DefaultTransport.(*http.Transport).Clone()
 	t.DisableCompression = true
