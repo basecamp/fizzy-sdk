@@ -246,19 +246,20 @@ func RedactHeaders(headers http.Header) http.Header {
 // The walk visits at most transportErrorWalkBudget errors. An error can lead back to
 // itself — through an As method that builds a fresh *url.Error around it on every
 // call, so no error is ever seen twice — and the walk would otherwise follow it until
-// the stack overflowed. Past the budget an error is replaced by a bare
-// transportFailureError, never kept, so whatever lies beyond it is dropped rather
-// than shown unprojected.
+// the stack overflowed. Past the budget an error is replaced by its classification
+// alone, as beneath a projected URL, never kept, so whatever lies beyond it is
+// dropped rather than shown unprojected.
 func redactTransportError(err error, apiOrigin string) error {
 	budget := transportErrorWalkBudget
 	_, redacted := projectTransportError(err, apiOrigin, &budget)
 	return redacted
 }
 
-// transportErrorWalkBudget is how many errors redactTransportError visits: several
-// times the depth of any tree net/http builds, and few enough that a cycle that
-// branches at every level ends at once.
-const transportErrorWalkBudget = 32
+// transportErrorWalkBudget is how many errors redactTransportError visits: far more
+// than any tree net/http builds, or a caller's own wrapping and joining, so that
+// only a cycle or a tree as unbounded reaches it, and few enough that a cycle ends
+// at once, however it branches.
+const transportErrorWalkBudget = 256
 
 // projectTransportError rebuilds err's tree with every *url.Error projected, reporting
 // whether anything was, so a tree with nothing to drop comes back untouched at every
@@ -272,14 +273,15 @@ const transportErrorWalkBudget = 32
 // wrapper is dropped in favour of the projection, and a multi-error is rebuilt as
 // errors.Join of its projected members and their sentinel siblings, the opaque
 // siblings dropped. Each error visited spends one of budget; once it is spent, an
-// error is projected to a bare transportFailureError, unread, and so are all of a
+// error is projected to its classification alone, and so are all of a
 // multi-error's remaining members together.
 func projectTransportError(err error, apiOrigin string, budget *int) (projected bool, result error) {
 	if err == nil {
 		return false, nil
 	}
 	if *budget <= 0 {
-		return true, &transportFailureError{}
+		stand, _ := classifyFailure(err)
+		return true, stand
 	}
 	*budget--
 	switch e := err.(type) { //nolint:errorlint // rebuilding the tree node by node is the point
@@ -298,11 +300,12 @@ func projectTransportError(err error, apiOrigin string, budget *int) (projected 
 	case interface{ Unwrap() []error }:
 		members := e.Unwrap()
 		kept := make([]error, 0, min(len(members), transportErrorWalkBudget+1))
-		for _, member := range members {
+		for i, member := range members {
 			if *budget <= 0 {
 				// One stand-in answers for every member the walk can't reach.
+				stand, _ := classifyFailure(errors.Join(members[i:]...))
 				projected = true
-				kept = append(kept, &transportFailureError{})
+				kept = append(kept, stand)
 				break
 			}
 			if memberProjected, projectedMember := projectTransportError(member, apiOrigin, budget); memberProjected {

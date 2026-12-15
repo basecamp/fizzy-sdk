@@ -155,3 +155,34 @@ func TestRedactTransportErrorWideJoinPastItsBudget(t *testing.T) {
 		t.Errorf("a member reached within the budget should keep its sentinel, got %v", got)
 	}
 }
+
+// TestRedactTransportErrorKeepsCallerTreesWithinItsBudget checks that the bound
+// touches only what a cycle reaches: a caller's own wide join or deep wrap chain,
+// with nothing to project, comes back as it was, and a cancellation past the budget
+// still classifies as one.
+func TestRedactTransportErrorKeepsCallerTreesWithinItsBudget(t *testing.T) {
+	plain := make([]error, 40)
+	for i := range plain {
+		plain[i] = errors.New("step failed")
+	}
+	wide := errors.Join(plain...)
+	if got := redactTransportError(wide, ""); got != wide { //nolint:errorlint // identity is the point
+		t.Errorf("a join with nothing to project came back changed: %q", got.Error())
+	}
+
+	var deep error = &url.Error{Op: "Get", URL: "https://api.example.com/x", Err: context.Canceled}
+	for range 40 {
+		deep = &opaqueWrapperError{cause: deep}
+	}
+	if got := redactTransportError(deep, "https://api.example.com"); got != deep { //nolint:errorlint // identity is the point
+		t.Errorf("a wrap chain with nothing to project came back changed: %q", got.Error())
+	}
+
+	var past error = &url.Error{Op: "Get", URL: "https://storage.example.com/blob?sig=SECRETVALUE", Err: context.Canceled}
+	for range transportErrorWalkBudget * 2 {
+		past = &opaqueWrapperError{cause: past}
+	}
+	if got := redactTransportError(past, ""); !errors.Is(got, context.Canceled) || strings.Contains(got.Error(), "SECRETVALUE") {
+		t.Errorf("past the budget the cancellation should classify and the URL drop, got %q", got.Error())
+	}
+}
