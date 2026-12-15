@@ -82,6 +82,57 @@
     "tags": ["retry"]
   },
   {
+    "name": "GET waits out a 503's Retry-After",
+    "description": "A 503 with a Retry-After of 60 seconds or less is resent after that wait, not after the client's own backoff, as a 429 is",
+    "operation": "GetBoard",
+    "method": "GET",
+    "path": "/{accountId}/boards/{boardId}.json",
+    "pathParams": { "accountId": "999", "boardId": 1 },
+    "mockResponses": [
+      {
+        "status": 503,
+        "headers": { "Content-Type": "application/json", "Retry-After": "2" },
+        "body": { "error": "Service unavailable" }
+      },
+      {
+        "status": 200,
+        "headers": { "Content-Type": "application/json" },
+        "body": { "id": "1", "name": "Test", "all_access": true, "created_at": "2026-01-01T00:00:00Z", "url": "https://fizzy.do/999/boards/1" }
+      }
+    ],
+    "assertions": [
+      { "type": "requestCount", "expected": 2 },
+      { "type": "delayBetweenRequests", "min": 2000 },
+      { "type": "noError" }
+    ],
+    "tags": ["retry"]
+  },
+  {
+    "name": "GET does not wait out a 503's Retry-After past the ceiling",
+    "description": "A 503 whose Retry-After is longer than the client's ceiling (60 seconds) is not slept: the 503 comes back at once, and the request is not resent",
+    "operation": "GetBoard",
+    "method": "GET",
+    "path": "/{accountId}/boards/{boardId}.json",
+    "pathParams": { "accountId": "999", "boardId": 1 },
+    "mockResponses": [
+      {
+        "status": 503,
+        "headers": { "Content-Type": "application/json", "Retry-After": "86400" },
+        "body": { "error": "Service unavailable" }
+      },
+      {
+        "status": 200,
+        "headers": { "Content-Type": "application/json" },
+        "body": { "id": "1", "name": "Test", "all_access": true, "created_at": "2026-01-01T00:00:00Z", "url": "https://fizzy.do/999/boards/1" }
+      }
+    ],
+    "assertions": [
+      { "type": "statusCode", "expected": 503 },
+      { "type": "requestCount", "expected": 1 }
+    ],
+    "tags": ["retry"]
+  },
+  {
     "name": "POST does NOT retry on 503",
     "description": "POST create operations must not be retried (rubric 2B.4)",
     "operation": "CreateBoard",
