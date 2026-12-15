@@ -275,6 +275,20 @@ struct WebhookVerifierTests {
         let valid = WebhookVerifier.verify(payload: "test", signature: "abc", secret: "secret")
         #expect(valid == false)
     }
+
+    @Test("Reject an empty secret, even with a signature keyed by it")
+    func emptySecret() {
+        let payload = "test payload"
+        let signature = WebhookVerifier.computeSignature(payload: Data(payload.utf8), secret: "")
+        #expect(WebhookVerifier.verify(payload: payload, signature: signature, secret: "") == false)
+        #expect(WebhookVerifier.verify(payload: Data(payload.utf8), signature: signature, secret: "") == false)
+    }
+
+    @Test("Reject an empty signature")
+    func emptySignature() {
+        #expect(WebhookVerifier.verify(payload: "test", signature: "", secret: "secret") == false)
+        #expect(WebhookVerifier.verify(payload: "", signature: "", secret: "secret") == false)
+    }
 }
 
 @Suite("ETagCache Tests")

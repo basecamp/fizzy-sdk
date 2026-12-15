@@ -20,8 +20,10 @@ public enum WebhookVerifier {
     ///   - payload: The raw webhook request body.
     ///   - signature: The signature from the `X-Webhook-Signature` header.
     ///   - secret: The webhook signing secret.
-    /// - Returns: `true` if the signature is valid.
+    /// - Returns: `true` if the signature is valid; `false` for an empty
+    ///   secret or an empty signature, whatever the payload.
     public static func verify(payload: Data, signature: String, secret: String) -> Bool {
+        guard !secret.isEmpty, !signature.isEmpty else { return false }
         let computed = computeSignature(payload: payload, secret: secret)
         return constantTimeEqual(computed, signature)
     }
@@ -32,13 +34,18 @@ public enum WebhookVerifier {
     ///   - payload: The raw webhook request body as a string.
     ///   - signature: The signature from the `X-Webhook-Signature` header.
     ///   - secret: The webhook signing secret.
-    /// - Returns: `true` if the signature is valid.
+    /// - Returns: `true` if the signature is valid; `false` for an empty
+    ///   secret or an empty signature, whatever the payload.
     public static func verify(payload: String, signature: String, secret: String) -> Bool {
         guard let data = payload.data(using: .utf8) else { return false }
         return verify(payload: data, signature: signature, secret: secret)
     }
 
     /// Computes the HMAC-SHA256 signature for a payload.
+    ///
+    /// Computes with whatever secret it is given, an empty one included, as
+    /// the other SDKs' signing functions do; `verify`
+    /// refuses an empty secret.
     ///
     /// - Parameters:
     ///   - payload: The raw payload data.
