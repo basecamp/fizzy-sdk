@@ -130,3 +130,28 @@ func TestRedactTransportErrorPastItsBudget(t *testing.T) {
 		t.Errorf("a cycle should end in the bare stand-in, got %q", cycle.Error())
 	}
 }
+
+// TestRedactTransportErrorWideJoinPastItsBudget checks that a multi-error wider than
+// the walk's budget comes back no wider than the budget: the members it can't reach
+// share one stand-in rather than each getting one.
+func TestRedactTransportErrorWideJoinPastItsBudget(t *testing.T) {
+	members := make([]error, 10_000)
+	members[0] = &url.Error{Op: "Get", URL: "https://storage.example.com/blob?sig=SECRETVALUE", Err: context.Canceled}
+	for i := 1; i < len(members); i++ {
+		members[i] = &url.Error{Op: "Get", URL: "https://storage.example.com/blob", Err: errors.New("refused")}
+	}
+	got := redactTransportError(errors.Join(members...), "")
+	joined, ok := got.(interface{ Unwrap() []error }) //nolint:errorlint // the shape is the point
+	if !ok {
+		t.Fatalf("got %T, want a multi-error", got)
+	}
+	if n := len(joined.Unwrap()); n > transportErrorWalkBudget+1 {
+		t.Errorf("got %d members, want at most %d", n, transportErrorWalkBudget+1)
+	}
+	if strings.Contains(got.Error(), "SECRETVALUE") {
+		t.Errorf("the signed query leaked into %q", got.Error())
+	}
+	if !errors.Is(got, context.Canceled) {
+		t.Errorf("a member reached within the budget should keep its sentinel, got %v", got)
+	}
+}

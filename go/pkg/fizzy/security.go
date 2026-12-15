@@ -272,7 +272,8 @@ const transportErrorWalkBudget = 32
 // wrapper is dropped in favour of the projection, and a multi-error is rebuilt as
 // errors.Join of its projected members and their sentinel siblings, the opaque
 // siblings dropped. Each error visited spends one of budget; once it is spent, an
-// error is projected to a bare transportFailureError, unread.
+// error is projected to a bare transportFailureError, unread, and so are all of a
+// multi-error's remaining members together.
 func projectTransportError(err error, apiOrigin string, budget *int) (projected bool, result error) {
 	if err == nil {
 		return false, nil
@@ -296,8 +297,14 @@ func projectTransportError(err error, apiOrigin string, budget *int) (projected 
 		return true, &url.Error{Op: transportOp(e.Op), URL: projectedURL, Err: inner}
 	case interface{ Unwrap() []error }:
 		members := e.Unwrap()
-		kept := make([]error, 0, len(members))
+		kept := make([]error, 0, min(len(members), transportErrorWalkBudget+1))
 		for _, member := range members {
+			if *budget <= 0 {
+				// One stand-in answers for every member the walk can't reach.
+				projected = true
+				kept = append(kept, &transportFailureError{})
+				break
+			}
 			if memberProjected, projectedMember := projectTransportError(member, apiOrigin, budget); memberProjected {
 				projected = true
 				kept = append(kept, projectedMember)
