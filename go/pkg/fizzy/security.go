@@ -246,9 +246,10 @@ func RedactHeaders(headers http.Header) http.Header {
 // The walk visits at most transportErrorWalkBudget errors. An error can lead back to
 // itself — through an As method that builds a fresh *url.Error around it on every
 // call, so no error is ever seen twice — and the walk would otherwise follow it until
-// the stack overflowed. Past the budget an error is replaced by its classification
-// alone, as beneath a projected URL, never kept, so whatever lies beyond it is
-// dropped rather than shown unprojected.
+// the stack overflowed. Past the budget an error is replaced by a bare
+// transportFailureError, unread — not even classified, since classifying walks the
+// error again — so whatever lies beyond it is dropped rather than shown
+// unprojected.
 func redactTransportError(err error, apiOrigin string) error {
 	budget := transportErrorWalkBudget
 	_, redacted := projectTransportError(err, apiOrigin, &budget)
@@ -273,15 +274,14 @@ const transportErrorWalkBudget = 256
 // wrapper is dropped in favour of the projection, and a multi-error is rebuilt as
 // errors.Join of its projected members and their sentinel siblings, the opaque
 // siblings dropped. Each error visited spends one of budget; once it is spent, an
-// error is projected to its classification alone, and so are all of a
+// error is projected to a bare transportFailureError, unread, and so are all of a
 // multi-error's remaining members together.
 func projectTransportError(err error, apiOrigin string, budget *int) (projected bool, result error) {
 	if err == nil {
 		return false, nil
 	}
 	if *budget <= 0 {
-		stand, _ := classifyFailure(err)
-		return true, stand
+		return true, &transportFailureError{}
 	}
 	*budget--
 	switch e := err.(type) { //nolint:errorlint // rebuilding the tree node by node is the point
@@ -300,12 +300,11 @@ func projectTransportError(err error, apiOrigin string, budget *int) (projected 
 	case interface{ Unwrap() []error }:
 		members := e.Unwrap()
 		kept := make([]error, 0, min(len(members), transportErrorWalkBudget+1))
-		for i, member := range members {
+		for _, member := range members {
 			if *budget <= 0 {
 				// One stand-in answers for every member the walk can't reach.
-				stand, _ := classifyFailure(errors.Join(members[i:]...))
 				projected = true
-				kept = append(kept, stand)
+				kept = append(kept, &transportFailureError{})
 				break
 			}
 			if memberProjected, projectedMember := projectTransportError(member, apiOrigin, budget); memberProjected {

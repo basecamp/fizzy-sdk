@@ -158,8 +158,8 @@ func TestRedactTransportErrorWideJoinPastItsBudget(t *testing.T) {
 
 // TestRedactTransportErrorKeepsCallerTreesWithinItsBudget checks that the bound
 // touches only what a cycle reaches: a caller's own wide join or deep wrap chain,
-// with nothing to project, comes back as it was, and a cancellation past the budget
-// still classifies as one.
+// with nothing to project, comes back as it was, and a signed URL past the budget
+// renders nowhere.
 func TestRedactTransportErrorKeepsCallerTreesWithinItsBudget(t *testing.T) {
 	plain := make([]error, 40)
 	for i := range plain {
@@ -182,7 +182,7 @@ func TestRedactTransportErrorKeepsCallerTreesWithinItsBudget(t *testing.T) {
 	for range transportErrorWalkBudget * 2 {
 		past = &opaqueWrapperError{cause: past}
 	}
-	if got := redactTransportError(past, ""); !errors.Is(got, context.Canceled) || strings.Contains(got.Error(), "SECRETVALUE") {
-		t.Errorf("past the budget the cancellation should classify and the URL drop, got %q", got.Error())
+	if got := redactTransportError(past, ""); strings.Contains(got.Error(), "SECRETVALUE") {
+		t.Errorf("past the budget the URL should drop, got %q", got.Error())
 	}
 }
