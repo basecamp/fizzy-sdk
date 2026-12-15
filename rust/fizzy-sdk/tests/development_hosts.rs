@@ -280,6 +280,39 @@ async fn a_link_to_another_listed_host_is_not_followed() {
 }
 
 #[tokio::test]
+async fn a_refused_link_names_its_origin_and_nothing_after_it() {
+    // The server chooses the Link URL; its path and query can carry anything.
+    let next = "https://evil.example.com/link-path-marker/boards.json?cursor=link-query-marker";
+    let assert_origin_only = |error: &Error| {
+        assert_eq!(error.code(), ErrorCode::Usage, "{error}");
+        assert!(
+            error.message().contains("https://evil.example.com"),
+            "{error}"
+        );
+        for marker in ["link-path-marker", "link-query-marker", "boards.json"] {
+            assert!(!error.message().contains(marker), "{marker} in {error}");
+            assert!(
+                !format!("{error:?}").contains(marker),
+                "{marker} in {error:?}"
+            );
+        }
+    };
+    // A walk.
+    let script = Scripted::new(vec![linked(next, &board("https://fizzy.do"))]);
+    let error = account("https://fizzy.do", &[], &script)
+        .get_all("/boards.json")
+        .await
+        .unwrap_err();
+    assert_origin_only(&error);
+    // A page read, and the next page asked for.
+    let script = Scripted::new(vec![linked(next, &board("https://fizzy.do"))]);
+    let account = account("https://fizzy.do", &[], &script);
+    let first = account.boards().list().await.unwrap();
+    let error = account.client().next_page(&first).await.unwrap_err();
+    assert_origin_only(&error);
+}
+
+#[tokio::test]
 async fn an_https_base_does_not_follow_a_link_down_to_a_listed_http_host() {
     let script = Scripted::new(vec![linked(
         &format!("http://{DEV}/999/boards.json?page=2"),

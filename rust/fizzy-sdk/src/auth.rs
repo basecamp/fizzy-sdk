@@ -140,3 +140,18 @@ impl AuthStrategy for NoAuth {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cookie_value_is_escaped_outside_the_unreserved_set() {
+        // The vector the Kotlin SDK's CookieAuth pins too: `;`, `=`, a space, `+`, `/` and a
+        // non-ASCII letter escaped as UTF-8, uppercase hex; `-._~` kept.
+        let header = cookie_header(SESSION_COOKIE, "ab;c=d e+/\u{e9}~._-").unwrap();
+        assert_eq!(header, "session_token=ab%3Bc%3Dd%20e%2B%2F%C3%A9~._-");
+        assert!(header.is_sensitive());
+    }
+}
