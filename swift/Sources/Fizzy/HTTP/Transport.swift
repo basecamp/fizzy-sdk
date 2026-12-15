@@ -356,8 +356,10 @@ final class BoundedLoad: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     ) {
         lock.withLock { self.response = response }
         // Refused on the declared length alone, before the body is read. An
-        // error body is read to its limit whatever it declares.
-        if let http = response as? HTTPURLResponse, http.statusCode < 400,
+        // error body is read to its limit whatever it declares; a HEAD's or a
+        // 304's length is no body's.
+        if let http = response as? HTTPURLResponse, http.statusCode < 400, http.statusCode != 304,
+           dataTask.originalRequest?.httpMethod != "HEAD",
            http.expectedContentLength > Int64(ResponseLimits.success) {
             ended(nil, ResponseLimits.tooLarge(http), cancelling: true)
             return completionHandler(.cancel)

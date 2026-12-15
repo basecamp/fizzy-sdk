@@ -175,6 +175,45 @@ struct ResponseLimitTests {
         }
     }
 
+    @Test("an error body that fills its limit and then stalls ends at the limit")
+    func errorBodyFillingLimitThenStallingEnds() async throws {
+        let server = try RawServer { connection, _, server in
+            guard RawServer.take(connection, server) else { return }
+            RawServer.send(connection, "HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n")
+            RawServer.send(connection, String(Self.error, radix: 16) + "\r\n")
+            Self.pour(connection, Self.error)
+            RawServer.send(connection, "\r\n")
+            Self.waitForClose(connection)
+        }
+        defer { server.stop() }
+        let start = Date()
+        let answer = try await Self.executor(timeout: 10).execute(Self.request(server.origin + "/999/pins"))
+        #expect(answer.status == 404)
+        #expect(answer.body.count == Self.error)
+        #expect(Date().timeIntervalSince(start) < 5, "ended at the limit, not at a timeout")
+    }
+
+    // MARK: - A bodyless answer's declared length is no body's
+
+    /// A HEAD's Content-Length describes the GET's body, and a 304's the
+    /// stored one: neither is refused, however large.
+    @Test("a HEAD or a 304 declaring a length past the limit is not refused", arguments: [
+        ("HEAD", "200 OK"), ("GET", "304 Not Modified"),
+    ])
+    func bodylessDeclaredLengthNotRefused(method: String, status: String) async throws {
+        let server = try RawServer { connection, _, server in
+            guard RawServer.take(connection, server) else { return }
+            RawServer.send(connection, "HTTP/1.1 \(status)\r\nContent-Length: \(3 * Self.success)\r\nConnection: close\r\n\r\n")
+        }
+        defer { server.stop() }
+        let request = ExecutorRequest(
+            operation: Self.pins, method: method, url: URL(string: server.origin + "/999/pins")!, idempotent: true,
+            retryPolicy: RetryConfig(maxAttempts: 1, baseDelayMs: 1, backoff: .constant, retryOn: [503]))
+        let answer = try await Self.executor(timeout: 10).execute(request)
+        #expect(answer.status == Int(status.prefix(3)))
+        #expect(answer.body.isEmpty)
+    }
+
     // MARK: - An app's transport is held to the same limits
 
     /// Hands back `status` with `body`, counting calls.
