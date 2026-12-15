@@ -45,15 +45,19 @@ export function retryConfigFor(operation: string | undefined): RetryConfig {
 }
 
 /**
- * The wait before the next attempt: a 429's Retry-After (in seconds) when it
- * has one, else the backoff. `undefined` when the 429 asks for longer than
- * {@link MAX_RETRY_AFTER_SECONDS}: the answer is final, and goes back to the
- * caller as the rate-limit error it is.
+ * The wait before the next attempt: the Retry-After (in seconds) a 429 or 503
+ * asks for, else the backoff. A 503's counts only when it asks for some wait:
+ * a zero is the backoff, as no value is. `undefined` when either asks for
+ * longer than {@link MAX_RETRY_AFTER_SECONDS}: the answer is final, and goes
+ * back to the caller as the error it maps to.
  */
 export function retryDelay(response: Response, config: RetryConfig, attempt: number): number | undefined {
-  if (response.status === 429) {
+  const status = response.status;
+  if (status === 429 || status === 503) {
     const seconds = retryAfterSeconds(response.headers.get("Retry-After"));
-    if (seconds !== undefined) return seconds > MAX_RETRY_AFTER_SECONDS ? undefined : seconds * 1000;
+    if (seconds !== undefined && (status === 429 || seconds > 0)) {
+      return seconds > MAX_RETRY_AFTER_SECONDS ? undefined : seconds * 1000;
+    }
   }
   return calculateBackoffDelay(config, attempt);
 }

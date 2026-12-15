@@ -10,6 +10,7 @@
 
 import type { FizzyHooks, OperationInfo, OperationResult } from "../hooks.js";
 import { FizzyError, errorFromResponse } from "../errors.js";
+import { limitResponseBody } from "../body-limit.js";
 import { ListResult, makePage, parseOptionalTotalCount, type Page, type PaginationOptions } from "../pagination.js";
 import { parseNextLink, resolveNextLink, isSameOrigin } from "../pagination-utils.js";
 import type { WirePaths } from "../wire-paths.js";
@@ -581,6 +582,7 @@ function clientFetchPage(client: RawClient): FetchPage | undefined {
  * starts on such a client (BaseService.refuseUnappliedOptions), so only a
  * signal reaches here.
  */
-function bareFetchPage(url: string, requestOptions?: RequestOptions): Promise<Response> {
-  return fetch(url, { headers: { Accept: "application/json" }, signal: requestOptions?.signal });
+async function bareFetchPage(url: string, requestOptions?: RequestOptions): Promise<Response> {
+  // Its body is limited as the SDK's transports limit theirs (body-limit.ts).
+  return limitResponseBody(await fetch(url, { headers: { Accept: "application/json" }, signal: requestOptions?.signal }));
 }

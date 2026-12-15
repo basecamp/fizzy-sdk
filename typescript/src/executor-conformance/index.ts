@@ -421,8 +421,8 @@ const CASES: Record<ExecutorConformanceCaseName, CaseFn> = {
     const retryAfter: Record<number, number> = { 403: 7, 429: 1, 503: 1 };
     for (const [status, code] of expected) {
       const after = retryAfter[status];
-      // Fizzy's status mapper reads Retry-After on a 429 only.
-      const expectedAfter = status === 429 ? after : undefined;
+      // Fizzy's status mapper reads Retry-After on a 429 and a 503 only.
+      const expectedAfter = status === 429 || status === 503 ? after : undefined;
       loopback.reset((_r, res) => {
         res.writeHead(status, { "Content-Type": "application/json", ...(after ? { "Retry-After": String(after) } : {}) });
         res.end(status === 304 ? undefined : JSON.stringify({ error: `status ${status}` }));

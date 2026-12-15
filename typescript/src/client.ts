@@ -16,6 +16,7 @@ import { retryConfigFor, retryDelay, sleepUnlessAborted, type RetryConfig } from
 import { assertSendable, authenticate } from "./credentials.js";
 import { assertCredentialBaseUrl, normalizeDevelopmentHttpHosts, permitsCleartext } from "./security.js";
 import { resolveFizzyUrl, resolverBinding, type ResolvedUrl, type ResolveUrlOptions } from "./resolve-url.js";
+import { limitResponseBody } from "./body-limit.js";
 import { fetchOnOrigin, hasStoreValidator, markStoreValidator, refuseOffApiOrigin, wasRedirected } from "./redirect.js";
 import { parseNextLink, resolveURL, isSameOrigin, resolveNextLink } from "./pagination-utils.js";
 import { type AuthStrategy, bearerAuth } from "./auth-strategy.js";
@@ -55,6 +56,7 @@ import {
   isNotModified,
   mapExecutorError,
   markExecutorClient,
+  markNotModified,
   retryPolicyFor,
   type ExecutorRequest,
   type RequestExecutor,
@@ -881,15 +883,26 @@ async function executeOnce(
     if (method === "GET") noteRevalidation(options, request, false);
     throw mapExecutorError(error, signal);
   }
-  // A Response built by hand has no url; it came from where it was sent.
-  if (!response.url) Object.defineProperty(response, "url", { value: url });
   // The executor's notModified (basecamp-sdk SPEC §13 "Revalidated
   // responses"), read on a GET answered 2xx only (executorRevalidated):
   // observe's tally counts every GET execute.
-  if (method !== "GET") return noteCacheDirective(headers, response);
   const revalidated = executorRevalidated(method, response);
+  // A Response built by hand has no url; it came from where it was sent.
+  if (!response.url) Object.defineProperty(response, "url", { value: url });
+  // An app's executor reads from a transport of its own: its answer's body is
+  // limited here, as the default executor's is at its transport (a response
+  // already limited there passes as it is).
+  let answer: Response;
+  try {
+    answer = limitResponseBody(response);
+  } catch (error) {
+    if (method === "GET") noteRevalidation(options, request, false);
+    throw error;
+  }
+  if (answer !== response && isNotModified(response)) markNotModified(answer);
+  if (method !== "GET") return noteCacheDirective(headers, answer);
   noteRevalidation(options, request, revalidated);
-  return recordedAnswer(request, noteCacheDirective(headers, response), revalidated);
+  return recordedAnswer(request, noteCacheDirective(headers, answer), revalidated);
 }
 
 /**
@@ -1273,18 +1286,19 @@ export function normalizeUrlPath(url: string): string {
 /**
  * The retry policy of the operation a request belongs to: the one a page
  * read's continuation names in its params (its URL need not map to any
- * route), else the one its method and path map to. A single attempt for a
- * request that is not idempotent (the default executor's rule), judged by the
- * operation the call bound to it, else the one its path maps to: an unmapped
- * write (a raw call to a path no operation names) is sent once.
+ * route), else the one the call bound to its request, else the one its method
+ * and path map to (a raw call's). The path alone can't name it for an id that
+ * is not a number. A single attempt for a request that is not idempotent (the
+ * default executor's rule): an unmapped write (a raw call to a path no
+ * operation names) is sent once.
  */
 function getRetryConfigForRequest(request: Request, params?: unknown): RetryConfig {
   const method = request.method.toUpperCase();
   const continued = (params as { [CONTINUED_OPERATION]?: string } | undefined)?.[CONTINUED_OPERATION];
   const mapped = PATH_TO_OPERATION[`${method}:${normalizeUrlPath(request.url)}`];
-  const config = retryConfigFor(continued ?? mapped);
-  const operation = continued ?? operationFor(request)?.operation ?? mapped ?? "";
-  return isIdempotent(method, operation) ? config : { ...config, maxAttempts: 1 };
+  const operation = continued ?? operationFor(request)?.operation ?? mapped;
+  const config = retryConfigFor(operation);
+  return isIdempotent(method, operation ?? "") ? config : { ...config, maxAttempts: 1 };
 }
 
 type FailureReporter = (options: { request: Request; error: unknown }) => void;
@@ -1344,8 +1358,8 @@ export function createRetryMiddleware(
         while (retryConfig.retryOn.includes(currentResponse.status) &&
                !isOnlyIfCachedMiss(currentResponse) &&
                attempt < retryConfig.maxAttempts - 1) {
-          // Retry-After for 429, backoff otherwise; a Retry-After past the
-          // ceiling is final.
+          // Retry-After for 429 and 503, backoff otherwise; a Retry-After
+          // past the ceiling is final.
           const delay = retryDelay(currentResponse, retryConfig, attempt);
           if (delay === undefined) break;
 
