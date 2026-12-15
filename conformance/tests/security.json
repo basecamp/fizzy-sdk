@@ -270,8 +270,8 @@
   },
   {
     "name": "Cross-origin Link refusal names the origin only",
-    "description": "The server chooses the Link URL. A refused cross-origin Link names only its origin in the error, never its path or query.",
-    "operation": "ListBoards",
+    "description": "The server chooses the Link URL. A page read refuses a cross-origin Link with an error that names only its origin, never its path or query. (The page read is the shape that raises in every SDK; TypeScript's full walk stops at such a Link without an error.)",
+    "operation": "ListBoardsPage",
     "method": "GET",
     "path": "/{accountId}/boards.json",
     "pathParams": { "accountId": "999" },
