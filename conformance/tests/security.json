@@ -269,6 +269,33 @@
     ]
   },
   {
+    "name": "Cross-origin Link refusal names the origin only",
+    "description": "The server chooses the Link URL. A refused cross-origin Link names only its origin in the error, never its path or query.",
+    "operation": "ListBoards",
+    "method": "GET",
+    "path": "/{accountId}/boards.json",
+    "pathParams": { "accountId": "999" },
+    "configOverrides": { "baseUrl": "http://localhost:3000" },
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json",
+          "Link": "<https://evil.example.com/link-path-marker/boards.json?page=2&cursor=link-query-marker>; rel=\"next\""
+        },
+        "body": [
+          { "id": "1", "name": "Board 1", "all_access": true, "created_at": "2026-01-01T00:00:00Z", "url": "http://localhost:3000/999/boards/1" }
+        ]
+      }
+    ],
+    "assertions": [
+      { "type": "urlOrigin", "expected": "rejected" },
+      { "type": "errorMessageAbsent", "expected": "link-path-marker" },
+      { "type": "errorMessageAbsent", "expected": "link-query-marker" }
+    ],
+    "tags": ["security", "pagination"]
+  },
+  {
     "name": "Same-origin pagination follows relative Link",
     "description": "Relative Link URLs should be resolved against the original origin",
     "operation": "ListBoards",
