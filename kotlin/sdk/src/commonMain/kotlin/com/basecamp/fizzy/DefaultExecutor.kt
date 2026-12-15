@@ -6,7 +6,13 @@ package com.basecamp.fizzy
  * [ExecutorRequest.idempotent] and [ExecutorRequest.retryPolicy]), redirects
  * followed on the API origin only, the caller's values and `configure`, and
  * the Ktor client beneath, exactly as a client built with no executor sends.
- * The final response is returned whole, whatever its status. That includes a
+ * The final response is returned whatever its status, its body read within
+ * the SDK's limits: a 2xx body past 50 MB is refused with
+ * [FizzyException.Api] and any other status's body is cut to its first 1 MB,
+ * as on a client with no executor. (An app's own HttpClient built with
+ * `expectSuccess = true` reads a failing body in its validator, before the
+ * SDK sees it, so that body comes back as the validator read it.) That
+ * includes a
  * write's redirect (any method but GET or HEAD, on any origin), which the
  * stack never follows (basecamp-sdk SPEC §13 "Redirect Handling"): the 3xx
  * comes back as the response, with nothing sent to its `Location`, and a

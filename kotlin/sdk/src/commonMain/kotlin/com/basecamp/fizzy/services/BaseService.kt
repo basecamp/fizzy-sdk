@@ -721,6 +721,10 @@ abstract class BaseService(
                 requestId,
             )
         }
+        // A 503 that comes back with a Retry-After (one past the ceiling, or
+        // the last attempt's) carries it in the hint, as a 429 carries it in
+        // retryAfterSeconds.
+        if (status == 503 && hint == null && retryAfter != null) hint = "Retry after $retryAfter seconds"
         return FizzyException.fromHttpStatus(status, message, hint, requestId, retryAfter)
     }
 
