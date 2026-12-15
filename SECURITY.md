@@ -24,7 +24,7 @@ A credential the transport cannot send as a header value is refused before anyth
 
 ## Response Size Limits
 
-All HTTP responses are subject to a maximum body size (`MAX_RESPONSE_BODY_BYTES`). Responses exceeding this limit are rejected before full consumption to prevent memory exhaustion attacks. The default limit is generous enough for normal API usage but prevents unbounded allocation.
+Response bodies are read against a size limit, and reading stops at the limit rather than after the whole body has arrived. A success body past the limit is refused, before any of it is read when its `Content-Length` already says so; an error body is read only to its limit, and that prefix still maps to its status. Go, TypeScript, Ruby, Swift and Kotlin use 50 MB for success bodies and 1 MB for error bodies; Rust uses 10 MiB and 10 KiB. Ruby streams through the Net::HTTP it builds; an adapter an app swaps in reads the body whole and is checked after the read.
 
 ## Retry Semantics
 
@@ -37,7 +37,7 @@ Retry behavior varies by SDK and is driven by a per-operation behavior model gen
 - **Kotlin** retries `GET`, `PUT`, `PATCH`, `DELETE`, and `HEAD` by default, and can additionally retry `POST` when the operation's metadata marks it as idempotent.
 - **TypeScript, Swift and Rust** use the full per-operation retry config from the behavior model. In Rust the policy travels with the operation onto every page of a paginated read, and raw calls opt out with `RequestOptions::no_retry` or in with `RequestOptions::idempotent`.
 
-All retries use exponential backoff with jitter. The `Retry-After` header is respected when present on `429` responses, up to 60 seconds. A longer `Retry-After` is not waited out: the response goes back to the caller as a rate-limit error carrying the server's value, and the request is not resent. A one-call upload's storage resend follows the same ceiling.
+All retries use exponential backoff with jitter. The `Retry-After` header is respected when present on `429` and `503` responses, up to 60 seconds. A longer `Retry-After` is not waited out: the response goes back to the caller as the error it maps to (a rate-limit error for a `429`, an API error for a `503`) carrying the server's value, and the request is not resent. A one-call upload's storage resend follows the same ceiling.
 
 A `POST` that isn't marked idempotent is sent once in every SDK, a raw call to a path the route table doesn't map included.
 
