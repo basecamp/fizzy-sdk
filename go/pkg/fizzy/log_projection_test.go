@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -144,5 +145,23 @@ func TestSlogHooksProjectAnOperationsError(t *testing.T) {
 	hooks.OnOperationEnd(context.Background(), OperationInfo{Service: "Devices", Operation: "Unregister"}, err, time.Millisecond)
 	if logged := out.String(); strings.Contains(logged, "TOKEN_abc") || !strings.Contains(logged, "/*/devices/*") {
 		t.Fatalf("the operation error should log projected:\n%s", logged)
+	}
+}
+
+// A caller's wrapper may join several attempts' errors (errors.Join, or a
+// %w-twice fmt.Errorf): every branch's URL is projected, not only the first.
+func TestSlogHooksProjectEveryBranchOfAJoinedError(t *testing.T) {
+	first := &url.Error{Op: "Delete", URL: "https://fizzy.example/999/devices/fcm-TOKEN_one", Err: errors.New("connection reset")}
+	second := &url.Error{Op: "Delete", URL: "https://fizzy.example/999/devices/fcm-TOKEN_two", Err: errors.New("connection reset")}
+	for name, err := range map[string]error{
+		"join":    fmt.Errorf("unregister: %w", errors.Join(first, second)),
+		"errorf2": fmt.Errorf("unregister: %w; %w", first, second),
+	} {
+		var out syncBuffer
+		hooks := NewSlogHooks(slog.New(slog.NewTextHandler(&out, nil)), WithLevel(slog.LevelInfo))
+		hooks.OnOperationEnd(context.Background(), OperationInfo{Service: "Devices", Operation: "Unregister"}, err, time.Millisecond)
+		if logged := out.String(); strings.Contains(logged, "TOKEN_") || strings.Count(logged, "/*/devices/*") != 2 {
+			t.Fatalf("%s: every joined branch should log projected:\n%s", name, logged)
+		}
 	}
 }

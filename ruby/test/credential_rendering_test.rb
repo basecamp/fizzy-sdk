@@ -41,6 +41,10 @@ class FizzyCredentialRenderingTest < Minitest::Test
       "ExecutorRequest" => Fizzy::ExecutorRequest.new(method: "POST", url: "https://fizzy.do/session/magic_link.json",
         headers: { "Cookie" => "pending_authentication_token=#{PENDING}", "Authorization" => "Bearer #{BEARER}",
                    "Accept" => "application/json" }),
+      "RequestOptions" => Fizzy::RequestOptions.new(headers: { "X-Csrf-Token" => "csrf-#{SESSION}" }),
+      "ExecutorRequest with request options" => Fizzy::ExecutorRequest.new(method: "POST",
+        url: "https://fizzy.do/999/boards.json", headers: { "X-Csrf-Token" => "csrf-#{SESSION}" },
+        request_options: Fizzy::RequestOptions.new(headers: { "X-Csrf-Token" => "csrf-#{SESSION}" })),
       "bearer client" => Fizzy.client(access_token: BEARER, base_url: "https://fizzy.do"),
       "cookie client" => Fizzy.client(auth: Fizzy::CookieAuth.new(SESSION), base_url: "https://fizzy.do")
     }

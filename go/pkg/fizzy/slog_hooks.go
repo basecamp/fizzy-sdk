@@ -180,26 +180,41 @@ func debugURL(rawURL string, projected bool) string {
 }
 
 // logError is err as SlogHooks logs it: the URL of every *url.Error in its
-// chain reduced as logURL reduces the url attribute, since a custom transport's
-// *url.Error may name the request's whole URL, a continuation's query
-// included. err itself is left untouched for other hooks.
+// tree (every branch of an errors.Join included) reduced as logURL reduces the
+// url attribute, since a custom transport's *url.Error may name the request's
+// whole URL, a continuation's query included. err itself is left untouched
+// for other hooks.
 func logError(err error) error {
 	if err == nil {
 		return nil
 	}
 	msg := err.Error()
-	for e := err; e != nil; {
-		var ue *url.Error
-		if !errors.As(e, &ue) {
-			break
-		}
-		if ue.URL != "" {
-			msg = strings.ReplaceAll(msg, ue.URL, logURL(ue.URL))
-		}
-		e = ue.Err
+	for _, raw := range errorURLs(err, nil) {
+		msg = strings.ReplaceAll(msg, raw, logURL(raw))
 	}
 	if msg == err.Error() {
 		return err
 	}
 	return errors.New(msg)
+}
+
+// errorURLs appends the URL of every *url.Error in err's tree to urls,
+// following Unwrap() error and Unwrap() []error as errors.As does.
+func errorURLs(err error, urls []string) []string {
+	if ue, ok := err.(*url.Error); ok && ue.URL != "" {
+		urls = append(urls, ue.URL)
+	}
+	switch e := err.(type) {
+	case interface{ Unwrap() error }:
+		if inner := e.Unwrap(); inner != nil {
+			urls = errorURLs(inner, urls)
+		}
+	case interface{ Unwrap() []error }:
+		for _, inner := range e.Unwrap() {
+			if inner != nil {
+				urls = errorURLs(inner, urls)
+			}
+		}
+	}
+	return urls
 }
