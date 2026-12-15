@@ -346,6 +346,13 @@ function pageMeta(page: Page<unknown>): Record<string, unknown> {
   };
 }
 
+/** A case asserting both that a Link is rejected and what the refusal renders. */
+function refusalRenderingCase(tc: TestCase): boolean {
+  const types = new Set(tc.assertions.map((a) => a.type));
+  return types.has("errorMessageAbsent")
+    && tc.assertions.some((a) => a.type === "urlOrigin" && a.expected === "rejected");
+}
+
 async function dispatch(
   client: FizzyClient,
   tc: TestCase,
@@ -359,6 +366,15 @@ async function dispatch(
     switch (tc.operation) {
       // Boards
       case "ListBoards":
+        // TypeScript's walk stops at a cross-origin Link without an error,
+        // reporting the list truncated (a "rejected" urlOrigin allows either).
+        // A case asking what the refusal error renders reads the first page
+        // with the page sibling, which refuses that Link with an error, so the
+        // error the SDK does raise is the one inspected.
+        if (refusalRenderingCase(tc)) {
+          data = await client.boards.listPage(undefined, requestOptionsOf(tc));
+          break;
+        }
         data = await client.boards.list(undefined, requestOptionsOf(tc));
         break;
       case "ListBoardsPage":

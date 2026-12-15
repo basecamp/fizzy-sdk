@@ -73,6 +73,21 @@ export function resolveNextLink(
 }
 
 /**
+ * What an error about a refused URL (a Link, or where a transport's answer
+ * came from) names: its origin, never its path or query, which can be signed
+ * (as a refused redirect names its Location).
+ */
+export function linkOrigin(url: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return "an unparsable URL";
+  }
+  return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.origin : `a ${parsed.protocol} URL`;
+}
+
+/**
  * Checks whether two absolute URLs share the same origin (scheme + host + port).
  */
 export function isSameOrigin(a: string, b: string): boolean {

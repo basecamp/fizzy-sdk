@@ -23,6 +23,7 @@ import {
   type RequestCallInit,
   type RequestOptions,
 } from "../request-options.js";
+import { linkOrigin } from "../pagination-utils.js";
 
 /**
  * Raw client type from openapi-fetch, over WirePaths (see wire-paths.ts for why
@@ -459,7 +460,8 @@ export abstract class BaseService {
       if (link && !link.sameOrigin) {
         throw new FizzyError(
           "api_error",
-          `Pagination Link header points to different origin: ${link.url}`,
+          // The origin only: a Link's path and query can be signed.
+          `Pagination Link header points to different origin: ${linkOrigin(link.url)}`,
         );
       }
 

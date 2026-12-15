@@ -26,6 +26,7 @@
  */
 
 import { FizzyError } from "./errors.js";
+import { linkOrigin } from "./pagination-utils.js";
 import { bindRequestOptions, requestOptionsFor, retainSignalSources } from "./request-options.js";
 
 /** Responses answering a request the SDK followed at least one redirect for. */
@@ -141,6 +142,21 @@ export async function fetchOnOrigin(
       throw new FizzyError(
         "usage",
         "Redirect not followed: the browser hides where it leads, so the credentials on this request could leave the Fizzy origin",
+      );
+    }
+    // A transport that follows redirects anyway (one that ignores the
+    // request's redirect mode) hands back the answer of wherever it ended up,
+    // marked redirected. Off the origin, that is not the API's answer:
+    // refused, naming the origin only. Whatever the request carried has
+    // already gone there; what is stopped is taking that origin's answer as
+    // the call's. A response not marked redirected is left alone: a transport
+    // may answer through a proxy whose URL it reports.
+    const answered = response.redirected && response.url ? linkOrigin(response.url) : undefined;
+    if (answered !== undefined && answered !== origin) {
+      discard(response);
+      throw new FizzyError(
+        "usage",
+        `Response from ${answered} refused: the transport followed a redirect off the Fizzy origin`,
       );
     }
     if (!REDIRECT_STATUSES.has(response.status)) return answeredFrom(response, sent.url);

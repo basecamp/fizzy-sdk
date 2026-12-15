@@ -6,6 +6,7 @@
  */
 
 import type { TokenProvider } from "./client.js";
+import { INSPECT, redactedMember, redactedRendering } from "./redaction.js";
 
 /**
  * AuthStrategy controls how authentication is applied to HTTP requests.
@@ -22,20 +23,33 @@ export interface AuthStrategy {
 /**
  * Bearer token authentication strategy.
  * Sets the Authorization header with "Bearer {token}".
+ * Renders its token as `[REDACTED]` (redaction.ts).
  */
 export class BearerAuth implements AuthStrategy {
-  private tokenProvider: TokenProvider;
+  readonly #tokenProvider: TokenProvider;
 
   constructor(tokenProvider: TokenProvider) {
-    this.tokenProvider = tokenProvider;
+    this.#tokenProvider = tokenProvider;
   }
 
   async authenticate(headers: Headers): Promise<void> {
     const token =
-      typeof this.tokenProvider === "function"
-        ? await this.tokenProvider()
-        : this.tokenProvider;
+      typeof this.#tokenProvider === "function"
+        ? await this.#tokenProvider()
+        : this.#tokenProvider;
     headers.set("Authorization", `Bearer ${token}`);
+  }
+
+  toString(): string {
+    return redactedRendering("BearerAuth", this.toJSON());
+  }
+
+  toJSON(): { token: unknown } {
+    return { token: redactedMember(this.#tokenProvider) };
+  }
+
+  [INSPECT](): string {
+    return this.toString();
   }
 }
 

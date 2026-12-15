@@ -6,6 +6,7 @@
  */
 
 import type { FizzyHooks, OperationInfo, OperationResult, RequestInfo, RequestResult } from "../hooks.js";
+import { projectRequestUrl } from "../hooks.js";
 
 interface OtelSpan {
   setAttribute(key: string, value: string | number | boolean): this;
@@ -176,7 +177,9 @@ export function otelHooks(options: OtelHooksOptions = {}): FizzyHooks {
       const span = tracer.startSpan(spanName, {
         attributes: {
           "http.method": info.method,
-          "http.url": info.url,
+          // Origin and route literals only, as consoleHooks prints it: a path
+          // segment can be a push token, and a query can be signed.
+          "http.url": projectRequestUrl(info.url),
           "http.attempt": info.attempt,
         },
       });

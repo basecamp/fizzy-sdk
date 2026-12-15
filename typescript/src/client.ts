@@ -17,7 +17,7 @@ import { assertSendable, authenticate } from "./credentials.js";
 import { assertCredentialBaseUrl, normalizeDevelopmentHttpHosts, permitsCleartext } from "./security.js";
 import { resolveFizzyUrl, resolverBinding, type ResolvedUrl, type ResolveUrlOptions } from "./resolve-url.js";
 import { fetchOnOrigin, hasStoreValidator, markStoreValidator, refuseOffApiOrigin, wasRedirected } from "./redirect.js";
-import { parseNextLink, resolveURL, isSameOrigin, resolveNextLink } from "./pagination-utils.js";
+import { parseNextLink, resolveURL, isSameOrigin, resolveNextLink, linkOrigin } from "./pagination-utils.js";
 import { type AuthStrategy, bearerAuth } from "./auth-strategy.js";
 import { ETagCache, type CacheEntry, type CachedPageHeaders } from "./cache/etag-cache.js";
 import {
@@ -392,6 +392,7 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
           throw error ? error : new FalsyRejection(error);
         }),
     });
+    keepPerCallFetchOnOrigin(client, apiOrigin);
     unboxFalsyRejections(client);
     tallySettledGets(client);
     markExecutorClient(client);
@@ -466,6 +467,7 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
     };
     const sendWithOptions = (request: Request): Promise<Response> => sendThroughStore(request, requestOptionsFor(request));
     client = createClient<WirePaths>({ baseUrl, fetch: sendWithOptions, pathSerializer: pathSerializerFor(baseUrl) });
+    keepPerCallFetchOnOrigin(client, apiOrigin);
     tallySettledGets(client);
     if (store) markRawCallerHeaders(client);
 
@@ -636,11 +638,15 @@ function createAuthMiddleware(
 
       // The caller's abort reaches the controller through request.signal,
       // which follows the caller's only weakly: hold the request it is on.
+      // Rebuilt with redirects left to the SDK: a fetch passed per call to a
+      // raw method gets this request as it is, and fetch's own following
+      // would carry every header the strategy set to the Location's origin.
       return retainSignalSources(new Request(request.url, {
         method: request.method,
         headers: request.headers,
         body: request.body,
         signal: controller.signal,
+        redirect: "manual",
         duplex: request.body ? "half" : undefined,
       } as RequestInit), request);
     },
@@ -726,6 +732,46 @@ function hasHeaders(headers: Headers | unknown[] | Record<string, unknown>): boo
   if (headers instanceof Headers) return [...headers.keys()].length > 0;
   if (Array.isArray(headers)) return headers.length > 0;
   return Object.values(headers).some((value) => value !== undefined && value !== null);
+}
+
+/** openapi-fetch's request methods, and where each takes its init. */
+const RAW_METHODS: readonly (readonly [string, number])[] = [
+  ["request", 2], ["GET", 1], ["PUT", 1], ["POST", 1], ["DELETE", 1],
+  ["OPTIONS", 1], ["HEAD", 1], ["PATCH", 1], ["TRACE", 1],
+];
+
+/**
+ * Makes each of the raw client's request methods, in place, send through a
+ * `fetch` passed in the call's init only under the SDK's redirect policy
+ * (redirect.ts): openapi-fetch hands that fetch the request directly, past
+ * the client's own transport, so without this a redirect would be followed
+ * by the caller's fetch, with every header the auth strategy set, to any
+ * origin. The caller's fetch stays the transport for each hop. One that
+ * follows a redirect anyway (it ignores the request's redirect mode) reaches
+ * the Location before the SDK sees anything, and its answer from another
+ * origin is refused (fetchOnOrigin). As before, the ETag store does not see
+ * a call made this way.
+ */
+function keepPerCallFetchOnOrigin(client: RawClient, apiOrigin: string): void {
+  const methods = client as unknown as Record<string, unknown>;
+  for (const [name, initAt] of RAW_METHODS) {
+    const original = methods[name];
+    if (typeof original !== "function") continue;
+    methods[name] = (...args: unknown[]) => {
+      const init = args[initAt] as { fetch?: unknown } | undefined;
+      const callerFetch = init?.fetch;
+      if (callerFetch === undefined) return (original as (...a: unknown[]) => Promise<unknown>).apply(client, args);
+      if (typeof callerFetch !== "function") {
+        return Promise.reject(new FizzyError("usage", "A per-call 'fetch' must be a function taking a Request"));
+      }
+      const routed = [...args];
+      routed[initAt] = {
+        ...init,
+        fetch: (request: Request) => fetchOnOrigin(apiOrigin, request, callerFetch as typeof fetch),
+      };
+      return (original as (...a: unknown[]) => Promise<unknown>).apply(client, routed);
+    };
+  }
 }
 
 /** Makes each of the raw client's request methods, in place, reject with the executor's value unboxed. */
@@ -1487,7 +1533,8 @@ export async function* paginateAll<T>(
     if (!link) break;
 
     if (!link.sameOrigin) {
-      throw new Error(`Pagination Link header points to different origin: ${link.url}`);
+      // The origin only: a Link's path and query can be signed.
+      throw new FizzyError("api_error", `Pagination Link header points to different origin: ${linkOrigin(link.url)}`);
     }
     const nextUrl = link.url;
 
