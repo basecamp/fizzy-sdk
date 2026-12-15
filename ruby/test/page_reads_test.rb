@@ -241,6 +241,20 @@ class FizzyPageReadTest < Minitest::Test
     assert_equal 1, @requests.length
   end
 
+  # The server chooses the Link: the refusal names its origin, never its path or query,
+  # nor the requested URL's path.
+  def test_cross_origin_next_link_refusal_names_origins_only
+    @stubs.get("#{BASE}/1/boards.json") do
+      json_page([ { "id" => 1 } ], link: "https://evil.example.com/link-path-marker/boards.json?cursor=link-query-marker")
+    end
+
+    error = assert_raises(Fizzy::APIError) { build_http.read_page("/1/boards.json") }
+
+    assert_includes error.message, "https://evil.example.com"
+    assert_includes error.message, BASE
+    %w[link-path-marker link-query-marker boards.json].each { |marker| refute_includes error.message, marker }
+  end
+
   def test_bad_continuations_are_usage_errors_before_any_request
     http = build_http
     [
