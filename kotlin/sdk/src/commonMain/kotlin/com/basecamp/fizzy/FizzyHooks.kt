@@ -1,5 +1,7 @@
 package com.basecamp.fizzy
 
+import com.basecamp.fizzy.generated.Metadata
+import io.ktor.http.Url
 import kotlin.time.Duration
 
 /**
@@ -116,7 +118,14 @@ fun chainHooks(vararg hooks: FizzyHooks): FizzyHooks {
     }
 }
 
-/** Console logging hooks for debugging and development. */
+/**
+ * Console logging hooks for debugging and development.
+ *
+ * A path carries values that are not the logger's to print (UnregisterDevice puts a
+ * push token in it), so each URL is printed as [logUrl] renders it: the origin, the
+ * route's literal segments, and `*` for any other segment; no query or fragment. A URL
+ * in an error's message is rendered the same way.
+ */
 fun consoleHooks(
     logOperations: Boolean = true,
     logRequests: Boolean = false,
@@ -133,7 +142,7 @@ fun consoleHooks(
     override fun onOperationEnd(info: OperationInfo, result: OperationResult) {
         if (!logOperations) return
         if (result.error != null) {
-            println("[Fizzy] ${info.service}.${info.operation} failed (${result.duration}): ${result.error.message}")
+            println("[Fizzy] ${info.service}.${info.operation} failed (${result.duration}): ${logMessage(result.error.message)}")
         } else {
             println("[Fizzy] ${info.service}.${info.operation} completed (${result.duration})")
         }
@@ -142,17 +151,50 @@ fun consoleHooks(
     override fun onRequestStart(info: RequestInfo) {
         if (!logRequests) return
         val retry = if (info.attempt > 1) " (attempt ${info.attempt})" else ""
-        println("[Fizzy] -> ${info.method} ${info.url}$retry")
+        println("[Fizzy] -> ${info.method} ${logUrl(info.url)}$retry")
     }
 
     override fun onRequestEnd(info: RequestInfo, result: RequestResult) {
         if (!logRequests) return
         val cache = if (result.fromCache) " (cached)" else ""
-        println("[Fizzy] <- ${info.method} ${info.url} ${result.statusCode} (${result.duration})$cache")
+        println("[Fizzy] <- ${info.method} ${logUrl(info.url)} ${result.statusCode} (${result.duration})$cache")
     }
 
     override fun onRetry(info: RequestInfo, attempt: Int, error: Throwable, delayMs: Long) {
         if (!logRetries) return
-        println("[Fizzy] Retrying ${info.method} ${info.url} (attempt $attempt, waiting ${delayMs}ms): ${error.message}")
+        println("[Fizzy] Retrying ${info.method} ${logUrl(info.url)} (attempt $attempt, waiting ${delayMs}ms): ${logMessage(error.message)}")
     }
 }
+
+/**
+ * Renders a request URL for a log line: the origin, then each path segment kept when,
+ * with a trailing `.json` removed, it is a literal segment of some route
+ * ([Metadata.routeLiterals]), and `*` (keeping a `.json`) otherwise: in
+ * `/999/devices/abc` only `devices` is printed as itself. No userinfo, query or fragment. A URL
+ * with no complete origin prints as `unparsable`, none of its own text; with no route
+ * literals to judge by, the origin alone.
+ */
+internal fun logUrl(url: String, literals: Set<String> = Metadata.routeLiterals): String {
+    val parsed = try {
+        Url(url)
+    } catch (_: Exception) {
+        null
+    }?.takeIf { it.host.isNotEmpty() } ?: return "unparsable"
+    val origin = displayOrigin(url)
+    if (literals.isEmpty()) return origin
+    val path = parsed.encodedPath.split('/').joinToString("/") { segment ->
+        val bare = segment.removeSuffix(".json")
+        when {
+            segment.isEmpty() || bare in literals -> segment
+            segment.endsWith(".json") -> "*.json"
+            else -> "*"
+        }
+    }
+    return origin + path
+}
+
+private val urlInText = Regex("""[A-Za-z][A-Za-z0-9+.\-]*://\S+""")
+
+/** An error message for a log line, each URL in it rendered by [logUrl]. */
+internal fun logMessage(message: String?): String =
+    message?.replace(urlInText) { logUrl(it.value) } ?: "null"

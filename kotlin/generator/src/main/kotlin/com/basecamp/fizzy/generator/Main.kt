@@ -123,7 +123,7 @@ fun main(args: Array<String>) {
     // 4. Generate Metadata.kt
     val metadataEmitter = MetadataEmitter()
     val configs = metadataEmitter.parse(behaviorModel)
-    val metadataCode = metadataEmitter.generate(configs)
+    val metadataCode = metadataEmitter.generate(configs, metadataEmitter.routeLiterals(document))
     File(outputBase, "Metadata.kt").writeText(metadataCode)
     println("  metadata: Metadata.kt (${configs.size} operations)")
 
