@@ -141,12 +141,9 @@ prints as `[REDACTED]` in `print`, string interpolation,
 dictionaries too. The member keeps its value: reading it, encoding it and
 comparing it are unchanged, and an empty or absent value prints as itself.
 
-The SDK's credential holders never print their secret either. A
-`MagicLinkFlow`'s pending token prints as `[REDACTED]`. `StaticTokenProvider`
-keeps its token in a closure, which prints as `(Function)`, so a `BearerAuth`
-or `CookieAuth` over it, and a `FizzyClient` built over them, print no token.
-A token provider of your own prints as you write it. `accessToken()` and
-`pendingToken` still answer the value.
+A `MagicLinkFlow`'s pending token prints as `[REDACTED]`, and
+`pendingToken` still answers it. `StaticTokenProvider`, and a `BearerAuth` or
+`CookieAuth` over it, print their token: don't log them.
 
 A `FizzyError.validation` prints its 422 body as its size
 (`<64 bytes withheld>`), since a rejected write can echo a bearer value back;
@@ -242,7 +239,7 @@ an existing `Transport` keeps compiling and ignores the values.
   this: it is handed the first request only, and whatever its stack carries
   over a hop (a `Cookie` or a header of your auth strategy's) goes with it. An
   answer whose URL is on another origin than the request's is refused as
-  `FizzyError.usage` naming only that origin, not retried, but the hop was
+  `FizzyError.usage` naming none of that URL, not retried, but the hop was
   already sent: a custom `Transport` should hand a redirect back unfollowed.
 
 ## Cached-then-fresh reads

@@ -23,19 +23,14 @@ public protocol TokenProvider: Sendable {
 /// )
 /// ```
 public struct StaticTokenProvider: TokenProvider, Sendable {
-    /// Held in a closure, which `print`, interpolation and `dump` render as
-    /// `(Function)`, so neither this provider nor an auth strategy holding it
-    /// prints the token; ``accessToken()`` answers it. A closure rather than a
-    /// wrapper type with custom rendering, which costs every app linking core
-    /// its witnesses and metadata.
-    private let token: @Sendable () -> String
+    private let token: String
 
     /// Creates a static token provider with the given token.
     public init(_ token: String) {
-        self.token = { token }
+        self.token = token
     }
 
     public func accessToken() async throws -> String {
-        token()
+        token
     }
 }
