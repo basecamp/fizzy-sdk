@@ -53,6 +53,15 @@ class FizzyRetryAfterCeilingTest < Minitest::Test
     end
   end
 
+  def test_an_http_date_is_rounded_up
+    http = Fizzy::Http.new(config: @config, token_provider: Fizzy::StaticTokenProvider.new("t"))
+    # Between 60 and 61 seconds away: rounded up it reads 61, past the ceiling;
+    # truncated it would read 60, be waited out, and resend before the date.
+    date = Time.at(Time.now.to_i + Fizzy::Http::MAX_RETRY_AFTER_SECONDS + 1).httpdate
+
+    assert_equal Fizzy::Http::MAX_RETRY_AFTER_SECONDS + 1, http.send(:parse_retry_after, date)
+  end
+
   def test_a_get_does_not_wait_out_a_retry_after_past_the_ceiling
     PAST_CEILING.each do |header, want|
       WebMock.reset!

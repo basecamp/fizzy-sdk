@@ -159,9 +159,9 @@ func (h *resilienceHooks) OnRequestEnd(ctx context.Context, info RequestInfo, re
 			if retryAfter <= 0 {
 				retryAfter = 60
 			}
-			h.rateLimiter.SetRetryAfterDuration(time.Duration(retryAfter) * time.Second)
+			h.rateLimiter.SetRetryAfterDuration(limiterCooldown(retryAfter))
 		} else if result.StatusCode == 503 && result.RetryAfter > 0 {
-			h.rateLimiter.SetRetryAfterDuration(time.Duration(result.RetryAfter) * time.Second)
+			h.rateLimiter.SetRetryAfterDuration(limiterCooldown(result.RetryAfter))
 		}
 	}
 
@@ -245,4 +245,12 @@ func WithRateLimit(cfg *RateLimitConfig) ClientOption {
 
 		c.hooks = rh
 	}
+}
+
+// limiterCooldown is how long a Retry-After of seconds holds the rate limiter:
+// the server's value, up to MaxRetryAfter. The client hands back an answer
+// asking for longer rather than wait it out, and the limiter holds later
+// operations no longer than that either.
+func limiterCooldown(seconds int) time.Duration {
+	return min(time.Duration(seconds)*time.Second, MaxRetryAfter)
 }

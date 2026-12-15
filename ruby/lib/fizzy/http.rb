@@ -1765,9 +1765,10 @@ module Fizzy
       [ seconds, RETRY_AFTER_LIMIT_SECONDS ].min if seconds&.positive?
     end
 
-    # Seconds from now to an HTTP-date, or nil when +value+ is none.
+    # Seconds from now to an HTTP-date, rounded up (a date 60.5 s away is past
+    # the ceiling, and no resend goes before it), or nil when +value+ is none.
     def http_date_seconds(value)
-      (Time.httpdate(value) - Time.now).to_i
+      (Time.httpdate(value) - Time.now).ceil
     rescue ArgumentError
       nil
     end

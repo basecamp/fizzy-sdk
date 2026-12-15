@@ -359,7 +359,7 @@ public enum FizzyError: Error, Sendable, LocalizedError {
     /// ``maxRetryAfterSeconds``. Zero, a past date, a sign or anything else is
     /// no value.
     package static func parseRetryAfter(_ value: String?) -> Int? {
-        guard let value = value?.trimmingCharacters(in: .whitespaces), !value.isEmpty else { return nil }
+        guard let value, !value.isEmpty else { return nil }
         if let seconds = retryAfterDelta(value) {
             return seconds > 0 ? seconds : nil
         }
@@ -375,17 +375,15 @@ public enum FizzyError: Error, Sendable, LocalizedError {
     }
 
     /// A Retry-After delta-seconds (`1*DIGIT`, zero included), saturated at
-    /// ``maxRetryAfterSeconds``; nil for anything but digits. The digit
-    /// string's width is checked before it is converted, so no value is too
-    /// wide to read.
+    /// ``maxRetryAfterSeconds``; nil for anything but digits. The running
+    /// value is capped at each digit, so no value is too wide to read.
     package static func retryAfterDelta(_ value: String) -> Int? {
-        guard !value.isEmpty, value.utf8.allSatisfy({ (UInt8(ascii: "0")...UInt8(ascii: "9")).contains($0) }) else {
-            return nil
+        var seconds = 0
+        for byte in value.utf8 {
+            guard byte >= UInt8(ascii: "0"), byte <= UInt8(ascii: "9") else { return nil }
+            seconds = min(seconds * 10 + Int(byte - UInt8(ascii: "0")), maxRetryAfterSeconds)
         }
-        let digits = value.drop { $0 == "0" }
-        let ceiling = String(maxRetryAfterSeconds)
-        if digits.count > ceiling.count { return maxRetryAfterSeconds }
-        return digits.isEmpty ? 0 : min(Int(digits) ?? maxRetryAfterSeconds, maxRetryAfterSeconds)
+        return value.isEmpty ? nil : seconds
     }
 }
 

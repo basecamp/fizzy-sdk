@@ -272,6 +272,78 @@
     ]
   },
   {
+    "name": "UploadsUpload does not resend the PUT when storage asks for a Retry-After past the ceiling",
+    "description": "A storage 503 whose Retry-After is longer than the client's ceiling (60 seconds) is not waited out: the upload fails with the storage error after one PUT, and the queued 204 is never asked for.",
+    "operation": "UploadsUpload",
+    "method": "POST",
+    "path": "/{accountId}/rails/active_storage/direct_uploads",
+    "configOverrides": {
+      "maxRetries": 3
+    },
+    "pathParams": {
+      "accountId": "999"
+    },
+    "requestBody": {
+      "filename": "logo.png",
+      "contentType": "image/png",
+      "data": "hello upload"
+    },
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "id": "blob-1",
+          "key": "k1",
+          "filename": "logo.png",
+          "content_type": "image/png",
+          "byte_size": 12,
+          "checksum": "u5DT3gEmPtJ7lZyy7/An+Q==",
+          "direct_upload": {
+            "url": "{{origin}}/rails/active_storage/disk/TOKEN123/logo.png",
+            "headers": {
+              "Content-Type": "image/png",
+              "Content-MD5": "u5DT3gEmPtJ7lZyy7/An+Q=="
+            }
+          },
+          "signed_id": "signed-123",
+          "attachable_sgid": "sgid-456"
+        }
+      },
+      {
+        "status": 503,
+        "headers": {
+          "Retry-After": "86400"
+        }
+      },
+      {
+        "status": 204
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 2
+      },
+      {
+        "type": "requestMethod",
+        "index": 1,
+        "expected": "PUT"
+      },
+      {
+        "type": "errorField",
+        "path": "httpStatus",
+        "expected": 503
+      }
+    ],
+    "tags": [
+      "uploads",
+      "retry"
+    ]
+  },
+  {
     "name": "UploadsUpload resends a PUT the storage service never answers, once no bytes have moved for the stall bound",
     "description": "A storage host that takes the PUT and never answers must not hang the upload. Every storage hop is bounded wherever no bytes move (README \"Uploads\": two minutes by default; storageStallTimeoutMs shortens it here), so the first PUT, which the mock holds for longer than that, fails as a retryable network error and is resent from the first byte with the same headers, under the client's retry settings. The bound is per phase, never on the hop as a whole.",
     "operation": "UploadsUpload",

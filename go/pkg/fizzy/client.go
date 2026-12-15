@@ -974,7 +974,9 @@ func parseRetryAfter(header string) int {
 		return seconds
 	}
 	if t, err := http.ParseTime(header); err == nil {
-		seconds := math.Min(time.Until(t).Seconds(), maxRetryAfterSeconds)
+		// Rounded up, so a date 60.5 s away reads as 61: past the ceiling, and
+		// never a resend before the date.
+		seconds := math.Min(math.Ceil(time.Until(t).Seconds()), maxRetryAfterSeconds)
 		if seconds >= 1 {
 			return int(seconds)
 		}

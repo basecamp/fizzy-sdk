@@ -54,6 +54,39 @@ func TestParseRetryAfter(t *testing.T) {
 	}
 }
 
+func TestParseRetryAfterRoundsAnHTTPDateUp(t *testing.T) {
+	// A date between 60 and 61 seconds away (the second after next minute's,
+	// counted from the start of this one) reads as 61, past the ceiling:
+	// truncated, it would read 60 and be waited out, and resent before the date.
+	date := time.Now().Truncate(time.Second).Add(MaxRetryAfter + time.Second).UTC().Format(http.TimeFormat)
+	if got := parseRetryAfter(date); !retryAfterPastCeiling(got) {
+		t.Errorf("parseRetryAfter(%q) = %d, want past the %v ceiling", date, got, MaxRetryAfter)
+	}
+}
+
+func TestRateLimiterCooldownStopsAtTheCeiling(t *testing.T) {
+	now := time.Now()
+	cooldown := func(status, retryAfter int) time.Duration {
+		rl := newRateLimiter(&RateLimitConfig{
+			RequestsPerSecond: 100,
+			BurstSize:         10,
+			RespectRetryAfter: true,
+			Now:               func() time.Time { return now },
+		})
+		hooks := &resilienceHooks{inner: NoopHooks{}, rateLimiter: rl}
+		hooks.OnRequestEnd(context.Background(), RequestInfo{}, RequestResult{StatusCode: status, RetryAfter: retryAfter})
+		return rl.RetryAfterRemaining()
+	}
+	for _, status := range []int{429, 503} {
+		if got := cooldown(status, maxRetryAfterSeconds); got != MaxRetryAfter {
+			t.Errorf("a %d's saturated Retry-After holds the limiter %v, want %v", status, got, MaxRetryAfter)
+		}
+		if got := cooldown(status, 5); got != 5*time.Second {
+			t.Errorf("a %d asking for 5s holds the limiter %v, want 5s", status, got)
+		}
+	}
+}
+
 func TestRetryAfterPastCeiling(t *testing.T) {
 	for seconds, want := range map[int]bool{0: false, 1: false, 60: false, 61: true, maxRetryAfterSeconds: true} {
 		if got := retryAfterPastCeiling(seconds); got != want {
