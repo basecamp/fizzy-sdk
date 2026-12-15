@@ -663,7 +663,9 @@ class DefaultExecutorStackTest {
         val credentials: List<Pair<String, FizzyClientBuilder.() -> Unit>> = listOf(
             "bearer LF" to { accessToken("x\n$secret") },
             "bearer NUL" to { accessToken("x\u0000$secret") },
-            "cookie" to { auth(CookieAuth("x\r\n$secret")) },
+            // CookieAuth percent-encodes its token, so a stray CR LF goes out escaped; a custom
+            // strategy writing its own Cookie is still judged whole.
+            "cookie strategy" to { auth { it.header(HttpHeaders.Cookie, "session_token=x\r\n$secret") } },
         )
         for ((name, configure) in credentials) {
             var sent = 0

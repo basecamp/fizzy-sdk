@@ -504,6 +504,15 @@ class ExecutorTest {
     }
 
     @Test
+    fun aMagicLinkFlowSignsUpThroughTheExecutorWithThePercentEncodedSession() = runTest {
+        val ex = Recording { _, _ -> status(201) }
+        val flow = MagicLinkFlow(baseUrl = base, executor = ex)
+        flow.completeSignup("ab;c=d e", "Ada Lovelace")
+        assertEquals("session_token=ab%3Bc%3Dd%20e", ex.requests.single().headers[HttpHeaders.Cookie])
+        flow.close()
+    }
+
+    @Test
     fun aMagicLinkFlowRefusesAnEngineBesideAnExecutor() {
         assertFailsWith<FizzyException.Usage> {
             MagicLinkFlow(baseUrl = base, engine = MockEngine { respondOk() }, executor = Recording { _, _ -> status(200) })

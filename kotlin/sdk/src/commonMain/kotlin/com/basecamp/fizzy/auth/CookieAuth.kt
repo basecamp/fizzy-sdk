@@ -7,7 +7,10 @@ import io.ktor.client.request.*
  * Cookie-based authentication strategy for Fizzy.
  *
  * Uses a session token in the `Cookie` header. This is the authentication
- * method used by the Fizzy web and mobile apps.
+ * method used by the Fizzy web and mobile apps. The token is sent
+ * percent-encoded, everything but ASCII letters, digits and `-._~` escaped (as
+ * the magic-link flow's pending cookie and the Rust SDK send theirs), so no
+ * character of it can end the cookie and start another; Rack decodes it back.
  *
  * ```kotlin
  * val client = FizzyClient {
@@ -21,6 +24,6 @@ class CookieAuth(private val sessionToken: String) : AuthStrategy {
     }
 
     override suspend fun authenticate(request: HttpRequestBuilder) {
-        request.header("Cookie", "session_token=$sessionToken")
+        request.header("Cookie", MagicLinkFlow.cookie(MagicLinkFlow.SESSION_COOKIE, sessionToken))
     }
 }

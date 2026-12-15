@@ -1,6 +1,6 @@
 package com.basecamp.fizzy
 
-import com.basecamp.fizzy.auth.CookieAuth
+import io.ktor.client.request.header
 import io.ktor.client.engine.mock.*
 import io.ktor.http.*
 import kotlinx.coroutines.test.runTest
@@ -47,7 +47,9 @@ class CredentialRefusalTest {
         "bearer LF" to { accessToken("x\n$secret") },
         "bearer NUL" to { accessToken("x\u0000$secret") },
         "bearer SOH" to { accessToken("x\u0001$secret") },
-        "cookie" to { auth(CookieAuth("x\r\n$secret")) },
+        // CookieAuth percent-encodes its token, so a stray CR LF goes out escaped; a custom
+        // strategy writing its own Cookie is still judged whole.
+        "cookie strategy" to { auth { it.header(HttpHeaders.Cookie, "session_token=x\r\n$secret") } },
     )
 
     @Test

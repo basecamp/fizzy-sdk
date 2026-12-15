@@ -14,10 +14,8 @@ import io.ktor.http.headersOf
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
-import kotlin.test.assertTrue
 
 /**
  * MagicLinkFlow is pre-authentication bootstrap: through an app executor that
@@ -179,15 +177,16 @@ class MagicLinkFlowAmbientAuthTest {
         }
     }
 
+    // The flow's cookie is percent-encoded, as CookieAuth's is, so a control character in a
+    // session token goes out escaped as one cookie: nothing is left for Ktor to refuse.
     @Test
-    fun anUnsendableFlowCookieIsRefusedWithoutItsValue() = runTest {
+    fun aControlCharacterInTheFlowCookieGoesOutEscaped() = runTest {
         val wire = Wire()
         val (inner, app) = appExecutor({ accessToken("t") }, wire)
         val flow = MagicLinkFlow(baseUrl = base, executor = app)
-        val e = assertFailsWith<FizzyException.Auth> { flow.completeSignup("x\r\nLEAKED", "Ada") }
-        assertFalse((e.message ?: "").contains("LEAKED"), "the refusal names no value")
-        assertNull(e.cause)
-        assertTrue(wire.sent.isEmpty(), "nothing was sent")
+        flow.completeSignup("x\r\nLEAKED", "Ada")
+        assertEquals(listOf("session_token=x%0D%0ALEAKED"), wire.sent.single().headers.getAll(HttpHeaders.Cookie))
+        assertNoAmbient(wire.sent.single(), "signup")
         flow.close()
         inner.close()
     }
