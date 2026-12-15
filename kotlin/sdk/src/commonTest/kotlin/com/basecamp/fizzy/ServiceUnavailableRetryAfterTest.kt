@@ -79,6 +79,28 @@ class ServiceUnavailableRetryAfterTest {
     }
 
     @Test
+    fun aServiceUnavailableWithAnErrorDescriptionCarriesBothItAndTheRetryAfter() = runTest {
+        val sent = mutableListOf<HttpRequestData>()
+        val e = FizzyClient {
+            accessToken("t")
+            baseUrl = base
+            engine = MockEngine { request ->
+                sent += request
+                respond(
+                    """{"error":"Service unavailable","error_description":"Down for maintenance"}""",
+                    HttpStatusCode.ServiceUnavailable,
+                    headersOf(HttpHeaders.ContentType to listOf("application/json"), HttpHeaders.RetryAfter to listOf("120")),
+                )
+            }
+        }.closing {
+            assertFailsWith<FizzyException.Api> { it.forAccount("999").boards.list() }
+        }
+        assertEquals(1, sent.size)
+        assertTrue(e.hint.orEmpty().contains("Down for maintenance"), "error_description dropped: ${e.hint}")
+        assertTrue(e.hint.orEmpty().contains("120"), "Retry-After dropped: ${e.hint}")
+    }
+
+    @Test
     fun aZeroOrUnparsableServiceUnavailableRetryAfterKeepsTheBackoff() = runTest {
         for (header in listOf("0", "soon", "-5")) {
             val sent = mutableListOf<HttpRequestData>()

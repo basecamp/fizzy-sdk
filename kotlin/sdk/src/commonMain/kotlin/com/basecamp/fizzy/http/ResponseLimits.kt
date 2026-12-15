@@ -7,6 +7,7 @@ import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsChannel
 import io.ktor.client.statement.request
 import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpMethod
 import io.ktor.http.contentLength
 import io.ktor.http.Headers
 import io.ktor.utils.io.ByteReadChannel
@@ -38,12 +39,17 @@ internal const val MAX_ERROR_BODY_BYTES: Long = 1L * 1024 * 1024
  * is [FizzyException.Api], not retryable: the same request draws the same
  * body. Any other status keeps the first [MAX_ERROR_BODY_BYTES] of its body,
  * which its mapping reads as it reads a whole one, and its status maps as it
- * always does.
+ * always does. A HEAD's Content-Length is not a body's, and is left as it
+ * is.
  */
 internal suspend fun boundedResponse(response: HttpResponse): HttpResponse {
     val success = response.status.value in 200..299
     val limit = if (success) MAX_RESPONSE_BODY_BYTES else MAX_ERROR_BODY_BYTES
-    val declared = response.contentLength()
+    // A HEAD's Content-Length describes the GET's body: none is coming, so the
+    // length is neither refused nor rewritten (Ktor's own length check passes
+    // a HEAD over too). A 304's is dropped below like a cut error body's, since
+    // Ktor would hold its empty body to it.
+    val declared = if (response.request.method == HttpMethod.Head) null else response.contentLength()
     if (success && declared != null && declared > limit) throw responseTooLarge(response, limit)
     val channel = response.bodyAsChannel()
     // One byte past the limit is enough to know a success body is too large.

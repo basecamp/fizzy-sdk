@@ -178,4 +178,65 @@ class ResponseSizeLimitTest {
         assertEquals("gone", e.message)
         assertTrue(body.produced <= errorLimit + slack, "read ${body.produced} bytes of an error body")
     }
+
+    @Test
+    fun anErrorBodyThatFillsItsLimitAndStallsEndsThere() = runTest {
+        // Exactly the limit, then nothing: the server holds the body open.
+        val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+        @OptIn(DelicateCoroutinesApi::class)
+        val stalled = GlobalScope.writer(Dispatchers.Default) {
+            channel.writeFully(ByteArray(errorLimit.toInt()) { ' '.code.toByte() })
+            channel.flush()
+            release.await()
+        }
+        try {
+            val response = kotlinx.coroutines.withContext(Dispatchers.Default) {
+                kotlinx.coroutines.withTimeout(3_000) {
+                    DefaultExecutor {
+                        accessToken("t"); baseUrl = base
+                        engine = MockEngine { respond(stalled.channel, HttpStatusCode.NotFound, headersOf(HttpHeaders.ContentType, "application/json")) }
+                    }.use { it.execute(listBoards()) }
+                }
+            }
+            assertEquals(404, response.status)
+            assertEquals(errorLimit, response.body.size.toLong())
+        } finally {
+            release.complete(Unit)
+        }
+    }
+
+    // -- Bodyless answers --
+
+    /** A HEAD's Content-Length describes the GET's body: not refused, and kept as sent. */
+    @Test
+    fun aHeadDeclaringALengthPastTheLimitPassesWithItsHeader() = runTest {
+        assertBodylessPasses(HttpMethod.Head, HttpStatusCode.OK, successLimit + 1)
+    }
+
+    /**
+     * A 304 is never refused, and its declared length is dropped: Ktor holds a
+     * saved body to its Content-Length on every method but HEAD, so the empty
+     * body would fail to read back against it.
+     */
+    @Test
+    fun aNotModifiedDeclaringALengthReadsBackEmpty() = runTest {
+        assertBodylessPasses(HttpMethod.Get, HttpStatusCode.NotModified, successLimit + 1, keepsLength = false)
+    }
+
+    private suspend fun assertBodylessPasses(
+        method: HttpMethod, status: HttpStatusCode, declaredLength: Long, keepsLength: Boolean = true,
+    ) {
+        val declared = declaredLength.toString()
+        val request = ExecutorRequest(
+            OperationInfo(service = "Boards", operation = "ListBoards", resourceType = "board", isMutation = false),
+            method, "$base/999/boards.json", Headers.Empty, null, true, RequestOptions.Default,
+        )
+        val response = DefaultExecutor {
+            accessToken("t"); baseUrl = base
+            engine = MockEngine { respond(ByteReadChannel.Empty, status, headersOf(HttpHeaders.ContentLength, declared)) }
+        }.use { it.execute(request) }
+        assertEquals(status.value, response.status)
+        assertEquals(if (keepsLength) declared else null, response.headers[HttpHeaders.ContentLength])
+        assertEquals(0, response.body.size)
+    }
 }
