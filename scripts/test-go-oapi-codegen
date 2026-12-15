@@ -96,5 +96,19 @@ if [[ "$real" -eq 0 ]]; then
   echo "FAIL: openapi.json has no optional request boolean to pointer" >&2; fail=1
 fi
 
-[[ $fail -eq 0 ]] && echo "go-oapi-codegen: collapse meets the contract ($count refusals); wire formats refused as they should be; optional request booleans are pointers"
+# Every template under go/templates is one oapi-codegen.yaml's user-templates
+# names; oapi-codegen reads no other, so an unlisted one is dead text that ships
+# in the module.
+templates=0
+for t in "$ROOT"/go/templates/*; do
+  [[ -e "$t" ]] || continue
+  templates=$((templates + 1))
+  name=$(basename "$t")
+  if ! grep -Eq "^[[:space:]]+${name//./\\.}:[[:space:]]+templates/${name//./\\.}[[:space:]]*$" "$ROOT/go/oapi-codegen.yaml"; then
+    echo "FAIL: go/templates/$name is not in oapi-codegen.yaml's user-templates; oapi-codegen never reads it" >&2; fail=1
+  fi
+done
+[[ "$templates" -gt 0 ]] || { echo "FAIL: go/templates holds no template" >&2; fail=1; }
+
+[[ $fail -eq 0 ]] && echo "go-oapi-codegen: collapse meets the contract ($count refusals); wire formats refused as they should be; optional request booleans are pointers; every template in go/templates ($templates) is read"
 exit $fail

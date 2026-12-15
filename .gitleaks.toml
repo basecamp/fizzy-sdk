@@ -1,0 +1,21 @@
+# gitleaks configuration, read by the Secret Scanning job in
+# .github/workflows/security.yml (and by a local `gitleaks git`).
+#
+# The default rules, plus one allowlist: the fixed placeholder values the test
+# suites use to prove a credential never reaches a log, an error or a request.
+# They match a secret's shape on purpose. Each pattern is anchored to the whole
+# value, so a real token on the same line is still reported. A new test
+# placeholder takes the `-canary-` form below, or a `gitleaks:allow` comment on
+# its line.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Test placeholders that stand in for credentials"
+regexTarget = "secret"
+regexes = [
+  # SensitiveRenderingTest.kt: "pending-canary-44d2", "whsec-canary-5a6b", ...
+  '''^[a-z]+-canary-[0-9a-f]{4}$''',
+  # Presigned-URL signature placeholders in the upload tests.
+  '''^X-Amz-Signature=SECRET(SIG)?$''',
+]
