@@ -921,7 +921,7 @@ func (f *failOnceTransport) RoundTrip(req *http.Request) (*http.Response, error)
 }
 
 // A custom transport's *url.Error carries the continuation's query in its URL;
-// SlogHooks logs that error with the URL reduced as the url attribute is.
+// SlogHooks logs that error's type, not its text.
 func TestSlogHooksOmitContinuationQueryFromTransportErrors(t *testing.T) {
 	ps := newPageServer(t, pageReply{body: "[" + boardJSON + "]"})
 	var buf bytes.Buffer
@@ -935,7 +935,7 @@ func TestSlogHooksOmitContinuationQueryFromTransportErrors(t *testing.T) {
 		t.Fatalf("ListPage: %v", err)
 	}
 	out := buf.String()
-	for _, msg := range []string{"fizzy request failed", "fizzy request retry", "boom", "/*/boards.json"} {
+	for _, msg := range []string{"fizzy request failed", "fizzy request retry", `error_type="url.Error(Get) / *errors.errorString"`, "/*/boards.json"} {
 		if !strings.Contains(out, msg) {
 			t.Fatalf("expected %q in the log, got:\n%s", msg, out)
 		}

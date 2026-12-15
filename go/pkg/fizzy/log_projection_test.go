@@ -131,59 +131,6 @@ func TestLogURLKeepsRouteLiteralsOnly(t *testing.T) {
 	}
 }
 
-// An operation's error, as a caller's resilience wrapper hands it to
-// SlogHooks.OnOperationEnd, logs with its URL projected as the request lines'
-// are: a network error's text names the request's URL.
-func TestSlogHooksProjectAnOperationsError(t *testing.T) {
-	var out syncBuffer
-	hooks := NewSlogHooks(slog.New(slog.NewTextHandler(&out, nil)), WithLevel(slog.LevelInfo))
-	cause := &url.Error{Op: "Delete", URL: "https://fizzy.example/999/devices/fcm-TOKEN_abc:123", Err: errors.New("connection reset")}
-	err := networkError(cause, "https://fizzy.example")
-	if !strings.Contains(err.Error(), "TOKEN_abc") {
-		t.Fatalf("probe: the network error should name the API path: %v", err)
-	}
-	hooks.OnOperationEnd(context.Background(), OperationInfo{Service: "Devices", Operation: "Unregister"}, err, time.Millisecond)
-	if logged := out.String(); strings.Contains(logged, "TOKEN_abc") || !strings.Contains(logged, "/*/devices/*") {
-		t.Fatalf("the operation error should log projected:\n%s", logged)
-	}
-}
-
-// A caller's wrapper may join several attempts' errors (errors.Join, or a
-// %w-twice fmt.Errorf): every branch's URL is projected, not only the first.
-func TestSlogHooksProjectEveryBranchOfAJoinedError(t *testing.T) {
-	first := &url.Error{Op: "Delete", URL: "https://fizzy.example/999/devices/fcm-TOKEN_one", Err: errors.New("connection reset")}
-	second := &url.Error{Op: "Delete", URL: "https://fizzy.example/999/devices/fcm-TOKEN_two", Err: errors.New("connection reset")}
-	for name, err := range map[string]error{
-		"join":    fmt.Errorf("unregister: %w", errors.Join(first, second)),
-		"errorf2": fmt.Errorf("unregister: %w; %w", first, second),
-	} {
-		var out syncBuffer
-		hooks := NewSlogHooks(slog.New(slog.NewTextHandler(&out, nil)), WithLevel(slog.LevelInfo))
-		hooks.OnOperationEnd(context.Background(), OperationInfo{Service: "Devices", Operation: "Unregister"}, err, time.Millisecond)
-		if logged := out.String(); strings.Contains(logged, "TOKEN_") || strings.Count(logged, "/*/devices/*") != 2 {
-			t.Fatalf("%s: every joined branch should log projected:\n%s", name, logged)
-		}
-	}
-}
-
-// One URL extending another (a longer path, a query) is projected whole, not
-// cut at the shorter one's end.
-func TestSlogHooksProjectOverlappingURLsWhole(t *testing.T) {
-	short := &url.Error{Op: "Delete", URL: "https://fizzy.example/999/devices/fcm-TOKEN", Err: errors.New("connection reset")}
-	long := &url.Error{Op: "Get", URL: "https://fizzy.example/999/devices/fcm-TOKEN-PRIVATE_SUFFIX?cursor=QUERY_SECRET", Err: errors.New("connection reset")}
-	for name, err := range map[string]error{
-		"short first": errors.Join(short, long),
-		"long first":  errors.Join(long, short),
-	} {
-		var out syncBuffer
-		hooks := NewSlogHooks(slog.New(slog.NewTextHandler(&out, nil)), WithLevel(slog.LevelInfo))
-		hooks.OnOperationEnd(context.Background(), OperationInfo{Service: "Devices", Operation: "Unregister"}, err, time.Millisecond)
-		if logged := out.String(); strings.Contains(logged, "TOKEN") || strings.Contains(logged, "QUERY_SECRET") {
-			t.Fatalf("%s: overlapping URLs should log projected whole:\n%s", name, logged)
-		}
-	}
-}
-
 // logsWithin runs log, which writes one hook's line, and fails the test if it
 // has not returned within a few seconds: logging an error of any shape ends.
 func logsWithin(t *testing.T, log func()) {
@@ -200,31 +147,29 @@ func logsWithin(t *testing.T, log func()) {
 	}
 }
 
-// requestEndLog is what SlogHooks logs at OnRequestEnd for a request to
-// requestURL that failed with err.
-func requestEndLog(t *testing.T, requestURL string, err error) string {
+// hookLogs is what SlogHooks logs for a request to requestURL that failed
+// with err, at each hook that logs an error: OnRequestEnd, OnRetry and
+// OnOperationEnd, which has no request URL.
+func hookLogs(t *testing.T, requestURL string, err error) map[string]string {
 	t.Helper()
-	var out syncBuffer
-	hooks := NewSlogHooks(slog.New(slog.NewTextHandler(&out, nil)), WithLevel(slog.LevelInfo))
-	logsWithin(t, func() {
-		hooks.OnRequestEnd(context.Background(), RequestInfo{Method: "DELETE", URL: requestURL, Attempt: 1}, RequestResult{Error: err})
-	})
-	return out.String()
-}
-
-// A transport's error that exposes its *url.Error through As alone, with no
-// Unwrap, logs with no token, alone or as one branch of a join.
-func TestSlogHooksProjectAnAsOnlyURLError(t *testing.T) {
-	device := &url.Error{Op: "Delete", URL: "https://fizzy.example/999/devices/fcm-TOKEN_as", Err: errors.New("connection reset")}
-	other := &url.Error{Op: "Delete", URL: "https://fizzy.example/999/devices/fcm-TOKEN_other", Err: errors.New("connection reset")}
-	for name, err := range map[string]error{
-		"alone":  &asOnlyError{target: device},
-		"joined": errors.Join(other, &asOnlyError{target: device}),
+	logs := map[string]string{}
+	for name, log := range map[string]func(*SlogHooks){
+		"request end": func(h *SlogHooks) {
+			h.OnRequestEnd(context.Background(), RequestInfo{Method: "GET", URL: requestURL, Attempt: 1}, RequestResult{Error: err})
+		},
+		"retry": func(h *SlogHooks) {
+			h.OnRetry(context.Background(), RequestInfo{Method: "GET", URL: requestURL, Attempt: 1}, 2, err)
+		},
+		"operation end": func(h *SlogHooks) {
+			h.OnOperationEnd(context.Background(), OperationInfo{Service: "Devices", Operation: "Unregister"}, err, time.Millisecond)
+		},
 	} {
-		if logged := requestEndLog(t, device.URL, err); strings.Contains(logged, "TOKEN_") {
-			t.Fatalf("%s: an As-only *url.Error should log with no token:\n%s", name, logged)
-		}
+		var out syncBuffer
+		hooks := NewSlogHooks(slog.New(slog.NewTextHandler(&out, nil)), WithLevel(slog.LevelInfo))
+		logsWithin(t, func() { log(hooks) })
+		logs[name] = out.String()
 	}
+	return logs
 }
 
 // asAndUnwrapError exposes a *url.Error through As and unwraps to a cause
@@ -248,73 +193,113 @@ func (e *asAndUnwrapError) As(target any) bool {
 	return false
 }
 
-// An error with both As and Unwrap, whose As exposes a *url.Error its Unwrap
-// never reaches, logs with no token.
-func TestSlogHooksProjectAnAsAndUnwrapURLError(t *testing.T) {
-	device := &url.Error{Op: "Delete", URL: "https://fizzy.example/999/devices/fcm-TOKEN_both", Err: errors.New("connection reset")}
-	err := &asAndUnwrapError{target: device, cause: errors.New("connection reset")}
-	if logged := requestEndLog(t, device.URL, err); strings.Contains(logged, "TOKEN_") {
-		t.Fatalf("an As-and-Unwrap *url.Error should log with no token:\n%s", logged)
-	}
+// selfUnwrapError unwraps to itself: errors.Is and errors.As never return on it.
+type selfUnwrapError struct{ text string }
+
+func (e *selfUnwrapError) Error() string { return e.text }
+
+func (e *selfUnwrapError) Unwrap() error { return e }
+
+// failingTransport fails every request without sending it.
+type failingTransport struct{}
+
+func (failingTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, errors.New("connection reset")
 }
 
-// An As-only error whose exposed *url.Error wraps that same error again: a
-// cycle a walk of the error tree could follow forever. Logging it returns,
-// with no token.
-func TestSlogHooksLogASelfReferentialError(t *testing.T) {
-	device := &url.Error{Op: "Delete", URL: "https://fizzy.example/999/devices/fcm-TOKEN_loop"}
-	loop := &asOnlyError{target: device}
-	device.Err = loop
-	if logged := requestEndLog(t, device.URL, loop); strings.Contains(logged, "TOKEN_") || !strings.Contains(logged, "/*/devices/*") {
-		t.Fatalf("a self-referential error should log with no token:\n%s", logged)
+// netHTTPError is the *url.Error net/http itself returns for a request to
+// rawURL that its transport failed, which quotes the URL with %q.
+func netHTTPError(t *testing.T, rawURL string) (string, error) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, rawURL, nil)
+	if err != nil {
+		t.Fatal(err)
 	}
+	resp, err := (&http.Client{Transport: failingTransport{}}).Do(req)
+	if resp != nil {
+		resp.Body.Close()
+	}
+	var uerr *url.Error
+	if !errors.As(err, &uerr) {
+		t.Fatalf("probe: net/http should return a *url.Error: %v", err)
+	}
+	return req.URL.String(), err
 }
 
-// A chain of nested *url.Errors (a proxy's error wrapping another's, thirty
-// deep) logs every level's URL with no token.
-func TestSlogHooksProjectNestedURLErrors(t *testing.T) {
-	err := errors.New("connection reset")
-	for i := range 30 {
-		err = &url.Error{Op: "Get", URL: fmt.Sprintf("https://fizzy.example/999/devices/fcm-TOKEN_%d", i), Err: err}
-	}
-	if logged := requestEndLog(t, "https://fizzy.example/999/devices/fcm-TOKEN_29", err); strings.Contains(logged, "TOKEN_") || strings.Count(logged, "/*/devices/*") < 30 {
-		t.Fatalf("every nested URL should log with no token:\n%s", logged)
-	}
-}
-
-// A request's own secrets are redacted wherever its error names them, in a
-// URL or not, escaped as sent or not: a device or email address token in the
-// path, the query, the fragment and the URL's password.
-func TestSlogHooksRedactTheRequestsSecrets(t *testing.T) {
-	for name, tc := range map[string]struct{ url, text string }{
-		"device token":        {"https://fizzy.example/999/devices/fcm%20TOKEN:x", "push fcm TOKEN:x refused; retried fcm%20TOKEN:x"},
-		"email address token": {"https://fizzy.example/999/users/5/email_addresses/TOKEN-mail/confirmation.json", "token TOKEN-mail expired"},
-		"query and fragment":  {"https://fizzy.example/999/boards.json?cursor=TOKEN%2Bq#TOKEN-frag", "cursor=TOKEN+q or cursor=TOKEN%2Bq at TOKEN-frag"},
-		"password":            {"https://user:TOKEN-pass@fizzy.example/999/boards.json", "auth TOKEN-pass refused"},
-	} {
-		if logged := requestEndLog(t, tc.url, errors.New(tc.text)); strings.Contains(logged, "TOKEN") || !strings.Contains(logged, redactedText) {
-			t.Errorf("%s: the request's secret should log redacted:\n%s", name, logged)
+// The shipped loggers log no error's text, so a secret an error carries, in
+// any spelling and in an error of any shape, appears on no line that logs it:
+// for each case, the request end, retry and operation end lines carry no part
+// of the secret (its distinctive core, which survives every encoding), and
+// logging returns. The secrets: a device token in a path, a query value, a
+// URL a query carries.
+func TestShippedLoggersLogNoErrorText(t *testing.T) {
+	nested := func() error {
+		err := errors.New("connection reset")
+		for i := range 30 {
+			err = &url.Error{Op: "Get", URL: fmt.Sprintf("https://fizzy.example/999/devices/fcm-SECRET_%d", i), Err: err}
 		}
+		return err
 	}
-	// Values that are not secrets, an account or a card number, are left as they are.
-	if logged := requestEndLog(t, "https://fizzy.example/999/cards/5", errors.New("card 5 of account 999 is gone")); !strings.Contains(logged, "card 5 of account 999") {
-		t.Errorf("an id should log as it is:\n%s", logged)
+	device := func(token string) *url.Error {
+		return &url.Error{Op: "Delete", URL: "https://fizzy.example/999/devices/" + token, Err: errors.New("connection reset")}
 	}
-}
-
-// The secret path parameters are the route table's token parameters; a new
-// one named otherwise would print in an error that names it outside a URL.
-func TestSecretPathParamsAreTheRouteTablesTokens(t *testing.T) {
-	found := map[string]bool{}
-	for _, route := range URLRoutes() {
-		for name := range route.Params {
-			if isSecretPathParam(name) {
-				found[name] = true
+	selfReferential := func() error {
+		target := &url.Error{Op: "Delete", URL: "https://fizzy.example/999/devices/fcm-SECRET_loop"}
+		loop := &asOnlyError{target: target}
+		target.Err = loop
+		return loop
+	}
+	const nextURL = "https://fizzy.example/999/boards.json?token=SECRET-prefix&next=https%3A%2F%2Fexample.com%2FSECRET-private"
+	type tc struct {
+		url string
+		err error
+	}
+	cases := map[string]tc{
+		"nested *url.Errors":      {"https://fizzy.example/999/devices/fcm-SECRET_29", nested()},
+		"As-only *url.Error":      {device("fcm-SECRET_as").URL, &asOnlyError{target: device("fcm-SECRET_as")}},
+		"As-only, joined":         {device("fcm-SECRET_as").URL, errors.Join(device("fcm-SECRET_other"), &asOnlyError{target: device("fcm-SECRET_as")})},
+		"joined":                  {device("fcm-SECRET_one").URL, fmt.Errorf("unregister: %w", errors.Join(device("fcm-SECRET_one"), device("fcm-SECRET_two")))},
+		"joined by %w twice":      {device("fcm-SECRET_one").URL, fmt.Errorf("unregister: %w; %w", device("fcm-SECRET_one"), device("fcm-SECRET_two"))},
+		"overlapping URLs":        {device("fcm-SECRET").URL, errors.Join(device("fcm-SECRET"), &url.Error{Op: "Get", URL: "https://fizzy.example/999/devices/fcm-SECRET-SUFFIX?cursor=SECRET_Q", Err: errors.New("x")})},
+		"As and Unwrap":           {device("fcm-SECRET_both").URL, &asAndUnwrapError{target: device("fcm-SECRET_both"), cause: errors.New("connection reset")}},
+		"self-referential As":     {"https://fizzy.example/999/devices/fcm-SECRET_loop", selfReferential()},
+		"self-referential Unwrap": {"https://fizzy.example/999/devices/fcm-SECRET_cycle", &selfUnwrapError{text: "push to fcm-SECRET_cycle failed"}},
+		"network error":           {device("fcm-SECRET_net").URL, networkError(device("fcm-SECRET_net"), "https://fizzy.example")},
+		"token outside a URL":     {"https://fizzy.example/999/users/5/email_addresses/SECRET-mail/confirmation.json", errors.New("token SECRET-mail expired")},
+		"decoded next= URL":       {nextURL, errors.New("rejected token=SECRET-prefix&next=https://example.com/SECRET-private")},
+		"encoded next= URL":       {nextURL, errors.New("login at " + url.QueryEscape(nextURL) + " refused")},
+		"double-quoted query":     {`https://fizzy.example/999/boards.json?cursor="SECRET_Q"`, &url.Error{Op: "Get", URL: `https://fizzy.example/999/boards.json?cursor="SECRET_Q"`, Err: errors.New("connection reset")}},
+		"apostrophe query":        {`https://fizzy.example/999/boards.json?cursor='SECRET_Q'`, &url.Error{Op: "Get", URL: `https://fizzy.example/999/boards.json?cursor='SECRET_Q'`, Err: errors.New("connection reset")}},
+		// r4931906397: at OnOperationEnd, with no request URL, a quoted query
+		// value, apostrophe or escaped double quote.
+		"operation end, apostrophe":           {"", &url.Error{Op: "Get", URL: `https://fizzy.example/999/boards.json?cursor='SECRET_Q'`, Err: errors.New("connection reset")}},
+		"operation end, escaped double quote": {"", fmt.Errorf("list boards: %w", &url.Error{Op: "Get", URL: `https://fizzy.example/999/boards.json?cursor="SECRET_Q"`, Err: errors.New("connection reset")})},
+		// r4931906477: a value spelled in another encoding than the request
+		// sent it in: a device token sent path-escaped and named
+		// query-escaped, and a query value sent with + and named with %20.
+		"token query-escaped, sent path-escaped": {"https://fizzy.example/999/devices/" + url.PathEscape("fcm SECRET?x"), errors.New("push " + url.QueryEscape("fcm SECRET?x") + " refused")},
+		"query value %20, sent +":                {"https://fizzy.example/999/boards.json?cursor=SECRET+token", errors.New("cursor " + url.PathEscape("SECRET token") + " rejected")},
+	}
+	for name, raw := range map[string]string{
+		"double quote": `https://fizzy.example/999/boards.json?cursor="SECRET_Q"&page=x`,
+		"apostrophe":   `https://fizzy.example/999/boards.json?cursor='SECRET_Q'&page=x`,
+		"backslash":    `https://fizzy.example/999/boards.json?cursor=SECRET_Q\"x`,
+	} {
+		requestURL, err := netHTTPError(t, raw)
+		cases["net/http *url.Error, "+name] = tc{requestURL, err}
+	}
+	for name, c := range cases {
+		if !strings.Contains(c.err.Error(), "SECRET") {
+			t.Fatalf("%s: probe: the error should carry the secret: %v", name, c.err)
+		}
+		for hook, logged := range hookLogs(t, c.url, c.err) {
+			if logged == "" {
+				t.Errorf("%s, %s: nothing was logged", name, hook)
+			}
+			if strings.Contains(logged, "SECRET") {
+				t.Errorf("%s, %s: the log carries the secret:\n%s", name, hook, logged)
 			}
 		}
-	}
-	if len(found) != 2 || !found["deviceToken"] || !found["emailAddressToken"] {
-		t.Fatalf("secret path parameters: %v, want deviceToken and emailAddressToken", found)
 	}
 }
 
@@ -347,70 +332,5 @@ func TestShippedLoggersRedactATokenATransportNames(t *testing.T) {
 	}
 	if strings.Contains(logged, "TOKEN") {
 		t.Fatalf("the log carries the device token:\n%s", logged)
-	}
-}
-
-// A request's secrets are redacted before any URL in the error is projected,
-// so projecting a URL the query carries (a next= continuation, decoded in the
-// error's text) can't change the text a secret is matched against; and a value
-// the error spells encoded once more than sent, as inside another URL's
-// next=, is redacted too.
-func TestSlogHooksRedactASecretBesideAnEmbeddedURL(t *testing.T) {
-	const requestURL = "https://fizzy.example/999/boards.json?token=TOKEN-prefix&next=https%3A%2F%2Fexample.com%2Fprivate"
-	for name, text := range map[string]string{
-		"decoded":         "rejected token=TOKEN-prefix&next=https://example.com/private",
-		"encoded in next": "login at https%3A%2F%2Ffizzy.example%2F999%2Fboards.json%3Ftoken%3DTOKEN-prefix%26next%3Dhttps%253A%252F%252Fexample.com%252Fprivate refused",
-	} {
-		if logged := requestEndLog(t, requestURL, errors.New(text)); strings.Contains(logged, "TOKEN") || strings.Contains(logged, "private") {
-			t.Errorf("%s: the request's query should log redacted:\n%s", name, logged)
-		}
-	}
-}
-
-// A query value holding a quote: *url.Error renders its URL with %q, which
-// escapes a double quote, and a URL in text ends at either quote. The value is
-// redacted in every spelling, whatever the URL pass makes of the rest.
-func TestSlogHooksRedactAQuotedQueryValue(t *testing.T) {
-	for name, requestURL := range map[string]string{
-		"double quote": `https://fizzy.example/999/boards.json?cursor="QUERY_SECRET"`,
-		"apostrophe":   `https://fizzy.example/999/boards.json?cursor='QUERY_SECRET'`,
-	} {
-		err := &url.Error{Op: "Get", URL: requestURL, Err: errors.New("connection reset")}
-		if logged := requestEndLog(t, requestURL, err); strings.Contains(logged, "QUERY_SECRET") {
-			t.Errorf("%s: the quoted query value should log redacted:\n%s", name, logged)
-		}
-	}
-}
-
-// failingTransport fails every request without sending it.
-type failingTransport struct{}
-
-func (failingTransport) RoundTrip(*http.Request) (*http.Response, error) {
-	return nil, errors.New("connection reset")
-}
-
-// The *url.Error net/http itself returns, which quotes the URL with %q, logs
-// with no query value, quote or no quote.
-func TestSlogHooksRedactAQuotedURLFromNetHTTP(t *testing.T) {
-	for name, requestURL := range map[string]string{
-		"double quote": `https://fizzy.example/999/boards.json?cursor="QUERY_SECRET"&page=x`,
-		"apostrophe":   `https://fizzy.example/999/boards.json?cursor='QUERY_SECRET'&page=x`,
-		"backslash":    `https://fizzy.example/999/boards.json?cursor=QUERY_SECRET\"x`,
-	} {
-		req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, requestURL, nil)
-		if err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-		resp, err := (&http.Client{Transport: failingTransport{}}).Do(req)
-		if resp != nil {
-			resp.Body.Close()
-		}
-		var uerr *url.Error
-		if !errors.As(err, &uerr) || !strings.Contains(err.Error(), "QUERY_SECRET") {
-			t.Fatalf("%s: probe: net/http should return a *url.Error naming the query: %v", name, err)
-		}
-		if logged := requestEndLog(t, req.URL.String(), err); strings.Contains(logged, "QUERY_SECRET") {
-			t.Errorf("%s: net/http's *url.Error should log with no query value:\n%s", name, logged)
-		}
 	}
 }

@@ -6,6 +6,27 @@ you upgrade, not after.
 
 ---
 
+# Unreleased
+
+## Go: debug logs no longer carry error messages
+
+`SlogHooks` (request failed, retry and operation failed lines) and `WithLogger`'s
+"retrying request" line no longer log an error's text under `error`. An error's
+message can carry a credential, such as a device token, a query value or a signed URL,
+in spellings the SDK cannot reliably find and remove. They log instead:
+
+- `error_type`: the error's Go type; a `*url.Error` as `url.Error(<Op>) / <cause type>`.
+- `error_kind`, where the SDK knows one: `timeout`, `canceled`, `too large`,
+  `redirect refused` or `http status`.
+- `error_code` (an SDK error code) and `status`, where the error carries them.
+- `url`: the request's URL as the other lines print it (origin and route literals).
+
+The error itself is unchanged. If you want its text in your logs, you have it: the call
+returns it, and your own `Hooks` receive it in `OnRequestEnd`, `OnRetry` and
+`OnOperationEnd`.
+
+---
+
 # v0.5.0
 
 ## Every SDK: a redirect answering a write is never followed

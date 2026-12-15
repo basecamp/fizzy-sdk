@@ -2,12 +2,9 @@ package fizzy
 
 import (
 	"context"
-	"errors"
+	"fmt"
 	"log/slog"
 	"net/url"
-	"regexp"
-	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -70,7 +67,7 @@ func (h *SlogHooks) OnOperationEnd(ctx context.Context, op OperationInfo, err er
 	}
 
 	if err != nil {
-		attrs = append(attrs, slog.Any("error", logError(err, "")))
+		attrs = append(attrs, errorAttrs(err, 0)...)
 		h.logger.LogAttrs(ctx, h.level, "fizzy operation failed", attrs...)
 	} else {
 		h.logger.LogAttrs(ctx, h.level, "fizzy operation complete", attrs...)
@@ -96,10 +93,8 @@ func (h *SlogHooks) OnRequestEnd(ctx context.Context, info RequestInfo, result R
 	}
 
 	if result.Error != nil {
-		attrs = append(attrs,
-			slog.Any("error", logError(result.Error, info.URL)),
-			slog.Bool("retryable", result.Retryable),
-		)
+		attrs = append(attrs, errorAttrs(result.Error, result.StatusCode)...)
+		attrs = append(attrs, slog.Bool("retryable", result.Retryable))
 		h.logger.LogAttrs(ctx, h.level, "fizzy request failed", attrs...)
 	} else {
 		attrs = append(attrs,
@@ -112,12 +107,12 @@ func (h *SlogHooks) OnRequestEnd(ctx context.Context, info RequestInfo, result R
 
 // OnRetry logs a retry attempt.
 func (h *SlogHooks) OnRetry(ctx context.Context, info RequestInfo, attempt int, err error) {
-	h.logger.Log(ctx, h.level, "fizzy request retry",
+	attrs := append([]slog.Attr{
 		slog.String("method", info.Method),
 		slog.String("url", logURL(info.URL)),
 		slog.Int("attempt", attempt),
-		slog.Any("error", logError(err, info.URL)),
-	)
+	}, errorAttrs(err, 0)...)
+	h.logger.LogAttrs(ctx, h.level, "fizzy request retry", attrs...)
 }
 
 // logURL is a request URL as the shipped loggers print it (SlogHooks, and the
@@ -182,148 +177,131 @@ func debugURL(rawURL string, projected bool) string {
 	return logURL(rawURL)
 }
 
-// logError is err as the shipped loggers print it (SlogHooks, and the debug
-// lines of WithLogger), given the URL of the request it belongs to, or "" when
-// there is none, as at OnOperationEnd. It works on err's rendered text alone,
-// in two string passes. The first carries the guarantee: every spelling of the
-// request's own secrets (see requestSecrets) is replaced with [REDACTED]
-// wherever it appears. The second is cosmetic: every http(s) URL left in the
-// text is reduced as logURL reduces the url attribute. Running the secret pass
-// first means nothing the URL pass does (projecting a URL a query carries,
-// stopping at a quote) can change the text a secret is matched against. What
-// err wraps, joins or exposes through an As method is never asked: both
-// passes read only the text, so how an error is built changes neither what
-// they see nor whether they return. err itself is left untouched for other
-// hooks.
-func logError(err error, requestURL string) error {
+// errorAttrs describes err for the shipped loggers (SlogHooks, and the debug
+// lines of WithLogger) without its text: an error's text can carry a
+// credential (a device token, a signed URL, a query value) in spellings the
+// SDK cannot reliably find, so none of it is logged. What is logged instead:
+//
+//   - error_type: err's Go type, and for a *url.Error its operation and its
+//     cause's type, as "url.Error(Get) / *net.OpError".
+//   - error_kind: the SDK's own name for the failure, where it knows one
+//     (see errorKind); absent otherwise.
+//   - error_code: an *Error's code, when it is one of the SDK's codes.
+//   - status: the HTTP status the failure carries, when it carries one.
+//
+// The caller has the error itself: the call returns it, and the hooks receive
+// it unchanged.
+func errorAttrs(err error, status int) []slog.Attr {
 	if err == nil {
 		return nil
 	}
-	rendered := err.Error()
-	msg := rendered
-	for _, secret := range requestSecrets(requestURL) {
-		msg = strings.ReplaceAll(msg, secret, redactedText)
+	kind, code, errStatus := errorKind(err)
+	if status == 0 {
+		status = errStatus
 	}
-	msg = loggedURLPattern.ReplaceAllStringFunc(msg, logURL)
-	if msg == rendered {
-		return err
+	attrs := []slog.Attr{slog.String("error_type", errorType(err))}
+	if kind != "" {
+		attrs = append(attrs, slog.String("error_kind", kind))
 	}
-	return errors.New(msg)
+	if code != "" {
+		attrs = append(attrs, slog.String("error_code", code))
+	}
+	if status != 0 {
+		attrs = append(attrs, slog.Int("status", status))
+	}
+	return attrs
 }
 
-// loggedURLPattern is an http(s) URL in an error's text: up to whitespace, a
-// quote or an angle bracket, which net/http's *url.Error puts around it.
-var loggedURLPattern = regexp.MustCompile(`(?i)https?://[^\s"'<>]+`)
+// errorType is err's Go type; a *url.Error names its operation, as net/http
+// spells it (transportOp), and its cause's type.
+func errorType(err error) string {
+	if e, ok := err.(*url.Error); ok && e != nil { //nolint:errorlint // the top-level type is what is named
+		return fmt.Sprintf("url.Error(%s) / %T", transportOp(e.Op), e.Err)
+	}
+	return fmt.Sprintf("%T", err)
+}
 
-// requestSecrets is every spelling, in an error's text, of every value of the
-// request at rawURL that the SDK sends in its URL and the shipped loggers must
-// not print, longest first, so a spelling that another one extends is never
-// left half-replaced. The values: each path parameter named as a token (a
-// device token, an email address token) in a route of the generated route
-// table the path matches; the query whole, and each of its values; the
-// fragment; and the URL's password. rawURL is the request's own URL, which the
-// SDK built, so the values are known exactly; see secretSpellings for how each
-// may be spelled.
-func requestSecrets(rawURL string) []string {
-	if rawURL == "" {
-		return nil
-	}
-	u, err := url.Parse(rawURL)
-	if err != nil {
-		return nil
-	}
-	values := secretPathSegments(u.EscapedPath())
-	values = append(values, u.RawQuery, u.EscapedFragment())
-	for _, pair := range strings.FieldsFunc(u.RawQuery, func(r rune) bool { return r == '&' || r == ';' }) {
-		if _, value, ok := strings.Cut(pair, "="); ok {
-			values = append(values, value)
+// Kinds of failure errorKind names.
+const (
+	errorKindCanceled        = "canceled"
+	errorKindTimeout         = "timeout"
+	errorKindTooLarge        = "too large"
+	errorKindRedirectRefused = "redirect refused"
+	errorKindHTTPStatus      = "http status"
+)
+
+// errorWalkLimit bounds how many errors errorKind looks at: an error's chain
+// is the caller's to build, and may be cyclic.
+const errorWalkLimit = 16
+
+// errorKind is the SDK's name for err's failure, and an *Error's code and
+// status, from a walk of at most errorWalkLimit errors through Unwrap. It
+// compares against the SDK's own sentinels and types alone, and calls no
+// caller-defined Is or As method (errors.Is and errors.As do, and follow an
+// Unwrap chain without limit), so a cyclic or self-exposing error ends it.
+// The first kind found in this order wins: canceled, timeout, too large,
+// redirect refused, http status.
+func errorKind(err error) (kind, code string, status int) {
+	var canceled, timeout, tooLarge, redirect bool
+	queue := []error{err}
+	for seen := 0; len(queue) > 0 && seen < errorWalkLimit; seen++ {
+		e := queue[0]
+		queue = queue[1:]
+		if e == nil {
+			continue
 		}
-	}
-	if password, ok := u.User.Password(); ok {
-		values = append(values, password)
-	}
-	spellings := map[string]struct{}{}
-	for _, value := range values {
-		for _, spelling := range secretSpellings(value) {
-			if spelling != "" {
-				spellings[spelling] = struct{}{}
+		switch e {
+		case context.Canceled:
+			canceled = true
+		case context.DeadlineExceeded, ErrExecutorTimeout:
+			timeout = true
+		}
+		switch t := e.(type) { //nolint:errorlint // one node of a bounded walk
+		case *Error:
+			if t != nil && status == 0 && t.HTTPStatus != 0 {
+				status = t.HTTPStatus
 			}
-		}
-	}
-	secrets := make([]string, 0, len(spellings))
-	for spelling := range spellings {
-		secrets = append(secrets, spelling)
-	}
-	sort.Slice(secrets, func(i, j int) bool {
-		if len(secrets[i]) != len(secrets[j]) {
-			return len(secrets[i]) > len(secrets[j])
-		}
-		return secrets[i] < secrets[j]
-	})
-	return secrets
-}
-
-// secretSpellings is the finite set of ways Go's standard library spells
-// value in an error's text: as it is, path- and query-escaped (as inside
-// another URL's next=), path- and query-unescaped where that succeeds, and
-// each of those inside strconv.Quote's quotes (as *url.Error renders its URL
-// with %q), less the quotes themselves.
-func secretSpellings(value string) []string {
-	if value == "" {
-		return nil
-	}
-	forms := []string{value, url.PathEscape(value), url.QueryEscape(value)}
-	if plain, err := url.PathUnescape(value); err == nil {
-		forms = append(forms, plain)
-	}
-	if plain, err := url.QueryUnescape(value); err == nil {
-		forms = append(forms, plain)
-	}
-	for _, form := range forms[:len(forms):len(forms)] {
-		quoted := strconv.Quote(form)
-		forms = append(forms, quoted[1:len(quoted)-1])
-	}
-	return forms
-}
-
-// secretPathSegments is the segments of escapedPath, ".json" removed, that
-// fill a token parameter (isSecretPathParam) of a route in the generated route
-// table whose pattern or API path the path matches segment for segment.
-func secretPathSegments(escapedPath string) []string {
-	segments := strings.Split(strings.TrimSuffix(escapedPath, ".json"), "/")
-	var secrets []string
-	for _, route := range URLRoutes() {
-		for _, path := range []string{route.Pattern, route.APIPath} {
-			parts := strings.Split(strings.TrimSuffix(path, ".json"), "/")
-			if len(parts) != len(segments) {
-				continue
+			if t != nil && code == "" && isErrorCode(t.Code) {
+				code = t.Code
 			}
-			if !matchesRoute(parts, segments) {
-				continue
-			}
-			for i, part := range parts {
-				if name, ok := strings.CutPrefix(part, "{"); ok && isSecretPathParam(strings.TrimSuffix(name, "}")) && segments[i] != "" {
-					secrets = append(secrets, segments[i])
-				}
-			}
+		case *bodyTooLargeError:
+			tooLarge = true
+		case *crossOriginRedirectError:
+			redirect = true
+		}
+		if ne, ok := e.(interface{ Timeout() bool }); ok && ne.Timeout() {
+			timeout = true
+		}
+		switch u := e.(type) { //nolint:errorlint // one node of a bounded walk
+		case interface{ Unwrap() error }:
+			queue = append(queue, u.Unwrap())
+		case interface{ Unwrap() []error }:
+			members := u.Unwrap()
+			queue = append(queue, members[:min(len(members), errorWalkLimit)]...)
 		}
 	}
-	return secrets
-}
-
-// matchesRoute reports whether every literal part of a route's path equals the
-// path's segment in the same place.
-func matchesRoute(parts, segments []string) bool {
-	for i, part := range parts {
-		if !strings.HasPrefix(part, "{") && part != segments[i] {
-			return false
-		}
+	switch {
+	case canceled:
+		kind = errorKindCanceled
+	case timeout:
+		kind = errorKindTimeout
+	case tooLarge:
+		kind = errorKindTooLarge
+	case redirect:
+		kind = errorKindRedirectRefused
+	case status != 0:
+		kind = errorKindHTTPStatus
 	}
-	return true
+	return kind, code, status
 }
 
-// isSecretPathParam reports whether a route's path parameter carries a secret:
-// one named as a token, deviceToken and emailAddressToken today.
-func isSecretPathParam(name string) bool {
-	return strings.HasSuffix(name, "Token")
+// isErrorCode reports whether code is one of the SDK's error codes: an
+// *Error's Code is a string anyone can fill.
+func isErrorCode(code string) bool {
+	switch code {
+	case CodeUsage, CodeNotFound, CodeAuth, CodeForbidden, CodeRateLimit,
+		CodeNetwork, CodeAPI, CodeValidation, CodeAmbiguous, CodeCacheMiss:
+		return true
+	}
+	return false
 }

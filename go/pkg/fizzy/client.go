@@ -624,7 +624,11 @@ func (c *Client) doRequestURL(ctx context.Context, method, url string, body any)
 		}
 
 		if c.logger.Enabled(ctx, slog.LevelDebug) {
-			c.logger.Debug("retrying request", "attempt", attempt, "maxAttempts", maxAttempts, "delay", delay, "error", logError(lastErr, displayURL))
+			args := []any{"attempt", attempt, "maxAttempts", maxAttempts, "delay", delay, "url", debugURL(displayURL, isProjectedRequest(ctx))}
+			for _, attr := range errorAttrs(lastErr, 0) {
+				args = append(args, attr)
+			}
+			c.logger.Debug("retrying request", args...)
 		}
 
 		info := RequestInfo{Method: method, URL: displayURL, Attempt: attempt}
