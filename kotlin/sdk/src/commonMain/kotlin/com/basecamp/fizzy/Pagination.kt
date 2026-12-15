@@ -1,6 +1,8 @@
 package com.basecamp.fizzy
 
 import io.ktor.http.Url
+import io.ktor.http.fromHttpToGmtDate
+import io.ktor.util.date.GMTDate
 
 /**
  * Metadata about a paginated list response.
@@ -221,12 +223,64 @@ private fun parseOrigin(url: String): Origin? {
 }
 
 /**
- * Parses the Retry-After header value.
- * Supports integer seconds format.
- * Returns null if the header is missing or cannot be parsed.
+ * The longest Retry-After the SDK sits out. Past it the request is not resent:
+ * the answer goes back to the caller as the error it is, carrying the server's
+ * Retry-After.
+ */
+internal const val MAX_RETRY_AFTER_SECONDS: Int = 60
+
+/**
+ * Where a parsed Retry-After saturates, in both wire forms: basecamp-sdk's
+ * `MAX_RETRY_AFTER_SECONDS`, the widest value an `Int` field reports.
+ */
+internal const val RETRY_AFTER_SATURATION_SECONDS: Int = Int.MAX_VALUE
+
+/**
+ * Parses the Retry-After header value: delta-seconds (`1*DIGIT`) or an
+ * HTTP-date, read as the whole seconds from now until it, rounded up.
+ * Returns null if the header is missing, zero, a past date, signed or cannot
+ * be parsed. A value too wide for an `Int` saturates at
+ * [RETRY_AFTER_SATURATION_SECONDS] rather than overflowing.
  */
 internal fun parseRetryAfter(value: String?): Int? {
-    if (value.isNullOrBlank()) return null
-    val seconds = value.trim().toIntOrNull()
-    return if (seconds != null && seconds > 0) seconds else null
+    val trimmed = value?.trim()
+    return if (trimmed.isNullOrEmpty()) {
+        null
+    } else if (trimmed.all { it in '0'..'9' }) {
+        delaySeconds(trimmed)
+    } else {
+        httpDateDelaySeconds(trimmed)
+    }
+}
+
+/**
+ * Delta-seconds, its digits already checked: `toIntOrNull` alone would take a
+ * leading sign. The width is compared before converting, so no digit string
+ * can overflow on the way to the comparison.
+ */
+private fun delaySeconds(digits: String): Int? {
+    val significant = digits.trimStart('0')
+    val seconds = if (significant.length > RETRY_AFTER_SATURATION_SECONDS.toString().length) {
+        RETRY_AFTER_SATURATION_SECONDS.toLong()
+    } else {
+        significant.toLongOrNull()
+    }
+    return seconds?.takeIf { it > 0 }?.coerceAtMost(RETRY_AFTER_SATURATION_SECONDS.toLong())?.toInt()
+}
+
+/**
+ * An HTTP-date in a form ktor's parser accepts, as seconds from now; null for
+ * a past or malformed date (`fromHttpToGmtDate` throws on one).
+ */
+private fun httpDateDelaySeconds(value: String): Int? {
+    val target = try {
+        value.fromHttpToGmtDate()
+    } catch (e: Exception) {
+        null
+    }
+    return target?.let {
+        val remainingMs = it.timestamp - GMTDate().timestamp
+        val secondsUntil = if (remainingMs > 0) (remainingMs + 999) / 1000 else 0L
+        secondsUntil.takeIf { s -> s > 0 }?.coerceAtMost(RETRY_AFTER_SATURATION_SECONDS.toLong())?.toInt()
+    }
 }

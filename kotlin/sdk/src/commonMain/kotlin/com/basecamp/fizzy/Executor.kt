@@ -108,7 +108,8 @@ class ExecutorRequest(
 
 /**
  * An operation's retry policy, as [ExecutorRequest.retryPolicy] carries it. A
- * Retry-After on a retried 429 replaces the computed delay.
+ * Retry-After on a retried 429 replaces the computed delay; one past
+ * [MAX_RETRY_AFTER_SECONDS] is not waited out, and the 429 comes back as it came.
  */
 class RetryPolicy(
     /** Total attempts, the first included: 1 when the request is not retry-eligible. */

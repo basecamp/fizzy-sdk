@@ -101,7 +101,7 @@ export interface ExecutorRequest {
  * An operation's retry policy, from the same per-operation metadata the SDK's
  * own stack uses. `maxAttempts` is 1 when the request is not retry-eligible
  * (not idempotent). A `Retry-After` on a retried 429 replaces the computed
- * delay.
+ * delay; one past `MAX_RETRY_AFTER_SECONDS` ends the retries.
  */
 export interface RetryPolicy {
   readonly maxAttempts: number;
@@ -552,6 +552,7 @@ export function defaultExecutor(options: DefaultExecutorOptions = {}): RequestEx
           return response;
         }
         const delay = retryDelay(response, declared, tries);
+        if (delay === undefined) return response;
         // Not awaited: a tee branch's cancel settles only once the other
         // branch is done (see redirect.ts).
         void response.body?.cancel().catch(() => {});

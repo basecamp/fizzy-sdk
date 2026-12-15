@@ -421,6 +421,29 @@ class UploadsUploadTest {
     }
 
     @Test
+    fun aRetryAfterPastTheCeilingIsNotWaitedOutOnTheStorageHop() = runTest {
+        val cases = listOf(
+            Triple(HttpStatusCode.TooManyRequests, "86400", 86400),
+            Triple(HttpStatusCode.TooManyRequests, "99999999999", Int.MAX_VALUE),
+            Triple(HttpStatusCode.TooManyRequests, "1234567890123456789012345", Int.MAX_VALUE),
+            Triple(HttpStatusCode.TooManyRequests, "Fri, 31 Dec 9999 23:59:59 GMT", Int.MAX_VALUE),
+            Triple(HttpStatusCode.ServiceUnavailable, "99999999999", null),
+        )
+        for ((status, header, reported) in cases) {
+            val (client, sent) = scripted(storage = listOf(
+                { respond("", status, headersOf(HttpHeaders.RetryAfter, header)) },
+                { respond("", HttpStatusCode.NoContent) },
+            ))
+            val start = testScheduler.currentTime
+            val e = assertFailsWith<FizzyException> { client.forAccount("9").uploads.upload(data, "hello.txt") }
+            assertEquals(status.value, e.httpStatus, "$status Retry-After $header")
+            assertEquals(2, sent.size, "$status Retry-After $header was resent")
+            assertEquals(0L, testScheduler.currentTime - start, "$status Retry-After $header was waited on")
+            if (reported != null) assertEquals(reported, assertIs<FizzyException.RateLimit>(e).retryAfterSeconds)
+        }
+    }
+
+    @Test
     fun theCreateIsNotRetriedByTheComposite() = runTest {
         // No PUT is reached, so no storage engine is needed.
         var n = 0

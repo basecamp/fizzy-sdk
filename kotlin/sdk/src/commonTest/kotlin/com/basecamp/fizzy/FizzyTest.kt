@@ -369,6 +369,84 @@ class FizzyTest {
     }
 
     @Test
+    fun testParseRetryAfterSaturatesAWideDelta() {
+        assertEquals(Int.MAX_VALUE, parseRetryAfter("99999999999"))
+        assertEquals(Int.MAX_VALUE, parseRetryAfter("1234567890123456789012345"))
+        assertEquals(Int.MAX_VALUE, parseRetryAfter("2147483648"))
+        assertEquals(2147483647, parseRetryAfter("2147483647"))
+        assertEquals(7, parseRetryAfter("0007"))
+        assertEquals(null, parseRetryAfter("0000"))
+    }
+
+    @Test
+    fun testParseRetryAfterRejectsASign() {
+        assertEquals(null, parseRetryAfter("+5"))
+        assertEquals(null, parseRetryAfter("-5"))
+        assertEquals(null, parseRetryAfter("5.0"))
+    }
+
+    @Test
+    fun testParseRetryAfterReadsAnHttpDate() {
+        assertEquals(Int.MAX_VALUE, parseRetryAfter("Fri, 31 Dec 9999 23:59:59 GMT"))
+        assertEquals(null, parseRetryAfter("Sun, 06 Nov 1994 08:49:37 GMT"))
+        assertEquals(null, parseRetryAfter("Fri, 31 Dec 9999 25:99:99 XYZ"))
+    }
+
+    // -- A Retry-After past the ceiling is not waited out --
+
+    private fun rateLimited(retryAfter: String, sent: MutableList<String>) = FizzyClient {
+        accessToken("t")
+        baseUrl = "https://fizzy.do"
+        engine = MockEngine { request ->
+            sent += request.url.toString()
+            if (sent.size == 1) {
+                respond("", HttpStatusCode.TooManyRequests, headersOf(HttpHeaders.RetryAfter, retryAfter))
+            } else {
+                respond("[]", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+            }
+        }
+    }
+
+    @Test
+    fun testARetryAfterPastTheCeilingIsNotWaitedOut() = runTest {
+        val cases = mapOf(
+            "86400" to 86400,
+            "99999999999" to Int.MAX_VALUE,
+            "1234567890123456789012345" to Int.MAX_VALUE,
+            "Fri, 31 Dec 9999 23:59:59 GMT" to Int.MAX_VALUE,
+        )
+        for ((header, reported) in cases) {
+            val sent = mutableListOf<String>()
+            val start = testScheduler.currentTime
+            val client = rateLimited(header, sent)
+            val e = try {
+                assertFailsWith<FizzyException.RateLimit> { client.forAccount("999").boards.list() }
+            } finally {
+                client.close()
+            }
+            assertEquals(1, sent.size, "Retry-After $header was resent")
+            assertEquals(reported, e.retryAfterSeconds, "Retry-After $header")
+            assertEquals(0L, testScheduler.currentTime - start, "Retry-After $header was waited on")
+        }
+    }
+
+    @Test
+    fun testARetryAfterAtTheCeilingIsWaitedOut() = runTest {
+        for (seconds in listOf(1, 2, MAX_RETRY_AFTER_SECONDS)) {
+            val sent = mutableListOf<String>()
+            val start = testScheduler.currentTime
+            val client = rateLimited("$seconds", sent)
+            try {
+                client.forAccount("999").boards.list()
+            } finally {
+                client.close()
+            }
+            assertEquals(2, sent.size)
+            assertEquals(seconds * 1000L, testScheduler.currentTime - start)
+        }
+    }
+
+    @Test
     fun testPinsListUsesAccountScopedPath() = runTest {
         val requestedUrls = mutableListOf<String>()
         val mockEngine = MockEngine { request ->

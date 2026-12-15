@@ -149,7 +149,8 @@ type RetryPolicy struct {
 	// BaseDelay is the delay before the first retry.
 	BaseDelay time.Duration
 	// Backoff is the delay curve: "exponential", "linear" or "constant". A
-	// Retry-After on a retried status replaces the computed delay.
+	// Retry-After on a retried status replaces the computed delay; one past
+	// MaxRetryAfter ends the retries.
 	Backoff string
 }
 
@@ -694,6 +695,10 @@ func (d *DefaultExecutor) Execute(ctx context.Context, req *ExecutorRequest) (*h
 			// A write's redirect is its answer, whatever the policy lists:
 			// resending it to the same URL would repeat the write the
 			// redirect policy declined to follow.
+			return resp, nil
+		case retryAfterPastCeiling(parseRetryAfter(resp.Header.Get("Retry-After"))):
+			// A Retry-After past MaxRetryAfter is not sat out: the answer
+			// is the response, unresent.
 			return resp, nil
 		default:
 			lastErr = ErrAPI(resp.StatusCode, fmt.Sprintf("Request failed (HTTP %d)", resp.StatusCode))

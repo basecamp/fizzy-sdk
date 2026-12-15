@@ -5,6 +5,7 @@
  */
 
 import { createRequire } from "node:module";
+import { retryAfterSeconds } from "./errors.js";
 
 const require = createRequire(import.meta.url);
 
@@ -31,6 +32,9 @@ export const DEFAULT_RETRY_CONFIG: RetryConfig = {
 
 export const MAX_JITTER_MS = 100;
 
+/** The longest Retry-After the SDK waits out; past it the answer goes back to the caller, not resent. */
+export const MAX_RETRY_AFTER_SECONDS = 60;
+
 
 export const metadata = require("./generated/metadata.json") as OperationMetadata;
 
@@ -40,12 +44,16 @@ export function retryConfigFor(operation: string | undefined): RetryConfig {
   return declared ? ({ ...DEFAULT_RETRY_CONFIG, ...declared } as RetryConfig) : DEFAULT_RETRY_CONFIG;
 }
 
-/** The wait before the next attempt: a 429's Retry-After (in seconds) when it has one, else the backoff. */
-export function retryDelay(response: Response, config: RetryConfig, attempt: number): number {
+/**
+ * The wait before the next attempt: a 429's Retry-After (in seconds) when it
+ * has one, else the backoff. `undefined` when the 429 asks for longer than
+ * {@link MAX_RETRY_AFTER_SECONDS}: the answer is final, and goes back to the
+ * caller as the rate-limit error it is.
+ */
+export function retryDelay(response: Response, config: RetryConfig, attempt: number): number | undefined {
   if (response.status === 429) {
-    const ra = response.headers.get("Retry-After");
-    const sec = ra ? parseInt(ra, 10) : NaN;
-    if (!isNaN(sec)) return sec * 1000;
+    const seconds = retryAfterSeconds(response.headers.get("Retry-After"));
+    if (seconds !== undefined) return seconds > MAX_RETRY_AFTER_SECONDS ? undefined : seconds * 1000;
   }
   return calculateBackoffDelay(config, attempt);
 }

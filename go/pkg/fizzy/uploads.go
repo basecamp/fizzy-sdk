@@ -120,9 +120,10 @@ const (
 // redirect, and sends exactly direct_upload.headers, an exact Content-Length and
 // the SDK's User-Agent. Network errors and 429, 502, 503 and 504 are resent from
 // the first byte, with the same headers, under the client's retry settings
-// (WithMaxRetries, WithBaseDelay; Retry-After honoured); a cap of 0 or 1 is one
-// attempt, as is ctx marked WithNoRetry. The create is never resent. No error or
-// log line renders more of the URL than its origin: it is a credential.
+// (WithMaxRetries, WithBaseDelay; Retry-After honoured up to MaxRetryAfter);
+// a cap of 0 or 1 is one attempt, as is ctx marked WithNoRetry. The create is
+// never resent. No error or log line renders more of the URL than its origin:
+// it is a credential.
 //
 // The PUT is bounded wherever no bytes move, never as a whole, so a large file
 // on a slow link still goes: 40 seconds to have a connection (dial, TLS
@@ -507,7 +508,7 @@ func (c *Client) putToStorage(ctx context.Context, target *url.URL, headers http
 		}
 		var apiErr *Error
 		retryable := errors.As(err, &apiErr) && apiErr.Retryable && (status == 0 || storageRetryable(status))
-		if !retryable || attempt >= maxAttempts {
+		if !retryable || attempt >= maxAttempts || retryAfterPastCeiling(retryAfter) {
 			return err
 		}
 		delay := c.backoffDelay(attempt)
@@ -670,7 +671,12 @@ func (c *Client) putOnce(ctx context.Context, rt http.RoundTripper, target *url.
 	if f := failed.Load(); f != nil {
 		return resp.StatusCode, 0, lastSent, f.usageError()
 	}
-	return resp.StatusCode, parseRetryAfter(resp.Header.Get("Retry-After")), lastSent, storageStatusError(resp.StatusCode, resp.Header.Get("X-Request-Id"))
+	retryAfter = parseRetryAfter(resp.Header.Get("Retry-After"))
+	refused := storageStatusError(resp.StatusCode, resp.Header.Get("X-Request-Id"))
+	if retryAfter > 0 && refused.Retryable && refused.Hint == "" {
+		refused.Hint = fmt.Sprintf("Try again in %d seconds", retryAfter)
+	}
+	return resp.StatusCode, retryAfter, lastSent, refused
 }
 
 // sourceFailure is why one attempt's body failed: the source ended before

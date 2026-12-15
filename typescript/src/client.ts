@@ -1273,14 +1273,18 @@ export function normalizeUrlPath(url: string): string {
 /**
  * The retry policy of the operation a request belongs to: the one a page
  * read's continuation names in its params (its URL need not map to any
- * route), else the one its method and path map to.
+ * route), else the one its method and path map to. A single attempt for a
+ * request that is not idempotent (the default executor's rule), judged by the
+ * operation the call bound to it, else the one its path maps to: an unmapped
+ * write (a raw call to a path no operation names) is sent once.
  */
-function getRetryConfigForRequest(method: string, url: string, params?: unknown): RetryConfig {
+function getRetryConfigForRequest(request: Request, params?: unknown): RetryConfig {
+  const method = request.method.toUpperCase();
   const continued = (params as { [CONTINUED_OPERATION]?: string } | undefined)?.[CONTINUED_OPERATION];
-  const operationName = continued
-    ?? PATH_TO_OPERATION[`${method.toUpperCase()}:${normalizeUrlPath(url)}`];
-
-  return retryConfigFor(operationName);
+  const mapped = PATH_TO_OPERATION[`${method}:${normalizeUrlPath(request.url)}`];
+  const config = retryConfigFor(continued ?? mapped);
+  const operation = continued ?? operationFor(request)?.operation ?? mapped ?? "";
+  return isIdempotent(method, operation) ? config : { ...config, maxAttempts: 1 };
 }
 
 type FailureReporter = (options: { request: Request; error: unknown }) => void;
@@ -1326,7 +1330,7 @@ export function createRetryMiddleware(
     },
 
     async onResponse({ request, response, params }) {
-      const retryConfig = getRetryConfigForRequest(request.method, request.url, params);
+      const retryConfig = getRetryConfigForRequest(request, params);
       const requestId = request.headers.get("X-Request-Id");
       const cleanupBody = () => { if (requestId) bodyCache.delete(requestId); };
 
@@ -1340,8 +1344,10 @@ export function createRetryMiddleware(
         while (retryConfig.retryOn.includes(currentResponse.status) &&
                !isOnlyIfCachedMiss(currentResponse) &&
                attempt < retryConfig.maxAttempts - 1) {
-          // Retry-After for 429, backoff otherwise
+          // Retry-After for 429, backoff otherwise; a Retry-After past the
+          // ceiling is final.
           const delay = retryDelay(currentResponse, retryConfig, attempt);
+          if (delay === undefined) break;
 
           // Fire hook
           if (hooks?.onRetry) {

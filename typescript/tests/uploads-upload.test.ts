@@ -532,6 +532,24 @@ describe("uploads.upload", () => {
       expect(puts(api)).toHaveLength(2);
     });
 
+    it.each([
+      // A 503's error carries no retryAfter; a 429's carries the server's, saturated.
+      [503, "86400", undefined],
+      [503, "99999999999", undefined],
+      [429, "1234567890123456789012345", 2_147_483_647],
+      [429, "Fri, 31 Dec 9999 23:59:59 GMT", 2_147_483_647],
+    ])("does not resend a %i whose Retry-After %s is past the ceiling", async (status, value, reported) => {
+      api.puts = [{ status, headers: { "Retry-After": value } }];
+      const started = Date.now();
+      const error = await client(api).uploads.upload(bytes(), { filename: "logo.png" }).then(() => undefined, (e: unknown) => e);
+      expect(Date.now() - started).toBeLessThan(2000);
+      expect(error).toBeInstanceOf(FizzyError);
+      expect((error as FizzyError).httpStatus).toBe(status);
+      expect((error as FizzyError).code).toBe(status === 429 ? "rate_limit" : "api_error");
+      expect((error as FizzyError).retryAfter).toBe(reported);
+      expect(puts(api)).toHaveLength(1);
+    });
+
     it("never resends the create", async () => {
       api.create = () => ({ status: 503, headers: { "Retry-After": "0" } });
       const err = await caught(client(api).uploads.upload(bytes(), { filename: "logo.png" }));
