@@ -21,6 +21,19 @@ const (
 	MaxErrorMessageBytes = 500
 )
 
+// readErrorBody reads an error body, at most MaxErrorBodyBytes of it, and
+// stops there: it never waits for a byte past the limit, which a server that
+// stops sending would never send. A body that fills the limit is taken as one
+// that ran past it, and not kept (nil), as is one whose read failed: a cut
+// body is not the JSON it began as.
+func readErrorBody(r io.Reader) []byte {
+	data, err := io.ReadAll(io.LimitReader(r, MaxErrorBodyBytes))
+	if err != nil || int64(len(data)) >= MaxErrorBodyBytes {
+		return nil
+	}
+	return data
+}
+
 // limitedReadAll reads up to maxBytes from r. If the body exceeds maxBytes,
 // it returns an error rather than consuming unbounded memory.
 func limitedReadAll(r io.Reader, maxBytes int64) ([]byte, error) {

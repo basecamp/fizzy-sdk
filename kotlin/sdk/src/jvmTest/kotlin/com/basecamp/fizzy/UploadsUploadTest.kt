@@ -444,6 +444,20 @@ class UploadsUploadTest {
     }
 
     @Test
+    fun aServiceUnavailableRetryAfterIsWaitedOutOnTheStorageHop() = runTest {
+        for (seconds in listOf(2, MAX_RETRY_AFTER_SECONDS)) {
+            val (client, sent) = scripted(storage = listOf(
+                { respond("", HttpStatusCode.ServiceUnavailable, headersOf(HttpHeaders.RetryAfter, "$seconds")) },
+                { respond("", HttpStatusCode.NoContent) },
+            ))
+            val start = testScheduler.currentTime
+            client.forAccount("9").uploads.upload(data, "hello.txt")
+            assertEquals(3, sent.size, "Retry-After $seconds")
+            assertEquals(seconds * 1000L, testScheduler.currentTime - start, "Retry-After $seconds")
+        }
+    }
+
+    @Test
     fun theCreateIsNotRetriedByTheComposite() = runTest {
         // No PUT is reached, so no storage engine is needed.
         var n = 0

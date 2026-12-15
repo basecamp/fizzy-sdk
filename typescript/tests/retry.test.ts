@@ -176,3 +176,114 @@ describe("which requests the client resends", () => {
     expect(t.sent).toHaveLength(1);
   });
 });
+
+const busy = (retryAfter?: string) => () =>
+  json({ error: "busy" }, { status: 503, headers: retryAfter === undefined ? {} : { "Retry-After": retryAfter } });
+
+describe("Retry-After on a 503", () => {
+  describe("the client's retry", () => {
+    // Two seconds: longer than the first backoff (1s plus jitter), so only the
+    // server's value accounts for the wait.
+    it("waits out a Retry-After at or under the ceiling and retries", async () => {
+      const t = scripted([busy("2"), () => json(board(1))]);
+      const delays: number[] = [];
+      const client = createFizzyClient({
+        accessToken: "t", baseUrl: BASE_URL, fetch: t.fetch,
+        hooks: { onRetry: (_info, _attempt, _error, delay) => { delays.push(delay); } },
+      });
+      const started = Date.now();
+      const result = await client.boards.get("1");
+      expect(Date.now() - started).toBeGreaterThanOrEqual(1950);
+      expect(delays).toEqual([2000]);
+      expect(result.id).toBe("1");
+      expect(t.sent).toHaveLength(2);
+    });
+
+    it.each(PAST_THE_CEILING)("is not waited out: Retry-After %s comes back as the 503 after one request", async (value, reported) => {
+      const t = scripted([busy(value), () => json(board(1))]);
+      const client = createFizzyClient({ accessToken: "t", baseUrl: BASE_URL, fetch: t.fetch });
+      const started = Date.now();
+      const error = await rejection(client.boards.get("1"));
+      expect(Date.now() - started).toBeLessThan(900);
+      expect(t.sent).toHaveLength(1);
+      expect(error.code).toBe("api_error");
+      expect(error.httpStatus).toBe(503);
+      expect(error.retryAfter).toBe(reported);
+    });
+
+    it.each(["0", "soon"])("backs off as before for a Retry-After of %s", async (value) => {
+      const t = scripted([busy(value), () => json(board(1))]);
+      const delays: number[] = [];
+      const client = createFizzyClient({
+        accessToken: "t", baseUrl: BASE_URL, fetch: t.fetch,
+        hooks: { onRetry: (_info, _attempt, _error, delay) => { delays.push(delay); } },
+      });
+      await client.boards.get("1");
+      expect(delays).toHaveLength(1);
+      expect(delays[0]).toBeGreaterThanOrEqual(1000);
+      expect(delays[0]).toBeLessThan(1100);
+    });
+
+    it("still sends a POST once", async () => {
+      const t = scripted([busy("1"), () => json({})]);
+      const client = createFizzyClient({ accessToken: "t", baseUrl: BASE_URL, fetch: t.fetch });
+      await rejection(client.columns.create("1", { name: "Doing" } as never));
+      expect(t.sent).toHaveLength(1);
+    });
+  });
+
+  describe("the default executor", () => {
+    const hand = (): ExecutorRequest => ({
+      operation: { service: "Board", operation: "GetBoard", resourceType: "board", isMutation: false },
+      method: "GET",
+      url: `${BASE_URL}/boards/1`,
+      headers: new Headers({ Accept: "application/json" }),
+      body: null,
+      idempotent: true,
+      retryPolicy: retryPolicyFor("GetBoard", true),
+      requestOptions: {},
+      signal: undefined,
+    });
+
+    it("waits out a Retry-After at or under the ceiling and retries", async () => {
+      const t = scripted([busy("2"), () => json(board(1))]);
+      const execute = defaultExecutor({ accessToken: "t", baseUrl: BASE_URL, fetch: t.fetch });
+      const started = Date.now();
+      const response = await execute(hand());
+      expect(Date.now() - started).toBeGreaterThanOrEqual(1950);
+      expect(response.status).toBe(200);
+      expect(t.sent).toHaveLength(2);
+    });
+
+    it.each(PAST_THE_CEILING)("is not waited out: Retry-After %s is the final answer after one request", async (value) => {
+      const t = scripted([busy(value), () => json(board(1))]);
+      const execute = defaultExecutor({ accessToken: "t", baseUrl: BASE_URL, fetch: t.fetch });
+      const started = Date.now();
+      const response = await execute(hand());
+      expect(Date.now() - started).toBeLessThan(900);
+      expect(response.status).toBe(503);
+      expect(t.sent).toHaveLength(1);
+    });
+  });
+});
+
+describe("the retry policy the client's retry follows", () => {
+  // GetBoard declares 500 retryable; the default policy does not. A board id
+  // that is not a number leaves the path unmapped, so only the operation the
+  // call bound to its request names the policy.
+  it.each(["1", "abc123"])("is the call's operation's, for board %s", async (id) => {
+    expect(retryPolicyFor("GetBoard", true).retryOn).toContain(500);
+    const t = scripted([() => json({ error: "oops" }, { status: 500 }), () => json(board(1))]);
+    const client = createFizzyClient({ accessToken: "t", baseUrl: BASE_URL, fetch: t.fetch });
+    await client.boards.get(id);
+    expect(t.sent).toHaveLength(2);
+  });
+
+  it("is the default for a raw GET no operation names", async () => {
+    const t = scripted([() => json({ error: "oops" }, { status: 500 }), () => json({})]);
+    const client = createFizzyClient({ accessToken: "t", baseUrl: BASE_URL, fetch: t.fetch });
+    const { response } = await (client.raw.GET("/not/a/route.json" as never, {} as never) as Promise<{ response: Response }>);
+    expect(response.status).toBe(500);
+    expect(t.sent).toHaveLength(1);
+  });
+});

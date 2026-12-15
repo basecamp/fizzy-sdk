@@ -524,18 +524,20 @@ describe("uploads.upload", () => {
       expect(puts(api).map((p) => p.body.toString())).toEqual([TEXT, TEXT]);
     });
 
+    // Two seconds: longer than the first backoff (1s plus jitter), so only
+    // the server's value accounts for the wait.
     it("honours Retry-After at a 503", async () => {
-      api.puts = [{ status: 503, headers: { "Retry-After": "1" } }];
+      api.puts = [{ status: 503, headers: { "Retry-After": "2" } }];
       const start = Date.now();
       await client(api).uploads.upload(bytes(), { filename: "logo.png" });
-      expect(Date.now() - start).toBeGreaterThanOrEqual(950);
+      expect(Date.now() - start).toBeGreaterThanOrEqual(1950);
       expect(puts(api)).toHaveLength(2);
     });
 
     it.each([
-      // A 503's error carries no retryAfter; a 429's carries the server's, saturated.
-      [503, "86400", undefined],
-      [503, "99999999999", undefined],
+      // Each error carries the server's retryAfter, saturated.
+      [503, "86400", 86400],
+      [503, "99999999999", 2_147_483_647],
       [429, "1234567890123456789012345", 2_147_483_647],
       [429, "Fri, 31 Dec 9999 23:59:59 GMT", 2_147_483_647],
     ])("does not resend a %i whose Retry-After %s is past the ceiling", async (status, value, reported) => {

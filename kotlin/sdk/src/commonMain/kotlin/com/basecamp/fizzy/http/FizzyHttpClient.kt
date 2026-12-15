@@ -130,7 +130,7 @@ internal class FizzyHttpClient(
                 // Streamed, so the status is seen before the body is read: a
                 // refusal evicts the entry even when its body then fails to
                 // arrive and settle never runs (basecamp-sdk SPEC §17). The
-                // body is then buffered as request() buffers it.
+                // body is then buffered within the size limits.
                 httpClient.prepareRequest(target) {
                     this.method = method
                     authenticate(this)
@@ -166,7 +166,7 @@ internal class FizzyHttpClient(
                     if (store != null && response.status.value in ETagCache.EVICTING_STATUSES) {
                         store.key?.let { store.cache.remove(it) }
                     }
-                    response.call.save().response
+                    boundedResponse(response)
                 }
             } catch (e: ResponseException) {
                 // External HttpClient with expectSuccess=true throws on non-2xx.
@@ -514,9 +514,11 @@ internal class FizzyHttpClient(
         val baseDelayMs = policy?.baseDelayMs ?: opRetry?.baseDelayMs ?: config.baseRetryDelay.inWholeMilliseconds
         val backoff = policy?.backoff ?: RetryPolicy.Backoff.from(opRetry?.backoff)
 
-        val retryAfter = if (status == 429) parseRetryAfter(response.headers["Retry-After"]) else null
-        // A Retry-After past the ceiling is not waited out: the 429 goes back
-        // to the caller as it came, carrying the server's Retry-After.
+        // Read on a 429 and a 503, the statuses that ask for a wait (Rust's
+        // retry_after_asked); a 502 or 504 keeps the backoff.
+        val retryAfter = if (status == 429 || status == 503) parseRetryAfter(response.headers["Retry-After"]) else null
+        // A Retry-After past the ceiling is not waited out: the 429 or 503 goes
+        // back to the caller as it came, carrying the server's Retry-After.
         val retryAfterTooLong = retryAfter != null && retryAfter > MAX_RETRY_AFTER_SECONDS
 
         if (shouldRetry && attempt < maxAttempts && !retryAfterTooLong) {
@@ -550,7 +552,7 @@ internal class FizzyHttpClient(
         requestOptions: RequestOptions = RequestOptions.Default,
     ): HttpResponse = followOnOrigin(method, url) { target ->
         try {
-            httpClient.request(target) {
+            httpClient.prepareRequest(target) {
                 this.method = method
                 authenticate(this)
                 header(HttpHeaders.UserAgent, config.userAgent)
@@ -558,7 +560,7 @@ internal class FizzyHttpClient(
                 header(HttpHeaders.ContentType, contentType)
                 setBody(data)
                 applyRequestOptions(this, requestOptions)
-            }
+            }.execute { boundedResponse(it) }
         } catch (e: ResponseException) {
             e.response
         }
@@ -808,6 +810,16 @@ internal class FizzyHttpClient(
                     !finalUrl.isNullOrEmpty() && parseAbsoluteUrl(finalUrl) == null -> FizzyException.Usage(
                         "The request executor returned a final URL that is not an absolute URL",
                     )
+                    // The executor has already read the body, so this bounds
+                    // what the SDK goes on to decode, not what was buffered:
+                    // the same refusal as a body the SDK's own stack reads.
+                    response.status in 200..299 && response.body.size > MAX_RESPONSE_BODY_BYTES -> FizzyException.Api(
+                        "${request.method.value} ${Url(request.url).encodedPath}: " +
+                            "response body exceeds $MAX_RESPONSE_BODY_BYTES bytes",
+                        response.status,
+                        retryable = false,
+                        requestId = response.headers["X-Request-Id"],
+                    )
                     else -> response
                 }
             }
@@ -878,7 +890,8 @@ internal class FizzyHttpClient(
      * [DefaultExecutor]: today's stack for one [ExecutorRequest] — auth, retry
      * (honouring [ExecutorRequest.idempotent] and its policy), redirects on the
      * API origin only, caller values and configure, the Ktor client beneath —
-     * returning the final response read whole.
+     * returning the final response, its body read within the size limits
+     * ([boundedResponse]).
      */
     internal suspend fun executeOnStack(request: ExecutorRequest): ExecutorResponse {
         requireSameOrigin(request.url)
@@ -917,7 +930,7 @@ internal class FizzyHttpClient(
     private suspend fun sendOnStack(request: ExecutorRequest, directive: String?): HttpResponse =
         followOnOrigin(request.method, request.url) { target ->
             try {
-                httpClient.request(target) {
+                httpClient.prepareRequest(target) {
                     this.method = request.method
                     // A request that skips auth (a MagicLinkFlow's) gets no
                     // strategy credential on any attempt or hop, so its own
@@ -954,7 +967,7 @@ internal class FizzyHttpClient(
                     // executor (or a wrapper of it) left them: applying them again
                     // would undo a wrapper's replacement. Values and configure only.
                     applyRequestOptions(this, request.requestOptions, applyHeaders = false)
-                }
+                }.execute { boundedResponse(it) }
             } catch (e: ResponseException) {
                 e.response
             }

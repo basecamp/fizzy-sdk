@@ -639,13 +639,9 @@ package final class HTTPClient: Sendable {
             var ended = false
 
             do {
-                let (data, response) = try await transport.data(
+                let (data, httpResponse) = try ResponseLimits.bounded(await transport.data(
                     for: outgoing,
-                    requestOptions: transportOptions.redirecting(from: request, callerHeaders: callerHeaders))
-
-                guard let httpResponse = response as? HTTPURLResponse else {
-                    throw FizzyError.network(message: "Invalid response type", cause: nil)
-                }
+                    requestOptions: transportOptions.redirecting(from: request, callerHeaders: callerHeaders)))
 
                 let durationMs = Int((CFAbsoluteTimeGetCurrent() - startTime) * 1000)
 
@@ -704,9 +700,9 @@ package final class HTTPClient: Sendable {
                 if (300...399).contains(statusCode), upper != "GET", upper != "HEAD" {
                     return Answer(data, httpResponse)
                 }
-                // A 429 whose Retry-After is past the ceiling is not waited
-                // out: it goes back as the rate-limit error it is.
-                let retryAfterPastCeiling = statusCode == 429
+                // A 429 or 503 whose Retry-After is past the ceiling is not
+                // waited out: it goes back as the error its status maps to.
+                let retryAfterPastCeiling = Self.honoursRetryAfter(statusCode)
                     && (FizzyError.parseRetryAfter(httpResponse.value(forHTTPHeaderField: "Retry-After")) ?? 0)
                         > FizzyError.maxRetryAfterWaitSeconds
                 if effectiveConfig.retryOn.contains(statusCode), attempt < maxAttempts, !retryAfterPastCeiling {
@@ -892,9 +888,7 @@ package final class HTTPClient: Sendable {
             throw error
         }
 
-        guard let httpResponse = response as? HTTPURLResponse else {
-            throw FizzyError.network(message: "Invalid response type", cause: nil)
-        }
+        let (body, httpResponse) = try ResponseLimits.bounded((data, response))
 
         try refuseOffOriginRedirect(httpResponse, requestURL: requestURL)
 
@@ -909,10 +903,10 @@ package final class HTTPClient: Sendable {
                     httpResponse, entry: revalidating, key: storeKey, cache: cache, requestURL: requestURL),
                     notModified: true)
             }
-            storeOrEvict(httpResponse, data, key: storeKey, unredirected: unredirected)
+            storeOrEvict(httpResponse, body, key: storeKey, unredirected: unredirected)
         }
 
-        return Answer(data, httpResponse)
+        return Answer(body, httpResponse)
     }
 
     /// The auth strategy over `request`, or, for a request sent without the
@@ -1120,6 +1114,11 @@ package final class HTTPClient: Sendable {
         return UInt64(min(seconds, Double(FizzyError.maxRetryAfterSeconds)) * 1_000_000_000)
     }
 
+    /// The statuses whose Retry-After the retry loop waits out in place of
+    /// its backoff (up to ``FizzyError/maxRetryAfterWaitSeconds``), as the
+    /// Rust client does: a 429, and a 503 (RFC 9110 §10.2.3).
+    static func honoursRetryAfter(_ status: Int) -> Bool { status == 429 || status == 503 }
+
     // MARK: - Private
 
     private func calculateDelay(
@@ -1129,8 +1128,8 @@ package final class HTTPClient: Sendable {
         retryAfterHeader: String?,
         statusCode: Int?
     ) -> TimeInterval {
-        // For 429, respect Retry-After header
-        if statusCode == 429, let retryAfter = FizzyError.parseRetryAfter(retryAfterHeader) {
+        // For 429 and 503, respect Retry-After header
+        if let statusCode, Self.honoursRetryAfter(statusCode), let retryAfter = FizzyError.parseRetryAfter(retryAfterHeader) {
             return TimeInterval(retryAfter)
         }
 
@@ -1180,6 +1179,45 @@ package final class HTTPClient: Sendable {
             message: "Fizzy SDK requires HTTPS. Got: \(url.scheme ?? "nil")://\(url.host ?? "")",
             hint: "Use https:// for the base URL. HTTP is only allowed for localhost (a .localhost name included) and FizzyConfig.developmentHTTPHosts."
         )
+    }
+}
+
+// MARK: - Response limits
+
+/// The most of a response body the SDK keeps, Go's SDK's limits: a success
+/// body past ``success`` bytes is refused, and an error body (a status of 400
+/// or more) is kept to its first ``error`` bytes, which is all its mapping
+/// reads. `URLSessionTransport` stops reading at them; ``bounded(_:_:)`` holds
+/// any transport's answer to them.
+package enum ResponseLimits {
+    package static let success = 50 * 1024 * 1024
+    package static let error = 1024 * 1024
+
+    /// The limit for an answer of `status`.
+    static func limit(_ status: Int) -> Int { status >= 400 ? error : success }
+
+    /// A success body past its limit: not retried, since the same answer
+    /// would come back.
+    static func tooLarge(_ response: HTTPURLResponse) -> FizzyError {
+        .api(
+            message: "Response body exceeds 52428800 byte limit", httpStatus: response.statusCode,
+            hint: nil, requestId: response.value(forHTTPHeaderField: "X-Request-Id"))
+    }
+
+    /// A transport's answer as the SDK keeps it, before anything stores or
+    /// maps it: an error body cut to its limit, a success body past its limit
+    /// refused. A transport of the app's own is held to the limits
+    /// `URLSessionTransport` reads to.
+    static func bounded(_ answer: (Data, URLResponse)) throws -> (Data, HTTPURLResponse) {
+        guard let response = answer.1 as? HTTPURLResponse else {
+            throw FizzyError.network(message: "Invalid response type", cause: nil)
+        }
+        var data = answer.0
+        let limit = limit(response.statusCode)
+        if data.count <= limit { return (data, response) }
+        guard limit == error else { throw tooLarge(response) }
+        data.removeSubrange(data.index(data.startIndex, offsetBy: limit)...)
+        return (data, response)
     }
 }
 

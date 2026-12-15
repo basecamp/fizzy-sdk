@@ -26,6 +26,7 @@
  */
 
 import { FizzyError } from "./errors.js";
+import { limitResponseBody } from "./body-limit.js";
 import { bindRequestOptions, requestOptionsFor, retainSignalSources } from "./request-options.js";
 
 /** Responses answering a request the SDK followed at least one redirect for. */
@@ -82,6 +83,10 @@ export type PrepareHop = (request: Request) => Request;
  * Sends `request` and follows the redirects it is answered with, as long as each one
  * stays on `origin`. Refuses a hop anywhere else with a usage error naming only the
  * target's origin, since a redirect's path and query can be signed.
+ *
+ * The answer's body is limited as it comes off the transport (body-limit.ts): a
+ * success body declared past the limit is refused here, one that runs past it
+ * fails the read, and an error body ends at its prefix.
  *
  * `input` is the SDK's own request, before the call's options are applied:
  * `prepare` applies them to every hop, the first included, so a configure that
@@ -143,13 +148,13 @@ export async function fetchOnOrigin(
         "Redirect not followed: the browser hides where it leads, so the credentials on this request could leave the Fizzy origin",
       );
     }
-    if (!REDIRECT_STATUSES.has(response.status)) return answeredFrom(response, sent.url);
+    if (!REDIRECT_STATUSES.has(response.status)) return limitResponseBody(answeredFrom(response, sent.url));
     const location = response.headers.get("Location");
     if (!location) {
       // A read's 3xx with nowhere to go is its answer. A write's is still
       // the write's terminal answer, Location or not: handed back, a retry
       // policy listing its status would resend the write.
-      if (isRead(request.method)) return answeredFrom(response, sent.url);
+      if (isRead(request.method)) return limitResponseBody(answeredFrom(response, sent.url));
       discard(response);
       const status = response.status;
       throw new FizzyError(

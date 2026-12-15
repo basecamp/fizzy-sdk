@@ -5,6 +5,8 @@
  * for CLI-friendly error handling.
  */
 
+import { MAX_ERROR_BODY_BYTES, readTextPrefix } from "./body-limit.js";
+
 const MAX_ERROR_MESSAGE_LENGTH = 500;
 
 export function truncateErrorMessage(s: string, maxLen: number = MAX_ERROR_MESSAGE_LENGTH): string {
@@ -294,7 +296,9 @@ export async function errorFromResponse(
     text = typeof readBody === "string" ? readBody : JSON.stringify(readBody);
   } else {
     try {
-      text = await response.text();
+      // An error body is read to its prefix (body-limit.ts), whoever hands
+      // the response over.
+      text = await readTextPrefix(response, MAX_ERROR_BODY_BYTES);
       body = JSON.parse(text);
     } catch {
       // Body could not be read, or is not JSON
@@ -347,6 +351,16 @@ export async function errorFromResponse(
         });
       }
       return new FizzyError("api_error", message, { httpStatus, retryable: true, hint, requestId });
+    case 503:
+      // The wait it asked for, as a 429's: one past the ceiling comes back
+      // here rather than being waited out.
+      return new FizzyError("api_error", message, {
+        httpStatus,
+        retryable: true,
+        retryAfter,
+        hint: retryAfter ? `Retry after ${retryAfter} seconds` : hint,
+        requestId,
+      });
     default: {
       const retryable = httpStatus >= 500 && httpStatus < 600;
       return new FizzyError("api_error", message, {

@@ -240,6 +240,11 @@ public enum FizzyError: Error, Sendable, LocalizedError {
             (body?["error"] as? String) ?? HTTPURLResponse.localizedString(forStatusCode: status)
         )
         let hint = truncate(body?["error_description"] as? String)
+        // The server's Retry-After rides a 429's or 503's error, for a caller
+        // to wait out what the client did not (one past the ceiling, or one
+        // on the last attempt).
+        let retryAfter = status == 429 || status == 503 ? parseRetryAfter(headers["Retry-After"]) : nil
+        let retryHint = retryAfter.map { "Retry after \($0) seconds" } ?? hint
 
         switch status {
         case 401:
@@ -249,8 +254,6 @@ public enum FizzyError: Error, Sendable, LocalizedError {
         case 404:
             return .notFound(message: message, hint: hint, requestId: requestId)
         case 429:
-            let retryAfter = parseRetryAfter(headers["Retry-After"])
-            let retryHint = retryAfter.map { "Retry after \($0) seconds" } ?? hint
             return .rateLimit(
                 message: message, retryAfterSeconds: retryAfter,
                 hint: retryHint, requestId: requestId
@@ -269,7 +272,7 @@ public enum FizzyError: Error, Sendable, LocalizedError {
         default:
             return .api(
                 message: message, httpStatus: status,
-                hint: hint, requestId: requestId
+                hint: retryHint, requestId: requestId
             )
         }
     }
