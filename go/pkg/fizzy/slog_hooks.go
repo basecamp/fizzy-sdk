@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -66,7 +67,7 @@ func (h *SlogHooks) OnOperationEnd(ctx context.Context, op OperationInfo, err er
 	}
 
 	if err != nil {
-		attrs = append(attrs, slog.Any("error", err))
+		attrs = append(attrs, slog.Any("error", logError(err)))
 		h.logger.LogAttrs(ctx, h.level, "fizzy operation failed", attrs...)
 	} else {
 		h.logger.LogAttrs(ctx, h.level, "fizzy operation complete", attrs...)
@@ -116,11 +117,66 @@ func (h *SlogHooks) OnRetry(ctx context.Context, info RequestInfo, attempt int, 
 	)
 }
 
-// logURL is a request URL as SlogHooks logs it: scheme, host and path, with
-// the query and fragment dropped, since a page continuation's query may carry
-// a token. RequestInfo.URL itself is left whole for other hooks.
+// logURL is a request URL as the shipped loggers print it (SlogHooks, and the
+// debug lines of WithLogger): its origin, then its path as a route. A path
+// segment that, less a trailing ".json", is a literal segment of some route
+// in the generated route table is kept; any other is "*", keeping a ".json"
+// suffix: /999/devices/abc logs as /*/devices/*, /999/boards/x7.json as
+// /*/boards/*.json. A segment the caller or the server supplied (an account,
+// a device token, an id) never appears, nor do the query and fragment, since a
+// page continuation's may carry a token. With no route table to read, only
+// the origin. RequestInfo.URL itself is left whole for other hooks.
 func logURL(rawURL string) string {
-	return projectURL(rawURL, true)
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return "unparsable"
+	}
+	origin := (&url.URL{Scheme: u.Scheme, Host: u.Host}).String()
+	literals := routeLiterals()
+	if len(literals) == 0 {
+		return origin
+	}
+	segments := strings.Split(u.EscapedPath(), "/")
+	for i, segment := range segments {
+		if segment == "" {
+			continue
+		}
+		name, suffix := segment, ""
+		if strings.HasSuffix(name, ".json") {
+			name, suffix = strings.TrimSuffix(name, ".json"), ".json"
+		}
+		if _, ok := literals[name]; !ok {
+			segments[i] = "*" + suffix
+		}
+	}
+	return origin + strings.Join(segments, "/")
+}
+
+// routeLiterals is the set of literal path segments across the generated route
+// table (url-routes.json), ".json" removed: what logURL may print of a path.
+var routeLiterals = sync.OnceValue(func() map[string]struct{} {
+	literals := map[string]struct{}{}
+	for _, route := range URLRoutes() {
+		for _, path := range []string{route.Pattern, route.APIPath} {
+			for _, segment := range strings.Split(path, "/") {
+				segment = strings.TrimSuffix(segment, ".json")
+				if segment != "" && !strings.ContainsAny(segment, "{}") {
+					literals[segment] = struct{}{}
+				}
+			}
+		}
+	}
+	return literals
+})
+
+// debugURL is a request URL as WithLogger's debug lines print it: logURL's
+// route, or the origin alone for a caller's absolute URL (projected), which
+// the hooks already see as its origin.
+func debugURL(rawURL string, projected bool) string {
+	if projected {
+		return projectURL(rawURL, false)
+	}
+	return logURL(rawURL)
 }
 
 // logError is err as SlogHooks logs it: the URL of every *url.Error in its

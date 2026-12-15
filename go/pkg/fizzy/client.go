@@ -41,8 +41,18 @@ type Client struct {
 	// executor, when set, sends every API request (WithExecutor; README,
 	// "Request executor") in place of the auth, retry, cache and transport
 	// stack below it.
-	executor      Executor
-	httpClientSet bool
+	executor Executor
+	// callerHTTPClient is the client WithHTTPClient supplied. NewClient reads
+	// its Transport and Timeout into the client it builds, never modifies it,
+	// and drops it.
+	callerHTTPClient *http.Client
+	httpClientSet    bool
+	// transportSet records that WithTransport was given, even with nil, so it
+	// takes the place of the WithHTTPClient client's Transport.
+	transportSet bool
+	// timeoutSet records that WithTimeout was given, so it takes the place of
+	// the WithHTTPClient client's Timeout whatever the option order.
+	timeoutSet bool
 	// skipAuth marks every request this client hands its executor SkipAuth:
 	// a MagicLinkFlow's client, which signs in before there is a session.
 	skipAuth bool
@@ -126,11 +136,34 @@ func (r *Response) UnmarshalData(v any) error {
 // ClientOption configures a Client.
 type ClientOption func(*Client)
 
-// WithHTTPClient sets a custom HTTP client.
+// WithHTTPClient takes a client's Transport and Timeout: it is WithTransport
+// and WithTimeout in one option, for code that already holds a configured
+// *http.Client. NewClient never uses c itself, and never modifies it.
+//
+//   - Transport is WithTransport's: it carries every API request, beneath the
+//     SDK's logging layer and its redirect policy, which refuses any hop off
+//     the API origin. WithTransport, when also given, takes its place. A nil
+//     Transport means the SDK's default. It never carries an upload's storage
+//     PUT, which goes on a transport the SDK builds.
+//   - Timeout is WithTimeout's: it bounds every API request unless WithTimeout
+//     is also given, which takes its place. Zero means unset: the SDK's default
+//     applies. A negative one panics, as WithTimeout's does.
+//   - Jar and CheckRedirect must be nil: NewClient panics with a usage *Error
+//     otherwise, rather than drop either silently. Redirects follow the SDK's
+//     policy alone (checkRedirect), which a caller's hook could otherwise
+//     rewrite hops out from under; a jar's cookies are credentials net/http
+//     adds after that policy runs, scoped by domain rather than origin, and
+//     the ETag cache's key cannot see them. Send a cookie credential through
+//     an AuthStrategy (CookieAuth).
+//
+// A nil c is ignored. NewClient refuses WithHTTPClient together with
+// WithExecutor.
 func WithHTTPClient(c *http.Client) ClientOption {
 	return func(client *Client) {
-		client.httpClient = c
-		client.httpClientSet = true
+		if c != nil {
+			client.callerHTTPClient = c
+			client.httpClientSet = true
+		}
 	}
 }
 
@@ -191,13 +224,36 @@ func NewClient(cfg *Config, tokenProvider TokenProvider, opts ...ClientOption) *
 	// An executor replaces the transport and cache options; refuse them
 	// rather than ignore them.
 	c.validateExecutorOptions()
+	if c.callerHTTPClient != nil && c.callerHTTPClient.Jar != nil {
+		// A jar's cookies are credentials the redirect policy and the ETag
+		// cache key cannot see; refuse it rather than drop it.
+		panic(ErrUsage("fizzy: WithHTTPClient does not accept a client with a cookie Jar: send cookie credentials through an AuthStrategy"))
+	}
+	if c.callerHTTPClient != nil && c.callerHTTPClient.CheckRedirect != nil {
+		// The SDK's redirect policy decides every hop; a hook beside it could
+		// rewrite the hops it judges.
+		panic(ErrUsage("fizzy: WithHTTPClient does not accept a client with a CheckRedirect: redirects follow the SDK's redirect policy"))
+	}
 
 	// Default to BearerAuth if no custom auth strategy was provided
 	if c.authStrategy == nil {
 		c.authStrategy = &BearerAuth{TokenProvider: c.tokenProvider}
 	}
 
+	// Build the HTTP client from the options, over the WithHTTPClient client's
+	// settings when one was given (read from a copy, never modified).
+	var caller http.Client
+	if c.callerHTTPClient != nil {
+		caller = *c.callerHTTPClient
+	}
+	if !c.timeoutSet && caller.Timeout != 0 {
+		c.httpOpts.Timeout = caller.Timeout // a negative one is refused below, as WithTimeout's is
+	}
+	c.callerHTTPClient = nil // read once; not kept for the client's lifetime
 	transport := c.httpOpts.Transport
+	if !c.transportSet {
+		transport = caller.Transport
+	}
 	if transport == nil {
 		transport = newDefaultTransport()
 	}
@@ -567,7 +623,7 @@ func (c *Client) doRequestURL(ctx context.Context, method, url string, body any)
 			delay = c.backoffDelay(attempt)
 		}
 
-		c.logger.Debug("retrying request", "attempt", attempt, "maxAttempts", maxAttempts, "delay", delay, "error", lastErr)
+		c.logger.Debug("retrying request", "attempt", attempt, "maxAttempts", maxAttempts, "delay", delay, "error", logError(lastErr))
 
 		info := RequestInfo{Method: method, URL: displayURL, Attempt: attempt}
 		c.hooks.OnRetry(ctx, info, attempt+1, lastErr)
@@ -670,9 +726,8 @@ func (c *Client) singleRequest(ctx context.Context, method, url string, body any
 		}, nil
 	}
 
-	// The log line never carries the query: a continuation's can hold a token.
-	logURL := projectURL(url, !isProjectedRequest(ctx))
-	c.logger.Debug("http request", "method", method, "url", logURL, "attempt", attempt)
+	// The log line carries the route, never the path's own values or the query.
+	c.logger.Debug("http request", "method", method, "url", debugURL(url, isProjectedRequest(ctx)), "attempt", attempt)
 
 	req = watchRedirects(req)
 	resp, err := c.httpClient.Do(req)

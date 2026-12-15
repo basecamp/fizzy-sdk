@@ -52,10 +52,12 @@ func DefaultHTTPOptions() HTTPOptions {
 	}
 }
 
-// WithTimeout sets the HTTP request timeout.
+// WithTimeout sets the HTTP request timeout. It takes the place of the
+// Timeout of a client given with WithHTTPClient.
 func WithTimeout(d time.Duration) ClientOption {
 	return func(c *Client) {
 		c.httpOpts.Timeout = d
+		c.timeoutSet = true
 	}
 }
 
@@ -89,10 +91,13 @@ func WithMaxPages(n int) ClientOption {
 	}
 }
 
-// WithTransport sets a custom HTTP transport.
+// WithTransport sets a custom HTTP transport. It takes the place of the
+// Transport of a client given with WithHTTPClient; WithTransport(nil) selects
+// the SDK's default transport.
 func WithTransport(t http.RoundTripper) ClientOption {
 	return func(c *Client) {
 		c.httpOpts.Transport = t
+		c.transportSet = true
 	}
 }
 
@@ -221,11 +226,11 @@ func (t *loggingTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	}()
 
 	if t.client.logger != nil {
-		// The log line never carries the query: a continuation's can hold a
-		// token. The hooks see displayURL, unchanged.
+		// The log line carries the route, never the path's own values or the
+		// query. The hooks see displayURL, unchanged.
 		t.client.logger.Debug("http request",
 			"method", req.Method,
-			"url", projectURL(displayURL, !projected))
+			"url", debugURL(displayURL, projected))
 	}
 
 	resp, err := t.inner.RoundTrip(req)

@@ -229,6 +229,33 @@ func TestListPageRefusesCrossOriginLink(t *testing.T) {
 	assertRequests(t, ps, "/999/boards.json")
 }
 
+// A refused Link names its origin and nothing past it: the server chose the
+// URL, and its path or query can carry anything. Unit-level, nextPageURL's
+// other refusal (a Link that cannot resolve) names neither URL either.
+func TestRefusedLinkNamesOnlyItsOrigin(t *testing.T) {
+	const api = "https://fizzy.example/999/boards.json?secret=answered-query-marker"
+	for name, link := range map[string]string{
+		"cross origin": `<https://evil.example.com/link-path-marker/boards.json?cursor=link-query-marker#link-fragment-marker>; rel="next"`,
+		"downgrade":    `<http://fizzy.example/link-path-marker/boards.json?cursor=link-query-marker>; rel="next"`,
+		"unresolvable": `<http://[::1/link-path-marker?cursor=link-query-marker>; rel="next"`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := nextPageURL(api, api, link)
+			if err == nil {
+				t.Fatal("expected the Link to be refused")
+			}
+			for _, marker := range []string{"link-path-marker", "link-query-marker", "link-fragment-marker", "answered-query-marker", "/999/boards"} {
+				if strings.Contains(err.Error(), marker) {
+					t.Errorf("the refusal renders %q: %v", marker, err)
+				}
+			}
+			if name == "cross origin" && !strings.Contains(err.Error(), "https://evil.example.com") {
+				t.Errorf("the refusal should name the Link's origin: %v", err)
+			}
+		})
+	}
+}
+
 func TestListPageRefusesBadContinuationsBeforeAnyRequest(t *testing.T) {
 	ps := newPageServer(t, pageReply{body: "[]"})
 	foreign := newPageServer(t, pageReply{body: "[]"})
@@ -843,8 +870,8 @@ func TestDebugLogOmitsContinuationQuery(t *testing.T) {
 	}
 	assertRequests(t, ps, "/999/boards.json?page=2&token=s3cret")
 	out := buf.String()
-	if !strings.Contains(out, "http request") || !strings.Contains(out, "/999/boards.json") {
-		t.Fatalf("expected the request logged with its path, got:\n%s", out)
+	if !strings.Contains(out, "http request") || !strings.Contains(out, ps.URL+"/*/boards.json") || strings.Contains(out, "/999/") {
+		t.Fatalf("expected the request logged with its route, got:\n%s", out)
 	}
 	if strings.Contains(out, "s3cret") || strings.Contains(out, "page=2") {
 		t.Errorf("debug log carries the continuation's query:\n%s", out)
@@ -869,7 +896,7 @@ func TestSlogHooksOmitContinuationQuery(t *testing.T) {
 	}
 	assertRequests(t, ps, "/999/boards.json?page=2&token=s3cret", "/999/boards.json?page=2&token=s3cret")
 	out := buf.String()
-	for _, msg := range []string{"fizzy request start", "fizzy request retry", "fizzy request complete", "/999/boards.json"} {
+	for _, msg := range []string{"fizzy request start", "fizzy request retry", "fizzy request complete", "/*/boards.json"} {
 		if !strings.Contains(out, msg) {
 			t.Fatalf("expected %q in the log, got:\n%s", msg, out)
 		}
@@ -908,7 +935,7 @@ func TestSlogHooksOmitContinuationQueryFromTransportErrors(t *testing.T) {
 		t.Fatalf("ListPage: %v", err)
 	}
 	out := buf.String()
-	for _, msg := range []string{"fizzy request failed", "fizzy request retry", "boom", "/999/boards.json"} {
+	for _, msg := range []string{"fizzy request failed", "fizzy request retry", "boom", "/*/boards.json"} {
 		if !strings.Contains(out, msg) {
 			t.Fatalf("expected %q in the log, got:\n%s", msg, out)
 		}
