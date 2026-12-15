@@ -17,7 +17,8 @@ module Fizzy
 
     # The longest Retry-After the client sits out, in seconds. Past it the
     # request is not resent: the answer is raised as the error it is (a 429 as
-    # a RateLimitError), carrying the server's Retry-After.
+    # a RateLimitError, a 503 as its APIError), carrying the server's
+    # Retry-After. Only a 429's and a 503's are read; a 502 or 504 backs off.
     MAX_RETRY_AFTER_SECONDS = 60
 
     # Where a parsed Retry-After saturates, in seconds.
@@ -582,7 +583,14 @@ module Fizzy
         f.options.open_timeout = 10
         f.use JsonUnlessStream
         f.response :raise_error
-        f.adapter Faraday.default_adapter
+        # On Net::HTTP (Faraday's default) a body is held to its cap as it is
+        # read ({CappedBody}); under another default adapter, or one the
+        # app's hook installs, the size checks after the read stand alone.
+        if Faraday.default_adapter == :net_http
+          f.adapter(:net_http) { |http| http.extend(CappedBody).refuse_past = Security::MAX_RESPONSE_BODY_BYTES }
+        else
+          f.adapter Faraday.default_adapter
+        end
         # The app's hook runs last, so a middleware it adds sits inside the
         # SDK's (after :json encoding and the owned headers, before the
         # adapter) and sees the final request and env.request.context; an
@@ -633,7 +641,7 @@ module Fizzy
         f.use StorageAnswered
         # The adapter's block gets each request's Net::HTTP once its timeouts
         # are set (faraday-net_http's configure_request).
-        f.adapter(:net_http) { |http| http.extend(StorageNetHTTP).storage_tls_timeout = tls }
+        f.adapter(:net_http) { |http| http.extend(StorageNetHTTP, CappedBody).storage_tls_timeout = tls }
         @configure_storage&.call(f)
       end
     end
@@ -681,6 +689,99 @@ module Fizzy
       end
     end
     private_constant :StorageNetHTTP
+
+    # Each Net::HTTP the SDK builds is extended with this, so a response body
+    # is held to its cap while it is read, not measured once it is all in
+    # memory. Each request's body is read here, chunk by chunk, after
+    # Faraday's adapter has saved the status and headers:
+    #
+    # - a success (any status under 400) whose Content-Length is past
+    #   +refuse_past+ is refused before any of it is read, and one that runs
+    #   past it stops being read on the chunk that would pass it, raising
+    #   {ResponseTooLarge}; a body exactly at the cap reads whole;
+    # - an error (400 and up) is read to Security::MAX_ERROR_BODY_BYTES and
+    #   no further, and goes on with that prefix as its body, so its status
+    #   maps as it would have;
+    # - with no +refuse_past+ (the storage PUT, whose answer body nothing
+    #   reads) every status is cut as an error's is.
+    #
+    # A cut or refused body leaves the connection mid-response, so Net::HTTP
+    # closes it. A response something above already read (a Faraday on_data
+    # stream, WebMock's stubs) is left as it is.
+    module CappedBody
+      # Raised through Faraday for a success body past its cap.
+      class ResponseTooLarge < StandardError
+        attr_reader :limit
+
+        def initialize(limit)
+          @limit = limit
+          super("response body past #{limit} bytes")
+        end
+      end
+
+      # Carries an error body cut at its cap out of Net::HTTP's read.
+      class Cut < StandardError
+        attr_reader :response
+
+        def initialize(response)
+          @response = response
+          super("response body cut at its cap")
+        end
+      end
+
+      attr_writer :refuse_past
+
+      def request(req, body = nil, &block)
+        super(req, body) do |response|
+          block&.call(response)
+          read_capped(req, response) unless response.instance_variable_get(:@read)
+        end
+      rescue Cut => e
+        e.response
+      end
+
+      private
+
+      def read_capped(req, response)
+        error = @refuse_past.nil? || response.code.to_i >= 400
+        cap = error ? Security::MAX_ERROR_BODY_BYTES : @refuse_past
+        raise ResponseTooLarge, cap if !error && declared_length(req, response).to_i > cap
+
+        # Net::HTTP's own destination (+''), so the body's encoding is what
+        # its unbounded read would give.
+        buffer = +""
+        response.read_body do |chunk|
+          if buffer.bytesize + chunk.bytesize <= cap
+            buffer << chunk
+          elsif error
+            buffer << chunk.byteslice(0, cap - buffer.bytesize)
+            keep(response, buffer)
+            raise Cut, response
+          else
+            raise ResponseTooLarge, cap
+          end
+        end
+        keep(response, buffer) unless response.body.nil?
+      end
+
+      # The Content-Length the body will be read by: none when it has no body
+      # (a HEAD, a 204), is chunked, or will be decoded (the header then
+      # counts the encoded bytes, and the cap holds the decoded ones).
+      def declared_length(req, response)
+        encoding = response["content-encoding"]
+        if req.response_body_permitted? && response.class.body_permitted? &&             response["transfer-encoding"].nil? && (encoding.nil? || encoding.casecmp?("identity"))
+          response.content_length
+        end
+      end
+
+      # The body read so far, as the response's whole body: Net::HTTP reads
+      # it no further.
+      def keep(response, buffer)
+        response.body = buffer
+        response.instance_variable_set(:@read, true)
+      end
+    end
+    private_constant :CappedBody
 
     # The storage answer's status is the upload's result: once it has
     # arrived, a body that then stalls (Net::ReadTimeout while it is read)
@@ -1248,6 +1349,8 @@ module Fizzy
         failure = e
       rescue ConfigureRefused => e
         refused(e.error, info: info, start_time: start_time, pair: pair)
+      rescue CappedBody::ResponseTooLarge => e
+        refused(too_large(e), info: info, start_time: start_time, pair: pair)
       end
 
       if failure.nil?
@@ -1429,6 +1532,8 @@ module Fizzy
         failure = e
       rescue ConfigureRefused => e
         refused(e.error, info: info, start_time: start_time, pair: pair)
+      rescue CappedBody::ResponseTooLarge => e
+        refused(too_large(e), info: info, start_time: start_time, pair: pair)
       ensure
         # A stream factory may hand back anything that reads; close it when it can.
         stream.close if stream.respond_to?(:close)
@@ -1484,6 +1589,14 @@ module Fizzy
       end
     end
     private_constant :ConfigureRefused
+
+    # A success body past its cap, stopped while it was read: an api_error,
+    # never resent (a resend would read the same body), as Security's check
+    # after a read raises it. Ended through #refused, with no status and no
+    # cause.
+    def too_large(error)
+      Fizzy::APIError.new("Response body too large (more than #{error.limit} bytes)")
+    end
 
     # A request refused before it was sent (configure moved its origin or
     # method): it started, so the hooks see it end, with the refusal. Raised
@@ -1703,7 +1816,7 @@ module Fizzy
       when ->(code) { code == 504 && cache_only }
         Fizzy::CacheMissError.new(http_status: 504)
       when 502, 503, 504
-        Fizzy::APIError.new("Gateway error (#{status})", http_status: status, retryable: true)
+        Fizzy::APIError.gateway(status, retry_after: retry_after)
       else
         message = Security.truncate(Fizzy.parse_error_message(body) || "Request failed (HTTP #{status})")
         Fizzy::APIError.from_status(status || 0, message)

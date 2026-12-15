@@ -222,15 +222,26 @@ module Fizzy
 
   # Raised for generic API errors.
   class APIError < Error
-    def initialize(message, http_status: nil, hint: nil, retryable: false, cause: nil)
+    # @param retry_after [Integer, nil] the Retry-After a 503 carried, in seconds
+    def initialize(message, http_status: nil, hint: nil, retryable: false, retry_after: nil, cause: nil)
       super(
         code: ErrorCode::API,
         message: message,
         hint: hint,
         http_status: http_status,
         retryable: retryable,
+        retry_after: retry_after,
         cause: cause
       )
+    end
+
+    # A 502, 503 or 504. A 503 carries its Retry-After, as a 429 does (Rust's
+    # client reads it on those two alone), with the hint to match.
+    # @api private
+    def self.gateway(status, retry_after: nil)
+      retry_after = nil unless status == 503
+      new("Gateway error (#{status})", http_status: status, retryable: true, retry_after: retry_after,
+        hint: retry_after ? "Try again in #{retry_after} seconds" : nil)
     end
 
     # Creates an APIError from an HTTP status code.
@@ -268,8 +279,9 @@ module Fizzy
   class ValidationError < Error
     # @return [String, nil] the response body of a 422: Fizzy describes the
     #   fields it objected to there, as Rails' {"field": ["message", ...]}.
-    #   nil for a 400, for a 422 with an empty body, and for one over
-    #   Security::MAX_ERROR_BODY_BYTES.
+    #   nil for a 400 and for a 422 with an empty body. Of a body past
+    #   Security::MAX_ERROR_BODY_BYTES only that many bytes are read, and
+    #   kept: a prefix, which may not parse.
     attr_reader :body
 
     def initialize(message, hint: nil, http_status: 400, body: nil)
@@ -332,7 +344,7 @@ module Fizzy
     when 500
       APIError.new("Server error (500)", http_status: 500, retryable: true)
     when 502, 503, 504
-      APIError.new("Gateway error (#{status})", http_status: status, retryable: true)
+      APIError.gateway(status, retry_after: retry_after)
     else
       APIError.from_status(status, message)
     end
@@ -344,17 +356,15 @@ module Fizzy
   # @param body [String, Hash, Array, nil]
   # @return [String, nil]
   def self.parse_error_message(body)
-    body = body_text(body)
+    body = error_body_prefix(body_text(body))
     return nil if body.empty?
-
-    # Guard against oversized error bodies before parsing
-    Fizzy::Security.check_body_size!(body, Fizzy::Security::MAX_ERROR_BODY_BYTES, "Error")
 
     data = JSON.parse(body)
     msg = [ data["error"], data["message"] ].find { |m| m.is_a?(String) } if data.is_a?(Hash)
     msg ? Fizzy::Security.truncate(msg) : nil
-  rescue JSON::ParserError, Fizzy::APIError
-    # Return nil on parse errors or oversized bodies to preserve normal error type mapping
+  rescue JSON::ParserError
+    # nil on a body that doesn't parse (a cut one among them), so the status
+    # maps as it would with none
     nil
   end
 
@@ -367,6 +377,17 @@ module Fizzy
     body.is_a?(Hash) || body.is_a?(Array) ? JSON.generate(body) : body.to_s
   end
 
+  # An error body's first Security::MAX_ERROR_BODY_BYTES bytes. The SDK's
+  # own Net::HTTP reads no more than that of one; a body another adapter
+  # read whole is cut here to the same prefix, so both read alike.
+  # @api private
+  # @param text [String]
+  # @return [String]
+  def self.error_body_prefix(text)
+    text.bytesize > Fizzy::Security::MAX_ERROR_BODY_BYTES ? \
+      text.byteslice(0, Fizzy::Security::MAX_ERROR_BODY_BYTES) : text
+  end
+
   # Maps a 422. Fizzy answers one with {"error": "..."}, or with Rails'
   # per-field errors, {"avatar": ["must be a JPEG, PNG, GIF, or WebP image"]}
   # (Fizzy's docs/api/README.md, "Error Responses"). The error keeps the body
@@ -377,8 +398,8 @@ module Fizzy
   # @param body [String, Hash, Array, nil]
   # @return [ValidationError]
   def self.validation_error(body)
-    text = body_text(body)
-    kept = text if !text.empty? && text.bytesize <= Fizzy::Security::MAX_ERROR_BODY_BYTES
+    text = error_body_prefix(body_text(body))
+    kept = text unless text.empty?
     ValidationError.new(Fizzy::Security.truncate(validation_message(kept)), http_status: 422, body: kept)
   end
 

@@ -4,8 +4,9 @@ module Fizzy
   # The retry policy an {ExecutorRequest} carries: what the default executor
   # would do with it, for an app executor that wants to honour it exactly.
   # Read-only; the SDK never retries under an app executor and does not check
-  # what the executor did with it. A Retry-After on a retried status replaces
-  # the computed delay; one past Http::MAX_RETRY_AFTER_SECONDS ends the retries.
+  # what the executor did with it. A Retry-After on a retried 429 or 503
+  # replaces the computed delay; one past Http::MAX_RETRY_AFTER_SECONDS ends
+  # the retries.
   #
   # - +max_attempts+: total attempts, the first included; 1 when the default
   #   stack would not retry the request. Fizzy's default stack retries every

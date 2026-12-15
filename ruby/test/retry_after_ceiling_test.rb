@@ -112,6 +112,91 @@ class FizzyRetryAfterCeilingTest < Minitest::Test
     assert_requested :get, BOARDS, times: 2
   end
 
+  # A 503's Retry-After is read as a 429's is: at or under the ceiling it is
+  # waited out instead of the backoff, past it the 503 is the answer.
+  def test_a_get_waits_out_a_503s_retry_after
+    stub_request(:get, BOARDS)
+      .to_return({ status: 503, headers: { "Retry-After" => "2" } },
+        { status: 200, headers: JSON_HEADERS, body: "[]" })
+    client = Fizzy::Client.new(config: @config, token_provider: Fizzy::StaticTokenProvider.new("t"))
+    slept = record_sleeps(client.http)
+
+    assert_equal [], client.boards.list(account_id: "1").to_a
+    assert_equal [ 2 ], slept
+    assert_requested :get, BOARDS, times: 2
+  end
+
+  def test_a_get_does_not_wait_out_a_503s_retry_after_past_the_ceiling
+    PAST_CEILING.each do |header, want|
+      WebMock.reset!
+      stub_request(:get, BOARDS)
+        .to_return({ status: 503, headers: { "Retry-After" => header } },
+          { status: 200, headers: JSON_HEADERS, body: "[]" })
+      client = Fizzy::Client.new(config: @config, token_provider: Fizzy::StaticTokenProvider.new("t"))
+      slept = record_sleeps(client.http)
+
+      error = assert_raises(Fizzy::APIError) { client.boards.list(account_id: "1").to_a }
+
+      assert_equal 503, error.http_status
+      assert_equal "api_error", error.code
+      assert_equal want, error.retry_after, header
+      assert_equal "Try again in #{want} seconds", error.hint
+      assert_empty slept, header
+      assert_requested :get, BOARDS, times: 1
+    end
+  end
+
+  def test_the_default_executor_reads_a_503s_retry_after
+    [ [ "2", [ 2 ], 2 ], [ "86400", [], 1 ] ].each do |header, want_slept, want_requests|
+      WebMock.reset!
+      stub_request(:get, BOARDS)
+        .to_return({ status: 503, headers: { "Retry-After" => header } },
+          { status: 200, headers: JSON_HEADERS, body: "[]" })
+      executor = Fizzy::DefaultExecutor.new(config: @config, token_provider: Fizzy::StaticTokenProvider.new("t"))
+      slept = record_sleeps(executor.instance_variable_get(:@http))
+      client = Fizzy::Client.new(config: @config, executor: executor)
+
+      if want_requests == 1
+        error = assert_raises(Fizzy::APIError) { client.boards.list(account_id: "1").to_a }
+        assert_equal 503, error.http_status
+        assert_equal 86_400, error.retry_after
+      else
+        assert_equal [], client.boards.list(account_id: "1").to_a
+      end
+      assert_equal want_slept, slept, header
+      assert_requested :get, BOARDS, times: want_requests
+    end
+  end
+
+  # Only 429 and 503 carry a Retry-After the loop reads: a 502's or 504's
+  # leaves the backoff as it was.
+  def test_a_502_or_504_retry_after_is_not_read
+    [ 502, 504 ].each do |code|
+      WebMock.reset!
+      stub_request(:get, BOARDS)
+        .to_return({ status: code, headers: { "Retry-After" => "86400" } },
+          { status: 200, headers: JSON_HEADERS, body: "[]" })
+      client = Fizzy::Client.new(config: @config, token_provider: Fizzy::StaticTokenProvider.new("t"))
+      slept = record_sleeps(client.http)
+
+      assert_equal [], client.boards.list(account_id: "1").to_a
+      assert_equal [ 0.0 ], slept, code.to_s
+    end
+  end
+
+  # A POST answered 503 is sent once, whatever its Retry-After.
+  def test_a_post_answered_503_is_sent_once
+    stub_request(:post, BOARDS).to_return(status: 503, headers: { "Retry-After" => "2" })
+    client = Fizzy::Client.new(config: @config, token_provider: Fizzy::StaticTokenProvider.new("t"))
+    slept = record_sleeps(client.http)
+
+    error = assert_raises(Fizzy::APIError) { client.http.post("/1/boards.json", body: { name: "x" }) }
+
+    assert_equal 503, error.http_status
+    assert_empty slept
+    assert_requested :post, BOARDS, times: 1
+  end
+
   private
 
   # Records the client's sleeps instead of sleeping them.
