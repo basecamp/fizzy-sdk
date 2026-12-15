@@ -359,23 +359,43 @@ export async function errorFromResponse(
   }
 }
 
+/**
+ * The value a parsed Retry-After saturates at, in either form: basecamp-sdk's
+ * MAX_RETRY_AFTER_SECONDS. Compared against the digit string's width before
+ * conversion, so a value of any length never becomes Infinity.
+ */
+const RETRY_AFTER_SATURATION_SECONDS = 2_147_483_647;
+const RETRY_AFTER_SATURATION_DIGITS = String(RETRY_AFTER_SATURATION_SECONDS).length;
+
+/** RFC 9110 IMF-fixdate, the HTTP-date form a server sends. */
+const IMF_FIXDATE =
+  /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{4} \d{2}:\d{2}:\d{2} GMT$/;
+
+/**
+ * The seconds a Retry-After asks for, as the server wrote them: delta-seconds,
+ * or an HTTP-date read as the seconds from now (0 once past), saturated at
+ * 2^31-1. A sign, a fraction, trailing text or any other shape is no value
+ * (`undefined`). Not re-exported from the package index.
+ */
+export function retryAfterSeconds(value: string | null): number | undefined {
+  if (value === null) return undefined;
+  const trimmed = value.trim();
+  if (/^\d+$/.test(trimmed)) {
+    const digits = trimmed.replace(/^0+(?=\d)/, "");
+    return digits.length > RETRY_AFTER_SATURATION_DIGITS
+      ? RETRY_AFTER_SATURATION_SECONDS
+      : Math.min(Number(digits), RETRY_AFTER_SATURATION_SECONDS);
+  }
+  if (!IMF_FIXDATE.test(trimmed)) return undefined;
+  const date = Date.parse(trimmed);
+  if (Number.isNaN(date)) return undefined;
+  return Math.min(Math.max(0, Math.ceil((date - Date.now()) / 1000)), RETRY_AFTER_SATURATION_SECONDS);
+}
+
+/** The error's retryAfter: the server's asked wait when it is one, saturated. */
 function parseRetryAfter(value: string | null): number | undefined {
-  if (!value) return undefined;
-
-  const seconds = parseInt(value, 10);
-  if (!isNaN(seconds) && seconds > 0) {
-    return seconds;
-  }
-
-  const date = Date.parse(value);
-  if (!isNaN(date)) {
-    const diffMs = date - Date.now();
-    if (diffMs > 0) {
-      return Math.ceil(diffMs / 1000);
-    }
-  }
-
-  return undefined;
+  const seconds = retryAfterSeconds(value);
+  return seconds !== undefined && seconds > 0 ? seconds : undefined;
 }
 
 /**

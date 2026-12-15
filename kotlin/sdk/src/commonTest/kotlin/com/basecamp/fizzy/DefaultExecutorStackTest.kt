@@ -117,6 +117,19 @@ class DefaultExecutorStackTest {
         assertEquals(1, sent.size)
     }
 
+    @Test
+    fun aRetryAfterPastTheCeilingComesBackUnresent() = runTest {
+        val sent = mutableListOf<HttpRequestData>()
+        val start = testScheduler.currentTime
+        val response = stack(sent = sent) { n ->
+            if (n == 1) respond("", HttpStatusCode.TooManyRequests, headersOf(HttpHeaders.RetryAfter, "86400")) else respond("[]", HttpStatusCode.OK, json)
+        }.use { it.execute(request(policy = RetryPolicy(3, setOf(429), 1, RetryPolicy.Backoff.Constant))) }
+        assertEquals(429, response.status)
+        assertEquals("86400", response.headers[HttpHeaders.RetryAfter])
+        assertEquals(1, sent.size)
+        assertEquals(0L, testScheduler.currentTime - start)
+    }
+
     // -- A 504 answering only-if-cached is never resent --
 
     @Test

@@ -15,6 +15,14 @@ module Fizzy
     # The statuses a Location rides on.
     REDIRECT_STATUSES = [ 301, 302, 303, 307, 308 ].freeze
 
+    # The longest Retry-After the client sits out, in seconds. Past it the
+    # request is not resent: the answer is raised as the error it is (a 429 as
+    # a RateLimitError), carrying the server's Retry-After.
+    MAX_RETRY_AFTER_SECONDS = 60
+
+    # Where a parsed Retry-After saturates, in seconds.
+    RETRY_AFTER_LIMIT_SECONDS = 2_147_483_647
+
     # Faraday's :json request middleware, except that a body that reads (a
     # RequestBody's stream, an IO) passes through as its bytes: :json would
     # otherwise encode the IO object itself whenever the Content-Type is JSON.
@@ -412,7 +420,8 @@ module Fizzy
     # is an error carrying its status; its Location is never dialled. A
     # network failure and 429/502/503/504 are resent from the first byte with
     # the same headers, under +Config#max_retries+ (total attempts, floored
-    # at one) and its backoff, a Retry-After winning. It is bounded wherever
+    # at one) and its backoff, a Retry-After winning (one past
+    # MAX_RETRY_AFTER_SECONDS is not resent). It is bounded wherever
     # no bytes move, never as a whole (the STORAGE_* constants), and a lapse
     # is a NetworkError naming its phase, resent as any other. Each attempt
     # reopens the
@@ -445,7 +454,7 @@ module Fizzy
           attempt == 1 ? first_io : nil)
         if error.nil?
           done = true
-        elsif attempt < max_attempts && storage_resent?(error)
+        elsif attempt < max_attempts && storage_resent?(error) && !retry_after_past_ceiling?(retry_after)
           sleep(calculate_delay(attempt, retry_after))
         else
           raise error, cause: nil
@@ -799,7 +808,13 @@ module Fizzy
         # map_status built it with no body, so a hint it carries is its
         # class's default (a 403's), which counts as none.
         error.instance_variable_set(:@hint, hint) if hint
-        [ error, parse_retry_after(headers["Retry-After"] || headers["retry-after"]) ]
+        retry_after = parse_retry_after(headers["Retry-After"] || headers["retry-after"])
+        # A resent status carries the server's Retry-After, as a 429 does.
+        if retry_after && error.retryable? && error.retry_after.nil?
+          error.instance_variable_set(:@retry_after, retry_after)
+          error.instance_variable_set(:@hint, "Try again in #{retry_after} seconds") if error.hint.nil?
+        end
+        [ error, retry_after ]
       end
     end
 
@@ -1149,8 +1164,9 @@ module Fizzy
 
           last_error = e
 
-          # Don't sleep if this was the last attempt
-          break if attempt >= max_attempts
+          # Don't sleep if this was the last attempt, or sit out a
+          # Retry-After past the ceiling: the error is the answer.
+          break if attempt >= max_attempts || retry_after_past_ceiling?(e.retry_after)
 
           delay = calculate_delay(attempt, e.retry_after, policy)
 
@@ -1734,23 +1750,32 @@ module Fizzy
       base + jitter
     end
 
+    # A Retry-After as seconds: delta-seconds (1*DIGIT) or an HTTP-date, read
+    # as seconds from now, saturated at RETRY_AFTER_LIMIT_SECONDS. A sign,
+    # garbage, zero or a past date is nil.
     def parse_retry_after(value)
-      return nil if value.nil? || value.empty?
-
-      # Try parsing as seconds (integer)
-      seconds = Integer(value, exception: false)
-      return seconds if seconds&.positive?
-
-      # Try parsing as HTTP-date
-      begin
-        date = Time.httpdate(value)
-        diff = (date - Time.now).to_i
-        return diff if diff.positive?
-      rescue ArgumentError
-        # Not a valid HTTP-date
+      seconds = if value.nil? || value.empty?
+        nil
+      elsif value.match?(/\A[0-9]+\z/)
+        digits = value.sub(/\A0+/, "")
+        digits.length > RETRY_AFTER_LIMIT_SECONDS.to_s.length ? RETRY_AFTER_LIMIT_SECONDS : digits.to_i
+      else
+        http_date_seconds(value)
       end
+      [ seconds, RETRY_AFTER_LIMIT_SECONDS ].min if seconds&.positive?
+    end
 
+    # Seconds from now to an HTTP-date, rounded up (a date 60.5 s away is past
+    # the ceiling, and no resend goes before it), or nil when +value+ is none.
+    def http_date_seconds(value)
+      (Time.httpdate(value) - Time.now).ceil
+    rescue ArgumentError
       nil
+    end
+
+    # Whether a Retry-After asks for a longer wait than MAX_RETRY_AFTER_SECONDS.
+    def retry_after_past_ceiling?(retry_after)
+      !retry_after.nil? && retry_after > MAX_RETRY_AFTER_SECONDS
     end
 
     def parse_next_link(link_header)

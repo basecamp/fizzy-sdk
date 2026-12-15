@@ -519,8 +519,9 @@ private class StorageAnswer(val status: Int, val retryAfter: String?)
  * strategy, no caller options, no hooks, no redirect. Each attempt reopens the
  * body from its first byte and sends the same headers; a network error, 429,
  * 502, 503 or 504 is resent under the client's retry settings (its attempt
- * cap, base delay and exponential backoff, a Retry-After in seconds replacing
- * the computed wait). A 2xx is success: the storage service checked the bytes
+ * cap, base delay and exponential backoff, a Retry-After replacing the
+ * computed wait). A Retry-After past [MAX_RETRY_AFTER_SECONDS] is not waited
+ * out: the answer is the upload's error, carrying it. A 2xx is success: the storage service checked the bytes
  * against the length and Content-MD5 the create signed. No error renders more
  * of [url] than its origin.
  *
@@ -617,8 +618,10 @@ internal suspend fun FizzyClient.putToStorage(
             // A failed attempt whose body failed: the body's failure decides it.
             sourceFailure.error?.let { throw it }
             val retryable = status == null || status in STORAGE_RETRY_STATUSES
-            if (retryable && attempt < maxAttempts) {
-                val wait = answer?.retryAfter?.let(::retryAfterMillis)
+            val retryAfter = storageRetryAfterSeconds(answer?.retryAfter)
+            val retryAfterTooLong = retryAfter != null && retryAfter > MAX_RETRY_AFTER_SECONDS
+            if (retryable && attempt < maxAttempts && !retryAfterTooLong) {
+                val wait = retryAfter?.let { it * 1000L }
                     ?: FizzyHttpClient.calculateBackoffDelay(config.baseRetryDelay.inWholeMilliseconds, attempt)
                 delay(wait)
                 attempt++
@@ -649,8 +652,15 @@ internal suspend fun FizzyClient.putToStorage(
     }
 }
 
-/** A Retry-After in whole seconds, 0 included; a date or anything else is no value here. */
-private fun retryAfterMillis(value: String): Long? = value.trim().toLongOrNull()?.takeIf { it >= 0 }?.let { it * 1000 }
+/**
+ * A storage answer's Retry-After in whole seconds as [parseRetryAfter] reads
+ * it, saturating rather than overflowing, except that 0 is a value here: a
+ * resend at once.
+ */
+private fun storageRetryAfterSeconds(value: String?): Int? {
+    val trimmed = value?.trim()
+    return if (!trimmed.isNullOrEmpty() && trimmed.all { it == '0' }) 0 else parseRetryAfter(trimmed)
+}
 
 internal const val HINT_STORAGE_REFUSED =
     "The storage service refused the upload: its URL has expired, or the request didn't match the size, type or checksum it was made for. Start a new upload."
@@ -678,7 +688,7 @@ internal fun storageError(status: Int, retryAfter: String?, origin: String): Fiz
         422 -> HINT_STORAGE_MISMATCH
         else -> null
     }
-    val retryAfterSeconds = retryAfter?.trim()?.toIntOrNull()?.takeIf { it >= 0 }
+    val retryAfterSeconds = storageRetryAfterSeconds(retryAfter)
     return FizzyException.fromHttpStatus(
         status,
         "The storage service at $origin refused the upload (HTTP $status)",

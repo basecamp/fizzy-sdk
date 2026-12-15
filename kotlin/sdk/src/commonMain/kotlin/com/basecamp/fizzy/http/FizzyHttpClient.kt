@@ -514,9 +514,13 @@ internal class FizzyHttpClient(
         val baseDelayMs = policy?.baseDelayMs ?: opRetry?.baseDelayMs ?: config.baseRetryDelay.inWholeMilliseconds
         val backoff = policy?.backoff ?: RetryPolicy.Backoff.from(opRetry?.backoff)
 
-        if (shouldRetry && attempt < maxAttempts) {
-            val retryAfter = parseRetryAfter(response.headers["Retry-After"])
-            val delayMs = if (status == 429 && retryAfter != null) {
+        val retryAfter = if (status == 429) parseRetryAfter(response.headers["Retry-After"]) else null
+        // A Retry-After past the ceiling is not waited out: the 429 goes back
+        // to the caller as it came, carrying the server's Retry-After.
+        val retryAfterTooLong = retryAfter != null && retryAfter > MAX_RETRY_AFTER_SECONDS
+
+        if (shouldRetry && attempt < maxAttempts && !retryAfterTooLong) {
+            val delayMs = if (retryAfter != null) {
                 retryAfter.toLong() * 1000
             } else {
                 calculateBackoffDelay(baseDelayMs, attempt, backoff)

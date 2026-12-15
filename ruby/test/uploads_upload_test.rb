@@ -525,6 +525,25 @@ class UploadsUploadTest < Minitest::Test
     assert_equal 3, server.of("PUT").size
   end
 
+  def test_a_retry_after_past_the_ceiling_is_not_resent
+    limit = Fizzy::Http::RETRY_AFTER_LIMIT_SECONDS
+    [ 503, 429 ].product([ [ "86400", 86_400 ], [ "99999999999", limit ], [ "1234567890123456789012345", limit ],
+                           [ "Fri, 31 Dec 9999 23:59:59 GMT", limit ] ])
+      .each do |code, (retry_after, want)|
+        server = same_origin(puts: [ status(code, "Retry-After" => retry_after), status(204) ])
+        client = client(server)
+        delays = []
+        client.http.define_singleton_method(:sleep) { |seconds| delays << seconds }
+        error = assert_raises(Fizzy::Error) { client.uploads.upload(DATA, account_id: "999", filename: "a") }
+
+        assert_equal code, error.http_status
+        assert_equal want, error.retry_after, "#{code} Retry-After #{retry_after}"
+        assert_equal "Try again in #{want} seconds", error.hint
+        assert_empty delays, "#{code} Retry-After #{retry_after}"
+        assert_equal 1, server.of("PUT").size
+      end
+  end
+
   def test_429_and_network_failures_are_resent_but_500_is_not
     server = same_origin(puts: [ status(429, "Retry-After" => "0"), status(204) ])
     client(server).uploads.upload(DATA, account_id: "999", filename: "a")

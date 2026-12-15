@@ -57,6 +57,31 @@
     "tags": ["retry"]
   },
   {
+    "name": "GET does not wait out a Retry-After past the ceiling",
+    "description": "A Retry-After longer than the client's ceiling (60 seconds) is not slept: the 429 comes back at once as rate_limit, and the request is not resent",
+    "operation": "GetBoard",
+    "method": "GET",
+    "path": "/{accountId}/boards/{boardId}.json",
+    "pathParams": { "accountId": "999", "boardId": 1 },
+    "mockResponses": [
+      {
+        "status": 429,
+        "headers": { "Content-Type": "application/json", "Retry-After": "86400" },
+        "body": { "error": "Rate limited" }
+      },
+      {
+        "status": 200,
+        "headers": { "Content-Type": "application/json" },
+        "body": { "id": "1", "name": "Test", "all_access": true, "created_at": "2026-01-01T00:00:00Z", "url": "https://fizzy.do/999/boards/1" }
+      }
+    ],
+    "assertions": [
+      { "type": "errorCode", "expected": "rate_limit" },
+      { "type": "requestCount", "expected": 1 }
+    ],
+    "tags": ["retry"]
+  },
+  {
     "name": "POST does NOT retry on 503",
     "description": "POST create operations must not be retried (rubric 2B.4)",
     "operation": "CreateBoard",

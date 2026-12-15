@@ -875,8 +875,12 @@ extension UploadsService {
             if Self.storageRetryStatuses.contains(http.statusCode), attempt < maxAttempts,
                http.url.map({ Self.isSameResource($0, hop.url) }) ?? true {
                 let retryAfter = Self.retryAfterSeconds(http.value(forHTTPHeaderField: "Retry-After"))
-                try await Self.sleep(retryAfter.map(TimeInterval.init) ?? Self.backoff(attempt: attempt, policy: policy))
-                continue
+                // A Retry-After past the ceiling is not waited out: the
+                // answer goes back as the storage error it is.
+                if (retryAfter ?? 0) <= FizzyError.maxRetryAfterWaitSeconds {
+                    try await Self.sleep(retryAfter.map(TimeInterval.init) ?? Self.backoff(attempt: attempt, policy: policy))
+                    continue
+                }
             }
             try Self.checkStorageAnswer(http, sentTo: hop.url)
             reporter?.finish()
@@ -961,12 +965,12 @@ extension UploadsService {
         return NSError(domain: nsError.domain, code: nsError.code)
     }
 
-    /// Retry-After as seconds: an integer (0 included, so a resend can be
-    /// immediate) or an HTTP date.
+    /// Retry-After as seconds: delta-seconds (0 included, so a resend can be
+    /// immediate) or an HTTP date, saturated at
+    /// ``FizzyError/maxRetryAfterSeconds``.
     static func retryAfterSeconds(_ value: String?) -> Int? {
         guard let value = value?.trimmingCharacters(in: .whitespaces), !value.isEmpty else { return nil }
-        if let seconds = Int(value) { return seconds >= 0 ? seconds : nil }
-        return FizzyError.parseRetryAfter(value)
+        return FizzyError.retryAfterDelta(value) ?? FizzyError.parseRetryAfter(value)
     }
 
     /// The client's backoff for a resend: exponential from the default base,
@@ -981,7 +985,7 @@ extension UploadsService {
     }
 
     static func sleep(_ seconds: TimeInterval) async throws {
-        if seconds > 0 { try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000)) }
+        if seconds > 0 { try await Task.sleep(nanoseconds: HTTPClient.sleepNanoseconds(seconds)) }
         try Task.checkCancellation()
     }
 

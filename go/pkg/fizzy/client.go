@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"math/rand"
 	"net/http"
 	"net/url"
@@ -170,7 +171,7 @@ func WithAuthStrategy(strategy AuthStrategy) ClientOption {
 // The client automatically:
 //   - Retries idempotent requests (GET/PUT/PATCH/DELETE) with exponential backoff
 //   - Does NOT retry POST on 429/5xx (to avoid duplicating data)
-//   - Respects Retry-After headers on 429 responses
+//   - Respects Retry-After headers on 429 responses, up to MaxRetryAfter
 //   - Follows pagination via Link headers
 func NewClient(cfg *Config, tokenProvider TokenProvider, opts ...ClientOption) *Client {
 	cfgCopy := *cfg
@@ -556,6 +557,12 @@ func (c *Client) doRequestURL(ctx context.Context, method, url string, body any)
 			return nil, err
 		}
 
+		// A Retry-After past the ceiling is not sat out: the answer goes back
+		// as the error it is, unresent.
+		if retryAfter > MaxRetryAfter {
+			return nil, lastErr
+		}
+
 		// After the final attempt there is no retry: don't compute or sleep a
 		// backoff, or announce an attempt that will never be made.
 		if attempt >= maxAttempts {
@@ -766,14 +773,18 @@ func (c *Client) mapResponse(method, url string, req *http.Request, resp *http.R
 
 	case http.StatusTooManyRequests: // 429
 		retryAfter := parseRetryAfter(resp.Header.Get("Retry-After"))
+		rateLimited := &Error{
+			Code:       CodeRateLimit,
+			Message:    "Rate limited",
+			HTTPStatus: 429,
+			Retryable:  true,
+			RequestID:  requestID,
+		}
+		if retryAfter > 0 {
+			rateLimited.Hint = fmt.Sprintf("Try again in %d seconds", retryAfter)
+		}
 		return nil, &retryableError{
-			err: &Error{
-				Code:       CodeRateLimit,
-				Message:    "Rate limited",
-				HTTPStatus: 429,
-				Retryable:  true,
-				RequestID:  requestID,
-			},
+			err:        rateLimited,
 			retryAfter: time.Duration(retryAfter) * time.Second,
 		}
 
@@ -936,21 +947,47 @@ func (c *Client) backoffDelay(attempt int) time.Duration {
 	return delay + jitter
 }
 
-// parseRetryAfter parses the Retry-After header value.
+// MaxRetryAfter is the longest Retry-After the client sits out. Past it the
+// request is not resent: the answer comes back as the error it is (a 429 as
+// a rate-limit error), with the server's Retry-After in the hint and in
+// RequestResult.RetryAfter.
+const MaxRetryAfter = 60 * time.Second
+
+// maxRetryAfterSeconds is where a parsed Retry-After saturates, so a value too
+// wide for an int never wraps or goes negative.
+const maxRetryAfterSeconds = 2147483647
+
+// parseRetryAfter parses the Retry-After header value: delta-seconds
+// (1*DIGIT) or an HTTP-date, read as seconds from now and saturated at
+// maxRetryAfterSeconds. A sign, garbage, zero or a past date is 0.
 func parseRetryAfter(header string) int {
 	if header == "" {
 		return 0
 	}
-	if seconds, err := strconv.Atoi(header); err == nil && seconds > 0 {
+	if isDigits(header) {
+		digits := strings.TrimLeft(header, "0")
+		limit := strconv.Itoa(maxRetryAfterSeconds)
+		if len(digits) > len(limit) || (len(digits) == len(limit) && digits > limit) {
+			return maxRetryAfterSeconds
+		}
+		seconds, _ := strconv.Atoi("0" + digits)
 		return seconds
 	}
 	if t, err := http.ParseTime(header); err == nil {
-		seconds := int(time.Until(t).Seconds())
-		if seconds > 0 {
-			return seconds
+		// Rounded up, so a date 60.5 s away reads as 61: past the ceiling, and
+		// never a resend before the date.
+		seconds := math.Min(math.Ceil(time.Until(t).Seconds()), maxRetryAfterSeconds)
+		if seconds >= 1 {
+			return int(seconds)
 		}
 	}
 	return 0
+}
+
+// retryAfterPastCeiling reports whether a Retry-After of seconds asks for a
+// longer wait than MaxRetryAfter.
+func retryAfterPastCeiling(seconds int) bool {
+	return time.Duration(seconds)*time.Second > MaxRetryAfter
 }
 
 // Config returns a copy of the client configuration.

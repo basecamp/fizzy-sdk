@@ -704,7 +704,12 @@ package final class HTTPClient: Sendable {
                 if (300...399).contains(statusCode), upper != "GET", upper != "HEAD" {
                     return Answer(data, httpResponse)
                 }
-                if effectiveConfig.retryOn.contains(statusCode), attempt < maxAttempts {
+                // A 429 whose Retry-After is past the ceiling is not waited
+                // out: it goes back as the rate-limit error it is.
+                let retryAfterPastCeiling = statusCode == 429
+                    && (FizzyError.parseRetryAfter(httpResponse.value(forHTTPHeaderField: "Retry-After")) ?? 0)
+                        > FizzyError.maxRetryAfterWaitSeconds
+                if effectiveConfig.retryOn.contains(statusCode), attempt < maxAttempts, !retryAfterPastCeiling {
                     let delaySeconds = calculateDelay(
                         attempt: attempt,
                         baseDelayMs: effectiveConfig.baseDelayMs,
@@ -771,7 +776,7 @@ package final class HTTPClient: Sendable {
                     safeInvokeHooks {
                         $0.onRetry(info, attempt: attempt, error: error, delaySeconds: delaySeconds)
                     }
-                    try await Task.sleep(nanoseconds: UInt64(delaySeconds * 1_000_000_000))
+                    try await Task.sleep(nanoseconds: Self.sleepNanoseconds(delaySeconds))
                     try Task.checkCancellation()
                     continue
                 }
@@ -780,7 +785,7 @@ package final class HTTPClient: Sendable {
             }
 
             if let delaySeconds = statusRetryDelay {
-                try await Task.sleep(nanoseconds: UInt64(delaySeconds * 1_000_000_000))
+                try await Task.sleep(nanoseconds: Self.sleepNanoseconds(delaySeconds))
                 // Re-authenticate for retry (e.g. refresh expired token)
                 authHeaderNames.formUnion(try await authenticate(&request, skipAuth: skipAuth))
                 // A token provider that ignores cancellation must not let a
@@ -1104,6 +1109,15 @@ package final class HTTPClient: Sendable {
         components.query = nil
         components.fragment = nil
         return components.string ?? "unparsable"
+    }
+
+    /// Converts a delay to nanoseconds without trapping: `UInt64(_:)` on an
+    /// out-of-range `Double` is a runtime trap. Bounded at
+    /// ``FizzyError/maxRetryAfterSeconds``, whose nanosecond product fits
+    /// `UInt64`; a representability guard, not a wait policy.
+    package static func sleepNanoseconds(_ seconds: TimeInterval) -> UInt64 {
+        guard seconds.isFinite, seconds > 0 else { return 0 }
+        return UInt64(min(seconds, Double(FizzyError.maxRetryAfterSeconds)) * 1_000_000_000)
     }
 
     // MARK: - Private

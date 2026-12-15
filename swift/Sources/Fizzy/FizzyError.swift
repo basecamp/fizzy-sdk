@@ -346,20 +346,44 @@ public enum FizzyError: Error, Sendable, LocalizedError {
         return String(s.prefix(maxMessageLength - 3)) + "..."
     }
 
-    /// Parses a Retry-After header value (seconds or HTTP-date).
+    /// The longest Retry-After the client waits out before resending. A
+    /// Retry-After past it is not waited out: the answer goes back to the
+    /// caller as the error it is, carrying the server's Retry-After.
+    public static let maxRetryAfterWaitSeconds = 60
+
+    /// The largest Retry-After the parser reports: a wider value, delta or
+    /// HTTP-date, saturates here rather than overflowing.
+    package static let maxRetryAfterSeconds = 2_147_483_647
+
+    /// Parses a Retry-After header value (seconds or HTTP-date), saturated at
+    /// ``maxRetryAfterSeconds``. Zero, a past date, a sign or anything else is
+    /// no value.
     package static func parseRetryAfter(_ value: String?) -> Int? {
         guard let value, !value.isEmpty else { return nil }
-        if let seconds = Int(value), seconds > 0 {
-            return seconds
+        if let seconds = retryAfterDelta(value) {
+            return seconds > 0 ? seconds : nil
         }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
         if let date = formatter.date(from: value) {
-            let seconds = Int(date.timeIntervalSinceNow.rounded(.up))
-            return seconds > 0 ? seconds : nil
+            let seconds = date.timeIntervalSinceNow.rounded(.up)
+            guard seconds > 0 else { return nil }
+            return seconds >= Double(maxRetryAfterSeconds) ? maxRetryAfterSeconds : Int(seconds)
         }
         return nil
+    }
+
+    /// A Retry-After delta-seconds (`1*DIGIT`, zero included), saturated at
+    /// ``maxRetryAfterSeconds``; nil for anything but digits. The running
+    /// value is capped at each digit, so no value is too wide to read.
+    package static func retryAfterDelta(_ value: String) -> Int? {
+        var seconds = 0
+        for byte in value.utf8 {
+            guard byte >= UInt8(ascii: "0"), byte <= UInt8(ascii: "9") else { return nil }
+            seconds = min(seconds * 10 + Int(byte - UInt8(ascii: "0")), maxRetryAfterSeconds)
+        }
+        return value.isEmpty ? nil : seconds
     }
 }
 

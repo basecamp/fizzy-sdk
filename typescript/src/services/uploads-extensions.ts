@@ -27,7 +27,7 @@
  * its origin.
  */
 
-import { FizzyError, Errors, errorFromResponse } from "../errors.js";
+import { FizzyError, Errors, errorFromResponse, retryAfterSeconds } from "../errors.js";
 import { UploadsService as GeneratedUploadsService } from "../generated/services/uploads.js";
 import type { FizzyHooks } from "../hooks.js";
 import type { OperationInfo } from "../hooks.js";
@@ -35,7 +35,7 @@ import type { RawClient } from "./base.js";
 import { snapshotRequestOptions, type RequestOptions } from "../request-options.js";
 import { base64, blobContentMD5, contentMD5, createMd5, readUnlessAborted } from "../md5.js";
 import { permitsCleartext } from "../security.js";
-import { DEFAULT_RETRY_CONFIG, calculateBackoffDelay, sleepUnlessAborted } from "../retry.js";
+import { DEFAULT_RETRY_CONFIG, MAX_RETRY_AFTER_SECONDS, calculateBackoffDelay, sleepUnlessAborted } from "../retry.js";
 import {
   STORAGE_CHUNK_BYTES,
   STORAGE_STALL_TIMEOUT_MS,
@@ -603,14 +603,15 @@ function abortSentinel(err: unknown): Error | undefined {
   return undefined;
 }
 
-/** The wait a resend's answer asks for: its Retry-After, in seconds or as a date, at any resent status. */
-function retryAfterMs(response: Response): number | undefined {
-  const value = response.headers.get("Retry-After");
-  if (value === null) return undefined;
-  const trimmed = value.trim();
-  if (/^\d+$/.test(trimmed)) return Number(trimmed) * 1000;
-  const date = Date.parse(trimmed);
-  return Number.isNaN(date) ? undefined : Math.max(0, date - Date.now());
+/**
+ * The wait a resend's answer asks for: its Retry-After, in seconds or as a
+ * date, at any resent status. `null` when it asks for longer than
+ * MAX_RETRY_AFTER_SECONDS: the answer is final, not resent.
+ */
+function retryAfterMs(response: Response): number | null | undefined {
+  const seconds = retryAfterSeconds(response.headers.get("Retry-After"));
+  if (seconds === undefined) return undefined;
+  return seconds > MAX_RETRY_AFTER_SECONDS ? null : seconds * 1000;
 }
 
 /**
@@ -1011,8 +1012,9 @@ export class UploadsService extends GeneratedUploadsService {
         if (lastSent !== total || total === 0) report(total);
         return;
       }
-      if (RESEND_ON.has(status) && attempt + 1 < maxAttempts) {
-        await sleepUnlessAborted(retryAfterMs(response) ?? calculateBackoffDelay(policy, attempt), signal);
+      const asked = retryAfterMs(response);
+      if (RESEND_ON.has(status) && attempt + 1 < maxAttempts && asked !== null) {
+        await sleepUnlessAborted(asked ?? calculateBackoffDelay(policy, attempt), signal);
         continue;
       }
       throw await storageError(response, origin);

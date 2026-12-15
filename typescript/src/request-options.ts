@@ -344,8 +344,9 @@ export function requestCallInit(
 }
 
 /**
- * The operation each request was built for, bound only on a client with an
- * executor (which hands it to the executor as `ExecutorRequest.operation`).
+ * The operation each request was built for: an executor client hands it to
+ * the executor as `ExecutorRequest.operation`; the ordinary stack's retry
+ * reads it to tell an idempotent write from one that is not.
  */
 const operations = new WeakMap<Request, OperationInfo>();
 

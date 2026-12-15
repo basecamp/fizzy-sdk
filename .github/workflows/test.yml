@@ -150,11 +150,15 @@ jobs:
   # and the macOS job can't see what swift-corelibs-foundation spells
   # differently: v0.4.0 shipped not building there. This builds the library and
   # its tests on Linux, in the toolchain's own image, at 6.1: Swift 6.0 refuses
-  # swift-crypto 4.5's tools version. It builds the tests without running
-  # them: on Linux some fail, from before #291 as well as in uploads, so a red
-  # run would say nothing new until those are fixed.
+  # swift-crypto 4.5's tools version. It runs the suites that pass on Linux,
+  # named one by one; six don't yet (ExecutorConformanceCasesTests,
+  # MagicLinkFlowSkipAuthTests, PreparedUploadTests, UploadsUploadTests,
+  # UploadsWireTests, StorageStallTests: corelibs URLSession differences in
+  # cache-miss, cookie and storage PUT handling). A name, not a --skip, keeps a
+  # passing suite that shares a file with a failing one. A new suite runs here
+  # once it is added to the list.
   test-swift-linux:
-    name: Swift (Linux build)
+    name: Swift (Linux)
     runs-on: ubuntu-latest
     container: swift:6.1-noble@sha256:5dae70886ecaff388f6f97d5a9448a1104171784626009d0a7b80a923cd1a91f
     steps:
@@ -165,6 +169,8 @@ jobs:
         run: swift --version
       - name: Build the library and its tests
         run: cd swift && swift build --build-tests
+      - name: Test the suites that pass on Linux
+        run: cd swift && swift test --skip-build --filter 'AuthStrategyHeaderTests|BearerAuthTests|BulkheadTests|CacheIdentityTests|CacheMissTests|CacheOnlyResponseTests|CachePolicyTests|CircuitBreakerTests|ColumnColorSchemaTests|ContentMD5Tests|CookieAuthTests|DefaultExecutorHardeningTests|DefaultSessionCookieTests|DevelopmentHostsTests|ETagCacheTests|ExecutorTests|FizzyClientServiceBridgeTests|FizzyConfigTests|FizzyErrorTests|GeneratedServicePathTests|HTTPSEnforcementTests|InstantTests|JSONValueTests|MagicLinkFlowTests|NameCollisionTests|NoContentSuccessGeneratorTests|NotModifiedTests|ObservePagesTests|ObserveTests|OpenEnumCollapseTests|OpenEnumGeneratorTests|OpenEnumTests|PageReadTests|PageSiblingGeneratorTests|PaginationTests|PaginationUserinfoTests|PathParamsTests|PublicServiceFakeTests|RateLimiterTests|RedirectTests|RequestOptionsTests|RetryAfterCeilingTests|RevalidationOutcomeTests|SensitiveRenderingTests|ServiceFakeTests|TransportErrorProjectionTests|UpdateBoardNoContentTests|UpdateUserBodyTests|UploadsHardeningTests|UploadsServiceTests|URLCacheTests|URLResolutionVectorTests|WebhookVerifierTests|WireFormatGeneratorTests|TargetPlanTests'
 
   test-kotlin:
     name: Kotlin

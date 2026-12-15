@@ -37,7 +37,9 @@ Retry behavior varies by SDK and is driven by a per-operation behavior model gen
 - **Kotlin** retries `GET`, `PUT`, `PATCH`, `DELETE`, and `HEAD` by default, and can additionally retry `POST` when the operation's metadata marks it as idempotent.
 - **TypeScript, Swift and Rust** use the full per-operation retry config from the behavior model. In Rust the policy travels with the operation onto every page of a paginated read, and raw calls opt out with `RequestOptions::no_retry` or in with `RequestOptions::idempotent`.
 
-All retries use exponential backoff with jitter. The `Retry-After` header is respected when present on `429` responses.
+All retries use exponential backoff with jitter. The `Retry-After` header is respected when present on `429` responses, up to 60 seconds. A longer `Retry-After` is not waited out: the response goes back to the caller as a rate-limit error carrying the server's value, and the request is not resent. A one-call upload's storage resend follows the same ceiling.
+
+A `POST` that isn't marked idempotent is sent once in every SDK, a raw call to a path the route table doesn't map included.
 
 ## Header Redaction in Logs
 

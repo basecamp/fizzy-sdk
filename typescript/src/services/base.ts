@@ -14,7 +14,6 @@ import { ListResult, makePage, parseOptionalTotalCount, type Page, type Paginati
 import { parseNextLink, resolveNextLink, isSameOrigin } from "../pagination-utils.js";
 import type { WirePaths } from "../wire-paths.js";
 import type createClient from "openapi-fetch";
-import { usesExecutor } from "../executor.js";
 import {
   isSdkClient,
   needsSdkClient,
@@ -205,11 +204,12 @@ export abstract class BaseService {
   }
 
   /**
-   * The operation to bind to each request a call makes: only on a client
-   * built on an executor, which hands it over as `ExecutorRequest.operation`.
+   * The operation to bind to each request a call makes: a client built on an
+   * executor hands it over as `ExecutorRequest.operation`, and the ordinary
+   * stack's retry reads whether it is idempotent.
    */
-  private boundOperation(info: OperationInfo): OperationInfo | undefined {
-    return usesExecutor(this.client) ? info : undefined;
+  private boundOperation(info: OperationInfo): OperationInfo {
+    return info;
   }
 
   /**
