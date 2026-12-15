@@ -15,7 +15,7 @@ you upgrade, not after.
 message can carry a credential, such as a device token, a query value or a signed URL,
 in spellings the SDK cannot reliably find and remove. They log instead:
 
-- `error_type`: the error's Go type; a `*url.Error` as `url.Error(<Op>) / <cause type>`.
+- `error_type`: the error's Go type; a `*url.Error` as `url.Error / <cause type>` (the operation name is not logged).
 - `error_kind`, where the SDK knows one: `timeout`, `canceled`, `too large`,
   `redirect refused` or `http status`.
 - `error_code` (an SDK error code) and `status`, where the error carries them.
