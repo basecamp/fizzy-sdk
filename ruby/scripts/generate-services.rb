@@ -152,9 +152,42 @@ class ServiceGenerator
       puts "Generated #{filename} (#{service[:operations].length} operations)"
     end
 
+    File.write(File.join(output_dir, 'route_literals.rb'), generate_route_literals)
+    generated_files << 'route_literals.rb'
+    puts "Generated route_literals.rb (#{route_literals.length} segments)"
+
     puts "\nGenerated #{services.length} services with " \
          "#{services.values.sum { |s| s[:operations].length }} operations total."
     generated_files
+  end
+
+  # Every literal segment of every path in openapi.json, a trailing .json
+  # removed: a segment holding a {label} is a value, never a literal.
+  def route_literals
+    @openapi['paths'].keys.flat_map { |path| path.split('/') }
+      .reject { |segment| segment.empty? || segment.include?('{') }
+      .map { |segment| segment.delete_suffix('.json') }
+      .uniq.sort
+  end
+
+  def generate_route_literals
+    lines = []
+    lines << '# frozen_string_literal: true'
+    lines << ''
+    lines << 'module Fizzy'
+    lines << '  module Services'
+    lines << '    # Every literal segment of the API\'s routes, a trailing .json removed:'
+    lines << '    # what LoggerHooks keeps of a URL\'s path, printing any other segment as *.'
+    lines << '    #'
+    lines << '    # @generated from OpenAPI spec'
+    lines << '    module RouteLiterals'
+    lines << '      SEGMENTS = %w['
+    route_literals.each { |segment| lines << "        #{segment}" }
+    lines << '      ].freeze'
+    lines << '    end'
+    lines << '  end'
+    lines << 'end'
+    lines.join("\n") + "\n"
   end
 
   private
