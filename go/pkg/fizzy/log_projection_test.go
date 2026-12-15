@@ -165,3 +165,40 @@ func TestSlogHooksProjectEveryBranchOfAJoinedError(t *testing.T) {
 		}
 	}
 }
+
+// One URL extending another (a longer path, a query) is projected whole, not
+// cut at the shorter one's end.
+func TestSlogHooksProjectOverlappingURLsWhole(t *testing.T) {
+	short := &url.Error{Op: "Delete", URL: "https://fizzy.example/999/devices/fcm-TOKEN", Err: errors.New("connection reset")}
+	long := &url.Error{Op: "Get", URL: "https://fizzy.example/999/devices/fcm-TOKEN-PRIVATE_SUFFIX?cursor=QUERY_SECRET", Err: errors.New("connection reset")}
+	for name, err := range map[string]error{
+		"short first": errors.Join(short, long),
+		"long first":  errors.Join(long, short),
+	} {
+		var out syncBuffer
+		hooks := NewSlogHooks(slog.New(slog.NewTextHandler(&out, nil)), WithLevel(slog.LevelInfo))
+		hooks.OnOperationEnd(context.Background(), OperationInfo{Service: "Devices", Operation: "Unregister"}, err, time.Millisecond)
+		if logged := out.String(); strings.Contains(logged, "TOKEN") || strings.Contains(logged, "QUERY_SECRET") {
+			t.Fatalf("%s: overlapping URLs should log projected whole:\n%s", name, logged)
+		}
+	}
+}
+
+// A transport's error that exposes its *url.Error through As alone, with no
+// Unwrap, still logs projected, alone or as one branch of a join.
+func TestSlogHooksProjectAnAsOnlyURLError(t *testing.T) {
+	device := &url.Error{Op: "Delete", URL: "https://fizzy.example/999/devices/fcm-TOKEN_as", Err: errors.New("connection reset")}
+	other := &url.Error{Op: "Delete", URL: "https://fizzy.example/999/devices/fcm-TOKEN_other", Err: errors.New("connection reset")}
+	for name, err := range map[string]error{
+		"alone":  &asOnlyError{target: device},
+		"joined": errors.Join(other, &asOnlyError{target: device}),
+	} {
+		var out syncBuffer
+		hooks := NewSlogHooks(slog.New(slog.NewTextHandler(&out, nil)), WithLevel(slog.LevelInfo))
+		hooks.OnRequestEnd(context.Background(), RequestInfo{Method: "DELETE", URL: "https://fizzy.example/*/devices/*", Attempt: 1},
+			RequestResult{Error: err})
+		if logged := out.String(); strings.Contains(logged, "TOKEN_") {
+			t.Fatalf("%s: an As-only *url.Error should log projected:\n%s", name, logged)
+		}
+	}
+}

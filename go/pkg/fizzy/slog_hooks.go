@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/url"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -180,16 +181,23 @@ func debugURL(rawURL string, projected bool) string {
 }
 
 // logError is err as SlogHooks logs it: the URL of every *url.Error in its
-// tree (every branch of an errors.Join included) reduced as logURL reduces the
-// url attribute, since a custom transport's *url.Error may name the request's
-// whole URL, a continuation's query included. err itself is left untouched
-// for other hooks.
+// tree (every branch of an errors.Join, and one an error exposes through As
+// alone) reduced as logURL reduces the url attribute, since a custom
+// transport's *url.Error may name the request's whole URL, a continuation's
+// query included. Longest first, so a URL that another one extends is never
+// left half-replaced. err itself is left untouched for other hooks.
 func logError(err error) error {
 	if err == nil {
 		return nil
 	}
+	urls := errorURLs(err, map[string]struct{}{})
+	raws := make([]string, 0, len(urls))
+	for raw := range urls {
+		raws = append(raws, raw)
+	}
+	sort.Slice(raws, func(i, j int) bool { return len(raws[i]) > len(raws[j]) })
 	msg := err.Error()
-	for _, raw := range errorURLs(err, nil) {
+	for _, raw := range raws {
 		msg = strings.ReplaceAll(msg, raw, logURL(raw))
 	}
 	if msg == err.Error() {
@@ -198,21 +206,29 @@ func logError(err error) error {
 	return errors.New(msg)
 }
 
-// errorURLs appends the URL of every *url.Error in err's tree to urls,
-// following Unwrap() error and Unwrap() []error as errors.As does.
-func errorURLs(err error, urls []string) []string {
-	if ue, ok := err.(*url.Error); ok && ue.URL != "" {
-		urls = append(urls, ue.URL)
+// errorURLs adds to urls the URL of every *url.Error in err's tree: the one
+// errors.As finds at each error (through an As method too, and on down that
+// *url.Error's own Err), then each branch Unwrap() error or Unwrap() []error
+// names.
+func errorURLs(err error, urls map[string]struct{}) map[string]struct{} {
+	var ue *url.Error
+	if errors.As(err, &ue) && ue != nil {
+		if ue.URL != "" {
+			urls[ue.URL] = struct{}{}
+		}
+		if ue.Err != nil && ue.Err != err {
+			errorURLs(ue.Err, urls)
+		}
 	}
 	switch e := err.(type) {
 	case interface{ Unwrap() error }:
 		if inner := e.Unwrap(); inner != nil {
-			urls = errorURLs(inner, urls)
+			errorURLs(inner, urls)
 		}
 	case interface{ Unwrap() []error }:
 		for _, inner := range e.Unwrap() {
 			if inner != nil {
-				urls = errorURLs(inner, urls)
+				errorURLs(inner, urls)
 			}
 		}
 	}
