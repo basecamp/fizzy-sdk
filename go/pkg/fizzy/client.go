@@ -624,7 +624,7 @@ func (c *Client) doRequestURL(ctx context.Context, method, url string, body any)
 		}
 
 		if c.logger.Enabled(ctx, slog.LevelDebug) {
-			c.logger.Debug("retrying request", "attempt", attempt, "maxAttempts", maxAttempts, "delay", delay, "error", logError(lastErr))
+			c.logger.Debug("retrying request", "attempt", attempt, "maxAttempts", maxAttempts, "delay", delay, "error", logError(lastErr, displayURL))
 		}
 
 		info := RequestInfo{Method: method, URL: displayURL, Attempt: attempt}

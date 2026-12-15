@@ -184,8 +184,36 @@ func TestSlogHooksProjectOverlappingURLsWhole(t *testing.T) {
 	}
 }
 
+// logsWithin runs log, which writes one hook's line, and fails the test if it
+// has not returned within a few seconds: logging an error of any shape ends.
+func logsWithin(t *testing.T, log func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		log()
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("logging the error did not return")
+	}
+}
+
+// requestEndLog is what SlogHooks logs at OnRequestEnd for a request to
+// requestURL that failed with err.
+func requestEndLog(t *testing.T, requestURL string, err error) string {
+	t.Helper()
+	var out syncBuffer
+	hooks := NewSlogHooks(slog.New(slog.NewTextHandler(&out, nil)), WithLevel(slog.LevelInfo))
+	logsWithin(t, func() {
+		hooks.OnRequestEnd(context.Background(), RequestInfo{Method: "DELETE", URL: requestURL, Attempt: 1}, RequestResult{Error: err})
+	})
+	return out.String()
+}
+
 // A transport's error that exposes its *url.Error through As alone, with no
-// Unwrap, still logs projected, alone or as one branch of a join.
+// Unwrap, logs with no token, alone or as one branch of a join.
 func TestSlogHooksProjectAnAsOnlyURLError(t *testing.T) {
 	device := &url.Error{Op: "Delete", URL: "https://fizzy.example/999/devices/fcm-TOKEN_as", Err: errors.New("connection reset")}
 	other := &url.Error{Op: "Delete", URL: "https://fizzy.example/999/devices/fcm-TOKEN_other", Err: errors.New("connection reset")}
@@ -193,51 +221,131 @@ func TestSlogHooksProjectAnAsOnlyURLError(t *testing.T) {
 		"alone":  &asOnlyError{target: device},
 		"joined": errors.Join(other, &asOnlyError{target: device}),
 	} {
-		var out syncBuffer
-		hooks := NewSlogHooks(slog.New(slog.NewTextHandler(&out, nil)), WithLevel(slog.LevelInfo))
-		hooks.OnRequestEnd(context.Background(), RequestInfo{Method: "DELETE", URL: "https://fizzy.example/*/devices/*", Attempt: 1},
-			RequestResult{Error: err})
-		if logged := out.String(); strings.Contains(logged, "TOKEN_") {
-			t.Fatalf("%s: an As-only *url.Error should log projected:\n%s", name, logged)
+		if logged := requestEndLog(t, device.URL, err); strings.Contains(logged, "TOKEN_") {
+			t.Fatalf("%s: an As-only *url.Error should log with no token:\n%s", name, logged)
 		}
 	}
 }
 
-// countingLeafError is the innermost error of a chain: it counts how often a walk
-// asks it for what it wraps, and stops the test once a walk has come back to
-// it more often than a linear walk could.
-type countingLeafError struct {
-	t      *testing.T
-	visits int
+// asAndUnwrapError exposes a *url.Error through As and unwraps to a cause
+// that names no URL, rendering the URL itself.
+type asAndUnwrapError struct {
+	target *url.Error
+	cause  error
 }
 
-func (e *countingLeafError) Error() string { return "connection reset" }
+func (e *asAndUnwrapError) Error() string {
+	return "request " + e.target.URL + " failed: " + e.cause.Error()
+}
 
-func (e *countingLeafError) Unwrap() error {
-	e.visits++
-	if e.visits > 4 {
-		e.t.Fatalf("the walk reached the innermost error %d times; each node should be visited once", e.visits)
+func (e *asAndUnwrapError) Unwrap() error { return e.cause }
+
+func (e *asAndUnwrapError) As(target any) bool {
+	if p, ok := target.(**url.Error); ok {
+		*p = e.target
+		return true
 	}
-	return nil
+	return false
+}
+
+// An error with both As and Unwrap, whose As exposes a *url.Error its Unwrap
+// never reaches, logs with no token.
+func TestSlogHooksProjectAnAsAndUnwrapURLError(t *testing.T) {
+	device := &url.Error{Op: "Delete", URL: "https://fizzy.example/999/devices/fcm-TOKEN_both", Err: errors.New("connection reset")}
+	err := &asAndUnwrapError{target: device, cause: errors.New("connection reset")}
+	if logged := requestEndLog(t, device.URL, err); strings.Contains(logged, "TOKEN_") {
+		t.Fatalf("an As-and-Unwrap *url.Error should log with no token:\n%s", logged)
+	}
+}
+
+// An As-only error whose exposed *url.Error wraps that same error again: a
+// cycle a walk of the error tree could follow forever. Logging it returns,
+// with no token.
+func TestSlogHooksLogASelfReferentialError(t *testing.T) {
+	device := &url.Error{Op: "Delete", URL: "https://fizzy.example/999/devices/fcm-TOKEN_loop"}
+	loop := &asOnlyError{target: device}
+	device.Err = loop
+	if logged := requestEndLog(t, device.URL, loop); strings.Contains(logged, "TOKEN_") || !strings.Contains(logged, "/*/devices/*") {
+		t.Fatalf("a self-referential error should log with no token:\n%s", logged)
+	}
 }
 
 // A chain of nested *url.Errors (a proxy's error wrapping another's, thirty
-// deep) is walked once, each node a single time, and every level's URL still
-// logs projected.
-func TestSlogHooksWalkNestedURLErrorsOnce(t *testing.T) {
-	leaf := &countingLeafError{t: t}
-	var err error = leaf
+// deep) logs every level's URL with no token.
+func TestSlogHooksProjectNestedURLErrors(t *testing.T) {
+	err := errors.New("connection reset")
 	for i := range 30 {
 		err = &url.Error{Op: "Get", URL: fmt.Sprintf("https://fizzy.example/999/devices/fcm-TOKEN_%d", i), Err: err}
 	}
-	var out syncBuffer
-	hooks := NewSlogHooks(slog.New(slog.NewTextHandler(&out, nil)), WithLevel(slog.LevelInfo))
-	hooks.OnRequestEnd(context.Background(), RequestInfo{Method: "GET", URL: "https://fizzy.example/*/devices/*", Attempt: 1},
-		RequestResult{Error: err})
-	if leaf.visits != 1 {
-		t.Fatalf("the walk reached the innermost error %d times, want 1", leaf.visits)
+	if logged := requestEndLog(t, "https://fizzy.example/999/devices/fcm-TOKEN_29", err); strings.Contains(logged, "TOKEN_") || strings.Count(logged, "/*/devices/*") < 30 {
+		t.Fatalf("every nested URL should log with no token:\n%s", logged)
 	}
-	if logged := out.String(); strings.Contains(logged, "TOKEN_") || strings.Count(logged, "/*/devices/*") < 30 {
-		t.Fatalf("every nested URL should log projected:\n%s", logged)
+}
+
+// A request's own secrets are redacted wherever its error names them, in a
+// URL or not, escaped as sent or not: a device or email address token in the
+// path, the query, the fragment and the URL's password.
+func TestSlogHooksRedactTheRequestsSecrets(t *testing.T) {
+	for name, tc := range map[string]struct{ url, text string }{
+		"device token":        {"https://fizzy.example/999/devices/fcm%20TOKEN:x", "push fcm TOKEN:x refused; retried fcm%20TOKEN:x"},
+		"email address token": {"https://fizzy.example/999/users/5/email_addresses/TOKEN-mail/confirmation.json", "token TOKEN-mail expired"},
+		"query and fragment":  {"https://fizzy.example/999/boards.json?cursor=TOKEN%2Bq#TOKEN-frag", "cursor=TOKEN+q or cursor=TOKEN%2Bq at TOKEN-frag"},
+		"password":            {"https://user:TOKEN-pass@fizzy.example/999/boards.json", "auth TOKEN-pass refused"},
+	} {
+		if logged := requestEndLog(t, tc.url, errors.New(tc.text)); strings.Contains(logged, "TOKEN") || !strings.Contains(logged, redactedText) {
+			t.Errorf("%s: the request's secret should log redacted:\n%s", name, logged)
+		}
+	}
+	// Values that are not secrets, an account or a card number, are left as they are.
+	if logged := requestEndLog(t, "https://fizzy.example/999/cards/5", errors.New("card 5 of account 999 is gone")); !strings.Contains(logged, "card 5 of account 999") {
+		t.Errorf("an id should log as it is:\n%s", logged)
+	}
+}
+
+// The secret path parameters are the route table's token parameters; a new
+// one named otherwise would print in an error that names it outside a URL.
+func TestSecretPathParamsAreTheRouteTablesTokens(t *testing.T) {
+	found := map[string]bool{}
+	for _, route := range URLRoutes() {
+		for name := range route.Params {
+			if isSecretPathParam(name) {
+				found[name] = true
+			}
+		}
+	}
+	if len(found) != 2 || !found["deviceToken"] || !found["emailAddressToken"] {
+		t.Fatalf("secret path parameters: %v, want deviceToken and emailAddressToken", found)
+	}
+}
+
+// tokenNamingTransport fails every request with an error that names the
+// request's device token outside any URL, as a custom transport may.
+type tokenNamingTransport struct{}
+
+func (tokenNamingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	segments := strings.Split(req.URL.Path, "/")
+	return nil, fmt.Errorf("device %s: %w", segments[len(segments)-1], errors.New("connection reset"))
+}
+
+// Through a real client, an Unregister whose transport names the device token
+// outside a URL logs no token on any request, retry or debug line.
+func TestShippedLoggersRedactATokenATransportNames(t *testing.T) {
+	const token = "fcm-TOKEN_e2e"
+	var out syncBuffer
+	logger := slog.New(slog.NewTextHandler(&out, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	client := NewClient(&Config{BaseURL: "https://fizzy.example"}, &StaticTokenProvider{Token: "t"},
+		WithHooks(NewSlogHooks(logger)), WithLogger(logger), WithTransport(tokenNamingTransport{}),
+		WithMaxRetries(2), WithBaseDelay(time.Millisecond), WithMaxJitter(time.Millisecond))
+	if _, err := client.Devices().Unregister(context.Background(), "999", token); err == nil || !strings.Contains(err.Error(), token) {
+		t.Fatalf("probe: the transport's error should name the token: %v", err)
+	}
+	logged := out.String()
+	for _, line := range []string{"fizzy request failed", "fizzy request retry", "retrying request"} {
+		if !strings.Contains(logged, line) {
+			t.Errorf("no %q line was logged:\n%s", line, logged)
+		}
+	}
+	if strings.Contains(logged, "TOKEN") {
+		t.Fatalf("the log carries the device token:\n%s", logged)
 	}
 }

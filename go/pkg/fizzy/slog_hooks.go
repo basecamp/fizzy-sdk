@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/url"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -68,7 +69,7 @@ func (h *SlogHooks) OnOperationEnd(ctx context.Context, op OperationInfo, err er
 	}
 
 	if err != nil {
-		attrs = append(attrs, slog.Any("error", logError(err)))
+		attrs = append(attrs, slog.Any("error", logError(err, "")))
 		h.logger.LogAttrs(ctx, h.level, "fizzy operation failed", attrs...)
 	} else {
 		h.logger.LogAttrs(ctx, h.level, "fizzy operation complete", attrs...)
@@ -95,7 +96,7 @@ func (h *SlogHooks) OnRequestEnd(ctx context.Context, info RequestInfo, result R
 
 	if result.Error != nil {
 		attrs = append(attrs,
-			slog.Any("error", logError(result.Error)),
+			slog.Any("error", logError(result.Error, info.URL)),
 			slog.Bool("retryable", result.Retryable),
 		)
 		h.logger.LogAttrs(ctx, h.level, "fizzy request failed", attrs...)
@@ -114,7 +115,7 @@ func (h *SlogHooks) OnRetry(ctx context.Context, info RequestInfo, attempt int, 
 		slog.String("method", info.Method),
 		slog.String("url", logURL(info.URL)),
 		slog.Int("attempt", attempt),
-		slog.Any("error", logError(err)),
+		slog.Any("error", logError(err, info.URL)),
 	)
 }
 
@@ -180,63 +181,121 @@ func debugURL(rawURL string, projected bool) string {
 	return logURL(rawURL)
 }
 
-// logError is err as SlogHooks logs it: the URL of every *url.Error in its
-// tree (every branch of an errors.Join, and one an error exposes through As
-// alone) reduced as logURL reduces the url attribute, since a custom
-// transport's *url.Error may name the request's whole URL, a continuation's
-// query included. Longest first, so a URL that another one extends is never
-// left half-replaced. err itself is left untouched for other hooks.
-func logError(err error) error {
+// logError is err as the shipped loggers print it (SlogHooks, and the debug
+// lines of WithLogger), given the URL of the request it belongs to, or "" when
+// there is none, as at OnOperationEnd. It works on err's rendered text alone,
+// in two string passes: every http(s) URL in the text is reduced as logURL
+// reduces the url attribute, and then every spelling of the request's own
+// secrets (see requestSecrets) is replaced with [REDACTED] wherever it still
+// appears. What err wraps, joins or exposes through an As method is never
+// asked: both passes read only the text, so how an error is built changes
+// neither what they see nor whether they return. A URL the text spells with
+// no scheme is reached only by the second pass. err itself is left untouched
+// for other hooks.
+func logError(err error, requestURL string) error {
 	if err == nil {
 		return nil
 	}
-	urls := errorURLs(err, map[string]struct{}{})
-	raws := make([]string, 0, len(urls))
-	for raw := range urls {
-		raws = append(raws, raw)
+	rendered := err.Error()
+	msg := loggedURLPattern.ReplaceAllStringFunc(rendered, logURL)
+	for _, secret := range requestSecrets(requestURL) {
+		msg = strings.ReplaceAll(msg, secret, redactedText)
 	}
-	sort.Slice(raws, func(i, j int) bool { return len(raws[i]) > len(raws[j]) })
-	msg := err.Error()
-	for _, raw := range raws {
-		msg = strings.ReplaceAll(msg, raw, logURL(raw))
-	}
-	if msg == err.Error() {
+	if msg == rendered {
 		return err
 	}
 	return errors.New(msg)
 }
 
-// errorURLs adds to urls the URL of every *url.Error in err's tree, walking
-// the tree once, each node a single time: a *url.Error's URL is recorded and
-// its Unwrap followed like any other node's, through Unwrap() error or
-// Unwrap() []error. Only a node with no Unwrap is asked errors.As, for a
-// *url.Error it exposes through an As method alone, which is then walked in
-// turn.
-func errorURLs(err error, urls map[string]struct{}) map[string]struct{} {
-	pending := []error{err}
-	for len(pending) > 0 {
-		node := pending[len(pending)-1]
-		pending = pending[:len(pending)-1]
-		if ue, ok := node.(*url.Error); ok && ue != nil && ue.URL != "" {
-			urls[ue.URL] = struct{}{}
+// loggedURLPattern is an http(s) URL in an error's text: up to whitespace, a
+// quote or an angle bracket, which net/http's *url.Error puts around it.
+var loggedURLPattern = regexp.MustCompile(`(?i)https?://[^\s"'<>]+`)
+
+// requestSecrets is every value of the request at rawURL that the SDK sends
+// in its URL and the shipped loggers must not print, longest first, so a value
+// that another one extends is never left half-replaced: the value of each path
+// parameter named as a token (a device token, an email address token) in a
+// route of the generated route table the path matches, escaped as sent and
+// unescaped; the query and the fragment, as sent and unescaped, since a page
+// continuation's may carry a token; and the URL's password. rawURL is the
+// request's own URL, which the SDK built, so the values are known exactly.
+func requestSecrets(rawURL string) []string {
+	if rawURL == "" {
+		return nil
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return nil
+	}
+	values := map[string]struct{}{}
+	add := func(escaped string, unescape func(string) (string, error)) {
+		if escaped == "" {
+			return
 		}
-		switch e := node.(type) {
-		case interface{ Unwrap() error }:
-			if inner := e.Unwrap(); inner != nil {
-				pending = append(pending, inner)
+		values[escaped] = struct{}{}
+		if plain, err := unescape(escaped); err == nil && plain != "" {
+			values[plain] = struct{}{}
+		}
+	}
+	for _, segment := range secretPathSegments(u.EscapedPath()) {
+		add(segment, url.PathUnescape)
+	}
+	add(u.RawQuery, url.QueryUnescape)
+	add(u.EscapedFragment(), url.PathUnescape)
+	if password, ok := u.User.Password(); ok && password != "" {
+		values[password] = struct{}{}
+	}
+	secrets := make([]string, 0, len(values))
+	for value := range values {
+		secrets = append(secrets, value)
+	}
+	sort.Slice(secrets, func(i, j int) bool {
+		if len(secrets[i]) != len(secrets[j]) {
+			return len(secrets[i]) > len(secrets[j])
+		}
+		return secrets[i] < secrets[j]
+	})
+	return secrets
+}
+
+// secretPathSegments is the segments of escapedPath, ".json" removed, that
+// fill a token parameter (isSecretPathParam) of a route in the generated route
+// table whose pattern or API path the path matches segment for segment.
+func secretPathSegments(escapedPath string) []string {
+	segments := strings.Split(strings.TrimSuffix(escapedPath, ".json"), "/")
+	var secrets []string
+	for _, route := range URLRoutes() {
+		for _, path := range []string{route.Pattern, route.APIPath} {
+			parts := strings.Split(strings.TrimSuffix(path, ".json"), "/")
+			if len(parts) != len(segments) {
+				continue
 			}
-		case interface{ Unwrap() []error }:
-			for _, inner := range e.Unwrap() {
-				if inner != nil {
-					pending = append(pending, inner)
+			if !matchesRoute(parts, segments) {
+				continue
+			}
+			for i, part := range parts {
+				if name, ok := strings.CutPrefix(part, "{"); ok && isSecretPathParam(strings.TrimSuffix(name, "}")) && segments[i] != "" {
+					secrets = append(secrets, segments[i])
 				}
-			}
-		default:
-			var ue *url.Error
-			if errors.As(node, &ue) && ue != nil {
-				pending = append(pending, ue)
 			}
 		}
 	}
-	return urls
+	return secrets
+}
+
+// matchesRoute reports whether every literal part of a route's path equals the
+// path's segment in the same place.
+func matchesRoute(parts, segments []string) bool {
+	for i, part := range parts {
+		if !strings.HasPrefix(part, "{") && part != segments[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// isSecretPathParam reports whether a route's path parameter carries a secret:
+// one named as a token, deviceToken and emailAddressToken today.
+func isSecretPathParam(name string) bool {
+	return strings.HasSuffix(name, "Token")
 }
