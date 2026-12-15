@@ -349,3 +349,68 @@ func TestShippedLoggersRedactATokenATransportNames(t *testing.T) {
 		t.Fatalf("the log carries the device token:\n%s", logged)
 	}
 }
+
+// A request's secrets are redacted before any URL in the error is projected,
+// so projecting a URL the query carries (a next= continuation, decoded in the
+// error's text) can't change the text a secret is matched against; and a value
+// the error spells encoded once more than sent, as inside another URL's
+// next=, is redacted too.
+func TestSlogHooksRedactASecretBesideAnEmbeddedURL(t *testing.T) {
+	const requestURL = "https://fizzy.example/999/boards.json?token=TOKEN-prefix&next=https%3A%2F%2Fexample.com%2Fprivate"
+	for name, text := range map[string]string{
+		"decoded":         "rejected token=TOKEN-prefix&next=https://example.com/private",
+		"encoded in next": "login at https%3A%2F%2Ffizzy.example%2F999%2Fboards.json%3Ftoken%3DTOKEN-prefix%26next%3Dhttps%253A%252F%252Fexample.com%252Fprivate refused",
+	} {
+		if logged := requestEndLog(t, requestURL, errors.New(text)); strings.Contains(logged, "TOKEN") || strings.Contains(logged, "private") {
+			t.Errorf("%s: the request's query should log redacted:\n%s", name, logged)
+		}
+	}
+}
+
+// A query value holding a quote: *url.Error renders its URL with %q, which
+// escapes a double quote, and a URL in text ends at either quote. The value is
+// redacted in every spelling, whatever the URL pass makes of the rest.
+func TestSlogHooksRedactAQuotedQueryValue(t *testing.T) {
+	for name, requestURL := range map[string]string{
+		"double quote": `https://fizzy.example/999/boards.json?cursor="QUERY_SECRET"`,
+		"apostrophe":   `https://fizzy.example/999/boards.json?cursor='QUERY_SECRET'`,
+	} {
+		err := &url.Error{Op: "Get", URL: requestURL, Err: errors.New("connection reset")}
+		if logged := requestEndLog(t, requestURL, err); strings.Contains(logged, "QUERY_SECRET") {
+			t.Errorf("%s: the quoted query value should log redacted:\n%s", name, logged)
+		}
+	}
+}
+
+// failingTransport fails every request without sending it.
+type failingTransport struct{}
+
+func (failingTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, errors.New("connection reset")
+}
+
+// The *url.Error net/http itself returns, which quotes the URL with %q, logs
+// with no query value, quote or no quote.
+func TestSlogHooksRedactAQuotedURLFromNetHTTP(t *testing.T) {
+	for name, requestURL := range map[string]string{
+		"double quote": `https://fizzy.example/999/boards.json?cursor="QUERY_SECRET"&page=x`,
+		"apostrophe":   `https://fizzy.example/999/boards.json?cursor='QUERY_SECRET'&page=x`,
+		"backslash":    `https://fizzy.example/999/boards.json?cursor=QUERY_SECRET\"x`,
+	} {
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, requestURL, nil)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		resp, err := (&http.Client{Transport: failingTransport{}}).Do(req)
+		if resp != nil {
+			resp.Body.Close()
+		}
+		var uerr *url.Error
+		if !errors.As(err, &uerr) || !strings.Contains(err.Error(), "QUERY_SECRET") {
+			t.Fatalf("%s: probe: net/http should return a *url.Error naming the query: %v", name, err)
+		}
+		if logged := requestEndLog(t, req.URL.String(), err); strings.Contains(logged, "QUERY_SECRET") {
+			t.Errorf("%s: net/http's *url.Error should log with no query value:\n%s", name, logged)
+		}
+	}
+}

@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -184,23 +185,26 @@ func debugURL(rawURL string, projected bool) string {
 // logError is err as the shipped loggers print it (SlogHooks, and the debug
 // lines of WithLogger), given the URL of the request it belongs to, or "" when
 // there is none, as at OnOperationEnd. It works on err's rendered text alone,
-// in two string passes: every http(s) URL in the text is reduced as logURL
-// reduces the url attribute, and then every spelling of the request's own
-// secrets (see requestSecrets) is replaced with [REDACTED] wherever it still
-// appears. What err wraps, joins or exposes through an As method is never
-// asked: both passes read only the text, so how an error is built changes
-// neither what they see nor whether they return. A URL the text spells with
-// no scheme is reached only by the second pass. err itself is left untouched
-// for other hooks.
+// in two string passes. The first carries the guarantee: every spelling of the
+// request's own secrets (see requestSecrets) is replaced with [REDACTED]
+// wherever it appears. The second is cosmetic: every http(s) URL left in the
+// text is reduced as logURL reduces the url attribute. Running the secret pass
+// first means nothing the URL pass does (projecting a URL a query carries,
+// stopping at a quote) can change the text a secret is matched against. What
+// err wraps, joins or exposes through an As method is never asked: both
+// passes read only the text, so how an error is built changes neither what
+// they see nor whether they return. err itself is left untouched for other
+// hooks.
 func logError(err error, requestURL string) error {
 	if err == nil {
 		return nil
 	}
 	rendered := err.Error()
-	msg := loggedURLPattern.ReplaceAllStringFunc(rendered, logURL)
+	msg := rendered
 	for _, secret := range requestSecrets(requestURL) {
 		msg = strings.ReplaceAll(msg, secret, redactedText)
 	}
+	msg = loggedURLPattern.ReplaceAllStringFunc(msg, logURL)
 	if msg == rendered {
 		return err
 	}
@@ -211,14 +215,15 @@ func logError(err error, requestURL string) error {
 // quote or an angle bracket, which net/http's *url.Error puts around it.
 var loggedURLPattern = regexp.MustCompile(`(?i)https?://[^\s"'<>]+`)
 
-// requestSecrets is every value of the request at rawURL that the SDK sends
-// in its URL and the shipped loggers must not print, longest first, so a value
-// that another one extends is never left half-replaced: the value of each path
-// parameter named as a token (a device token, an email address token) in a
-// route of the generated route table the path matches, escaped as sent and
-// unescaped; the query and the fragment, as sent and unescaped, since a page
-// continuation's may carry a token; and the URL's password. rawURL is the
-// request's own URL, which the SDK built, so the values are known exactly.
+// requestSecrets is every spelling, in an error's text, of every value of the
+// request at rawURL that the SDK sends in its URL and the shipped loggers must
+// not print, longest first, so a spelling that another one extends is never
+// left half-replaced. The values: each path parameter named as a token (a
+// device token, an email address token) in a route of the generated route
+// table the path matches; the query whole, and each of its values; the
+// fragment; and the URL's password. rawURL is the request's own URL, which the
+// SDK built, so the values are known exactly; see secretSpellings for how each
+// may be spelled.
 func requestSecrets(rawURL string) []string {
 	if rawURL == "" {
 		return nil
@@ -227,27 +232,27 @@ func requestSecrets(rawURL string) []string {
 	if err != nil {
 		return nil
 	}
-	values := map[string]struct{}{}
-	add := func(escaped string, unescape func(string) (string, error)) {
-		if escaped == "" {
-			return
-		}
-		values[escaped] = struct{}{}
-		if plain, err := unescape(escaped); err == nil && plain != "" {
-			values[plain] = struct{}{}
+	values := secretPathSegments(u.EscapedPath())
+	values = append(values, u.RawQuery, u.EscapedFragment())
+	for _, pair := range strings.FieldsFunc(u.RawQuery, func(r rune) bool { return r == '&' || r == ';' }) {
+		if _, value, ok := strings.Cut(pair, "="); ok {
+			values = append(values, value)
 		}
 	}
-	for _, segment := range secretPathSegments(u.EscapedPath()) {
-		add(segment, url.PathUnescape)
+	if password, ok := u.User.Password(); ok {
+		values = append(values, password)
 	}
-	add(u.RawQuery, url.QueryUnescape)
-	add(u.EscapedFragment(), url.PathUnescape)
-	if password, ok := u.User.Password(); ok && password != "" {
-		values[password] = struct{}{}
+	spellings := map[string]struct{}{}
+	for _, value := range values {
+		for _, spelling := range secretSpellings(value) {
+			if spelling != "" {
+				spellings[spelling] = struct{}{}
+			}
+		}
 	}
-	secrets := make([]string, 0, len(values))
-	for value := range values {
-		secrets = append(secrets, value)
+	secrets := make([]string, 0, len(spellings))
+	for spelling := range spellings {
+		secrets = append(secrets, spelling)
 	}
 	sort.Slice(secrets, func(i, j int) bool {
 		if len(secrets[i]) != len(secrets[j]) {
@@ -256,6 +261,29 @@ func requestSecrets(rawURL string) []string {
 		return secrets[i] < secrets[j]
 	})
 	return secrets
+}
+
+// secretSpellings is the finite set of ways Go's standard library spells
+// value in an error's text: as it is, path- and query-escaped (as inside
+// another URL's next=), path- and query-unescaped where that succeeds, and
+// each of those inside strconv.Quote's quotes (as *url.Error renders its URL
+// with %q), less the quotes themselves.
+func secretSpellings(value string) []string {
+	if value == "" {
+		return nil
+	}
+	forms := []string{value, url.PathEscape(value), url.QueryEscape(value)}
+	if plain, err := url.PathUnescape(value); err == nil {
+		forms = append(forms, plain)
+	}
+	if plain, err := url.QueryUnescape(value); err == nil {
+		forms = append(forms, plain)
+	}
+	for _, form := range forms[:len(forms):len(forms)] {
+		quoted := strconv.Quote(form)
+		forms = append(forms, quoted[1:len(quoted)-1])
+	}
+	return forms
 }
 
 // secretPathSegments is the segments of escapedPath, ".json" removed, that
