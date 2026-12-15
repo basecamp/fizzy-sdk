@@ -202,3 +202,42 @@ func TestSlogHooksProjectAnAsOnlyURLError(t *testing.T) {
 		}
 	}
 }
+
+// countingLeafError is the innermost error of a chain: it counts how often a walk
+// asks it for what it wraps, and stops the test once a walk has come back to
+// it more often than a linear walk could.
+type countingLeafError struct {
+	t      *testing.T
+	visits int
+}
+
+func (e *countingLeafError) Error() string { return "connection reset" }
+
+func (e *countingLeafError) Unwrap() error {
+	e.visits++
+	if e.visits > 4 {
+		e.t.Fatalf("the walk reached the innermost error %d times; each node should be visited once", e.visits)
+	}
+	return nil
+}
+
+// A chain of nested *url.Errors (a proxy's error wrapping another's, thirty
+// deep) is walked once, each node a single time, and every level's URL still
+// logs projected.
+func TestSlogHooksWalkNestedURLErrorsOnce(t *testing.T) {
+	leaf := &countingLeafError{t: t}
+	var err error = leaf
+	for i := range 30 {
+		err = &url.Error{Op: "Get", URL: fmt.Sprintf("https://fizzy.example/999/devices/fcm-TOKEN_%d", i), Err: err}
+	}
+	var out syncBuffer
+	hooks := NewSlogHooks(slog.New(slog.NewTextHandler(&out, nil)), WithLevel(slog.LevelInfo))
+	hooks.OnRequestEnd(context.Background(), RequestInfo{Method: "GET", URL: "https://fizzy.example/*/devices/*", Attempt: 1},
+		RequestResult{Error: err})
+	if leaf.visits != 1 {
+		t.Fatalf("the walk reached the innermost error %d times, want 1", leaf.visits)
+	}
+	if logged := out.String(); strings.Contains(logged, "TOKEN_") || strings.Count(logged, "/*/devices/*") < 30 {
+		t.Fatalf("every nested URL should log projected:\n%s", logged)
+	}
+}

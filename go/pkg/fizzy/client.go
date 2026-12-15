@@ -623,7 +623,9 @@ func (c *Client) doRequestURL(ctx context.Context, method, url string, body any)
 			delay = c.backoffDelay(attempt)
 		}
 
-		c.logger.Debug("retrying request", "attempt", attempt, "maxAttempts", maxAttempts, "delay", delay, "error", logError(lastErr))
+		if c.logger.Enabled(ctx, slog.LevelDebug) {
+			c.logger.Debug("retrying request", "attempt", attempt, "maxAttempts", maxAttempts, "delay", delay, "error", logError(lastErr))
+		}
 
 		info := RequestInfo{Method: method, URL: displayURL, Attempt: attempt}
 		c.hooks.OnRetry(ctx, info, attempt+1, lastErr)

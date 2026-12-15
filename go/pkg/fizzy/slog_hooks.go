@@ -206,29 +206,35 @@ func logError(err error) error {
 	return errors.New(msg)
 }
 
-// errorURLs adds to urls the URL of every *url.Error in err's tree: the one
-// errors.As finds at each error (through an As method too, and on down that
-// *url.Error's own Err), then each branch Unwrap() error or Unwrap() []error
-// names.
+// errorURLs adds to urls the URL of every *url.Error in err's tree, walking
+// the tree once, each node a single time: a *url.Error's URL is recorded and
+// its Unwrap followed like any other node's, through Unwrap() error or
+// Unwrap() []error. Only a node with no Unwrap is asked errors.As, for a
+// *url.Error it exposes through an As method alone, which is then walked in
+// turn.
 func errorURLs(err error, urls map[string]struct{}) map[string]struct{} {
-	var ue *url.Error
-	if errors.As(err, &ue) && ue != nil {
-		if ue.URL != "" {
+	pending := []error{err}
+	for len(pending) > 0 {
+		node := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		if ue, ok := node.(*url.Error); ok && ue != nil && ue.URL != "" {
 			urls[ue.URL] = struct{}{}
 		}
-		if ue.Err != nil && ue.Err != err {
-			errorURLs(ue.Err, urls)
-		}
-	}
-	switch e := err.(type) {
-	case interface{ Unwrap() error }:
-		if inner := e.Unwrap(); inner != nil {
-			errorURLs(inner, urls)
-		}
-	case interface{ Unwrap() []error }:
-		for _, inner := range e.Unwrap() {
-			if inner != nil {
-				errorURLs(inner, urls)
+		switch e := node.(type) {
+		case interface{ Unwrap() error }:
+			if inner := e.Unwrap(); inner != nil {
+				pending = append(pending, inner)
+			}
+		case interface{ Unwrap() []error }:
+			for _, inner := range e.Unwrap() {
+				if inner != nil {
+					pending = append(pending, inner)
+				}
+			}
+		default:
+			var ue *url.Error
+			if errors.As(node, &ue) && ue != nil {
+				pending = append(pending, ue)
 			}
 		}
 	}
