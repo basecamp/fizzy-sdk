@@ -39,21 +39,21 @@ struct CallerSeamTests {
         }
     }
 
-    static func refusedNamingOnlyTheOrigin(_ error: any Error) -> Bool {
+    static func refusedNamingNoneOfItsURL(_ error: any Error) -> Bool {
         let rendered = "\(error) \(String(reflecting: error))"
         guard case .usage(let message, _) = error as? FizzyError else { return false }
-        return message.contains("https://elsewhere.example")
+        return message == "Response from another origin refused"
             && !rendered.contains("path-marker") && !rendered.contains("query-marker")
     }
 
-    @Test("A custom transport's answer from another origin is refused, naming only the origin, not retried")
+    @Test("A custom transport's answer from another origin is refused, naming none of its URL, not retried")
     func customTransportAnswerFromAnotherOriginIsRefused() async throws {
         // A 503 a read would retry: the refusal comes first, so one send.
         let transport = SelfFollowing(status: 503)
         let client = FizzyClient(
             tokenProvider: StaticTokenProvider(Self.secret), userAgent: "test/1.0",
             config: FizzyConfig(baseURL: Self.base, enableRetry: true), transport: transport)
-        await #expect { _ = try await client.boards.list(accountId: "1") } throws: { Self.refusedNamingOnlyTheOrigin($0) }
+        await #expect { _ = try await client.boards.list(accountId: "1") } throws: { Self.refusedNamingNoneOfItsURL($0) }
         #expect(transport.sent == 1)
     }
 
@@ -63,7 +63,7 @@ struct CallerSeamTests {
         let client = try FizzyClient(
             executor: DefaultExecutor(tokenProvider: StaticTokenProvider(Self.secret), userAgent: "test/1.0", transport: transport),
             userAgent: "test/1.0", config: FizzyConfig(baseURL: Self.base))
-        await #expect { _ = try await client.boards.list(accountId: "1") } throws: { Self.refusedNamingOnlyTheOrigin($0) }
+        await #expect { _ = try await client.boards.list(accountId: "1") } throws: { Self.refusedNamingNoneOfItsURL($0) }
         #expect(transport.sent == 1)
     }
 
@@ -71,7 +71,7 @@ struct CallerSeamTests {
     func magicLinkFlowRefusesAnotherOriginsAnswer() async throws {
         let transport = SelfFollowing()
         let flow = MagicLinkFlow(baseURL: Self.base, userAgent: "test/1.0", transport: transport)
-        await #expect { _ = try await flow.start(emailAddress: "a@example.com") } throws: { Self.refusedNamingOnlyTheOrigin($0) }
+        await #expect { _ = try await flow.start(emailAddress: "a@example.com") } throws: { Self.refusedNamingNoneOfItsURL($0) }
         #expect(flow.pendingToken == nil)
     }
 

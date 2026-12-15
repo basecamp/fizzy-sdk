@@ -345,7 +345,7 @@ struct PageReadTests {
                 Issue.record("expected .usage, got \(error)")
                 return
             }
-            #expect(message == "Redirect off the Fizzy origin to https://evil.example.com refused")
+            #expect(message == "Response from another origin refused")
         }
         #expect(transport.requests.count == 1)
     }
@@ -379,7 +379,7 @@ struct PageReadTests {
             Issue.record("expected .api from both, got \(String(describing: pageError)) and \(String(describing: walkError))")
             return
         }
-        #expect(pageMessage == "Pagination Link header points to different origin: https://evil.example.com")
+        #expect(pageMessage == "Pagination Link header points to different origin")
         #expect(pageMessage == walkMessage)
     }
 

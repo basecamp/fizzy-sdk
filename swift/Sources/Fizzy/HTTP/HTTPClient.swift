@@ -996,12 +996,12 @@ package final class HTTPClient: Sendable {
     ///
     /// A transport that follows redirects itself (`URLSession.shared`'s
     /// `data(for:)`) hands back the last hop's answer instead, so a response
-    /// whose URL is on another origin than the request's is refused too, naming
-    /// only that origin. A response naming no URL, or none with a host, is taken
+    /// whose URL is on another origin than the request's is refused too,
+    /// naming no part of that URL (a core-size trade: no origin rendering). A response naming no URL, or none with a host, is taken
     /// as unredirected.
     private func refuseOffOriginRedirect(_ response: HTTPURLResponse, requestURL: URL) throws {
         if let final = response.url, final.host != nil, !isSameOrigin(final.absoluteString, requestURL.absoluteString) {
-            throw FizzyError.usage(message: "Redirect off the Fizzy origin to \(Self.origin(of: final)) refused", hint: nil)
+            throw FizzyError.usage(message: "Response from another origin refused", hint: nil)
         }
         guard Self.redirectStatuses.contains(response.statusCode),
               let location = response.value(forHTTPHeaderField: "Location"), !location.isEmpty else { return }
