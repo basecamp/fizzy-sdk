@@ -345,7 +345,7 @@ struct PageReadTests {
                 Issue.record("expected .usage, got \(error)")
                 return
             }
-            #expect(message.hasPrefix("Response from https://evil.example.com refused"))
+            #expect(message == "Redirect off the Fizzy origin to https://evil.example.com refused")
         }
         #expect(transport.requests.count == 1)
     }

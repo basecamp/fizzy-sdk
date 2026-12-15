@@ -917,11 +917,7 @@ package final class HTTPClient: Sendable {
     /// its answer is not stored for the app's later requests.
     ///
     /// Returns the lowercased names of the headers the strategy set or
-    /// changed: the credentials the ETag cache keys an entry by. A value it set
-    /// with CR, LF or NUL is refused before anything is sent, as `auth` with a
-    /// fixed message that never names the value (basecamp-sdk #1182). Darwin's
-    /// `URLRequest` drops a value with CR or LF rather than set it, so
-    /// `BearerAuth` and `CookieAuth` judge their token before setting it.
+    /// changed: the credentials the ETag cache keys an entry by.
     @discardableResult
     private func authenticate(_ request: inout URLRequest, skipAuth: Bool) async throws -> Set<String> {
         if skipAuth {
@@ -930,9 +926,8 @@ package final class HTTPClient: Sendable {
         }
         let before = Self.lowercasedHeaders(request)
         try await authStrategy.authenticate(&request)
-        let changed = Self.lowercasedHeaders(request).filter { before[$0.key] != $0.value }
-        try refuseUnsendableCredential(changed.values)
-        return Set(changed.keys)
+        let after = Self.lowercasedHeaders(request)
+        return Set(after.filter { before[$0.key] != $0.value }.keys)
     }
 
     private static func lowercasedHeaders(_ request: URLRequest) -> [String: String] {
@@ -1006,9 +1001,7 @@ package final class HTTPClient: Sendable {
     /// as unredirected.
     private func refuseOffOriginRedirect(_ response: HTTPURLResponse, requestURL: URL) throws {
         if let final = response.url, final.host != nil, !isSameOrigin(final.absoluteString, requestURL.absoluteString) {
-            throw FizzyError.usage(
-                message: "Response from \(Self.origin(of: final)) refused: the transport followed a redirect off the request's origin",
-                hint: "A custom Transport must hand a redirect back unfollowed")
+            throw FizzyError.usage(message: "Redirect off the Fizzy origin to \(Self.origin(of: final)) refused", hint: nil)
         }
         guard Self.redirectStatuses.contains(response.statusCode),
               let location = response.value(forHTTPHeaderField: "Location"), !location.isEmpty else { return }

@@ -15,14 +15,13 @@ import FoundationNetworking
 /// )
 /// ```
 public struct CookieAuth: AuthStrategy {
-    /// [REDACTED] wherever the strategy is rendered, whatever provider it is.
-    private let tokenProvider: Redacted<any TokenProvider>
+    private let tokenProvider: any TokenProvider
 
     /// Creates a CookieAuth strategy with a static session token.
     ///
     /// - Parameter sessionToken: The session token value.
     public init(sessionToken: String) {
-        self.tokenProvider = Redacted(value: StaticTokenProvider(sessionToken))
+        self.tokenProvider = StaticTokenProvider(sessionToken)
     }
 
     /// Creates a CookieAuth strategy with a custom token provider.
@@ -31,12 +30,11 @@ public struct CookieAuth: AuthStrategy {
     ///
     /// - Parameter tokenProvider: A provider that returns session tokens.
     public init(tokenProvider: any TokenProvider) {
-        self.tokenProvider = Redacted(value: tokenProvider)
+        self.tokenProvider = tokenProvider
     }
 
     public func authenticate(_ request: inout URLRequest) async throws {
-        let token = try await tokenProvider.value.accessToken()
-        try refuseUnsendableCredential([token])
+        let token = try await tokenProvider.accessToken()
         request.setValue("session_token=\(token)", forHTTPHeaderField: "Cookie")
     }
 }

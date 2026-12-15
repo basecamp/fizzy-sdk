@@ -141,17 +141,12 @@ prints as `[REDACTED]` in `print`, string interpolation,
 dictionaries too. The member keeps its value: reading it, encoding it and
 comparing it are unchanged, and an empty or absent value prints as itself.
 
-The SDK's credential holders print the same way: `StaticTokenProvider`'s
-token, the token provider of a `BearerAuth` or `CookieAuth` (whatever
-provider it is), and a `MagicLinkFlow`'s pending token all print as
-`[REDACTED]`, as does a `FizzyClient` built over them. `accessToken()` and
+The SDK's credential holders never print their secret either. A
+`MagicLinkFlow`'s pending token prints as `[REDACTED]`. `StaticTokenProvider`
+keeps its token in a closure, which prints as `(Function)`, so a `BearerAuth`
+or `CookieAuth` over it, and a `FizzyClient` built over them, print no token.
+A token provider of your own prints as you write it. `accessToken()` and
 `pendingToken` still answer the value.
-
-A `BearerAuth` or `CookieAuth` token containing CR, LF or NUL stops the call
-before anything is sent, with `FizzyError.auth` and a fixed message that
-never names the value; so does such a value any other auth strategy sets,
-where `URLRequest` keeps it (Darwin's drops a value with CR or LF, so the
-request goes without it).
 
 A `FizzyError.validation` prints its 422 body as its size
 (`<64 bytes withheld>`), since a rejected write can echo a bearer value back;
