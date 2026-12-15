@@ -114,7 +114,11 @@ public struct URLSessionTransport: Transport, Sendable {
         configuration.urlCredentialStorage = nil
         configuration.urlCache = nil
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        #if canImport(FoundationNetworking)
+        return URLSession(configuration: configuration, delegate: TaskRouter(), delegateQueue: nil)
+        #else
         return URLSession(configuration: configuration)
+        #endif
     }()
 
     public func data(for request: URLRequest) async throws -> (Data, URLResponse) {
@@ -131,13 +135,6 @@ public struct URLSessionTransport: Transport, Sendable {
     /// from the URL so signs each hop's own URL. A hop `configure` moves off its
     /// origin or method is not followed, and its `usage` error is thrown.
     public func data(for request: URLRequest, requestOptions: RequestOptions) async throws -> (Data, URLResponse) {
-        let delegate = SameOriginRedirectDelegate(requestOptions: requestOptions)
-        let result = try await load(request, delegate: delegate)
-        if let refusal = delegate.refusal { throw refusal }
-        return result
-    }
-
-    private func load(_ request: URLRequest, delegate: SameOriginRedirectDelegate) async throws -> (Data, URLResponse) {
         // A task-level delegate refuses a redirect that leaves the request's origin, or
         // carries userinfo, so the redirect response comes back as the answer and
         // HTTPClient refuses it; it hands back a write's same-origin redirect the same
@@ -145,64 +142,80 @@ public struct URLSessionTransport: Transport, Sendable {
         // Authorization: a Cookie, or any header an AuthStrategy set, went with it. A
         // task delegate shadows the session delegate only for the callbacks it
         // implements, so the caller's own still handles auth challenges and pinning.
-        #if canImport(FoundationNetworking)
-        // swift-corelibs-foundation's `data(for:delegate:)` keeps the delegate only for
-        // body and progress callbacks: a redirect consults `task.delegate`, which that
-        // call never sets. So the task is built here and its delegate set before resume,
-        // which corelibs does honour, forwarding what the delegate doesn't implement to
-        // the session's delegate as Darwin does. RedirectTests exercises it on Linux,
-        // but CI runs Swift on macOS only, so a Linux regression shows only when run there.
-        let pending = PendingTask()
-        return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                let task = session.dataTask(with: request) { data, response, error in
-                    if let error {
-                        continuation.resume(throwing: error)
-                    } else if let response {
-                        continuation.resume(returning: (data ?? Data(), response))
-                    } else {
-                        continuation.resume(throwing: URLError(.badServerResponse))
-                    }
+        // It also reads the body as it arrives, stopping at `ResponseLimits`, and
+        // bounds an API request's attempt as a whole (`BoundedLoad`).
+        // A caller cancelled already sends nothing.
+        try Task.checkCancellation()
+        let load = BoundedLoad(requestOptions: requestOptions)
+        // One answer or one error. The stream ends when the caller's task is
+        // cancelled, which cancels the load (`onTermination`).
+        let answers = AsyncThrowingStream<(Data, URLResponse), any Error> { continuation in
+            #if canImport(FoundationNetworking)
+            // swift-corelibs-foundation routes a task's answer and body to its
+            // session's delegate, whatever the task's, and consults `task.delegate`
+            // only for a redirect. The SDK's own session has a delegate that hands
+            // each task's callbacks to its load, so the read stops at the limit
+            // there too. A session of the app's has none of ours: its task
+            // buffers the whole body, which HTTPClient then holds to the limits.
+            let router = session.delegate as? TaskRouter
+            let task = router == nil
+                ? session.dataTask(with: request) { data, response, error in
+                    load.ended(response.map { (data ?? Data(), $0) }, error)
                 }
-                task.delegate = delegate
-                pending.resume(task)
-            }
-        } onCancel: {
-            pending.cancel()
+                : session.dataTask(with: request)
+            router?.route(task, to: load)
+            #else
+            let task = session.dataTask(with: request)
+            #endif
+            task.delegate = load
+            load.begin(task, continuation, deadline: (request as NSURLRequest).timeoutInterval)
+            continuation.onTermination = { _ in load.ended(nil, URLError(.cancelled), cancelling: true) }
+            task.resume()
         }
-        #else
-        return try await session.data(for: request, delegate: delegate)
-        #endif
+        for try await answer in answers {
+            if let refusal = load.refusal { throw refusal }
+            return answer
+        }
+        throw URLError(.cancelled)
     }
 }
 
 #if canImport(FoundationNetworking)
-/// The data task `URLSessionTransport` started, so a cancelled Swift task cancels it,
-/// whichever of the two comes first.
-private final class PendingTask: @unchecked Sendable {
+/// The SDK's own session's delegate on corelibs, which hands each task's answer,
+/// body and end to the `BoundedLoad` reading it (see `URLSessionTransport`).
+final class TaskRouter: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     private let lock = NSLock()
-    private var task: URLSessionDataTask?
-    private var cancelled = false
+    // Guarded by `lock`.
+    private var loads: [Int: BoundedLoad] = [:]
 
-    func resume(_ task: URLSessionDataTask) {
-        let cancelled = lock.withLock {
-            self.task = task
-            return self.cancelled
-        }
-        task.resume()
-        if cancelled { task.cancel() }
+    func route(_ task: URLSessionTask, to load: BoundedLoad) {
+        lock.withLock { loads[task.taskIdentifier] = load }
     }
 
-    func cancel() {
-        let task = lock.withLock {
-            cancelled = true
-            return self.task
-        }
-        task?.cancel()
+    private func load(_ task: URLSessionTask, ending: Bool = false) -> BoundedLoad? {
+        lock.withLock { ending ? loads.removeValue(forKey: task.taskIdentifier) : loads[task.taskIdentifier] }
+    }
+
+    func urlSession(
+        _ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+        completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void
+    ) {
+        guard let load = load(dataTask) else { return completionHandler(.allow) }
+        load.urlSession(session, dataTask: dataTask, didReceive: response, completionHandler: completionHandler)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        load(dataTask)?.urlSession(session, dataTask: dataTask, didReceive: data)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
+        load(task, ending: true)?.urlSession(session, task: task, didCompleteWithError: error)
     }
 }
 #endif
 
+/// One API request's task: its redirects, its body and its deadline.
+///
 /// Follows a redirect only while it stays on the origin of the task's first request
 /// and carries no userinfo, and only for a GET or HEAD, applying the call's request
 /// options to each hop it follows. A redirect of any other method is handed back
@@ -210,16 +223,39 @@ private final class PendingTask: @unchecked Sendable {
 /// 308 would resend the write to a resource the caller never named, and a 301, 302
 /// or 303 would turn it into a GET whose answer reads as the write's. The client
 /// then maps the 3xx as any status: `api_error` with its status and request id.
-private final class SameOriginRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+///
+/// Reads the body as it arrives, only to `ResponseLimits`: a success body declared
+/// or grown past its limit ends the task and fails as `ResponseLimits/tooLarge(_:)`;
+/// an error body is read to its limit and what was read is the answer, which
+/// `ResponseLimits/bounded(_:)` cuts to the limit. On corelibs
+/// the body reaches it through the session's delegate queue, which puts no
+/// backpressure on the socket: on a link faster than that queue, more is read
+/// (and dropped) before the task's cancel lands.
+///
+/// For a request the SDK sends (one carrying a redirect base), ends the attempt
+/// at the request's `timeoutInterval` as a whole, as `URLError(.timedOut)`:
+/// URLSession's own timer is only an idle one. An upload's storage PUT carries
+/// no redirect base, so a large upload is never cut off by it.
+///
+/// Answers the load's stream once: on completion, at a limit, at the deadline or
+/// on the caller's cancellation, whichever is first.
+final class BoundedLoad: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     private let requestOptions: RequestOptions
     private let lock = NSLock()
-    // Guarded by `lock`: the callback runs on the session's delegate queue.
+    // Guarded by `lock`: the callbacks run on the session's delegate queue.
     private var storedRefusal: (any Error)?
     // Guarded by `lock`: the SDK's request the next hop is rebuilt from,
     // advanced on each hop followed, so every hop of a chain starts from the
     // SDK's request, never from what the caller's headers or `configure` made
     // of the hop before.
     private var base: RequestOptions.RedirectBase?
+    // Guarded by `lock`: the attempt, until it ends.
+    private var continuation: AsyncThrowingStream<(Data, URLResponse), any Error>.Continuation?
+    private var task: URLSessionTask?
+    private var deadline: Task<Void, Never>?
+    private var done = false
+    private var response: URLResponse?
+    private var body = Data()
 
     init(requestOptions: RequestOptions) {
         self.requestOptions = requestOptions
@@ -228,6 +264,44 @@ private final class SameOriginRedirectDelegate: NSObject, URLSessionTaskDelegate
 
     /// Why a hop was not followed, when `configure` refused it.
     var refusal: (any Error)? { lock.withLock { storedRefusal } }
+
+    /// Holds the task and the stream it answers on, and arms the deadline.
+    func begin(
+        _ task: URLSessionTask, _ continuation: AsyncThrowingStream<(Data, URLResponse), any Error>.Continuation,
+        deadline seconds: TimeInterval
+    ) {
+        lock.withLock {
+            self.task = task
+            self.continuation = continuation
+            // Only a request the SDK sends carries a redirect base.
+            guard requestOptions.redirectBase != nil, seconds > 0, seconds.isFinite else { return }
+            deadline = Task {
+                guard (try? await Task.sleep(nanoseconds: HTTPClient.sleepNanoseconds(seconds))) != nil else { return }
+                ended(nil, URLError(.timedOut), cancelling: true)
+            }
+        }
+    }
+
+    /// Ends the attempt with `answer`, or else `error`, once: a later end is
+    /// dropped. Cancels the task when asked.
+    func ended(_ answer: (Data, URLResponse)?, _ error: (any Error)?, cancelling: Bool = false) {
+        lock.lock()
+        let task = cancelling ? self.task : nil
+        let continuation = done ? nil : self.continuation
+        let deadline = self.deadline
+        done = true
+        self.continuation = nil
+        self.deadline = nil
+        lock.unlock()
+        deadline?.cancel()
+        if let answer, error == nil {
+            continuation?.yield(answer)
+            continuation?.finish()
+        } else {
+            continuation?.finish(throwing: error ?? FizzyError.network(message: "Invalid response type", cause: nil))
+        }
+        task?.cancel()
+    }
 
     func urlSession(
         _ session: URLSession,
@@ -272,5 +346,49 @@ private final class SameOriginRedirectDelegate: NSObject, URLSessionTaskDelegate
         }
         if hop != nil { requestOptions.redirectWitness?.markFollowed() }
         completionHandler(hop)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void
+    ) {
+        lock.withLock { self.response = response }
+        // Refused on the declared length alone, before the body is read. An
+        // error body is read to its limit whatever it declares.
+        if let http = response as? HTTPURLResponse, http.statusCode < 400,
+           http.expectedContentLength > Int64(ResponseLimits.success) {
+            ended(nil, ResponseLimits.tooLarge(http), cancelling: true)
+            return completionHandler(.cancel)
+        }
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        lock.lock()
+        let http = done ? nil : (response ?? dataTask.response) as? HTTPURLResponse
+        if http != nil { body.append(contentsOf: data) }
+        let kept = body
+        lock.unlock()
+        guard let http else { return }
+        // Past the limit the read stops: an error answer stands with what
+        // was read, which HTTPClient cuts to the limit; a success answer is
+        // refused.
+        let limit = ResponseLimits.limit(http.statusCode)
+        if limit == ResponseLimits.error, kept.count >= limit {
+            ended((kept, http), nil, cancelling: true)
+        } else if kept.count > limit {
+            ended(nil, ResponseLimits.tooLarge(http), cancelling: true)
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
+        // corelibs hands back a redirect it was told not to follow with no
+        // answer callback: the task holds it.
+        lock.lock()
+        let answer = (response ?? task.response).map { (body, $0) }
+        lock.unlock()
+        ended(answer, error)
     }
 }

@@ -147,6 +147,28 @@ A `FizzyError.validation` prints its 422 body as its size
 logs no bearer value. A value you copy into a type of your own is yours to
 render.
 
+## Limits on an answer
+
+`FizzyConfig.timeoutInterval` (30 seconds) bounds each attempt of an API
+request as a whole, as the other SDKs' request timeout does, not only the
+time between two bytes: past it the attempt fails as a retryable
+`FizzyError.network` whose cause is `URLError(.timedOut)`
+(`ExecutorError.timedOut` from `DefaultExecutor`). An upload's storage PUT has
+bounds of its own (see Uploads).
+
+A success body past 50 MB is refused as a `FizzyError.api` carrying the
+answer's status, not retried, and an error body is read to its first 1 MB,
+which is what its mapping sees. `URLSessionTransport` stops reading at those
+limits, refusing a success body on its declared `Content-Length`; on Linux it
+does so on the SDK's own session, while a session of yours buffers the whole
+body first. A `Transport` of your own is held to the same limits on what it
+returns.
+
+A 429 or 503 whose `Retry-After` is at most 60 seconds is waited out before a
+resend, in place of the backoff; a longer one is not waited out, and the
+answer comes back at once as its error, the wait in its hint (`retryAfterSeconds`
+too, on a 429).
+
 ## Request options
 
 Every generated operation, page sibling (`listPage` and friends) and

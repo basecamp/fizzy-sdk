@@ -20,7 +20,10 @@ public struct FizzyConfig: Sendable {
     /// Maximum number of pages to follow during pagination (safety cap).
     public let maxPages: Int
 
-    /// Request timeout interval in seconds.
+    /// Request timeout interval in seconds: each attempt of an API request
+    /// as a whole, from send to the last byte of its answer, as well as
+    /// URLSession's idle timer. Not an upload's storage PUT, which has bounds
+    /// of its own.
     public let timeoutInterval: TimeInterval
 
     /// Allow HTTP (non-TLS) connections. Required for self-hosted instances
@@ -68,7 +71,7 @@ public struct FizzyConfig: Sendable {
     ///   - enableRetry: Enable automatic retry on 429/503 (default: `true`)
     ///   - enableCache: Enable ETag-based caching (default: `false`)
     ///   - maxPages: Maximum pages to follow (default: `10_000`)
-    ///   - timeoutInterval: Request timeout in seconds (default: `30`)
+    ///   - timeoutInterval: Request timeout in seconds, each attempt as a whole (default: `30`)
     ///   - allowInsecure: Allow HTTP connections for self-hosted instances (default: `false`)
     ///   - developmentHTTPHosts: Bare hosts that may use plain HTTP, for a
     ///     development or self-hosted server (default: none). An entry that is
