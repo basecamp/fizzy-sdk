@@ -163,7 +163,7 @@ class FizzyClientBuilder {
         if (!permitsCleartext(baseUrl, config.normalizedDevelopmentHttpHosts)) {
             val parsed = Url(baseUrl)
             require(parsed.protocol == URLProtocol.HTTPS) {
-                "Base URL must use HTTPS: $baseUrl"
+                "Base URL must use HTTPS: ${displayOrigin(baseUrl)}"
             }
         }
 
@@ -205,23 +205,26 @@ internal fun isLocalhost(url: String): Boolean {
  * localhost host must name that host in its text. Ported from the generated
  * SDKs' `Security.requireValidBaseUrl` (basecamp/sdk seed).
  *
- * @throws IllegalArgumentException as every other builder configuration failure does.
+ * @throws IllegalArgumentException as every other builder configuration failure
+ *   does. Its message never quotes the URL, which can carry a password or a
+ *   signed query.
  */
 internal fun requireBaseUrlHost(baseUrl: String) {
     val authority = baseUrl.substringAfter("://", "").let { rest ->
         rest.substring(0, rest.indexOfAny(charArrayOf('/', '?', '#')).let { if (it < 0) rest.length else it })
     }
     require(authority.none { it.isWhitespace() || it.isISOControl() }) {
-        "Base URL must not contain whitespace or control characters in its host: $baseUrl"
+        "Base URL must not contain whitespace or control characters in its host"
     }
     val parsedHost = try {
         Url(baseUrl).host.lowercase()
     } catch (_: Exception) {
-        null
+        // Never chained: the parser's error quotes the whole URL.
+        throw IllegalArgumentException("Base URL could not be parsed")
     }
     val localHosts = setOf("localhost", "127.0.0.1", "::1", "[::1]")
     require(parsedHost !in localHosts || rawHost(baseUrl).lowercase() in localHosts) {
-        "Base URL must name its host: $baseUrl"
+        "Base URL must name its host"
     }
 }
 

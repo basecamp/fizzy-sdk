@@ -97,6 +97,22 @@ class BaseUrlHostTest {
         assertBuilderRefuses(blankHosts, "Base URL must not contain whitespace or control characters")
 
     @Test
+    fun aRefusalNeverQuotesTheUrlsPasswordOrQuery() {
+        for ((url, reason) in listOf(
+            "https://user:PASS-MARK@ /?sig=QUERY-MARK" to "Base URL must not contain whitespace",
+            "https://user:PASS-MARK@/?sig=QUERY-MARK" to "Base URL must name its host",
+            "https://user:PASS-MARK@app.fizzy.do:port/?sig=QUERY-MARK" to "Base URL could not be parsed",
+            "http://user:PASS-MARK@evil.example.com/?sig=QUERY-MARK" to "Base URL must use HTTPS: http://evil.example.com",
+        )) {
+            val e = assertFailsWith<IllegalArgumentException>(reason) {
+                build(url, MockEngine { respond("[]", HttpStatusCode.OK, json) })
+            }
+            assertTrue(e.message!!.startsWith(reason), "$reason: ${e.message}")
+            assertTrue("MARK" !in e.stackTraceToString(), "$reason: ${e.stackTraceToString()}")
+        }
+    }
+
+    @Test
     fun namedHostsStillBuild() = runTest {
         for (url in listOf(
             "https://app.fizzy.do",
