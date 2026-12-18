@@ -496,7 +496,8 @@ class FizzyRequestOptionsTest < Minitest::Test
 
   # The origin is still checked against the URL the SDK asked for: a transport
   # middleware that moved the request to another origin cannot carry the walk
-  # there with a relative Link.
+  # there with a relative Link. Its answer is refused before any Link is read,
+  # since it came from another origin than the request's.
   class MirrorMiddleware < Faraday::Middleware
     def on_request(env)
       env.url = URI("https://mirror.example/1/boards.json")
@@ -512,10 +513,10 @@ class FizzyRequestOptionsTest < Minitest::Test
     stub_request(:get, "https://mirror.example/1/boards.json")
       .to_return(status: 200, body: [ BOARD ].to_json, headers: JSON_HEADERS.merge("Link" => '<boards.json?page=2>; rel="next"'))
 
-    error = assert_raises(Fizzy::APIError) { http.paginate("/1/boards.json").to_a }
+    error = assert_raises(Fizzy::UsageError) { http.paginate("/1/boards.json").to_a }
 
-    assert_match(/\ACross-origin pagination link rejected/, error.message)
-    assert_raises(Fizzy::APIError) { http.read_page("/1/boards.json") }
+    assert_match(%r{\AResponse from https://mirror\.example refused}, error.message)
+    assert_raises(Fizzy::UsageError) { http.read_page("/1/boards.json") }
     assert_not_requested(:get, "https://mirror.example/1/boards.json?page=2")
   end
 end

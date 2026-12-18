@@ -221,7 +221,7 @@ class MagicLinkFlow(
      * @param requestOptions Per-call options for the CompleteSignup call this makes.
      */
     suspend fun completeSignup(sessionToken: String, fullName: String, requestOptions: RequestOptions = RequestOptions.Default) {
-        val signedIn = client("session_token=$sessionToken", CookieAuth(sessionToken))
+        val signedIn = client(cookie(SESSION_COOKIE, sessionToken), CookieAuth(sessionToken))
         try {
             signedIn.forAccount(ROOT).sessions.completeSignup(CompleteSignupBody(fullName = fullName), requestOptions)
         } finally {
@@ -236,6 +236,7 @@ class MagicLinkFlow(
 
     internal companion object {
         const val PENDING_COOKIE = "pending_authentication_token"
+        const val SESSION_COOKIE = "session_token"
 
         /**
          * Sessions are root-scoped: the generated operations ignore the account, so any id
@@ -243,7 +244,11 @@ class MagicLinkFlow(
          */
         const val ROOT = "0"
 
-        /** A cookie pair whose value is percent-encoded, so no character of a token can end it. */
+        /**
+         * A cookie pair whose value is percent-encoded, so no character of a token can end it:
+         * everything but ASCII letters, digits and `-._~`, as UTF-8 bytes, the set Rust's
+         * `cookie_header` escapes.
+         */
         fun cookie(name: String, value: String): String = "$name=${value.encodeURLParameter()}"
     }
 }

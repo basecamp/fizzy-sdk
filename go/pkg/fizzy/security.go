@@ -30,9 +30,17 @@ func limitedReadAll(r io.Reader, maxBytes int64) ([]byte, error) {
 		return nil, err
 	}
 	if int64(len(data)) > maxBytes {
-		return nil, fmt.Errorf("response body exceeds %d byte limit", maxBytes)
+		return nil, &bodyTooLargeError{limit: maxBytes}
 	}
 	return data, nil
+}
+
+// bodyTooLargeError is limitedReadAll's refusal of a body over its limit: a
+// type of its own so the shipped loggers can name the failure without its text.
+type bodyTooLargeError struct{ limit int64 }
+
+func (e *bodyTooLargeError) Error() string {
+	return fmt.Sprintf("response body exceeds %d byte limit", e.limit)
 }
 
 // truncateString truncates s to maxLen bytes, appending "..." if truncated.

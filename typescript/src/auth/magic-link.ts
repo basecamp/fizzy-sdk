@@ -29,6 +29,7 @@ import { createFizzyClient, type FizzyClient, type FizzyClientOptions } from "..
 import { FizzyError } from "../errors.js";
 import { assertCredentialBaseUrl, normalizeDevelopmentHttpHosts } from "../security.js";
 import { CookieAuth } from "./cookie-auth.js";
+import { INSPECT, redactedMember, redactedRendering, withRedactedInspect } from "../redaction.js";
 import type { RequestOptions } from "../request-options.js";
 import type { ExecutorRequest, RequestExecutor } from "../executor.js";
 
@@ -99,7 +100,7 @@ const noCredentials: AuthStrategy = { authenticate: async () => {} };
  */
 export class MagicLinkFlow {
   private readonly options: MagicLinkFlowOptions;
-  private pending: string | undefined;
+  #pending: string | undefined;
 
   /**
    * Checks the options here, not at the first step: a malformed development host, or an http
@@ -121,13 +122,26 @@ export class MagicLinkFlow {
    */
   static resume(pendingToken: string, options?: MagicLinkFlowOptions): MagicLinkFlow {
     const flow = new MagicLinkFlow(options);
-    flow.pending = pendingToken;
+    flow.#pending = pendingToken;
     return flow;
   }
 
   /** The token the pending sign-in waits on, for a caller that finishes the flow elsewhere. */
   get pendingToken(): string | undefined {
-    return this.pending;
+    return this.#pending;
+  }
+
+  /** The flow as its pending token alone, `[REDACTED]` when one is held (redaction.ts). */
+  toString(): string {
+    return redactedRendering("MagicLinkFlow", this.toJSON());
+  }
+
+  toJSON(): { pending: string | undefined } {
+    return { pending: redactedMember(this.#pending) };
+  }
+
+  [INSPECT](): string {
+    return this.toString();
   }
 
   /**
@@ -140,8 +154,11 @@ export class MagicLinkFlow {
     if (typeof token !== "string" || token === "") {
       throw new FizzyError("api_error", "No pending authentication token in the session response");
     }
-    this.pending = token;
-    return { pendingAuthenticationToken: token };
+    this.#pending = token;
+    // util.inspect (console.log) shows the token redacted; the field reads as it is.
+    return withRedactedInspect({ pendingAuthenticationToken: token }, "MagicLinkRequestResult", {
+      pendingAuthenticationToken: redactedMember(token),
+    });
   }
 
   /**
@@ -150,12 +167,12 @@ export class MagicLinkFlow {
    * {@link MagicLinkFlow.resume}, there is nothing to redeem against.
    */
   async redeem(code: string, requestOptions?: RequestOptions): Promise<MagicLinkRedeemResult> {
-    if (!this.pending) {
+    if (!this.#pending) {
       throw new FizzyError("usage", "No sign-in is pending", {
         hint: "Call createSession first, or resume with the pending token",
       });
     }
-    const pending = this.pending;
+    const pending = this.#pending;
     const pendingCookie = new CookieAuth(cookieHeader(PENDING_COOKIE, pending));
     const answer = await this.client(pendingCookie, cookieHeader(PENDING_COOKIE, pending)).sessions.redeemMagicLink({ code }, requestOptions);
     const sessionToken = answer?.session_token;
@@ -163,12 +180,15 @@ export class MagicLinkFlow {
       throw new FizzyError("api_error", "No session token in the magic link response");
     }
     // The sign-in redeemed is consumed; one a createSession started meanwhile is not.
-    if (this.pending === pending) this.pending = undefined;
-    return {
-      sessionToken,
-      requiresSignupCompletion: answer.requires_signup_completion === true,
-      auth: new CookieAuth(cookieHeader(SESSION_COOKIE, sessionToken)),
-    };
+    if (this.#pending === pending) this.#pending = undefined;
+    const requiresSignupCompletion = answer.requires_signup_completion === true;
+    const auth = new CookieAuth(cookieHeader(SESSION_COOKIE, sessionToken));
+    // util.inspect (console.log) shows the token redacted; the field reads as it is.
+    return withRedactedInspect({ sessionToken, requiresSignupCompletion, auth }, "MagicLinkRedeemResult", {
+      sessionToken: redactedMember(sessionToken),
+      requiresSignupCompletion,
+      auth,
+    });
   }
 
   /**

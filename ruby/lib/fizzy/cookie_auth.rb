@@ -23,5 +23,15 @@ module Fizzy
     def authenticate(headers)
       headers["Cookie"] = "#{@cookie_name}=#{@session_token}"
     end
+
+    # The session token as [REDACTED].
+    def inspect
+      "#<#{self.class.name} cookie_name=#{@cookie_name.inspect}, " \
+        "session_token=#{Security.redacted_inspect(@session_token)}>"
+    end
+
+    def pretty_print(pp)
+      pp.text(inspect)
+    end
   end
 end

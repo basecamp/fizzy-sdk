@@ -330,10 +330,9 @@ struct PageReadTests {
 
     @Test("A relative link on a response redirected off-origin is refused")
     func redirectedOffOrigin() async throws {
-        // URLSession follows redirects, so the answering URL can be on another
-        // origin than the request. The relative target resolves against it,
-        // but the origin check compares with the request's URL, so the
-        // off-origin next is refused rather than handed out as a continuation.
+        // A transport that follows redirects itself can answer from another
+        // origin than the request. That answer is refused before its Link is
+        // read, so the off-origin next is never handed out as a continuation.
         let transport = PageTransport { _, _ in
             ([boardJSON(1)], 200, ["Link": "<boards.json?page=2>; rel=\"next\""],
              URL(string: "https://evil.example.com/999/boards.json"))
@@ -342,11 +341,11 @@ struct PageReadTests {
             _ = try await makeClient(transport).boards.listPage(accountId: "999")
             Issue.record("an off-origin next must not become a continuation")
         } catch let error as FizzyError {
-            guard case .api(let message, _, _, _) = error else {
-                Issue.record("expected .api, got \(error)")
+            guard case .usage(let message, _) = error else {
+                Issue.record("expected .usage, got \(error)")
                 return
             }
-            #expect(message.hasPrefix("Pagination Link header points to different origin"))
+            #expect(message == "Response from another origin refused")
         }
         #expect(transport.requests.count == 1)
     }
@@ -380,7 +379,7 @@ struct PageReadTests {
             Issue.record("expected .api from both, got \(String(describing: pageError)) and \(String(describing: walkError))")
             return
         }
-        #expect(pageMessage.hasPrefix("Pagination Link header points to different origin"))
+        #expect(pageMessage == "Pagination Link header points to different origin")
         #expect(pageMessage == walkMessage)
     }
 

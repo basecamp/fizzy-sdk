@@ -40,6 +40,9 @@ module Fizzy
     #   API Faraday::Connection as it is built, after the SDK's middleware and
     #   adapter, to add middleware or replace the adapter. Each call's
     #   {RequestOptions} ride in +env.request.context[Fizzy::RequestOptions::CONTEXT_KEY]+.
+    #   A stack carrying redirect-following middleware (faraday-follow_redirects,
+    #   faraday_middleware's) is refused here with a {UsageError}, and a response
+    #   answered from another origin than the request's fails the call, unretried.
     # @param executor [#call, nil] the app's request executor ({Executor}): any
     #   object whose +call(request)+ takes a {ExecutorRequest} and returns an
     #   {ExecutorResponse}. Every API request then goes through it, once per

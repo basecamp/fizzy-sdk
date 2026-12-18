@@ -329,7 +329,7 @@ func (c *Client) validateExecutorOptions() {
 	}
 	var conflict string
 	switch {
-	case c.httpOpts.Transport != nil:
+	case c.transportSet:
 		conflict = "WithTransport"
 	case c.httpClientSet:
 		conflict = "WithHTTPClient"
@@ -420,7 +420,7 @@ func (c *Client) executeRequest(ctx context.Context, req *http.Request, body []b
 		c.hooks.OnRequestEnd(hookCtx, info, result)
 	}()
 
-	c.logger.Debug("executor request", "method", req.Method, "url", projectURL(displayURL, !isProjectedRequest(ctx)))
+	c.logger.Debug("executor request", "method", req.Method, "url", debugURL(displayURL, isProjectedRequest(ctx)))
 	resp, err := c.executor.Execute(hookCtx, er)
 	if err != nil {
 		if resp != nil && resp.Body != nil {

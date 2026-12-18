@@ -436,13 +436,15 @@ fn next_target(response: &Response) -> Option<Result<Url, Error>> {
 
 /// A next page off the origin it is checked against (another host, another port, or
 /// another scheme) is refused, whether a walk is about to follow it or a page read is about
-/// to hand it out.
+/// to hand it out. The refusal names the Link's origin only, as a refused redirect does:
+/// the server chooses the URL, and its path and query can carry anything.
 fn require_same_origin_next(next: &Url, origin: &Url) -> Result<(), Error> {
     if is_same_origin(next, origin) {
         Ok(())
     } else {
         Err(Error::usage(format!(
-            "pagination Link header points to a different origin: {next}"
+            "pagination Link header points to a different origin: {}",
+            next.origin().ascii_serialization()
         )))
     }
 }

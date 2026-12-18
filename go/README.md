@@ -45,7 +45,9 @@ TLS handshake and a proxy's `CONNECT` as one budget, under whatever dialer your 
 installed on `http.DefaultTransport`), and two minutes in which no byte of the file is
 taken, the storage service doesn't answer once the file is sent, or its answer delivers no
 byte. The storage transport is a clone of `http.DefaultTransport` as your process has it,
-less compression, so a tighter bound you set there (its dial and TLS timeouts, a
+less compression and any TLS client certificate (a certificate configured there for your
+own peers is never presented to the storage host; a `DialTLSContext` or `DialTLS` you
+installed there still makes the handshake, so a certificate it presents is yours to scope), so a tighter bound you set there (its dial and TLS timeouts, a
 `ResponseHeaderTimeout`) applies to the PUT too. A stall, or any of those bounds lapsing, is a retryable `CodeNetwork` error naming the phase (its cause a
 `net.Error` with `Timeout()` true), resent like any network error; `WithTimeout` bounds
 API requests, not this PUT. The URL is a credential until it expires (when is

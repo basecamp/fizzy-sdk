@@ -98,6 +98,19 @@ module Fizzy
       @configure = configure
     end
 
+    # With each credential header ({Security.redact_headers}: a caller's
+    # X-Csrf-Token, say) as [REDACTED]: an ExecutorRequest renders the options
+    # it carries beside the headers they were merged into.
+    def inspect
+      "#<#{self.class.name} values=#{values.inspect} headers=#{Security.redact_headers(headers).inspect} " \
+        "configure=#{configure.inspect}>"
+    end
+    alias_method :to_s, :inspect
+
+    def pretty_print(pp)
+      pp.text(inspect)
+    end
+
     # Whether these options change nothing about a request.
     # @return [Boolean]
     def empty?

@@ -438,15 +438,33 @@ const (
 // its pool settings included, never WithTransport's or WithHTTPClient's, since a caller's
 // transport may add a credential to every request it sends. It asks for no
 // compression, so the PUT carries no header the direct upload didn't name
-// beyond Content-Length and User-Agent. Every other field is left as the
-// process has it (its dialer, proxy, TLS settings and timers): the hop's
-// bounds are the watchdog's, through the request's context, not the
-// transport's.
+// beyond Content-Length and User-Agent, and it presents no TLS client
+// certificate. Every other field is left as the process has it (its dialer,
+// proxy, trusted roots and timers): the hop's bounds are the watchdog's,
+// through the request's context, not the transport's.
 var defaultStorageTransport = sync.OnceValue(newStorageTransport)
 
+// newStorageTransport clones http.DefaultTransport less any TLS client
+// certificate: a process that configured one there for its own peers would
+// otherwise present it to the storage host, a third party, and a client
+// certificate is a credential. The session cache goes too, since a resumed
+// session restores the identity an earlier handshake presented. The clone's
+// TLS config is its own, so the process default is left as it was.
+//
+// DialTLSContext and DialTLS stay, as basecamp-sdk's download hop 2 keeps
+// them: a process installs one to make every handshake its own way (a tunnel,
+// another TLS stack, roots kept in the dialer), and clearing it would hand the
+// storage hop to net/http's handshake, which that process may not reach the
+// host with. What such a dialer presents is out of the SDK's sight; scoping a
+// client certificate it presents is the process's own call.
 func newStorageTransport() http.RoundTripper {
 	t := http.DefaultTransport.(*http.Transport).Clone()
 	t.DisableCompression = true
+	if t.TLSClientConfig != nil {
+		t.TLSClientConfig.Certificates = nil
+		t.TLSClientConfig.GetClientCertificate = nil
+		t.TLSClientConfig.ClientSessionCache = nil
+	}
 	return t
 }
 

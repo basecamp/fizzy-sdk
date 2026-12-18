@@ -3,7 +3,8 @@ package com.basecamp.fizzy.generator
 import kotlinx.serialization.json.*
 
 /**
- * Generates Metadata.kt with per-operation retry configuration from behavior-model.json.
+ * Generates Metadata.kt with per-operation retry configuration from behavior-model.json,
+ * and the literal path segments of every route in openapi.json.
  */
 class MetadataEmitter {
 
@@ -45,7 +46,19 @@ class MetadataEmitter {
         }.sortedBy { it.operationId }
     }
 
-    fun generate(configs: List<OperationConfig>): String {
+    /**
+     * Every literal segment of every path in [openapi], `.json` removed: what a logger
+     * may print of a request path. A `{param}` segment is a value, never a literal.
+     */
+    fun routeLiterals(openapi: JsonObject): List<String> =
+        openapi["paths"]?.jsonObject?.keys.orEmpty()
+            .flatMap { it.split('/') }
+            .map { it.removeSuffix(".json") }
+            .filter { it.isNotEmpty() && '{' !in it && '}' !in it }
+            .distinct()
+            .sorted()
+
+    fun generate(configs: List<OperationConfig>, routeLiterals: List<String> = emptyList()): String {
         val sb = StringBuilder()
 
         sb.appendLine("package com.basecamp.fizzy.generated")
@@ -81,6 +94,16 @@ class MetadataEmitter {
             sb.appendLine("        \"${config.operationId}\" to OperationConfig(${config.idempotent}, $retryStr),")
         }
 
+        sb.appendLine("    )")
+        sb.appendLine()
+        sb.appendLine("    /**")
+        sb.appendLine("     * The literal segments of every route, `.json` removed. A shipped logger prints")
+        sb.appendLine("     * a path segment only when it is one of these.")
+        sb.appendLine("     */")
+        sb.appendLine("    internal val routeLiterals: Set<String> = setOf(")
+        for (literal in routeLiterals) {
+            sb.appendLine("        \"$literal\",")
+        }
         sb.appendLine("    )")
         sb.appendLine("}")
 

@@ -993,7 +993,16 @@ package final class HTTPClient: Sendable {
     /// and the transport follows only hops on the first request's origin. A
     /// redirect from loopback anywhere else, the configured API origin
     /// included, is refused.
+    ///
+    /// A transport that follows redirects itself (`URLSession.shared`'s
+    /// `data(for:)`) hands back the last hop's answer instead, so a response
+    /// whose URL is on another origin than the request's is refused too,
+    /// naming no part of that URL (a core-size trade: no origin rendering). A response naming no URL, or none with a host, is taken
+    /// as unredirected.
     private func refuseOffOriginRedirect(_ response: HTTPURLResponse, requestURL: URL) throws {
+        if let final = response.url, final.host != nil, !isSameOrigin(final.absoluteString, requestURL.absoluteString) {
+            throw FizzyError.usage(message: "Response from another origin refused", hint: nil)
+        }
         guard Self.redirectStatuses.contains(response.statusCode),
               let location = response.value(forHTTPHeaderField: "Location"), !location.isEmpty else { return }
         guard let target = URL(string: location, relativeTo: response.url ?? requestURL)?.absoluteURL else {

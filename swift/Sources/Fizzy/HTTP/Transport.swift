@@ -6,6 +6,12 @@ import FoundationNetworking
 /// Abstraction over URL loading for testability.
 ///
 /// Production code uses `URLSessionTransport`; tests use `MockTransport`.
+///
+/// A conformer hands a redirect back unfollowed, as the 3xx it is: the client
+/// refuses one off the API origin before anything is sent there. One that
+/// follows redirects itself (`URLSession.shared`'s `data(for:)`) has already
+/// sent the hop, with whatever its stack carries over; its answer from another
+/// origin than the request's is then refused as `FizzyError/usage(message:hint:)`.
 public protocol Transport: Sendable {
     /// Loads data for the given request.
     ///

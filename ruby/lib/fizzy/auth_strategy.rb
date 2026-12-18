@@ -34,5 +34,18 @@ module Fizzy
     def authenticate(headers)
       headers["Authorization"] = "Bearer #{@token_provider.access_token}"
     end
+
+    # The SDK's own StaticTokenProvider as it renders itself (its token
+    # [REDACTED]); a provider the app wrote by its class alone, since what it
+    # holds is the app's to render.
+    def inspect
+      provider = @token_provider.is_a?(StaticTokenProvider) ? @token_provider.inspect : \
+        "#<#{@token_provider.class.name || "TokenProvider"}>"
+      "#<#{self.class.name} token_provider=#{provider}>"
+    end
+
+    def pretty_print(pp)
+      pp.text(inspect)
+    end
   end
 end

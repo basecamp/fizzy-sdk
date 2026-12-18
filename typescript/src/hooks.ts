@@ -5,6 +5,8 @@
  * without modifying the core client logic.
  */
 
+import { PATH_TO_OPERATION } from "./generated/path-mapping.js";
+
 /**
  * Information about a high-level service operation.
  */
@@ -119,6 +121,53 @@ export function chainHooks(...hooks: FizzyHooks[]): FizzyHooks {
 }
 
 /**
+ * Every literal segment of every route the SDK knows (`boards`, `devices`,
+ * `access_tokens`, ...), each less a `.json` suffix, from the generated route
+ * table.
+ */
+const ROUTE_LITERALS: ReadonlySet<string> = new Set(
+  Object.keys(PATH_TO_OPERATION).flatMap((key) =>
+    key
+      .slice(key.indexOf(":") + 1)
+      .split("/")
+      .filter((segment) => segment !== "" && !segment.includes("{"))
+      .map((segment) => segment.replace(/\.json$/, "")),
+  ),
+);
+
+/**
+ * A request URL as the SDK's own hooks print it: the origin, and the path with
+ * every segment that isn't a route literal replaced by `*` (a `.json` suffix
+ * kept), never the query or fragment. A path segment can be an id, a device's
+ * push token or another value that acts as a credential, and a query can be
+ * signed; a route's literals are the SDK's own. A URL that doesn't parse
+ * prints as a placeholder.
+ *
+ * In `/999/devices/abc`, `999` and `abc` each print as `*`; in
+ * `/999/boards/x7.json`, `x7.json` prints as `*.json`.
+ */
+export function projectRequestUrl(url: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return "<unparsable URL>";
+  }
+  const origin = parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.origin : `${parsed.protocol}//*`;
+  const path = parsed.pathname
+    .split("/")
+    .map((segment) => {
+      if (segment === "") return segment;
+      const json = segment.endsWith(".json");
+      const bare = json ? segment.slice(0, -".json".length) : segment;
+      if (ROUTE_LITERALS.has(bare)) return segment;
+      return json ? "*.json" : "*";
+    })
+    .join("/");
+  return `${origin}${path}`;
+}
+
+/**
  * Options for console logging hooks.
  */
 export interface ConsoleHooksOptions {
@@ -130,7 +179,8 @@ export interface ConsoleHooksOptions {
 }
 
 /**
- * Creates hooks that log to the console.
+ * Creates hooks that log to the console. A request's URL is printed as
+ * {@link projectRequestUrl} renders it: origin and route literals only.
  */
 export function consoleHooks(options: ConsoleHooksOptions = {}): FizzyHooks {
   const {
@@ -169,7 +219,7 @@ export function consoleHooks(options: ConsoleHooksOptions = {}): FizzyHooks {
     onRequestStart: logRequests
       ? (info) => {
           const retry = info.attempt > 1 ? ` (attempt ${info.attempt})` : "";
-          logger.log(`[Fizzy] -> ${info.method} ${info.url}${retry}`);
+          logger.log(`[Fizzy] -> ${info.method} ${projectRequestUrl(info.url)}${retry}`);
         }
       : undefined,
 
@@ -178,14 +228,14 @@ export function consoleHooks(options: ConsoleHooksOptions = {}): FizzyHooks {
           if (result.durationMs < minDurationMs) return;
           const cache = result.fromCache ? " (cached)" : "";
           const status = result.error ? "error" : result.statusCode;
-          logger.log(`[Fizzy] <- ${info.method} ${info.url} ${status} (${result.durationMs}ms)${cache}`);
+          logger.log(`[Fizzy] <- ${info.method} ${projectRequestUrl(info.url)} ${status} (${result.durationMs}ms)${cache}`);
         }
       : undefined,
 
     onRetry: logRetries
       ? (info, attempt, error, delayMs) => {
           logger.warn(
-            `[Fizzy] Retrying ${info.method} ${info.url} (attempt ${attempt + 1}, waiting ${delayMs}ms): ${error.message}`
+            `[Fizzy] Retrying ${info.method} ${projectRequestUrl(info.url)} (attempt ${attempt + 1}, waiting ${delayMs}ms): ${error.message}`
           );
         }
       : undefined,

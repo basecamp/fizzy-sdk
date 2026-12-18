@@ -135,6 +135,14 @@ module Fizzy
       require_https!(url, label)
     end
 
+    # A credential as inspect and pretty_print render it: [REDACTED], or the
+    # value's own inspect when it is nil or empty, which hides nothing (as the
+    # generated types render a bearer member).
+    # @api private
+    def self.redacted_inspect(value)
+      value.nil? || value.to_s.empty? ? value.inspect : "[REDACTED]"
+    end
+
     # Headers that contain sensitive values and should be redacted.
     SENSITIVE_HEADERS = %w[
       authorization

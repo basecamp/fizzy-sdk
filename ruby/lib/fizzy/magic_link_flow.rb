@@ -76,6 +76,17 @@ module Fizzy
       @client = client_with(PendingCookieAuth.new(nil))
     end
 
+    # The flow as its pending token alone, [REDACTED] when one is held, as Go's
+    # renders it: the rest is a client, a lock and the app's hooks. Read without
+    # the lock, so a debugger stopped inside the flow can still render it.
+    def inspect
+      "#<#{self.class.name} pending=#{Security.redacted_inspect(@pending_token)}>"
+    end
+
+    def pretty_print(pp)
+      pp.text(inspect)
+    end
+
     # The pending authentication token of the sign-in under way, or nil before one starts.
     # @return [String, nil]
     def pending_token
@@ -159,6 +170,15 @@ module Fizzy
       def supports_upload_progress?
         Executor.supports_upload_progress?(@app)
       end
+
+      # The cookie as [REDACTED], the app's executor by its class.
+      def inspect
+        "#<#{self.class.name} app=#<#{@app.class.name}>, cookie=#{Security.redacted_inspect(@cookie)}>"
+      end
+
+      def pretty_print(pp)
+        pp.text(inspect)
+      end
     end
 
     # Sends one pending token, when given one, as the cookie Fizzy reads the pending sign-in
@@ -178,6 +198,15 @@ module Fizzy
       # The +Cookie+ header value carrying the pending token, or nil when there is none.
       def cookie
         MagicLinkFlow.cookie(PENDING_COOKIE, @token) unless @token.nil? || @token.empty?
+      end
+
+      # The token as [REDACTED].
+      def inspect
+        "#<#{self.class.name} token=#{Security.redacted_inspect(@token)}>"
+      end
+
+      def pretty_print(pp)
+        pp.text(inspect)
       end
     end
   end

@@ -59,10 +59,14 @@ func nextPageURL(answeredURL, originURL, linkHeader string) (string, error) {
 	}
 	next := resolveURL(answeredURL, raw)
 	if u, err := url.Parse(next); err != nil || !u.IsAbs() {
-		return "", fmt.Errorf("failed to resolve Link header URL %q against %q", raw, answeredURL)
+		// Neither URL is named: the server chose the Link, and the answered
+		// URL's query can be a continuation's.
+		return "", errors.New("failed to resolve the pagination Link header URL")
 	}
 	if !isSameOrigin(originURL, next) {
-		return "", fmt.Errorf("pagination Link header points to different origin: %s", next)
+		// The origin alone, as a refused redirect names its Location: the
+		// server chose the path and query, which can carry anything.
+		return "", fmt.Errorf("pagination Link header points to different origin: %s", describeOrigin(next))
 	}
 	return next, nil
 }

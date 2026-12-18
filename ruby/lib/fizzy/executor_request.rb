@@ -66,5 +66,19 @@ module Fizzy
     def header(name)
       headers.find { |key, _| key.to_s.casecmp?(name) }&.last
     end
+
+    # As Data renders it, with each credential header (Authorization, Cookie
+    # and the rest {Security.redact_headers} names) as [REDACTED]: a
+    # MagicLinkFlow request carries the pending cookie, and an app executor
+    # may add its own credential with #with.
+    def inspect
+      shown = headers.is_a?(Hash) ? with(headers: Security.redact_headers(headers)) : self
+      Data.instance_method(:inspect).bind_call(shown)
+    end
+    alias_method :to_s, :inspect
+
+    def pretty_print(pp)
+      pp.text(inspect)
+    end
   end
 end

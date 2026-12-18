@@ -922,7 +922,7 @@ func defaultExecutorClient(cfg *Config, tokenProvider TokenProvider, opts ...Cli
 	for _, opt := range opts {
 		probe := &Client{}
 		opt(probe)
-		isStack := probe.httpOpts.Transport != nil || probe.httpClientSet || probe.cache != nil || probe.authStrategy != nil
+		isStack := probe.transportSet || probe.httpClientSet || probe.cache != nil || probe.authStrategy != nil
 		if probe.hooks == nil {
 			stackOpts = append(stackOpts, opt)
 		}

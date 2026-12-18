@@ -84,7 +84,8 @@ module Fizzy
     # @param faraday [#call, nil] called with the API Faraday::Connection as it
     #   is built, after the SDK's own middleware and adapter: the app's
     #   transport seam (middleware, an adapter), which reads each call's
-    #   {RequestOptions} from +env.request.context[RequestOptions::CONTEXT_KEY]+
+    #   {RequestOptions} from +env.request.context[RequestOptions::CONTEXT_KEY]+;
+    #   a redirect follower in it is refused ({#refuse_redirect_followers!})
     # @param executor [#call, nil] the app's request executor ({Executor});
     #   when given, every API request goes through it and this stack's auth,
     #   retry and transport step aside
@@ -480,6 +481,9 @@ module Fizzy
     # it) and the page read (before handing it out). The origin is checked
     # against +request_url+, the URL this SDK asked for, never the answered one:
     # wherever the page came from, only a link on the API origin is followed.
+    # The error names the two origins only, as a refused redirect names its
+    # Location's: the server chooses the link, whose path and query can be
+    # signed, and the request URL's path can carry a token too.
     # @raise [APIError] when the resolved URL is not same-origin with +request_url+
     def next_page_url(response, request_url)
       raw = parse_next_link(response.headers["Link"])
@@ -488,7 +492,7 @@ module Fizzy
       if next_url && !Security.same_origin?(next_url, request_url)
         raise Fizzy::APIError.new(
           "Cross-origin pagination link rejected; refusing to follow " \
-          "from #{Security.truncate(request_url.to_s)} to #{Security.truncate(next_url.to_s)}"
+          "from #{Security.origin(request_url.to_s)} to #{Security.origin(next_url.to_s)}"
         )
       end
 
@@ -579,7 +583,41 @@ module Fizzy
         # adapter) and sees the final request and env.request.context; an
         # f.adapter call here replaces the default one set above.
         @configure_faraday&.call(f)
+      end.tap { |connection| refuse_redirect_followers!(connection) }
+    end
+
+    # The redirect-following middleware an app could add through +faraday:+,
+    # by class name, so neither gem need be loaded to recognize it.
+    REDIRECT_FOLLOWERS = %w[Faraday::FollowRedirects::Middleware FaradayMiddleware::FollowRedirects].freeze
+    private_constant :REDIRECT_FOLLOWERS
+
+    # Refuses an API connection whose stack, once the app's +faraday:+ hook
+    # has run, carries a known redirect follower (or a subclass of one), in
+    # any position or the adapter's slot: a follower sends the request, the
+    # auth strategy's Cookie or custom header included, wherever a Location
+    # points. Checked before anything is sent; a follower under another name,
+    # or an adapter that follows, is caught after the send instead
+    # ({#foreign_answer_refusal}).
+    # @raise [UsageError] naming the follower's class
+    def refuse_redirect_followers!(connection)
+      builder = connection.builder
+      follower = (builder.handlers + [ builder.adapter ]).compact.find do |handler|
+        handler_names(handler).intersect?(REDIRECT_FOLLOWERS)
       end
+      if follower
+        raise Fizzy::UsageError.new("The faraday: hook added #{follower.name}, which follows redirects: " \
+          "a redirect would carry this client's credentials off the Fizzy origin. Remove it; " \
+          "the SDK refuses a redirect off the origin itself")
+      end
+    end
+
+    # A handler's class name and those of its ancestors, or its name alone
+    # when the class cannot be resolved.
+    def handler_names(handler)
+      klass = handler.klass
+      klass.is_a?(Module) ? klass.ancestors.filter_map(&:name) : [ handler.name ]
+    rescue NameError
+      [ handler.name ]
     end
 
     # Keeps a presigned URL's query byte for byte. Faraday otherwise decodes a
@@ -1214,7 +1252,8 @@ module Fizzy
         end
 
         duration = Process.clock_gettime(Process::CLOCK_MONOTONIC) - start_time
-        refusal = off_origin_redirect_refusal(response, url) || write_redirect_error(method, response, url)
+        refusal = foreign_answer_refusal(response.env&.url, url) || off_origin_redirect_refusal(response, url) || \
+          write_redirect_error(method, response, url)
         answered = settle_stored(slot, entry, response) if slot && !refusal
         result = RequestResult.new(status_code: answered ? answered.status : response.status, duration: duration,
           error: refusal, from_cache: !answered.nil?)
@@ -1228,8 +1267,13 @@ module Fizzy
           url: response.env&.url&.to_s
         )
       rescue Faraday::Error => e
-        # Only kept: see faraday_failure.
-        failure = e
+        # Only kept: see faraday_failure. A status error answered from
+        # another origin is refused before it is mapped, so a foreign 401
+        # refreshes nothing and a foreign 5xx is not retried. headers is nil
+        # when authenticated_headers raised: a token provider's own request
+        # failed, nothing was sent to the API, and that error maps as before.
+        foreign = foreign_answer_refusal(e.response.dig(:request, :url), url) if headers && e.response.is_a?(Hash)
+        foreign ? refused(foreign, info: info, start_time: start_time, pair: pair) : failure = e
       rescue ConfigureRefused => e
         refused(e.error, info: info, start_time: start_time, pair: pair)
       end
@@ -1397,7 +1441,8 @@ module Fizzy
         end
 
         duration = Process.clock_gettime(Process::CLOCK_MONOTONIC) - start_time
-        refusal = off_origin_redirect_refusal(response, url) || write_redirect_error(method, response, url)
+        refusal = foreign_answer_refusal(response.env&.url, url) || off_origin_redirect_refusal(response, url) || \
+          write_redirect_error(method, response, url)
         result = RequestResult.new(status_code: response.status, duration: duration, error: refusal)
         pair.on_request_end(info, result)
         raise refusal if refusal
@@ -1409,8 +1454,13 @@ module Fizzy
           url: response.env&.url&.to_s
         )
       rescue Faraday::Error => e
-        # Only kept: see faraday_failure.
-        failure = e
+        # Only kept: see faraday_failure. A status error answered from
+        # another origin is refused before it is mapped, so a foreign 401
+        # refreshes nothing and a foreign 5xx is not retried. headers is nil
+        # when authenticated_headers raised: a token provider's own request
+        # failed, nothing was sent to the API, and that error maps as before.
+        foreign = foreign_answer_refusal(e.response.dig(:request, :url), url) if headers && e.response.is_a?(Hash)
+        foreign ? refused(foreign, info: info, start_time: start_time, pair: pair) : failure = e
       rescue ConfigureRefused => e
         refused(e.error, info: info, start_time: start_time, pair: pair)
       ensure
@@ -1557,6 +1607,22 @@ module Fizzy
         Fizzy::UsageError.new("Redirect off the Fizzy origin to #{Security.origin(target)} refused")
       elsif target && Security.userinfo?(target)
         Fizzy::UsageError.new("Redirect to a URL carrying credentials refused")
+      end
+    end
+
+    # The UsageError for a response answered from another origin than the
+    # request's +url+, or nil. Faraday's default stack follows nothing, so
+    # this is the app's +faraday:+ stack at work: a middleware or adapter
+    # that followed a redirect (or moved the request) and has already sent
+    # the request there, credential included. Its answer is never taken,
+    # whatever its status, and the refusal is not retried. Compared with the
+    # request's own origin, as {#off_origin_redirect_refusal} compares a
+    # localhost request. Names the origins only, never a path or query.
+    def foreign_answer_refusal(answered, url)
+      answered = answered&.to_s
+      if answered && !answered.empty? && !Security.same_origin?(answered, url)
+        Fizzy::UsageError.new("Response from #{Security.origin(answered)} refused: the request was sent to " \
+          "#{Security.origin(url)}, and an answer from another origin is never taken")
       end
     end
 
