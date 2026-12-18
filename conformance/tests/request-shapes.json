@@ -643,6 +643,49 @@
     "tags": ["request-shapes", "omit-false"]
   },
   {
+    "name": "UpdateCard sends an empty description",
+    "description": "\"\" is how a card's description is cleared: Fizzy keeps a description the update omits and empties it on \"\" (cards_controller.rb card_params; Action Text). It reaches the wire as \"description\": \"\" rather than being dropped as unset. Go spells it ClearDescription.",
+    "operation": "UpdateCard",
+    "method": "PATCH",
+    "path": "/{accountId}/cards/{cardNumber}",
+    "pathParams": { "accountId": "999", "cardNumber": 42 },
+    "requestBody": { "description": "" },
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": { "Content-Type": "application/json" },
+        "body": { "id": "c1", "number": 42, "title": "Card", "status": "published", "closed": false, "postponed": false, "golden": false, "has_attachments": false, "created_at": "2026-01-01T00:00:00Z", "url": "https://fizzy.do/999/cards/42" }
+      }
+    ],
+    "assertions": [
+      { "type": "requestBodyField", "expected": "description", "value": "" },
+      { "type": "noError" }
+    ],
+    "tags": ["request-shapes", "explicit-clear"]
+  },
+  {
+    "name": "UpdateBoard sends an empty public_description",
+    "description": "\"\" is how a board's public description is cleared: Fizzy keeps one the update omits and empties it on \"\" (boards_controller.rb board_params; Action Text). It reaches the wire as \"public_description\": \"\" beside the board's other members, rather than being dropped as unset. Go spells it ClearPublicDescription.",
+    "operation": "UpdateBoard",
+    "method": "PATCH",
+    "path": "/{accountId}/boards/{boardId}.json",
+    "pathParams": { "accountId": "999", "boardId": 1 },
+    "requestBody": { "name": "Board", "public_description": "" },
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": { "Content-Type": "application/json" },
+        "body": { "id": "1", "name": "Board", "all_access": true, "created_at": "2026-01-01T00:00:00Z", "url": "https://fizzy.do/999/boards/1", "user_ids": [] }
+      }
+    ],
+    "assertions": [
+      { "type": "requestBodyField", "expected": "public_description", "value": "" },
+      { "type": "requestBodyField", "expected": "name", "value": "Board" },
+      { "type": "noError" }
+    ],
+    "tags": ["request-shapes", "explicit-clear"]
+  },
+  {
     "name": "GetNotificationTray sends include_read=false",
     "description": "A false query flag is sent as include_read=false, not dropped. Fizzy's default is false today, but the flag is the caller's to state.",
     "operation": "GetNotificationTray",

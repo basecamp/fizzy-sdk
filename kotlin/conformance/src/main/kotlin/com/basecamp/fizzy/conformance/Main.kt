@@ -600,6 +600,7 @@ suspend fun dispatchOperation(tc: TestCase, account: AccountClient): Any? {
             UpdateBoardBody(
                 name = body?.strOrNull("name"),
                 allAccess = body?.boolOrNull("all_access"),
+                publicDescription = body?.strOrNull("public_description"),
                 userIds = body?.stringListOrNull("user_ids"),
             ),
         )

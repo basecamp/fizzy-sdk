@@ -27,7 +27,84 @@ func (v {{.TypeName}}) redacted() {{.TypeName}} {
 	return v
 }
 {{- end}}{{end}}
+{{- /* Explicit clears (Smithy's @fizzyExplicitClear, x-fizzy-explicit-clear):
+  scripts/go-oapi-codegen gave each marked member a Clear<Field> flag
+  (json:"-") carrying x-fizzy-clears, the wire name of the member it clears.
+  A type with one sends "" for each set flag, in place of the member's value,
+  and reads a "" or null back into the flag, so a decoded body re-encodes as
+  it came. Every other member marshals through the plain type as before. */}}
+{{- if not .IsAlias}}{{$props := .Schema.Properties}}{{$clears := false}}{{range $props}}{{if index .Extensions "x-fizzy-clears"}}{{$clears = true}}{{end}}{{end}}
+{{- if $clears}}
+
+// MarshalJSON sends "" for each member whose Clear flag is set, and every
+// other member as its json tag says.
+func (v {{.TypeName}}) MarshalJSON() ([]byte, error) {
+	type plain {{.TypeName}}
+	return json.Marshal(struct {
+		plain
+{{- range $flag := $props}}{{with index $flag.Extensions "x-fizzy-clears"}}{{$wire := .}}{{range $props}}{{if eq .JsonFieldName $wire}}
+		{{.GoFieldName}} *string `json:"{{$wire}},omitempty"`{{end}}{{end}}{{end}}{{end}}
+	}{
+		plain: plain(v),
+{{- range $flag := $props}}{{with index $flag.Extensions "x-fizzy-clears"}}{{$wire := .}}{{range $props}}{{if eq .JsonFieldName $wire}}
+		{{.GoFieldName}}: clearedMember(v.{{.GoFieldName}}, v.{{$flag.GoFieldName}}),{{end}}{{end}}{{end}}{{end}}
+	})
+}
+
+// UnmarshalJSON reads a "" or null in a clearable member as its Clear flag,
+// and every other member as its json tag says.
+func (v *{{.TypeName}}) UnmarshalJSON(data []byte) error {
+	type plain {{.TypeName}}
+	decoded := struct {
+		plain
+{{- range $flag := $props}}{{with index $flag.Extensions "x-fizzy-clears"}}{{$wire := .}}{{range $props}}{{if eq .JsonFieldName $wire}}
+		{{.GoFieldName}} json.RawMessage `json:"{{$wire}}"`{{end}}{{end}}{{end}}{{end}}
+	}{plain: plain(*v)}
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	*v = {{.TypeName}}(decoded.plain)
+{{- range $flag := $props}}{{with index $flag.Extensions "x-fizzy-clears"}}{{$wire := .}}{{range $props}}{{if eq .JsonFieldName $wire}}
+	if err := readClearable(decoded.{{.GoFieldName}}, &v.{{.GoFieldName}}, &v.{{$flag.GoFieldName}}); err != nil {
+		return fmt.Errorf("{{$wire}}: %w", err)
+	}{{end}}{{end}}{{end}}{{end}}
+	return nil
+}
+{{- end}}{{end}}
 {{end}}
+
+// clearedMember is the wire value of a member with a Clear flag: "" when the
+// flag is set, whatever the value; otherwise the value, or nil (omitted) when
+// the value is "", Go's unset.
+func clearedMember(value string, clear bool) *string {
+	if clear {
+		empty := ""
+		return &empty
+	}
+	if value == "" {
+		return nil
+	}
+	return &value
+}
+
+// readClearable reads a clearable member's raw JSON: absent leaves value and
+// flag as they were, "" or null sets the flag, and any other string is the
+// value, unsetting the flag.
+func readClearable(raw json.RawMessage, value *string, clear *bool) error {
+	if raw == nil {
+		return nil
+	}
+	var s *string
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return err
+	}
+	if s == nil || *s == "" {
+		*value, *clear = "", true
+	} else {
+		*value, *clear = *s, false
+	}
+	return nil
+}
 
 // redactedText is what a bearer member renders as.
 const redactedText = "[REDACTED]"

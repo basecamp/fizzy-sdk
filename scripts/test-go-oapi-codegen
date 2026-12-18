@@ -9,6 +9,8 @@
 #   - the wire-format check refuses format: date and x-fizzy-date-or-date-time,
 #     which have no Go mapping yet, and accepts format: date-time and the
 #     current openapi.json.
+#   - optional request booleans become pointers, and each explicit-clear
+#     member gets its Clear<Field> flag.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CONTRACT="$ROOT/conformance/open-enum-collapse.json"
@@ -96,5 +98,33 @@ if [[ "$real" -eq 0 ]]; then
   echo "FAIL: openapi.json has no optional request boolean to pointer" >&2; fail=1
 fi
 
-[[ $fail -eq 0 ]] && echo "go-oapi-codegen: collapse meets the contract ($count refusals); wire formats refused as they should be; optional request booleans are pointers"
+# Each x-fizzy-explicit-clear member of a request schema gets a json:"-"
+# Clear<Field> flag naming it; unmarked members and other schemas get none,
+# and a marked member that isn't an optional string is refused.
+jq -n '{openapi: "3.1.0", paths: {}, components: {schemas: {
+  ThingRequestContent: {type: "object", properties: {
+    public_description: {type: "string", "x-fizzy-explicit-clear": {}}, name: {type: "string"}}},
+  Thing: {type: "object", properties: {body: {type: "string", "x-fizzy-explicit-clear": {}}}}}}}' > "$work/clears.json"
+flags=$("$CODEGEN" --clear-flags "$work/clears.json" | jq -c '[.components.schemas | to_entries[] | .key as $s | .value.properties | to_entries[] | select(.key | startswith("clear_")) | [$s, .key, .value["x-go-name"], .value["x-go-json-ignore"], .value["x-go-type-skip-optional-pointer"], .value["x-fizzy-clears"]]]')
+if [[ "$flags" != '[["ThingRequestContent","clear_public_description","ClearPublicDescription",true,true,"public_description"]]' ]]; then
+  echo "FAIL: --clear-flags added $flags, not ThingRequestContent's ClearPublicDescription alone" >&2; fail=1
+fi
+for bad in '{type: "boolean", "x-fizzy-explicit-clear": {}}' '{type: "array", items: {type: "string"}, "x-fizzy-explicit-clear": {}}'; do
+  jq -n "{openapi: \"3.1.0\", paths: {}, components: {schemas: {ThingRequestContent: {type: \"object\", properties: {x: $bad}}}}}" > "$work/bad-clear.json"
+  if out=$("$CODEGEN" --clear-flags "$work/bad-clear.json" 2>&1); then
+    echo "FAIL: --clear-flags accepted x-fizzy-explicit-clear on $bad" >&2; fail=1
+  elif [[ "$out" != *"not an optional string"* ]]; then
+    echo "FAIL: --clear-flags refused $bad without saying why: $out" >&2; fail=1
+  fi
+done
+jq '.components.schemas.ThingRequestContent.required = ["public_description"]' "$work/clears.json" > "$work/required-clear.json"
+if "$CODEGEN" --clear-flags "$work/required-clear.json" >/dev/null 2>&1; then
+  echo "FAIL: --clear-flags accepted x-fizzy-explicit-clear on a required member" >&2; fail=1
+fi
+real_flags=$("$CODEGEN" --clear-flags "$ROOT/openapi.json" | jq -c '[.components.schemas | to_entries[] | .value.properties // {} | to_entries[] | select(.value | has("x-fizzy-clears")) | .value["x-go-name"]] | sort')
+if [[ "$real_flags" != '["ClearDescription","ClearPublicDescription"]' ]]; then
+  echo "FAIL: openapi.json's clear flags are $real_flags" >&2; fail=1
+fi
+
+[[ $fail -eq 0 ]] && echo "go-oapi-codegen: collapse meets the contract ($count refusals); wire formats refused as they should be; optional request booleans are pointers; explicit clears have flags"
 exit $fail

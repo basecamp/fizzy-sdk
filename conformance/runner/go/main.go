@@ -1072,13 +1072,15 @@ func executePage(ctx context.Context, client *fizzy.Client, tc TestCase, origin 
 // case sees what that type's json tags put on the wire. These are the request
 // types with list fields, where an empty list has to reach the server as []
 // and not be dropped as unset, and those with optional booleans, where false
-// has to reach it and not be dropped as unset.
+// has to reach it and not be dropped as unset, and those with an explicit
+// clear (a Clear<Field> flag), where "" has to reach it and not be dropped.
 var typedRequestBodies = map[string]func() any{
 	"BulkReadNotifications": func() any { return new(generated.BulkReadNotificationsRequest) },
 	"CreateBoard":           func() any { return new(generated.CreateBoardRequest) },
 	"CreateStep":            func() any { return new(generated.CreateStepRequest) },
 	"CreateWebhook":         func() any { return new(generated.CreateWebhookRequest) },
 	"UpdateBoard":           func() any { return new(generated.UpdateBoardRequest) },
+	"UpdateCard":            func() any { return new(generated.UpdateCardRequest) },
 	"UpdateStep":            func() any { return new(generated.UpdateStepRequest) },
 	"UpdateUser":            func() any { return new(generated.UpdateUserRequest) },
 	"UpdateWebhook":         func() any { return new(generated.UpdateWebhookRequest) },
@@ -1092,12 +1094,37 @@ func typedBody(raw map[string]any, dst any) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	// A type with its own UnmarshalJSON (the explicit-clear request types)
+	// decodes without the decoder's DisallowUnknownFields, so the keys are
+	// checked first against a method-less struct of the same fields.
+	if _, custom := dst.(json.Unmarshaler); custom {
+		if err := disallowUnknownFields(encoded, dst); err != nil {
+			return nil, err
+		}
+	}
 	dec := json.NewDecoder(strings.NewReader(string(encoded)))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
 		return nil, fmt.Errorf("request body doesn't fit %T: %w", dst, err)
 	}
 	return dst, nil
+}
+
+// disallowUnknownFields refuses a key of encoded that dst's struct type has
+// no field for, decoding into a struct with dst's fields and none of its
+// methods.
+func disallowUnknownFields(encoded []byte, dst any) error {
+	t := reflect.TypeOf(dst).Elem()
+	fields := make([]reflect.StructField, t.NumField())
+	for i := range fields {
+		fields[i] = t.Field(i)
+	}
+	dec := json.NewDecoder(strings.NewReader(string(encoded)))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(reflect.New(reflect.StructOf(fields)).Interface()); err != nil {
+		return fmt.Errorf("request body doesn't fit %T: %w", dst, err)
+	}
+	return nil
 }
 
 // hasResponseBodyAssertions reports whether a case reads the SDK's decoded

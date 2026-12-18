@@ -15033,7 +15033,9 @@
                         "format": "int32"
                     },
                     "public_description": {
-                        "type": "string"
+                        "type": "string",
+                        "description": "Rich text (HTML). Omit it to leave the description as it is; \"\" clears it.",
+                        "x-fizzy-explicit-clear": {}
                     },
                     "user_ids": {
                         "type": "array",
@@ -15054,7 +15056,9 @@
                         "type": "string"
                     },
                     "description": {
-                        "type": "string"
+                        "type": "string",
+                        "description": "Rich text (HTML). Omit it to leave the description as it is; \"\" clears it.",
+                        "x-fizzy-explicit-clear": {}
                     },
                     "image": {
                         "type": "string",

@@ -4,6 +4,7 @@
 package generated
 
 import (
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -1024,12 +1025,48 @@ type UpdateBoardRequestContent struct {
 	AllAccess *bool `json:"all_access,omitempty"`
 
 	// AutoPostponePeriodInDays Days of inactivity before a card is auto-postponed. One of 3, 7, 11, 30, 90 or 365; any other value is rejected with 422.
-	AutoPostponePeriodInDays int32  `json:"auto_postpone_period_in_days,omitempty"`
-	Name                     string `json:"name,omitempty"`
-	PublicDescription        string `json:"public_description,omitempty"`
+	AutoPostponePeriodInDays int32 `json:"auto_postpone_period_in_days,omitempty"`
+
+	// ClearPublicDescription sends "" for public_description, clearing it; it wins over PublicDescription. "" in PublicDescription itself means unset.
+	ClearPublicDescription bool   `json:"-"`
+	Name                   string `json:"name,omitempty"`
+
+	// PublicDescription Rich text (HTML). Omit it to leave the description as it is; "" clears it.
+	PublicDescription string `json:"public_description,omitempty"`
 
 	// UserIds Replaces the membership of a board whose all_access is false (after this update's all_access, if sent, applies): the users listed are granted access and every current member not listed loses it, the caller included, in which case the reply is a 204 with no board. On a board whose access is open to everyone (all_access true), it revokes nobody: every active user keeps access and the list changes nothing. Ids that aren't active users of the account are ignored. Omit it to leave access unchanged. It can't be sent alone (see the operation).
 	UserIds []string `json:"user_ids,omitzero"`
+}
+
+// MarshalJSON sends "" for each member whose Clear flag is set, and every
+// other member as its json tag says.
+func (v UpdateBoardRequestContent) MarshalJSON() ([]byte, error) {
+	type plain UpdateBoardRequestContent
+	return json.Marshal(struct {
+		plain
+		PublicDescription *string `json:"public_description,omitempty"`
+	}{
+		plain:             plain(v),
+		PublicDescription: clearedMember(v.PublicDescription, v.ClearPublicDescription),
+	})
+}
+
+// UnmarshalJSON reads a "" or null in a clearable member as its Clear flag,
+// and every other member as its json tag says.
+func (v *UpdateBoardRequestContent) UnmarshalJSON(data []byte) error {
+	type plain UpdateBoardRequestContent
+	decoded := struct {
+		plain
+		PublicDescription json.RawMessage `json:"public_description"`
+	}{plain: plain(*v)}
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	*v = UpdateBoardRequestContent(decoded.plain)
+	if err := readClearable(decoded.PublicDescription, &v.PublicDescription, &v.ClearPublicDescription); err != nil {
+		return fmt.Errorf("public_description: %w", err)
+	}
+	return nil
 }
 
 // UpdateBoardResponseContent defines model for UpdateBoardResponseContent.
@@ -1037,12 +1074,47 @@ type UpdateBoardResponseContent = Board
 
 // UpdateCardRequestContent defines model for UpdateCardRequestContent.
 type UpdateCardRequestContent struct {
-	CreatedAt   time.Time `json:"created_at,omitzero"`
-	Description string    `json:"description,omitempty"`
+	// ClearDescription sends "" for description, clearing it; it wins over Description. "" in Description itself means unset.
+	ClearDescription bool      `json:"-"`
+	CreatedAt        time.Time `json:"created_at,omitzero"`
+
+	// Description Rich text (HTML). Omit it to leave the description as it is; "" clears it.
+	Description string `json:"description,omitempty"`
 
 	// Image The signed blob id of an image uploaded with CreateDirectUpload. A caller that can't make the upload has no value to send here.
 	Image string `json:"image,omitempty"`
 	Title string `json:"title,omitempty"`
+}
+
+// MarshalJSON sends "" for each member whose Clear flag is set, and every
+// other member as its json tag says.
+func (v UpdateCardRequestContent) MarshalJSON() ([]byte, error) {
+	type plain UpdateCardRequestContent
+	return json.Marshal(struct {
+		plain
+		Description *string `json:"description,omitempty"`
+	}{
+		plain:       plain(v),
+		Description: clearedMember(v.Description, v.ClearDescription),
+	})
+}
+
+// UnmarshalJSON reads a "" or null in a clearable member as its Clear flag,
+// and every other member as its json tag says.
+func (v *UpdateCardRequestContent) UnmarshalJSON(data []byte) error {
+	type plain UpdateCardRequestContent
+	decoded := struct {
+		plain
+		Description json.RawMessage `json:"description"`
+	}{plain: plain(*v)}
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	*v = UpdateCardRequestContent(decoded.plain)
+	if err := readClearable(decoded.Description, &v.Description, &v.ClearDescription); err != nil {
+		return fmt.Errorf("description: %w", err)
+	}
+	return nil
 }
 
 // UpdateCardResponseContent defines model for UpdateCardResponseContent.
@@ -1232,6 +1304,39 @@ type WebhookDeliveryResponse struct {
 // Open: Fizzy can add a value. A value this SDK does not list still decodes,
 // keeps its exact string, and is sent back unchanged.
 type WebhookDeliveryState string
+
+// clearedMember is the wire value of a member with a Clear flag: "" when the
+// flag is set, whatever the value; otherwise the value, or nil (omitted) when
+// the value is "", Go's unset.
+func clearedMember(value string, clear bool) *string {
+	if clear {
+		empty := ""
+		return &empty
+	}
+	if value == "" {
+		return nil
+	}
+	return &value
+}
+
+// readClearable reads a clearable member's raw JSON: absent leaves value and
+// flag as they were, "" or null sets the flag, and any other string is the
+// value, unsetting the flag.
+func readClearable(raw json.RawMessage, value *string, clear *bool) error {
+	if raw == nil {
+		return nil
+	}
+	var s *string
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return err
+	}
+	if s == nil || *s == "" {
+		*value, *clear = "", true
+	} else {
+		*value, *clear = *s, false
+	}
+	return nil
+}
 
 // redactedText is what a bearer member renders as.
 const redactedText = "[REDACTED]"
