@@ -120,6 +120,31 @@ structure fizzySensitive {
     bearer: Boolean
 }
 
+// ─── Explicit clear ──────────────────────────────────────────────────────
+
+/// An optional string member of an update whose empty value is a clear: Fizzy
+/// keeps the field when the update omits the key, and empties it when the key
+/// carries "" (or null). Every SDK whose request type can tell an unset member
+/// from an empty one sends "" as the caller's clear without help. Go's request
+/// types cannot: an optional string is a plain `string` tagged omitempty, so ""
+/// is its unset value and never reaches the wire. For each member carrying this
+/// trait, scripts/go-oapi-codegen adds a `Clear<Field> bool` (`json:"-"`) to the
+/// Go request type, and go/templates/typedef.tmpl gives the type a MarshalJSON
+/// that sends "" for a set flag (the flag wins over the value) and an
+/// UnmarshalJSON that sets the flag from a "" or null it reads, so a decoded
+/// body re-encodes as it came. The idiom is basecamp-sdk's Clear<Field>
+/// (basecamp-sdk#1300).
+///
+/// Only a member whose clear is a real, wanted state carries it: rich text
+/// Fizzy stores through Action Text (a card's description, a board's public
+/// description). A member whose "" Fizzy refuses (422) or turns into a default
+/// (a card's title becomes "Untitled", a column's color reads back as Blue),
+/// or whose removal has its own DELETE (a card's image, a user's avatar), does
+/// not.
+@trait(selector: "structure > member :test(> string)")
+@specificationExtension(as: "x-fizzy-explicit-clear")
+structure fizzyExplicitClear {}
+
 // ─── Resource route ──────────────────────────────────────────────────────
 /// A read a Fizzy URL can address (spec/url-resolution.md). `kind` names the
 /// resource, one kind per read. The operation's own @http path (account segment

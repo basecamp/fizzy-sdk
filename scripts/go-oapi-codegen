@@ -16,11 +16,19 @@
 #    omitempty, which can never send false: all_access: false and
 #    completed: false were dropped from the body. A *bool sends false and
 #    omits only nil. Response models keep plain bools.
+# 4. Give every request member marked x-fizzy-explicit-clear (Smithy's
+#    @fizzyExplicitClear) a Clear<Field> flag: a property named
+#    clear_<member>, typed bool, json:"-", so it never reaches the wire
+#    itself. An optional string is a plain string tagged omitempty, which
+#    can never send "", and "" is how Fizzy clears these members.
+#    go/templates/typedef.tmpl gives the type the MarshalJSON that sends ""
+#    for a set flag and the UnmarshalJSON that sets it.
 #
 # Run from go/ (the config's paths are relative to it).
 # Usage: ../scripts/go-oapi-codegen <config.yaml> <openapi.json>
 #        ../scripts/go-oapi-codegen --check-formats <openapi.json>   # step 1 alone, for the test
 #        ../scripts/go-oapi-codegen --pointer-request-bools <openapi.json>   # step 3 alone, for the test
+#        ../scripts/go-oapi-codegen --clear-flags <openapi.json>   # step 4 alone, for the test
 set -euo pipefail
 
 # Prints the dot path of every schema object in $1 matching the jq condition $2.
@@ -56,6 +64,44 @@ pointer_request_bools() {
         else . end)' "$1"
 }
 
+# Step 4 over $1, to stdout: for each x-fizzy-explicit-clear property P of a
+# *RequestContent schema, a sibling clear_P property that oapi-codegen emits
+# as `Clear<P's Go name> bool` with a json:"-" tag. Each flag carries
+# x-fizzy-clears naming the wire member it clears, which typedef.tmpl reads.
+# A marked member that is not an optional string is refused: the flag spells
+# "", which only an optional string's omitempty can't send.
+clear_flags() {
+  jq '
+    def goname: split("_") | map((.[0:1] | ascii_upcase) + .[1:]) | join("");
+    .components.schemas |= with_entries(
+      if (.key | endswith("RequestContent")) and (.value.properties | type) == "object" then
+        (.value.required // []) as $req
+        | .value.properties as $props
+        | .value.properties += (
+            [$props | to_entries[] | select(.value | has("x-fizzy-explicit-clear"))
+             | if .value.type != "string" or (.key | IN($req[])) then
+                 error("x-fizzy-explicit-clear on \(.key), which is not an optional string")
+               else
+                 { key: ("clear_" + .key),
+                   value: {
+                     type: "boolean",
+                     description: ("sends \"\" for " + .key + ", clearing it; it wins over " + (.key | goname) + ". \"\" in " + (.key | goname) + " itself means unset."),
+                     "x-go-name": ("Clear" + (.key | goname)),
+                     "x-go-json-ignore": true,
+                     "x-go-type-skip-optional-pointer": true,
+                     "x-fizzy-clears": .key
+                   } }
+               end]
+            | from_entries)
+      else . end)' "$1"
+}
+
+if [[ "${1:-}" == "--clear-flags" ]]; then
+  [[ $# -eq 2 ]] || { echo "usage: $0 --clear-flags <openapi.json>" >&2; exit 2; }
+  clear_flags "$2"
+  exit
+fi
+
 if [[ "${1:-}" == "--pointer-request-bools" ]]; then
   [[ $# -eq 2 ]] || { echo "usage: $0 --pointer-request-bools <openapi.json>" >&2; exit 2; }
   pointer_request_bools "$2"
@@ -73,5 +119,6 @@ check_formats "$2"
 work="$(mktemp -d)"
 trap 'rm -rf "${work:?}"' EXIT
 "$(dirname "${BASH_SOURCE[0]}")/collapse-open-enums" "$2" "$work/collapsed.json"
-pointer_request_bools "$work/collapsed.json" > "$work/openapi.json"
+pointer_request_bools "$work/collapsed.json" > "$work/pointer-bools.json"
+clear_flags "$work/pointer-bools.json" > "$work/openapi.json"
 go tool oapi-codegen -config "$1" "$work/openapi.json"

@@ -262,7 +262,7 @@ module Fizzy
       # @param account_id [String] account id ID
       # @param card_number [Integer] A card's number: the one shown on it, sequential within the account. Fizzy stores it as a 64-bit integer.
       # @param title [String, nil] title
-      # @param description [String, nil] description
+      # @param description [String, nil] Rich text (HTML). Omit it to leave the description as it is; "" clears it.
       # @param image [String, nil] The signed blob id of an image uploaded with CreateDirectUpload. A caller that can't make the upload has no value to send here.
       # @param created_at [String, nil] created at (RFC3339 (e.g., 2024-12-15T09:00:00Z))
       # @param request_options [Fizzy::RequestOptions, nil] per-call options carried to the transport
