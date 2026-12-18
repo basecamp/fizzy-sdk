@@ -44,6 +44,22 @@ updates:
         patterns: ["*"]
     cooldown:
       default-days: 10
+    ignore:
+      # TEMPORARY: CodeQL's Kotlin extractor refuses Kotlin 2.4.30 and later
+      # ("CodeQL currently supports versions below 2.4.30", CLI 2.27.7), so
+      # both CodeQL java-kotlin analyses fail to build at 2.5.0 (#320).
+      # Remove once a released CodeQL bundle supports Kotlin 2.5; upstream
+      # support is merged in github/codeql (a6abf60) but not yet released.
+      # update-types, not versions: Dependabot applies only an ignore's
+      # versions to security updates, so this holds back version updates
+      # and still lets a Kotlin security update through.
+      # "kotlin.*", not "kotlin*": the Kotlin plugin IDs share the kotlin
+      # version; "kotlin*" would also hold org.jetbrains.kotlinx libraries.
+      - dependency-name: "org.jetbrains.kotlin.*"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"
+          - "version-update:semver-patch"
 
   - package-ecosystem: swift
     directory: /swift
