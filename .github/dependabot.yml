@@ -50,8 +50,14 @@ updates:
       # both CodeQL java-kotlin analyses fail to build at 2.5.0 (#320).
       # Remove once a released CodeQL bundle supports Kotlin 2.5; upstream
       # support is merged in github/codeql (a6abf60) but not yet released.
+      # update-types, not versions: Dependabot applies only an ignore's
+      # versions to security updates, so this holds back version updates
+      # and still lets a Kotlin security update through.
       - dependency-name: "org.jetbrains.kotlin*"
-        versions: [">= 2.4.30"]
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"
+          - "version-update:semver-patch"
 
   - package-ecosystem: swift
     directory: /swift
