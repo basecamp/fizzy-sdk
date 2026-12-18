@@ -242,10 +242,25 @@ func RedactHeaders(headers http.Header) http.Header {
 // query is paging and filtering — and beneath it the transport's cause is kept, and
 // its text with it, as the failure's diagnostic. Every other URL is projected to its
 // origin, and beneath it only the failure's classification survives.
+//
+// The walk visits at most transportErrorWalkBudget errors. An error can lead back to
+// itself — through an As method that builds a fresh *url.Error around it on every
+// call, so no error is ever seen twice — and the walk would otherwise follow it until
+// the stack overflowed. Past the budget an error is replaced by a bare
+// transportFailureError, unread — not even classified, since classifying walks the
+// error again — so whatever lies beyond it is dropped rather than shown
+// unprojected.
 func redactTransportError(err error, apiOrigin string) error {
-	_, redacted := projectTransportError(err, apiOrigin)
+	budget := transportErrorWalkBudget
+	_, redacted := projectTransportError(err, apiOrigin, &budget)
 	return redacted
 }
+
+// transportErrorWalkBudget is how many errors redactTransportError visits: far more
+// than any tree net/http builds, or a caller's own wrapping and joining, so that
+// only a cycle or a tree as unbounded reaches it, and few enough that a cycle ends
+// at once, however it branches.
+const transportErrorWalkBudget = 256
 
 // projectTransportError rebuilds err's tree with every *url.Error projected, reporting
 // whether anything was, so a tree with nothing to drop comes back untouched at every
@@ -258,11 +273,18 @@ func redactTransportError(err error, apiOrigin string) error {
 // Around a projected URL the same holds: an ancestor keeps only that Op token, a
 // wrapper is dropped in favour of the projection, and a multi-error is rebuilt as
 // errors.Join of its projected members and their sentinel siblings, the opaque
-// siblings dropped.
-func projectTransportError(err error, apiOrigin string) (projected bool, result error) {
-	switch e := err.(type) { //nolint:errorlint // rebuilding the tree node by node is the point
-	case nil:
+// siblings dropped. Each error visited spends one of budget; once it is spent, an
+// error is projected to a bare transportFailureError, unread, and so are all of a
+// multi-error's remaining members together.
+func projectTransportError(err error, apiOrigin string, budget *int) (projected bool, result error) {
+	if err == nil {
 		return false, nil
+	}
+	if *budget <= 0 {
+		return true, &transportFailureError{}
+	}
+	*budget--
+	switch e := err.(type) { //nolint:errorlint // rebuilding the tree node by node is the point
 	case *url.Error:
 		trusted := trustedURL(e.URL, apiOrigin)
 		projectedURL := projectURL(e.URL, trusted)
@@ -270,16 +292,22 @@ func projectTransportError(err error, apiOrigin string) (projected bool, result 
 			stand, _ := classifyFailure(e)
 			return true, &url.Error{Op: transportOp(e.Op), URL: projectedURL, Err: stand}
 		}
-		innerProjected, inner := projectTransportError(e.Err, apiOrigin)
+		innerProjected, inner := projectTransportError(e.Err, apiOrigin, budget)
 		if projectedURL == e.URL && !innerProjected {
 			return false, err
 		}
 		return true, &url.Error{Op: transportOp(e.Op), URL: projectedURL, Err: inner}
 	case interface{ Unwrap() []error }:
 		members := e.Unwrap()
-		kept := make([]error, 0, len(members))
+		kept := make([]error, 0, min(len(members), transportErrorWalkBudget+1))
 		for _, member := range members {
-			if memberProjected, projectedMember := projectTransportError(member, apiOrigin); memberProjected {
+			if *budget <= 0 {
+				// One stand-in answers for every member the walk can't reach.
+				projected = true
+				kept = append(kept, &transportFailureError{})
+				break
+			}
+			if memberProjected, projectedMember := projectTransportError(member, apiOrigin, budget); memberProjected {
 				projected = true
 				kept = append(kept, projectedMember)
 			} else if stand, classified := classifyFailure(member); classified {
@@ -291,7 +319,7 @@ func projectTransportError(err error, apiOrigin string) (projected bool, result 
 		}
 		return true, errors.Join(kept...)
 	case interface{ Unwrap() error }:
-		causeProjected, projectedCause := projectTransportError(e.Unwrap(), apiOrigin)
+		causeProjected, projectedCause := projectTransportError(e.Unwrap(), apiOrigin, budget)
 		if !causeProjected {
 			return false, err
 		}
@@ -302,7 +330,7 @@ func projectTransportError(err error, apiOrigin string) (projected bool, result 
 	// error it exposes is what is kept, projected.
 	var exposed *url.Error
 	if errors.As(err, &exposed) {
-		_, projectedExposed := projectTransportError(exposed, apiOrigin)
+		_, projectedExposed := projectTransportError(exposed, apiOrigin, budget)
 		return true, projectedExposed
 	}
 	return false, err
