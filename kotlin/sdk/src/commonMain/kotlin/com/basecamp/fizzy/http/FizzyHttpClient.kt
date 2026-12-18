@@ -202,6 +202,10 @@ internal class FizzyHttpClient(
         url: String,
         send: suspend (String) -> HttpResponse,
     ): HttpResponse {
+        // Every send on the SDK's own stack starts here, the generated
+        // operations' default path included: held to the base URL's origin
+        // as an app executor's request is.
+        requireSameOrigin(url)
         val origin = Url(config.baseUrl)
         var target = url
         var hops = 0
@@ -452,7 +456,7 @@ internal class FizzyHttpClient(
         } catch (e: CallerCodeFailure) {
             throw callerFailureEnded(info, startTime, e)
         } catch (e: FizzyException) {
-            // A refused redirect: the SDK's own verdict, already URL-free.
+            // A refused origin or redirect: the SDK's own verdict, already URL-free.
             hooks.safeOnRequestEnd(info, RequestResult(
                 statusCode = 0,
                 duration = (currentTimeMillis() - startTime).millisToDuration(),
@@ -595,7 +599,7 @@ internal class FizzyHttpClient(
         } catch (e: CallerCodeFailure) {
             throw callerFailureEnded(info, startTime, e)
         } catch (e: FizzyException) {
-            // A refused redirect: the SDK's own verdict, already URL-free.
+            // A refused origin or redirect: the SDK's own verdict, already URL-free.
             hooks.safeOnRequestEnd(info, RequestResult(
                 statusCode = 0,
                 duration = (currentTimeMillis() - startTime).millisToDuration(),
