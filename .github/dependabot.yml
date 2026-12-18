@@ -44,6 +44,14 @@ updates:
         patterns: ["*"]
     cooldown:
       default-days: 10
+    ignore:
+      # TEMPORARY: CodeQL's Kotlin extractor refuses Kotlin 2.4.30 and later
+      # ("CodeQL currently supports versions below 2.4.30", CLI 2.27.7), so
+      # both CodeQL java-kotlin analyses fail to build at 2.5.0 (#320).
+      # Remove once a released CodeQL bundle supports Kotlin 2.5; upstream
+      # support is merged in github/codeql (a6abf60) but not yet released.
+      - dependency-name: "org.jetbrains.kotlin*"
+        versions: [">= 2.4.30"]
 
   - package-ecosystem: swift
     directory: /swift
