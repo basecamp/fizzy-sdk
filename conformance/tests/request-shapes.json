@@ -654,7 +654,7 @@
       {
         "status": 200,
         "headers": { "Content-Type": "application/json" },
-        "body": { "id": "c1", "number": 42, "title": "Card", "status": "published", "created_at": "2026-01-01T00:00:00Z", "url": "https://fizzy.do/999/cards/42" }
+        "body": { "id": "c1", "number": 42, "title": "Card", "status": "published", "closed": false, "postponed": false, "golden": false, "has_attachments": false, "created_at": "2026-01-01T00:00:00Z", "url": "https://fizzy.do/999/cards/42" }
       }
     ],
     "assertions": [
