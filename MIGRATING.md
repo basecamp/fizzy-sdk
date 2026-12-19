@@ -58,7 +58,12 @@ client takes that resend away from a create. It does so by dropping the request'
   redirect anyway (v0.5.0).
 - HTTP/2's own resend of a create whose stream the server refused unprocessed (a GOAWAY
   at a deploy, or a REFUSED_STREAM). Such a create now fails with a network error that
-  isn't retryable and carries its key, where `net/http` used to resend it. On a bodiless create, the header name goes out as `idempotency-key`. HTTP
+  isn't retryable and carries its key, where `net/http` used to resend it. This holds only while
+  the origin's support is unknown or not honoured: once it advertises
+  `Idempotency-Key-Honored`, `GetBody` stays and HTTP/2 resends such a create again.
+
+On a bodiless create, the header name goes out as `idempotency-key` while support is
+unconfirmed, because `net/http` recognises the key only under its canonical name. HTTP
 header names are case-insensitive.
 
 **Read-your-writes.** Once Fizzy ships its half, a write's response will carry a
