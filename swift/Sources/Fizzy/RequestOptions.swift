@@ -159,6 +159,10 @@ public struct RequestOptions: Sendable {
                     hint: nil)
             }
         }
+        // README "Idempotency keys": a key no header can carry as a key is
+        // refused on any request, so no caller believes a create keyed that
+        // was not.
+        try IdempotencyKey.validate(headers)
     }
 
     /// True when the caller sent its own validator (`If-None-Match` or
@@ -176,7 +180,7 @@ public struct RequestOptions: Sendable {
     /// and `configure` can change anything, so the cache adds no validator,
     /// answers no 304 and stores nothing for either.
     var allowsETagCache: Bool {
-        headers.isEmpty && configure == nil
+        headers.isEmpty && configure == nil && self[IdempotencyProbeMark.self] != true
     }
 
     /// Sets the caller's headers over the SDK's, replacing a same-named

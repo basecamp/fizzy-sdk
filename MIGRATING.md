@@ -25,7 +25,8 @@ server, two things differ on the wire:
 
 No create is resent, nothing is read differently, and every error keeps its type and
 code. Two things change on a create's errors:
-- Each error carries the key the create sent.
+- Each error carries the key the create sent, except in Swift, whose closed `FizzyError`
+  can't gain one: pass your own key there.
 - A create's network error is no longer marked retryable, except in Swift, whose
   `FizzyError.network` derives it from the case. A blind resend of a create duplicates
   it on a server that doesn't honour keys.

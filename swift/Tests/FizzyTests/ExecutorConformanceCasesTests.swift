@@ -65,6 +65,8 @@ struct ExecutorConformanceCasesTests {
         let report = await ExecutorConformance.run(executor)
         #expect(report["error-keeps-stored"]?.passed == true, "\(report)")
         #expect(report["redirected-read-whole"]?.passed == true, "\(report)")
+        // With a store to keep it in, the stale answer must still not be stored.
+        #expect(report["read-your-writes"]?.passed == true, "\(report)")
         #expect(
             executor.statuses(path: Self.storedPath) == [200, 200, 200],
             "the cache-only reads before and after each 5xx were answered from the store")
@@ -95,6 +97,31 @@ struct ExecutorConformanceCasesTests {
         let failures = report["redirected-read-whole"]?.failures ?? []
         #expect(failures.count == 3, "\(status) \(location): \(report)")
         #expect(failures.allSatisfy { $0.contains("not the redirect the server sent") }, "\(report)")
+    }
+
+    @Test("An executor that stores a Freshness: stale answer fails read-your-writes")
+    func anExecutorStoringStaleFailsReadYourWrites() async {
+        // StoringExecutor keeps every 2xx, the stale one and its no-store
+        // included: the cache-only read after it then hits.
+        let report = await ExecutorConformance.run(StoringExecutor(.keepsWhatTheOriginSent))
+        let failures = report["read-your-writes"]?.failures ?? []
+        #expect(failures.contains { $0.contains("the stale answer was stored") }, "\(report)")
+    }
+
+    @Test("An executor that drops a response header fails read-your-writes")
+    func anExecutorDroppingHeadersFailsReadYourWrites() async {
+        struct DropsFreshAfter: RequestExecutor {
+            let inner = DefaultExecutor(accessToken: "token", userAgent: "fizzy-executor-conformance/1")
+            func execute(_ request: ExecutorRequest) async throws -> ExecutorResponse {
+                let response = try await inner.execute(request)
+                return ExecutorResponse(
+                    status: response.status,
+                    headers: response.headers.filter { $0.key.caseInsensitiveCompare("Fresh-After") != .orderedSame },
+                    body: response.body, url: response.url, notModified: response.notModified)
+            }
+        }
+        let report = await ExecutorConformance.run(DropsFreshAfter())
+        #expect(report["read-your-writes"]?.passed == false, "\(report)")
     }
 
     @Test("An executor that stores a 5xx fails error-keeps-stored")

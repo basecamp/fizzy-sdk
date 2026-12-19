@@ -191,4 +191,11 @@ package enum Metadata {
     package static func isIdempotent(for operationId: String) -> Bool {
         idempotentOperations.contains(operationId)
     }
+
+    /// `GetMyIdentity` as the generated `Identity` service sends it: the request
+    /// a keyed create's idempotency-support probe makes (README "Idempotency keys").
+    /// Its path is relative to the client's base URL: no account scopes it.
+    package static let idempotencyProbe: (info: OperationInfo, method: String, path: String) = (
+        OperationInfo(service: "Identity", operation: "GetMyIdentity", resourceType: "my_identity", isMutation: false),
+        "GET", "/my/identity.json")
 }

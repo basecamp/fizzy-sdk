@@ -335,7 +335,7 @@ public enum FizzyError: Error, Sendable, LocalizedError {
 
     private static let maxMessageLength = 500
 
-    private static func truncate(_ s: String?) -> String? {
+    static func truncate(_ s: String?) -> String? {
         guard let s, !s.isEmpty else { return nil }
         if s.count <= maxMessageLength { return s }
         return String(s.prefix(maxMessageLength - 3)) + "..."

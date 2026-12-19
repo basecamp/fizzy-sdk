@@ -26,6 +26,14 @@ extension TestCase {
             }
             options = options.with(CachePolicy.Key.self, value)
         }
+        // The freshness mode, under the SDK's own key (README
+        // "Read-your-writes tokens"). The schema's enum names three values.
+        switch fixture.freshness {
+        case "require": options = options.with(FreshnessMode.Key.self, .require)
+        case "omit": options = options.with(FreshnessMode.Key.self, .omit)
+        case "automatic": options = options.with(FreshnessMode.Key.self, .automatic)
+        default: break
+        }
         return options
     }
 }
@@ -95,6 +103,9 @@ final class ScriptedTransport: Transport, @unchecked Sendable {
     /// upload's storage hop goes (README "Uploads").
     let storageURLs: Set<String>
     private let foreignURL = URL(string: ScriptedTransport.foreignOrigin)!
+    /// The origin fixtures write absolute Link targets on when they set no
+    /// `baseUrl`.
+    static let fixtureOrigin = "https://fizzy.do"
     /// The case's base URL, nil when it does not parse.
     private let baseURL: URL?
     /// When any fixture response carries a Link header the SDK may paginate
@@ -109,7 +120,12 @@ final class ScriptedTransport: Transport, @unchecked Sendable {
     /// `{{` other than `{{foreignOrigin}}`: a fixture error the case fails on.
     /// `baseURL` is the case's base URL: its origin is what `{{origin}}` in a
     /// mock body names, and its host on another scheme or port goes unanswered.
-    init(responses: [MockResponse], baseURL: String) throws {
+    ///
+    /// `rewritesFixtureOrigin`: the case set no `baseUrl`, so `https://fizzy.do`,
+    /// the origin fixtures write their Link targets on, stands for the client's
+    /// own base; a Link header's targets on it are answered on the base origin,
+    /// the rewrite the Go, Rust and Ruby runners apply to that default.
+    init(responses: [MockResponse], baseURL: String, rewritesFixtureOrigin: Bool = false) throws {
         self.responses = responses
         self.baseURL = URL(string: baseURL)
         let origin = originOf(baseURL)
@@ -126,8 +142,11 @@ final class ScriptedTransport: Transport, @unchecked Sendable {
         self.pagesPastTheQueue = responses.contains(where: \.hasLinkHeader)
         self.headers = try responses.map { mock in
             try mock.allHeaders.reduce(into: [String: String]()) { resolved, header in
-                resolved[header.key] = try resolveHeaderValue(
+                let value = try resolveHeaderValue(
                     header.value, header: header.key, foreignOrigin: ScriptedTransport.foreignOrigin)
+                resolved[header.key] = rewritesFixtureOrigin && header.key.caseInsensitiveCompare("Link") == .orderedSame
+                    ? value.replacingOccurrences(of: "<\(ScriptedTransport.fixtureOrigin)/", with: "<\(origin)/")
+                    : value
             }
         }
     }
@@ -217,6 +236,12 @@ final class ScriptedTransport: Transport, @unchecked Sendable {
         }
 
         let mock = responses[index]
+
+        // A lost response: the request arrived and the connection went away
+        // before any answer, as URLSession reports a reset or EOF on a sent
+        // request. Raw, as URLSession throws it, so the SDK classifies it
+        // itself: a request that may have been sent, never a status.
+        if mock.isNetworkError { throw URLError(.networkConnectionLost) }
 
         if mock.delayMs > 0 {
             try await Task.sleep(nanoseconds: UInt64(mock.delayMs) * 1_000_000)
