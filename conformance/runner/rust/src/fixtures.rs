@@ -41,12 +41,60 @@ pub struct TestCase {
     /// value the runner's transport reflects into `X-Conformance-Probe`.
     #[serde(default)]
     pub request_options: Option<RequestOptionsCase>,
+    /// Calls made first, in order, on the same client: what one call leaves on the client
+    /// for the next (the read-your-writes jar, whether the API origin honours
+    /// `Idempotency-Key`). Their requests come first in the recorded run.
+    #[serde(default)]
+    pub prior_calls: Vec<PriorCall>,
+}
+
+/// One of a case's `priorCalls`: dispatched as the case's own operation is, on the case's
+/// client, its result unasserted and a failure a fixture error.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PriorCall {
+    pub operation: String,
+    #[serde(default)]
+    pub method: String,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub path_params: Params,
+    #[serde(default)]
+    pub query_params: Params,
+    #[serde(default)]
+    pub request_body: Option<Value>,
+    #[serde(default)]
+    pub request_options: Option<RequestOptionsCase>,
+}
+
+impl PriorCall {
+    /// The prior call as a case the dispatcher runs: the case's configuration, the call's
+    /// own operation, path, body and options, and no assertions.
+    pub fn as_case(&self, case: &TestCase) -> TestCase {
+        TestCase {
+            name: case.name.clone(),
+            operation: self.operation.clone(),
+            method: self.method.clone(),
+            path: self.path.clone(),
+            path_params: self.path_params.clone(),
+            query_params: self.query_params.clone(),
+            request_body: self.request_body.clone(),
+            config_overrides: case.config_overrides.clone(),
+            mock_responses: Vec::new(),
+            assertions: Vec::new(),
+            continuation: None,
+            follow_next: None,
+            request_options: self.request_options.clone(),
+            prior_calls: Vec::new(),
+        }
+    }
 }
 
 /// `requestOptions` as the schema writes it. Unknown keys are refused, as the schema's
 /// `additionalProperties: false` says: a misspelled key would otherwise send the call with
 /// no options and pass every refusal case for the wrong reason.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RequestOptionsCase {
     #[serde(default)]
@@ -58,6 +106,19 @@ pub struct RequestOptionsCase {
     /// fails the case's load rather than running it under the default.
     #[serde(default, rename = "cachePolicy")]
     pub cache_policy: Option<CachePolicyCase>,
+    /// The read's freshness mode (README, "Read-your-writes tokens"), set as the SDK's own
+    /// `FreshnessMode`.
+    #[serde(default)]
+    pub freshness: Option<FreshnessCase>,
+}
+
+/// `requestOptions.freshness` as the schema spells it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FreshnessCase {
+    Automatic,
+    Require,
+    Omit,
 }
 
 /// `requestOptions.cachePolicy` as the schema spells it.
@@ -71,7 +132,7 @@ pub enum CachePolicyCase {
 
 /// `maxPages` and `maxItems` are in the schema but no fixture sets them; the runner
 /// rejects a case that does rather than quietly running it without the limit.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Clone, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ConfigOverrides {
     pub base_url: Option<String>,
@@ -92,6 +153,9 @@ pub struct ConfigOverrides {
     /// The upload's storage stall bound in milliseconds, set through the SDK's private
     /// seam (see `operations::build_client`).
     pub storage_stall_timeout_ms: Option<u64>,
+    /// Builds the client with its response cache on, stored in a directory of the case's
+    /// own (see `operations::build_client`).
+    pub cache_enabled: bool,
 }
 
 #[derive(Debug, Default, Clone, Deserialize)]
@@ -101,6 +165,9 @@ pub struct MockResponse {
     pub headers: BTreeMap<String, String>,
     pub body: Option<Value>,
     pub delay: u64,
+    /// The server reads the request and closes the connection without answering.
+    #[serde(rename = "networkError")]
+    pub network_error: bool,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -115,6 +182,9 @@ pub struct Assertion {
     pub max: Option<Value>,
     /// Which recorded request a `requestPath` reads; the first when absent.
     pub index: Option<usize>,
+    /// The second request a `requestHeaderSame` compares.
+    #[serde(rename = "otherIndex")]
+    pub other_index: Option<usize>,
     /// The JSON value a `requestBodyField` must carry. `Some(Value::Null)` when the fixture
     /// writes `"value": null`, `None` only when it writes no `value` at all.
     #[serde(deserialize_with = "present")]

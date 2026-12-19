@@ -51,8 +51,8 @@ impl RetryPolicy {
 /// A request the client has not sent yet. Generated service methods build one from a
 /// [`Route`]; [`crate::Client::request`] builds one for anything the model does not cover.
 #[derive(Clone)]
-// Independent per-request switches (idempotent, no_cache, as_given, skip_auth), not states
-// of one machine: an enum would only rename them.
+// Independent per-request switches (idempotent, no_cache, as_given, skip_auth, keyed,
+// probe), not states of one machine: an enum would only rename them.
 #[allow(clippy::struct_excessive_bools)]
 pub struct Operation {
     pub(crate) id: Cow<'static, str>,
@@ -83,6 +83,14 @@ pub struct Operation {
     /// Sent without the client's auth strategy: the request carries only the credentials
     /// in its own headers. Set by the magic-link flow, which signs in before there are any.
     pub(crate) skip_auth: bool,
+    /// A create: a modelled POST the model does not mark idempotent (README, "Idempotency
+    /// keys"). Its call carries an `Idempotency-Key`, and `retry` is its retry block, used
+    /// only while the client's origin honours keys. A caller's `idempotent(true)` takes it
+    /// out of the rules, as the other SDKs' idempotent marker does.
+    pub(crate) keyed: bool,
+    /// The one `GetMyIdentity` a create sends to learn its origin's support: no token on
+    /// it, and nothing of its answer kept but what it says about support.
+    pub(crate) probe: bool,
 }
 
 #[derive(Clone)]
@@ -153,6 +161,8 @@ impl Operation {
             upload: None,
             as_given: false,
             skip_auth: false,
+            keyed: route.method == Method::POST && !route.idempotent,
+            probe: false,
         })
     }
 
@@ -188,6 +198,8 @@ impl Operation {
             upload: None,
             as_given: false,
             skip_auth: false,
+            keyed: false,
+            probe: false,
         }
     }
 
@@ -195,6 +207,12 @@ impl Operation {
         let mut operation = Operation::raw(method, url.path().to_string());
         operation.url = Some(url);
         operation
+    }
+
+    /// Whether the call carries an `Idempotency-Key` under the README's "Idempotency keys":
+    /// a create the caller has not marked idempotent.
+    pub(crate) fn is_keyed(&self) -> bool {
+        self.keyed && !self.idempotent
     }
 
     /// The request options this operation carries, when its client scope set any. See

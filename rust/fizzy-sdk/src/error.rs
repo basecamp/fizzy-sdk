@@ -4,6 +4,7 @@ use std::fmt;
 
 use serde::de::DeserializeOwned;
 
+use crate::consistency::Freshness;
 use crate::http::{HeaderMap, Method, StatusCode};
 
 /// The call succeeded.
@@ -66,6 +67,17 @@ pub enum ErrorCode {
     /// request. Never retryable: the request asked not to reach Fizzy, and a resend cannot
     /// change the answer.
     CacheMiss,
+    /// A read under [`FreshnessMode::Require`](crate::FreshnessMode::Require) whose
+    /// response the server did not confirm reflects the client's writes (README,
+    /// "Read-your-writes tokens"): [`Error::freshness`] says what it answered instead.
+    /// Never retryable; exits 7.
+    NotConfirmed,
+    /// A keyed create the server refused in a way that leaves unknown whether it happened
+    /// (README, "Idempotency keys"): a 409 `idempotency_outcome_unknown` or
+    /// `idempotency_unreplayable`, or a 410 `idempotency_key_expired`.
+    /// [`Error::idempotency_key`] names the key the request sent, so the create can be
+    /// checked, or resent under the same key. Never retryable; exits 7.
+    OutcomeUnknown,
 }
 
 impl ErrorCode {
@@ -82,6 +94,8 @@ impl ErrorCode {
             ErrorCode::Validation => "validation",
             ErrorCode::Ambiguous => "ambiguous",
             ErrorCode::CacheMiss => "cache_miss",
+            ErrorCode::NotConfirmed => "not_confirmed",
+            ErrorCode::OutcomeUnknown => "outcome_unknown",
         }
     }
 
@@ -94,7 +108,7 @@ impl ErrorCode {
             ErrorCode::Forbidden => EXIT_FORBIDDEN,
             ErrorCode::RateLimit => EXIT_RATE_LIMIT,
             ErrorCode::Network => EXIT_NETWORK,
-            ErrorCode::ApiError => EXIT_API,
+            ErrorCode::ApiError | ErrorCode::NotConfirmed | ErrorCode::OutcomeUnknown => EXIT_API,
             ErrorCode::Validation => EXIT_VALIDATION,
             ErrorCode::Ambiguous => EXIT_AMBIGUOUS,
             ErrorCode::CacheMiss => EXIT_CACHE_MISS,
@@ -142,11 +156,26 @@ pub struct Error {
     executor_cause: bool,
     source: Option<Box<dyn std::error::Error + Send + Sync>>,
     response_too_large: bool,
+    /// A transport failure before the request left: the connection was never made, so the
+    /// server cannot have run it. See [`Error::never_sent`].
+    not_sent: bool,
+    /// What only some errors carry, behind one pointer: inline, every `Result` in the
+    /// crate would pass clippy's `result_large_err` bound.
+    extras: Option<Box<Extras>>,
+}
+
+/// The rarer parts of an [`Error`].
+#[derive(Debug, Default)]
+struct Extras {
     /// What Fizzy answered the failure with, kept whole so a caller can read the server's
-    /// own account of the refusal. See [`Error::body`]. A boxed slice rather than a
-    /// [`bytes::Bytes`]: an error is never cloned, and half the width keeps every `Result`
-    /// in the crate under clippy's `result_large_err` bound.
+    /// own account of the refusal. See [`Error::body`].
     body: Option<Box<[u8]>>,
+    /// What a `not_confirmed` read's response said instead of `fresh` (README,
+    /// "Read-your-writes tokens").
+    freshness: Option<Freshness>,
+    /// The `Idempotency-Key` a keyed create sent, on any error it failed with (README,
+    /// "Idempotency keys").
+    idempotency_key: Option<String>,
 }
 
 impl Error {
@@ -165,7 +194,8 @@ impl Error {
             executor_cause: false,
             source: None,
             response_too_large: false,
-            body: None,
+            not_sent: false,
+            extras: None,
         }
     }
 
@@ -411,7 +441,7 @@ impl Error {
         };
         if !body.is_empty() {
             let kept = body.len().min(MAX_ERROR_BODY_BYTES);
-            error.body = Some(Box::from(&body[..kept]));
+            error.extras_mut().body = Some(Box::from(&body[..kept]));
         }
         error
     }
@@ -458,6 +488,68 @@ impl Error {
         self
     }
 
+    /// The same error, not worth resending.
+    pub(crate) fn not_retryable(mut self) -> Error {
+        self.retryable = false;
+        self
+    }
+
+    /// A read under [`FreshnessMode::Require`](crate::FreshnessMode::Require) the server
+    /// did not confirm fresh: `not_confirmed`, carrying what it answered and the response's
+    /// status, never retryable.
+    pub(crate) fn not_confirmed(freshness: Freshness, status: Option<u16>) -> Error {
+        let mut error = Error::new(
+            ErrorCode::NotConfirmed,
+            format!("read not confirmed fresh: the server answered freshness {freshness}"),
+        );
+        error.http_status = status;
+        error.extras_mut().freshness = Some(freshness);
+        error
+    }
+
+    /// A keyed create's refusal that leaves its outcome unknown, built from the error the
+    /// status mapped to: `outcome_unknown`, never retryable, carrying the status, the
+    /// server's message, the request id, the body and the key the request sent.
+    pub(crate) fn outcome_unknown(mapped: &Error, key: &str) -> Error {
+        let message = mapped
+            .body()
+            .and_then(server_message)
+            .unwrap_or_else(|| "the create may or may not have happened".to_string());
+        let mut error = Error::new(ErrorCode::OutcomeUnknown, message)
+            .with_hint("check whether it happened, or resend it under the same Idempotency-Key");
+        error.http_status = mapped.http_status;
+        error.request_id.clone_from(&mapped.request_id);
+        error.extras_mut().body = mapped.body().map(Box::from);
+        error.extras_mut().idempotency_key = Some(key.to_string());
+        error
+    }
+
+    /// The same error carrying the `Idempotency-Key` a keyed create sent, unless it already
+    /// carries one.
+    pub(crate) fn with_idempotency_key(mut self, key: &str) -> Error {
+        let extras = self.extras_mut();
+        if extras.idempotency_key.is_none() {
+            extras.idempotency_key = Some(key.to_string());
+        }
+        self
+    }
+
+    /// The same error marked as a transport failure before the request left: a connection
+    /// never made, so a create it carried cannot have happened and sends no probe.
+    pub(crate) fn never_sent(mut self) -> Error {
+        self.not_sent = true;
+        self
+    }
+
+    /// Whether this transport failure happened before the request left.
+    pub(crate) fn is_never_sent(&self) -> bool {
+        self.not_sent
+    }
+
+    fn extras_mut(&mut self) -> &mut Extras {
+        self.extras.get_or_insert_with(Box::default)
+    }
+
     fn refusing_as(mut self, refusal: Refusal) -> Error {
         self.refusal = Some(refusal);
         self
@@ -466,6 +558,23 @@ impl Error {
     /// The category.
     pub fn code(&self) -> ErrorCode {
         self.code
+    }
+
+    /// What the response said in place of `Freshness: fresh`, on a `not_confirmed` error
+    /// (README, "Read-your-writes tokens"); `None` on every other error.
+    pub fn freshness(&self) -> Option<Freshness> {
+        self.extras.as_ref().and_then(|extra| extra.freshness)
+    }
+
+    /// The `Idempotency-Key` the request sent, on an error a create (a POST the model does
+    /// not mark idempotent) failed with: the caller's, or the one the SDK minted for the call
+    /// (README, "Idempotency keys"). A create resent by hand under it, within the server's
+    /// window, cannot happen twice. Always set on [`ErrorCode::OutcomeUnknown`]; `None` on
+    /// every error of any other request.
+    pub fn idempotency_key(&self) -> Option<&str> {
+        self.extras
+            .as_ref()
+            .and_then(|extra| extra.idempotency_key.as_deref())
     }
 
     /// Whether the error is of this category.
@@ -529,7 +638,7 @@ impl Error {
     /// `None` when the answer carried no body, when the SDK raised the error itself, and
     /// when the body was too long to read.
     pub fn body(&self) -> Option<&[u8]> {
-        self.body.as_deref()
+        self.extras.as_ref()?.body.as_deref()
     }
 
     /// The failure body read as `T`, or `None` when there is no body or it does not read as
@@ -568,7 +677,16 @@ impl fmt::Debug for Error {
             .field("timeout", &self.timeout)
             .field("source", &source)
             .field("response_too_large", &self.response_too_large)
-            .field("body", &self.body)
+            .field(
+                "body",
+                &self
+                    .extras
+                    .as_ref()
+                    .and_then(|extras| extras.body.as_deref()),
+            )
+            .field("not_sent", &self.not_sent)
+            .field("freshness", &self.freshness())
+            .field("idempotency_key", &self.idempotency_key())
             .finish()
     }
 }

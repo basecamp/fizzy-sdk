@@ -43,7 +43,7 @@ the key that error carries, or not at all.
 | TypeScript | `FizzyError`, code `network`, `retryable` false (was the fetch's own error: a `TypeError`, or an `AbortError` at the request timeout) | `idempotencyKey` |
 | Ruby | `Fizzy::NetworkError`, `retryable?` false (was true) | `idempotency_key` |
 | Kotlin | `FizzyException.Network`, `retryable` false (was true) | `idempotencyKey` |
-| Rust | `Error` with `ErrorCode::Network`, not retryable (was) | `Error::idempotency_key()` |
+| Rust | `Error` with `ErrorCode::Network`, `is_retryable()` false (was true) | `Error::idempotency_key()` |
 | Swift | `FizzyError.network`, unchanged, still `isRetryable` | none: pass your own key |
 
 **Creates declare a retry block.** In `openapi.json` and `behavior-model.json`, every
