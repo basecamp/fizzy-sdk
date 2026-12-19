@@ -24,7 +24,10 @@ server, two things differ on the wire:
   Today the answer is no, and the create's error surfaces as it always did.
 
 No create is resent, nothing is read differently, and every error keeps its type and
-code. Two things change on a create's errors:
+code, except in TypeScript: a create's lost response, or the client's own request
+timeout, was the fetch's own `TypeError` or `AbortError` and is now a `FizzyError` with
+code `network` (a caller's own abort still passes through as its `AbortError`). Two
+things change on a create's errors:
 - Each error carries the key the create sent.
 - A create's network error is no longer marked retryable, except in Swift, whose
   `FizzyError.network` derives it from the case. A blind resend of a create duplicates

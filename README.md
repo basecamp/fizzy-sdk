@@ -958,12 +958,17 @@ the key, so a person, an agent or an outbox can check, or resend under the same 
 a 5xx, retries exhausted) keeps its type and code, and carries the key it sent. A keyed
 create's network error is not retryable, since a blind resend would duplicate on a
 server that doesn't honour keys. Swift's `FizzyError.network` stays retryable by its
-case.
+case. TypeScript is the exception to "keeps its type": a keyed create's lost response,
+or the client's own request timeout, used to reach the caller as the fetch's own
+`TypeError` or `AbortError`, and is now a `FizzyError` with code `network`. A caller's
+own abort still passes through as its `AbortError`.
 
 **Inert until Fizzy opts in.** A server that doesn't know the header ignores it and
 sends no `Idempotency-Key-Honored`. So against today's Fizzy:
 - the header goes out on those POSTs;
-- no create is resent, and the errors are the ones they were;
+- no create is resent, and the errors are the ones they were, but for TypeScript's lost
+  create (above), now a `FizzyError` with code `network` where it was the fetch's own
+  error;
 - a client that hasn't yet seen a 2xx sends one `GetMyIdentity` after a create's
   response is lost.
 
