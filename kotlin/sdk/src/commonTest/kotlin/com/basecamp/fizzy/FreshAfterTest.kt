@@ -146,9 +146,8 @@ class FreshAfterTest {
         client.forAccount("12345").boards.get("1", RequestOptions.with(FreshnessMode.Key, FreshnessMode.Omit))
         assertNull(sent.single().headers["Fresh-After"])
         assertNull(sent.single().headers[HttpHeaders.CacheControl])
-        // Captured, and since the read was built after v1.a arrived, its
-        // server state covers v1.a: the supersession rule replaces it.
-        assertEquals(listOf("v1.read"), client.freshAfter.tokens())
+        // Captured beside v1.a: a newer token replaces no older one.
+        assertEquals(listOf("v1.a", "v1.read"), client.freshAfter.tokens())
         client.close()
     }
 
@@ -168,13 +167,14 @@ class FreshAfterTest {
     // -- Capture --
 
     @Test
-    fun aLaterWriteSupersedesTheTokensItsRequestAlreadyCovered() = runTest {
+    fun serialWritesKeepBothTokens() = runTest {
         var n = 0
         val client = client { respond(boardJson(), HttpStatusCode.OK, headers("Fresh-After" to "v1.w${++n}")) }
         val boards = client.forAccount("12345").boards
         boards.update("1", UpdateBoardBody(name = "P"))
         boards.update("1", UpdateBoardBody(name = "P"))
-        assertEquals(listOf("v1.w2"), client.freshAfter.tokens())
+        // A newer token replaces no older one: both are held, oldest first.
+        assertEquals(listOf("v1.w1", "v1.w2"), client.freshAfter.tokens())
         client.close()
     }
 
@@ -199,7 +199,7 @@ class FreshAfterTest {
         val second = async { boards.update("1", UpdateBoardBody(name = "second")) }
         first.await()
         second.await()
-        // Both were built before either token arrived: neither covers the other.
+        // Both tokens are held, whichever arrived first.
         assertEquals(setOf("v1.first", "v1.second"), client.freshAfter.tokens().toSet())
         client.close()
     }

@@ -143,9 +143,6 @@ internal class FizzyHttpClient(
         // Hops of this attempt so far: a chain is redirected from its second
         // hop on, even one that comes back to the requested URL (A -> B -> A).
         var hop = 0
-        // The tokens the jar had received when this attempt was built: what
-        // a token its response carries supersedes (README, "Read-your-writes tokens").
-        val startedAt = freshAfter.received()
         val response = followOnOrigin(method, url) { target ->
             val firstHop = hop++ == 0
             try {
@@ -206,7 +203,7 @@ internal class FizzyHttpClient(
         // settles it into a stored answer and before anything maps it,
         // whatever its status.
         observeResponse(
-            method, startedAt, response.request.headers, response.request.url.toString(),
+            method, response.request.headers, response.request.url.toString(),
             response.status.value, response.headers,
             cacheOnly = requestOptions.cachePolicyFor(method) == CachePolicy.CacheOnly,
             supportOnly = currentCoroutineContext()[ProbeMarker] != null,
@@ -911,8 +908,6 @@ internal class FizzyHttpClient(
         val info = RequestInfo(method = request.method.value, url = request.url, attempt = 1)
         hooks.safeOnRequestStart(info)
         val startTime = currentTimeMillis()
-        // The tokens the jar had received when this request went out (README, "Read-your-writes tokens").
-        val startedAt = freshAfter.received()
         // An observe network pass counts every GET execute (basecamp-sdk SPEC
         // §13 "Reactive reads"), so a failed or cancelled one leaves its
         // emission fresh: a read may catch either and fall back to something else.
@@ -988,7 +983,7 @@ internal class FizzyHttpClient(
         // the executor revalidated is a 304 answered with a stored response's
         // headers: it withdraws no key support.
         observeResponse(
-            request.method, startedAt, request.headers,
+            request.method, request.headers,
             response.url?.takeIf { it.isNotEmpty() } ?: request.url, response.status, response.headers,
             cacheOnly = request.requestOptions.cachePolicyFor(request.method) == CachePolicy.CacheOnly,
             revalidated = response.notModified,
@@ -1297,15 +1292,13 @@ internal class FizzyHttpClient(
      * Reads what a wire response tells the client, before anything maps it or
      * the store settles it, whatever its status: what it says about its
      * origin's `Idempotency-Key` support; its `Fresh-After` token, captured
-     * against the tokens the jar had received when the request was built
-     * ([startedAt]); and a read's `Freshness: invalid`, which drops the tokens
+     * into the jar; and a read's `Freshness: invalid`, which drops the tokens
      * [sent] carried. Only support from the probe ([supportOnly]). Nothing
      * from a cache-only read (its answer came from a store) or from a response
      * off the API origin.
      */
     internal fun observeResponse(
         method: HttpMethod,
-        startedAt: Long,
         sent: Headers,
         responseUrl: String,
         status: Int,
@@ -1322,7 +1315,7 @@ internal class FizzyHttpClient(
         if (origin && !cacheOnly && !carriesOnlyIfCached(sent)) {
             idempotency.observe(status, received, revalidated)
             if (supportOnly) return
-            FreshAfterJar.tokenOf(received)?.let { freshAfter.capture(it, startedAt) }
+            FreshAfterJar.tokenOf(received)?.let { freshAfter.capture(it) }
             if ((method == HttpMethod.Get || method == HttpMethod.Head) && FreshAfterJar.freshnessOf(received) == "invalid") {
                 freshAfter.drop(FreshAfterJar.carried(sent))
             }
