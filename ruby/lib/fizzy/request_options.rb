@@ -40,6 +40,18 @@ module Fizzy
   # cache policy, which the SDK reads (basecamp-sdk SPEC §13 "Cache Policy and
   # Reactive Reads"). Every other key is the caller's.
   #
+  # +freshness+ is the read-your-writes mode (README, "Read-your-writes
+  # tokens"), which the SDK reads too. +:automatic+ (the default) sends the
+  # client's live tokens on every read; +:require+ does too, and raises
+  # {NotConfirmedError} when a successful read is not answered
+  # +Freshness: fresh+; +:omit+ sends none. Any other value is +:automatic+.
+  # Only reads look at it.
+  #
+  # An +Idempotency-Key+ header is sent as given on a create (README,
+  # "Idempotency keys"), so a create resent after a restart carries the key
+  # persisted with it. One no header can carry as a key (empty, over 257
+  # characters, or holding a character outside 0x20-0x7E) is a {UsageError}.
+  #
   # @example A tracing tag chosen per call, read by the app's middleware
   #   TRACE_TAG = Object.new.freeze  # a key the app owns
   #   opts = Fizzy::RequestOptions.new(values: { TRACE_TAG => "sync-job-42" })
@@ -70,6 +82,13 @@ module Fizzy
     # by its bytes rather than raising ArgumentError.
     UNSAFE_VALUE = /[\r\n\0]/
 
+    # A caller Idempotency-Key a header can carry as a key, bare or quoted:
+    # 1 to 257 characters from 0x20-0x7E (255 between a pair of quotes).
+    IDEMPOTENCY_KEY = /\A[\x20-\x7E]{1,257}\z/
+
+    # The freshness modes (README, "Read-your-writes tokens").
+    FRESHNESS_MODES = %i[automatic require omit].freeze
+
     # @return [Hash] the caller's opaque values (a frozen copy), never read by the SDK but for {CachePolicy::KEY}
     attr_reader :values
 
@@ -79,13 +98,19 @@ module Fizzy
     # @return [#call, nil] hook receiving the Faraday::Request before each send
     attr_reader :configure
 
+    # @return [Symbol] the read-your-writes mode: :automatic, :require or :omit
+    attr_reader :freshness
+
     # @param values [Hash] opaque caller-keyed values for the transport
     # @param headers [Hash{String, Symbol => String}] extra request headers
     # @param configure [#call, nil] called with the Faraday::Request before each send
+    # @param freshness [Symbol] :automatic (default), :require or :omit; any
+    #   other value is :automatic
     # @raise [UsageError] on an owned or transport header, a non-token name,
     #   two names differing only by case, a non-String value or one carrying
-    #   CR, LF or NUL, a non-Hash +values+, or a +configure+ that is not callable
-    def initialize(values: {}, headers: {}, configure: nil)
+    #   CR, LF or NUL, an Idempotency-Key no header can carry, a non-Hash
+    #   +values+, or a +configure+ that is not callable
+    def initialize(values: {}, headers: {}, configure: nil, freshness: :automatic)
       raise UsageError.new("request_options values must be a Hash") unless values.is_a?(Hash)
       raise UsageError.new("request_options configure must respond to #call") \
         unless configure.nil? || configure.respond_to?(:call)
@@ -96,12 +121,13 @@ module Fizzy
       @values = values.frozen? ? values : values.dup.freeze
       @headers = RequestOptions.validate_headers(headers)
       @configure = configure
+      @freshness = FRESHNESS_MODES.include?(freshness) ? freshness : :automatic
     end
 
     # Whether these options change nothing about a request.
     # @return [Boolean]
     def empty?
-      values.empty? && headers.empty? && configure.nil?
+      values.empty? && headers.empty? && configure.nil? && freshness == :automatic
     end
 
     # Refuses anything but a RequestOptions or nil, so a stray Hash is a usage
@@ -143,6 +169,11 @@ module Fizzy
           unless value.is_a?(String)
         raise UsageError.new("request_options header #{name} value contains CR, LF or NUL") \
           if value.b.match?(UNSAFE_VALUE)
+        if name.casecmp?("Idempotency-Key") && !value.b.match?(IDEMPOTENCY_KEY)
+          raise UsageError.new("request_options Idempotency-Key must be 1 to 257 printable ASCII characters", \
+            hint: "It is sent as given: use the key persisted with the pending record, " \
+                  "with no control or non-ASCII characters.")
+        end
 
         out[name] = value.dup.freeze
       end.freeze

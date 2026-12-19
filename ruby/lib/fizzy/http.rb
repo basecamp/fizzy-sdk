@@ -112,11 +112,70 @@ module Fizzy
       @storage_stall_timeout = STORAGE_STALL_TIMEOUT
       @storage_tls_timeout = STORAGE_TLS_TIMEOUT
       @storage = build_storage_client
+      @fresh_after = FreshAfterJar.new
+      @idempotency = Idempotency::Support.new
+      @idempotency_probe = nil
+      @idempotency_clock = -> { Time.now }
     end
 
     # @return [String] the configured base URL
     def base_url
       @config.base_url
+    end
+
+    # The read-your-writes jar this client's calls capture into and send
+    # from (README, "Read-your-writes tokens"); see {Client#fresh_after}.
+    # @return [FreshAfterJar]
+    attr_reader :fresh_after
+
+    # What this client knows about its API origin's handling of
+    # Idempotency-Key (README, "Idempotency keys"), held for its lifetime,
+    # never persisted.
+    # @api private
+    # @return [Idempotency::Support]
+    attr_reader :idempotency
+
+    # The probe a keyed create sends after a lost response while support is
+    # unknown: called with no arguments, it makes one GetMyIdentity through
+    # the generated method on this client. {Client} installs it when there is
+    # no app executor; without one there is no probe.
+    # @api private
+    attr_writer :idempotency_probe
+
+    # The clock a minted key's time comes from (a callable answering a Time).
+    # @api private
+    attr_writer :idempotency_clock
+
+    # One call's read-your-writes and idempotency state, decided once when
+    # the call (one page of a walk) is built, before any retry or 401 replay:
+    # - headers: what the SDK adds after its own headers and before the
+    #   caller's (Fresh-After and its Cache-Control, a minted Idempotency-Key);
+    # - since: the tokens the jar had received then (the supersession rule);
+    # - carried: the tokens the request carries, dropped on Freshness: invalid;
+    # - key: the Idempotency-Key a keyed create sends, the caller's or minted;
+    # - block: the keyed create's declared retry block ({KeyedOperations});
+    # - minted: the SDK minted that key (a refused one is resent without it);
+    # - probed: the call has sent its one probe;
+    # - probe: the call is the probe, which goes once and reads only support;
+    # - capture: false for a cache-only read, whose answer no origin gave,
+    #   for a request off the API origin, whose answer is not read, and for
+    #   the probe, which captures nothing but support;
+    # - observe: the call's answers say whether the origin honours keys (on
+    #   the API origin, not cache-only);
+    # - require: the freshness mode is :require on a read.
+    # @api private
+    Call = Struct.new(:headers, :since, :carried, :key, :block, :minted, :probed, :probe, :capture, :observe,
+      :require, keyword_init: true) do
+      # The same call as the one request a refused minted key is resent as:
+      # no key, nothing to retry or probe for.
+      def keyless
+        dup.tap do |call|
+          call.headers = headers.reject { |name, _| name.casecmp?("Idempotency-Key") }.freeze
+          call.key = nil
+          call.block = nil
+          call.minted = false
+        end
+      end
     end
 
     # Whether +url+ may use plain http under this client's policy, the one its
@@ -204,8 +263,10 @@ module Fizzy
         execute_app(:post, url, raw_body: body, content_type: content_type, operation: operation,
           request_options: request_options)
       else
+        # A raw post is no generated create: it carries no Idempotency-Key,
+        # but its answer's Fresh-After is captured as any API response's.
         single_request_raw(:post, url, body: body, content_type: content_type, attempt: 1,
-          request_options: request_options)
+          request_options: request_options, call: begin_call(:post, url, request_options: request_options))
       end
     end
 
@@ -245,6 +306,11 @@ module Fizzy
       # A skip_auth request (MagicLinkFlow's) goes out on its own Cookie, with
       # no strategy run on any attempt and no token refreshed on its 401.
       skip_auth = request.skip_auth?
+      # A keyed create's Idempotency-Key (README, "Idempotency keys"): the
+      # client built it idempotent while the origin honours keys, so a 409
+      # idempotency_in_progress is retried like a 503, and the key rides
+      # every attempt as one of the request's headers.
+      key = keyed_request_key(request)
       response = begin
         if body.is_a?(RequestBody) && !(body.bytes? && body.on_progress.nil?)
           # A stream, a file, or bytes whose progress is reported as they go
@@ -252,22 +318,23 @@ module Fizzy
           # when it can be opened again (not an IO that cannot seek back).
           if retried && body.rereadable?
             request_with_retry(method, url, raw_body: body, request_options: options, \
-              base_headers: base_headers, policy: policy, skip_auth: skip_auth)
+              base_headers: base_headers, policy: policy, skip_auth: skip_auth, key: key)
           else
             single_request_raw(method, url, body: body, content_type: nil, attempt: 1, \
               request_options: options, base_headers: base_headers, skip_auth: skip_auth)
           end
         elsif retried
           request_with_retry(method, url, body: body&.data, request_options: options, \
-            base_headers: base_headers, policy: policy, skip_auth: skip_auth)
+            base_headers: base_headers, policy: policy, skip_auth: skip_auth, key: key)
         else
           single_request(method, url, params: {}, body: body&.data, attempt: 1, \
             request_options: options, base_headers: base_headers, skip_auth: skip_auth)
         end
       rescue Fizzy::Error => e
         # A mapped status is handed back as the response it was; anything
-        # else (a transport failure, a refusal) is the executor's error.
-        e.instance_variable_get(:@executor_response) || raise
+        # else (a transport failure, a refusal) is the executor's error, a
+        # keyed create's carrying its key as the default stack's does.
+        e.instance_variable_get(:@executor_response) || raise(key ? keyed_error(e, key) : e)
       end
 
       # The URL Faraday sent (configure or a middleware may have moved it
@@ -816,12 +883,30 @@ module Fizzy
       if @executor
         execute_app(method, url, params: params, json_body: body, retryable: retryable, operation: operation, \
           request_options: request_options)
-      elsif @cache && method == :get
-        stored_get(url, params: params, retried: should_retry, request_options: request_options)
-      elsif should_retry
-        request_with_retry(method, url, params: params, body: body, request_options: request_options)
       else
-        single_request(method, url, params: params, body: body, attempt: 1, request_options: request_options)
+        call = begin_call(method, url, operation: operation, request_options: request_options)
+        # A keyed create (README, "Idempotency keys") runs the retry loop
+        # under its declared block, which reads at each decision whether the
+        # origin honours keys: while it does not, the create is sent once, as
+        # every create was. The probe is a GET sent once, around the store.
+        response = with_idempotency_key(call) do |sending|
+          if sending.probe
+            single_request(method, url, params: params, body: body, attempt: 1, request_options: request_options,
+              call: sending)
+          elsif @cache && method == :get
+            stored_get(url, params: params, retried: should_retry, request_options: request_options, call: sending)
+          elsif sending.key
+            request_with_retry(method, url, params: params, body: body, request_options: request_options, \
+              policy: keyed_policy(sending.block, retryable), call: sending)
+          elsif should_retry
+            request_with_retry(method, url, params: params, body: body, request_options: request_options,
+              call: sending)
+          else
+            single_request(method, url, params: params, body: body, attempt: 1, request_options: request_options,
+              call: sending)
+          end
+        end
+        require_fresh!(call, response)
       end
     end
 
@@ -829,6 +914,204 @@ module Fizzy
     # unless the operation says otherwise.
     def retried?(method, retryable)
       retryable.nil? ? (method != :post) : retryable
+    end
+
+    # Builds a call's state (see {Call}) for a request to +url+. Run once per
+    # call (per page of a walk), outside the retry and 401 replay loops, so
+    # every attempt carries the same tokens and the same key.
+    def begin_call(method, url, operation: nil, request_options: nil)
+      options = request_options || RequestOptions::EMPTY
+      read = %i[get head].include?(method)
+      # A cache-only read is answered by a store, never the origin: by the
+      # SDK's ETag store, or below it, carrying only-if-cached.
+      cache_only = read && (CachePolicy.of(options) == CachePolicy::CACHE_ONLY || \
+        Http.only_if_cached?(caller_header(options, "Cache-Control")))
+      # The probe (README, "Probe on ambiguity") carries no Fresh-After and
+      # captures nothing but support.
+      probe = Idempotency.probing?
+      # README, "Capture": only the API origin's answers are read for
+      # tokens, Freshness and support. This stack follows no redirect, so
+      # the request's URL is the one that answers.
+      on_origin = Security.same_origin?(url, @config.base_url)
+      headers = {}
+      carried = []
+      since = @fresh_after.received
+
+      # README, "Attach": reads on the API origin, unless cache-only or omit.
+      # no-cache goes with the tokens unless the SDK sets a Cache-Control of
+      # its own (the cache policy's directive); a caller's Fresh-After or
+      # Cache-Control replaces the SDK's.
+      outgoing = @fresh_after.outgoing \
+        if read && !cache_only && !probe && options.freshness != :omit && on_origin
+      if outgoing
+        headers["Fresh-After"] = outgoing.first
+        headers["Cache-Control"] = "no-cache" unless CachePolicy.directive(method, options)
+        carried = caller_header(options, "Fresh-After") ? [] : outgoing.last
+      end
+
+      # README, "The key": the caller's, sent as given, or one minted here,
+      # once per call, outside the retry and 401 replay loops.
+      block = method == :post ? KeyedOperations::BLOCKS[operation&.operation] : nil
+      key = block ? caller_header(options, "Idempotency-Key") : nil
+      minted = !block.nil? && key.nil?
+      key = headers["Idempotency-Key"] = Idempotency.mint(now: @idempotency_clock.call) if minted
+
+      Call.new(headers: headers.freeze, since: since, carried: carried, key: key, block: block, minted: minted,
+        probed: false, probe: probe, capture: !cache_only && on_origin && !probe,
+        observe: !cache_only && on_origin, require: read && !probe && options.freshness == :require)
+    end
+
+    # A caller header's value, its name matched case-insensitively.
+    def caller_header(options, name)
+      options&.headers&.find { |key, _| key.casecmp?(name) }&.last
+    end
+
+    # The policy a keyed create retries under on this stack: its declared
+    # block, its attempts capped by Config#max_retries, with the client's
+    # backoff, as Go's doKeyedPost runs it. A call passing retryable: false
+    # is sent once, keyed all the same.
+    def keyed_policy(block, retryable)
+      RetryPolicy.for(retried: retryable != false, cap: @config.max_retries, base_delay: @config.base_delay,
+        block: block)
+    end
+
+    # What a response says back to the call that sent it, read before
+    # anything decodes or maps it, whatever its status: its Fresh-After into
+    # the jar, a Freshness: invalid dropping the tokens it carried, and
+    # whether the origin honours Idempotency-Key. revalidated: a 2xx an app
+    # executor's cache made of a 304, which withdraws no support.
+    def settle(call, headers, status, revalidated: false)
+      if call&.observe && headers.respond_to?(:each)
+        headers = Faraday::Utils::Headers.new.update(headers) unless headers.is_a?(Faraday::Utils::Headers)
+        if call.capture
+          @fresh_after.capture(headers["Fresh-After"], since: call.since)
+          @fresh_after.drop(call.carried) if headers["Freshness"] == "invalid"
+        end
+        @idempotency.observe(status, headers, revalidated: revalidated)
+      end
+    end
+
+    # A Faraday status error's response settles as any response does; a
+    # transport failure has none.
+    def settle_failure(call, failure)
+      settle(call, failure.response[:headers], failure.response[:status]) \
+        if call && failure.respond_to?(:response) && failure.response
+    end
+
+    # Freshness mode require: a read that succeeded fails unless the server
+    # answered Freshness: fresh. A cache-only read, and one answered off the
+    # API origin, always fails (unknown): neither answer is the origin's to
+    # confirm. Run once the call's retries are done, so the read is never
+    # resent.
+    def require_fresh!(call, response)
+      if call.require
+        freshness = call.capture ? response.headers["Freshness"] : nil
+        unless freshness == "fresh"
+          raise Fizzy::NotConfirmedError.new(freshness: %w[stale invalid].include?(freshness) ? freshness : "unknown",
+            http_status: call.capture ? response.status : nil)
+        end
+      end
+      response
+    end
+
+    # A 409 answering a keyed create whose first attempt is still running: it
+    # is retried like a 503, its Retry-After honoured (README, "Retry"). Any
+    # other 409 stays final.
+    def in_progress?(error, key)
+      !key.nil? && error.http_status == 409 && error.instance_variable_get(:@body_code) == Idempotency::IN_PROGRESS
+    end
+
+    # A keyed create's retry decision, read at each one: retry-eligible while
+    # the origin honours keys, and then its declared statuses, a lost
+    # response, and a 409 in progress.
+    def keyed_retry?(error, call, policy, method)
+      @idempotency.honoured? && \
+        (error.is_a?(Fizzy::NetworkError) || in_progress?(error, call.key) || retry_eligible?(error, policy, method))
+    end
+
+    # README, "Probe on ambiguity": a keyed create whose response is lost (a
+    # network error once the request may have been sent), while support is
+    # unknown, on a client with no app executor, probes once per call, and
+    # only when the call could still resend (attempts left under the cap). A
+    # status is an answer, never ambiguous, so a 5xx sends no probe. A
+    # cancellation (Timeout.timeout, Thread#raise) unwinds past this as no
+    # Fizzy::Error, and surfaces at once.
+    def probe?(call, error, resendable:)
+      resendable && !call.probed && !call.probe && @executor.nil? && !@idempotency_probe.nil? && \
+        @idempotency.unknown? && error.is_a?(Fizzy::NetworkError) && !error.instance_variable_get(:@unsent)
+    end
+
+    # Sends the probe: one GetMyIdentity through the generated method and this
+    # stack, carrying no Fresh-After and none of the call's request options or
+    # key. Only what its response says about support counts; its body, status
+    # and any failure are discarded.
+    def probe_support(call)
+      call.probed = true
+      begin
+        Idempotency.probing { @idempotency_probe.call }
+      rescue StandardError
+        nil
+      end
+    end
+
+    # Runs one call, and settles what a keyed create's failure means (README,
+    # "Refusals", "The key on other errors"): a 400 idempotency_unsupported
+    # refusing the key the SDK minted is sent once more without it
+    # (resendable: the body can be sent again), a new request that is never
+    # retried; an outcome-unknown refusal is {OutcomeUnknownError}; any other
+    # error keeps its type and gains the key, and a network error is not
+    # retryable. Yields the call to send.
+    def with_idempotency_key(call, resendable: true)
+      response, error = begin
+        [ yield(call), nil ]
+      rescue Fizzy::Error => e
+        raise if call.key.nil?
+
+        [ nil, e ]
+      end
+
+      if error.nil?
+        response
+      elsif resendable && unsupported_refusal?(error, call)
+        yield call.keyless
+      else
+        raise keyed_error(error, call.key), cause: error.cause
+      end
+    end
+
+    # Whether a keyed create's error is the refusal of the key the SDK
+    # minted: a 400 idempotency_unsupported. A caller's key fails as any 400.
+    def unsupported_refusal?(error, call)
+      call.minted && error.http_status == 400 && \
+        error.instance_variable_get(:@body_code) == Idempotency::UNSUPPORTED
+    end
+
+    # A keyed create's error as the caller sees it: an outcome-unknown
+    # refusal as {OutcomeUnknownError}, anything else as itself with the key.
+    def keyed_error(error, key)
+      code = error.instance_variable_get(:@body_code)
+      outcome_unknown = \
+        (error.http_status == 409 && [ Idempotency::OUTCOME_UNKNOWN, Idempotency::UNREPLAYABLE ].include?(code)) || \
+        (error.http_status == 410 && code == Idempotency::KEY_EXPIRED)
+      if outcome_unknown
+        Fizzy::OutcomeUnknownError.new(error.message, idempotency_key: key, http_status: error.http_status, \
+          hint: error.hint, request_id: error.request_id, retry_after: error.retry_after).tap do |unknown|
+          unknown.instance_variable_set(:@executor_response, error.instance_variable_get(:@executor_response))
+        end
+      else
+        error.instance_variable_set(:@idempotency_key, key) if error.idempotency_key.nil?
+        # A create's lost response is not safe to resend blind: only under
+        # this key, to a server that honours it, which the caller judges.
+        error.instance_variable_set(:@retryable, false) if error.is_a?(Fizzy::NetworkError)
+        error
+      end
+    end
+
+    # The Idempotency-Key a default-executor request carries as a keyed
+    # create (a POST of an operation {KeyedOperations} lists), or nil.
+    def keyed_request_key(request)
+      request.method.to_s.casecmp?("POST") && KeyedOperations::BLOCKS.key?(request.operation_id) ? \
+        request.header("Idempotency-Key") : nil
     end
 
     # The statuses that remove a stored entry (basecamp-sdk SPEC §17).
@@ -849,15 +1132,19 @@ module Fizzy
     # alike send the stored validator, a 304 is answered from the store and a
     # 2xx with an ETag is stored (network-only also carries Cache-Control:
     # no-cache, set with the call's options).
-    def stored_get(url, params:, retried:, request_options:)
+    #
+    # The SDK's own Fresh-After and Cache-Control (README, "Read-your-writes
+    # tokens") are not caller headers: they neither make the store step aside
+    # nor enter the identity an entry is stored under.
+    def stored_get(url, params:, retried:, request_options:, call: nil)
       aside = request_options && (!request_options.headers.empty? || request_options.configure)
       if CachePolicy.of(request_options) == CachePolicy::CACHE_ONLY
         answer_cache_only(url, params, aside: aside)
       elsif retried
-        request_with_retry(:get, url, params: params, request_options: request_options, store: !aside)
+        request_with_retry(:get, url, params: params, request_options: request_options, store: !aside, call: call)
       else
         single_request(:get, url, params: params, body: nil, attempt: 1, request_options: request_options,
-          store: !aside)
+          store: !aside, call: call)
       end
     end
 
@@ -903,8 +1190,14 @@ module Fizzy
     # the requested URL's: nothing is stored, no 304 is answered from the
     # store, and the requested URL's entry is dropped, as fizzy's other SDKs
     # keep redirected answers out of the store.
+    #
+    # A response carrying Freshness: stale (README, "The store rule") is a
+    # replica's answer that missed the client's writes: a 2xx is returned but
+    # never stored, and the entry already held stays; a 304 still answers
+    # from the entry it validated, and stores nothing back.
     def settle_stored(slot, entry, response)
       final_url = response.env&.url&.to_s
+      stale = response.headers["Freshness"] == "stale"
       if final_url && final_url != slot.url
         invalidate_entry(slot)
         nil
@@ -915,11 +1208,12 @@ module Fizzy
           "total_count" => response.headers["X-Total-Count"] || entry["total_count"],
           "url" => final_url || entry["url"]
         )
-        store_entry(slot, merged, over: entry) if %w[etag link total_count url].any? { |field| merged[field] != entry[field] }
+        store_entry(slot, merged, over: entry) \
+          if !stale && %w[etag link total_count url].any? { |field| merged[field] != entry[field] }
         stored_response(merged, slot.url, answered: response)
       else
         etag = response.headers["ETag"]
-        if response.status.between?(200, 299) && etag && !etag.empty?
+        if response.status.between?(200, 299) && etag && !etag.empty? && !stale
           store_entry(slot, { "etag" => etag, "body" => response.body.to_s, "link" => response.headers["Link"],
             "total_count" => response.headers["X-Total-Count"], "url" => final_url })
         end
@@ -963,10 +1257,11 @@ module Fizzy
     # One call (one page of a walk) through the app's executor (SPEC §13
     # "Request Executor"): build the request, hand it over once, map what
     # comes back. No auth, no retry, no redirect policy; hooks fire once
-    # around the execute, with attempt 1.
+    # around the execute, with attempt 1. A keyed create's refused minted
+    # key is the one exception: the SDK hands the executor a second request,
+    # without the key (README, "Refusals").
     def execute_app(method, url, params: {}, json_body: nil, raw_body: nil, content_type: nil, retryable: nil,
       operation: nil, request_options: nil)
-      pair = RequestPair.new(@hooks)
       options = request_options || RequestOptions::EMPTY
       if options.configure
         raise Fizzy::UsageError.new("request_options configure is not available with an app executor", \
@@ -985,6 +1280,17 @@ module Fizzy
         RequestBody.bytes(::JSON.generate(json_body), content_type: "application/json")
       end
 
+      call = begin_call(method, url, operation: operation, request_options: options)
+      response = with_idempotency_key(call, resendable: body.nil? || body.bytes? || body.rereadable?) do |sending|
+        execute_app_once(method, url, sending, params: params, body: body, retryable: retryable,
+          operation: operation, options: options)
+      end
+      require_fresh!(call, response)
+    end
+
+    # One request through the app's executor, for {#execute_app}.
+    def execute_app_once(method, url, call, params:, body:, retryable:, operation:, options:)
+      pair = RequestPair.new(@hooks)
       headers = { "User-Agent" => USER_AGENT, "Accept" => "application/json" }
       headers["Content-Type"] = body.content_type if body&.content_type
       # The cache policy's directive, before the caller's headers: a caller
@@ -993,19 +1299,29 @@ module Fizzy
       directive = CachePolicy.directive(method, options)
       headers["Cache-Control"] = directive \
         if directive && options.headers.none? { |name, _| name.casecmp?("cache-control") }
-      headers.merge!(options.headers)
+      # The call's Fresh-After (and its no-cache) and a minted key, after the
+      # SDK's own headers and before the caller's: a caller header replaces
+      # the SDK's of the same name in any case, not beside it.
+      headers.merge!(call.headers)
+      options.headers.each do |name, value|
+        headers.delete_if { |key, _| key.casecmp?(name) }
+        headers[name] = value
+      end
       # A policy reaches the executor on a GET only: any other request is
       # handed default, so a write called with cache-only is sent.
       options = CachePolicy.for_executor(method, options)
 
       # Idempotent is what the default stack resends: every method but POST,
-      # PATCH included, unless the operation says otherwise.
-      idempotent = retried?(method, retryable)
+      # PATCH included, unless the operation says otherwise. A keyed create
+      # built while the origin honours keys is idempotent too, and its policy
+      # is the operation's declared retry block (README, "Idempotency keys").
+      honoured_create = !call.key.nil? && @idempotency.honoured?
+      idempotent = retried?(method, retryable) || honoured_create
       request = ExecutorRequest.new(
         operation: operation, operation_id: operation&.operation, method: method.to_s.upcase,
         url: executor_url(url, params), headers: headers.freeze, body: body, idempotent: idempotent,
         retry_policy: RetryPolicy.for(retried: idempotent, cap: @config.max_retries,
-          base_delay: @config.base_delay),
+          base_delay: @config.base_delay, block: honoured_create ? call.block : nil),
         request_options: options
       )
       info = RequestInfo.new(method: request.method, url: url, attempt: 1)
@@ -1013,6 +1329,12 @@ module Fizzy
       start_time = Process.clock_gettime(Process::CLOCK_MONOTONIC)
 
       reply, error = call_executor(request)
+      # Read before the reply is mapped, whatever its status (README,
+      # "Capture"); a reply that is no response has nothing to read.
+      if !error && reply.respond_to?(:headers) && reply.headers.is_a?(Hash) && reply.respond_to?(:status) && \
+          reply.status.is_a?(Integer)
+        settle(call, reply.headers, reply.status, revalidated: ExecutorResponse.not_modified?(reply))
+      end
       response, error = executor_reply(reply, request) unless error
       duration = Process.clock_gettime(Process::CLOCK_MONOTONIC) - start_time
       pair.on_request_end(info, RequestResult.new(
@@ -1126,8 +1448,15 @@ module Fizzy
 
     # raw_body: the default executor's streamed RequestBody, sent through
     # single_request_raw, which opens it afresh on each attempt.
+    #
+    # call: the call's state from {#begin_call}, whose headers ride every
+    # attempt and which every response settles; a keyed call's attempts are
+    # judged by {#keyed_retry?}, after the probe {#probe?} allows. key: the
+    # Idempotency-Key the request carries, whose 409 in progress is retried;
+    # defaults to the call's (DefaultExecutor passes the one its request
+    # carries, built retry-eligible).
     def request_with_retry(method, url, params: {}, body: nil, raw_body: nil, request_options: nil, base_headers: nil,
-      policy: nil, skip_auth: false, store: false)
+      policy: nil, skip_auth: false, store: false, call: nil, key: call&.key)
       # max_retries counts total attempts and is floored at one: whether a
       # request reaches the wire at all must not depend on the retry budget.
       max_attempts = [ policy ? policy.max_attempts : @config.max_retries, 1 ].max
@@ -1143,9 +1472,18 @@ module Fizzy
             single_request_raw(method, url, body: raw_body, content_type: nil, attempt: attempt, \
               request_options: request_options, base_headers: base_headers, skip_auth: skip_auth) : \
             single_request(method, url, params: params, body: body, attempt: attempt, request_options: request_options,
-              base_headers: base_headers, skip_auth: skip_auth, store: store)
+              base_headers: base_headers, skip_auth: skip_auth, store: store, call: call)
         rescue Fizzy::RateLimitError, Fizzy::NetworkError, Fizzy::APIError => e
-          raise e unless retry_eligible?(e, policy, method)
+          eligible = if call&.key
+            # A keyed create's own failure: probe once when its response is
+            # lost and support unknown, then judge it by what the client
+            # knows now.
+            probe_support(call) if probe?(call, e, resendable: attempt < max_attempts)
+            keyed_retry?(e, call, policy, method)
+          else
+            retry_eligible?(e, policy, method) || in_progress?(e, key)
+          end
+          raise e unless eligible
 
           last_error = e
 
@@ -1189,8 +1527,15 @@ module Fizzy
     # store: this GET goes through the SDK's ETag store (#stored_get), keyed
     # per attempt on the credentials the SDK builds it with, so the replay after a
     # refreshed 401 is looked up and stored under the identity it carries.
+    #
+    # call: the call's state ({#begin_call}): its headers go after the SDK's
+    # own (and after the store's identity is taken) and before the caller's,
+    # and every response settles into it (README, "Read-your-writes tokens",
+    # "Idempotency keys"). Under DefaultExecutor there is none: the request's
+    # headers are already complete, and the client above the executor
+    # settles what it returns.
     def single_request(method, url, params:, body:, attempt:, retry_count: 0, request_options: nil, base_headers: nil,
-      skip_auth: false, store: false)
+      skip_auth: false, store: false, call: nil)
       info = RequestInfo.new(method: method.to_s.upcase, url: url, attempt: attempt)
       pair = RequestPair.new(@hooks)
       pair.start(info)
@@ -1207,12 +1552,14 @@ module Fizzy
           entry = @cache.entry(slot.url, identity: slot.identity)
           headers["If-None-Match"] = entry["etag"] if entry
         end
+        headers.merge!(call.headers) if call && base_headers.nil?
         response = @faraday.run_request(method, url, body, headers) do |req|
           req.params.merge!(params) if params.any?
           apply_request_options(req, request_options, merge_headers: base_headers.nil?)
           cache_only = Http.only_if_cached?(req.headers["Cache-Control"])
         end
 
+        settle(call, response.headers, response.status)
         duration = Process.clock_gettime(Process::CLOCK_MONOTONIC) - start_time
         refusal = off_origin_redirect_refusal(response, url) || write_redirect_error(method, response, url)
         answered = settle_stored(slot, entry, response) if slot && !refusal
@@ -1237,6 +1584,7 @@ module Fizzy
       if failure.nil?
         result
       else
+        settle_failure(call, failure)
         # An entry is removed on 401, 403, 404 and 410 (basecamp-sdk SPEC §17).
         invalidate_entry(slot) if slot && EVICTING_STATUSES.include?(failure.response&.dig(:status))
         error = faraday_failure(failure, info: info, start_time: start_time, pair: pair, cache_only: cache_only,
@@ -1244,7 +1592,8 @@ module Fizzy
         # After a successful token refresh on 401, retry the request once
         if retry_count < 1 && replay_after_refresh?(error)
           single_request(method, url, params: params, body: body, attempt: attempt, retry_count: retry_count + 1,
-            request_options: request_options, base_headers: base_headers, skip_auth: skip_auth, store: store)
+            request_options: request_options, base_headers: base_headers, skip_auth: skip_auth, store: store,
+            call: call)
         else
           raise error, cause: error.cause
         end
@@ -1375,8 +1724,9 @@ module Fizzy
 
     # A RequestBody is read as it is sent (streamed_payload); a String or an
     # IO goes to Faraday as it always has.
+    # call: as {#single_request}'s.
     def single_request_raw(method, url, body:, content_type:, attempt:, request_options: nil, base_headers: nil,
-      skip_auth: false)
+      skip_auth: false, call: nil)
       info = RequestInfo.new(method: method.to_s.upcase, url: url, attempt: attempt)
       pair = RequestPair.new(@hooks)
       pair.start(info)
@@ -1389,12 +1739,15 @@ module Fizzy
       result = begin
         headers = authenticated_headers(info, start_time, pair: pair, base_headers: base_headers, skip_auth: skip_auth)
         headers["Content-Type"] = content_type || (body.content_type if body.is_a?(RequestBody)) if base_headers.nil?
+        headers.merge!(call.headers) if call && base_headers.nil?
         payload = body
         payload, stream = streamed_payload(body, headers) if body.is_a?(RequestBody)
         response = @faraday.run_request(method, url, payload, headers) do |req|
           apply_request_options(req, request_options, merge_headers: base_headers.nil?)
           cache_only = Http.only_if_cached?(req.headers["Cache-Control"])
         end
+
+        settle(call, response.headers, response.status)
 
         duration = Process.clock_gettime(Process::CLOCK_MONOTONIC) - start_time
         refusal = off_origin_redirect_refusal(response, url) || write_redirect_error(method, response, url)
@@ -1421,6 +1774,7 @@ module Fizzy
       if failure.nil?
         result
       else
+        settle_failure(call, failure)
         error = faraday_failure(failure, info: info, start_time: start_time, pair: pair, cache_only: cache_only,
           refresh_on_401: !skip_auth)
         raise error, cause: error.cause
@@ -1634,6 +1988,10 @@ module Fizzy
       duration = Process.clock_gettime(Process::CLOCK_MONOTONIC) - start_time
       message = exception.is_a?(Faraday::TimeoutError) ? "Request timed out" : "Connection failed"
       error = Fizzy::NetworkError.new(message, cause: exception)
+      # Read here, where the Faraday error still wraps the adapter's: a
+      # request that never left fails unambiguously (README, "Probe on
+      # ambiguity"). The scrubbed cause keeps no wrapped exception.
+      error.instance_variable_set(:@unsent, Idempotency.unsent?(exception))
       pair.on_request_end(info, RequestResult.new(duration: duration, error: error))
       error
     end
@@ -1694,6 +2052,13 @@ module Fizzy
       end
 
       err.instance_variable_set(:@request_id, request_id) if request_id
+      # The body's top-level code, which a keyed create's refusals are read
+      # by (README, "Refusals"). A 409 idempotency_in_progress is retried
+      # like a 503, so it carries its Retry-After as a 429 does.
+      body_code = Idempotency.error_code(body)
+      err.instance_variable_set(:@body_code, body_code)
+      err.instance_variable_set(:@retry_after, retry_after) \
+        if status == 409 && body_code == Idempotency::IN_PROGRESS && err.retry_after.nil?
       err
     end
 
