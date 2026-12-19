@@ -974,8 +974,14 @@ it:
   `CreateUserDataExport`), it writes the header name as `idempotency-key`, which
   `net/http` doesn't recognise. The name is case-insensitive on the wire.
 
-The cost is that such a POST can't follow a 307 or 308. The SDK never follows a write's
-redirect anyway (MIGRATING, v0.5.0), and Fizzy sends none to HTTPS clients.
+Dropping `GetBody` has two costs:
+- Such a POST can't follow a 307 or 308. The SDK never follows a write's redirect anyway
+  (MIGRATING, v0.5.0), and Fizzy sends none to HTTPS clients.
+- Over HTTP/2, a create with a body that hit a GOAWAY or REFUSED_STREAM after its body
+  was written is no longer resent by `net/http`. A server sends a GOAWAY when it restarts,
+  at a deploy, and these errors mean the server never processed the stream. Such a create
+  now fails with a network error that isn't retryable and carries its key, and the client
+  sends the probe.
 
 The conformance cases are in `conformance/tests/idempotency_key.json`. The UUIDv7 layout
 is each SDK's own unit test. The contract is basecamp-sdk's SPEC.md §13 "Idempotency

@@ -52,9 +52,13 @@ the block says, as the other SDKs already did.
 
 **Go only.** `net/http` treats a request carrying `Idempotency-Key` as safe to resend on
 a dropped keep-alive connection. While the server hasn't said it honours keys, the Go
-client takes that resend away from a create, which also takes away the replay of a
-create's body on a 307 or 308. The client never followed a write's redirect anyway
-(v0.5.0). On a bodiless create, the header name goes out as `idempotency-key`. HTTP
+client takes that resend away from a create. It does so by dropping the request's
+`GetBody`, which costs two other resends:
+- The replay of a create's body on a 307 or 308. The client never followed a write's
+  redirect anyway (v0.5.0).
+- HTTP/2's own resend of a create whose stream the server refused unprocessed (a GOAWAY
+  at a deploy, or a REFUSED_STREAM). Such a create now fails with a network error that
+  isn't retryable and carries its key, where `net/http` used to resend it. On a bodiless create, the header name goes out as `idempotency-key`. HTTP
 header names are case-insensitive.
 
 **Read-your-writes.** Once Fizzy ships its half, a write's response will carry a

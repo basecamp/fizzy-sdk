@@ -432,10 +432,16 @@ func keyedRetryable(err *Error, call *keyedCall, block RetryPolicy) bool {
 // is.
 //
 // Without GetBody a request with a body is not replayable, so the guard drops
-// it. The cost is that an unconfirmed keyed create no longer follows a 307 or
-// 308, the other reader of GetBody: Fizzy sends no 307 to an HTTPS client,
-// and checkRedirect never follows a write's redirect on any origin anyway, so
-// nothing is lost today. The SDK's own retry loops rebuild each attempt.
+// it. That has two costs, ported from basecamp-sdk as the source accepted
+// them. An unconfirmed keyed create no longer follows a 307 or 308: Fizzy
+// sends no 307 to an HTTPS client, and checkRedirect never follows a write's
+// redirect anyway. And HTTP/2's own resend of a request whose body was
+// already written, after a GOAWAY, a REFUSED_STREAM or an unusable connection
+// (errors that say the server never processed the stream, so that resend was
+// safe), needs GetBody: such a create now fails as a network error that isn't
+// retryable, and sends the probe, where net/http resent it before. A GOAWAY
+// is what a server sends when it restarts, at a deploy. The SDK's own retry
+// loops rebuild each attempt.
 //
 // A POST with no body stays replayable whatever GetBody is, and an empty
 // non-NoBody body would be sent chunked. Seven of Fizzy's keyed creates are
