@@ -24,7 +24,10 @@ server, two things differ on the wire:
   Today the answer is no, and the create's error surfaces as it always did.
 
 No create is resent, nothing is read differently, and every error keeps its type and
-code. Two things change on a create's errors:
+code, except in TypeScript: a create's lost response, or the client's own request
+timeout, was the fetch's own `TypeError` or `AbortError` and is now a `FizzyError` with
+code `network` (a caller's own abort still passes through as its `AbortError`). Two
+things change on a create's errors:
 - Each error carries the key the create sent, except in Swift, whose closed `FizzyError`
   can't gain one: pass your own key there.
 - A create's network error is no longer marked retryable, except in Swift, whose
@@ -37,7 +40,7 @@ the key that error carries, or not at all.
 | SDK | A create's lost response | The key on it |
 |-----|--------------------------|---------------|
 | Go | `*fizzy.Error`, code `network`, `Retryable` false (was true) | `Error.IdempotencyKey` |
-| TypeScript | `FizzyError`, code `network`, `retryable` false (was true) | `idempotencyKey` |
+| TypeScript | `FizzyError`, code `network`, `retryable` false (was the fetch's own error: a `TypeError`, or an `AbortError` at the request timeout) | `idempotencyKey` |
 | Ruby | `Fizzy::NetworkError`, `retryable?` false (was true) | `idempotency_key` |
 | Kotlin | `FizzyException.Network`, `retryable` false (was true) | `idempotencyKey` |
 | Rust | `Error` with `ErrorCode::Network`, not retryable (was) | `Error::idempotency_key()` |
@@ -59,7 +62,12 @@ client takes that resend away from a create. It does so by dropping the request'
   redirect anyway (v0.5.0).
 - HTTP/2's own resend of a create whose stream the server refused unprocessed (a GOAWAY
   at a deploy, or a REFUSED_STREAM). Such a create now fails with a network error that
-  isn't retryable and carries its key, where `net/http` used to resend it. On a bodiless create, the header name goes out as `idempotency-key`. HTTP
+  isn't retryable and carries its key, where `net/http` used to resend it. This holds only while
+  the origin's support is unknown or not honoured: once it advertises
+  `Idempotency-Key-Honored`, `GetBody` stays and HTTP/2 resends such a create again.
+
+On a bodiless create, the header name goes out as `idempotency-key` while support is
+unconfirmed, because `net/http` recognises the key only under its canonical name. HTTP
 header names are case-insensitive.
 
 **Read-your-writes.** Once Fizzy ships its half, a write's response will carry a

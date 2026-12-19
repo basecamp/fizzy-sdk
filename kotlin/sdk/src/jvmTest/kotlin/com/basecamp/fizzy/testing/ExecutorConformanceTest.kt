@@ -951,7 +951,8 @@ class ExecutorConformanceTest {
                     }
             }
         }
-        assertEquals(setOf("not-modified-cache-only"), failed(report), report.toString())
+        // It keeps every GET 200, a Freshness: stale one too: read-your-writes.
+        assertEquals(setOf("not-modified-cache-only", "read-your-writes"), failed(report), report.toString())
         assertTrue(
             report.results.single { it.name == "not-modified-cache-only" }.detail.contains("cache-only answer"),
             report.toString(),
@@ -1098,7 +1099,11 @@ class ExecutorConformanceTest {
         }
         // Its store also answers a networkOnly read, so the 5xx never reaches
         // the caller: error-keeps-stored catches that as well.
-        assertEquals(setOf("not-modified", "not-modified-cache-only", "error-keeps-stored"), failed(report), report.toString())
+        assertEquals(
+            setOf("not-modified", "not-modified-cache-only", "error-keeps-stored", "read-your-writes"),
+            failed(report),
+            report.toString(),
+        )
         assertTrue(report.results.single { it.name == "not-modified" }.detail.contains("saw no request"), report.toString())
         assertTrue(detail(report, "error-keeps-stored").contains("the read answered 503 succeeded"), report.toString())
     }
@@ -1217,4 +1222,48 @@ class ExecutorConformanceTest {
         assertFalse(report.passed)
         assertTrue("streaming-body" in failed(report), report.toString())
     }
+
+    // -- read-your-writes (README, "Read-your-writes tokens") --
+
+    @Test
+    fun theDefaultExecutorPassesReadYourWrites() {
+        val report = run { baseUrl -> default(baseUrl) }
+        assertTrue(passed(report, "read-your-writes"), report.toString())
+    }
+
+    @Test
+    fun anExecutorThatDropsFreshAfterFailsReadYourWrites() {
+        val report = run { baseUrl ->
+            val inner = default(baseUrl)
+            RequestExecutor { request ->
+                val response = inner.execute(request)
+                val headers = Headers.build {
+                    response.headers.entries().filterNot { it.key.equals("Fresh-After", ignoreCase = true) }
+                        .forEach { (name, values) -> appendAll(name, values) }
+                }
+                ExecutorResponse(response.status, headers, response.body, response.url, response.notModified)
+            }
+        }
+        assertFalse(passed(report, "read-your-writes"), report.toString())
+        assertTrue(detail(report, "read-your-writes").startsWith("the read after the update carried Fresh-After []"), report.toString())
+    }
+
+    @Test
+    fun anExecutorThatStoresAStaleReadFailsReadYourWrites() {
+        val report = run { baseUrl ->
+            val inner = default(baseUrl)
+            val store = java.util.concurrent.ConcurrentHashMap<String, ExecutorResponse>()
+            RequestExecutor { request ->
+                val get = request.method == HttpMethod.Get
+                if (get && request.requestOptions[CachePolicy.Key] == CachePolicy.CacheOnly) {
+                    store[request.url] ?: throw ExecutorException.CacheMiss()
+                } else {
+                    inner.execute(request).also { if (get && it.status == 200) store[request.url] = it }
+                }
+            }
+        }
+        assertFalse(passed(report, "read-your-writes"), report.toString())
+        assertTrue(detail(report, "read-your-writes").contains("Freshness: stale came back with the board"), report.toString())
+    }
+
 }

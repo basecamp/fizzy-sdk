@@ -440,8 +440,10 @@ func keyedRetryable(err *Error, call *keyedCall, block RetryPolicy) bool {
 // (errors that say the server never processed the stream, so that resend was
 // safe), needs GetBody: such a create now fails as a network error that isn't
 // retryable, and sends the probe, where net/http resent it before. A GOAWAY
-// is what a server sends when it restarts, at a deploy. The SDK's own retry
-// loops rebuild each attempt.
+// is what a server sends when it restarts, at a deploy. That resend is lost
+// only while the origin's support is unknown or not honoured: once it
+// advertises Idempotency-Key-Honored, the attempt is eligible, GetBody stays,
+// and HTTP/2 resends it again. The SDK's own retry loops rebuild each attempt.
 //
 // A POST with no body stays replayable whatever GetBody is, and an empty
 // non-NoBody body would be sent chunked. Seven of Fizzy's keyed creates are

@@ -32,7 +32,8 @@ module Fizzy
     # The case names, in the order they run.
     CASES = %w[
       sends-as-given statuses-pass-through non-idempotent-once write-redirect-not-followed cache-miss revalidation
-      error-keeps-stored redirected-read-whole streaming-body cancellation errors-pass-through not-modified
+      error-keeps-stored redirected-read-whole streaming-body read-your-writes cancellation errors-pass-through
+      not-modified
     ].freeze
 
     # One case's outcome.
@@ -104,6 +105,13 @@ module Fizzy
     STORED_NAME = "Stored"
     STORED_BODY = %({"id": "#{STORED_ID}", "name": "#{STORED_NAME}", "all_access": true, ) +
       %("created_at": "2025-01-01T00:00:00Z", "url": "https://fizzy.do/1/boards/#{STORED_ID}"})
+    # read-your-writes' board, read by no other case: an update answers 200
+    # with RYW_TOKEN as Fresh-After, a GET 200 with an ETag, Freshness: stale
+    # and Cache-Control: private, no-store.
+    RYW_ID = 7070
+    RYW_TOKEN = "v1.conformance-ryw"
+    RYW_BODY = %({"id": "#{RYW_ID}", "name": "Stale", "all_access": true, ) +
+      %("created_at": "2025-01-01T00:00:00Z", "url": "https://fizzy.do/1/boards/#{RYW_ID}"})
     # The 5xx statuses error-keeps-stored answers the stored board with, in turn.
     FAILING_STATUSES = [ 503, 500 ].freeze
     # The account (and board id) of write-redirect-not-followed's client
@@ -494,6 +502,33 @@ module Fizzy
         end
       end
 
+      # A board update, then a read of it (README, "Read-your-writes
+      # tokens"): the executor returns the update's Fresh-After as the server
+      # sent it, so the SDK sends it on the read, and sends the read's
+      # Fresh-After exactly once, as given. The read is answered with an ETag,
+      # Freshness: stale and Cache-Control: private, no-store: the executor
+      # returns its body, and stores nothing of it, so a later cache-only read
+      # misses.
+      def read_your_writes
+        client, = counted_client
+        path = "/1/boards/#{RYW_ID}"
+        update = capture { client.boards.update(account_id: "1", board_id: RYW_ID.to_s, name: "Fresh") }
+        check(!update.is_a?(Exception), "the update failed: #{describe(update)}")
+        read = capture { client.boards.get(account_id: "1", board_id: RYW_ID.to_s) }
+        reads = @server.requests_for(path).select { |sent| sent[:method] == "GET" }
+        check(reads.size == 1, "the read reached the server #{reads.size} times, not once")
+        sent = reads.first[:headers]["fresh-after"]
+        check(sent == RYW_TOKEN, "the read reached the server with Fresh-After #{sent.inspect}, expected " \
+          "#{RYW_TOKEN.inspect} exactly once: return the update's Fresh-After as the server sent it, and send the " \
+          "read's as given")
+        check(read.is_a?(Hash) && read["name"] == "Stale", "the stale read gave #{describe(read)}, not its body")
+        cached = capture { client.boards.get(account_id: "1", board_id: RYW_ID.to_s, request_options: CACHE_ONLY) }
+        unless cached.is_a?(Fizzy::Error) && cached.code == ErrorCode::CACHE_MISS
+          check(false, "the cache-only read after it #{surfaced(cached)}, not cache_miss: a 2xx answered " \
+            "Freshness: stale (and Cache-Control: no-store) is never stored")
+        end
+      end
+
       # Cancels only once the server has the request: a call cancelled before
       # its request is on the wire proves nothing about the executor's
       # transport. The cancellation is Ruby's own, Thread#raise with an
@@ -787,6 +822,9 @@ module Fizzy
     #   .../boards/4245(.json) with ETag "v4", or "v5" and another body once
     #   the representation has changed;
     # - .../status/NNN answers NNN (429 with Retry-After: 1);
+    # - .../boards/7070(.json) answers a GET 200 with ETag "vryw",
+    #   Freshness: stale and Cache-Control: private, no-store, and anything
+    #   else 200 with Fresh-After: v1.conformance-ryw;
     # - .../boards/9(.json) answers 200 with ETag "v9" and
     #   Cache-Control: max-age=3600, or a bare 304 to If-None-Match: "v9",
     #   until {#failing_status=} sets a status, which then answers every
@@ -958,6 +996,13 @@ module Fizzy
         elsif path == REDIRECTED_TARGET_PATH
           [ 200, { "Content-Type" => "application/json", "Cache-Control" => "max-age=3600", "ETag" => %("vtarget") },
             REDIRECTED_TARGET_BODY ]
+        elsif path.match?(%r{/boards/#{RYW_ID}(\.json)?\z})
+          if request[:method] == "GET"
+            [ 200, { "Content-Type" => "application/json", "ETag" => %("vryw"), "Freshness" => "stale",
+                     "Cache-Control" => "private, no-store" }, RYW_BODY ]
+          else
+            [ 200, { "Content-Type" => "application/json", "Fresh-After" => RYW_TOKEN }, RYW_BODY ]
+          end
         elsif path.match?(%r{/boards/#{STORED_ID}(\.json)?\z})
           status = failing_status
           status ? status_response(status) : revalidated(request[:headers]["if-none-match"], STORED_ETAG, STORED_BODY,

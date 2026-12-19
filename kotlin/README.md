@@ -106,7 +106,10 @@ copy alone: a cache-only read that hit before the error hits after it with the
 body the server sent, byte for byte, and one that missed still misses), and
 `redirected-read-whole` (a board read answered by a long-lived same-origin 302
 comes back as that redirect or the target's body on every read, never the
-302's empty body stored as a 200).
+302's empty body stored as a 200), and `read-your-writes` (a board update's
+`Fresh-After` token reaches the next read exactly once, and that read's
+answer, marked `Freshness: stale`, is never stored: a cache-only read of it
+misses).
 
 ```kotlin
 val report = ExecutorConformance.check { baseUrl -> MyExecutor(okHttp) }
