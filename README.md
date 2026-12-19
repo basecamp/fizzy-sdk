@@ -834,6 +834,9 @@ networking, a WebView or a CLI carrying a token across processes. It has three m
 **Browsers.** A browser shows a cross-origin script only the headers the server exposes,
 and it preflights a request carrying `Fresh-After`. Until Fizzy exposes `Fresh-After` and
 `Freshness` and allows `Fresh-After`, a browser client captures and sends nothing.
+Fizzy sends no CORS headers today, so a script on another origin can't call it at all,
+with or without these headers. A page on Fizzy's own origin is never preflighted and
+sees every header, so tokens and keys work there as they do anywhere else.
 
 The conformance cases are in `conformance/tests/read_your_writes.json`. Each runs one or
 more calls first on the same client (`priorCalls`). Two overlapping writes answered in

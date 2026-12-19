@@ -20,7 +20,10 @@
  * what the mark means; one that never marks passes it. The thirteenth,
  * `not-modified-cache-only`, holds it to never marking a cache-only answer,
  * and the fourteenth, `not-modified-network-only`, to marking a network-only
- * answer only when the server answered it 304.
+ * answer only when the server answered it 304. The fifteenth,
+ * `read-your-writes`, holds it to sending the SDK's `Fresh-After` as given and
+ * never storing an answer that says `Freshness: stale`; one with no store, or
+ * one that honours `no-store`, passes it.
  */
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -46,6 +49,7 @@ export const EXECUTOR_CONFORMANCE_CASES = [
   "not-modified",
   "not-modified-cache-only",
   "not-modified-network-only",
+  "read-your-writes",
 ] as const;
 
 export type ExecutorConformanceCaseName = (typeof EXECUTOR_CONFORMANCE_CASES)[number];
@@ -255,6 +259,15 @@ const STORED_BODY =
 const STORED_BOARD_PATH = `/1/boards/${STORED_BOARD_ID}`;
 /** The 5xx statuses error-keeps-stored answers the read with, in order. */
 const FAILING_STATUSES = [503, 500] as const;
+
+/** read-your-writes: a board no other case reads (account 1), and the token its update earns. */
+const RYW_BOARD_ID = "42";
+const RYW_BOARD_PATH = `/1/boards/${RYW_BOARD_ID}`;
+const RYW_TOKEN = "v1.conformance-ryw";
+const RYW_NAME = "Read your writes";
+const RYW_BODY =
+  '{"id": "42", "name": "Read your writes", "all_access": true, ' +
+  '"created_at": "2025-01-01T00:00:00Z", "url": "https://app.fizzy.do/1/boards/42"}';
 
 // redirected-read-whole: an API read answered with a long-lived 302 and no
 // body, to another URL on the same origin carrying a signed-style query.
@@ -660,6 +673,65 @@ const CASES: Record<ExecutorConformanceCaseName, CaseFn> = {
    * nothing (a cache-only miss after the first read) must still miss after the
    * 5xx, not serve the error it stored.
    */
+  /**
+   * basecamp-sdk SPEC §13 "Read-Your-Writes Tokens", through a client: an
+   * update answered with a Fresh-After token, then a read of the same board,
+   * which must reach the server carrying that token exactly once. The server
+   * answers it 200 with an ETag, `Freshness: stale` and `Cache-Control:
+   * private, no-store`, and the read returns that body. A cache-only read of
+   * the board must then miss: an executor that stored the stale answer fails.
+   * One with no store, or one that honours no-store, passes.
+   */
+  async "read-your-writes"(executor, loopback) {
+    loopback.reset((received, res) => {
+      if (carriesOnlyIfCached(received)) return reply(504, { error: "not cached" })(received, res);
+      if (received.path.split("?")[0] !== RYW_BOARD_PATH) return void res.writeHead(404).end();
+      if (received.method === "PATCH") {
+        res.writeHead(200, { "Content-Type": "application/json", "Fresh-After": RYW_TOKEN });
+        return void res.end(RYW_BODY);
+      }
+      res.writeHead(200, {
+        "Content-Type": "application/json",
+        ETag: '"ryw-stale"',
+        Freshness: "stale",
+        "Cache-Control": "private, no-store",
+      });
+      res.end(RYW_BODY);
+    });
+    const client = clientOn(executor, loopback, "1");
+    try {
+      await client.boards.update(RYW_BOARD_ID, { name: RYW_NAME });
+    } catch (error) {
+      throw new Failure(`the update failed: ${surfaced(error)}`);
+    }
+    const failures: string[] = [];
+    try {
+      const board = await client.boards.get(RYW_BOARD_ID);
+      if (board.name !== RYW_NAME) failures.push(`the read came back as ${board.name}, not the body the server sent`);
+    } catch (error) {
+      throw new Failure(`the read failed: ${surfaced(error)}`);
+    }
+    const reads = loopback.received.filter((r) => r.method === "GET" && r.path.split("?")[0] === RYW_BOARD_PATH);
+    const read = reads[0];
+    if (!read) {
+      failures.push("the read never reached the server");
+    } else {
+      const tokens = arrivals(read, "fresh-after");
+      if (tokens.length !== 1 || tokens[0] !== RYW_TOKEN) {
+        failures.push(`the read reached the server with Fresh-After ${JSON.stringify(tokens)}, not ${RYW_TOKEN} exactly once`);
+      }
+    }
+    try {
+      const cached = await client.boards.get(RYW_BOARD_ID, { values: { [CACHE_POLICY]: "cache-only" } });
+      failures.push(`the cache-only read after it was a hit (${String(cached.name)}): the executor stored an answer that said Freshness: stale`);
+    } catch (error) {
+      if (!(error instanceof FizzyError && error.code === "cache_miss")) {
+        failures.push(`the cache-only read after it surfaced ${surfaced(error)}, not cache_miss`);
+      }
+    }
+    failWith(failures);
+  },
+
   async "error-keeps-stored"(executor, loopback) {
     let failingStatus: number | undefined;
     loopback.reset((received, res) => {

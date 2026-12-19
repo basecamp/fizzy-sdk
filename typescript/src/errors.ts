@@ -45,6 +45,8 @@ export interface FizzyErrorOptions {
   requestId?: string;
   /** The response body of a 422, as received (see {@link FizzyError.body}) */
   body?: string;
+  /** The `Idempotency-Key` a create sent, when it failed (basecamp-sdk SPEC §13 "The key on an ambiguous failure") */
+  idempotencyKey?: string;
 }
 
 const EXIT_CODES: Record<ErrorCode, number> = {
@@ -162,6 +164,15 @@ export class FizzyError extends Error {
     return this.#body;
   }
   readonly #body?: string;
+  /**
+   * The `Idempotency-Key` the request sent, when it was a create that carries
+   * one (a POST of an operation that is not idempotent; basecamp-sdk SPEC §13
+   * "The key on an ambiguous failure"): the caller's, or the one the SDK
+   * minted. A person or agent resending by hand within the server's window
+   * resends under it, passing it back as the `Idempotency-Key` request
+   * header. Undefined on every other request.
+   */
+  declare readonly idempotencyKey?: string;
   declare readonly cause?: Error;
 
   constructor(code: ErrorCode, message: string, options?: FizzyErrorOptions) {
@@ -174,6 +185,9 @@ export class FizzyError extends Error {
     this.retryAfter = options?.retryAfter;
     this.requestId = options?.requestId;
     this.#body = options?.body;
+    if (options?.idempotencyKey !== undefined) {
+      Object.defineProperty(this, "idempotencyKey", { value: options.idempotencyKey, enumerable: true, configurable: true });
+    }
 
     if (options?.cause) {
       this.cause = options.cause;
@@ -198,8 +212,92 @@ export class FizzyError extends Error {
       retryable: this.retryable,
       retryAfter: this.retryAfter,
       requestId: this.requestId,
+      idempotencyKey: this.idempotencyKey,
     };
   }
+}
+
+/**
+ * A create that may or may not have happened (basecamp-sdk SPEC §13 "The
+ * outcome-unknown error"): the server refused its `Idempotency-Key` without
+ * running the request, because an earlier attempt under it failed after it
+ * may have committed (409 `idempotency_outcome_unknown`), succeeded with an
+ * answer it cannot replay (409 `idempotency_unreplayable`), or because the
+ * key is older than the server's window (410 `idempotency_key_expired`).
+ *
+ * Check whether the create happened, or resend it under {@link idempotencyKey}
+ * (the value the request sent). Never retryable. A {@link FizzyError} whose
+ * `code` is `api_error` (exit code 7), as these statuses always mapped, so
+ * the closed {@link ErrorCode} union gains no member and existing handling of
+ * a 409 or 410 still sees it; match it by class.
+ */
+export class OutcomeUnknownError extends FizzyError {
+  declare readonly idempotencyKey: string;
+  declare readonly httpStatus: number;
+
+  constructor(
+    message: string,
+    idempotencyKey: string,
+    httpStatus: number,
+    options?: Pick<FizzyErrorOptions, "hint" | "requestId">,
+  ) {
+    super("api_error", message, {
+      hint: "Check whether the create happened, or resend it under the same Idempotency-Key",
+      ...options,
+      httpStatus,
+      retryable: false,
+      idempotencyKey,
+    });
+    this.name = "OutcomeUnknownError";
+  }
+}
+
+/**
+ * The `Idempotency-Key` each response's request sent as a keyed create,
+ * recorded at the send boundary from the key the SDK sent, so the status
+ * mapper can name it on the error (basecamp-sdk SPEC §13).
+ *
+ * The Response object's identity, as basecamp-sdk keeps it, rather than a
+ * header like {@link CACHE_MISS_HEADER}: a header would need stripping from
+ * the wire's own copy and would be shown to the caller on `response`. An app
+ * `client.use()` middleware that hands on a copy of a keyed create's error
+ * response gives up the mark: the error then maps as the status always did,
+ * without the key (a refusal included, which maps as plain `api_error`).
+ */
+const keyedResponses = new WeakMap<Response, string>();
+
+/** Records that `response` answered a keyed create that sent `key`. Returns the response. */
+export function noteIdempotencyKey(response: Response, key: string | null | undefined): Response {
+  if (key) keyedResponses.set(response, key);
+  return response;
+}
+
+/** The key the request `response` answered sent as a keyed create, if it was one. */
+export function idempotencyKeyOf(response: Response): string | undefined {
+  return keyedResponses.get(response);
+}
+
+/**
+ * Adds a keyed create's `key` to `error`, the error it failed with, when that
+ * is the SDK's own and carries none yet (the same instance, which keeps its
+ * type and code). Anything else passes as it is.
+ */
+export function withIdempotencyKey<T>(error: T, key: string | null | undefined): T {
+  if (key && error instanceof FizzyError && error.idempotencyKey === undefined) {
+    Object.defineProperty(error, "idempotencyKey", { value: key, enumerable: true, configurable: true });
+  }
+  return error;
+}
+
+/**
+ * The refusals that leave a keyed create's outcome unknown (basecamp-sdk SPEC
+ * §13 "Refusals"), from the status and the error body's `code`. Fizzy's
+ * refusal body is `{"error": "...", "code": "idempotency_..."}`.
+ */
+export function isOutcomeUnknownRefusal(status: number, body: unknown): boolean {
+  const code = typeof body === "object" && body !== null ? (body as { code?: unknown }).code : undefined;
+  return (status === 409 && (code === "idempotency_outcome_unknown" || code === "idempotency_unreplayable"))
+    || (status === 410 && code === "idempotency_key_expired");
 }
 
 /**
@@ -275,11 +373,24 @@ export const Errors = {
  * text itself where it did not parse. It is read as that value, never parsed
  * again; a 422's {@link FizzyError.body} is then the value re-serialized as
  * compact JSON (or the text, for a string), not the bytes as sent.
+ *
+ * A response that answered a keyed create (basecamp-sdk SPEC §13 "Idempotency
+ * Keys") maps to {@link OutcomeUnknownError} when it is a refusal that leaves
+ * the create's outcome unknown, and otherwise to the error its status always
+ * mapped to, carrying the key the create sent as `idempotencyKey`.
  */
 export async function errorFromResponse(
   response: Response,
   requestId?: string,
   readBody?: unknown
+): Promise<FizzyError> {
+  return withIdempotencyKey(await mapStatus(response, requestId, readBody), keyedResponses.get(response));
+}
+
+async function mapStatus(
+  response: Response,
+  requestId: string | undefined,
+  readBody: unknown,
 ): Promise<FizzyError> {
   const httpStatus = response.status;
   const retryAfter = parseRetryAfter(response.headers.get("Retry-After"));
@@ -308,6 +419,16 @@ export async function errorFromResponse(
     if ("error_description" in body && typeof body.error_description === "string") {
       hint = truncateErrorMessage(body.error_description);
     }
+  }
+
+  const key = keyedResponses.get(response);
+  if (key !== undefined && isOutcomeUnknownRefusal(httpStatus, body)) {
+    return new OutcomeUnknownError(
+      message === (response.statusText || "Request failed") ? "The create may or may not have happened" : message,
+      key,
+      httpStatus,
+      { requestId, ...(hint ? { hint } : {}) },
+    );
   }
 
   switch (httpStatus) {
