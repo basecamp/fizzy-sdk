@@ -451,7 +451,7 @@ mod tests {
 
     fn header(jar: &FreshAfterJar) -> Option<String> {
         jar.attach()
-            .map(|attached| attached.header.to_str().unwrap().to_string())
+            .map(|header| header.to_str().unwrap().to_string())
     }
 
     #[test]
