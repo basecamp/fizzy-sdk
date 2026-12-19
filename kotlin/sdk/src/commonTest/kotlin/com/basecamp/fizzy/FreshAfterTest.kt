@@ -233,12 +233,20 @@ class FreshAfterTest {
     }
 
     @Test
-    fun aReadAnsweredInvalidDropsTheTokensItCarried() = runTest {
-        val client = client { respond(boardJson(), HttpStatusCode.OK, headers("Freshness" to "invalid")) }
+    fun aReadAnsweredInvalidDropsNothing() = runTest {
+        // No server sends Freshness: invalid; it is unknown like any other
+        // value, and the next read still carries the tokens.
+        val sent = mutableListOf<HttpRequestData>()
+        val client = client { request ->
+            sent += request
+            respond(boardJson(), HttpStatusCode.OK, headers("Freshness" to "invalid"))
+        }
         client.freshAfter.absorb("v1.a")
         client.freshAfter.absorb("v1.b")
         client.forAccount("12345").boards.get("1")
-        assertEquals(emptyList(), client.freshAfter.tokens())
+        client.forAccount("12345").boards.get("1")
+        assertEquals(listOf("v1.a", "v1.b"), client.freshAfter.tokens())
+        assertEquals("v1.a, v1.b", sent[1].headers["Fresh-After"])
         client.close()
     }
 
@@ -370,7 +378,7 @@ class FreshAfterTest {
 
     @Test
     fun requireFailsAStaleOrUnmarkedReadOnce() = runTest {
-        for ((freshness, expected) in listOf("stale" to "stale", "invalid" to "invalid", null to "unknown", "Fresh" to "unknown")) {
+        for ((freshness, expected) in listOf("stale" to "stale", "invalid" to "unknown", null to "unknown", "Fresh" to "unknown")) {
             var requests = 0
             val client = client {
                 requests++

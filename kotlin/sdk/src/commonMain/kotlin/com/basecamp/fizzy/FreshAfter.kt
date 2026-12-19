@@ -48,7 +48,7 @@ enum class FreshnessMode {
  * `Require` read can still confirm; once none is, nothing can.
  */
 class NotConfirmedException(
-    /** `stale`, `invalid` or `unknown` (no `Freshness`, or a cache-only read). */
+    /** `stale` or `unknown` (no `Freshness`, any other value, or a cache-only read). */
     val freshness: String,
     /** The status of the response that was not confirmed. */
     val httpStatus: Int,
@@ -135,11 +135,6 @@ class FreshAfterJar internal constructor() {
      */
     internal fun capture(token: String) = add(token)
 
-    /** Drops every entry holding one of [tokens]: a read answered `Freshness: invalid` carried them. */
-    internal fun drop(tokens: Collection<String>) {
-        if (tokens.isEmpty()) return
-        state.update { s -> State(s.entries.filter { it.token !in tokens }) }
-    }
 
     private fun add(token: String) {
         val at = now()
@@ -176,13 +171,13 @@ class FreshAfterJar internal constructor() {
         /** A response's `Fresh-After`, when it is exactly one value in the token grammar. */
         fun tokenOf(headers: Headers): String? = headers.getAll(FRESH_AFTER)?.singleOrNull()?.takeIf(::isToken)
 
-        /** A response's `Freshness`, compared case-sensitively: `fresh`, `stale`, `invalid`, or null for unknown. */
+        /**
+         * A response's `Freshness`, compared case-sensitively: `fresh`, `stale`,
+         * or null for unknown. No server sends `invalid`; it is unknown like any
+         * other value.
+         */
         fun freshnessOf(headers: Headers): String? =
-            headers.getAll(FRESHNESS)?.singleOrNull()?.takeIf { it == "fresh" || it == "stale" || it == "invalid" }
-
-        /** The tokens a request's `Fresh-After` carried. */
-        fun carried(headers: Headers): List<String> =
-            headers.getAll(FRESH_AFTER).orEmpty().flatMap { it.split(",") }.map { it.trim() }.filter { it.isNotEmpty() }
+            headers.getAll(FRESHNESS)?.singleOrNull()?.takeIf { it == "fresh" || it == "stale" }
 
         private fun monotonicMillis(): () -> Long {
             val origin = TimeSource.Monotonic.markNow()

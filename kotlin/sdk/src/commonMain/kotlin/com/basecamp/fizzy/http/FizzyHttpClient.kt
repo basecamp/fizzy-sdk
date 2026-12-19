@@ -203,7 +203,7 @@ internal class FizzyHttpClient(
         // settles it into a stored answer and before anything maps it,
         // whatever its status.
         observeResponse(
-            method, response.request.headers, response.request.url.toString(),
+            response.request.headers, response.request.url.toString(),
             response.status.value, response.headers,
             cacheOnly = requestOptions.cachePolicyFor(method) == CachePolicy.CacheOnly,
             supportOnly = currentCoroutineContext()[ProbeMarker] != null,
@@ -983,7 +983,7 @@ internal class FizzyHttpClient(
         // the executor revalidated is a 304 answered with a stored response's
         // headers: it withdraws no key support.
         observeResponse(
-            request.method, request.headers,
+            request.headers,
             response.url?.takeIf { it.isNotEmpty() } ?: request.url, response.status, response.headers,
             cacheOnly = request.requestOptions.cachePolicyFor(request.method) == CachePolicy.CacheOnly,
             revalidated = response.notModified,
@@ -1292,13 +1292,12 @@ internal class FizzyHttpClient(
      * Reads what a wire response tells the client, before anything maps it or
      * the store settles it, whatever its status: what it says about its
      * origin's `Idempotency-Key` support; its `Fresh-After` token, captured
-     * into the jar; and a read's `Freshness: invalid`, which drops the tokens
-     * [sent] carried. Only support from the probe ([supportOnly]). Nothing
+     * into the jar. No `Freshness` answer drops a token: tokens leave by
+     * expiry, the cap or `clear()`. Only support from the probe ([supportOnly]). Nothing
      * from a cache-only read (its answer came from a store) or from a response
      * off the API origin.
      */
     internal fun observeResponse(
-        method: HttpMethod,
         sent: Headers,
         responseUrl: String,
         status: Int,
@@ -1316,9 +1315,6 @@ internal class FizzyHttpClient(
             idempotency.observe(status, received, revalidated)
             if (supportOnly) return
             FreshAfterJar.tokenOf(received)?.let { freshAfter.capture(it) }
-            if ((method == HttpMethod.Get || method == HttpMethod.Head) && FreshAfterJar.freshnessOf(received) == "invalid") {
-                freshAfter.drop(FreshAfterJar.carried(sent))
-            }
         }
     }
 
