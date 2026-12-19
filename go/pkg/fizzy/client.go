@@ -885,10 +885,18 @@ func (c *Client) mapResponse(method, url string, req *http.Request, resp *http.R
 				return nil, err
 			}
 		}
+		mapped := &Error{Code: CodeAPI, Message: fmt.Sprintf("Request failed (HTTP %d)", resp.StatusCode), HTTPStatus: resp.StatusCode, RequestID: requestID, serverCode: code}
 		if msg != "" {
-			return nil, &Error{Code: CodeAPI, Message: truncateString(msg, MaxErrorMessageBytes), HTTPStatus: resp.StatusCode, RequestID: requestID, serverCode: code}
+			mapped.Message = truncateString(msg, MaxErrorMessageBytes)
 		}
-		return nil, &Error{Code: CodeAPI, Message: fmt.Sprintf("Request failed (HTTP %d)", resp.StatusCode), HTTPStatus: resp.StatusCode, RequestID: requestID, serverCode: code}
+		// The first attempt still running is retried like a 503, after its
+		// Retry-After, once the origin honours keys.
+		if resp.StatusCode == http.StatusConflict && code == refusalInProgress {
+			if after := parseRetryAfter(resp.Header.Get("Retry-After")); after > 0 {
+				return nil, &retryableError{err: mapped, retryAfter: time.Duration(after) * time.Second}
+			}
+		}
+		return nil, mapped
 	}
 }
 

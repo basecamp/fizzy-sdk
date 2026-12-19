@@ -525,6 +525,32 @@ func TestIdempotencyKey_HonouredRetriesTheDeclaredSetUnderOneKey(t *testing.T) {
 	}
 }
 
+// A 409 idempotency_in_progress is retried after its Retry-After, not the
+// (here 1 ms) backoff.
+func TestIdempotencyKey_InProgressWaitsItsRetryAfter(t *testing.T) {
+	srv := newRYWServer(t, func(n int, w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Idempotency-Key-Honored", "?1")
+		if n == 1 {
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(http.StatusConflict)
+			_, _ = io.WriteString(w, `{"error":"busy","code":"idempotency_in_progress"}`)
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+		_, _ = io.WriteString(w, rywCardJSON)
+	})
+	start := time.Now()
+	if err := createCard(context.Background(), rywClient(srv).ForAccount("999")); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(srv.requests()); got != 2 {
+		t.Fatalf("sent %d creates, want 2", got)
+	}
+	if waited := time.Since(start); waited < time.Second {
+		t.Fatalf("retried after %v, want the 1 s Retry-After", waited)
+	}
+}
+
 func TestIdempotencyKey_SessionCreateIsSentOnceEvenWhenHonoured(t *testing.T) {
 	srv := newRYWServer(t, func(_ int, w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Idempotency-Key-Honored", "?1")
