@@ -64,6 +64,13 @@ type Client struct {
 	// (basecamp-sdk SPEC §17 "Cache Key").
 	credentials *credentialNames
 
+	// jar holds the read-your-writes tokens the client's writes earned, and
+	// idempotency what it knows of its API origin's Idempotency-Key support
+	// (README, "Read-your-writes tokens", "Idempotency keys"). Both are the
+	// client's for its lifetime, shared by its account clients.
+	jar         *FreshAfterJar
+	idempotency *idempotencySupport
+
 	// Account-independent services
 	accessTokensMu sync.Mutex
 	accessTokens   *AccessTokensService
@@ -182,6 +189,8 @@ func NewClient(cfg *Config, tokenProvider TokenProvider, opts ...ClientOption) *
 		hooks:         NoopHooks{},
 		httpOpts:      DefaultHTTPOptions(),
 		credentials:   &credentialNames{},
+		jar:           newFreshAfterJar(),
+		idempotency:   &idempotencySupport{},
 	}
 
 	for _, opt := range opts {
@@ -500,6 +509,12 @@ func (c *Client) doRequestURL(ctx context.Context, method, url string, body any)
 	if isProjectedRequest(ctx) {
 		displayURL = projectURL(url, false)
 	}
+	// A generated POST operation the spec does not mark idempotent carries an
+	// Idempotency-Key, and retries only while the origin honours it.
+	if block, keyed := keyedOperationOf(ctx, method); keyed {
+		return c.doKeyedPost(ctx, url, body, block, displayURL)
+	}
+
 	// POST and operations that opt out via WithNoRetry: single attempt only.
 	// Exception: POST requests marked as idempotent via WithIdempotent get full retry.
 	if (method == "POST" && !isIdempotent(ctx)) || isNoRetry(ctx) {
@@ -626,7 +641,8 @@ func (c *Client) singleRequest(ctx context.Context, method, url string, body any
 			return nil, err
 		}
 		defer func() { _ = resp.Body.Close() }()
-		return c.mapResponse(method, url, req, resp, "", nil)
+		out, err := c.mapResponse(method, url, req, resp, "", nil)
+		return out, withIdempotencyKey(err, sentIdempotencyKey(req))
 	}
 
 	if err := c.authenticate(ctx, req); err != nil {
@@ -639,6 +655,12 @@ func (c *Client) singleRequest(ctx context.Context, method, url string, body any
 	// request is on the API origin: requireAPIOrigin above), so a caller's
 	// Cache-Control replaces the directive.
 	setCachePolicyHeader(req)
+	// Read-your-writes tokens on a read, and a keyed call's minted key, go
+	// on after the SDK's headers and before the caller's, so a caller's
+	// Fresh-After, Cache-Control or Idempotency-Key replaces them. Neither is
+	// a caller header: the ETag cache still applies.
+	c.attachFreshAfter(req)
+	setIdempotencyKey(req)
 	if callerHdr != nil {
 		setCallerHeaders(req, callerHdr)
 	}
@@ -660,6 +682,10 @@ func (c *Client) singleRequest(ctx context.Context, method, url string, body any
 			return nil, errCacheMiss()
 		}
 		c.logger.Debug("cache-only hit")
+		// A store cannot confirm a read fresh.
+		if err := requireFresh(req, http.StatusOK, cached.header()); err != nil {
+			return nil, err
+		}
 		return &Response{
 			Data:        cached.Body,
 			StatusCode:  http.StatusOK,
@@ -675,16 +701,27 @@ func (c *Client) singleRequest(ctx context.Context, method, url string, body any
 	c.logger.Debug("http request", "method", method, "url", logURL, "attempt", attempt)
 
 	req = watchRedirects(req)
+	key := sentIdempotencyKey(req)
+	call := keyedCallOf(ctx)
+	guardTransportReplay(req, call != nil && call.eligible)
+	sentAt := c.jar.count()
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		var refused *crossOriginRedirectError
 		if errors.As(err, &refused) {
 			return nil, ErrUsage(refused.Error())
 		}
-		return nil, networkError(err, c.trustedOrigin(ctx))
+		if call != nil && key != "" {
+			call.lost = ambiguousFailure(err)
+		}
+		return nil, keyedNetworkError(ctx, networkError(err, c.trustedOrigin(ctx)), key)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	return c.mapResponse(method, url, req, resp, cacheKey, cached)
+	// What the response tells the client is read before anything maps it,
+	// whatever its status.
+	c.observeResponse(req, resp, sentAt)
+	out, err := c.mapResponse(method, url, req, resp, cacheKey, cached)
+	return out, withIdempotencyKey(err, key)
 }
 
 // setDescriptiveHeaders sets the three SDK headers that describe a request.
@@ -726,7 +763,15 @@ func (c *Client) mapResponse(method, url string, req *http.Request, resp *http.R
 			// merge back over that entry only, so a later 304 restores the latest
 			// continuation without rolling back a newer response stored meanwhile.
 			headers, entry := revalidated(cached, resp.Header, url)
-			_ = c.cache.revalidate(cacheKey, cached, entry)
+			if freshnessOf(resp.Header) != "stale" {
+				// A 304 carrying Freshness: stale answers from the entry it
+				// validated and stores nothing back: the copy confirmed is
+				// not fresh.
+				_ = c.cache.revalidate(cacheKey, cached, entry)
+			}
+			if err := requireFresh(answeringRequest(req, resp), http.StatusOK, headers); err != nil {
+				return nil, err
+			}
 			return &Response{
 				Data:        cached.Body,
 				StatusCode:  http.StatusOK,
@@ -748,8 +793,15 @@ func (c *Client) mapResponse(method, url string, req *http.Request, resp *http.R
 			respBody = json.RawMessage("null")
 		}
 
-		// Cache GET responses with ETag
-		if method == "GET" && cacheKey != "" && answeredAtRequestURL(req, resp) {
+		// A FreshnessRequire read the server did not confirm fresh fails here,
+		// after its response was captured and before anything decodes it.
+		if err := requireFresh(answeringRequest(req, resp), resp.StatusCode, resp.Header); err != nil {
+			return nil, err
+		}
+
+		// Cache GET responses with ETag. A response carrying Freshness: stale
+		// is returned and never stored; the entry held stays.
+		if method == "GET" && cacheKey != "" && answeredAtRequestURL(req, resp) && freshnessOf(resp.Header) != "stale" {
 			if etag := resp.Header.Get("ETag"); etag != "" {
 				_ = c.cache.Put(cacheKey, newCacheEntry(etag, respBody, resp.Header, url))
 				c.logger.Debug("cache stored", "etag", etag)
@@ -817,16 +869,26 @@ func (c *Client) mapResponse(method, url string, req *http.Request, resp *http.R
 			Error   string `json:"error"`
 			Message string `json:"message"`
 		}
+		msg := ""
 		if json.Unmarshal(respBody, &apiErr) == nil {
-			msg := apiErr.Error
+			msg = apiErr.Error
 			if msg == "" {
 				msg = apiErr.Message
 			}
-			if msg != "" {
-				return nil, &Error{Code: CodeAPI, Message: truncateString(msg, MaxErrorMessageBytes), HTTPStatus: resp.StatusCode, RequestID: requestID}
+		}
+		// A keyed POST's refusals of its key map by the body's code (README,
+		// "Idempotency keys"): {"error": "...", "code": "idempotency_..."}.
+		var code string
+		if key := sentIdempotencyKey(req); key != "" {
+			code = errorBodyCode(respBody)
+			if err := outcomeUnknownError(resp.StatusCode, code, msg, key, requestID); err != nil {
+				return nil, err
 			}
 		}
-		return nil, &Error{Code: CodeAPI, Message: fmt.Sprintf("Request failed (HTTP %d)", resp.StatusCode), HTTPStatus: resp.StatusCode, RequestID: requestID}
+		if msg != "" {
+			return nil, &Error{Code: CodeAPI, Message: truncateString(msg, MaxErrorMessageBytes), HTTPStatus: resp.StatusCode, RequestID: requestID, serverCode: code}
+		}
+		return nil, &Error{Code: CodeAPI, Message: fmt.Sprintf("Request failed (HTTP %d)", resp.StatusCode), HTTPStatus: resp.StatusCode, RequestID: requestID, serverCode: code}
 	}
 }
 

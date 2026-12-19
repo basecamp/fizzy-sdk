@@ -269,6 +269,12 @@ func (req *ExecutorRequest) NewHTTPRequest(ctx context.Context) (*http.Request, 
 		// transport rewind (a retry on a fresh connection, HTTP/2's
 		// included) reads the body, so it opens then as before.
 		hr.GetBody = func() (io.ReadCloser, error) { return &lazyBody{open: b.Reader}, nil }
+		// A request that is not Idempotent but carries an Idempotency-Key gets
+		// no GetBody: net/http would otherwise resend it on its own after a
+		// reused connection fails, to an origin not known to honour the key.
+		if !req.Idempotent && (hr.Header.Get("Idempotency-Key") != "" || hr.Header.Get("X-Idempotency-Key") != "") {
+			hr.GetBody = nil
+		}
 	}
 	return hr, nil
 }
@@ -382,6 +388,8 @@ func (c *Client) executeRequest(ctx context.Context, req *http.Request, body []b
 	// caller's headers (basecamp-sdk SPEC §13 "Cache Policy and Reactive
 	// Reads"), so an executor that keys on either sees it.
 	setCachePolicyHeader(req)
+	c.attachFreshAfter(req)
+	setIdempotencyKey(req)
 	setCallerHeaders(req, callerHdr)
 
 	u := *req.URL
@@ -392,6 +400,19 @@ func (c *Client) executeRequest(ctx context.Context, req *http.Request, body []b
 		Idempotent:  requestIdempotent(ctx, req.Method),
 		RetryPolicy: c.clientRetryPolicy(ctx, req.Method),
 		SkipAuth:    c.skipAuth,
+	}
+	// A keyed create built while the origin honours keys is retry-eligible
+	// under its declared block (README, "Idempotency keys"): what the
+	// default stack would do, though under an app executor the SDK itself
+	// sends each call once.
+	if block, keyed := keyedOperationOf(ctx, req.Method); keyed && c.idempotency.honoured() && !isNoRetry(ctx) {
+		er.Idempotent = true
+		er.RetryPolicy = RetryPolicy{
+			MaxAttempts: min(max(c.httpOpts.MaxRetries, 1), block.MaxAttempts),
+			RetryOn:     append([]int(nil), block.RetryOn...),
+			BaseDelay:   max(c.httpOpts.BaseDelay, 0),
+			Backoff:     block.Backoff,
+		}
 	}
 	er.OperationID, er.Operation = operationFromContext(ctx)
 	if er.OperationID != "" {
@@ -421,17 +442,22 @@ func (c *Client) executeRequest(ctx context.Context, req *http.Request, body []b
 	}()
 
 	c.logger.Debug("executor request", "method", req.Method, "url", projectURL(displayURL, !isProjectedRequest(ctx)))
+	sentAt := c.jar.count()
 	resp, err := c.executor.Execute(hookCtx, er)
 	if err != nil {
 		if resp != nil && resp.Body != nil {
 			_ = resp.Body.Close()
 		}
 		mapped := executorError(err)
+		if errors.Is(err, ErrExecutorTimeout) {
+			// The SDK's own network error: a keyed POST's carries its key.
+			mapped = withIdempotencyKey(mapped, sentIdempotencyKey(req))
+		}
 		result.Error = mapped
 		return nil, mapped
 	}
 	if resp == nil {
-		mapped := ErrNetwork(errors.New("executor returned no response and no error"))
+		mapped := withIdempotencyKey(ErrNetwork(errors.New("executor returned no response and no error")), sentIdempotencyKey(req))
 		result.Error = mapped
 		return nil, mapped
 	}
@@ -457,6 +483,9 @@ func (c *Client) executeRequest(ctx context.Context, req *http.Request, body []b
 		final = &moved
 	}
 	resp.Request = final
+	// What the response tells the client is read before anything maps it,
+	// whatever its status.
+	c.observeResponse(req, resp, sentAt)
 	result.StatusCode = resp.StatusCode
 	result.RetryAfter = parseRetryAfter(resp.Header.Get("Retry-After"))
 	return resp, nil
@@ -592,7 +621,7 @@ func (d *DefaultExecutor) Execute(ctx context.Context, req *ExecutorRequest) (*h
 
 	// The call's options are the request's, as a wrapper may have changed
 	// them, whatever the context it hands the request on under carries.
-	ctx = context.WithValue(ctx, requestOptionsKey{}, RequestOptions{Header: req.RequestOptions.Header.Clone(), CachePolicy: req.RequestOptions.CachePolicy})
+	ctx = context.WithValue(ctx, requestOptionsKey{}, RequestOptions{Header: req.RequestOptions.Header.Clone(), CachePolicy: req.RequestOptions.CachePolicy, Freshness: req.RequestOptions.Freshness})
 
 	for attempt := 1; ; attempt++ {
 		hr, err := req.NewHTTPRequest(contextWithAttempt(ctx, attempt))
@@ -644,6 +673,8 @@ func (d *DefaultExecutor) Execute(ctx context.Context, req *ExecutorRequest) (*h
 		}
 
 		hr = watchRedirects(hr)
+		key := sentIdempotencyKey(hr)
+		guardTransportReplay(hr, req.Idempotent)
 		resp, err := c.httpClient.Do(hr)
 		if err == nil && cacheKey != "" && evictingStatus(resp.StatusCode) {
 			// The credential no longer reads the entry, or the resource is
@@ -667,21 +698,29 @@ func (d *DefaultExecutor) Execute(ctx context.Context, req *ExecutorRequest) (*h
 			// Beneath a projected URL (a caller's absolute URL, which may be
 			// signed) only the failure's classification survives, as on the
 			// default stack.
-			lastErr = networkError(err, c.trustedOrigin(ctx))
+			mapped := networkError(err, c.trustedOrigin(ctx))
+			lastErr = mapped
 			if !req.Idempotent || attempt >= policy.MaxAttempts {
-				return nil, lastErr
+				// A keyed create's lost response carries its key and is not
+				// retryable (README, "Idempotency keys").
+				return nil, keyedNetworkError(ctx, mapped, key)
 			}
 		case resp.StatusCode == http.StatusNotModified && cached != nil && answeredAtRequestURL(hr, resp):
 			// The store's own validator was answered, for the URL the entry
 			// was stored under: the stored 200.
 			drainAndClose(resp)
 			headers, entry := revalidated(cached, resp.Header, hr.URL.String())
-			_ = c.cache.revalidate(cacheKey, cached, entry)
+			if freshnessOf(resp.Header) != "stale" {
+				// A stale 304 answers from the entry and stores nothing back.
+				_ = c.cache.revalidate(cacheKey, cached, entry)
+			}
+			// Marked, so the client reading it does not take this 200 for a
+			// 2xx that says the origin does not honour keys.
 			return &http.Response{
 				Status: "200 OK", StatusCode: http.StatusOK, Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1,
-				Header: headers, Body: io.NopCloser(bytes.NewReader(cached.Body)), ContentLength: int64(len(cached.Body)), Request: resp.Request,
+				Header: headers, Body: io.NopCloser(bytes.NewReader(cached.Body)), ContentLength: int64(len(cached.Body)), Request: markRevalidated(resp.Request),
 			}, nil
-		case resp.StatusCode == http.StatusOK && cacheKey != "" && resp.Header.Get("ETag") != "" && answeredAtRequestURL(hr, resp):
+		case resp.StatusCode == http.StatusOK && cacheKey != "" && resp.Header.Get("ETag") != "" && answeredAtRequestURL(hr, resp) && freshnessOf(resp.Header) != "stale":
 			b, err := limitedReadAll(resp.Body, MaxResponseBodyBytes)
 			_ = resp.Body.Close()
 			if err != nil {
@@ -690,7 +729,10 @@ func (d *DefaultExecutor) Execute(ctx context.Context, req *ExecutorRequest) (*h
 			_ = c.cache.Put(cacheKey, newCacheEntry(resp.Header.Get("ETag"), b, resp.Header, hr.URL.String()))
 			resp.Body = io.NopCloser(bytes.NewReader(b))
 			return resp, nil
-		case isCacheMissResponse(hr, resp) || isWriteRedirect(req.Method, resp.StatusCode) || !containsStatus(policy.RetryOn, resp.StatusCode) || !req.Idempotent || attempt >= policy.MaxAttempts:
+		case isCacheMissResponse(hr, resp) || isWriteRedirect(req.Method, resp.StatusCode) || !req.Idempotent || attempt >= policy.MaxAttempts ||
+			!containsStatus(policy.RetryOn, resp.StatusCode) && !retriesInProgress(hr, resp):
+			// A keyed create also retries a 409 whose error body's code is
+			// idempotency_in_progress: its first attempt is still running.
 			// A write's redirect is its answer, whatever the policy lists:
 			// resending it to the same URL would repeat the write the
 			// redirect policy declined to follow.

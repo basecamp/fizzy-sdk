@@ -47,6 +47,10 @@ type RequestOptions struct {
 	// header: the directive it sets is the SDK's, so it does not turn the ETag
 	// cache off, and a Cache-Control in Header still wins.
 	CachePolicy CachePolicy
+	// Freshness is how the call uses the client's read-your-writes tokens
+	// (README, "Read-your-writes tokens"); the zero value is
+	// FreshnessAutomatic, and so is any value not declared.
+	Freshness FreshnessMode
 }
 
 // CachePolicy is how a read uses what is stored, one request wide, with the
@@ -106,7 +110,7 @@ type requestOptionsKey struct{}
 // with it. It replaces any options an outer context carried. The header is
 // copied, so later changes to opts.Header do not reach calls already made.
 func WithRequestOptions(ctx context.Context, opts RequestOptions) context.Context {
-	return context.WithValue(ctx, requestOptionsKey{}, RequestOptions{Header: opts.Header.Clone(), CachePolicy: opts.CachePolicy})
+	return context.WithValue(ctx, requestOptionsKey{}, RequestOptions{Header: opts.Header.Clone(), CachePolicy: opts.CachePolicy, Freshness: opts.Freshness})
 }
 
 // RequestOptionsFromContext returns the options WithRequestOptions attached to
@@ -116,7 +120,7 @@ func RequestOptionsFromContext(ctx context.Context) (RequestOptions, bool) {
 	if !ok {
 		return RequestOptions{}, false
 	}
-	return RequestOptions{Header: opts.Header.Clone(), CachePolicy: opts.CachePolicy}, true
+	return RequestOptions{Header: opts.Header.Clone(), CachePolicy: opts.CachePolicy, Freshness: opts.Freshness}, true
 }
 
 // ownedRequestHeaders are the headers the SDK sets on every request, keyed by
@@ -196,6 +200,11 @@ func validateRequestHeaders(h http.Header) error {
 		for _, v := range values {
 			if hasControlByte(v) {
 				return ErrUsage("request options: header " + canonical + " has a value containing a control character")
+			}
+			// A key is 1 to 257 printable ASCII characters (README,
+			// "Idempotency keys"), sent as given.
+			if canonical == "Idempotency-Key" && !validIdempotencyKey(v) {
+				return ErrUsage("request options: Idempotency-Key must be 1 to 257 characters, each a printable ASCII character")
 			}
 		}
 	}
