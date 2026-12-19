@@ -21,8 +21,8 @@ import { directive, policyOf } from "./cache/cache-policy.js";
 import { fetchOnOrigin } from "./redirect.js";
 import { assertCredentialBaseUrl, isLocalhost, normalizeDevelopmentHttpHosts } from "./security.js";
 import { applyConfigure, bindRequestOptions, eitherAborts, requestOptionsFor, type RequestOptions } from "./request-options.js";
-import { metadata, retryConfigFor, retryDelay, sleepUnlessAborted, type RetryConfig } from "./retry.js";
-import { isInProgressRefusal } from "./fresh-after.js";
+import { calculateBackoffDelay, metadata, retryConfigFor, retryDelay, sleepUnlessAborted, type RetryConfig } from "./retry.js";
+import { isInProgressRefusal, mayHaveBeenSent } from "./fresh-after.js";
 
 /**
  * Where a body's bytes come from: bytes, a `Blob` (or `File`), or a function
@@ -556,10 +556,27 @@ export function defaultExecutor(options: DefaultExecutorOptions = {}): RequestEx
     // 409 stays final. Its eligibility was decided when the request was
     // built, and every attempt resends its headers, the key among them.
     const keyed = request.method.toUpperCase() === "POST" && request.idempotent && request.headers.has("Idempotency-Key");
+    // Such a create's lost answer is resent too, under the same key, as the
+    // default stack's keyed loop resends it (README, "Idempotency keys": the
+    // block covers a lost response): a failure once the request may have
+    // been sent, with an attempt left. A failure to connect, the call's own
+    // time spent or cancellation, the app's own throw, and the SDK's typed
+    // outcomes are not lost answers, and leave as below.
+    const lostAnswer = (error: unknown, tries: number): boolean =>
+      keyed && tries < maxAttempts - 1 && !signal.aborted && !(error instanceof AppThrow) &&
+      !(error instanceof FizzyError) && !(error instanceof CacheMissError) && !(error instanceof TimeoutError) &&
+      !(error instanceof DOMException) && mayHaveBeenSent(error);
 
     try {
       for (let tries = 0; ; tries++) {
-        const response = await attempt();
+        let response: Response;
+        try {
+          response = await attempt();
+        } catch (error) {
+          if (!lostAnswer(error, tries)) throw error;
+          await sleepUnlessAborted(calculateBackoffDelay(declared, tries), signal);
+          continue;
+        }
         if (isOnlyIfCachedMiss(response) || tries >= maxAttempts - 1) return response;
         if (!declared.retryOn.includes(response.status) && !(keyed && await isInProgressRefusal(response))) {
           return response;
@@ -585,7 +602,19 @@ export function defaultExecutor(options: DefaultExecutorOptions = {}): RequestEx
       if (request.signal?.aborted || error instanceof FizzyError) throw error;
       if (error instanceof CacheMissError || error instanceof TimeoutError) throw error;
       if (error instanceof DOMException && (error.name === "AbortError" || error.name === "TimeoutError")) throw error;
-      throw sendFailure(error);
+      // A keyed POST's failure to send is its lost response (README,
+      // "Idempotency keys"): it carries the key and is not retryable, as on
+      // the default stack, since a blind resend would duplicate on an origin
+      // that doesn't honour keys.
+      const failure = sendFailure(error);
+      const key = request.method.toUpperCase() === "POST" ? request.headers.get("Idempotency-Key") : null;
+      if (!key) throw failure;
+      throw new FizzyError("network", failure.message, {
+        retryable: false,
+        hint: "The create may or may not have happened: check, or resend it under the same Idempotency-Key",
+        cause: failure.cause instanceof Error ? failure.cause : undefined,
+        idempotencyKey: key,
+      });
     }
   };
   // A stream body is reported per chunk as the platform pulls it; bytes or a

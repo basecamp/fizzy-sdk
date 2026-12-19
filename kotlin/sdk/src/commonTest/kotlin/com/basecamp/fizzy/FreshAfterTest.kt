@@ -695,6 +695,33 @@ class IdempotencyKeyTest {
         client.close()
     }
 
+    @Test
+    fun underAnAppExecutorAWriteFlaggedNotModifiedStillWithdrawsSupport() = runTest {
+        val seen = mutableListOf<ExecutorRequest>()
+        var n = 0
+        val client = FizzyClient {
+            accessToken("test-token")
+            executor = RequestExecutor { request ->
+                seen += request
+                when (++n) {
+                    1 -> ExecutorResponse(200, h(honoured), boardJson.encodeToByteArray())
+                    // notModified counts on a GET answered 2xx only: on a
+                    // create's 201 it is the executor's mistake, and the 2xx
+                    // without the header withdraws support.
+                    2 -> ExecutorResponse(201, h(), cardJson().encodeToByteArray(), notModified = true)
+                    else -> ExecutorResponse(201, h(), cardJson().encodeToByteArray())
+                }
+            }
+        }
+        val account = client.forAccount("1")
+        account.boards.get("3")
+        account.cards.create(body)
+        account.cards.create(body)
+        assertEquals(true, seen[1].idempotent, "honoured by the read")
+        assertEquals(false, seen[2].idempotent, "withdrawn by the flagged 201")
+        client.close()
+    }
+
     // -- The probe --
 
     @Test

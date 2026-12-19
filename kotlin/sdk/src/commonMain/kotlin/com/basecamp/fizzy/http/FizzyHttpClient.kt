@@ -996,19 +996,20 @@ internal class FizzyHttpClient(
             throw outcome
         }
         val response = outcome as ExecutorResponse
-        // Read before anything maps the response, whatever its status. A 2xx
-        // the executor revalidated is a 304 answered with a stored response's
-        // headers: it withdraws no key support.
-        observeResponse(
-            request.headers,
-            response.url?.takeIf { it.isNotEmpty() } ?: request.url, response.status, response.headers,
-            cacheOnly = request.requestOptions.cachePolicyFor(request.method) == CachePolicy.CacheOnly,
-            revalidated = response.notModified,
-        )
         // basecamp-sdk SPEC §13 "Revalidated responses": the executor's
         // notModified counts on a GET answered 2xx only; a 304 returned as the
         // status is still api_error, whatever the flag says.
         val revalidated = request.method == HttpMethod.Get && response.status in 200..299 && response.notModified
+        // Read before anything maps the response, whatever its status. A 2xx
+        // the executor revalidated is a 304 answered with a stored response's
+        // headers: it withdraws no key support. The flag counts as above, so
+        // a write's 2xx withdraws support whatever the executor set.
+        observeResponse(
+            request.headers,
+            response.url?.takeIf { it.isNotEmpty() } ?: request.url, response.status, response.headers,
+            cacheOnly = request.requestOptions.cachePolicyFor(request.method) == CachePolicy.CacheOnly,
+            revalidated = revalidated,
+        )
         recorder?.record(revalidated)
         hooks.safeOnRequestEnd(info, RequestResult(statusCode = response.status, duration = duration, fromCache = revalidated))
         return materialize(request, response, sentKey)

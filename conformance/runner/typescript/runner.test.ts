@@ -64,6 +64,7 @@ interface PriorCall {
   method?: string;
   path?: string;
   pathParams?: Record<string, unknown>;
+  queryParams?: Record<string, string | string[]>;
   requestBody?: Record<string, unknown>;
   requestOptions?: CaseRequestOptions;
 }
@@ -159,14 +160,13 @@ function requestOptionsOf(tc: TestCase): RequestOptions | undefined {
  * case's client configuration, and nothing it carries is asserted.
  */
 function priorCase(tc: TestCase, prior: PriorCall, position: number): TestCase {
+  // Every field the prior call carries, as given (the schema's set is the
+  // case's own operation fields), so none can be dropped on the way.
   return {
+    ...prior,
     name: `${tc.name} (prior call ${position + 1}, ${prior.operation})`,
-    operation: prior.operation,
     method: prior.method ?? "",
     path: prior.path ?? "",
-    ...(prior.pathParams !== undefined ? { pathParams: prior.pathParams } : {}),
-    ...(prior.requestBody !== undefined ? { requestBody: prior.requestBody } : {}),
-    ...(prior.requestOptions !== undefined ? { requestOptions: prior.requestOptions } : {}),
     ...(tc.configOverrides !== undefined ? { configOverrides: tc.configOverrides } : {}),
     mockResponses: [],
     assertions: [],

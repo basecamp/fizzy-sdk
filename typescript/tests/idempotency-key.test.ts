@@ -483,6 +483,32 @@ describe("under an app executor", () => {
     expect((error as FizzyError).idempotencyKey).toBe(seen[2]!.headers.get("Idempotency-Key"));
   });
 
+  it("the default executor resends a create built honoured after a lost answer, under the same key", async () => {
+    const refused = new TypeError("fetch failed", { cause: Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }) });
+    const server = fakeServer([{ headers: HONOURED }, "network", {}, refused, "network"]);
+    const executor = defaultExecutor({ accessToken: "tok", fetch: server.fetch, baseUrl: BASE });
+    const client = createFizzyClient({ accountId: "999", baseUrl: BASE, executor });
+    await create(client);
+    await create(client);
+    expect(server.sent).toHaveLength(3);
+    expect(server.sent[1]!.headers.get("Idempotency-Key")).toBe(server.sent[2]!.headers.get("Idempotency-Key"));
+    // A failure to connect is not a lost answer: it fails, carrying its key.
+    const error = await failure(create(client));
+    expect(server.sent).toHaveLength(4);
+    expect((error as FizzyError).code).toBe("network");
+    expect((error as FizzyError).retryable).toBe(false);
+    expect((error as FizzyError).idempotencyKey).toBe(server.sent[3]!.headers.get("Idempotency-Key"));
+  }, 10_000);
+
+  it("the default executor does not resend a create built before its origin honoured keys", async () => {
+    const server = fakeServer(["network", {}]);
+    const executor = defaultExecutor({ accessToken: "tok", fetch: server.fetch, baseUrl: BASE });
+    const client = createFizzyClient({ accountId: "999", baseUrl: BASE, executor });
+    const error = await failure(create(client));
+    expect(server.sent).toHaveLength(1);
+    expect((error as FizzyError).retryable).toBe(false);
+  });
+
   it("the default executor retries a 409 idempotency_in_progress of a create built honoured, and not a plain one", async () => {
     const server = fakeServer([
       { headers: HONOURED },

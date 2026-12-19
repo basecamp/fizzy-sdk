@@ -934,6 +934,20 @@ class FizzyWriteConsistencyTest < Minitest::Test
     assert_equal :not_honoured, fizzy.http.idempotency.state, "the control: a 2xx from the origin withdraws"
   end
 
+  def test_an_app_executors_write_flagged_not_modified_still_withdraws_support
+    # not_modified counts on a GET answered 2xx only: on a create's 201 the
+    # flag is the executor's mistake, and the 2xx without the header withdraws.
+    flagged = Fizzy::ExecutorResponse.new(status: 201, headers: JSON_HEADERS, body: CARD.to_json, not_modified: true)
+    executor = ScriptedExecutor.new(executor_reply(headers: HONOURED), flagged)
+    fizzy = executor_client(executor)
+    get_board(fizzy)
+
+    assert_predicate fizzy.http.idempotency, :honoured?
+    create_card(fizzy)
+
+    assert_equal :not_honoured, fizzy.http.idempotency.state
+  end
+
   def test_require_under_an_app_executor
     # Lowercase, as a Net::HTTP-style executor hands names back.
     executor = ScriptedExecutor.new(executor_reply(headers: { "freshness" => "fresh" }), executor_reply)

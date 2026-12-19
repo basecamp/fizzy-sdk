@@ -500,6 +500,9 @@ before.
 - **`configure` is the escape hatch.** It runs last on every attempt and page, after the
   SDK's own changes, so it can change anything but the origin and the method. A
   `configure` that changes either is refused with `usage`, and the request isn't sent.
+  What the SDK decided from the call's options stands: a `Cache-Control: only-if-cached`
+  set in `configure` doesn't make the read cache-only to the read-your-writes tokens or
+  to the `require` mode. Use the cacheOnly policy or a caller header for that.
   Go has none: the `http.RoundTripper` you give the client already is one.
 - **Never across an origin.** Caller headers and `configure` apply only to requests to
   the API origin. A request the SDK is asked to send off that origin (an absolute URL, a
@@ -755,7 +758,10 @@ Serial writes therefore hold up to 4 tokens for 15 s each, and so do overlapping
 answered in either order. The rule needs no parsing and no order among tokens.
 
 **Expiry.**
-- An entry is live for 15 s after it arrived. An expired entry is dropped and never sent.
+- An entry is live for 15 s after it arrived. An expired entry is dropped and never sent
+  on a new call. A retry of a call may resend the tokens the call's first attempt carried,
+  one of them now expired; the server ignores an expired token, so that retry is answered
+  as one without it would be.
 - Nothing drops an entry early but the cap and `clear()`. No `Freshness` answer, whatever
   its value, drops a token: an unknown answer says nothing about the token, and an entry
   the server could not use simply expires.
