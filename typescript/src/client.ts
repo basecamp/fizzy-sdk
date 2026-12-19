@@ -1274,13 +1274,22 @@ export function normalizeUrlPath(url: string): string {
  * The retry policy of the operation a request belongs to: the one a page
  * read's continuation names in its params (its URL need not map to any
  * route), else the one its method and path map to.
+ *
+ * A POST whose operation is not idempotent gets one attempt, whatever its
+ * declared block says (basecamp-sdk SPEC §7 Gate 2): that block is inert
+ * metadata, describing what applies once the create may be resent, and a
+ * resend of a create to a server that may have committed it is a duplicate.
  */
 function getRetryConfigForRequest(method: string, url: string, params?: unknown): RetryConfig {
   const continued = (params as { [CONTINUED_OPERATION]?: string } | undefined)?.[CONTINUED_OPERATION];
   const operationName = continued
     ?? PATH_TO_OPERATION[`${method.toUpperCase()}:${normalizeUrlPath(url)}`];
 
-  return retryConfigFor(operationName);
+  const config = retryConfigFor(operationName);
+  if (method.toUpperCase() === "POST" && !isIdempotent(method, operationName ?? "")) {
+    return { ...config, maxAttempts: 1 };
+  }
+  return config;
 }
 
 type FailureReporter = (options: { request: Request; error: unknown }) => void;
