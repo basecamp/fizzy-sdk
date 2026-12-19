@@ -230,7 +230,9 @@ func TestFreshAfter_CallerHeadersReplaceTheSDKs(t *testing.T) {
 	}
 }
 
-func TestFreshAfter_InvalidDropsTheTokensTheReadCarried(t *testing.T) {
+func TestFreshAfter_InvalidDropsNothing(t *testing.T) {
+	// No server sends Freshness: invalid; it is unknown like any other value,
+	// and the next read still carries the token.
 	srv := newRYWServer(t, func(_ int, w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Freshness", "invalid")
 		_, _ = io.WriteString(w, boardJSON)
@@ -240,8 +242,14 @@ func TestFreshAfter_InvalidDropsTheTokensTheReadCarried(t *testing.T) {
 	if _, _, err := client.ForAccount("999").Boards().Get(context.Background(), "1"); err != nil {
 		t.Fatal(err)
 	}
-	if got := client.FreshAfter().Tokens(); len(got) != 0 {
-		t.Fatalf("tokens after invalid: %q", got)
+	if _, _, err := client.ForAccount("999").Boards().Get(context.Background(), "1"); err != nil {
+		t.Fatal(err)
+	}
+	if got := client.FreshAfter().Tokens(); len(got) != 1 || got[0] != "v1.a" {
+		t.Fatalf("tokens after invalid: %q, want v1.a kept", got)
+	}
+	if got := srv.requests()[1].Header.Get("Fresh-After"); got != "v1.a" {
+		t.Fatalf("the read after invalid carried Fresh-After %q, want v1.a", got)
 	}
 }
 
@@ -320,7 +328,7 @@ func TestFreshnessRequire(t *testing.T) {
 		_, _, err := ac.Boards().Get(require, "1")
 		var nc *NotConfirmedError
 		want := f
-		if f == "" || f == "Fresh" {
+		if f == "" || f == "Fresh" || f == "invalid" {
 			want = "unknown"
 		}
 		if !errors.As(err, &nc) || nc.Freshness != want || nc.HTTPStatus != http.StatusOK {
