@@ -235,8 +235,8 @@ See [SECURITY.md](SECURITY.md#development-hosts).
 | Request executor | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | Cache policy | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | URL resolution | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| Read-your-writes tokens | ✓ | | | | | |
-| Idempotency keys | ✓ | | | | | |
+| Read-your-writes tokens | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Idempotency keys | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 
 ## Single-page reads
 
