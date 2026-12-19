@@ -391,7 +391,7 @@
       {
         "status": 200,
         "headers": {
-          "Link": "<https://fizzy.do/999/boards.json?page=2>; rel=\"next\"",
+          "Link": "</999/boards.json?page=2>; rel=\"next\"",
           "Content-Type": "application/json"
         },
         "body": [
