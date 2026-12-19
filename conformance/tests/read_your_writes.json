@@ -848,8 +848,8 @@
     ]
   },
   {
-    "name": "A tokened read answered Freshness: invalid drops the tokens it carried",
-    "description": "README, \"Read-your-writes tokens\". The server's drop signal: the first read carries the token and is answered Freshness: invalid (the server could use none of its tokens), so the next read carries nothing.",
+    "name": "A tokened read answered Freshness: invalid drops nothing",
+    "description": "README, \"Read-your-writes tokens\". No server sends Freshness: invalid, and the SDK reads only fresh and stale: any other value, invalid included, is unknown and drops no token. The first read carries the token and is answered Freshness: invalid; the next read still carries it. Tokens leave the jar only by expiry, the cap or clear.",
     "operation": "GetBoard",
     "method": "GET",
     "path": "/{accountId}/boards/{boardId}",
@@ -935,8 +935,9 @@
         "index": 1
       },
       {
-        "type": "headerAbsent",
+        "type": "headerValue",
         "path": "Fresh-After",
+        "expected": "v1.tok-a",
         "index": 2
       },
       {
@@ -1627,8 +1628,8 @@
     ]
   },
   {
-    "name": "require: an invalid answer fails not confirmed",
-    "description": "README, \"Read-your-writes tokens\". A read in require mode answered Freshness: invalid fails with the not-confirmed error.",
+    "name": "require: an invalid answer fails not confirmed as unknown",
+    "description": "README, \"Read-your-writes tokens\". A read in require mode answered Freshness: invalid fails with the not-confirmed error. The SDK reads only fresh and stale, so its freshness is unknown, as for any other value or none.",
     "operation": "GetBoard",
     "method": "GET",
     "path": "/{accountId}/boards/{boardId}",
