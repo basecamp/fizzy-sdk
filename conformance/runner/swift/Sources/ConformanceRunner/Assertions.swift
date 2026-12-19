@@ -82,10 +82,13 @@ func evaluateAssertions(
     let pinnedPaths = Set(tc.assertions.filter { $0.type == "requestPath" }.map { $0.index ?? 0 })
     // README "Idempotency keys": a keyed create's lost response may send one
     // GetMyIdentity, a GET of /my/identity.json. A case that pins that hop's
-    // path with requestPath has named it; so has a POST case whose own
-    // requests include it, since a create sends no other GET. requestCount
-    // and the case's other assertions still read every request.
+    // path with requestPath has named it; so has a POST case that scripts a
+    // lost response (a networkError mock), the one thing that earns a probe,
+    // since a create sends no other GET. A status never does, so a probe in
+    // any other case still fails the invariants. requestCount and the case's
+    // other assertions read every request either way.
     let probesFromAPost = tc.fixtureMethod.uppercased() == "POST" && tc.operation != "GetMyIdentity"
+        && tc.responses.contains(where: \.isNetworkError)
     func isNamedProbe(_ i: Int) -> Bool {
         (pinnedPaths.contains(i) || (probesFromAPost && i >= ownStart))
             && captured[i].method == "GET" && captured[i].path == "/my/identity.json"
