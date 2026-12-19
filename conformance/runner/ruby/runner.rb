@@ -7,6 +7,8 @@ require "faraday"
 require "webmock"
 require "json"
 require "socket"
+require "tmpdir"
+require "fileutils"
 require "uri"
 
 WebMock.enable!
@@ -27,7 +29,8 @@ module ConformanceProbe
 
   # The operations whose dispatch arms forward request_options. A case naming
   # another fails loudly instead of running without its options.
-  OPERATIONS = %w[ListBoards ListBoardsPage GetBoard CreateBoard DeleteBoard GetMyIdentity].freeze
+  OPERATIONS = %w[ListBoards ListBoardsPage GetBoard CreateBoard UpdateBoard DeleteBoard CreateCard
+    GetMyIdentity].freeze
 
   class Middleware < Faraday::Middleware
     def on_request(env)
@@ -51,9 +54,14 @@ module ConformanceProbe
     "network-only" => Fizzy::CachePolicy::NETWORK_ONLY
   }.freeze
 
+  # The fixture's freshness names (README, "Read-your-writes tokens"), as
+  # the SDK's RequestOptions freshness: values.
+  FRESHNESS_MODES = { "automatic" => :automatic, "require" => :require, "omit" => :omit }.freeze
+
   # The fixture's requestOptions as the SDK's RequestOptions, or nil when the
-  # case has none. A cachePolicy goes under the SDK's own key; an unknown name
-  # fails the case rather than running it under default.
+  # case has none. A cachePolicy goes under the SDK's own key, a freshness
+  # through the SDK's own option; an unknown name fails the case rather than
+  # running it under the default.
   def self.request_options(spec)
     if spec
       values = spec.key?("probe") ? { KEY => spec["probe"] } : {}
@@ -62,7 +70,10 @@ module ConformanceProbe
           raise "unknown cachePolicy #{name.inspect}"
         end
       end
-      Fizzy::RequestOptions.new(values: values, headers: spec["headers"] || {})
+      freshness = FRESHNESS_MODES.fetch(spec.fetch("freshness", "automatic")) do |name|
+        raise "unknown freshness #{name.inspect}"
+      end
+      Fizzy::RequestOptions.new(values: values, headers: spec["headers"] || {}, freshness: freshness)
     end
   end
 end
@@ -121,16 +132,64 @@ class DelayedMockServer
       body = length.positive? ? socket.read(length) : ""
       mock = @respond.call(method, target, headers, body)
       sleep(mock[:delay] / 1000.0) if mock[:delay].to_i.positive?
-      text = mock[:body].to_s
-      head = mock[:headers].map { |k, v| "#{k}: #{v}\r\n" }.join
-      socket.write("HTTP/1.1 #{mock[:status]} Mock\r\n#{head}Content-Length: #{text.bytesize}\r\n" \
-        "Connection: close\r\n\r\n#{text}")
+      # networkError: the request arrived, and no response comes back; the
+      # ensure below closes the connection unanswered.
+      unless mock[:network_error]
+        text = mock[:body].to_s
+        head = mock[:headers].map { |k, v| "#{k}: #{v}\r\n" }.join
+        socket.write("HTTP/1.1 #{mock[:status]} Mock\r\n#{head}Content-Length: #{text.bytesize}\r\n" \
+          "Connection: close\r\n\r\n#{text}")
+      end
     end
   rescue IOError, SystemCallError
     nil
   ensure
     socket.close unless socket.closed?
   end
+end
+
+# Two requests' values of one header compared (requestHeaderSame): a value
+# the SDK minted, which no fixture can spell, such as the one Idempotency-Key
+# every attempt of a call carries. The header must be on both requests exactly
+# once each, its name matched case-insensitively; +expected+ (a boolean) says
+# whether the two values are equal. Ported from basecamp-sdk's Ruby runner;
+# its unit checks run in ConformanceRunner.self_check!.
+module RequestHeaderSame
+  def self.check(headers, other_headers, name, expected, index, other_index)
+    values = [ headers, other_headers ].map do |set|
+      _, value = (set || {}).find { |key, _| key.to_s.casecmp?(name.to_s) }
+      Array(value)
+    end
+    if ![ true, false ].include?(expected)
+      "requestHeaderSame: expected must be a boolean, got #{expected.inspect}"
+    elsif (missing = values.index(&:empty?))
+      "Expected request header #{name} on request index #{[ index, other_index ][missing]}, but it was missing"
+    elsif (repeated = values.index { |sent| sent.size > 1 })
+      "Expected request header #{name} once on request index #{[ index, other_index ][repeated]}, " \
+        "but it was sent #{values[repeated].size} times: #{values[repeated].inspect}"
+    elsif (values[0].first == values[1].first) != expected
+      "Expected request header #{name} on request indexes #{index} and #{other_index} to be " \
+        "#{expected ? "the same" : "different"}, got #{values[0].first.inspect} and #{values[1].first.inspect}"
+    end
+  end
+
+  KEY = "Idempotency-Key"
+
+  # [headers, other_headers, expected, failure pattern or nil], as
+  # basecamp-sdk's request_header_same_test.rb has them.
+  CHECKS = [
+    [ { KEY => %("k") }, { KEY => %("k") }, true, nil ],
+    [ { KEY => %("k") }, { KEY => %("j") }, false, nil ],
+    [ { KEY => %("k") }, { KEY => %("k") }, false, /to be different/ ],
+    [ { KEY => %("k") }, { KEY => %("j") }, true, /to be the same/ ],
+    [ { "idempotency-key" => %("k") }, { "IDEMPOTENCY-KEY" => %("k") }, true, nil ],
+    [ {}, { KEY => %("k") }, true, /request index 1, but it was missing/ ],
+    [ {}, { KEY => %("k") }, false, /request index 1, but it was missing/ ],
+    [ { KEY => %("k") }, nil, true, /request index 2, but it was missing/ ],
+    [ { KEY => %("k") }, nil, false, /request index 2, but it was missing/ ],
+    [ { KEY => %("k") }, { KEY => [ %("k"), %("k") ] }, true, /once on request index 2/ ],
+    [ { KEY => %("k") }, { KEY => %("k") }, "true", /must be a boolean/ ]
+  ].freeze
 end
 
 class ConformanceRunner
@@ -222,7 +281,8 @@ class ConformanceRunner
     delayed = (tc["mockResponses"] || []).any? { |m| m["delay"].to_i.positive? }
     server = DelayedMockServer.new { |*request| @delayed_responder.call(*request) } if delayed
     origin = self.class.mock_origin(server&.base_url || tc.dig("configOverrides", "baseUrl") || DEFAULT_BASE_URL)
-    mock_responses, fixture_error = resolve_mock_responses(tc["mockResponses"] || [], origin)
+    mock_responses, fixture_error = resolve_mock_responses(tc["mockResponses"] || [], origin,
+      rewrite_links: tc.dig("configOverrides", "baseUrl").nil?)
     if delayed
       # The listener serves only the case's own origin, with WebMock off.
       fixture_error ||= "a delayed mock can't be served on configOverrides.baseUrl" if tc.dig("configOverrides", "baseUrl")
@@ -267,6 +327,7 @@ class ConformanceRunner
         mock_idx += 1
         body_str = mock["body"].nil? ? "" : JSON.generate(mock["body"])
         {
+          network_error: mock["networkError"] == true,
           delay: mock["delay"],
           status: mock["status"],
           headers: (mock["headers"] || {}).merge("Content-Type" => mock.dig("headers", "Content-Type") || "application/json"),
@@ -313,8 +374,17 @@ class ConformanceRunner
       %r{\A#{Regexp.escape(Fizzy::Security.origin(base_url))}(?=[/?#]|\z)}
     end
     # WebMock's answer: the mock without its delay, which only
-    # DelayedMockServer can honour.
-    webmock_responder = ->(request) { api_responder.call(request).except(:delay) }
+    # DelayedMockServer can honour. A networkError entry answers with no
+    # response: raised inside the block, after the request is recorded, so the
+    # rest of the queue stays intact. A ConnectionFailed wrapping no adapter
+    # error reads as a lost response (the request may have been sent), never
+    # one that failed to connect.
+    webmock_responder = lambda do |request|
+      response = api_responder.call(request)
+      raise Faraday::ConnectionFailed, "simulated network error" if response[:network_error]
+
+      response.except(:delay, :network_error)
+    end
     stub_request(:any, api_pattern).to_return(&webmock_responder)
 
     # Every other listed development host shares the queue and the API
@@ -330,7 +400,10 @@ class ConformanceRunner
     # followed a redirect there would reach it and be counted.
     stub_request(:any, %r{\A#{Regexp.escape(FOREIGN_ORIGIN)}(?=[/?#]|\z)}).to_return do |request|
       record.call(request_log[:foreign], request)
-      next_response.call.except(:delay)
+      response = next_response.call
+      raise Faraday::ConnectionFailed, "simulated network error" if response[:network_error]
+
+      response.except(:delay, :network_error)
     end
 
     # A delayed case: the listener answers from the same queue and records as
@@ -371,10 +444,15 @@ class ConformanceRunner
       )
       token_provider = Fizzy::StaticTokenProvider.new("test-token")
       seam = ConformanceProbe.seam(tc.key?("requestOptions"))
+      # cacheEnabled: the SDK's ETag store, in a directory of the case's own,
+      # removed when the case ends.
+      cache_dir = Dir.mktmpdir("fizzy-conformance-cache") if tc.dig("configOverrides", "cacheEnabled")
+      cache = cache_dir ? Fizzy::Cache.new(dir: cache_dir) : nil
       client = if auth == "cookie"
-        Fizzy::Client.new(config: config, auth_strategy: Fizzy::CookieAuth.new("test-token"), faraday: seam)
+        Fizzy::Client.new(config: config, auth_strategy: Fizzy::CookieAuth.new("test-token"), faraday: seam,
+          cache: cache)
       else
-        Fizzy::Client.new(config: config, token_provider: token_provider, faraday: seam)
+        Fizzy::Client.new(config: config, token_provider: token_provider, faraday: seam, cache: cache)
       end
       # storageStallTimeoutMs (conformance/schema.json): the SDK's test seam
       # for the storage hop's bounds, Http#override_storage_timeouts, a
@@ -391,31 +469,58 @@ class ConformanceRunner
     # Execute operation
     result = nil
     error = config_error
+    # priorCalls: made first, in order, on the same client, for what one
+    # call leaves on it for the next (the read-your-writes jar, whether the
+    # origin honours Idempotency-Key). Their results are not asserted; one
+    # that fails fails the case as a fixture error.
+    prior_error = nil
     if client && !config_error
-      begin
-        result = dispatch_operation(tc, client)
-      rescue Fizzy::Error => e
-        error = e
-      rescue => e
-        error = e
+      (tc["priorCalls"] || []).each_with_index do |prior, i|
+        break if prior_error
+
+        begin
+          dispatch_operation(prior.merge("mockResponses" => []), client)
+        rescue => e
+          prior_error = "priorCalls[#{i}] (#{prior["operation"]}) failed: #{e.class}: #{e.message}"
+        end
       end
     end
 
-    check_assertions(tc, request_log, result, error, name, base_url)
+    if prior_error
+      puts "    FIXTURE ERROR: #{prior_error}"
+      @failed += 1
+      puts "  FAIL  #{name}"
+    else
+      if client && !config_error
+        begin
+          result = dispatch_operation(tc, client)
+        rescue Fizzy::Error => e
+          error = e
+        rescue => e
+          error = e
+        end
+      end
+
+      check_assertions(tc, request_log, result, error, name, base_url)
+    end
   ensure
     WebMock.enable! if server
+    FileUtils.remove_entry(cache_dir) if cache_dir
   end
 
   # The fixture's mock responses with {{foreignOrigin}} resolved in every header
   # value, and {{origin}} and {{foreignOrigin}} in every body string, and an
-  # error when any other "{{" is left in one.
-  def resolve_mock_responses(mocks, origin)
+  # error when any other "{{" is left in one. rewrite_links (a case with no
+  # configOverrides.baseUrl): a Link target on exactly FIXTURE_DEFAULT_ORIGIN
+  # is served on the mock's origin, as Go's and Rust's runners do.
+  def resolve_mock_responses(mocks, origin, rewrite_links: false)
     error = nil
     resolved = mocks.each_with_index.map do |mock, i|
       resolved_mock = mock
       if mock["headers"]
         headers = mock["headers"].to_h do |key, value|
           value = value.to_s.gsub(FOREIGN_ORIGIN_TOKEN, FOREIGN_ORIGIN)
+          value = self.class.rewrite_link(value, origin) if rewrite_links && key.casecmp?("Link")
           if value.include?("{{")
             error ||= "mockResponses[#{i}].headers.#{key}: unrecognised header token in #{value.inspect}; only {{foreignOrigin}} is defined (conformance/schema.json)"
           end
@@ -514,7 +619,7 @@ class ConformanceRunner
     when "CreateBoard"
       client.boards.create(account_id: account_id, **symbolize_body(body), request_options: ro)
     when "UpdateBoard"
-      client.boards.update(account_id: account_id, board_id: pp["boardId"], **symbolize_body(body))
+      client.boards.update(account_id: account_id, board_id: pp["boardId"], **symbolize_body(body), request_options: ro)
     when "DeleteBoard"
       client.boards.delete(account_id: account_id, board_id: pp["boardId"], request_options: ro)
     when "PublishBoard"
@@ -529,7 +634,7 @@ class ConformanceRunner
     when "GetCard"
       client.cards.get(account_id: account_id, card_number: pp["cardNumber"])
     when "CreateCard"
-      client.cards.create(account_id: account_id, **symbolize_body(body))
+      client.cards.create(account_id: account_id, **symbolize_body(body), request_options: ro)
     when "UpdateCard"
       client.cards.update(account_id: account_id, card_number: pp["cardNumber"], **symbolize_body(body))
     when "DeleteCard"
@@ -851,6 +956,38 @@ class ConformanceRunner
     same ? "{origin}#{m[3]}" : url
   end
 
+  # The origin Go's and Rust's runners configure when a case sets no
+  # configOverrides.baseUrl, so the one fixtures write a same-origin absolute
+  # Link in (read_your_writes.json's walk).
+  FIXTURE_DEFAULT_ORIGIN = "https://fizzy.do"
+
+  # A Link header value with each target on exactly FIXTURE_DEFAULT_ORIGIN
+  # (compared as origin_placeholder compares) moved to +origin+, path and
+  # query kept. Any other target (another scheme, host or port, userinfo, a
+  # relative one) is left as written, so a cross-origin Link stays one.
+  def self.rewrite_link(value, origin)
+    value.gsub(/<([^>]*)>/) do
+      target = Regexp.last_match(1)
+      placed = origin_placeholder(target, FIXTURE_DEFAULT_ORIGIN)
+      "<#{placed.start_with?("{origin}") ? placed.sub("{origin}", origin) : target}>"
+    end
+  end
+
+  # [value, rewritten]: rewrite_link's own checks, to the mock origin
+  # http://localhost:9876.
+  REWRITE_LINK_CHECKS = [
+    [ %(<https://fizzy.do/999/boards.json?page=2>; rel="next"), %(<http://localhost:9876/999/boards.json?page=2>; rel="next") ],
+    [ %(<https://FIZZY.do:443/1/b.json>; rel="next"), %(<http://localhost:9876/1/b.json>; rel="next") ],
+    [ %(<http://fizzy.do/999/boards.json?page=2>; rel="next"), %(<http://fizzy.do/999/boards.json?page=2>; rel="next") ],
+    [ %(<https://fizzy.do:444/1/b.json>; rel="next"), %(<https://fizzy.do:444/1/b.json>; rel="next") ],
+    [ %(<https://fizzy.do.evil.example/1/b.json>; rel="next"), %(<https://fizzy.do.evil.example/1/b.json>; rel="next") ],
+    [ %(<https://user@fizzy.do/1/b.json>; rel="next"), %(<https://user@fizzy.do/1/b.json>; rel="next") ],
+    [ %(<https://evil.example.com/999/boards.json?page=2>; rel="next"), %(<https://evil.example.com/999/boards.json?page=2>; rel="next") ],
+    [ %(</999/boards.json?page=2>; rel="next"), %(</999/boards.json?page=2>; rel="next") ],
+    [ %(<https://fizzy.do/a>; rel="next", <https://evil.example/b>; rel="prev"),
+      %(<http://localhost:9876/a>; rel="next", <https://evil.example/b>; rel="prev") ]
+  ].freeze
+
   # [scheme, host, port] of an authority, the port defaulted from the scheme.
   def self.origin_key(scheme, authority)
     host, port = authority.match(/\A(\[[^\]]*\]|[^:]*)(?::(\d*))?\z/)&.captures
@@ -956,6 +1093,17 @@ class ConformanceRunner
   ].freeze
 
   def self.self_check!
+    REWRITE_LINK_CHECKS.each do |value, expected|
+      got = rewrite_link(value, "http://localhost:9876")
+      abort "runner self-check: rewrite_link(#{value.inspect}) = #{got.inspect}, expected #{expected.inspect}" unless got == expected
+    end
+    # requestHeaderSame must fail on a missing or repeated header, on values
+    # whose equality is not what expected says, and on a non-boolean expected.
+    RequestHeaderSame::CHECKS.each do |headers, other, expected, pattern|
+      failure = RequestHeaderSame.check(headers, other, RequestHeaderSame::KEY, expected, 1, 2)
+      ok = pattern ? failure.to_s.match?(pattern) : failure.nil?
+      abort "runner self-check: requestHeaderSame(#{headers.inspect}, #{other.inspect}, #{expected.inspect}) = #{failure.inspect}" unless ok
+    end
     ORIGIN_PLACEHOLDER_CHECKS.each do |url, base_url, expected|
       actual = origin_placeholder(url, base_url)
       abort "runner self-check: origin_placeholder(#{url.inspect}, #{base_url.inspect}) = #{actual.inspect}, expected #{expected.inspect}" unless actual == expected
@@ -1128,11 +1276,14 @@ class ConformanceRunner
             else
               true
             end
-          when "httpStatus", "retryable"
-            actual = if path == "httpStatus"
+          when "httpStatus", "retryable", "idempotencyKey"
+            actual = case path
+            when "httpStatus"
               error.respond_to?(:http_status) ? error.http_status : nil
-            else
+            when "retryable"
               error.respond_to?(:retryable?) ? error.retryable? : nil
+            else
+              error.respond_to?(:idempotency_key) ? error.idempotency_key : nil
             end
             if actual != expected
               puts "    ASSERT FAIL [errorField.#{path}]: expected #{expected.inspect}, got #{actual.inspect}"
@@ -1315,6 +1466,18 @@ class ConformanceRunner
           puts "    ASSERT FAIL [headerAbsent]: #{failure}" if failure
           failure.nil?
         end
+
+      when "requestHeaderSame"
+        index = assertion["index"]
+        other_index = assertion["otherIndex"]
+        failure = if !index.is_a?(Integer) || !other_index.is_a?(Integer)
+          "requestHeaderSame needs index and otherIndex"
+        else
+          RequestHeaderSame.check(log[:records][index]&.[](:headers), log[:records][other_index]&.[](:headers), \
+            path, expected, index, other_index)
+        end
+        puts "    ASSERT FAIL [requestHeaderSame]: #{failure}" if failure
+        failure.nil?
 
       when "foreignRequestCount"
         actual = log[:foreign].length

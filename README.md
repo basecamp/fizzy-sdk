@@ -734,22 +734,25 @@ the SDK leaves off the oldest until they fit.
 
 **The jar.**
 - Each client holds one jar, and its account clients share it.
-- It holds at most 4 entries of `(token, receivedAt, index)`, where `receivedAt` comes
-  from a monotonic clock and `index` counts every token the jar has received.
+- It holds at most 4 entries of `(token, receivedAt)`, in the order they arrived, where
+  `receivedAt` comes from a monotonic clock.
 - It lives in memory only and is safe for concurrent calls.
 
 **Capture.** On every response to a request on the API origin, whatever the method and
 status, the SDK reads `Fresh-After` before it decodes or maps anything. A 204 and an
 error response capture alike. A response from any other origin is neither captured nor
-judged, and neither is a cache-only read. A token T answering a request that started
-when the jar had received N tokens:
+judged, and neither is a cache-only read. A token T answering a request on the API
+origin:
 
-1. drops every entry whose `index` is below N, and any entry whose token equals T;
-2. adds T with the next `index`;
-3. drops the lowest `index` while more than 4 are held.
+1. drops any held entry whose token equals T;
+2. adds T with `receivedAt` now;
+3. drops the earliest received while more than 4 are held.
 
-A token covers every write committed before its request began. So serial writes leave
-one token, and overlapping writes keep each token that no later request has covered.
+A newer token does not replace an older one. A token names only the writes the primary
+that minted it had made, so after a failover, or a switch back to a former primary, it
+need not cover a write an older token names. The server joins every token a read sends.
+Serial writes therefore hold up to 4 tokens for 15 s each, and so do overlapping writes
+answered in either order. The rule needs no parsing and no order among tokens.
 
 **Expiry.**
 - An entry is live for 15 s after it arrived. An expired entry is dropped and never sent.
@@ -818,8 +821,8 @@ Any other value is treated as automatic.
 **The jar's handle** serves traffic the SDK doesn't send, such as an app's own
 networking, a WebView or a CLI carrying a token across processes. It has three methods:
 - `tokens()`: the live tokens, oldest first.
-- `absorb(token)`: adds a token as if it had just arrived. It supersedes nothing, and a
-  value outside the grammar is a `usage` error.
+- `absorb(token)`: adds a token as if it had arrived now. A value outside the grammar is
+  a `usage` error.
 - `clear()`: drops every entry.
 
 | SDK | Handle |
@@ -834,6 +837,9 @@ networking, a WebView or a CLI carrying a token across processes. It has three m
 **Browsers.** A browser shows a cross-origin script only the headers the server exposes,
 and it preflights a request carrying `Fresh-After`. Until Fizzy exposes `Fresh-After` and
 `Freshness` and allows `Fresh-After`, a browser client captures and sends nothing.
+Fizzy sends no CORS headers today, so a script on another origin can't call it at all,
+with or without these headers. A page on Fizzy's own origin is never preflighted and
+sees every header, so tokens and keys work there as they do anywhere else.
 
 The conformance cases are in `conformance/tests/read_your_writes.json`. Each runs one or
 more calls first on the same client (`priorCalls`). Two overlapping writes answered in
@@ -955,12 +961,17 @@ the key, so a person, an agent or an outbox can check, or resend under the same 
 a 5xx, retries exhausted) keeps its type and code, and carries the key it sent. A keyed
 create's network error is not retryable, since a blind resend would duplicate on a
 server that doesn't honour keys. Swift's `FizzyError.network` stays retryable by its
-case.
+case. TypeScript is the exception to "keeps its type": a keyed create's lost response,
+or the client's own request timeout, used to reach the caller as the fetch's own
+`TypeError` or `AbortError`, and is now a `FizzyError` with code `network`. A caller's
+own abort still passes through as its `AbortError`.
 
 **Inert until Fizzy opts in.** A server that doesn't know the header ignores it and
 sends no `Idempotency-Key-Honored`. So against today's Fizzy:
 - the header goes out on those POSTs;
-- no create is resent, and the errors are the ones they were;
+- no create is resent, and the errors are the ones they were, but for TypeScript's lost
+  create (above), now a `FizzyError` with code `network` where it was the fetch's own
+  error;
 - a client that hasn't yet seen a 2xx sends one `GetMyIdentity` after a create's
   response is lost.
 
@@ -982,6 +993,9 @@ Dropping `GetBody` has two costs:
   at a deploy, and these errors mean the server never processed the stream. Such a create
   now fails with a network error that isn't retryable and carries its key, and the client
   sends the probe.
+  This holds only while the origin's support is unknown or not honoured. Once it
+  advertises `Idempotency-Key-Honored`, the guard leaves `GetBody` in place and HTTP/2
+  resends such a create again.
 
 The conformance cases are in `conformance/tests/idempotency_key.json`. The UUIDv7 layout
 is each SDK's own unit test. The contract is basecamp-sdk's SPEC.md §13 "Idempotency

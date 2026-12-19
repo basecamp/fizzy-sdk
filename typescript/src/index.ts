@@ -88,6 +88,7 @@ export { parseNextLink, resolveURL, isSameOrigin } from "./pagination-utils.js";
 // Errors
 export {
   FizzyError,
+  OutcomeUnknownError,
   Errors,
   errorFromResponse,
   isFizzyError,
@@ -265,6 +266,15 @@ export { verifyWebhookSignature, signWebhookPayload } from "./webhooks/verify.js
 
 export { ETagCache, type ETagCacheOptions } from "./cache/etag-cache.js";
 export { CACHE_POLICY, type CachePolicy, type Observed, type ObservedPages } from "./cache/cache-policy.js";
+// Read-your-writes tokens (basecamp-sdk SPEC §13): the freshness mode's key
+// and its error, and the jar's handle type (client.freshAfter).
+export {
+  FRESHNESS_MODE,
+  NotConfirmedError,
+  type FreshnessMode,
+  type Freshness,
+  type FreshAfterJar,
+} from "./fresh-after.js";
 
 // =============================================================================
 // Resilience

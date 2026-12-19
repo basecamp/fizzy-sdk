@@ -73,7 +73,7 @@ module Fizzy
         options
       else
         RequestOptions.new(values: options.values.merge(KEY => DEFAULT), headers: options.headers,
-          configure: options.configure)
+          configure: options.configure, freshness: options.freshness)
       end
     end
   end

@@ -16,6 +16,12 @@ module Fizzy
     AMBIGUOUS = "ambiguous"
     VALIDATION = "validation"
     CACHE_MISS = "cache_miss"
+    # A read made with freshness :require that the server did not confirm
+    # fresh ({NotConfirmedError}).
+    NOT_CONFIRMED = "not_confirmed"
+    # A create whose key the server refused in a way that leaves unknown
+    # whether it happened ({OutcomeUnknownError}).
+    OUTCOME_UNKNOWN = "outcome_unknown"
   end
 
   # Exit codes for CLI tools
@@ -64,6 +70,10 @@ module Fizzy
 
     # @return [String, nil] X-Request-Id from the response
     attr_reader :request_id
+
+    # @return [String, nil] the Idempotency-Key the failed create sent
+    #   (README, "Idempotency keys"); nil for any other request
+    attr_reader :idempotency_key
 
     # @return [Exception, nil] original error that caused this error. A
     #   Faraday error is kept as a stand-in, see {Error.scrubbed_cause}.
@@ -141,6 +151,7 @@ module Fizzy
       when ErrorCode::AMBIGUOUS then ExitCode::AMBIGUOUS
       when ErrorCode::VALIDATION then ExitCode::VALIDATION
       when ErrorCode::CACHE_MISS then ExitCode::CACHE_MISS
+      when ErrorCode::NOT_CONFIRMED, ErrorCode::OUTCOME_UNKNOWN then ExitCode::API
       else ExitCode::API
       end
     end
@@ -241,6 +252,63 @@ module Fizzy
       message ||= "Request failed (HTTP #{status})"
       retryable = status >= 500 && status < 600
       new(message, http_status: status, retryable: retryable)
+    end
+  end
+
+  # Raised when a server that honours Idempotency-Key refuses a create's key
+  # in a way that leaves unknown whether the create happened (README,
+  # "Idempotency keys", "Refusals"): a 409 +idempotency_outcome_unknown+ (an
+  # earlier attempt failed after it may have committed), a 409
+  # +idempotency_unreplayable+ (an earlier attempt succeeded and its answer
+  # can't be replayed), or a 410 +idempotency_key_expired+ (the key is older
+  # than the server's window).
+  #
+  # Never retryable. Check whether the create happened, or resend it under
+  # {#idempotency_key} (pass it as the +Idempotency-Key+ request option
+  # header). An {APIError}, so a handler for API errors still catches it; its
+  # code is +outcome_unknown+, and it exits 7 (+api_error+'s exit code).
+  class OutcomeUnknownError < APIError
+    # @param message [String]
+    # @param idempotency_key [String] the Idempotency-Key the request sent
+    # @param http_status [Integer] the refusal's status (409 or 410)
+    # @param hint [String, nil]
+    # @param request_id [String, nil]
+    # @param retry_after [Integer, nil]
+    def initialize(message, idempotency_key:, http_status:, hint: nil, request_id: nil, retry_after: nil)
+      super(message, http_status: http_status, \
+        hint: hint || "Check whether it happened, or resend it under the same Idempotency-Key", retryable: false)
+      @code = ErrorCode::OUTCOME_UNKNOWN
+      @request_id = request_id
+      @retry_after = retry_after
+      @idempotency_key = idempotency_key
+    end
+  end
+
+  # Raised when a read made with +RequestOptions.new(freshness: :require)+
+  # succeeded but the server did not confirm it reflects the client's writes
+  # (README, "Read-your-writes tokens"): the response said +Freshness: stale+
+  # or +invalid+, or nothing at all, or no server answered it (a cache-only
+  # read).
+  #
+  # Not one of the status-mapped errors, and never retryable: the SDK does
+  # not resend the read. Keep the write's pending state, and read again with
+  # +:require+ while a token is live; once none is, fall back to a plain read.
+  class NotConfirmedError < Error
+    # @return [String] what the response said: "stale", "invalid" or "unknown"
+    attr_reader :freshness
+
+    # @param freshness [String] "stale", "invalid" or "unknown"
+    # @param http_status [Integer, nil] the response's status (nil for a
+    #   cache-only read, which no server answered)
+    def initialize(freshness:, http_status:)
+      @freshness = freshness
+      super(
+        code: ErrorCode::NOT_CONFIRMED,
+        message: "Read not confirmed fresh (Freshness: #{freshness})",
+        hint: "The server did not confirm this read reflects your writes; keep the pending state and read again.",
+        http_status: http_status,
+        retryable: false
+      )
     end
   end
 
