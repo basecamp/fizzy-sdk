@@ -136,12 +136,19 @@ fn chunks(response: reqwest::Response) -> impl stream::Stream<Item = Result<Byte
 /// A transport failure as the SDK's network error, less the URL reqwest writes into its
 /// own message: the failure ends up in hints and logs, and a signed URL carries its
 /// credential in the query.
+///
+/// A failure to connect (a lookup, a refused or timed-out connection, a TLS handshake) is
+/// marked as never sent: the server cannot have run the request, so a create's failure is
+/// not ambiguous and sends no probe (README, "Idempotency keys"). A timeout once connected
+/// is a lost response like any other.
 fn network(error: reqwest::Error) -> Error {
-    if error.is_timeout() {
+    let connect = error.is_connect();
+    let mapped = if error.is_timeout() {
         Error::network_timeout(error.without_url())
     } else {
         Error::network(error.without_url())
-    }
+    };
+    if connect { mapped.never_sent() } else { mapped }
 }
 
 #[cfg(test)]
@@ -216,5 +223,28 @@ mod tests {
                 .is_some_and(|head| head.starts_with("CONNECT storage.example.test:443 ")),
             "{seen:?}"
         );
+    }
+
+    /// A connection never made is no lost response (README, "Idempotency keys").
+    #[tokio::test]
+    async fn a_refused_connection_is_marked_never_sent() {
+        // Bound, then dropped: nothing listens on the port.
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri(format!("http://127.0.0.1:{port}/999/boards/1/cards.json"))
+            .body(bytes::Bytes::new())
+            .unwrap();
+        let error = ReqwestClient::with_timeout(Duration::from_secs(5))
+            .unwrap()
+            .send(request)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), crate::ErrorCode::Network);
+        assert!(error.is_never_sent(), "{error:?}");
     }
 }

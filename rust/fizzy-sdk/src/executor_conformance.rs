@@ -122,6 +122,7 @@ pub async fn run(executor: impl RequestExecutor + 'static) -> Report {
         redirected_read_whole(&server, &executor).await,
         streaming_body(&server, &executor).await,
         cancellation(&server, &executor, &account).await,
+        read_your_writes(&server, &executor).await,
         errors_pass_through(&server).await,
         not_modified(&server, &executor).await,
     ];
@@ -1509,6 +1510,115 @@ async fn errors_pass_through(server: &Server) -> CaseReport {
         },
     }
     report("errors-pass-through", failures)
+}
+
+/// The board read-your-writes writes and reads: one no other case touches.
+const RYW_BOARD: &str = "11";
+const RYW_PATH: &str = "/999/boards/11";
+/// The token the update earns.
+const RYW_TOKEN: &str = "v1.conformance-ryw";
+const RYW_BODY: &str = r#"{"id":"11","name":"Read your writes","all_access":true,"created_at":"2026-01-01T00:00:00Z","url":"https://fizzy.do/999/boards/11"}"#;
+
+/// README, "Read-your-writes tokens", through a client of its own so its token reaches no
+/// other case: an update answered with `Fresh-After`, then a read that must reach the
+/// server carrying that token exactly once (the executor handed the update's header back
+/// and sent the read's as given), answered `Freshness: stale` with an `ETag` and
+/// `Cache-Control: private, no-store`, whose body the read returns. Then a cache-only read
+/// of the same board must miss: an executor that stored the stale answer fails. One with
+/// no store, or one that honours `no-store`, passes.
+async fn read_your_writes(server: &Server, executor: &Arc<dyn RequestExecutor>) -> CaseReport {
+    let account = Client::builder(
+        Config::default().with_base_url(server.base.as_str().trim_end_matches('/')),
+    )
+    .executor(executor.clone())
+    .build()
+    .and_then(|client| client.for_account("999"));
+    let failures = match account {
+        Err(error) => vec![format!(
+            "a client could not be built on the executor: {error}"
+        )],
+        Ok(account) => read_your_writes_calls(server, &account).await,
+    };
+    report("read-your-writes", failures)
+}
+
+async fn read_your_writes_calls(server: &Server, account: &crate::AccountClient) -> Vec<String> {
+    let mut failures = Vec::new();
+    server.script(
+        RYW_PATH,
+        Reply::new(200)
+            .header("Fresh-After", RYW_TOKEN)
+            .header("Content-Type", "application/json")
+            .body(RYW_BODY),
+    );
+    let update = account
+        .scope()
+        .operation(&crate::generated::routes::UPDATE_BOARD, &[&RYW_BOARD]);
+    let updated = match update {
+        Ok(update) => account.client().execute(update).await,
+        Err(error) => Err(error),
+    };
+    if let Err(error) = updated {
+        return vec![format!(
+            "the update failed: {} (HTTP {})",
+            error.code(),
+            http_status(&error)
+        )];
+    }
+    // The read is answered stale, as a replica that has not applied the write answers it.
+    server.script(
+        RYW_PATH,
+        Reply::new(200)
+            .etag("\"ryw\"")
+            .header("Freshness", "stale")
+            .header("Cache-Control", "private, no-store")
+            .header("Content-Type", "application/json")
+            .body(RYW_BODY),
+    );
+    match account.boards().get(RYW_BOARD).await {
+        Ok(board) if board.name == "Read your writes" => {}
+        Ok(board) => failures.push(format!("the read came back as {:?}", board.name)),
+        Err(error) => failures.push(format!(
+            "the read failed: {} (HTTP {})",
+            error.code(),
+            http_status(&error)
+        )),
+    }
+    let reads: Vec<Received> = server
+        .received(RYW_PATH)
+        .into_iter()
+        .filter(|seen| seen.method == "GET")
+        .collect();
+    match reads.first() {
+        None => failures.push("the read never reached the server".into()),
+        Some(read) => {
+            let carried: Vec<&str> = read
+                .headers
+                .iter()
+                .filter(|(name, _)| name.eq_ignore_ascii_case("fresh-after"))
+                .map(|(_, value)| value.as_str())
+                .collect();
+            if carried != [RYW_TOKEN] {
+                failures.push(format!(
+                    "the read reached the server with Fresh-After {carried:?}, not {RYW_TOKEN:?} exactly once: the executor must return the update's header and send the read's as given"
+                ));
+            }
+        }
+    }
+    let cache_only = account
+        .with_request_options(RequestOptions::new().header("Cache-Control", "only-if-cached"));
+    match cache_only.boards().get(RYW_BOARD).await {
+        Err(error) if error.code() == ErrorCode::CacheMiss => {}
+        Ok(_) => failures.push(
+            "a cache-only read after the stale answer was answered: the executor stored a 2xx carrying Freshness: stale".into(),
+        ),
+        Err(error) => failures.push(format!(
+            "the cache-only read surfaced {} (HTTP {}), not cache_miss",
+            error.code(),
+            http_status(&error)
+        )),
+    }
+    failures
 }
 
 fn report(name: &'static str, failures: Vec<String>) -> CaseReport {

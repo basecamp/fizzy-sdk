@@ -276,7 +276,10 @@ pub struct ExecutorRequest {
     /// The body, when there is one.
     pub body: Option<RequestBody>,
     /// Whether resending it after a lost answer is safe: the operation's idempotent trait,
-    /// or every method but POST for a raw call.
+    /// every method but POST for a raw call, or a create carrying an `Idempotency-Key`
+    /// built while the client's API origin honours keys (README, "Idempotency keys"). A
+    /// resend must carry the same key, and a keyed create may also be resent on a 409
+    /// whose body's `code` is `idempotency_in_progress`, as the default executor does.
     pub idempotent: bool,
     /// The call's request options, values untouched.
     pub request_options: RequestOptions,

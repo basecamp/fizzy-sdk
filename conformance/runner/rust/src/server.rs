@@ -410,6 +410,12 @@ async fn answer(State(mocks): State<Arc<Mocks>>, request: Request) -> Response<B
             {
                 record.served_at = Instant::now();
             }
+            if mock.network_error {
+                // A lost response: the request has arrived, and the connection closes with
+                // no answer. Unwinding ends the connection's task, which drops the socket;
+                // `resume_unwind` skips the panic hook, so nothing is printed.
+                std::panic::resume_unwind(Box::new(LostResponse));
+            }
             serve(mock)
         }
         None if mocks.queue.paginated => {
@@ -418,6 +424,9 @@ async fn answer(State(mocks): State<Arc<Mocks>>, request: Request) -> Response<B
         None => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
+
+/// The unwind payload that closes a `networkError` request's connection unanswered.
+struct LostResponse;
 
 fn serve(mock: &MockResponse) -> Response<Body> {
     let mut response = Response::builder().status(mock.status);
@@ -461,6 +470,55 @@ mod tests {
     /// The foreign origin is a real listener the transport lets through: a request the SDK
     /// sent there would land, draw the next response from the shared queue, and be recorded
     /// apart from the API origin's.
+    /// A `networkError` mock is a lost response: the request arrives and is recorded, and
+    /// the client sees a transport failure, never a status, and not one it may take for a
+    /// connection never made.
+    #[tokio::test]
+    async fn a_network_error_closes_the_connection_unanswered() {
+        use fizzy_sdk::http::{HttpClient, ReqwestClient};
+        let lost = MockResponse {
+            network_error: true,
+            ..MockResponse::default()
+        };
+        let server = MockServer::start(&[lost], SERVER, false).await.unwrap();
+        let request = fizzy_sdk::http::Request::builder()
+            .method("POST")
+            .uri(format!("{}/999/cards.json", server.base_url()))
+            .body(bytes::Bytes::from_static(b"{}"))
+            .unwrap();
+        let client = ReqwestClient::with_timeout(Duration::from_secs(5)).unwrap();
+        let error = client.send(request).await.unwrap_err();
+        assert_eq!(error.code(), fizzy_sdk::ErrorCode::Network, "{error:?}");
+        assert!(!error.is_timeout(), "{error:?}");
+        let recorded = server.shutdown();
+        assert_eq!(recorded.requests.len(), 1);
+        // Through a client: the lost create probes once.
+        let lost = MockResponse {
+            network_error: true,
+            ..MockResponse::default()
+        };
+        let ok = MockResponse {
+            status: 200,
+            ..MockResponse::default()
+        };
+        let server = MockServer::start(&[lost, ok], SERVER, false).await.unwrap();
+        let client = fizzy_sdk::ClientBuilder::new(
+            fizzy_sdk::Config::default().with_base_url(server.base_url()),
+        )
+        .access_token("t")
+        .build()
+        .unwrap();
+        let account = client.for_account("999").unwrap();
+        let operation = account
+            .scope()
+            .operation(&fizzy_sdk::routes::CREATE_CARD, &[])
+            .unwrap();
+        let error = client.execute(operation).await.unwrap_err();
+        let recorded = server.shutdown();
+        let paths: Vec<_> = recorded.requests.iter().map(|r| r.path.clone()).collect();
+        assert_eq!(paths, ["/999/cards.json", "/my/identity.json"], "{error:?}");
+    }
+
     #[tokio::test]
     async fn the_foreign_origin_answers_from_the_same_queue_and_records_apart() {
         use crate::transport::Intercept;

@@ -811,7 +811,7 @@ closed, it is a separate type.
 | Ruby | `Fizzy::RequestOptions.new(freshness: :require)` | `:automatic`, `:require`, `:omit` | `Fizzy::NotConfirmedError` (`freshness`, `http_status`) |
 | Swift | `.init().with(FreshnessMode.Key.self, .require)` | `.automatic`, `.require`, `.omit` | `NotConfirmedError` (`freshness`, `httpStatus`), outside `FizzyError` |
 | Kotlin | `RequestOptions.with(FreshnessMode.Key, FreshnessMode.Require)` | `Automatic`, `Require`, `Omit` | `NotConfirmedException` (`freshness`, `httpStatus`), outside the sealed `FizzyException` |
-| Rust | `RequestOptions::new().freshness(FreshnessMode::Require)` | `Automatic`, `Require`, `Omit` | `Error` with `ErrorCode::NotConfirmed` (`not_confirmed`) |
+| Rust | `RequestOptions::new().freshness(FreshnessMode::Require)` | `Automatic`, `Require`, `Omit` | `Error` with `ErrorCode::NotConfirmed` (`not_confirmed`): `freshness()`, `http_status()` |
 
 Any other value is treated as automatic.
 
@@ -829,7 +829,7 @@ networking, a WebView or a CLI carrying a token across processes. It has three m
 | Ruby | `client.fresh_after`: `tokens`, `absorb(token)`, `clear` |
 | Swift | `client.freshAfter`: `tokens()`, `absorb(_:)`, `clear()` |
 | Kotlin | `client.freshAfter`: `tokens()`, `absorb(token)`, `clear()` |
-| Rust | `client.fresh_after()`: `tokens()`, `absorb(token)`, `clear()` |
+| Rust | `client.fresh_after()` (also on an `AccountClient`), a `&FreshAfterJar`: `tokens()`, `absorb(token) -> Result<(), Error>`, `clear()` |
 
 **Browsers.** A browser shows a cross-origin script only the headers the server exposes,
 and it preflights a request carrying `Fresh-After`. Until Fizzy exposes `Fresh-After` and

@@ -14,12 +14,12 @@ use fizzy_sdk::models::{
 use fizzy_sdk::routes::{Pagination, Route};
 use fizzy_sdk::uploads::{UploadOptions, UploadSource};
 use fizzy_sdk::{
-    AccountClient, CachePolicy, Client, ClientBuilder, Config, Error, Page, RequestOptions,
-    Response, RetryOptions, StaticTokenProvider, routes,
+    AccountClient, CachePolicy, Client, ClientBuilder, Config, Error, FreshnessMode, Page,
+    RequestOptions, Response, RetryOptions, StaticTokenProvider, routes,
 };
 use serde_json::Value;
 
-use crate::fixtures::{CachePolicyCase, TestCase};
+use crate::fixtures::{CachePolicyCase, FreshnessCase, TestCase};
 use crate::transport::{Intercept, Probe, Routing};
 
 pub type SdkError = Error;
@@ -135,6 +135,10 @@ const TYPED_READS: [&str; 9] = [
 /// The request still goes out as the fixture spells it, through the raw verbs; this is
 /// what stops a fixture from testing a request the model does not describe.
 pub fn validate(case: &TestCase) -> Result<(), String> {
+    for (index, prior) in case.prior_calls.iter().enumerate() {
+        validate(&prior.as_case(case))
+            .map_err(|error| format!("priorCalls[{index}] ({}): {error}", prior.operation))?;
+    }
     let route = route(case)?;
     if case.has_assertion("responseBody")
         && !TYPED_READS.contains(&case.operation.as_str())
@@ -145,7 +149,10 @@ pub fn validate(case: &TestCase) -> Result<(), String> {
             case.operation
         ));
     }
-    if case.request_options.is_some() && !OPTIONS_DISPATCH.contains(&case.operation.as_str()) {
+    if case.request_options.is_some()
+        && !OPTIONS_DISPATCH.contains(&case.operation.as_str())
+        && !sent_keyed(case)
+    {
         return Err(format!(
             "requestOptions are dispatched through generated methods, and {} has none in this runner",
             case.operation
@@ -228,6 +235,11 @@ fn build_client(
     if let Some(max_retries) = case.config_overrides.max_retries {
         builder = builder.max_attempts(max_retries);
     }
+    // configOverrides.cacheEnabled: the SDK's ETag store, one per client, so the case and
+    // its prior calls share it and no other case sees it.
+    if case.config_overrides.cache_enabled {
+        builder = builder.cache(fizzy_sdk::cache::InMemoryCache::new());
+    }
     // configOverrides.storageStallTimeoutMs: the SDK's seam is
     // `ClientBuilder::storage_stall_timeout_for_conformance`, compiled only under its private
     // `__conformance` feature, which this runner's Cargo.toml turns on. The stall bound is a
@@ -281,6 +293,20 @@ pub async fn execute(
         Ok(built) => built,
         Err(error) => return (Err(error), 0),
     };
+    // priorCalls run first on the same client, so what they leave on it (the tokens a
+    // write earned, what the origin said about keys) reaches the case's own call.
+    for (index, prior) in case.prior_calls.iter().enumerate() {
+        if let Err(error) = dispatch(&client, &prior.as_case(case)).await {
+            let refused = foreign.lock().map(|count| *count).unwrap_or_default();
+            return (
+                Err(Error::usage(format!(
+                    "fixture error: priorCalls[{index}] ({}) failed: {error}",
+                    prior.operation
+                ))),
+                refused,
+            );
+        }
+    }
     let outcome = dispatch(&client, case).await;
     let refused = foreign.lock().map(|count| *count).unwrap_or_default();
     (outcome, refused)
@@ -292,6 +318,10 @@ async fn dispatch(client: &Client, case: &TestCase) -> Result<Outcome, Error> {
     }
     if page_read_route(case).is_some() {
         return page_read(client, case).await;
+    }
+    if sent_keyed(case) {
+        let route = route(case).map_err(Error::usage)?;
+        return keyed(client, case, route).await;
     }
     if let Some(options) = request_options(case) {
         return with_options(client, case, options).await;
@@ -372,6 +402,65 @@ async fn dispatch(client: &Client, case: &TestCase) -> Result<Outcome, Error> {
     Ok(outcome(&response))
 }
 
+/// Whether the case is a create that [`keyed`] sends: a POST route that is not idempotent,
+/// unless a generated method of its own dispatches it (the options dispatch, a typed read
+/// or the upload composite, each of which keys it already).
+fn sent_keyed(case: &TestCase) -> bool {
+    let operation = case.operation.as_str();
+    route(case).is_ok_and(|route| route.method == Method::POST && !route.idempotent)
+        && method(case).is_ok_and(|method| method == Method::POST)
+        && operation != UPLOAD
+        && page_read_route(case).is_none()
+        && (!OPTIONS_DISPATCH.contains(&operation) || case.has_assertion("statusCode"))
+        && (!case.has_assertion("responseBody") || !TYPED_READS.contains(&operation))
+}
+
+/// A create (README, "Idempotency keys"), sent as its generated method sends it: the
+/// generated operation, with the path parameters in the route's order and the case's body,
+/// so it carries the SDK's minted key and its retry block. The raw verbs send no key.
+async fn keyed(client: &Client, case: &TestCase, route: &'static Route) -> Result<Outcome, Error> {
+    let names = route
+        .path
+        .split('/')
+        .filter_map(|segment| segment.strip_prefix('{'))
+        .filter_map(|segment| segment.split('}').next())
+        .filter(|name| *name != "accountId")
+        .map(str::to_string)
+        .collect::<Vec<_>>();
+    let values = names
+        .iter()
+        .map(|name| {
+            case.path_params
+                .get(name)
+                .map(crate::fixtures::param_string)
+                .ok_or_else(|| {
+                    Error::usage(format!("{} needs the path parameter {name}", route.id))
+                })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let params = values
+        .iter()
+        .map(|value| value as &dyn std::fmt::Display)
+        .collect::<Vec<_>>();
+    let scoped = match &case.request_options {
+        Some(_) => client.with_request_options(request_options(case).unwrap_or_default()),
+        None => client.clone(),
+    };
+    let account = match case.account_id() {
+        Some(account) => Some(scoped.for_account(account)?),
+        None => None,
+    };
+    let mut operation = match &account {
+        Some(account) => account.scope().operation(route, &params)?,
+        None => scoped.operation(route, &params)?,
+    };
+    if let Some(body) = &case.request_body {
+        operation.json(body)?;
+    }
+    let response = scoped.execute(operation).await?;
+    Ok(outcome(&response))
+}
+
 /// The case's `requestOptions` as the SDK's: its headers, the probe as an opaque value
 /// under the runner's own key, and the cache policy under the SDK's. `None` when the case
 /// carries none.
@@ -383,6 +472,13 @@ fn request_options(case: &TestCase) -> Option<RequestOptions> {
     }
     if let Some(probe) = &given.probe {
         options = options.value(Probe(probe.clone()));
+    }
+    if let Some(freshness) = given.freshness {
+        options = options.freshness(match freshness {
+            FreshnessCase::Automatic => FreshnessMode::Automatic,
+            FreshnessCase::Require => FreshnessMode::Require,
+            FreshnessCase::Omit => FreshnessMode::Omit,
+        });
     }
     if let Some(policy) = given.cache_policy {
         options = options.value(match policy {
