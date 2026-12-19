@@ -248,6 +248,46 @@ function resolveHeaders(headers: Record<string, string> | undefined): Record<str
 }
 
 /**
+ * The origin the Go and Rust runners configure when a case sets no
+ * configOverrides.baseUrl, so the one a fixture writes a same-origin absolute
+ * Link in (read_your_writes.json's walk).
+ */
+const FIXTURE_DEFAULT_ORIGIN = "https://fizzy.do";
+
+/**
+ * In a case with no configOverrides.baseUrl, each Link target on exactly
+ * FIXTURE_DEFAULT_ORIGIN moves to the mock's origin, path and query kept, as
+ * the Go, Rust and Ruby runners serve it. Any other target (another scheme,
+ * host or port, a relative one) is left as written, so a cross-origin Link
+ * stays one.
+ */
+function rewriteDefaultOriginLink(headers: Record<string, string>, tc: TestCase): Record<string, string> {
+  const link = headers.Link;
+  if (link === undefined || tc.configOverrides?.baseUrl !== undefined) return headers;
+  const rewritten = link.replace(/<([^>]*)>/g, (whole, target: string) => {
+    let url: URL;
+    try {
+      url = new URL(target);
+    } catch {
+      return whole;
+    }
+    if (url.origin !== FIXTURE_DEFAULT_ORIGIN || url.username || url.password) return whole;
+    return `<${mockOrigin(tc)}${url.pathname}${url.search}${url.hash}>`;
+  });
+  return { ...headers, Link: rewritten };
+}
+
+/**
+ * Whether a list case means a walk: it asserts urlOrigin, or it has more than
+ * one mock and one carries a Link (the Ruby runner's should_paginate?). Any
+ * other list case reads the first page alone.
+ */
+function shouldWalk(tc: TestCase): boolean {
+  if (tc.assertions.some((a) => a.type === "urlOrigin")) return true;
+  return tc.mockResponses.length > 1 && tc.mockResponses.some((m) => m.headers?.Link !== undefined);
+}
+
+/**
  * Replaces {{origin}} (the mock server's origin, the client's configured base
  * URL's) and {{foreignOrigin}} in every string of a mock response body, at any
  * depth. Any other "{{" left behind is a fixture error, as in headers.
@@ -424,7 +464,11 @@ async function dispatch(
     switch (tc.operation) {
       // Boards
       case "ListBoards":
-        data = await client.boards.list(undefined, requestOptionsOf(tc));
+        // A list walks only where the case means a walk (shouldWalk); any
+        // other case reads the first page, as the Ruby runner's list does.
+        data = shouldWalk(tc)
+          ? await client.boards.list(undefined, requestOptionsOf(tc))
+          : (await client.boards.listPage(undefined, requestOptionsOf(tc))).items;
         break;
       case "ListBoardsPage":
         data = pageMeta(await readPageChain(tc, (continuation) =>
@@ -952,7 +996,7 @@ for (const file of testFiles) {
         // cases below included.
         const mockResponses = tc.mockResponses.map((m) => ({
           ...m,
-          headers: resolveHeaders(m.headers),
+          headers: rewriteDefaultOriginLink(resolveHeaders(m.headers), tc),
           body: resolveBody(m.body, mockOrigin(tc)),
         }));
         const authMode = configOverrides.auth ?? "bearer";

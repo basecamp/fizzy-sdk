@@ -36,7 +36,7 @@ the key that error carries, or not at all.
 | SDK | A create's lost response | The key on it |
 |-----|--------------------------|---------------|
 | Go | `*fizzy.Error`, code `network`, `Retryable` false (was true) | `Error.IdempotencyKey` |
-| TypeScript | `FizzyError`, code `network`, `retryable` false (was true) | `idempotencyKey` |
+| TypeScript | `FizzyError`, code `network`, `retryable` false (was the fetch's own error: a `TypeError`, or an `AbortError` at the request timeout) | `idempotencyKey` |
 | Ruby | `Fizzy::NetworkError`, `retryable?` false (was true) | `idempotency_key` |
 | Kotlin | `FizzyException.Network`, `retryable` false (was true) | `idempotencyKey` |
 | Rust | `Error` with `ErrorCode::Network`, not retryable (was) | `Error::idempotency_key()` |
