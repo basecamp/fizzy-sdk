@@ -1127,18 +1127,17 @@ impl Client {
     }
 
     /// The tokens a request carries, set on `headers` after the SDK's own and before the
-    /// caller's, so a caller's `Fresh-After` or `Cache-Control` replaces them; and what its
-    /// response must be recorded against. `None` when nothing is: a request handed to the
-    /// default executor, whose client records for itself, and a cache-only one, whose
-    /// answer comes from a store.
+    /// caller's, so a caller's `Fresh-After` or `Cache-Control` replaces them; and whether
+    /// its response is recorded. Not for a request handed to the default executor, whose
+    /// client records for itself, nor a cache-only one, whose answer comes from a store.
     fn attach(
         &self,
         operation: &Operation,
         caller: &[(HeaderName, HeaderValue)],
         headers: &mut HeaderMap,
-    ) -> Option<Track> {
+    ) -> bool {
         if operation.as_given || only_if_cached(headers) || caller_only_if_cached(caller) {
-            return None;
+            return false;
         }
         let jar = &self.shared.fresh_after;
         let read = matches!(operation.method, Method::GET | Method::HEAD);
@@ -1147,25 +1146,21 @@ impl Client {
         } else {
             operation.options.freshness()
         };
-        let carried = if read && mode != FreshnessMode::Omit {
-            jar.attach_to(headers)
-        } else {
-            Vec::new()
-        };
-        Some(Track { carried })
+        if read && mode != FreshnessMode::Omit {
+            jar.attach_to(headers);
+        }
+        true
     }
 
     /// What a response leaves on the client, read before it is retried, decoded or mapped,
-    /// whatever its method and status: the `Fresh-After` token it earned, the `Freshness:
-    /// invalid` that drops the tokens its request carried, and what it says about the
-    /// origin's support for `Idempotency-Key`. The probe's answer leaves only the last.
+    /// whatever its method and status: the `Fresh-After` token it earned, and what it says
+    /// about the origin's support for `Idempotency-Key`. The probe's answer leaves only the last.
     /// Only from the API origin, judged by the URL the answer came from. `revalidated`
     /// marks an executor's stored 200 for a 304, which can advertise support but never
     /// withdraw it.
     fn record(
         &self,
         operation: &Operation,
-        track: &Track,
         url: &Url,
         status: StatusCode,
         headers: &HeaderMap,
@@ -1175,7 +1170,7 @@ impl Client {
             return;
         }
         if !operation.probe {
-            self.shared.fresh_after.record(&track.carried, headers);
+            self.shared.fresh_after.record(headers);
         }
         self.shared
             .idempotency
@@ -1322,7 +1317,7 @@ impl Client {
         // call's own `Cache-Control` (`Operation::header`, on above) as `prepare` keeps it,
         // and a request option's, inserted over it below.
         policy_directive(operation, &mut headers);
-        let track = self.attach(operation, caller, &mut headers);
+        let tracked = self.attach(operation, caller, &mut headers);
         for (name, value) in caller {
             headers.insert(name.clone(), value.clone());
         }
@@ -1374,10 +1369,9 @@ impl Client {
         let status = response.status;
         let retry_after = retry_after_asked(status, &response.headers);
         let revalidated = revalidation(&operation.method, &response);
-        if let Some(track) = &track {
+        if tracked {
             self.record(
                 operation,
-                track,
                 response.url.as_ref().unwrap_or(&url),
                 status,
                 &response.headers,
@@ -1605,7 +1599,7 @@ impl Client {
         let mut built = self.prepare(operation, url, cached).await?;
         // After the cache key is taken, so a token never keys the store; before the hops
         // are built from it, so each redirect hop carries it too.
-        let track = self.attach(operation, caller, built.headers_mut());
+        let tracked = self.attach(operation, caller, built.headers_mut());
         // Whether the `If-None-Match` on it is the cache's, which a redirect leaves behind.
         let validated = cached
             .as_ref()
@@ -1660,15 +1654,8 @@ impl Client {
         let status = response.status();
         // Before anything can consume the answer: a 503 before its retry and an error's
         // mapping capture alike.
-        if let Some(track) = &track {
-            self.record(
-                operation,
-                track,
-                &final_url,
-                status,
-                response.headers(),
-                false,
-            );
+        if tracked {
+            self.record(operation, &final_url, status, response.headers(), false);
         }
         // Only the count is kept: the policy itself, held across the awaits below, would
         // grow every call's future.
@@ -2766,13 +2753,6 @@ struct Backoff {
     delay: Duration,
     /// A create's probe has gone out this call (README, "Idempotency keys"): at most one.
     probed: bool,
-}
-
-/// One request's part in the client's read-your-writes state (README, "Read-your-writes
-/// tokens").
-struct Track {
-    /// The jar entries the request's `Fresh-After` carried.
-    carried: Vec<u64>,
 }
 
 /// Reads a keyed create's 409 to tell `idempotency_in_progress` from any other conflict
