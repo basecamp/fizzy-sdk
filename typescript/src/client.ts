@@ -567,8 +567,10 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
       const body = request.body ? await request.clone().arrayBuffer() : null;
       const config = retryConfigFor(operation);
       const maxAttempts = enableRetry ? config.maxAttempts : 1;
-      // The caller's cancellation passes as it is, as it does on any call.
-      const cancelled = (): boolean => requestOptions?.signal?.aborted === true;
+      // The caller's cancellation passes as it is, as it does on any call: a
+      // typed call's signal, or a raw call's, which reaches request.signal
+      // with its own reason where the client's timeout carries its marked one.
+      const cancelled = (): boolean => requestOptions?.signal?.aborted === true || abortedByCaller(request.signal);
 
       const rebuild = async (attempt: number, keyless: boolean): Promise<Request> => {
         const headers = new Headers(request.headers);
@@ -794,6 +796,26 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
 // Auth Middleware
 // =============================================================================
 
+/**
+ * The reasons the client's own request timeout aborted with. Each is the
+ * AbortError `controller.abort()` would give, so what a timed-out call throws
+ * is unchanged; a keyed create reads membership to tell its own timeout (a
+ * network error carrying its key) from the caller's abort (rethrown as is).
+ */
+const TIMEOUT_REASONS = new WeakSet<object>();
+
+function timeoutReason(): DOMException {
+  const reason = new DOMException("This operation was aborted", "AbortError");
+  TIMEOUT_REASONS.add(reason);
+  return reason;
+}
+
+/** Whether a request's signal was aborted by something other than the client's own timeout: the caller. */
+function abortedByCaller(signal: AbortSignal): boolean {
+  const reason: unknown = signal.reason;
+  return signal.aborted && !(typeof reason === "object" && reason !== null && TIMEOUT_REASONS.has(reason));
+}
+
 function createAuthMiddleware(
   authStrategy: AuthStrategy,
   userAgent: string,
@@ -816,7 +838,7 @@ function createAuthMiddleware(
       request.headers.set("Accept", "application/json");
 
       const controller = new AbortController();
-      setTimeout(() => controller.abort(), requestTimeoutMs);
+      setTimeout(() => controller.abort(timeoutReason()), requestTimeoutMs);
       if (request.signal) {
         // A signal already aborted fires no event: carry it over now.
         if (request.signal.aborted) {

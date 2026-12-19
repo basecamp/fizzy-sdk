@@ -60,6 +60,19 @@ describe("inert against a server that sends neither header", () => {
       "POST /999/boards/b1/columns.json",
       "DELETE /999/boards/b1",
     ]);
+    // Every header each request carried before this change, and no other,
+    // but the key on the two creates (and the X-Request-Id writes carry).
+    const names = (s: Seen) => Object.keys(s.headers).sort().join(",");
+    const base = "accept,authorization,content-type,user-agent";
+    expect(seen.map(names)).toEqual([
+      base,
+      `${base},x-request-id`,
+      `${base},x-request-id`,
+      "accept,authorization,content-type,idempotency-key,user-agent,x-request-id",
+      base,
+      "accept,authorization,content-type,idempotency-key,user-agent,x-request-id",
+      base,
+    ]);
     for (const s of seen) {
       // No token rides, so no no-cache either.
       expect(s.headers["fresh-after"], `${s.method} ${s.path}`).toBeUndefined();
@@ -184,5 +197,53 @@ describe("an app middleware that copies the response", () => {
     expect(error).not.toBeInstanceOf(OutcomeUnknownError);
     expect(error.code).toBe("api_error");
     expect(error.httpStatus).toBe(410);
+  });
+});
+
+describe("a keyed create's abort", () => {
+  /** A server that never answers: each request waits for its signal. */
+  const hang = (request: Request) => new Promise<Response>((_, reject) => {
+    if (request.signal.aborted) reject(request.signal.reason);
+    request.signal.addEventListener("abort", () => reject(request.signal.reason), { once: true });
+  });
+  const client = () => createFizzyClient({ accessToken: "tok", baseUrl: BASE, fetch: hang, requestTimeoutMs: 200 });
+  const abortSoon = () => {
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), 20);
+    return controller.signal;
+  };
+
+  it("by the caller, through a raw call, passes as the caller's AbortError", async () => {
+    const error = await client().POST("/cards.json" as never, { body: { card: { title: "T" } }, signal: abortSoon() } as never)
+      .catch((e: unknown) => e);
+    expect(error).not.toBeInstanceOf(FizzyError);
+    expect((error as Error).name).toBe("AbortError");
+  });
+
+  it("by the caller, through a typed call, passes as the caller's AbortError", async () => {
+    const error = await client().cards.create({ title: "T", boardId: "b1" }, { signal: abortSoon() }).catch((e: unknown) => e);
+    expect(error).not.toBeInstanceOf(FizzyError);
+    expect((error as Error).name).toBe("AbortError");
+  });
+
+  it("by the client's timeout is a network error carrying the key, raw or typed", async () => {
+    const c = client();
+    for (const call of [
+      () => c.cards.create({ title: "T", boardId: "b1" }),
+      () => c.POST("/cards.json" as never, { body: { card: { title: "T" } } } as never),
+    ]) {
+      const error = (await call().catch((e: unknown) => e)) as FizzyError;
+      expect(error).toBeInstanceOf(FizzyError);
+      expect(error.code).toBe("network");
+      expect(error.retryable).toBe(false);
+      expect(error.idempotencyKey).toMatch(UUID_V7);
+    }
+  });
+
+  it("leaves a read's timeout the AbortError it always was", async () => {
+    const error = await client().boards.get("b1").catch((e: unknown) => e);
+    expect(error).not.toBeInstanceOf(FizzyError);
+    expect((error as Error).name).toBe("AbortError");
+    expect((error as Error).message).toBe("This operation was aborted");
   });
 });
