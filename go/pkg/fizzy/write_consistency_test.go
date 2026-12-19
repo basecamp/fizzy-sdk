@@ -767,8 +767,12 @@ func TestIdempotencySupport_SetAndClearedByTheAPIOriginOnly(t *testing.T) {
 
 // TestGuardTransportReplay_KeepAliveRace: net/http resends a request carrying
 // Idempotency-Key on its own when a reused keep-alive connection fails after
-// the request was written. The control shows it does (so the test can see a
-// replay); the SDK's keyed creates, with a body and without, are sent once.
+// the request was written. It runs against a real net/http server that
+// closes the reused connection unanswered. The control shows net/http does
+// replay (so the test can see one); the SDK's keyed creates, with a body and
+// without, are sent once. The bodiless cases fail without the guard's
+// lowercase key name, since dropping GetBody leaves a bodiless POST
+// replayable.
 func TestGuardTransportReplay_KeepAliveRace(t *testing.T) {
 	newRace := func(t *testing.T) *rywServer {
 		var posts atomic.Int32

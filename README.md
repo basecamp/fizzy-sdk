@@ -982,6 +982,9 @@ Dropping `GetBody` has two costs:
   at a deploy, and these errors mean the server never processed the stream. Such a create
   now fails with a network error that isn't retryable and carries its key, and the client
   sends the probe.
+  This holds only while the origin's support is unknown or not honoured. Once it
+  advertises `Idempotency-Key-Honored`, the guard leaves `GetBody` in place and HTTP/2
+  resends such a create again.
 
 The conformance cases are in `conformance/tests/idempotency_key.json`. The UUIDv7 layout
 is each SDK's own unit test. The contract is basecamp-sdk's SPEC.md §13 "Idempotency
