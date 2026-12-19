@@ -174,6 +174,20 @@ describe("capture and attach through a client", () => {
     expect(sent[2]!.headers.get("Fresh-After")).toBe("v1.second, v1.first");
   });
 
+  it("a read answered Freshness: invalid drops nothing, and the next read still carries the token", async () => {
+    const { client, sent } = clientOver([
+      { headers: { "Fresh-After": "v1.tok-a" } },
+      { headers: { Freshness: "invalid" } },
+      {},
+    ]);
+    await update(client);
+    await client.boards.get("b1");
+    await client.boards.get("b1");
+    expect(sent[1]!.headers.get("Fresh-After")).toBe("v1.tok-a");
+    expect(sent[2]!.headers.get("Fresh-After")).toBe("v1.tok-a");
+    expect(client.freshAfter.tokens()).toEqual(["v1.tok-a"]);
+  });
+
   it("a write never carries a token, and a token rides before the caller's headers", async () => {
     const { client, sent } = clientOver([{ headers: { "Fresh-After": "v1.a" } }, {}, {}]);
     await update(client);
@@ -283,6 +297,14 @@ describe("the require mode", () => {
     expect(sent).toHaveLength(1);
   });
 
+  it("a read answered Freshness: invalid fails not confirmed, as unknown", async () => {
+    const { client } = clientOver([{ headers: { Freshness: "invalid" } }]);
+    client.freshAfter.absorb("v1.tok-a");
+    const error = await client.boards.get("b1", require).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(NotConfirmedError);
+    expect((error as NotConfirmedError).freshness).toBe("unknown");
+  });
+
   it("a store-resolved 304 is judged by the 304's Freshness", async () => {
     const { client } = clientOver(
       [{ headers: { ETag: '"e1"' } }, { status: 304, headers: { ETag: '"e1"', Freshness: "fresh" } }],
@@ -361,7 +383,7 @@ describe("only the API origin is read", () => {
     await client.boards.get("b1");
     // The request left on the origin, carrying the token.
     expect(seen).toEqual(["v1.mine"]);
-    // The foreign token is not kept, and its invalid dropped nothing.
+    // The foreign token is not kept.
     expect(client.freshAfter.tokens()).toEqual(["v1.mine"]);
   });
 

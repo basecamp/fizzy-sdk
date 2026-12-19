@@ -476,8 +476,7 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
     // retry rebuilds from) never carries one and an expired token never rides
     // again; the store's key and validator are read before any is set. The
     // answer is read on every attempt, whatever its status: for key support,
-    // and for a token to capture or a Freshness: invalid to drop by
-    // (basecamp-sdk SPEC §13 "Capture", "Attach"). A probe's answer is read
+    // and for a token to capture (basecamp-sdk SPEC §13 "Capture", "Attach"). A probe's answer is read
     // for key support alone.
     const sendApplied = async (request: Request, requestOptions: RequestOptions | undefined): Promise<Response> => {
       bindRequestOptions(request, requestOptions);
