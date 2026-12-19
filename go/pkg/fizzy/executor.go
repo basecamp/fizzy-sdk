@@ -442,7 +442,6 @@ func (c *Client) executeRequest(ctx context.Context, req *http.Request, body []b
 	}()
 
 	c.logger.Debug("executor request", "method", req.Method, "url", projectURL(displayURL, !isProjectedRequest(ctx)))
-	sentAt := c.jar.count()
 	resp, err := c.executor.Execute(hookCtx, er)
 	if err != nil {
 		if resp != nil && resp.Body != nil {
@@ -485,7 +484,7 @@ func (c *Client) executeRequest(ctx context.Context, req *http.Request, body []b
 	resp.Request = final
 	// What the response tells the client is read before anything maps it,
 	// whatever its status.
-	c.observeResponse(req, resp, sentAt)
+	c.observeResponse(req, resp)
 	result.StatusCode = resp.StatusCode
 	result.RetryAfter = parseRetryAfter(resp.Header.Get("Retry-After"))
 	return resp, nil

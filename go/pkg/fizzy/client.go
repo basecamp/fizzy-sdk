@@ -704,7 +704,6 @@ func (c *Client) singleRequest(ctx context.Context, method, url string, body any
 	key := sentIdempotencyKey(req)
 	call := keyedCallOf(ctx)
 	guardTransportReplay(req, call != nil && call.eligible)
-	sentAt := c.jar.count()
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		var refused *crossOriginRedirectError
@@ -719,7 +718,7 @@ func (c *Client) singleRequest(ctx context.Context, method, url string, body any
 	defer func() { _ = resp.Body.Close() }()
 	// What the response tells the client is read before anything maps it,
 	// whatever its status.
-	c.observeResponse(req, resp, sentAt)
+	c.observeResponse(req, resp)
 	out, err := c.mapResponse(method, url, req, resp, cacheKey, cached)
 	return out, withIdempotencyKey(err, key)
 }

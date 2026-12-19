@@ -245,10 +245,28 @@ func TestFreshAfter_InvalidDropsTheTokensTheReadCarried(t *testing.T) {
 	}
 }
 
+func TestFreshAfter_SerialWritesKeepBoth(t *testing.T) {
+	// A newer token never replaces an older one: after a failover it need not
+	// cover the write the older one names, and the server joins both.
+	srv := newRYWServer(t, func(n int, w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Fresh-After", fmt.Sprintf("v1.w%d", n))
+		_, _ = io.WriteString(w, boardJSON)
+	})
+	client := rywClient(srv)
+	ac := client.ForAccount("999")
+	for _, name := range []string{"a", "b"} {
+		if _, _, err := ac.Boards().Update(context.Background(), "1", &generated.UpdateBoardRequest{Name: name}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := strings.Join(client.FreshAfter().Tokens(), ","); got != "v1.w1,v1.w2" {
+		t.Fatalf("tokens %q, want both, oldest first", got)
+	}
+}
+
 func TestFreshAfter_OverlappingWritesAnsweredInReverseKeepBoth(t *testing.T) {
-	// The second write is sent before the first is answered: neither
-	// supersedes the other, since neither request was sent after the other's
-	// token arrived.
+	// The second write is sent before the first is answered; both tokens are
+	// kept, in the order they arrived.
 	release := make(chan struct{})
 	srv := newRYWServer(t, func(n int, w http.ResponseWriter, _ *http.Request) {
 		if n == 1 {
