@@ -743,6 +743,55 @@ struct IdempotencyKeyTests {
         #expect(wire.sent.count == 1)
     }
 
+    @Test("A wrapped DefaultExecutor retries an honoured create's 409 in progress, as an unwrapped client does")
+    func wrappedDefaultExecutorRetriesInProgress() async throws {
+        let wire = T.Wire([
+            T.ok(T.board(), ["Idempotency-Key-Honored": "?1"]),
+            T.ok(T.refusal("idempotency_in_progress"), ["Idempotency-Key-Honored": "?1", "Retry-After": "1"], status: 409),
+            T.ok(T.board(), ["Idempotency-Key-Honored": "?1"], status: 201),
+        ])
+        let inner = DefaultExecutor(
+            accessToken: "t", userAgent: "t", config: FizzyConfig(enableRetry: true), transport: wire)
+        let client = try FizzyClient(executor: inner, userAgent: "t", config: FizzyConfig(enableRetry: true))
+        _ = try await T.get(client)
+        try await T.create(client)
+        #expect(wire.methods == ["GET", "POST", "POST"])
+        #expect(wire.header(1, "Idempotency-Key") == wire.header(2, "Idempotency-Key"))
+    }
+
+    @Test("An honoured create's 503 waits its Retry-After")
+    func a503WaitsItsRetryAfter() async throws {
+        let wire = T.Wire([
+            T.ok(T.board(), ["Idempotency-Key-Honored": "?1"]),
+            T.ok(T.refusal("idempotency_unavailable"), ["Idempotency-Key-Honored": "?1", "Retry-After": "1"], status: 503),
+            T.ok(T.board(), ["Idempotency-Key-Honored": "?1"], status: 201),
+        ])
+        let client = T.client(wire)
+        _ = try await T.get(client)
+        let start = Date()
+        try await T.create(client)
+        #expect(Date().timeIntervalSince(start) >= 0.9, "Retry-After was honoured, not the 1 ms backoff")
+        #expect(wire.sent.count == 3)
+    }
+
+    @Test("A caller's only-if-cached read is cache-only: no capture, no support read, and require fails it")
+    func aCallersOnlyIfCachedIsCacheOnly() async throws {
+        let wire = T.Wire([T.ok(T.board(), [
+            "Fresh-After": "v1.stored", "Freshness": "fresh", "Idempotency-Key-Honored": "?1",
+        ])])
+        let client = T.client(wire)
+        var options = T.require
+        options.headers["Cache-Control"] = "only-if-cached"
+        do {
+            _ = try await T.get(client, options)
+            Issue.record("a caller's only-if-cached read passed require")
+        } catch let error as NotConfirmedError {
+            #expect(error.freshness == .unknown)
+        }
+        #expect(client.freshAfter.tokens() == [], "a cache's answer is not a new write")
+        #expect(T.support(client) == .unknown, "a cache's answer says nothing of the origin")
+    }
+
     // MARK: Refusals
 
     @Test("idempotency_in_progress is retried after Retry-After; a plain 409 is final")

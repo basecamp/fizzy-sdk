@@ -269,13 +269,13 @@ func (req *ExecutorRequest) NewHTTPRequest(ctx context.Context) (*http.Request, 
 		// transport rewind (a retry on a fresh connection, HTTP/2's
 		// included) reads the body, so it opens then as before.
 		hr.GetBody = func() (io.ReadCloser, error) { return &lazyBody{open: b.Reader}, nil }
-		// A request that is not Idempotent but carries an Idempotency-Key gets
-		// no GetBody: net/http would otherwise resend it on its own after a
-		// reused connection fails, to an origin not known to honour the key.
-		if !req.Idempotent && (hr.Header.Get("Idempotency-Key") != "" || hr.Header.Get("X-Idempotency-Key") != "") {
-			hr.GetBody = nil
-		}
 	}
+	// A request that is not Idempotent but carries an Idempotency-Key must not
+	// be resent by net/http on its own after a reused connection fails, to an
+	// origin not known to honour the key: with a body it gets no GetBody, and
+	// without one its key goes under the lowercase name net/http does not
+	// count (guardTransportReplay).
+	guardTransportReplay(hr, req.Idempotent)
 	return hr, nil
 }
 
@@ -405,7 +405,9 @@ func (c *Client) executeRequest(ctx context.Context, req *http.Request, body []b
 	// under its declared block (README, "Idempotency keys"): what the
 	// default stack would do, though under an app executor the SDK itself
 	// sends each call once.
-	if block, keyed := keyedOperationOf(ctx, req.Method); keyed && c.idempotency.honoured() && !isNoRetry(ctx) {
+	// The one keyless request a refused minted key is resent as carries the
+	// operation but no call state: it stays single-attempt.
+	if block, keyed := keyedOperationOf(ctx, req.Method); keyed && keyedCallOf(ctx) != nil && c.idempotency.honoured() && !isNoRetry(ctx) {
 		er.Idempotent = true
 		er.RetryPolicy = RetryPolicy{
 			MaxAttempts: min(max(c.httpOpts.MaxRetries, 1), block.MaxAttempts),
@@ -448,15 +450,20 @@ func (c *Client) executeRequest(ctx context.Context, req *http.Request, body []b
 			_ = resp.Body.Close()
 		}
 		mapped := executorError(err)
-		if errors.Is(err, ErrExecutorTimeout) {
-			// The SDK's own network error: a keyed POST's carries its key.
-			mapped = withIdempotencyKey(mapped, sentIdempotencyKey(req))
+		var timedOut *Error
+		if errors.Is(err, ErrExecutorTimeout) && errors.As(mapped, &timedOut) {
+			// The SDK's own network error: a keyed POST's carries its key and
+			// is not retryable, as its lost response on the default stack is
+			// (README, "Idempotency keys").
+			key := sentIdempotencyKey(req)
+			mapped = withIdempotencyKey(keyedNetworkError(ctx, timedOut, key), key)
 		}
 		result.Error = mapped
 		return nil, mapped
 	}
 	if resp == nil {
-		mapped := withIdempotencyKey(ErrNetwork(errors.New("executor returned no response and no error")), sentIdempotencyKey(req))
+		key := sentIdempotencyKey(req)
+		mapped := withIdempotencyKey(keyedNetworkError(ctx, ErrNetwork(errors.New("executor returned no response and no error")), key), key)
 		result.Error = mapped
 		return nil, mapped
 	}
@@ -480,6 +487,11 @@ func (c *Client) executeRequest(ctx context.Context, req *http.Request, body []b
 		moved := *req
 		moved.URL = resp.Request.URL
 		final = &moved
+	}
+	if isRevalidated(resp) {
+		// A wrapped DefaultExecutor's 200 made of a 304 keeps its mark, so
+		// observeResponse does not read it as a 2xx withdrawing key support.
+		final = markRevalidated(final)
 	}
 	resp.Request = final
 	// What the response tells the client is read before anything maps it,

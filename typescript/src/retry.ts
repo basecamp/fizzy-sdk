@@ -44,10 +44,11 @@ export function retryConfigFor(operation: string | undefined): RetryConfig {
  * The wait before the next attempt: a 429's Retry-After (in seconds) when it
  * has one, else the backoff. A 409 reaches here only as a keyed create's
  * `idempotency_in_progress` (basecamp-sdk SPEC §13 "Retry"), whose
- * Retry-After is honoured too.
+ * Retry-After is honoured too, as is a keyed create's 503 (`keyed`), such as
+ * `idempotency_unavailable`.
  */
-export function retryDelay(response: Response, config: RetryConfig, attempt: number): number {
-  if (response.status === 429 || response.status === 409) {
+export function retryDelay(response: Response, config: RetryConfig, attempt: number, keyed = false): number {
+  if (response.status === 429 || response.status === 409 || (keyed && response.status === 503)) {
     const ra = response.headers.get("Retry-After");
     const sec = ra ? parseInt(ra, 10) : NaN;
     if (!isNaN(sec)) return sec * 1000;

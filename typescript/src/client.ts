@@ -530,7 +530,7 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
     // sent once, its answer read for key support alone. Its status, body and
     // any failure are discarded. Built on first use.
     let probeClient: FizzyClient | undefined;
-    const probeSupport = async (): Promise<void> => {
+    const probeSupport = async (signal: AbortSignal): Promise<void> => {
       try {
         probeClient ??= createFizzyClient({
           ...options,
@@ -541,7 +541,7 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
           enableCache: false,
           [CONSISTENCY]: consistency,
         } as InternalClientOptions);
-        await probeClient.identity.me({ values: { [FRESHNESS_MODE]: "omit", [PROBE]: true } });
+        await probeClient.identity.me({ values: { [FRESHNESS_MODE]: "omit", [PROBE]: true }, signal });
       } catch {
         // Only its headers count.
       }
@@ -611,7 +611,9 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
           const resendable = mayHaveBeenSent(error) && !request.signal.aborted && attempt < maxAttempts - 1;
           if (resendable && consistency.support === "unknown" && !probed) {
             probed = true;
-            await probeSupport();
+            // Under the create's own signal: a cancellation ends the wait.
+            await probeSupport(request.signal);
+            if (cancelled()) throw requestOptions?.signal?.aborted ? requestOptions.signal.reason : request.signal.reason;
           }
           if (!resendable || !consistency.honoured) throw keyedTransportError(error, key);
           await wait(calculateBackoffDelay(config, attempt), attempt, error instanceof Error ? error : new Error(String(error)));
@@ -625,7 +627,7 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
         const retry = attempt < maxAttempts - 1 && !isOnlyIfCachedMiss(response) && consistency.honoured &&
           (config.retryOn.includes(response.status) || await isInProgressRefusal(response));
         if (!retry) return noteIdempotencyKey(response, key);
-        const delay = retryDelay(response, config, attempt);
+        const delay = retryDelay(response, config, attempt, true);
         void response.body?.cancel().catch(() => {});
         await wait(delay, attempt, new Error(`HTTP ${response.status}: ${response.statusText || "Request failed"}`));
         current = await rebuild(attempt + 1, false);
@@ -1092,13 +1094,14 @@ async function executeOnce(
 
   const execute = async (handed: ExecutorRequest): Promise<Response> => {
     let response: unknown;
+    let refusal: FizzyError | undefined;
     try {
       response = await executor(handed);
       if (!(response instanceof Response)) {
         // The SDK's own refusal, not the executor's throw: a network error, so
         // it is not passed through as the app's error below.
         const defect = new TypeError("the request executor resolved to something other than a Response");
-        throw Errors.network(`The request executor failed to send the request: ${defect.message}`, defect);
+        throw (refusal = Errors.network(`The request executor failed to send the request: ${defect.message}`, defect));
       }
       // A final status only: a 1xx is interim, and anything outside 100 to 599
       // is no HTTP status. Either is a defect in the executor.
@@ -1111,7 +1114,21 @@ async function executeOnce(
       }
     } catch (error) {
       if (method === "GET") noteRevalidation(options, request, false);
-      throw withIdempotencyKey(mapExecutorError(error, signal), handed.headers.get("Idempotency-Key"));
+      const mapped = mapExecutorError(error, signal);
+      const sentKey = method === "POST" ? handed.headers.get("Idempotency-Key") : null;
+      // The SDK's own network error (a timeout it mapped, its refusal of a
+      // non-Response) on a keyed create is its lost response: it carries the
+      // key and is not retryable, as on the default stack. The app's own
+      // errors pass as they are.
+      if (sentKey && (mapped !== error || mapped === refusal) && mapped instanceof FizzyError && mapped.code === "network") {
+        throw new FizzyError("network", mapped.message, {
+          retryable: false,
+          hint: "The create may or may not have happened: check, or resend it under the same Idempotency-Key",
+          cause: mapped.cause instanceof Error ? mapped.cause : undefined,
+          idempotencyKey: sentKey,
+        });
+      }
+      throw withIdempotencyKey(mapped, sentKey);
     }
     // A Response built by hand has no url; it came from where it was sent.
     if (!response.url) Object.defineProperty(response, "url", { value: url });
@@ -1120,8 +1137,9 @@ async function executeOnce(
 
   let response = await execute(executorRequest);
   // Read before anything decodes it, whatever its status (basecamp-sdk SPEC
-  // §13 "Through the executor seam").
-  consistency.end(ticket, response, url);
+  // §13 "Through the executor seam"). A GET's 2xx the executor revalidated
+  // replays a stored response's headers: it withdraws no key support.
+  consistency.end(ticket, response, url, executorRevalidated(method, response));
   if (minted && await isUnsupportedRefusal(response)) {
     // A new request, not a retry: handed to the executor once more without
     // the key, never retried itself.

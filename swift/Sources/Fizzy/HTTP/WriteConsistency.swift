@@ -432,7 +432,10 @@ extension HTTPClient {
         let isRead = method == "GET" || method == "HEAD"
         // A cache-only answer came from a store, never from the origin: it
         // captures nothing, and it confirms nothing.
-        let cacheOnly = method == "GET" && request.requestOptions[CachePolicy.Key.self] == .cacheOnly
+        // A caller's own only-if-cached keeps the request off the origin as
+        // surely as the policy does.
+        let cacheOnly = isRead && (method == "GET" && request.requestOptions[CachePolicy.Key.self] == .cacheOnly
+            || FizzyError.carriesOnlyIfCached(request.headers))
         // Only the API origin's answers count: the origin tokens are sent to.
         // Judged by the URL that answered (a redirect followed off the
         // origin answers from there), not by the call's.

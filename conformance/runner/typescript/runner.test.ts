@@ -1363,10 +1363,10 @@ function checkAssertion(
     }
 
     case "requestHeaderSame": {
-      // The header must be on both requests, and `expected` (a boolean) says
-      // whether the two values are equal. fetch's Headers joins a repeated
-      // header into one value, so a repeat shows up as a joined value,
-      // compared whole.
+      // The header must be on both requests exactly once, and `expected` (a
+      // boolean) says whether the two values are equal. fetch's Headers joins
+      // a repeated header into one value with ", ", so a value holding a
+      // comma is refused as a repeat: the minted values this pins hold none.
       const headerName = (assertion.path ?? "").toLowerCase();
       const index = assertion.index ?? 0;
       const other = assertion.otherIndex;
@@ -1378,6 +1378,9 @@ function checkAssertion(
       const b = log.headers[other]![headerName];
       expect(a, `requestHeaderSame: no ${headerName} on request ${index}`).toBeDefined();
       expect(b, `requestHeaderSame: no ${headerName} on request ${other}`).toBeDefined();
+      for (const [i, value] of [[index, a], [other, b]] as const) {
+        expect(value!.includes(","), `requestHeaderSame: ${headerName} on request ${i} is repeated (${JSON.stringify(value)})`).toBe(false);
+      }
       expect(a === b, `requestHeaderSame: ${headerName} on requests ${index} and ${other} were ${JSON.stringify(a)} and ${JSON.stringify(b)}, expected ${assertion.expected ? "the same" : "different"}`).toBe(assertion.expected);
       break;
     }

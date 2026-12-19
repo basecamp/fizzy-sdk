@@ -197,6 +197,11 @@ func validateRequestHeaders(h http.Header) error {
 		if transportRequestHeaders[canonical] {
 			return ErrUsage("request options: header " + canonical + " is managed by the HTTP transport (framing or routing) and cannot be set per call")
 		}
+		// A key is one value: an empty list would send none and still mint
+		// none, and two would send two.
+		if canonical == "Idempotency-Key" && len(values) != 1 {
+			return ErrUsage("request options: Idempotency-Key must be given exactly one value")
+		}
 		for _, v := range values {
 			if hasControlByte(v) {
 				return ErrUsage("request options: header " + canonical + " has a value containing a control character")

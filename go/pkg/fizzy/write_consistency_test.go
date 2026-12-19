@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"regexp"
 	"strings"
 	"sync"
@@ -930,5 +931,163 @@ func TestIdempotencyDefaultExecutor_RetriesTheInProgress409(t *testing.T) {
 	reqs := srv.requests()
 	if len(reqs) != 3 || reqs[1].Header.Get("Idempotency-Key") != reqs[2].Header.Get("Idempotency-Key") {
 		t.Fatalf("sent %d, want the 409 retried under its key", len(reqs))
+	}
+}
+
+// --- Round-1 review fixes ---
+
+// An app executor sending through ExecutorRequest.NewHTTPRequest gets the
+// same replay guard as the default stack: a bodiless unconfirmed keyed POST
+// carries its key under the lowercase name net/http does not count, and an
+// Idempotent one keeps the canonical name.
+func TestNewHTTPRequest_GuardsABodilessUnconfirmedKeyedPost(t *testing.T) {
+	u, _ := url.Parse("https://app.fizzy.do/999/cards/1/publication")
+	for _, idempotent := range []bool{false, true} {
+		req := &ExecutorRequest{Method: http.MethodPost, URL: u, Header: http.Header{"Idempotency-Key": {`"k"`}}, Idempotent: idempotent}
+		hr, err := req.NewHTTPRequest(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, canonical := hr.Header["Idempotency-Key"]
+		if canonical == !idempotent || (!idempotent && respelledKey(hr.Header)[0] != `"k"`) {
+			t.Fatalf("idempotent %v: header %v", idempotent, hr.Header)
+		}
+	}
+}
+
+// A request the operation marks safe to resend keeps its GetBody, and so
+// net/http's own replay, when the caller gives it an Idempotency-Key.
+func TestGuardTransportReplay_SparesAnIdempotentPostWithACallerKey(t *testing.T) {
+	var getBody atomic.Int32
+	rt := roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		if r.GetBody != nil {
+			getBody.Add(1)
+		}
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{}`)), Request: r}, nil
+	})
+	client := NewClient(&Config{BaseURL: "https://app.fizzy.do"}, &StaticTokenProvider{Token: "t"}, WithTransport(rt))
+	ctx := WithRequestOptions(context.Background(), RequestOptions{Header: http.Header{"Idempotency-Key": {"mine"}}})
+	if _, err := client.Post(WithIdempotent(ctx), "/999/things", map[string]string{"a": "b"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Post(ctx, "/999/things", map[string]string{"a": "b"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := getBody.Load(); got != 1 {
+		t.Fatalf("%d requests kept GetBody, want only the idempotent one", got)
+	}
+}
+
+type roundTripperFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripperFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// The keyless request a refused minted key is resent as is single-attempt
+// under an app executor, even while the origin honours keys.
+func TestIdempotencyExecutor_KeylessResendIsSingleAttempt(t *testing.T) {
+	var seen []*ExecutorRequest
+	exec := ExecutorFunc(func(_ context.Context, req *ExecutorRequest) (*http.Response, error) {
+		seen = append(seen, req)
+		h := http.Header{"Content-Type": {"application/json"}, "Idempotency-Key-Honored": {"?1"}}
+		if req.Method == http.MethodPost && req.Header.Get("Idempotency-Key") != "" {
+			return &http.Response{StatusCode: 400, Header: h, Body: io.NopCloser(strings.NewReader(`{"error":"no","code":"idempotency_unsupported"}`))}, nil
+		}
+		return &http.Response{StatusCode: 201, Header: h, Body: io.NopCloser(strings.NewReader(rywCardJSON))}, nil
+	})
+	client := NewClient(&Config{BaseURL: "https://app.fizzy.do"}, nil, WithExecutor(exec))
+	ac := client.ForAccount("999")
+	_, _, _ = ac.Boards().Get(context.Background(), "1") // learns honoured
+	seen = nil
+	if err := createCard(context.Background(), ac); err != nil {
+		t.Fatal(err)
+	}
+	if len(seen) != 2 || !seen[0].Idempotent {
+		t.Fatalf("executed %d, want the honoured keyed create then the keyless resend", len(seen))
+	}
+	if resend := seen[1]; resend.Idempotent || resend.RetryPolicy.MaxAttempts != 1 || resend.Header.Get("Idempotency-Key") != "" {
+		t.Fatalf("keyless resend: Idempotent %v policy %+v", resend.Idempotent, resend.RetryPolicy)
+	}
+}
+
+// An Idempotency-Key option is exactly one value: an empty list would mint
+// no key and send none.
+func TestIdempotencyKey_CallerKeyIsExactlyOneValue(t *testing.T) {
+	srv := newRYWServer(t, func(_ int, w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, rywCardJSON) })
+	for _, values := range [][]string{nil, {}, {"a", "b"}} {
+		ctx := WithRequestOptions(context.Background(), RequestOptions{Header: http.Header{"Idempotency-Key": values}})
+		if err := createCard(ctx, rywClient(srv).ForAccount("999")); !isUsage(err) {
+			t.Fatalf("values %q: %v, want a usage error", values, err)
+		}
+	}
+	if n := len(srv.requests()); n != 0 {
+		t.Fatalf("sent %d", n)
+	}
+}
+
+// An executor's timeout on a keyed create is the SDK's lost response: it
+// carries the key and is not retryable, as on the default stack.
+func TestIdempotencyExecutor_TimeoutOnAKeyedCreateIsNotRetryable(t *testing.T) {
+	exec := ExecutorFunc(func(_ context.Context, req *ExecutorRequest) (*http.Response, error) {
+		return nil, ErrExecutorTimeout
+	})
+	client := NewClient(&Config{BaseURL: "https://app.fizzy.do"}, nil, WithExecutor(exec))
+	err := createCard(context.Background(), client.ForAccount("999"))
+	var e *Error
+	if !errors.As(err, &e) || e.Code != CodeNetwork || e.Retryable || e.IdempotencyKey == "" {
+		t.Fatalf("got %#v, want a non-retryable network error carrying the key", err)
+	}
+	_, _, err = client.ForAccount("999").Boards().Get(context.Background(), "1")
+	if !errors.As(err, &e) || !e.Retryable {
+		t.Fatalf("a read's timeout: %v, want retryable", err)
+	}
+}
+
+// A wrapped DefaultExecutor's 200 made of a 304 withdraws no key support.
+func TestIdempotencyExecutor_RevalidatedAnswerKeepsSupport(t *testing.T) {
+	exec := ExecutorFunc(func(ctx context.Context, req *ExecutorRequest) (*http.Response, error) {
+		hr, _ := http.NewRequestWithContext(ctx, req.Method, req.URL.String(), nil)
+		resp := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(boardJSON)), Request: hr}
+		if req.Method == http.MethodPost {
+			resp.StatusCode = 201
+			resp.Header.Set("Idempotency-Key-Honored", "?1")
+			resp.Body = io.NopCloser(strings.NewReader(rywCardJSON))
+		} else {
+			resp.Request = markRevalidated(hr)
+		}
+		return resp, nil
+	})
+	client := NewClient(&Config{BaseURL: "https://app.fizzy.do"}, nil, WithExecutor(exec))
+	ac := client.ForAccount("999")
+	_ = createCard(context.Background(), ac)
+	_, _, _ = ac.Boards().Get(context.Background(), "1")
+	if !client.idempotency.honoured() {
+		t.Fatal("a revalidated 200 withdrew key support")
+	}
+}
+
+// A keyed create's 503 waits its Retry-After once the origin honours keys.
+func TestIdempotencyKey_503WaitsItsRetryAfter(t *testing.T) {
+	srv := newRYWServer(t, func(n int, w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Idempotency-Key-Honored", "?1")
+		if n == 1 {
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = io.WriteString(w, `{"error":"later","code":"idempotency_unavailable"}`)
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+		_, _ = io.WriteString(w, rywCardJSON)
+	})
+	client := rywClient(srv)
+	client.idempotency.observe(&http.Response{StatusCode: 200, Header: http.Header{"Idempotency-Key-Honored": {"?1"}}})
+	start := time.Now()
+	if err := createCard(context.Background(), client.ForAccount("999")); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(srv.requests()); got != 2 {
+		t.Fatalf("sent %d creates, want 2", got)
+	}
+	if waited := time.Since(start); waited < time.Second {
+		t.Fatalf("retried after %v, want the 1 s Retry-After", waited)
 	}
 }

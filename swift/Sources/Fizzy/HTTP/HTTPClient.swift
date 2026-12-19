@@ -275,6 +275,12 @@ package final class HTTPClient: Sendable {
             // at that moment (README "Idempotency keys"). Under an app
             // executor (a wrapped DefaultExecutor) the flag is cleared.
             let keyed = request.keyedCreate && appExecutor == nil
+            // A keyed create handed over retry-eligible (its origin honoured
+            // keys when it was built) also retries a 409 in progress, and
+            // waits a 503's Retry-After, under a wrapped executor too, as an
+            // unwrapped client would. Neither probes.
+            let keyedRetry = keyed || (request.idempotent && request.method.uppercased() == "POST"
+                && request.headers.keys.contains { $0.caseInsensitiveCompare(IdempotencyKey.headerName) == .orderedSame })
             let policy = keyed
                 ? ExecutorRequest.retryPolicy(kind: request.kind, idempotent: true)
                 : request.idempotent ? request.retryPolicy : RetryConfig(
@@ -284,7 +290,7 @@ package final class HTTPClient: Sendable {
                 method: request.method, url: url, body: bodyData, contentType: request.body?.contentType,
                 retryConfig: policy, requestOptions: request.requestOptions,
                 headers: request.headers, streamBody: streamBody, cacheMissResponse: cacheMissResponse,
-                skipAuth: request.skipAuth, keyedCreate: keyed)
+                skipAuth: request.skipAuth, keyedCreate: keyed, keyedRetry: keyedRetry)
         }
     }
 
@@ -567,8 +573,10 @@ package final class HTTPClient: Sendable {
         streamBody: RequestBody?,
         cacheMissResponse: Bool,
         skipAuth: Bool,
-        keyedCreate: Bool = false
+        keyedCreate: Bool = false,
+        keyedRetry: Bool = false
     ) async throws -> Answer {
+        let keyedRetry = keyedRetry || keyedCreate
         // Refused caller headers are a usage error before anything is sent.
         // Validated once here; the pages of a walk reuse the verdict.
         try requestOptions.validate()
@@ -735,8 +743,11 @@ package final class HTTPClient: Sendable {
                     throw FizzyError.network(message: "Invalid response type", cause: nil)
                 }
                 // Before the store turns a 304 into a 200: what this attempt
-                // said is what the next retry decision reads.
-                observeSupport(httpResponse, requestURL: requestURL)
+                // said is what the next retry decision reads. An answer to
+                // only-if-cached came from a cache beneath, never the origin.
+                if !FizzyError.directivesIncludeOnlyIfCached(outgoing.value(forHTTPHeaderField: "Cache-Control")) {
+                    observeSupport(httpResponse, requestURL: requestURL)
+                }
 
                 let durationMs = Int((CFAbsoluteTimeGetCurrent() - startTime) * 1000)
 
@@ -799,7 +810,7 @@ package final class HTTPClient: Sendable {
                 // server saying its first attempt is still running: retried
                 // like a 503, Retry-After honoured. Any other 409 is final. A
                 // status is an answer, never a lost response: no probe.
-                let inProgress = keyedCreate && Self.isInProgress(httpResponse, data: data, to: outgoing)
+                let inProgress = keyedRetry && Self.isInProgress(httpResponse, data: data, to: outgoing)
                 if effectiveConfig.retryOn.contains(statusCode) || inProgress, attempt < maxAttempts, eligible() {
                     let delaySeconds = calculateDelay(
                         attempt: attempt,
@@ -807,7 +818,7 @@ package final class HTTPClient: Sendable {
                         backoff: effectiveConfig.backoff,
                         retryAfterHeader: httpResponse.value(forHTTPHeaderField: "Retry-After"),
                         statusCode: statusCode,
-                        honoursRetryAfter: inProgress
+                        honoursRetryAfter: inProgress || (keyedRetry && statusCode == 503)
                     )
                     let error = FizzyError.fromHTTPResponse(
                         status: statusCode, data: data,

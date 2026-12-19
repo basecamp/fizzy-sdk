@@ -887,7 +887,8 @@ three things about its API origin: unknown (where it starts), honoured, or not h
 **Retry.** A keyed POST becomes retry-eligible while its origin is honoured. This is
 read at each retry decision. It then retries under the retry block its operation
 declares, with the same key every time. The block covers:
-- the block's `retryOn` statuses;
+- the block's `retryOn` statuses, a 503 (`idempotency_unavailable`) after its
+  `Retry-After` when it carries one;
 - a lost response;
 - a 409 whose error body has `code` `idempotency_in_progress`: the first attempt is still
   running, and it is retried like a 503, honouring its `Retry-After`.

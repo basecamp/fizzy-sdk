@@ -684,6 +684,15 @@ func runTest(tc TestCase) (*ExecResult, []RequestRecord) {
 		mockIdx        int
 	)
 
+	// conformance/schema.json: an entry is a status or a lost response, never
+	// both, and a lost response carries no headers or body. The schema states
+	// it; this runner, which every PR's CI runs, holds every fixture to it.
+	for i, mock := range tc.MockResponses {
+		if mock.NetworkError && (mock.Status != 0 || mock.Headers != nil || len(mock.Body) != 0) {
+			return &ExecResult{fixtureErr: fmt.Errorf("mockResponses[%d]: networkError sets no status, headers or body", i)}, nil
+		}
+	}
+
 	if tc.ConfigOverrides != nil {
 		switch tc.ConfigOverrides.Auth {
 		case "", "bearer", "cookie":

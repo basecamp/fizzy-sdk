@@ -257,6 +257,40 @@ class FizzyWriteConsistencyTest < Minitest::Test
     assert_empty jar.tokens
   end
 
+  def test_the_jar_keeps_frozen_copies_of_its_tokens
+    jar = client.fresh_after
+    given = +"v1.mine"
+    jar.absorb(given)
+    given << "!bad"
+    jar.capture(+"v1.captured")
+
+    assert_equal %w[v1.mine v1.captured], jar.tokens, "a caller's String changed after absorb changes no entry"
+    assert(jar.tokens.all?(&:frozen?), "a returned token cannot be changed in place")
+    assert_equal "v1.mine", jar.outgoing.split(", ").first
+  end
+
+  # An app executor's answer it reports from another origin (a redirect it
+  # followed) is neither captured, read for support, nor judged fresh.
+  def test_an_executor_answer_from_another_origin_is_not_read_or_judged
+    foreign = Fizzy::ExecutorResponse.new(status: 200, body: BOARD.to_json, url: "https://elsewhere.example/1/boards/1",
+      headers: JSON_HEADERS.merge("Fresh-After" => "v1.foreign", "Freshness" => "fresh", "Idempotency-Key-Honored" => "?1"))
+    fizzy = executor_client(ScriptedExecutor.new(foreign))
+
+    error = assert_raises(Fizzy::NotConfirmedError) do
+      get_board(fizzy, request_options: Fizzy::RequestOptions.new(freshness: :require))
+    end
+    assert_equal "unknown", error.freshness
+    assert_empty fizzy.fresh_after.tokens
+    refute_predicate fizzy.http.instance_variable_get(:@idempotency), :honoured?
+
+    here = Fizzy::ExecutorResponse.new(status: 200, body: BOARD.to_json, url: board_url,
+      headers: JSON_HEADERS.merge("Fresh-After" => "v1.here", "Freshness" => "fresh"))
+    control = executor_client(ScriptedExecutor.new(here))
+    get_board(control, request_options: Fizzy::RequestOptions.new(freshness: :require))
+
+    assert_equal %w[v1.here], control.fresh_after.tokens, "the control: the API origin's answer is read"
+  end
+
   def test_absorb_refuses_a_value_outside_the_token_grammar
     jar = Fizzy::FreshAfterJar.new
     [ "", "a b", "v1.a, v1.b", "a;q=1", "x" * 513, nil, 42 ].each do |value|

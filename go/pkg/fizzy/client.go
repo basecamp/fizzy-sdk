@@ -703,7 +703,10 @@ func (c *Client) singleRequest(ctx context.Context, method, url string, body any
 	req = watchRedirects(req)
 	key := sentIdempotencyKey(req)
 	call := keyedCallOf(ctx)
-	guardTransportReplay(req, call != nil && call.eligible)
+	// A keyed attempt sent while its origin honours keys, and a request the
+	// operation marks safe to resend (WithIdempotent, any method but POST),
+	// keep net/http's own replay whatever key a caller gave it.
+	guardTransportReplay(req, (call != nil && call.eligible) || requestIdempotent(ctx, method))
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		var refused *crossOriginRedirectError
@@ -854,13 +857,21 @@ func (c *Client) mapResponse(method, url string, req *http.Request, resp *http.R
 		if isCacheMissResponse(req, resp) {
 			return nil, errCacheMissStatus(requestID)
 		}
-		return nil, &Error{
+		mapped := &Error{
 			Code:       CodeAPI,
 			Message:    fmt.Sprintf("Gateway error (%d)", resp.StatusCode),
 			HTTPStatus: resp.StatusCode,
 			Retryable:  true,
 			RequestID:  requestID,
 		}
+		// A keyed create's 503 (idempotency_unavailable among them) is
+		// retried after its Retry-After once the origin honours keys.
+		if resp.StatusCode == http.StatusServiceUnavailable && sentIdempotencyKey(req) != "" {
+			if after := parseRetryAfter(resp.Header.Get("Retry-After")); after > 0 {
+				return nil, &retryableError{err: mapped, retryAfter: time.Duration(after) * time.Second}
+			}
+		}
+		return nil, mapped
 
 	default:
 		respBody, _ := limitedReadAll(resp.Body, MaxErrorBodyBytes)

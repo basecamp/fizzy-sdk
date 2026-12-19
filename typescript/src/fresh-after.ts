@@ -17,7 +17,7 @@
  * seen no 2xx yet.
  */
 
-import { FizzyError } from "./errors.js";
+import { FizzyError, carriesOnlyIfCached } from "./errors.js";
 import { policyOf } from "./cache/cache-policy.js";
 import { metadata } from "./retry.js";
 import type { RequestOptions } from "./request-options.js";
@@ -129,6 +129,22 @@ function originOf(url: string): string | undefined {
   }
 }
 
+/**
+ * Whether a call's answer can only come from a store: the cache-only policy,
+ * or a caller's own `Cache-Control: only-if-cached`, which keeps the request
+ * off the origin as surely (a cache beneath the SDK answers it).
+ */
+function cacheOnlyCall(options: RequestOptions | undefined): boolean {
+  if (policyOf(options) === "cache-only") return true;
+  const callerHeaders = options?.headers;
+  if (!callerHeaders) return false;
+  try {
+    return carriesOnlyIfCached(new Headers(callerHeaders as Record<string, string>));
+  } catch {
+    return false;
+  }
+}
+
 function isRead(method: string): boolean {
   const upper = method.toUpperCase();
   return upper === "GET" || upper === "HEAD";
@@ -151,7 +167,7 @@ export function requireFresh(method: string, options: RequestOptions | undefined
   // the request where it was sent.
   const origin = baseUrl ? originOf(baseUrl) : undefined;
   const offOrigin = origin !== undefined && response.url !== "" && originOf(response.url) !== origin;
-  const freshness = policyOf(options) === "cache-only" || offOrigin ? "unknown" : freshnessOf(response.headers);
+  const freshness = cacheOnlyCall(options) || offOrigin ? "unknown" : freshnessOf(response.headers);
   if (freshness === "fresh") return;
   void response.body?.cancel().catch(() => {});
   throw new NotConfirmedError(freshness, response.status);
@@ -430,13 +446,13 @@ export class Consistency {
    * `requestUrl` for a response built by hand), `Idempotency-Key-Honored: ?1`
    * at any status makes it honoured, and a 2xx without it makes it not
    * honoured. Nothing else changes it: a 304 replays an old response's
-   * headers, so only its `?1` counts. Called on every attempt, beneath any
-   * store.
+   * headers, so only its `?1` counts, and so does an executor's 2xx made of
+   * one (`revalidated`). Called on every attempt, beneath any store.
    */
-  observe(response: Response, requestUrl: string): void {
+  observe(response: Response, requestUrl: string, revalidated = false): void {
     if (!this.#onOrigin(response.url || requestUrl)) return;
     if (advertisesKeys(response.headers)) this.#support = "honoured";
-    else if (response.status >= 200 && response.status < 300) this.#support = "not-honoured";
+    else if (response.status >= 200 && response.status < 300 && !revalidated) this.#support = "not-honoured";
   }
 
   /**
@@ -448,7 +464,7 @@ export class Consistency {
    */
   begin(headers: Headers, method: string, options: RequestOptions | undefined, url: string): FreshTicket | undefined {
     const read = isRead(method);
-    if (read && policyOf(options) === "cache-only") return false;
+    if (read && cacheOnlyCall(options)) return false;
     const outgoing = read && freshnessModeOf(options) !== "omit" && this.#onOrigin(url) ? this.jar.outgoing() : undefined;
     if (!outgoing) return true;
     headers.set("Fresh-After", outgoing.value);
@@ -467,9 +483,9 @@ export class Consistency {
    * a response built by hand): a redirect followed off the origin answers
    * from elsewhere, and is neither captured nor judged.
    */
-  end(ticket: FreshTicket | undefined, response: Response, requestUrl: string): void {
+  end(ticket: FreshTicket | undefined, response: Response, requestUrl: string, revalidated = false): void {
     if (!ticket || !this.#onOrigin(response.url || requestUrl)) return;
-    this.observe(response, requestUrl);
+    this.observe(response, requestUrl, revalidated);
     const token = response.headers.get("Fresh-After");
     if (token !== null && TOKEN.test(token)) this.jar.capture(token);
   }

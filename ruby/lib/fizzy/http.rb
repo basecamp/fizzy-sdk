@@ -997,13 +997,20 @@ module Fizzy
     # resent.
     def require_fresh!(call, response)
       if call.require
-        freshness = call.capture ? response.headers["Freshness"] : nil
+        freshness = call.capture && on_api_origin?(response) ? response.headers["Freshness"] : nil
         unless freshness == "fresh"
           raise Fizzy::NotConfirmedError.new(freshness: freshness == "stale" ? "stale" : "unknown",
             http_status: call.capture ? response.status : nil)
         end
       end
       response
+    end
+
+    # Whether a response answered from the API origin: one with no final URL
+    # answered where it was sent, which begin_call already judged.
+    def on_api_origin?(response)
+      url = response.respond_to?(:url) ? ExecutorResponse.url_or_nil(response.url) : nil
+      url.nil? || Security.same_origin?(url, @config.base_url)
     end
 
     # A 409 answering a keyed create whose first attempt is still running: it
@@ -1323,8 +1330,10 @@ module Fizzy
       reply, error = call_executor(request)
       # Read before the reply is mapped, whatever its status (README,
       # "Capture"); a reply that is no response has nothing to read.
+      # An answer the executor reports from another origin (a redirect it
+      # followed) is neither captured nor read for support.
       if !error && reply.respond_to?(:headers) && reply.headers.is_a?(Hash) && reply.respond_to?(:status) && \
-          reply.status.is_a?(Integer)
+          reply.status.is_a?(Integer) && on_api_origin?(reply)
         settle(call, reply.headers, reply.status, revalidated: ExecutorResponse.not_modified?(reply))
       end
       response, error = executor_reply(reply, request) unless error

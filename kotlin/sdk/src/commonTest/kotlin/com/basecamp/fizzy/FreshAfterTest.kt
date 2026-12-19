@@ -415,6 +415,29 @@ class FreshAfterTest {
     }
 
     @Test
+    fun requireCountsACallersOnlyIfCachedAsUnknown() = runTest {
+        val client = client { respond(boardJson(), HttpStatusCode.OK, headers("Freshness" to "fresh", "Fresh-After" to "v1.cached")) }
+        val e = assertFailsWith<NotConfirmedException> {
+            client.forAccount("12345").boards.get("1", require.withHeader("Cache-Control", "only-if-cached"))
+        }
+        assertEquals("unknown", e.freshness, "a cache's answer confirms nothing, whatever it says")
+        assertEquals(emptyList(), client.freshAfter.tokens(), "nor is its token a new write")
+        client.close()
+    }
+
+    @Test
+    fun aTokenIsCapturedEvenWhenTheBodyFailsToArrive() = runTest {
+        val client = client {
+            val cut = io.ktor.utils.io.ByteChannel()
+            cut.cancel(kotlinx.io.IOException("connection reset mid-body"))
+            respond(cut, HttpStatusCode.OK, headers("Fresh-After" to "v1.written"))
+        }
+        assertFailsWith<Exception> { client.forAccount("12345").boards.update("1", UpdateBoardBody(name = "x")) }
+        assertEquals(listOf("v1.written"), client.freshAfter.tokens(), "the headers arrived: the write's token is kept")
+        client.close()
+    }
+
+    @Test
     fun requireOnAWalkFailsOnTheFirstNonFreshPage() = runTest {
         val sent = mutableListOf<HttpRequestData>()
         val client = client { request ->
@@ -544,6 +567,24 @@ class IdempotencyKeyTest {
         assertEquals(4, sent.size, "the first create retried its 503")
         assertEquals(keyOf(sent[1]), keyOf(sent[2]), "one key on every attempt of a call")
         assertNotEquals(keyOf(sent[2]), keyOf(sent[3]), "a new key for the next call")
+        client.close()
+    }
+
+    @Test
+    fun anHonouredCreatesA503WaitsItsRetryAfter() = runTest {
+        var n = 0
+        val client = client { _ ->
+            when (++n) {
+                1 -> respond(boardJson, HttpStatusCode.OK, h(honoured))
+                2 -> respond(refusal("idempotency_unavailable"), HttpStatusCode.ServiceUnavailable, h(honoured, "Retry-After" to "7"))
+                else -> respond(cardJson(), HttpStatusCode.Created, h(honoured))
+            }
+        }
+        client.forAccount("1").boards.get("3")
+        val start = testScheduler.currentTime
+        client.forAccount("1").cards.create(body)
+        assertEquals(3, n)
+        assertTrue(testScheduler.currentTime - start >= 7_000, "waited the 503's Retry-After, not the backoff")
         client.close()
     }
 

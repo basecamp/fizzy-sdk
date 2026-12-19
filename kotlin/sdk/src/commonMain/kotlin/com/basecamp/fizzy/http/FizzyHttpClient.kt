@@ -143,8 +143,15 @@ internal class FizzyHttpClient(
         // Hops of this attempt so far: a chain is redirected from its second
         // hop on, even one that comes back to the requested URL (A -> B -> A).
         var hop = 0
+        val cacheOnly = requestOptions.cachePolicyFor(method) == CachePolicy.CacheOnly
+        val supportOnly = currentCoroutineContext()[ProbeMarker] != null
+        // Whether this hop's response was observed off the wire, before its
+        // body was read: a body that then fails to arrive loses no token or
+        // support word its headers carried.
+        var observedHop = false
         val response = followOnOrigin(method, url) { target ->
             val firstHop = hop++ == 0
+            observedHop = false
             try {
                 // Streamed, so the status is seen before the body is read: a
                 // refusal evicts the entry even when its body then fails to
@@ -191,6 +198,12 @@ internal class FizzyHttpClient(
                     if (store != null && response.status.value in ETagCache.EVICTING_STATUSES) {
                         store.key?.let { store.cache.remove(it) }
                     }
+                    observeResponse(
+                        response.request.headers, response.request.url.toString(),
+                        response.status.value, response.headers,
+                        cacheOnly = cacheOnly, supportOnly = supportOnly,
+                    )
+                    observedHop = true
                     response.call.save().response
                 }
             } catch (e: ResponseException) {
@@ -201,13 +214,15 @@ internal class FizzyHttpClient(
         }
         // What the wire response tells the client, read before the store
         // settles it into a stored answer and before anything maps it,
-        // whatever its status.
-        observeResponse(
-            response.request.headers, response.request.url.toString(),
-            response.status.value, response.headers,
-            cacheOnly = requestOptions.cachePolicyFor(method) == CachePolicy.CacheOnly,
-            supportOnly = currentCoroutineContext()[ProbeMarker] != null,
-        )
+        // whatever its status: above, off the wire, or here for a response
+        // an expectSuccess client threw.
+        if (!observedHop) {
+            observeResponse(
+                response.request.headers, response.request.url.toString(),
+                response.status.value, response.headers,
+                cacheOnly = cacheOnly, supportOnly = supportOnly,
+            )
+        }
         return response
     }
 
@@ -640,7 +655,9 @@ internal class FizzyHttpClient(
 
         if (shouldRetry && attempt < maxAttempts) {
             val retryAfter = parseRetryAfter(response.headers["Retry-After"])
-            val delayMs = if ((status == 429 || inFlight) && retryAfter != null) {
+            // A keyed create's 503 is the server's idempotency_unavailable,
+            // whose Retry-After names when the key's store is back.
+            val delayMs = if ((status == 429 || inFlight || (sentKey != null && status == 503)) && retryAfter != null) {
                 retryAfter.toLong() * 1000
             } else {
                 calculateBackoffDelay(baseDelayMs, attempt, backoff)
@@ -1337,6 +1354,7 @@ internal class FizzyHttpClient(
             // a fresh 304 validates the entry, so its Freshness is the
             // server's own word on this read.
             val freshness = if (requestOptions.cachePolicyFor(method) == CachePolicy.CacheOnly ||
+                carriesOnlyIfCached(response.request.headers) ||
                 !isSameOrigin(response.request.url.toString(), config.baseUrl)
             ) {
                 null

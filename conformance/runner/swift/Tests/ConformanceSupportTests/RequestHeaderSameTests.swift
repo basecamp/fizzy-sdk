@@ -33,6 +33,18 @@ struct RequestHeaderSameTests {
             name: key, values: ["\"a\"", "\"a\""], index: 0, otherIndex: 1, expected: false) != nil)
     }
 
+    @Test("A repeated header fails either way")
+    func aRepeatedHeaderFailsEitherWay() {
+        // Foundation joins a repeat with ", ": the same duplicate on both
+        // requests must not pass as "the same key".
+        for expected in [true, false] {
+            #expect(requestHeaderSameFailure(
+                name: key, values: ["\"a\", \"a\"", "\"a\", \"a\""], index: 0, otherIndex: 1, expected: expected) != nil)
+            #expect(requestHeaderSameFailure(
+                name: key, values: ["\"a\", \"b\"", "\"c\""], index: 0, otherIndex: 1, expected: expected) != nil)
+        }
+    }
+
     @Test("A missing header fails either way")
     func aMissingHeaderFailsEitherWay() {
         // Two absent headers are not "the same key", and an absent one is not

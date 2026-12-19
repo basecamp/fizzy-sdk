@@ -124,6 +124,16 @@
               "const": true,
               "description": "Answer this request with no response: the runner closes the connection once the request has arrived, so the SDK sees a lost response (a reset or EOF after the request may have been sent), never a status. An entry sets either status or networkError, and one with networkError sets no headers or body."
             }
+          },
+          "if": { "required": ["networkError"] },
+          "then": {
+            "not": {
+              "anyOf": [
+                { "required": ["status"] },
+                { "required": ["headers"] },
+                { "required": ["body"] }
+              ]
+            }
           }
         }
       },

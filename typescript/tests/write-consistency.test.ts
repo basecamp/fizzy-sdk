@@ -6,7 +6,16 @@
  * create is keyed by, and the probe's root-scoped path.
  */
 import { describe, it, expect } from "vitest";
-import { FizzyError, OutcomeUnknownError, createFizzyClient } from "../src/index.js";
+import {
+  FizzyError,
+  FRESHNESS_MODE,
+  NotConfirmedError,
+  OutcomeUnknownError,
+  TimeoutError,
+  createFizzyClient,
+  markNotModified,
+  type ExecutorRequest,
+} from "../src/index.js";
 
 const BASE = "https://fizzy.example.test/999";
 const UUID_V7 = /^"[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"$/;
@@ -245,5 +254,85 @@ describe("a keyed create's abort", () => {
     expect(error).not.toBeInstanceOf(FizzyError);
     expect((error as Error).name).toBe("AbortError");
     expect((error as Error).message).toBe("This operation was aborted");
+  });
+});
+
+describe("round-1 review fixes", () => {
+  it("an executor's timeout on a keyed create is not retryable and carries the key; a read's stays retryable", async () => {
+    const executor = async () => { throw new TimeoutError(); };
+    const client = createFizzyClient({ accountId: "999", baseUrl: BASE, executor });
+    const create = (await client.cards.create({ title: "T", boardId: "b1" }).catch((e: unknown) => e)) as FizzyError;
+    expect(create.code).toBe("network");
+    expect(create.retryable).toBe(false);
+    expect(create.idempotencyKey).toMatch(UUID_V7);
+    const read = (await client.boards.get("b1").catch((e: unknown) => e)) as FizzyError;
+    expect(read.code).toBe("network");
+    expect(read.retryable).toBe(true);
+  });
+
+  it("an executor's revalidated 200 withdraws no key support", async () => {
+    const seen: ExecutorRequest[] = [];
+    const executor = async (request: ExecutorRequest) => {
+      seen.push(request);
+      if (request.method === "POST") return Response.json({ id: "c1", number: 1, title: "T" }, { status: 201, headers: HONOURED });
+      return markNotModified(Response.json({ id: "b1", name: "B" }));
+    };
+    const client = createFizzyClient({ accountId: "999", baseUrl: BASE, executor });
+    await client.cards.create({ title: "T", boardId: "b1" });
+    await client.boards.get("b1");
+    await client.cards.create({ title: "T", boardId: "b1" });
+    expect(seen[2]!.idempotent).toBe(true);
+  });
+
+  it("an honoured create's 503 waits its Retry-After", async () => {
+    let n = 0;
+    const { fetch, seen } = todaysServer((request) => {
+      if (request.method !== "POST") return undefined;
+      n++;
+      return n === 1
+        ? Response.json({ error: "later", code: "idempotency_unavailable" }, { status: 503, headers: { ...HONOURED, "Retry-After": "2" } })
+        : Response.json({ id: "c1", number: 1, title: "T" }, { status: 201, headers: HONOURED });
+    });
+    const client = createFizzyClient({ accessToken: "tok", baseUrl: BASE, fetch });
+    const start = performance.now();
+    await client.cards.create({ title: "T", boardId: "b1" });
+    expect(seen.filter((s) => s.method === "POST")).toHaveLength(2);
+    expect(performance.now() - start).toBeGreaterThanOrEqual(1_950);
+  });
+
+  it("a caller's abort during the probe ends the create at once, as the caller's abort", async () => {
+    const controller = new AbortController();
+    const fetch = async (request: Request): Promise<Response> => {
+      if (request.method === "POST") throw new TypeError("fetch failed");
+      setTimeout(() => controller.abort(), 20);
+      return new Promise<Response>((_, reject) => {
+        if (request.signal.aborted) reject(request.signal.reason);
+        request.signal.addEventListener("abort", () => reject(request.signal.reason), { once: true });
+      });
+    };
+    const client = createFizzyClient({ accessToken: "tok", baseUrl: BASE, fetch, requestTimeoutMs: 10_000 });
+    const start = performance.now();
+    const error = await client.cards.create({ title: "T", boardId: "b1" }, { signal: controller.signal }).catch((e: unknown) => e);
+    expect(performance.now() - start).toBeLessThan(2_000);
+    expect(error).not.toBeInstanceOf(FizzyError);
+    expect((error as Error).name).toBe("AbortError");
+  });
+
+  it("a caller's only-if-cached read is cache-only: no token sent or captured, and require fails it", async () => {
+    const replies: Record<string, string>[] = [{ "Fresh-After": "v1.write" }, { "Fresh-After": "v1.stored", Freshness: "fresh" }];
+    const sent: Request[] = [];
+    const fetch = async (request: Request): Promise<Response> => {
+      sent.push(request);
+      return Response.json({ id: "b1", name: "B" }, { headers: replies.shift() ?? {} });
+    };
+    const client = createFizzyClient({ accountId: "999", accessToken: "tok", baseUrl: BASE, fetch, enableRetry: false });
+    await client.boards.update("b1", { name: "B" });
+    const error = await client.boards
+      .get("b1", { headers: { "Cache-Control": "only-if-cached" }, values: { [FRESHNESS_MODE]: "require" } })
+      .catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(NotConfirmedError);
+    expect((error as NotConfirmedError).freshness).toBe("unknown");
+    expect(sent[1]!.headers.has("Fresh-After")).toBe(false);
+    expect(client.freshAfter.tokens()).toEqual(["v1.write"]);
   });
 });

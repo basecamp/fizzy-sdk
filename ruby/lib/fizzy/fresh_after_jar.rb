@@ -54,6 +54,8 @@ module Fizzy
     # @return [void]
     # @raise [UsageError] when the value is not one token
     def absorb(token)
+      # A frozen copy: the caller's String, changed later, changes no entry.
+      token = -token if token.is_a?(String)
       unless FreshAfterJar.token?(token)
         raise UsageError.new("Fresh-After token must be 1 to #{MAX_TOKEN_LENGTH} characters of [A-Za-z0-9._-]")
       end
@@ -95,6 +97,7 @@ module Fizzy
     # @param value [String, nil] the response header
     # @return [void]
     def capture(value)
+      value = -value if value.is_a?(String)
       @mutex.synchronize { add(value) } if FreshAfterJar.token?(value)
       nil
     end

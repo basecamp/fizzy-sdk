@@ -564,7 +564,7 @@ export function defaultExecutor(options: DefaultExecutorOptions = {}): RequestEx
         if (!declared.retryOn.includes(response.status) && !(keyed && await isInProgressRefusal(response))) {
           return response;
         }
-        const delay = retryDelay(response, declared, tries);
+        const delay = retryDelay(response, declared, tries, keyed);
         // Not awaited: a tee branch's cancel settles only once the other
         // branch is done (see redirect.ts).
         void response.body?.cancel().catch(() => {});
