@@ -724,7 +724,7 @@ today), nothing in this section changes a request.
 |--------|-----------|-------|
 | `Fresh-After` | response | One token: 1 to 512 characters of `[A-Za-z0-9._-]`, on a response whose request committed a write. |
 | `Fresh-After` | request | The client's live tokens, oldest first, joined by `", "`, at most 4. GET and HEAD only. |
-| `Freshness` | response | On a read that carried tokens. `fresh`: the read reflects every write its tokens name. `stale`: it doesn't. `invalid`: the server could read none of them. Absent means unknown. |
+| `Freshness` | response | On a read that carried tokens. `fresh`: the read reflects every write its tokens name. `stale`: it doesn't. Absent, or any other value, means unknown. |
 
 The SDK reads a response's `Fresh-After` only when the whole value matches the token
 grammar. Anything else (a list, a parameter, an empty or over-long value) is ignored.
@@ -756,8 +756,9 @@ answered in either order. The rule needs no parsing and no order among tokens.
 
 **Expiry.**
 - An entry is live for 15 s after it arrived. An expired entry is dropped and never sent.
-- A read on the API origin answered `Freshness: invalid` drops the entries it carried.
-- Nothing else drops an entry early. A missing `Freshness` says nothing about the token.
+- Nothing drops an entry early but the cap and `clear()`. No `Freshness` answer, whatever
+  its value, drops a token: an unknown answer says nothing about the token, and an entry
+  the server could not use simply expires.
 
 **Attach.** When the jar holds a live entry, every GET and HEAD the SDK sends on the API
 origin carries:
@@ -797,13 +798,13 @@ The executor conformance case `read-your-writes` checks this.
 | Mode | Meaning |
 |------|---------|
 | automatic | The default. Tokens are attached, and `Freshness` changes nothing about the call. |
-| require | Tokens are attached. A GET or HEAD that maps to success fails unless its response carries `Freshness: fresh`: stale, invalid and unknown fail alike, with the not-confirmed error below. It is never resent. On a walk, every page must be fresh. A response that maps to an error surfaces that error. A cache-only read always fails, and other methods ignore the mode. |
+| require | Tokens are attached. A GET or HEAD that maps to success fails unless its response carries `Freshness: fresh`: stale and unknown fail alike, with the not-confirmed error below. It is never resent. On a walk, every page must be fresh. A response that maps to an error surfaces that error. A cache-only read always fails, and other methods ignore the mode. |
 | omit | No tokens are attached, but capture still runs. For a background poller. |
 
 Read with `require` to confirm a write, and keep the pending state when it fails.
 Against a server that sends no tokens, `require` always fails, which is why it's opt-in.
 The not-confirmed error isn't a status-mapped error, and it's never retryable. It
-carries the `freshness` (stale, invalid or unknown) and the HTTP status. Where errors
+carries the `freshness` (stale or unknown) and the HTTP status. Where errors
 carry an exit code, its exit code is `api_error`'s (7). Where an SDK's error type is
 closed, it is a separate type.
 
