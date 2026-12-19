@@ -167,8 +167,8 @@ export interface FreshAfterJar {
   /** The live tokens, oldest first. */
   tokens(): string[];
   /**
-   * Adds a token received elsewhere, as if it arrived now. It supersedes
-   * nothing. A value outside the token grammar (1 to 512 characters of
+   * Adds a token received elsewhere, as if it arrived now. A value outside
+   * the token grammar (1 to 512 characters of
    * `[A-Za-z0-9._-]`) is refused with a `usage` error.
    */
   absorb(token: string): void;
@@ -180,16 +180,12 @@ interface Entry {
   token: string;
   /** Read from the monotonic clock when the token arrived. */
   receivedAt: number;
-  /** How many tokens the jar had received before this one. */
+  /** Its place in arrival order: names the entry a request carried. */
   index: number;
 }
 
-/**
- * The tokens one request carried, and how many tokens the jar had received
- * when it was built: what its answer is judged against.
- */
+/** The entries one request carried: what its answer is judged against. */
 export interface FreshTicket {
-  readonly started: number;
   readonly carried: ReadonlySet<number>;
 }
 
@@ -202,11 +198,6 @@ export class TokenJar implements FreshAfterJar {
   /** `now` is a monotonic clock in milliseconds (`performance.now` unless a test injects one). */
   constructor(now: () => number = () => performance.now()) {
     this.#now = now;
-  }
-
-  /** How many tokens the jar has ever received: a request's `started`. */
-  get received(): number {
-    return this.#received;
   }
 
   /** The live entries, oldest first; expired ones are dropped. */
@@ -228,8 +219,7 @@ export class TokenJar implements FreshAfterJar {
         { hint: "Absorb the whole value of a response's Fresh-After header, unchanged." },
       );
     }
-    // Supersedes nothing: nothing says what an absorbed token covers.
-    this.#add(token, 0);
+    this.#add(token);
   }
 
   clear(): void {
@@ -237,16 +227,19 @@ export class TokenJar implements FreshAfterJar {
   }
 
   /**
-   * A response's token `token`, answering a request built when the jar had
-   * received `started` tokens (basecamp-sdk SPEC §13 "Capture"): drops every entry the
-   * request's own token covers and any equal one, then adds it.
+   * A response's token `token` (README, "Read-your-writes tokens", "Capture"):
+   * drops any equal entry, adds it as received now, and keeps the four
+   * received last. A newer token never replaces an older one: a token names
+   * only the writes of the primary that minted it, so after a failover it
+   * need not cover a write an older one names. The server joins every token a
+   * read sends.
    */
-  capture(token: string, started: number): void {
-    this.#add(token, started);
+  capture(token: string): void {
+    this.#add(token);
   }
 
-  #add(token: string, started: number): void {
-    this.#entries = this.#live().filter((entry) => entry.index >= started && entry.token !== token);
+  #add(token: string): void {
+    this.#entries = this.#live().filter((entry) => entry.token !== token);
     this.#entries.push({ token, receivedAt: this.#now(), index: this.#received++ });
     while (this.#entries.length > FRESH_AFTER_MAX_TOKENS) this.#entries.shift();
   }
@@ -459,12 +452,11 @@ export class Consistency {
   begin(headers: Headers, method: string, options: RequestOptions | undefined, url: string): FreshTicket | undefined {
     const read = isRead(method);
     if (read && policyOf(options) === "cache-only") return undefined;
-    const started = this.jar.received;
     const outgoing = read && freshnessModeOf(options) !== "omit" && this.#onOrigin(url) ? this.jar.outgoing() : undefined;
-    if (!outgoing) return { started, carried: new Set() };
+    if (!outgoing) return { carried: new Set() };
     headers.set("Fresh-After", outgoing.value);
     if (!headers.has("Cache-Control")) headers.set("Cache-Control", "no-cache");
-    return { started, carried: outgoing.carried };
+    return { carried: outgoing.carried };
   }
 
   /**
@@ -483,6 +475,6 @@ export class Consistency {
     this.observe(response, requestUrl);
     if (ticket.carried.size > 0 && response.headers.get("Freshness") === "invalid") this.jar.drop(ticket.carried);
     const token = response.headers.get("Fresh-After");
-    if (token !== null && TOKEN.test(token)) this.jar.capture(token, ticket.started);
+    if (token !== null && TOKEN.test(token)) this.jar.capture(token);
   }
 }
