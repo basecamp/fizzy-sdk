@@ -141,6 +141,11 @@ struct TestCase: Decodable, Sendable {
     /// Per-call request options: `headers` become the call's caller headers
     /// and `probe` rides as an opaque value under the runner's `ProbeKey`.
     let requestOptions: RequestOptionsFixture?
+    /// Calls made first, in order, on the same client, for what one call
+    /// leaves on the client for the next (README "Read-your-writes tokens":
+    /// the jar; "Idempotency keys": whether the origin honours keys). Their
+    /// results are not asserted; one that fails is a fixture error.
+    let priorCalls: [PriorCall]?
 
     var fixtureMethod: String { method ?? "" }
     var fixturePath: String { path ?? "" }
@@ -177,6 +182,45 @@ struct RequestOptionsFixture: Decodable, Sendable {
     let headers: [String: String]?
     let probe: String?
     let cachePolicy: String?
+    /// The call's freshness mode (README "Read-your-writes tokens"):
+    /// automatic, require or omit, set under the SDK's `FreshnessMode.Key`.
+    let freshness: String?
+}
+
+/// One of a case's `priorCalls`. Its result is not asserted; one that fails
+/// fails the case as a fixture error.
+struct PriorCall: Decodable, Sendable {
+    let operation: String
+    let method: String?
+    let path: String?
+    let pathParams: [String: JSON]?
+    let queryParams: [String: JSON]?
+    let requestBody: [String: JSON]?
+    let requestOptions: RequestOptionsFixture?
+}
+
+extension TestCase {
+    /// A prior call as a case the dispatch table runs: its own operation,
+    /// parameters, body and options, under the parent case's config.
+    init(prior: PriorCall, of parent: TestCase) {
+        name = "\(parent.name) (prior \(prior.operation))"
+        operation = prior.operation
+        method = prior.method
+        path = prior.path
+        pathParams = prior.pathParams
+        queryParams = prior.queryParams
+        requestBody = prior.requestBody
+        configOverrides = parent.configOverrides
+        mockResponses = nil
+        assertions = []
+        continuation = nil
+        followNext = nil
+        requestOptions = prior.requestOptions
+        priorCalls = nil
+    }
+
+    /// The prior calls as cases, in order.
+    var priorCases: [TestCase] { (priorCalls ?? []).map { TestCase(prior: $0, of: self) } }
 }
 
 struct ConfigOverrides: Decodable, Sendable {
@@ -198,6 +242,8 @@ struct ConfigOverrides: Decodable, Sendable {
     /// Shortens the storage hop's stall bound (two minutes by default) to this
     /// many milliseconds, through the SDK's SPI seam; see `Runner.run`.
     let storageStallTimeoutMs: Int?
+    /// Turns on the SDK's ETag store (`FizzyConfig.enableCache`) for the case.
+    let cacheEnabled: Bool?
 }
 
 struct MockResponse: Decodable, Sendable {
@@ -205,7 +251,12 @@ struct MockResponse: Decodable, Sendable {
     private let headers: [String: String]?
     let body: JSON?
     private let delay: Int?
+    /// Answer the request with no response: a lost response, the request
+    /// sent and the connection gone. Raw, not folded into a Bool: the schema
+    /// pins the literal `true`, and the runner refuses `false`.
+    let networkError: Bool?
 
+    var isNetworkError: Bool { networkError == true }
     var allHeaders: [String: String] { headers ?? [:] }
     var delayMs: Int { delay ?? 0 }
     var hasLinkHeader: Bool {
@@ -229,6 +280,8 @@ struct Assertion: Decodable, Sendable {
     /// the key is absent (presence alone is checked); an explicit
     /// `"value": null` is `.null`, as with `expected`.
     let value: JSON?
+    /// `requestHeaderSame`'s second request, zero-based as `index` is.
+    let otherIndex: Int?
 
     var fieldPath: String { path ?? "" }
     /// Whether the fixture named a `path` at all. A responseBody assertion
@@ -236,7 +289,7 @@ struct Assertion: Decodable, Sendable {
     var hasPath: Bool { path != nil }
 
     private enum CodingKeys: String, CodingKey {
-        case type, expected, path, min, max, index, value
+        case type, expected, path, min, max, index, value, otherIndex
     }
 
     init(from decoder: Decoder) throws {
@@ -251,5 +304,6 @@ struct Assertion: Decodable, Sendable {
         max = try container.decodeIfPresent(JSON.self, forKey: .max)
         index = try container.decodeIfPresent(Int.self, forKey: .index)
         value = container.contains(.value) ? try container.decode(JSON.self, forKey: .value) : nil
+        otherIndex = try container.decodeIfPresent(Int.self, forKey: .otherIndex)
     }
 }

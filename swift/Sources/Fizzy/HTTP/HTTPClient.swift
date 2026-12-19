@@ -45,6 +45,23 @@ package final class HTTPClient: Sendable {
         storageStall.value = seconds
     }
 
+    /// The client's read-your-writes tokens (README "Read-your-writes
+    /// tokens"), shared by every account it calls. Filled and read above the
+    /// executor, in `makeRequest` and `send`; the default stack beneath never
+    /// touches them, so a wrapped `DefaultExecutor` sees them as headers.
+    package let freshAfter = FreshAfterJar()
+
+    /// What the client knows of its API origin's support for
+    /// `Idempotency-Key` (README "Idempotency keys"), shared by every account
+    /// it calls and read at each retry decision of a keyed create.
+    package let idempotencySupport = IdempotencySupport()
+
+    /// The API origin's base URL, without a trailing slash: the one origin
+    /// tokens go to and are read from, and the probe's base.
+    var apiBaseURL: String {
+        config.baseURL.hasSuffix("/") ? String(config.baseURL.dropLast()) : config.baseURL
+    }
+
     private static let maxJitterMs: UInt64 = 100
     private static let defaultBaseDelayMs: UInt64 = 1_000
     /// Headers that describe a cached body and are replayed on a 304 that
@@ -78,6 +95,16 @@ package final class HTTPClient: Sendable {
     /// descriptive headers and the caller's validated ones, never
     /// `Authorization`. Refused caller headers are a usage error here, before
     /// anything is sent.
+    ///
+    /// A GET or HEAD to the API origin carries the client's live
+    /// read-your-writes tokens as `Fresh-After`, with `Cache-Control:
+    /// no-cache`, after the SDK's own headers and before the caller's (README
+    /// "Read-your-writes tokens"); never on a cache-only read or under
+    /// `FreshnessMode.omit`. A non-idempotent POST of a generated operation
+    /// carries an `Idempotency-Key`: the caller's, as given, or one minted
+    /// here, once per call, so every attempt sends the same (README
+    /// "Idempotency keys"). `keyless` is the one resend that drops a minted
+    /// key, after a 400 `idempotency_unsupported`.
     package func makeRequest(
         _ operation: OperationInfo,
         method: String,
@@ -85,7 +112,8 @@ package final class HTTPClient: Sendable {
         body: RequestBody? = nil,
         idempotent: Bool,
         requestOptions: RequestOptions,
-        kind: ExecutorRequest.Kind
+        kind: ExecutorRequest.Kind,
+        keyless: Bool = false
     ) throws -> ExecutorRequest {
         try requestOptions.validate()
         guard let requestURL = URL(string: url) else {
@@ -99,6 +127,26 @@ package final class HTTPClient: Sendable {
         // so a caller Cache-Control replaces it.
         if method.uppercased() == "GET", let directive = requestOptions[CachePolicy.Key.self]?.directive {
             headers["Cache-Control"] = directive
+        }
+        let upperMethod = method.uppercased()
+        let isRead = upperMethod == "GET" || upperMethod == "HEAD"
+        let cacheOnly = upperMethod == "GET" && requestOptions[CachePolicy.Key.self] == .cacheOnly
+        if isRead, !cacheOnly, requestOptions[FreshnessMode.Key.self] != .omit,
+           isSameOrigin(url, apiBaseURL), let tokens = freshAfter.requestHeader() {
+            headers[Self.freshAfterHeader] = tokens
+            headers["Cache-Control"] = "no-cache"
+        }
+        // Idempotency: every non-idempotent POST of a generated operation. A
+        // caller's key (validated above) is sent as given instead.
+        var keyedCreate = false
+        var mintedKey: String?
+        if upperMethod == "POST", !idempotent, case .operation = kind, !keyless {
+            keyedCreate = true
+            if IdempotencyKey.callerKey(requestOptions.headers) == nil {
+                let key = IdempotencyKey.mint()
+                headers[IdempotencyKey.headerName] = key
+                mintedKey = key
+            }
         }
         for (name, value) in requestOptions.headers {
             // Owned names were refused above, so only Cache-Control can
@@ -116,10 +164,15 @@ package final class HTTPClient: Sendable {
         if method.uppercased() != "GET", let policy = options[CachePolicy.Key.self], policy != .default {
             options = options.with(CachePolicy.Key.self, .default)
         }
+        // A keyed create built while its origin honours keys is safe to
+        // resend: an app executor reads that from `idempotent`.
+        let honoured = keyedCreate && idempotencySupport.isHonoured
         var request = ExecutorRequest(
             operation: operation, method: method, url: requestURL, headers: headers, body: body,
-            idempotent: Self.idempotentMethods.contains(method.uppercased()) || idempotent,
+            idempotent: Self.idempotentMethods.contains(upperMethod) || idempotent || honoured,
             requestOptions: options, kind: kind)
+        request.keyedCreate = keyedCreate
+        request.mintedKey = mintedKey
         // The client's retry switch: with retries off, the policy handed to an
         // executor allows one attempt.
         if !config.enableRetry {
@@ -152,9 +205,13 @@ package final class HTTPClient: Sendable {
         let answer: Answer
         do {
             answer = try await Revalidation.$current.withValue(nil) {
-                if let appExecutor { return try await executeOnApp(appExecutor, request) }
+                if let appExecutor { return try await executeOnApp(appExecutor, Self.unkeyed(request)) }
                 return try await perform(request)
             }
+            // Every response, whatever its status, before anything decodes or
+            // maps it: capture, and fail an unconfirmed
+            // require read (README "Read-your-writes tokens").
+            try settleConsistency(request, answer.response)
         } catch {
             if isGET { Revalidation.record(notModified: false) }
             throw error
@@ -213,14 +270,21 @@ package final class HTTPClient: Sendable {
             // `retryPolicy` is public and mutable: a wrapper may hand over any
             // policy. A request that is not safe to resend is sent once
             // whatever it says, as the initializer's cap would have it.
-            let policy = request.idempotent ? request.retryPolicy : RetryConfig(
-                maxAttempts: 1, baseDelayMs: request.retryPolicy.baseDelayMs,
-                backoff: request.retryPolicy.backoff, retryOn: request.retryPolicy.retryOn)
+            // A keyed create on this client's own stack runs under its
+            // declared block, each retry gated on the origin honouring keys
+            // at that moment (README "Idempotency keys"). Under an app
+            // executor (a wrapped DefaultExecutor) the flag is cleared.
+            let keyed = request.keyedCreate && appExecutor == nil
+            let policy = keyed
+                ? ExecutorRequest.retryPolicy(kind: request.kind, idempotent: true)
+                : request.idempotent ? request.retryPolicy : RetryConfig(
+                    maxAttempts: 1, baseDelayMs: request.retryPolicy.baseDelayMs,
+                    backoff: request.retryPolicy.backoff, retryOn: request.retryPolicy.retryOn)
             return try await performRequestAnswer(
                 method: request.method, url: url, body: bodyData, contentType: request.body?.contentType,
                 retryConfig: policy, requestOptions: request.requestOptions,
                 headers: request.headers, streamBody: streamBody, cacheMissResponse: cacheMissResponse,
-                skipAuth: request.skipAuth)
+                skipAuth: request.skipAuth, keyedCreate: keyed)
         }
     }
 
@@ -261,6 +325,11 @@ package final class HTTPClient: Sendable {
         // says.
         let isGET = request.method.uppercased() == "GET"
         let revalidated = isGET && (200...299).contains(response.status) && response.notModified
+        if let answeredBy = HTTPURLResponse(
+            url: response.url ?? request.url, statusCode: response.status,
+            httpVersion: "HTTP/1.1", headerFields: response.headers) {
+            observeSupport(answeredBy, requestURL: request.url, revalidated: revalidated)
+        }
         safeInvokeHooks {
             $0.onRequestEnd(info, result: RequestResult(
                 statusCode: response.status, durationMs: durationMs, fromCache: revalidated))
@@ -408,6 +477,9 @@ package final class HTTPClient: Sendable {
     ) {
         guard let cache else { return }
         if response.statusCode == 200, unredirected, let etag = response.value(forHTTPHeaderField: "ETag") {
+            // A 200 marked `Freshness: stale` is never stored, and the entry
+            // held stays (README "Read-your-writes tokens").
+            guard !Self.isStale(response) else { return }
             var bodyHeaders: [String: String] = [:]
             for name in Self.cachedBodyHeaders {
                 if let value = response.value(forHTTPHeaderField: name) {
@@ -426,7 +498,9 @@ package final class HTTPClient: Sendable {
     private func notModifiedAnswer(
         _ response: HTTPURLResponse, entry: ETagCache.Entry, key: String, cache: ETagCache, requestURL: URL
     ) -> (Data, HTTPURLResponse) {
-        let cached = cache.revalidate(
+        // A 304 marked `Freshness: stale` answers from the entry it validated
+        // and stores nothing back (README "Read-your-writes tokens").
+        let cached = Self.isStale(response) ? entry : cache.revalidate(
             key: key, snapshot: entry,
             etag: response.value(forHTTPHeaderField: "ETag"),
             headerNames: Self.cachedBodyHeaders, responseURL: response.url,
@@ -492,7 +566,8 @@ package final class HTTPClient: Sendable {
         headers: [String: String]?,
         streamBody: RequestBody?,
         cacheMissResponse: Bool,
-        skipAuth: Bool
+        skipAuth: Bool,
+        keyedCreate: Bool = false
     ) async throws -> Answer {
         // Refused caller headers are a usage error before anything is sent.
         // Validated once here; the pages of a walk reuse the verdict.
@@ -582,8 +657,21 @@ package final class HTTPClient: Sendable {
             return Answer(try cacheOnlyAnswer(storeKey: storeKey, request: keyed, requestOptions: requestOptions))
         }
 
-        // Retry loop
+        // Retry loop. `perform` already capped a request unsafe to resend at
+        // one attempt, but for a keyed create (README "Idempotency keys"):
+        // the one call whose eligibility can change mid-call. It is
+        // retry-eligible while its origin honours keys, read at each decision
+        // below, under the operation's declared block. While the origin's
+        // support is unknown, a lost response (never a status) sends one
+        // probe, when an attempt is left and the caller has not cancelled.
         let maxAttempts = max(config.enableRetry ? effectiveConfig.maxAttempts : 1, 1)
+        let supportsKeys = idempotencySupport
+        func eligible() -> Bool { !keyedCreate || supportsKeys.isHonoured }
+        var probed = false
+        func probes() -> Bool {
+            keyedCreate && !probed && appExecutor == nil && config.enableRetry && !Task.isCancelled
+                && supportsKeys.isUnknown
+        }
 
         for attempt in 1...maxAttempts {
             let info = RequestInfo(method: method, url: url, attempt: attempt)
@@ -646,6 +734,9 @@ package final class HTTPClient: Sendable {
                 guard let httpResponse = response as? HTTPURLResponse else {
                     throw FizzyError.network(message: "Invalid response type", cause: nil)
                 }
+                // Before the store turns a 304 into a 200: what this attempt
+                // said is what the next retry decision reads.
+                observeSupport(httpResponse, requestURL: requestURL)
 
                 let durationMs = Int((CFAbsoluteTimeGetCurrent() - startTime) * 1000)
 
@@ -704,13 +795,19 @@ package final class HTTPClient: Sendable {
                 if (300...399).contains(statusCode), upper != "GET", upper != "HEAD" {
                     return Answer(data, httpResponse)
                 }
-                if effectiveConfig.retryOn.contains(statusCode), attempt < maxAttempts {
+                // A 409 `idempotency_in_progress` to a keyed create is the
+                // server saying its first attempt is still running: retried
+                // like a 503, Retry-After honoured. Any other 409 is final. A
+                // status is an answer, never a lost response: no probe.
+                let inProgress = keyedCreate && Self.isInProgress(httpResponse, data: data, to: outgoing)
+                if effectiveConfig.retryOn.contains(statusCode) || inProgress, attempt < maxAttempts, eligible() {
                     let delaySeconds = calculateDelay(
                         attempt: attempt,
                         baseDelayMs: effectiveConfig.baseDelayMs,
                         backoff: effectiveConfig.backoff,
                         retryAfterHeader: httpResponse.value(forHTTPHeaderField: "Retry-After"),
-                        statusCode: statusCode
+                        statusCode: statusCode,
+                        honoursRetryAfter: inProgress
                     )
                     let error = FizzyError.fromHTTPResponse(
                         status: statusCode, data: data,
@@ -760,7 +857,18 @@ package final class HTTPClient: Sendable {
                     throw FizzyError.cacheMiss(message: FizzyError.cacheMissMessage(httpStatus: nil), httpStatus: nil)
                 }
 
-                if attempt < maxAttempts {
+                // A keyed create's lost response while its origin's support is
+                // unknown: one probe, then a resend under the same key if the
+                // probe left the origin honoured (this failed attempt counts),
+                // else the create's own error. A failure to connect sent
+                // nothing, and cancellation is the caller's: no probe for
+                // either. The probe runs here, before this attempt's backoff.
+                if attempt < maxAttempts, !eligible(), probes(), IdempotencyKey.isAmbiguous(transportError: error) {
+                    probed = true
+                    await probeIdempotencySupport()
+                    try Task.checkCancellation()
+                }
+                if attempt < maxAttempts, eligible() {
                     let delaySeconds = calculateDelay(
                         attempt: attempt,
                         baseDelayMs: effectiveConfig.baseDelayMs,
@@ -890,6 +998,7 @@ package final class HTTPClient: Sendable {
         guard let httpResponse = response as? HTTPURLResponse else {
             throw FizzyError.network(message: "Invalid response type", cause: nil)
         }
+        observeSupport(httpResponse, requestURL: requestURL)
 
         try refuseOffOriginRedirect(httpResponse, requestURL: requestURL)
 
@@ -1113,10 +1222,12 @@ package final class HTTPClient: Sendable {
         baseDelayMs: UInt64,
         backoff: RetryBackoff,
         retryAfterHeader: String?,
-        statusCode: Int?
+        statusCode: Int?,
+        honoursRetryAfter: Bool = false
     ) -> TimeInterval {
-        // For 429, respect Retry-After header
-        if statusCode == 429, let retryAfter = FizzyError.parseRetryAfter(retryAfterHeader) {
+        // For 429, and a keyed create's 409 `idempotency_in_progress`,
+        // respect the Retry-After header
+        if statusCode == 429 || honoursRetryAfter, let retryAfter = FizzyError.parseRetryAfter(retryAfterHeader) {
             return TimeInterval(retryAfter)
         }
 

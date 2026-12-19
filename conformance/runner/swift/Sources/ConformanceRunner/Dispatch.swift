@@ -224,8 +224,8 @@ let operationsHonoringMaxItems: Set<String> = [
 /// empty default while the fixture believed it had attached headers and a
 /// probe value.
 let operationsHonoringRequestOptions: Set<String> = [
-    "ListBoards", "ListBoardsPage", "GetBoard", "CreateBoard", "DeleteBoard", "GetMyIdentity",
-    "UploadsUpload",
+    "ListBoards", "ListBoardsPage", "GetBoard", "CreateBoard", "UpdateBoard", "DeleteBoard", "GetMyIdentity",
+    "CreateCard", "CloseCard", "UploadsUpload",
 ]
 
 /// The item cap handed to a paginating operation.
@@ -320,7 +320,8 @@ func dispatchOperation(_ tc: TestCase, _ client: FizzyClient) async throws -> Di
                 autoPostponePeriodInDays: rb.optInt32("auto_postpone_period_in_days"),
                 name: rb.optString("name"),
                 publicDescription: rb.optString("public_description"),
-                userIds: rb.optStringList("user_ids"))))
+                userIds: rb.optStringList("user_ids")),
+            requestOptions: ro))
     case "DeleteBoard":
         try await client.boards.delete(accountId: account(), boardId: boardId(), requestOptions: ro)
     case "ListBoardAccesses":
@@ -360,7 +361,8 @@ func dispatchOperation(_ tc: TestCase, _ client: FizzyClient) async throws -> Di
                 description: rb.optString("description"),
                 image: rb.optString("image"),
                 lastActiveAt: rb.optString("last_active_at"),
-                title: rb.stringParam("title")))
+                title: rb.stringParam("title")),
+            requestOptions: ro)
     case "GetCard":
         return try resultJSON(try await client.cards.get(accountId: account(), cardNumber: cardNumber()))
     case "UpdateCard":
@@ -382,7 +384,7 @@ func dispatchOperation(_ tc: TestCase, _ client: FizzyClient) async throws -> Di
             accountId: account(), cardNumber: cardNumber(),
             req: MoveCardRequest(boardId: rb.stringParam("board_id")))
     case "CloseCard":
-        try await client.cards.close(accountId: account(), cardNumber: cardNumber())
+        try await client.cards.close(accountId: account(), cardNumber: cardNumber(), requestOptions: ro)
     case "ReopenCard":
         try await client.cards.reopen(accountId: account(), cardNumber: cardNumber())
     case "GoldCard":
