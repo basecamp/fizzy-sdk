@@ -763,6 +763,86 @@ class IdempotencyKeyTest {
         client.close()
     }
 
+    /** A client whose app executor wraps a [DefaultExecutor] over [handler]. */
+    private fun wrappedClient(seen: MutableList<ExecutorRequest>, handler: MockRequestHandler): Pair<FizzyClient, DefaultExecutor> {
+        val inner = DefaultExecutor {
+            accessToken("test-token")
+            engine = MockEngine(handler)
+        }
+        return FizzyClient {
+            accessToken("test-token")
+            executor = RequestExecutor { request -> seen += request; inner.execute(request) }
+        } to inner
+    }
+
+    @Test
+    fun overAWrappedDefaultExecutorAHonouredKeyedCreatesLostResponseIsResentUnderItsKey() = runTest {
+        val seen = mutableListOf<ExecutorRequest>()
+        val sent = mutableListOf<HttpRequestData>()
+        var lost = 0
+        val (client, inner) = wrappedClient(seen) { request ->
+            sent += request
+            when {
+                request.method == HttpMethod.Get -> respond(boardJson, HttpStatusCode.OK, h(honoured))
+                lost++ == 0 -> throw java.io.IOException("connection reset")
+                else -> created()
+            }
+        }
+        client.forAccount("1").boards.get("3")
+        client.forAccount("1").cards.create(body)
+        val posts = sent.filter { it.method == HttpMethod.Post }
+        assertEquals(2, posts.size, "the lost create is resent once by the stack")
+        assertTrue(v7Key.matches(keyOf(posts[0])!!))
+        assertEquals(keyOf(posts[0]), keyOf(posts[1]), "under the same key")
+        assertEquals(2, seen.size, "one execute per call: the resend is the stack's")
+        assertEquals(true, seen[1].idempotent)
+        assertTrue(sent.none { it.url.encodedPath == "/my/identity.json" }, "no probe")
+        client.close()
+        inner.close()
+    }
+
+    @Test
+    fun overAWrappedDefaultExecutorALostCreateWhileSupportIsUnknownIsSentOnceWithNoProbe() = runTest {
+        val seen = mutableListOf<ExecutorRequest>()
+        val sent = mutableListOf<HttpRequestData>()
+        val (client, inner) = wrappedClient(seen) { request ->
+            sent += request
+            throw java.io.IOException("connection reset")
+        }
+        val e = assertFailsWith<FizzyException.Network> { client.forAccount("1").cards.create(body) }
+        assertEquals(1, sent.size, "neither resent nor probed")
+        assertEquals(false, seen.single().idempotent)
+        assertEquals(keyOf(sent[0]), e.idempotencyKey)
+        assertEquals(false, e.retryable)
+        client.close()
+        inner.close()
+    }
+
+    @Test
+    fun overAWrappedDefaultExecutorOnlyAKeyedCreateIsResentAfterALostResponse() = runTest {
+        val seen = mutableListOf<ExecutorRequest>()
+        val sent = mutableListOf<HttpRequestData>()
+        var honouredYet = false
+        val (client, inner) = wrappedClient(seen) { request ->
+            sent += request
+            if (!honouredYet) {
+                honouredYet = true
+                respond(boardJson, HttpStatusCode.OK, h(honoured))
+            } else {
+                throw java.io.IOException("connection reset")
+            }
+        }
+        client.forAccount("1").boards.get("3")
+        sent.clear()
+        // An idempotent close and a read keep fizzy's rule: no resend after a network error.
+        assertFailsWith<FizzyException.Network> { client.forAccount("1").cards.close(7) }
+        assertEquals(1, sent.size, "a lost close is not resent")
+        assertFailsWith<FizzyException.Network> { client.forAccount("1").boards.get("3") }
+        assertEquals(2, sent.size, "a lost read is not resent")
+        client.close()
+        inner.close()
+    }
+
     @Test
     fun noProbeWhileSupportIsKnown() = runTest {
         val sent = mutableListOf<HttpRequestData>()

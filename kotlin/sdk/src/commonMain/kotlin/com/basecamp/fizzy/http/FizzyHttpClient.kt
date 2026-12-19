@@ -489,8 +489,11 @@ internal class FizzyHttpClient(
      * [keyed] is a keyed create's call state (README, "Idempotency keys"):
      * retry-eligible while its origin honours keys, read at each decision;
      * the one probe after a lost response while support is unknown; a lost
-     * response resent only while honoured. No other request is resent after
-     * a network error, as before.
+     * response resent only while honoured. [resendLost] is the same resend
+     * on [DefaultExecutor]'s stack, which has no call state: a keyed create
+     * its client built as idempotent (its origin honoured keys) is resent
+     * under the same key after a lost response, as the client's own stack
+     * resends it. No other request is resent after a network error, as before.
      */
     private suspend fun requestRetrying(
         method: HttpMethod,
@@ -500,6 +503,7 @@ internal class FizzyHttpClient(
         idempotentOverride: Boolean? = null,
         policy: RetryPolicy? = null,
         keyed: KeyedCall? = null,
+        resendLost: Boolean = false,
         send: suspend () -> HttpResponse,
     ): HttpResponse {
         val info = RequestInfo(method = method.value, url = url, attempt = attempt)
@@ -558,6 +562,16 @@ internal class FizzyHttpClient(
             val message = "Network error: ${projected.message}"
             val key = keyed?.sentKey
             if (keyed == null || key == null) {
+                // DefaultExecutor's keyed create, idempotent by its client's
+                // word: resent under the key it carries, as a keyed call is.
+                if (resendLost && sent && e !is HttpRequestTimeoutException && attempt < maxAttempts &&
+                    config.enableRetry && isRetryable()
+                ) {
+                    val delayMs = calculateBackoffDelay(baseDelayMs, attempt, backoff)
+                    hooks.safeOnRetry(info, attempt + 1, FizzyException.Network(message = message, cause = projected), delayMs)
+                    kotlinx.coroutines.delay(delayMs)
+                    return requestRetrying(method, url, attempt + 1, operationName, idempotentOverride, policy, keyed, resendLost, send)
+                }
                 throw FizzyException.Network(message = message, cause = projected)
             }
             // A keyed create's response lost once its request may have reached
@@ -571,7 +585,7 @@ internal class FizzyHttpClient(
                 val delayMs = calculateBackoffDelay(baseDelayMs, attempt, backoff)
                 hooks.safeOnRetry(info, attempt + 1, FizzyException.Network(message = message, cause = projected), delayMs)
                 kotlinx.coroutines.delay(delayMs)
-                return requestRetrying(method, url, attempt + 1, operationName, idempotentOverride, policy, keyed, send)
+                return requestRetrying(method, url, attempt + 1, operationName, idempotentOverride, policy, keyed, resendLost, send)
             }
             // A create's lost answer carries the key it sent, and is not
             // retryable: resent blind, it can create twice.
@@ -618,7 +632,7 @@ internal class FizzyHttpClient(
             sentKey == keyed.mintedKey
         ) {
             keyed.resent = true
-            return requestRetrying(method, url, attempt + 1, operationName, idempotentOverride, policy, keyed, send)
+            return requestRetrying(method, url, attempt + 1, operationName, idempotentOverride, policy, keyed, resendLost, send)
         }
         // A 409 `idempotency_in_progress` is the key's first attempt still
         // running, retried like a 503, after its Retry-After, on a call already
@@ -640,7 +654,7 @@ internal class FizzyHttpClient(
             ), delayMs)
 
             kotlinx.coroutines.delay(delayMs)
-            return requestRetrying(method, url, attempt + 1, operationName, idempotentOverride, policy, keyed, send)
+            return requestRetrying(method, url, attempt + 1, operationName, idempotentOverride, policy, keyed, resendLost, send)
         }
 
         return response
@@ -1029,8 +1043,15 @@ internal class FizzyHttpClient(
         // request carries wins (basecamp-sdk SPEC §13).
         val directive = cacheControlFor(request.requestOptions.cachePolicyFor(request.method))
             ?.takeIf { request.headers.names().none { it.equals(HttpHeaders.CacheControl, ignoreCase = true) } }
+        // A keyed create its client judged honoured (README, "Idempotency
+        // keys", "Retry") is resent after a lost response, as on the client's
+        // own stack; the client above probes and reads support, not this one.
+        val resendLost = request.idempotent && request.method == HttpMethod.Post &&
+            Metadata.operations[request.operation.operation]?.idempotent == false &&
+            request.headers.names().any { it.equals(IdempotencyKeys.HEADER, ignoreCase = true) }
         val response = requestRetrying(
             request.method, request.url, 1, request.operation.operation, request.idempotent, policy,
+            resendLost = resendLost,
         ) { sendOnStack(request, directive) }
         // A 504 is returned as it came, whatever directive went out: the
         // client that built the request classifies it from the request it
