@@ -16,6 +16,11 @@ use crate::auth::{
 };
 use crate::cache::{CachedResponse, FileCache, ResponseCache, cache_key};
 use crate::config::Config;
+use crate::consistency::{
+    Clock, FRESH_AFTER, FreshAfterJar, Freshness, FreshnessMode, IDEMPOTENCY_KEY,
+    IdempotencySupport, REFUSAL_IN_PROGRESS, REFUSAL_UNSUPPORTED, error_body_code,
+    mint_idempotency_key, refuses_outcome_unknown,
+};
 use crate::error::{Error, ErrorCode, MAX_ERROR_BODY_BYTES, retry_after_seconds};
 use crate::executor::{
     DefaultExecutor, ExecutorRequest, ExecutorResponse, RequestBody, RequestExecutor, final_status,
@@ -103,6 +108,12 @@ pub(crate) struct Shared {
     /// ([`ClientBuilder::development_http_hosts`]). An HTTPS exemption only: every
     /// same-origin check applies to them unchanged.
     pub(crate) development_http_hosts: Vec<String>,
+    /// The read-your-writes tokens every call on this client shares (README,
+    /// "Read-your-writes tokens").
+    pub(crate) fresh_after: FreshAfterJar,
+    /// What this client knows about its origin's support for `Idempotency-Key` (README,
+    /// "Idempotency keys").
+    pub(crate) idempotency: IdempotencySupport,
 }
 
 /// The HTTP client an upload's bytes go to storage on (the PUT to `direct_upload.url`).
@@ -179,6 +190,12 @@ impl AccountClient {
     /// The client underneath.
     pub fn client(&self) -> &Client {
         &self.client
+    }
+
+    /// The client's read-your-writes tokens, shared with every account client derived from
+    /// the same [`Client`] (README, "Read-your-writes tokens").
+    pub fn fresh_after(&self) -> &FreshAfterJar {
+        self.client.fresh_after()
     }
 
     /// The account every call is scoped to.
@@ -399,6 +416,8 @@ pub struct ClientBuilder {
     storage: Option<Arc<dyn HttpClient>>,
     storage_stall: Duration,
     development_http_hosts: Vec<String>,
+    /// The clock the token jar ages by: the monotonic clock, or a test's.
+    fresh_after_clock: Option<Clock>,
 }
 
 impl ClientBuilder {
@@ -423,7 +442,21 @@ impl ClientBuilder {
             storage: None,
             storage_stall: crate::uploads::STORAGE_STALL_TIMEOUT,
             development_http_hosts: Vec::new(),
+            fresh_after_clock: None,
         }
+    }
+
+    /// Ages the token jar by `clock`, for this crate's tests.
+    #[cfg(test)]
+    pub(crate) fn fresh_after_clock(mut self, clock: Clock) -> ClientBuilder {
+        self.fresh_after_clock = Some(clock);
+        self
+    }
+
+    fn jar(&self) -> FreshAfterJar {
+        self.fresh_after_clock
+            .clone()
+            .map_or_else(FreshAfterJar::new, FreshAfterJar::with_clock)
     }
 
     /// Sends `Authorization: Bearer` from a token provider.
@@ -614,6 +647,7 @@ impl ClientBuilder {
         if let Some(executor) = self.executor.take() {
             return self.build_on_executor(executor);
         }
+        let fresh_after = self.jar();
         let development_http_hosts = development_hosts(&self.development_http_hosts)?;
         let base_url = parse_base_url(&self.config.base_url, &development_http_hosts)?;
         let auth = self
@@ -656,6 +690,8 @@ impl ClientBuilder {
             cache,
             hooks: self.hooks,
             executor: None,
+            fresh_after,
+            idempotency: IdempotencySupport::default(),
             storage: storage_client(self.storage, self.storage_stall),
             development_http_hosts,
         };
@@ -690,6 +726,7 @@ impl ClientBuilder {
             0 => DEFAULT_MAX_RESPONSE_BODY_BYTES,
             bytes => bytes,
         };
+        let fresh_after = self.jar();
         let shared = Shared {
             config: self.config,
             base_url,
@@ -708,6 +745,8 @@ impl ClientBuilder {
             cache: None,
             hooks: self.hooks,
             executor: Some(executor),
+            fresh_after,
+            idempotency: IdempotencySupport::default(),
             storage: storage_client(self.storage, self.storage_stall),
             development_http_hosts,
         };
@@ -827,6 +866,10 @@ impl Client {
             executor: None,
             storage: shared.storage.clone(),
             development_http_hosts: shared.development_http_hosts.clone(),
+            // Its own: the client it serves keeps the tokens and the support it learns, from
+            // the headers this stack answers with.
+            fresh_after: FreshAfterJar::new(),
+            idempotency: IdempotencySupport::default(),
         };
         Some(DefaultExecutor {
             client: Client {
@@ -834,6 +877,14 @@ impl Client {
                 options: None,
             },
         })
+    }
+
+    /// The client's read-your-writes tokens (README, "Read-your-writes tokens"): what a
+    /// write's `Fresh-After` left, sent on every read for 15 s. Shared by every copy of this
+    /// client and every account client derived from it; read or seed it to carry a token
+    /// to or from traffic the SDK does not send.
+    pub fn fresh_after(&self) -> &FreshAfterJar {
+        &self.shared.fresh_after
     }
 
     /// A client scoped to one account. The id goes into every path as one segment,
@@ -994,18 +1045,209 @@ impl Client {
         outcome
     }
 
-    /// Reads the answer the retry loop settled on, and tells the hooks how it turned out
-    /// once its body has been dealt with.
+    /// One call: a create under the README's "Idempotency keys", anything else as it is,
+    /// and a read under [`FreshnessMode::Require`] held to its `Freshness`.
     async fn dispatch(&self, operation: &Operation) -> Result<Response, Error> {
         let url = self.url_for(operation)?;
         // Refused here, before any request, never dropped or let through.
         let caller = operation.options.validated_headers()?;
+        let cache_only = CachePolicy::of(&operation.method, &operation.options)
+            == CachePolicy::CacheOnly
+            || caller_only_if_cached(&caller);
+        // Boxed, both: the retry loop's state, inline, would carry every caller's future
+        // (a page walk's stream among them) past what it holds comfortably.
+        let response = if operation.is_keyed() {
+            Box::pin(self.send_keyed(operation, url, &caller)).await
+        } else {
+            Box::pin(self.send_once(operation, url, &caller)).await
+        }?;
+        self.confirmed(operation, cache_only, response)
+    }
+
+    /// A create (README, "Idempotency keys"): the caller's `Idempotency-Key` as given, or one
+    /// minted here, once per call, so every attempt carries the same value. A minted key
+    /// the server refuses as unsupported is answered by one resend without it, a new
+    /// request never retried itself; every other error carries the key.
+    async fn send_keyed(
+        &self,
+        operation: &Operation,
+        url: Url,
+        caller: &[(HeaderName, HeaderValue)],
+    ) -> Result<Response, Error> {
+        let given = caller
+            .iter()
+            .find(|(name, _)| name == IDEMPOTENCY_KEY)
+            .map(|(_, key)| key.clone());
+        let minted = given.is_none();
+        let key = given.unwrap_or_else(mint_idempotency_key);
+        let mut keyed = operation.clone();
+        if minted {
+            keyed
+                .headers
+                .push((HeaderName::from_static(IDEMPOTENCY_KEY), key.clone()));
+        }
+        match self.send_once(&keyed, url.clone(), caller).await {
+            Err(error) if minted && refuses_unsupported(&error) => {
+                let mut bare = operation.clone();
+                bare.keyed = false;
+                bare.retry = Some(RetryPolicy::none());
+                self.send_once(&bare, url, caller).await
+            }
+            Err(error) => Err(keyed_error(error, &key)),
+            sent => sent,
+        }
+    }
+
+    /// A read under [`FreshnessMode::Require`] succeeds only when its response says
+    /// `Freshness: fresh` (README, "Read-your-writes tokens"). A cache-only read, or an
+    /// answer from anywhere but the API origin, confirms nothing.
+    fn confirmed(
+        &self,
+        operation: &Operation,
+        cache_only: bool,
+        response: Response,
+    ) -> Result<Response, Error> {
+        let read = matches!(operation.method, Method::GET | Method::HEAD);
+        if !read || operation.probe || operation.options.freshness() != FreshnessMode::Require {
+            return Ok(response);
+        }
+        let freshness = if cache_only || !is_same_origin(&response.url, &self.shared.base_url) {
+            Freshness::Unknown
+        } else {
+            Freshness::of(&response.headers)
+        };
+        if freshness == Freshness::Fresh {
+            Ok(response)
+        } else {
+            Err(Error::not_confirmed(
+                freshness,
+                Some(response.status.as_u16()),
+            ))
+        }
+    }
+
+    /// The tokens a request carries, set on `headers` after the SDK's own and before the
+    /// caller's, so a caller's `Fresh-After` or `Cache-Control` replaces them; and whether
+    /// its response is recorded. Not for a request handed to the default executor, whose
+    /// client records for itself, nor a cache-only one, whose answer comes from a store.
+    fn attach(
+        &self,
+        operation: &Operation,
+        caller: &[(HeaderName, HeaderValue)],
+        headers: &mut HeaderMap,
+    ) -> bool {
+        if operation.as_given || only_if_cached(headers) || caller_only_if_cached(caller) {
+            return false;
+        }
+        let jar = &self.shared.fresh_after;
+        let read = matches!(operation.method, Method::GET | Method::HEAD);
+        let mode = if operation.probe {
+            FreshnessMode::Omit
+        } else {
+            operation.options.freshness()
+        };
+        if read && mode != FreshnessMode::Omit {
+            jar.attach_to(headers);
+        }
+        true
+    }
+
+    /// What a response leaves on the client, read before it is retried, decoded or mapped,
+    /// whatever its method and status: the `Fresh-After` token it earned, and what it says
+    /// about the origin's support for `Idempotency-Key`. The probe's answer leaves only the last.
+    /// Only from the API origin, judged by the URL the answer came from. `revalidated`
+    /// marks an executor's stored 200 for a 304, which can advertise support but never
+    /// withdraw it.
+    fn record(
+        &self,
+        operation: &Operation,
+        url: &Url,
+        status: StatusCode,
+        headers: &HeaderMap,
+        revalidated: bool,
+    ) {
+        if !is_same_origin(url, &self.shared.base_url) {
+            return;
+        }
+        if !operation.probe {
+            self.shared.fresh_after.record(headers);
+        }
+        self.shared
+            .idempotency
+            .observe(status, headers, revalidated);
+    }
+
+    /// Whether a request may be resent: by its method or model, or as a create while the
+    /// client's origin honours keys. Read at each decision, so a create becomes
+    /// retry-eligible the moment its origin is known to honour keys.
+    fn eligible(&self, operation: &Operation) -> bool {
+        operation.idempotent || (operation.is_keyed() && self.shared.idempotency.honoured())
+    }
+
+    /// Whether the request is a create carrying a key: one of this client's (every one is
+    /// sent through `send_keyed`, which keys it), or one an app's client built and handed
+    /// to the default executor with its key on.
+    fn carries_key(operation: &Operation) -> bool {
+        operation.method == Method::POST
+            && (operation.is_keyed()
+                || (operation.as_given
+                    && operation
+                        .headers
+                        .iter()
+                        .any(|(name, _)| name == IDEMPOTENCY_KEY)))
+    }
+
+    /// The one `GetMyIdentity` a create whose response was lost sends while its origin's
+    /// support is unknown (README, "Idempotency keys"), at most once per call, and only
+    /// while the call could still resend: the block and the client's cap leave an attempt
+    /// after this one. Never under an app executor, whose retries are its own. Its body,
+    /// status and any failure are discarded; what it says about support is read by the
+    /// next retry decision.
+    ///
+    /// Returned as a boxed `Send` future: the probe runs the loop that awaits it, and the
+    /// compiler can only prove the cycle `Send` when one link names its type.
+    fn probe_once<'a>(
+        &'a self,
+        operation: &'a Operation,
+        backoff: &'a mut Backoff,
+    ) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+        Box::pin(async move {
+            if operation.is_keyed()
+                && !backoff.probed
+                && self.shared.executor.is_none()
+                && self.shared.idempotency.unknown()
+                && backoff.attempt < self.policy_when(operation, true).attempts
+            {
+                backoff.probed = true;
+                let prober = Client {
+                    shared: self.shared.clone(),
+                    options: None,
+                };
+                if let Ok(mut probe) =
+                    prober.operation(&crate::generated::routes::GET_MY_IDENTITY, &[])
+                {
+                    probe.no_retry();
+                    probe.probe = true;
+                    let _ = prober.execute(probe).await;
+                }
+            }
+        })
+    }
+
+    /// Reads the answer the retry loop settled on, and tells the hooks how it turned out
+    /// once its body has been dealt with.
+    async fn send_once(
+        &self,
+        operation: &Operation,
+        url: Url,
+        caller: &[(HeaderName, HeaderValue)],
+    ) -> Result<Response, Error> {
         if let Some(executor) = &self.shared.executor {
             // Boxed: the executor branch is not the common path, and inline it would grow
             // every call's future.
-            return Box::pin(self.once(executor, operation, url, &caller)).await;
+            return Box::pin(self.once(executor, operation, url, caller)).await;
         }
-        let answered = self.attempt(operation, &url, &caller).await?;
+        let answered = self.attempt(operation, &url, caller).await?;
         let status = answered.status;
         let finished = self
             .finish(
@@ -1039,6 +1281,9 @@ impl Client {
     /// The app-executor path (basecamp-sdk SPEC §13): one `execute`, the hooks around it
     /// as attempt 1, and the answer mapped as the default stack maps its own. Nothing is
     /// retried, redirected or cached here: that is the executor's to decide.
+    // One request's whole lifecycle, read top to bottom; split, its order is the first
+    // thing lost.
+    #[allow(clippy::too_many_lines)]
     async fn once(
         &self,
         executor: &Arc<dyn RequestExecutor>,
@@ -1072,6 +1317,7 @@ impl Client {
         // call's own `Cache-Control` (`Operation::header`, on above) as `prepare` keeps it,
         // and a request option's, inserted over it below.
         policy_directive(operation, &mut headers);
+        let tracked = self.attach(operation, caller, &mut headers);
         for (name, value) in caller {
             headers.insert(name.clone(), value.clone());
         }
@@ -1090,7 +1336,9 @@ impl Client {
             url: url.clone(),
             headers,
             body,
-            idempotent: operation.idempotent,
+            // A create is idempotent when built while its origin honours keys (README,
+            // "Idempotency keys"), and an executor that resends it must resend the same key.
+            idempotent: self.eligible(operation),
             request_options,
             skip_auth: operation.skip_auth,
             retry_policy: self.policy_for(operation),
@@ -1121,6 +1369,15 @@ impl Client {
         let status = response.status;
         let retry_after = retry_after_asked(status, &response.headers);
         let revalidated = revalidation(&operation.method, &response);
+        if tracked {
+            self.record(
+                operation,
+                response.url.as_ref().unwrap_or(&url),
+                status,
+                &response.headers,
+                revalidated,
+            );
+        }
         let limit = self.shared.max_response_body_bytes;
         let finished = match final_status(status) {
             Err(error) => Err(error),
@@ -1263,10 +1520,16 @@ impl Client {
 
     /// The policy an operation is sent under: its own, or the client's defaults for a raw
     /// call, and in either case no more attempts and no longer a first wait than the
-    /// client allows. A call that is not idempotent is sent once whatever else says.
+    /// client allows. A call that is not idempotent is sent once whatever else says, save a
+    /// create while the client's origin honours keys, which is sent under its retry block.
     pub(crate) fn policy_for(&self, operation: &Operation) -> RetryPolicy {
+        self.policy_when(operation, self.eligible(operation))
+    }
+
+    /// The policy an operation is sent under when it is, or is not, retry-eligible.
+    fn policy_when(&self, operation: &Operation, eligible: bool) -> RetryPolicy {
         let shared = &self.shared;
-        if !operation.idempotent {
+        if !eligible {
             return RetryPolicy::none();
         }
         let policy = operation.retry.clone().unwrap_or_else(|| RetryPolicy {
@@ -1295,18 +1558,19 @@ impl Client {
             // Boxed: not the common path, and inline it would grow every call's future.
             return Box::pin(self.answer_from_store(operation, url)).await;
         }
-        let policy = self.policy_for(operation);
+        // The waits a create grows into once its origin is known to honour keys are its
+        // block's, from the first.
         let mut backoff = Backoff {
             attempt: 1,
-            delay: policy.base_delay,
+            delay: self.policy_when(operation, true).base_delay,
+            probed: false,
         };
         // Looked up once and carried across the attempts: a resend would find the same
         // entry, and the cache the SDK ships reads it off disk.
         let mut cached = None;
 
         loop {
-            let once =
-                self.attempt_once(operation, url, caller, &policy, &mut backoff, &mut cached);
+            let once = self.attempt_once(operation, url, caller, &mut backoff, &mut cached);
             if let Some(answered) = once.await? {
                 return Ok(answered);
             }
@@ -1315,18 +1579,27 @@ impl Client {
 
     /// One request, and what came of it: the answer the loop settles on, or `None` once
     /// the wait before the next attempt is over.
+    ///
+    /// The retry policy is read at each decision, after the answer is recorded: a create
+    /// becomes retry-eligible the moment its origin says it honours keys, the attempts it
+    /// already made counting.
+    // One request's whole lifecycle, read top to bottom; split, its order is the first
+    // thing lost.
+    #[allow(clippy::too_many_lines)]
     async fn attempt_once(
         &self,
         operation: &Operation,
         url: &Url,
         caller: &[(HeaderName, HeaderValue)],
-        policy: &RetryPolicy,
         backoff: &mut Backoff,
         cached: &mut Option<(String, CachedResponse)>,
     ) -> Result<Option<Answered>, Error> {
         let hooks = &self.shared.hooks;
         let attempt = backoff.attempt;
-        let built = self.prepare(operation, url, cached).await?;
+        let mut built = self.prepare(operation, url, cached).await?;
+        // After the cache key is taken, so a token never keys the store; before the hops
+        // are built from it, so each redirect hop carries it too.
+        let tracked = self.attach(operation, caller, built.headers_mut());
         // Whether the `If-None-Match` on it is the cache's, which a redirect leaves behind.
         let validated = cached
             .as_ref()
@@ -1355,11 +1628,18 @@ impl Client {
         // on the final hop, since `configure` runs again on each.
         let (final_url, response, only_if_cached, redirected) = match sent {
             Err(error) => {
-                let again = error.is_retryable() && attempt < policy.attempts;
                 hooks.on_request_end(
                     &info,
                     &RequestResult::failed(None, duration, &error, error.is_retryable(), None),
                 );
+                // A create that may have reached the server, with no answer, probes while
+                // its origin's support is unknown: a lost response, a timed-out attempt
+                // (which this client retries like one) alike. A request that never left is
+                // not ambiguous, and sends none.
+                if !error.is_never_sent() {
+                    self.probe_once(operation, backoff).await;
+                }
+                let again = error.is_retryable() && attempt < self.policy_for(operation).attempts;
                 return if again {
                     self.resend(backoff, &info, operation, &error, None, "request failed")
                         .await;
@@ -1372,13 +1652,39 @@ impl Client {
         };
 
         let status = response.status();
+        // Before anything can consume the answer: a 503 before its retry and an error's
+        // mapping capture alike.
+        if tracked {
+            self.record(operation, &final_url, status, response.headers(), false);
+        }
+        // Only the count is kept: the policy itself, held across the awaits below, would
+        // grow every call's future.
+        let attempts = self.policy_for(operation).attempts;
+        // A create's 409 `idempotency_in_progress` is its first attempt still running,
+        // retried like a 503 while the create may be resent. The code is in the body, so
+        // that 409 is read here and rebuilt; any other 409 is final.
+        let (response, in_progress) =
+            if status == StatusCode::CONFLICT && attempt < attempts && Self::carries_key(operation)
+            {
+                in_progress(response).await
+            } else {
+                (response, false)
+            };
         // A 504 to a cache-only request is the cache saying it has nothing: a resend asks
         // the same cache the same question.
         let cache_miss = only_if_cached && status == StatusCode::GATEWAY_TIMEOUT;
-        let retryable = policy.retry_on.contains(&status.as_u16())
+        let retryable = (self
+            .policy_for(operation)
+            .retry_on
+            .contains(&status.as_u16())
+            || in_progress)
             && !cache_miss
             && !is_write_redirect(&operation.method, status);
-        let retry_after = retry_after_asked(status, response.headers());
+        let retry_after = if in_progress {
+            retry_after_seconds(response.headers())
+        } else {
+            retry_after_asked(status, response.headers())
+        };
         let wait = match retry_after {
             Some(seconds) if seconds > 0 => Some(Duration::from_secs(seconds)),
             _ => None,
@@ -1396,7 +1702,7 @@ impl Client {
         if redirected {
             *cached = None;
         }
-        if retryable && attempt < policy.attempts && !too_long {
+        if retryable && attempt < attempts && !too_long {
             let cause = Error::from_response(status, &operation.method, response.headers(), &[]);
             hooks.on_request_end(
                 &info,
@@ -1429,7 +1735,7 @@ impl Client {
                     &info,
                     &RequestResult::failed(Some(status), duration, &error, retryable, retry_after),
                 );
-                if retryable && attempt < policy.attempts {
+                if retryable && attempt < self.policy_for(operation).attempts {
                     self.resend(backoff, &info, operation, &error, None, "body broke off")
                         .await;
                     Ok(None)
@@ -1826,6 +2132,9 @@ impl Client {
         // the document the cache holds under the request's key, and is not stored there.
         let cached = if final_url == *url { cached } else { None };
 
+        // README, "Read-your-writes tokens": a response the server marked stale is never
+        // stored, nor written back over an entry, so a later read never answers from it.
+        let stale = Freshness::of(&headers) == Freshness::Stale;
         if status == StatusCode::NOT_MODIFIED {
             return match cached {
                 Some((key, entry)) if !entry.etag.is_empty() => {
@@ -1836,6 +2145,7 @@ impl Client {
                     let (headers, refreshed) = revalidated(headers, entry);
                     let body = refreshed.body.clone();
                     if let Some(refreshed) = refreshed.changed
+                        && !stale
                         && let Some(cache) = self.cacheable(operation)
                     {
                         cache_set_if_unchanged(cache, &key, snapshot, refreshed).await;
@@ -1857,6 +2167,7 @@ impl Client {
 
         if status.is_success() {
             if let (Some((key, _)), Some(cache)) = (cached, self.cacheable(operation))
+                && !stale
                 && let Some(etag) = headers.get(ETAG).and_then(|value| value.to_str().ok())
             {
                 cache_set(
@@ -2061,6 +2372,10 @@ fn sent_identity(operation: &Operation, before: &HeaderMap, after: &HeaderMap) -
             CONTENT_LENGTH,
         ]
         .contains(name)
+            // A read's tokens say how fresh an answer must be, not whose it is: a request
+            // handed to the default executor carries its client's, and keys the entry
+            // without them.
+            && *name != FRESH_AFTER
     });
     if operation.as_given {
         let mut sent = after.clone();
@@ -2436,6 +2751,60 @@ pub(crate) fn only_if_cached(headers: &HeaderMap) -> bool {
 struct Backoff {
     attempt: u32,
     delay: Duration,
+    /// A create's probe has gone out this call (README, "Idempotency keys"): at most one.
+    probed: bool,
+}
+
+/// Reads a keyed create's 409 to tell `idempotency_in_progress` from any other conflict
+/// (README, "Idempotency keys"), and rebuilds the response around what it read. Boxed: a
+/// rare path, and inline its read would grow every call's future.
+fn in_progress(
+    response: HttpResponse<Body>,
+) -> std::pin::Pin<Box<dyn Future<Output = (HttpResponse<Body>, bool)> + Send>> {
+    Box::pin(async move {
+        let (parts, body) = response.into_parts();
+        let bytes = body.prefix(MAX_ERROR_BODY_BYTES).await.unwrap_or_default();
+        let in_progress = error_body_code(&bytes).as_deref() == Some(REFUSAL_IN_PROGRESS);
+        (
+            HttpResponse::from_parts(parts, Body::from(bytes)),
+            in_progress,
+        )
+    })
+}
+
+/// Whether the caller's headers ask for a cache-only answer.
+fn caller_only_if_cached(caller: &[(HeaderName, HeaderValue)]) -> bool {
+    caller.iter().any(|(name, value)| {
+        *name == CACHE_CONTROL
+            && value.to_str().is_ok_and(|value| {
+                value
+                    .split(',')
+                    .any(|directive| directive.trim().eq_ignore_ascii_case("only-if-cached"))
+            })
+    })
+}
+
+/// Whether a create's error is the 400 a server answers a key with on an operation that
+/// does not take one (README, "Idempotency keys").
+fn refuses_unsupported(error: &Error) -> bool {
+    error.http_status() == Some(400)
+        && error.body().and_then(error_body_code).as_deref() == Some(REFUSAL_UNSUPPORTED)
+}
+
+/// The error a create failed with, as the caller sees it (README, "Idempotency keys"): a
+/// refusal that leaves the outcome unknown is `outcome_unknown`; every other error keeps
+/// its code and gains the key it sent. A transport failure is not retryable: resent blind,
+/// to a server that does not honour keys, a create whose answer was lost happens twice.
+fn keyed_error(error: Error, key: &HeaderValue) -> Error {
+    let key = key.to_str().unwrap_or_default();
+    let code = error.body().and_then(error_body_code);
+    match error.http_status() {
+        Some(status) if refuses_outcome_unknown(status, code.as_deref()) => {
+            Error::outcome_unknown(&error, key)
+        }
+        _ if error.code() == ErrorCode::Network => error.not_retryable().with_idempotency_key(key),
+        _ => error.with_idempotency_key(key),
+    }
 }
 
 pub(crate) async fn read_body(

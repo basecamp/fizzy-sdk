@@ -34,16 +34,66 @@ func conformanceCode(_ error: FizzyError) -> String {
     }
 }
 
+/// The requests one of a case's prior calls made (`priorCalls`): held to that
+/// call's own method and path by the implicit invariants, where the case's own
+/// requests are held to the case's.
+struct PriorSpan {
+    let call: TestCase
+    let requests: Range<Int>
+}
+
+/// Assertions a Swift SDK cannot satisfy as the fixture spells them, by case
+/// name and the assertion's type and path, each with the reason. Only the named assertion is skipped; the rest of the case runs.
+///
+/// Both stem from one fixed point: `FizzyError` is a closed public enum, so
+/// it gains no case and no associated value. A lost response surfaces as
+/// `FizzyError.network`, which is retryable by case and carries no
+/// idempotency key; a caller who needs the key passes its own (README
+/// "Idempotency keys"). basecamp-sdk's Swift runner skips the same two.
+let swiftClosedErrorExclusions: [String: [(type: String, path: String, reason: String)]] = [
+    "A create's lost response is not resent while support is unknown, and its one probe carries no key": [
+        ("errorField", "retryable", "errorField retryable false: FizzyError.network is retryable by case (closed enum)"),
+    ],
+    "A lost response's error carries the key it sent": [
+        ("errorField", "idempotencyKey", "errorField idempotencyKey: FizzyError carries no key (closed enum); the caller passes its own"),
+    ],
+]
+
 /// Evaluates every assertion in the fixture against the recorded transport
 /// traffic and dispatch outcome.
 func evaluateAssertions(
     _ tc: TestCase,
     transport: ScriptedTransport,
     caughtError: FizzyError?,
+    notConfirmed: NotConfirmedError? = nil,
+    outcomeUnknown: OutcomeUnknownError? = nil,
+    priorSpans: [PriorSpan] = [],
     httpStatus: Int?,
     dispatch: DispatchResult
 ) -> TestResult {
     let captured = transport.capturedRequests
+    // A prior call's requests are held to that call's own method and path;
+    // the case's own begin where the last one ended.
+    let ownStart = priorSpans.last?.requests.upperBound ?? 0
+    func priorCall(_ index: Int) -> TestCase? {
+        priorSpans.first { $0.requests.contains(index) }?.call
+    }
+    // A request an explicit requestPath assertion pins (index default 0).
+    let pinnedPaths = Set(tc.assertions.filter { $0.type == "requestPath" }.map { $0.index ?? 0 })
+    // README "Idempotency keys": a keyed create's lost response may send one
+    // GetMyIdentity, a GET of /my/identity.json. A case that pins that hop's
+    // path with requestPath has named it; so has a POST case that scripts a
+    // lost response (a networkError mock), the one thing that earns a probe,
+    // since a create sends no other GET. A status never does, so a probe in
+    // any other case still fails the invariants. requestCount and the case's
+    // other assertions read every request either way.
+    let probesFromAPost = tc.fixtureMethod.uppercased() == "POST" && tc.operation != "GetMyIdentity"
+        && tc.responses.contains(where: \.isNetworkError)
+    func isNamedProbe(_ i: Int) -> Bool {
+        (pinnedPaths.contains(i) || (probesFromAPost && i >= ownStart))
+            && captured[i].method == "GET" && captured[i].path == "/my/identity.json"
+    }
+    let exclusions = swiftClosedErrorExclusions[tc.name] ?? []
     let requestCount = captured.count
     // An upload's storage hop (UploadsUpload's PUT to the direct_upload.url
     // its create answered) is not the fixture's API operation: the implicit
@@ -95,9 +145,21 @@ func evaluateAssertions(
     // response silently. Every hop — retries repeat the verb and link
     // followers are GETs of a GET.
     let fixtureMethod = tc.fixtureMethod.uppercased()
-    if !fixtureMethod.isEmpty {
-        for (i, request) in captured.enumerated() where request.method != fixtureMethod && !storageHops.contains(i) {
-            return .fail("Expected request \(i) to use method \(fixtureMethod), got \(request.method)")
+    for (i, request) in captured.enumerated() where !storageHops.contains(i) && !isNamedProbe(i) {
+        let method = priorCall(i)?.fixtureMethod.uppercased() ?? fixtureMethod
+        if !method.isEmpty, request.method != method {
+            return .fail("Expected request \(i) to use method \(method), got \(request.method)")
+        }
+    }
+    for span in priorSpans where !span.call.fixturePath.isEmpty {
+        let params = (span.call.pathParams ?? [:]).compactMapValues(\.wireString)
+        switch renderFixturePath(span.call.fixturePath, params) {
+        case .unsubstituted(let name):
+            return .fail("prior call path \"\(span.call.fixturePath)\" has no usable pathParams entry for \"\(name)\"")
+        case .rendered(let expected):
+            for i in span.requests where !requestPathMatches(captured[i].path, fixturePath: expected) {
+                return .fail("Expected prior call request \(i) at path \(expected), got \(captured[i].path)")
+            }
         }
     }
 
@@ -113,7 +175,8 @@ func evaluateAssertions(
         case .unsubstituted(let name):
             return .fail("fixture path \"\(tc.fixturePath)\" has no usable pathParams entry for \"\(name)\"")
         case .rendered(let expected):
-            for (i, request) in captured.enumerated() where !linkFollowers.contains(i) && !storageHops.contains(i) {
+            for (i, request) in captured.enumerated()
+            where i >= ownStart && !linkFollowers.contains(i) && !storageHops.contains(i) && !isNamedProbe(i) {
                 if !requestPathMatches(request.path, fixturePath: expected) {
                     return .fail("Expected request \(i) at path \(expected), got \(request.path)")
                 }
@@ -143,6 +206,9 @@ func evaluateAssertions(
     }
 
     for assertion in tc.assertions {
+        if exclusions.contains(where: { $0.type == assertion.type && $0.path == assertion.fieldPath }) {
+            continue
+        }
         switch assertion.type {
         case "requestCount":
             guard let expected = assertion.expected?.intValue.map(Int.init) else {
@@ -177,10 +243,23 @@ func evaluateAssertions(
             if let caughtError {
                 return .fail("Expected no error, got \(conformanceCode(caughtError)): \(caughtError.message)")
             }
+            if let notConfirmed {
+                return .fail("Expected no error, got not_confirmed: \(notConfirmed.description)")
+            }
+            if let outcomeUnknown {
+                return .fail("Expected no error, got outcome_unknown: \(outcomeUnknown.description)")
+            }
 
         case "errorCode":
             guard let expected = assertion.expected?.stringValue else {
                 return .fail("errorCode assertion missing expected value")
+            }
+            if notConfirmed != nil || outcomeUnknown != nil {
+                let actual = notConfirmed != nil ? "not_confirmed" : outcomeUnknown!.code
+                if actual != expected {
+                    return .fail("Expected error code \"\(expected)\", got \"\(actual)\"")
+                }
+                break
             }
             guard let caughtError else {
                 return .fail("Expected error code \"\(expected)\", but got no error")
@@ -192,6 +271,13 @@ func evaluateAssertions(
 
         case "errorField":
             let fieldPath = assertion.fieldPath
+            if notConfirmed != nil || outcomeUnknown != nil {
+                if let failure = separateErrorFieldFailure(
+                    fieldPath, assertion.expected, notConfirmed: notConfirmed, outcomeUnknown: outcomeUnknown) {
+                    return .fail(failure)
+                }
+                break
+            }
             guard let caughtError else {
                 return .fail("Expected error field \(fieldPath), but got no error")
             }
@@ -220,6 +306,9 @@ func evaluateAssertions(
                 if caughtError.requestId != expected {
                     return .fail("Expected error.requestId = \"\(expected)\", got \(caughtError.requestId.map { "\"\($0)\"" } ?? "nil")")
                 }
+            case "idempotencyKey":
+                // FizzyError is closed and carries no key: always absent.
+                return .fail("Expected error.idempotencyKey = \(expectedJSON), but FizzyError carries no idempotency key")
             case "message":
                 // The error's own message, exactly: errorMessage only checks containment.
                 guard let expected = expectedJSON.stringValue else {
@@ -236,11 +325,11 @@ func evaluateAssertions(
             guard let expected = assertion.expected?.stringValue else {
                 return .fail("errorMessage assertion missing expected value")
             }
-            guard let caughtError else {
+            guard let actual = caughtError?.message ?? notConfirmed?.description ?? outcomeUnknown?.message else {
                 return .fail("Expected error message containing \"\(expected)\", but got no error")
             }
-            if !caughtError.message.contains(expected) {
-                return .fail("Expected error message containing \"\(expected)\", got \"\(caughtError.message)\"")
+            if !actual.contains(expected) {
+                return .fail("Expected error message containing \"\(expected)\", got \"\(actual)\"")
             }
 
         case "requestMethod":
@@ -306,6 +395,14 @@ func evaluateAssertions(
             }
             if !matches {
                 return .fail("Expected header \(headerName)=\"\(expected)\" on the request, got \(actual.map { "\"\($0)\"" } ?? "nil")")
+            }
+
+        case "requestHeaderSame":
+            if let failure = requestHeaderSameFailure(
+                name: assertion.fieldPath, values: captured.map { $0.header(assertion.fieldPath) },
+                index: assertion.index ?? 0, otherIndex: assertion.otherIndex,
+                expected: assertion.expected?.boolValue) {
+                return .fail(failure)
             }
 
         case "headerAbsent":
@@ -549,4 +646,38 @@ private func compareResponseValue(_ label: String, _ expected: JSON, _ actual: J
 enum Picked {
     case found(CapturedRequest)
     case missing(String)
+}
+
+/// `errorField` against the two error types Swift keeps apart from the closed
+/// `FizzyError`: a read the server did not confirm, and a keyed create's
+/// refusal whose outcome is unknown. Nil when the field holds.
+func separateErrorFieldFailure(
+    _ fieldPath: String, _ expected: JSON?, notConfirmed: NotConfirmedError?, outcomeUnknown: OutcomeUnknownError?
+) -> String? {
+    guard let expected else { return "errorField assertion missing expected value" }
+    let actual: JSON?
+    switch fieldPath {
+    case "httpStatus":
+        actual = (notConfirmed?.httpStatus ?? outcomeUnknown?.httpStatus).map { .int(Int64($0)) }
+    case "retryable":
+        actual = .bool(notConfirmed?.isRetryable ?? outcomeUnknown?.isRetryable ?? true)
+    case "idempotencyKey":
+        actual = outcomeUnknown.map { .string($0.idempotencyKey) }
+    case "requestId":
+        actual = outcomeUnknown?.requestId.map(JSON.string)
+    case "message":
+        actual = (outcomeUnknown?.message ?? notConfirmed?.description).map(JSON.string)
+    case "freshness":
+        actual = notConfirmed.map { .string($0.freshness.rawValue) }
+    default:
+        return "Unknown error field: \(fieldPath)"
+    }
+    guard let actual else { return "Expected error.\(fieldPath) = \(expected), but the error has none" }
+    let same: Bool = switch (expected, actual) {
+    case (.int(let a), .int(let b)): a == b
+    case (.bool(let a), .bool(let b)): a == b
+    case (.string(let a), .string(let b)): a == b
+    default: false
+    }
+    return same ? nil : "Expected error.\(fieldPath) = \(expected), got \(actual)"
 }

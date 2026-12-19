@@ -9,6 +9,9 @@ import {
   createFizzyClient,
   CookieAuth,
   FizzyError,
+  FRESHNESS_MODE,
+  NotConfirmedError,
+  OutcomeUnknownError,
   requestOptionsFor,
   type FizzyClient,
   type Board,
@@ -29,6 +32,8 @@ interface MockResponse {
   body?: unknown;
   /** Milliseconds the mock holds its answer (see mockDelay). */
   delay?: number;
+  /** The request is logged, then its connection fails: no response reaches the SDK. */
+  networkError?: boolean;
 }
 
 interface Assertion {
@@ -41,7 +46,31 @@ interface Assertion {
   index?: number;
   /** requestBodyField: the field's JSON value must equal this, when present. */
   value?: unknown;
+  /** requestHeaderSame: the second request compared with the one at `index`. */
+  otherIndex?: number;
 }
+
+interface CaseRequestOptions {
+  headers?: Record<string, string>;
+  probe?: string;
+  cachePolicy?: CachePolicy;
+  /** The freshness mode (basecamp-sdk SPEC §13), under the SDK's FRESHNESS_MODE key. */
+  freshness?: string;
+}
+
+/** A call made before the case's own, on the same client (basecamp-sdk SPEC §19). */
+interface PriorCall {
+  operation: string;
+  method?: string;
+  path?: string;
+  pathParams?: Record<string, unknown>;
+  queryParams?: Record<string, string | string[]>;
+  requestBody?: Record<string, unknown>;
+  requestOptions?: CaseRequestOptions;
+}
+
+/** What a dispatch fails with: a FizzyError, or a require-mode read's NotConfirmedError. */
+type CaseError = FizzyError | NotConfirmedError;
 
 interface TestCase {
   name: string;
@@ -61,6 +90,8 @@ interface TestCase {
     developmentHttpHosts?: string[];
     /** The storage hop's stall bound, in ms: see the UploadsUpload arm of dispatch. */
     storageStallTimeoutMs?: number;
+    /** The SDK's own response store: `enableCache` here. */
+    cacheEnabled?: boolean;
   };
   mockResponses: MockResponse[];
   assertions: Assertion[];
@@ -76,13 +107,16 @@ interface TestCase {
   /**
    * Per-call request options for this case's call: headers become caller
    * headers, probe travels as an opaque value under the runner's PROBE key,
-   * and cachePolicy under the SDK's own CACHE_POLICY key.
+   * cachePolicy under the SDK's own CACHE_POLICY key, and freshness under
+   * its FRESHNESS_MODE key.
    */
-  requestOptions?: {
-    headers?: Record<string, string>;
-    probe?: string;
-    cachePolicy?: CachePolicy;
-  };
+  requestOptions?: CaseRequestOptions;
+  /**
+   * Calls made first, in order, on the same client, each answered from the
+   * front of mockResponses. Not asserted; one that fails fails the case as a
+   * fixture error.
+   */
+  priorCalls?: PriorCall[];
 }
 
 // ---------------------------------------------------------------------------
@@ -112,11 +146,39 @@ function requestOptionsOf(tc: TestCase): RequestOptions | undefined {
   const values = {
     ...(ro.probe !== undefined ? { [PROBE]: ro.probe } : {}),
     ...(ro.cachePolicy !== undefined ? { [CACHE_POLICY]: ro.cachePolicy } : {}),
+    ...(ro.freshness !== undefined ? { [FRESHNESS_MODE]: ro.freshness } : {}),
   };
   return {
     ...(ro.headers ? { headers: ro.headers } : {}),
     ...(Reflect.ownKeys(values).length > 0 ? { values } : {}),
   };
+}
+
+/**
+ * A prior call as a case of its own, so it dispatches through the same arms
+ * and its request options are held to the same forwarding check. It keeps the
+ * case's client configuration, and nothing it carries is asserted.
+ */
+function priorCase(tc: TestCase, prior: PriorCall, position: number): TestCase {
+  // Every field the prior call carries, as given (the schema's set is the
+  // case's own operation fields), so none can be dropped on the way.
+  return {
+    ...prior,
+    name: `${tc.name} (prior call ${position + 1}, ${prior.operation})`,
+    method: prior.method ?? "",
+    path: prior.path ?? "",
+    ...(tc.configOverrides !== undefined ? { configOverrides: tc.configOverrides } : {}),
+    mockResponses: [],
+    assertions: [],
+  };
+}
+
+/**
+ * The case's test timeout: the runner's default, plus every mock delay it
+ * holds the SDK for (read_your_writes' expiry case waits out the 15 s TTL).
+ */
+function caseTimeoutMs(tc: TestCase): number {
+  return 30_000 + tc.mockResponses.reduce((total, mock) => total + (mock.delay ?? 0), 0);
 }
 
 async function probeTransport(request: Request): Promise<Response> {
@@ -232,7 +294,10 @@ function errorRenderings(error: unknown): string {
 // does, and that a cache-only 504 is not retried.
 // uploads.json pins that the storage PUT is resent on 503 under the client's
 // retry settings, so the client must have them on.
-const RETRY_ENABLED_FILES = new Set(["retry.json", "idempotency.json", "error-mapping.json", "status-codes.json", "request_options.json", "executor.json", "cache_policy.json", "uploads.json"]);
+// idempotency_key.json pins that a create on an honoured origin is retried, one
+// on an origin not known to honour keys is attempted once, and when the probe
+// goes out, which only means something with retry on.
+const RETRY_ENABLED_FILES = new Set(["retry.json", "idempotency.json", "error-mapping.json", "status-codes.json", "request_options.json", "executor.json", "cache_policy.json", "uploads.json", "idempotency_key.json"]);
 
 /**
  * A case carrying configOverrides.maxRetries decides for itself and wins over
@@ -349,7 +414,7 @@ function pageMeta(page: Page<unknown>): Record<string, unknown> {
 async function dispatch(
   client: FizzyClient,
   tc: TestCase,
-): Promise<{ data?: unknown; response?: Response; error?: FizzyError }> {
+): Promise<{ data?: unknown; response?: Response; error?: CaseError }> {
   const p = tc.pathParams ?? {};
   const body = tc.requestBody ?? {};
 
@@ -460,7 +525,7 @@ async function dispatch(
           image: body.image,
           createdAt: body.created_at,
           lastActiveAt: body.last_active_at,
-        });
+        }, requestOptionsOf(tc));
         break;
       case "GetCard":
         data = await (client as any).cards.get(p.cardNumber as number);
@@ -490,7 +555,7 @@ async function dispatch(
         data = await (client as any).cards.unpin(p.cardNumber as number);
         break;
       case "CloseCard":
-        data = await (client as any).cards.close(p.cardNumber as number);
+        data = await (client as any).cards.close(p.cardNumber as number, requestOptionsOf(tc));
         break;
       case "ReopenCard":
         data = await (client as any).cards.reopen(p.cardNumber as number);
@@ -836,7 +901,9 @@ async function dispatch(
 
     return { data };
   } catch (err) {
-    if (err instanceof FizzyError) {
+    // A require-mode read that was not confirmed fresh fails with
+    // NotConfirmedError, which is not a FizzyError (basecamp-sdk SPEC §13).
+    if (err instanceof FizzyError || err instanceof NotConfirmedError) {
       return { error: err };
     }
     throw err;
@@ -955,6 +1022,7 @@ for (const file of testFiles) {
             into.bodies.push(null);
           }
 
+          if (mock?.networkError) return HttpResponse.error();
           if (mock) {
             if (mock.delay !== undefined && mock.delay > 0) {
               await mockDelay(mock.delay, request.signal);
@@ -1036,10 +1104,28 @@ for (const file of testFiles) {
           // URL's origin, so a listed host that does not resolve (a nip.io
           // LAN name) still reaches the mock.
           developmentHttpHosts: configOverrides.developmentHttpHosts,
-          // The probe transport only where a case carries request options;
-          // every other case keeps the default transport.
-          ...(tc.requestOptions ? { fetch: probeTransport } : {}),
+          ...(configOverrides.cacheEnabled ? { enableCache: true } : {}),
+          // The probe transport only where a case (or a prior call) carries
+          // request options; every other case keeps the default transport.
+          ...(tc.requestOptions || tc.priorCalls?.some((prior) => prior.requestOptions) ? { fetch: probeTransport } : {}),
         });
+
+        // Prior calls on the same client, in order. One that fails, or drops
+        // the request options it carries, is a fixture error.
+        for (const [position, prior] of (tc.priorCalls ?? []).entries()) {
+          const sub = priorCase(tc, prior, position);
+          const before = log.count;
+          const outcome = await dispatch(client, sub);
+          if (sub.requestOptions !== undefined && !forwardedOptions.has(sub)) {
+            throw new Error(`${sub.name}: the ${prior.operation} arm of dispatch does not forward its requestOptions`);
+          }
+          if (outcome.error) {
+            throw new Error(`Fixture error: ${sub.name} failed: ${outcome.error.name}: ${outcome.error.message}`);
+          }
+          if (prior.method && log.methods[before] !== prior.method.toUpperCase()) {
+            throw new Error(`Fixture error: ${sub.name} expected method ${prior.method.toUpperCase()}, got ${log.methods[before]}`);
+          }
+        }
 
         // Dispatch operation
         const { data, error } = await dispatch(client, tc);
@@ -1053,7 +1139,7 @@ for (const file of testFiles) {
         for (const assertion of tc.assertions) {
           checkAssertion(assertion, log, foreignLog, data, error, tc);
         }
-      });
+      }, caseTimeoutMs(tc));
     }
   });
 }
@@ -1067,7 +1153,7 @@ function checkAssertion(
   log: RequestLog,
   foreignLog: RequestLog,
   data: unknown,
-  error: FizzyError | undefined,
+  error: CaseError | undefined,
   tc: TestCase | undefined,
 ): void {
   switch (assertion.type) {
@@ -1115,13 +1201,22 @@ function checkAssertion(
     }
 
     case "noError":
-      expect(error, `noError: expected no error but got ${error?.code}: ${error?.message}`).toBeUndefined();
+      expect(error, `noError: expected no error but got ${error instanceof FizzyError ? error.code : error?.name}: ${error?.message}`).toBeUndefined();
       break;
 
-    case "errorCode":
+    case "errorCode": {
       expect(error, `errorCode: expected error with code '${assertion.expected}' but no error was thrown`).toBeDefined();
-      expect(error!.code, `errorCode`).toBe(assertion.expected);
+      // Two codes are classes, not ErrorCode members (the union is closed):
+      // outcome_unknown is an OutcomeUnknownError, whose code stays
+      // api_error, and not_confirmed a NotConfirmedError, not a FizzyError.
+      const code = error instanceof OutcomeUnknownError
+        ? "outcome_unknown"
+        : error instanceof NotConfirmedError
+          ? "not_confirmed"
+          : error!.code;
+      expect(code, `errorCode`).toBe(assertion.expected);
       break;
+    }
 
     case "errorField": {
       expect(error, `errorField: expected error`).toBeDefined();
@@ -1230,7 +1325,7 @@ function checkAssertion(
         // The whole result. Expected null: the SDK returned no value, which
         // in TypeScript is undefined, and not because the call failed.
         if (assertion.expected === null) {
-          expect(error, `responseBody: expected no value, but the call failed: ${error?.code}: ${error?.message}`).toBeUndefined();
+          expect(error, `responseBody: expected no value, but the call failed: ${error instanceof FizzyError ? error.code : error?.name}: ${error?.message}`).toBeUndefined();
           expect(data, `responseBody: expected no value, got ${JSON.stringify(data)}`).toBeUndefined();
         } else {
           expect(data, `responseBody: expected data`).toBeDefined();
@@ -1264,6 +1359,29 @@ function checkAssertion(
       expect(log.headers.length, `headerInjected: no request at index ${index} (${log.headers.length} recorded)`).toBeGreaterThan(index);
       const actual = log.headers[index]![headerName.toLowerCase()];
       expect(actual, `headerInjected: expected ${headerName}="${expected}" on request ${index}`).toBe(expected);
+      break;
+    }
+
+    case "requestHeaderSame": {
+      // The header must be on both requests exactly once, and `expected` (a
+      // boolean) says whether the two values are equal. fetch's Headers joins
+      // a repeated header into one value with ", ", so a value holding a
+      // comma is refused as a repeat: the minted values this pins hold none.
+      const headerName = (assertion.path ?? "").toLowerCase();
+      const index = assertion.index ?? 0;
+      const other = assertion.otherIndex;
+      if (other === undefined || typeof assertion.expected !== "boolean" || headerName === "") {
+        throw new Error(`Fixture error: requestHeaderSame needs a path, an otherIndex and a boolean expected`);
+      }
+      expect(log.headers.length, `requestHeaderSame: requests ${index} and ${other}, ${log.headers.length} recorded`).toBeGreaterThan(Math.max(index, other));
+      const a = log.headers[index]![headerName];
+      const b = log.headers[other]![headerName];
+      expect(a, `requestHeaderSame: no ${headerName} on request ${index}`).toBeDefined();
+      expect(b, `requestHeaderSame: no ${headerName} on request ${other}`).toBeDefined();
+      for (const [i, value] of [[index, a], [other, b]] as const) {
+        expect(value!.includes(","), `requestHeaderSame: ${headerName} on request ${i} is repeated (${JSON.stringify(value)})`).toBe(false);
+      }
+      expect(a === b, `requestHeaderSame: ${headerName} on requests ${index} and ${other} were ${JSON.stringify(a)} and ${JSON.stringify(b)}, expected ${assertion.expected ? "the same" : "different"}`).toBe(assertion.expected);
       break;
     }
 

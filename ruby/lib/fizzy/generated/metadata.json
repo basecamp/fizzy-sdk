@@ -1,7 +1,7 @@
 {
   "$schema": "https://fizzy.do/schemas/sdk-metadata.json",
   "version": "1.0.0",
-  "generated": "2026-12-12T07:10:36Z",
+  "generated": "2026-12-19T03:36:17Z",
   "operations": {
     "ListAccessTokens": {
       "retry": {
@@ -17,10 +17,13 @@
     },
     "CreateAccessToken": {
       "retry": {
-        "maxAttempts": 1,
-        "baseDelayMs": null,
-        "backoff": null,
-        "retryOn": null
+        "maxAttempts": 3,
+        "baseDelayMs": 1000,
+        "backoff": "exponential",
+        "retryOn": [
+          429,
+          503
+        ]
       }
     },
     "DeleteAccessToken": {
@@ -107,10 +110,13 @@
     },
     "CreateAccountExport": {
       "retry": {
-        "maxAttempts": 1,
-        "baseDelayMs": null,
-        "backoff": null,
-        "retryOn": null
+        "maxAttempts": 3,
+        "baseDelayMs": 1000,
+        "backoff": "exponential",
+        "retryOn": [
+          429,
+          503
+        ]
       }
     },
     "GetAccountExport": {
@@ -221,10 +227,13 @@
     },
     "CreateBoard": {
       "retry": {
-        "maxAttempts": 1,
-        "baseDelayMs": null,
-        "backoff": null,
-        "retryOn": null
+        "maxAttempts": 3,
+        "baseDelayMs": 1000,
+        "backoff": "exponential",
+        "retryOn": [
+          429,
+          503
+        ]
       }
     },
     "GetBoard": {
@@ -295,10 +304,13 @@
     },
     "CreateColumn": {
       "retry": {
-        "maxAttempts": 1,
-        "baseDelayMs": null,
-        "backoff": null,
-        "retryOn": null
+        "maxAttempts": 3,
+        "baseDelayMs": 1000,
+        "backoff": "exponential",
+        "retryOn": [
+          429,
+          503
+        ]
       }
     },
     "ListClosedCards": {
@@ -485,10 +497,13 @@
     },
     "CreateWebhook": {
       "retry": {
-        "maxAttempts": 1,
-        "baseDelayMs": null,
-        "backoff": null,
-        "retryOn": null
+        "maxAttempts": 3,
+        "baseDelayMs": 1000,
+        "backoff": "exponential",
+        "retryOn": [
+          429,
+          503
+        ]
       }
     },
     "GetWebhook": {
@@ -582,10 +597,13 @@
     },
     "CreateCard": {
       "retry": {
-        "maxAttempts": 1,
-        "baseDelayMs": null,
-        "backoff": null,
-        "retryOn": null
+        "maxAttempts": 3,
+        "baseDelayMs": 1000,
+        "backoff": "exponential",
+        "retryOn": [
+          429,
+          503
+        ]
       }
     },
     "GetCard": {
@@ -632,10 +650,13 @@
     },
     "AssignCard": {
       "retry": {
-        "maxAttempts": 1,
-        "baseDelayMs": null,
-        "backoff": null,
-        "retryOn": null
+        "maxAttempts": 3,
+        "baseDelayMs": 1000,
+        "backoff": "exponential",
+        "retryOn": [
+          429,
+          503
+        ]
       }
     },
     "MoveCard": {
@@ -701,10 +722,13 @@
     },
     "CreateComment": {
       "retry": {
-        "maxAttempts": 1,
-        "baseDelayMs": null,
-        "backoff": null,
-        "retryOn": null
+        "maxAttempts": 3,
+        "baseDelayMs": 1000,
+        "backoff": "exponential",
+        "retryOn": [
+          429,
+          503
+        ]
       }
     },
     "GetComment": {
@@ -763,10 +787,13 @@
     },
     "CreateCommentReaction": {
       "retry": {
-        "maxAttempts": 1,
-        "baseDelayMs": null,
-        "backoff": null,
-        "retryOn": null
+        "maxAttempts": 3,
+        "baseDelayMs": 1000,
+        "backoff": "exponential",
+        "retryOn": [
+          429,
+          503
+        ]
       }
     },
     "DeleteCommentReaction": {
@@ -831,10 +858,13 @@
     },
     "PostponeCard": {
       "retry": {
-        "maxAttempts": 1,
-        "baseDelayMs": null,
-        "backoff": null,
-        "retryOn": null
+        "maxAttempts": 3,
+        "baseDelayMs": 1000,
+        "backoff": "exponential",
+        "retryOn": [
+          429,
+          503
+        ]
       }
     },
     "PinCard": {
@@ -862,10 +892,13 @@
     },
     "PublishCard": {
       "retry": {
-        "maxAttempts": 1,
-        "baseDelayMs": null,
-        "backoff": null,
-        "retryOn": null
+        "maxAttempts": 3,
+        "baseDelayMs": 1000,
+        "backoff": "exponential",
+        "retryOn": [
+          429,
+          503
+        ]
       }
     },
     "ListCardReactions": {
@@ -882,10 +915,13 @@
     },
     "CreateCardReaction": {
       "retry": {
-        "maxAttempts": 1,
-        "baseDelayMs": null,
-        "backoff": null,
-        "retryOn": null
+        "maxAttempts": 3,
+        "baseDelayMs": 1000,
+        "backoff": "exponential",
+        "retryOn": [
+          429,
+          503
+        ]
       }
     },
     "DeleteCardReaction": {
@@ -935,10 +971,13 @@
     },
     "SelfAssignCard": {
       "retry": {
-        "maxAttempts": 1,
-        "baseDelayMs": null,
-        "backoff": null,
-        "retryOn": null
+        "maxAttempts": 3,
+        "baseDelayMs": 1000,
+        "backoff": "exponential",
+        "retryOn": [
+          429,
+          503
+        ]
       }
     },
     "ListSteps": {
@@ -955,10 +994,13 @@
     },
     "CreateStep": {
       "retry": {
-        "maxAttempts": 1,
-        "baseDelayMs": null,
-        "backoff": null,
-        "retryOn": null
+        "maxAttempts": 3,
+        "baseDelayMs": 1000,
+        "backoff": "exponential",
+        "retryOn": [
+          429,
+          503
+        ]
       }
     },
     "GetStep": {
@@ -1005,18 +1047,24 @@
     },
     "TagCard": {
       "retry": {
-        "maxAttempts": 1,
-        "baseDelayMs": null,
-        "backoff": null,
-        "retryOn": null
+        "maxAttempts": 3,
+        "baseDelayMs": 1000,
+        "backoff": "exponential",
+        "retryOn": [
+          429,
+          503
+        ]
       }
     },
     "TriageCard": {
       "retry": {
-        "maxAttempts": 1,
-        "baseDelayMs": null,
-        "backoff": null,
-        "retryOn": null
+        "maxAttempts": 3,
+        "baseDelayMs": 1000,
+        "backoff": "exponential",
+        "retryOn": [
+          429,
+          503
+        ]
       }
     },
     "UnTriageCard": {
@@ -1059,26 +1107,35 @@
     },
     "MoveColumnLeft": {
       "retry": {
-        "maxAttempts": 1,
-        "baseDelayMs": null,
-        "backoff": null,
-        "retryOn": null
+        "maxAttempts": 3,
+        "baseDelayMs": 1000,
+        "backoff": "exponential",
+        "retryOn": [
+          429,
+          503
+        ]
       }
     },
     "MoveColumnRight": {
       "retry": {
-        "maxAttempts": 1,
-        "baseDelayMs": null,
-        "backoff": null,
-        "retryOn": null
+        "maxAttempts": 3,
+        "baseDelayMs": 1000,
+        "backoff": "exponential",
+        "retryOn": [
+          429,
+          503
+        ]
       }
     },
     "RegisterDevice": {
       "retry": {
-        "maxAttempts": 1,
-        "baseDelayMs": null,
-        "backoff": null,
-        "retryOn": null
+        "maxAttempts": 3,
+        "baseDelayMs": 1000,
+        "backoff": "exponential",
+        "retryOn": [
+          429,
+          503
+        ]
       }
     },
     "UnregisterDevice": {
@@ -1141,10 +1198,13 @@
     },
     "BulkReadNotifications": {
       "retry": {
-        "maxAttempts": 1,
-        "baseDelayMs": null,
-        "backoff": null,
-        "retryOn": null
+        "maxAttempts": 3,
+        "baseDelayMs": 1000,
+        "backoff": "exponential",
+        "retryOn": [
+          429,
+          503
+        ]
       }
     },
     "GetNotificationSettings": {
@@ -1218,10 +1278,13 @@
     },
     "CreateDirectUpload": {
       "retry": {
-        "maxAttempts": 1,
-        "baseDelayMs": null,
-        "backoff": null,
-        "retryOn": null
+        "maxAttempts": 3,
+        "baseDelayMs": 1000,
+        "backoff": "exponential",
+        "retryOn": [
+          429,
+          503
+        ]
       }
     },
     "SearchCards": {
@@ -1331,10 +1394,13 @@
     },
     "CreateUserDataExport": {
       "retry": {
-        "maxAttempts": 1,
-        "baseDelayMs": null,
-        "backoff": null,
-        "retryOn": null
+        "maxAttempts": 3,
+        "baseDelayMs": 1000,
+        "backoff": "exponential",
+        "retryOn": [
+          429,
+          503
+        ]
       }
     },
     "GetUserDataExport": {
@@ -1351,26 +1417,35 @@
     },
     "RequestEmailAddressChange": {
       "retry": {
-        "maxAttempts": 1,
-        "baseDelayMs": null,
-        "backoff": null,
-        "retryOn": null
+        "maxAttempts": 3,
+        "baseDelayMs": 1000,
+        "backoff": "exponential",
+        "retryOn": [
+          429,
+          503
+        ]
       }
     },
     "ConfirmEmailAddressChange": {
       "retry": {
-        "maxAttempts": 1,
-        "baseDelayMs": null,
-        "backoff": null,
-        "retryOn": null
+        "maxAttempts": 3,
+        "baseDelayMs": 1000,
+        "backoff": "exponential",
+        "retryOn": [
+          429,
+          503
+        ]
       }
     },
     "CreatePushSubscription": {
       "retry": {
-        "maxAttempts": 1,
-        "baseDelayMs": null,
-        "backoff": null,
-        "retryOn": null
+        "maxAttempts": 3,
+        "baseDelayMs": 1000,
+        "backoff": "exponential",
+        "retryOn": [
+          429,
+          503
+        ]
       }
     },
     "DeletePushSubscription": {

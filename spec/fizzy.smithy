@@ -952,7 +952,24 @@ list AccessTokenList { member: AccessToken }
 // Reusable retry annotations:
 //   @readRetry    — GET/HEAD: 3 attempts, 1s base, exponential, on 429/503
 //   @idempotentRetry — DELETE/PATCH/state-toggles: same as read
-//   @noRetry      — POST creates, session ops: 1 attempt (no retry)
+//   @keyedRetry   — POST creates and other non-idempotent POSTs: 3 attempts,
+//                   1s base, exponential, on 429/503
+//   @noRetry      — session ops (CreateSession, RedeemMagicLink,
+//                   CompleteSignup, CompleteJoin) and non-idempotent DELETEs:
+//                   1 attempt (no retry)
+//
+// A create's block is inert until its origin honours Idempotency-Key. Every
+// SDK sends a POST that is not idempotent once, whatever its block says (§7
+// Gate 2 of basecamp-sdk's SPEC.md). Every such POST carries an
+// Idempotency-Key, and once a response from the API origin says
+// Idempotency-Key-Honored: ?1, the SDK resends it under this block, with the
+// same key on every attempt, so the server replays the first answer rather
+// than running the create twice (README "Idempotency keys"). Until then the
+// block changes nothing. Creates used to declare @noRetry, which would have
+// kept them from ever retrying, even with keys honoured. retryOn leaves out
+// the 500 that the read blocks retry: a 500 on a keyed create is an answer.
+// The session ops keep @noRetry: they sign in before there is a session, and
+// no probe could tell their origin's support.
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Identity
@@ -1017,7 +1034,7 @@ structure ListAccessTokensOutput {
 
 @http(method: "POST", uri: "/my/access_tokens.json")
 @tags(["AccessTokens"])
-@fizzyRetry(maxAttempts: 1)
+@fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 503])
 @fizzyDestructive(false)
 @fizzyOpenWorld(false)
 @fizzyUntrustedContent(false)
@@ -1183,7 +1200,7 @@ structure UpdateAccountEntropyOutput {
 
 @http(method: "POST", uri: "/{accountId}/account/exports.json")
 @tags(["Account"])
-@fizzyRetry(maxAttempts: 1)
+@fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 503])
 @fizzyDestructive(false)
 @fizzyOpenWorld(false)
 @fizzyUntrustedContent(false)
@@ -1261,7 +1278,7 @@ structure ListBoardsOutput {
 
 @http(method: "POST", uri: "/{accountId}/boards.json")
 @tags(["Boards"])
-@fizzyRetry(maxAttempts: 1)
+@fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 503])
 @fizzyDestructive(false)
 @fizzyOpenWorld(false)
 @fizzyUntrustedContent(false)
@@ -1631,7 +1648,7 @@ structure ListColumnCardsOutput {
 
 @http(method: "POST", uri: "/{accountId}/boards/{boardId}/columns.json")
 @tags(["Columns"])
-@fizzyRetry(maxAttempts: 1)
+@fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 503])
 @fizzyDestructive(false)
 @fizzyOpenWorld(false)
 @fizzyUntrustedContent(false)
@@ -1761,7 +1778,7 @@ structure DeleteColumnInput {
 /// Swaps the column with its left neighbor. Each call moves it again, so it is not idempotent; at the leftmost edge there is no neighbor and the call succeeds without changing anything.
 @http(method: "POST", uri: "/{accountId}/columns/{columnId}/left_position.json")
 @tags(["Columns"])
-@fizzyRetry(maxAttempts: 1)
+@fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 503])
 @fizzyDestructive(false)
 @fizzyOpenWorld(false)
 @fizzyUntrustedContent(false)
@@ -1773,7 +1790,7 @@ operation MoveColumnLeft {
 /// Swaps the column with its right neighbor. Each call moves it again, so it is not idempotent; at the rightmost edge there is no neighbor and the call succeeds without changing anything.
 @http(method: "POST", uri: "/{accountId}/columns/{columnId}/right_position.json")
 @tags(["Columns"])
-@fizzyRetry(maxAttempts: 1)
+@fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 503])
 @fizzyDestructive(false)
 @fizzyOpenWorld(false)
 @fizzyUntrustedContent(false)
@@ -1865,7 +1882,7 @@ structure ListCardsOutput {
 
 @http(method: "POST", uri: "/{accountId}/cards.json")
 @tags(["Cards"])
-@fizzyRetry(maxAttempts: 1)
+@fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 503])
 @fizzyDestructive(false)
 @fizzyOpenWorld(false)
 @fizzyUntrustedContent(true)
@@ -2026,7 +2043,7 @@ operation ReopenCard {
 /// Moves the card to Not Now. Each call records an event, which notifies webhooks and adds a system comment to the card, even when the card's state doesn't change, so it is not safe to retry.
 @http(method: "POST", uri: "/{accountId}/cards/{cardNumber}/not_now.json")
 @tags(["Cards"])
-@fizzyRetry(maxAttempts: 1)
+@fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 503])
 @fizzyDestructive(false)
 @fizzyOpenWorld(false)
 @fizzyUntrustedContent(false)
@@ -2038,7 +2055,7 @@ operation PostponeCard {
 /// Triages the card into a column of its board. Each call records an event, which notifies webhooks and adds a system comment to the card, even when the card's state doesn't change, so it is not safe to retry.
 @http(method: "POST", uri: "/{accountId}/cards/{cardNumber}/triage.json")
 @tags(["Cards"])
-@fizzyRetry(maxAttempts: 1)
+@fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 503])
 @fizzyDestructive(false)
 @fizzyOpenWorld(false)
 @fizzyUntrustedContent(false)
@@ -2102,7 +2119,7 @@ operation UngoldCard {
 /// Assigns the user to the card, or unassigns them if they are already assigned. This is a toggle: calling it again undoes it, and both outcomes return 204, so a retry or a repeat reverses the first call. Check the card first when the outcome matters.
 @http(method: "POST", uri: "/{accountId}/cards/{cardNumber}/assignments.json")
 @tags(["Cards"])
-@fizzyRetry(maxAttempts: 1)
+@fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 503])
 @fizzyDestructive(false)
 @fizzyOpenWorld(false)
 @fizzyUntrustedContent(false)
@@ -2127,7 +2144,7 @@ structure AssignCardInput {
 /// Assigns the caller to the card, or unassigns them if they are already assigned. This is a toggle: calling it again undoes it, and both outcomes return 204, so a retry or a repeat reverses the first call. Check the card first when the outcome matters.
 @http(method: "POST", uri: "/{accountId}/cards/{cardNumber}/self_assignment.json")
 @tags(["Cards"])
-@fizzyRetry(maxAttempts: 1)
+@fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 503])
 @fizzyDestructive(false)
 @fizzyOpenWorld(false)
 @fizzyUntrustedContent(false)
@@ -2139,7 +2156,7 @@ operation SelfAssignCard {
 /// Tags the card, or untags it if it already has the tag. The tag is created when the account has none with that title. This is a toggle: calling it again undoes it, and both outcomes return 204, so a retry or a repeat reverses the first call. Check the card first when the outcome matters.
 @http(method: "POST", uri: "/{accountId}/cards/{cardNumber}/taggings.json")
 @tags(["Cards"])
-@fizzyRetry(maxAttempts: 1)
+@fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 503])
 @fizzyDestructive(false)
 @fizzyOpenWorld(false)
 @fizzyUntrustedContent(false)
@@ -2286,7 +2303,7 @@ operation MarkCardUnread {
 
 @http(method: "POST", uri: "/{accountId}/cards/{cardNumber}/publish.json")
 @tags(["Cards"])
-@fizzyRetry(maxAttempts: 1)
+@fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 503])
 @fizzyDestructive(false)
 @fizzyOpenWorld(false)
 @fizzyUntrustedContent(false)
@@ -2339,7 +2356,7 @@ structure ListCommentsOutput {
 
 @http(method: "POST", uri: "/{accountId}/cards/{cardNumber}/comments.json")
 @tags(["Comments"])
-@fizzyRetry(maxAttempts: 1)
+@fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 503])
 @fizzyDestructive(false)
 @fizzyOpenWorld(false)
 @fizzyUntrustedContent(true)
@@ -2484,7 +2501,7 @@ structure ListStepsOutput {
 
 @http(method: "POST", uri: "/{accountId}/cards/{cardNumber}/steps.json")
 @tags(["Steps"])
-@fizzyRetry(maxAttempts: 1)
+@fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 503])
 @fizzyDestructive(false)
 @fizzyOpenWorld(false)
 @fizzyUntrustedContent(false)
@@ -2633,7 +2650,7 @@ structure ListCardReactionsOutput {
 
 @http(method: "POST", uri: "/{accountId}/cards/{cardNumber}/reactions.json")
 @tags(["Reactions"])
-@fizzyRetry(maxAttempts: 1)
+@fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 503])
 @fizzyDestructive(false)
 @fizzyOpenWorld(false)
 @fizzyUntrustedContent(false)
@@ -2722,7 +2739,7 @@ structure ListCommentReactionsOutput {
 
 @http(method: "POST", uri: "/{accountId}/cards/{cardNumber}/comments/{commentId}/reactions.json")
 @tags(["Reactions"])
-@fizzyRetry(maxAttempts: 1)
+@fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 503])
 @fizzyDestructive(false)
 @fizzyOpenWorld(false)
 @fizzyUntrustedContent(false)
@@ -2861,7 +2878,7 @@ structure UnreadNotificationInput {
 /// Marks every unread notification of the caller read. It takes no selection.
 @http(method: "POST", uri: "/{accountId}/notifications/bulk_reading.json")
 @tags(["Notifications"])
-@fizzyRetry(maxAttempts: 1)
+@fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 503])
 @fizzyDestructive(false)
 @fizzyOpenWorld(false)
 @fizzyUntrustedContent(false)
@@ -3146,7 +3163,7 @@ operation DeactivateUser {
 
 @http(method: "POST", uri: "/{accountId}/users/{userId}/email_addresses.json")
 @tags(["Users"])
-@fizzyRetry(maxAttempts: 1)
+@fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 503])
 @fizzyDestructive(false)
 @fizzyOpenWorld(true)
 @fizzyUntrustedContent(false)
@@ -3171,7 +3188,7 @@ structure RequestEmailAddressChangeInput {
 
 @http(method: "POST", uri: "/{accountId}/users/{userId}/email_addresses/{emailAddressToken}/confirmation.json")
 @tags(["Users"])
-@fizzyRetry(maxAttempts: 1)
+@fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 503])
 @fizzyDestructive(false)
 @fizzyOpenWorld(true)
 @fizzyUntrustedContent(false)
@@ -3196,7 +3213,7 @@ structure ConfirmEmailAddressChangeInput {
 
 @http(method: "POST", uri: "/{accountId}/users/{userId}/data_exports.json")
 @tags(["Users"])
-@fizzyRetry(maxAttempts: 1)
+@fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 503])
 @fizzyDestructive(false)
 @fizzyOpenWorld(false)
 @fizzyUntrustedContent(false)
@@ -3313,7 +3330,7 @@ structure DeleteUserAvatarInput {
 
 @http(method: "POST", uri: "/{accountId}/users/{userId}/push_subscriptions.json")
 @tags(["Users"])
-@fizzyRetry(maxAttempts: 1)
+@fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 503])
 @fizzyDestructive(false)
 @fizzyOpenWorld(true)
 @fizzyUntrustedContent(false)
@@ -3401,7 +3418,7 @@ structure ListPinsOutput {
 
 @http(method: "POST", uri: "/{accountId}/rails/active_storage/direct_uploads")
 @tags(["Uploads"])
-@fizzyRetry(maxAttempts: 1)
+@fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 503])
 @fizzyDestructive(false)
 @fizzyOpenWorld(false)
 @fizzyUntrustedContent(false)
@@ -3476,7 +3493,7 @@ structure ListWebhooksOutput {
 
 @http(method: "POST", uri: "/{accountId}/boards/{boardId}/webhooks.json")
 @tags(["Webhooks"])
-@fizzyRetry(maxAttempts: 1)
+@fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 503])
 @fizzyDestructive(false)
 @fizzyOpenWorld(true)
 @fizzyUntrustedContent(true)
@@ -3773,7 +3790,7 @@ structure CompleteJoinInput {
 
 @http(method: "POST", uri: "/{accountId}/devices")
 @tags(["Devices"])
-@fizzyRetry(maxAttempts: 1)
+@fizzyRetry(maxAttempts: 3, baseDelayMs: 1000, backoff: "exponential", retryOn: [429, 503])
 @fizzyDestructive(false)
 @fizzyOpenWorld(true)
 @fizzyUntrustedContent(false)

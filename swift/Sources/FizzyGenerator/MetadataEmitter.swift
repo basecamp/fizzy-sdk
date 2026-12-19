@@ -2,9 +2,33 @@ import Foundation
 
 // MARK: - Metadata Emitter
 
-/// Emits `Metadata.swift` with per-operation retry configurations and the
-/// operations the behavior model marks idempotent.
-func emitMetadata(configs: [BehaviorRetryConfig]) -> String {
+/// The operation a keyed create's idempotency-support probe sends (README
+/// "Idempotency keys"): `GetMyIdentity`, which no account scopes.
+let idempotencyProbeOperationId = "GetMyIdentity"
+
+/// The probe's request as its generated service method sends it.
+struct ProbeRequest {
+    let serviceName: String
+    let operationId: String
+    let resourceType: String
+    let isMutation: Bool
+    let method: String
+    let path: String
+
+    init(serviceName: String, op: ParsedOperation) {
+        self.serviceName = serviceName
+        operationId = op.operationId
+        resourceType = op.resourceType
+        isMutation = op.isMutation
+        method = op.httpMethod.uppercased()
+        path = convertPath(op.path)
+    }
+}
+
+/// Emits `Metadata.swift` with per-operation retry configurations, the
+/// operations the behavior model marks idempotent, and the probe's request,
+/// which core sends without the service's target in reach.
+func emitMetadata(configs: [BehaviorRetryConfig], probe: ProbeRequest) -> String {
     var lines: [String] = []
 
     lines.append("// @generated from behavior-model.json \u{2014} do not edit directly")
@@ -77,6 +101,17 @@ func emitMetadata(configs: [BehaviorRetryConfig]) -> String {
     lines.append("    package static func isIdempotent(for operationId: String) -> Bool {")
     lines.append("        idempotentOperations.contains(operationId)")
     lines.append("    }")
+    lines.append("")
+    // The probe is the generated operation's own request, rendered here from
+    // the spec: core holds the client that sends it, and the service's
+    // generated method lives in a target core cannot import.
+    lines.append("    /// `\(probe.operationId)` as the generated `\(probe.serviceName)` service sends it: the request")
+    lines.append("    /// a keyed create's idempotency-support probe makes (README \"Idempotency keys\").")
+    lines.append("    /// Its path is relative to the client's base URL: no account scopes it.")
+    lines.append("    package static let idempotencyProbe: (info: OperationInfo, method: String, path: String) = (")
+    lines.append("        OperationInfo(service: \"\(probe.serviceName)\", operation: \"\(probe.operationId)\", "
+        + "resourceType: \"\(probe.resourceType)\", isMutation: \(probe.isMutation)),")
+    lines.append("        \"\(probe.method)\", \"\(probe.path)\")")
     lines.append("}")
     lines.append("")
     return lines.joined(separator: "\n")

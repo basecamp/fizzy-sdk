@@ -19,6 +19,7 @@ import type { Middleware } from "openapi-fetch";
 import { FizzyError } from "./errors.js";
 import type { OperationInfo } from "./hooks.js";
 import { applyCachePolicyHeader } from "./cache/cache-policy.js";
+import { isCarriableIdempotencyKey } from "./fresh-after.js";
 
 /**
  * Options attached to one SDK call and carried to the transport on every
@@ -244,6 +245,14 @@ function validatedSnapshot(options: RequestOptions): Readonly<Record<string, str
     if (UNSAFE_VALUE.test(value)) {
       throw new FizzyError("usage", `Request option header ${name} has a value containing CR, LF or NUL`);
     }
+    // A caller's Idempotency-Key is sent exactly as given, bare or quoted;
+    // only a value no header can carry as a key is refused, before anything
+    // is sent on any request (basecamp-sdk SPEC §13 "The key.").
+    if (lower === "idempotency-key" && !isCarriableIdempotencyKey(value)) {
+      throw new FizzyError("usage", "Request option header Idempotency-Key is not a key a header can carry: 1 to 257 characters, each 0x20 to 0x7E", {
+        hint: "Pass the key you persisted, bare or quoted, with no control or non-ASCII characters.",
+      });
+    }
     // Anything else the platform's Headers refuses (a character above U+00FF,
     // say) is refused here too, as usage, rather than as a TypeError from
     // inside the first attempt. The value is not quoted.
@@ -344,8 +353,9 @@ export function requestCallInit(
 }
 
 /**
- * The operation each request was built for, bound only on a client with an
- * executor (which hands it to the executor as `ExecutorRequest.operation`).
+ * The operation each request a generated call built was built for: handed
+ * to an executor as `ExecutorRequest.operation`, and read to tell which POSTs
+ * carry an `Idempotency-Key`.
  */
 const operations = new WeakMap<Request, OperationInfo>();
 

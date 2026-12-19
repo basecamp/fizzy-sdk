@@ -26,6 +26,14 @@ extension TestCase {
             }
             options = options.with(CachePolicy.Key.self, value)
         }
+        // The freshness mode, under the SDK's own key (README
+        // "Read-your-writes tokens"). The schema's enum names three values.
+        switch fixture.freshness {
+        case "require": options = options.with(FreshnessMode.Key.self, .require)
+        case "omit": options = options.with(FreshnessMode.Key.self, .omit)
+        case "automatic": options = options.with(FreshnessMode.Key.self, .automatic)
+        default: break
+        }
         return options
     }
 }
@@ -217,6 +225,12 @@ final class ScriptedTransport: Transport, @unchecked Sendable {
         }
 
         let mock = responses[index]
+
+        // A lost response: the request arrived and the connection went away
+        // before any answer, as URLSession reports a reset or EOF on a sent
+        // request. Raw, as URLSession throws it, so the SDK classifies it
+        // itself: a request that may have been sent, never a status.
+        if mock.isNetworkError { throw URLError(.networkConnectionLost) }
 
         if mock.delayMs > 0 {
             try await Task.sleep(nanoseconds: UInt64(mock.delayMs) * 1_000_000)

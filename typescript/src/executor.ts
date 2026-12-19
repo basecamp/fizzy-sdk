@@ -21,7 +21,8 @@ import { directive, policyOf } from "./cache/cache-policy.js";
 import { fetchOnOrigin } from "./redirect.js";
 import { assertCredentialBaseUrl, isLocalhost, normalizeDevelopmentHttpHosts } from "./security.js";
 import { applyConfigure, bindRequestOptions, eitherAborts, requestOptionsFor, type RequestOptions } from "./request-options.js";
-import { metadata, retryConfigFor, retryDelay, sleepUnlessAborted, type RetryConfig } from "./retry.js";
+import { calculateBackoffDelay, metadata, retryConfigFor, retryDelay, sleepUnlessAborted, type RetryConfig } from "./retry.js";
+import { isInProgressRefusal, mayHaveBeenSent } from "./fresh-after.js";
 
 /**
  * Where a body's bytes come from: bytes, a `Blob` (or `File`), or a function
@@ -65,7 +66,12 @@ export interface ExecutorRequest {
    */
   headers: Headers;
   body: ExecutorRequestBody | null;
-  /** Whether resending it after a lost answer is safe. */
+  /**
+   * Whether resending it after a lost answer is safe: an idempotent request,
+   * or a create carrying an `Idempotency-Key` built while the client's API
+   * origin honours keys (basecamp-sdk SPEC §13; resend it only with the same
+   * key).
+   */
   idempotent: boolean;
   /**
    * Send without the client's auth strategy. `MagicLinkFlow` sets it on every request it
@@ -100,8 +106,11 @@ export interface ExecutorRequest {
 /**
  * An operation's retry policy, from the same per-operation metadata the SDK's
  * own stack uses. `maxAttempts` is 1 when the request is not retry-eligible
- * (not idempotent). A `Retry-After` on a retried 429 replaces the computed
- * delay.
+ * (not idempotent, and not a keyed create built while the API origin honours
+ * `Idempotency-Key`). A `Retry-After` on a retried 429 replaces the computed
+ * delay. For such a keyed create, a 409 whose error body's `code` is
+ * `idempotency_in_progress` is retried too, its `Retry-After` honoured,
+ * though `retryOn` does not list it (basecamp-sdk SPEC §13 "Idempotency Keys").
  */
 export interface RetryPolicy {
   readonly maxAttempts: number;
@@ -541,17 +550,38 @@ export function defaultExecutor(options: DefaultExecutorOptions = {}): RequestEx
       return response;
     };
 
+    // A keyed create built while its origin honours keys (basecamp-sdk SPEC
+    // §13 "Idempotency Keys") also retries a 409 whose error body's code is
+    // idempotency_in_progress: the first attempt is still running. Any other
+    // 409 stays final. Its eligibility was decided when the request was
+    // built, and every attempt resends its headers, the key among them.
+    const keyed = request.method.toUpperCase() === "POST" && request.idempotent && request.headers.has("Idempotency-Key");
+    // Such a create's lost answer is resent too, under the same key, as the
+    // default stack's keyed loop resends it (README, "Idempotency keys": the
+    // block covers a lost response): a failure once the request may have
+    // been sent, with an attempt left. A failure to connect, the call's own
+    // time spent or cancellation, the app's own throw, and the SDK's typed
+    // outcomes are not lost answers, and leave as below.
+    const lostAnswer = (error: unknown, tries: number): boolean =>
+      keyed && tries < maxAttempts - 1 && !signal.aborted && !(error instanceof AppThrow) &&
+      !(error instanceof FizzyError) && !(error instanceof CacheMissError) && !(error instanceof TimeoutError) &&
+      !(error instanceof DOMException) && mayHaveBeenSent(error);
+
     try {
       for (let tries = 0; ; tries++) {
-        const response = await attempt();
-        if (
-          !declared.retryOn.includes(response.status) ||
-          isOnlyIfCachedMiss(response) ||
-          tries >= maxAttempts - 1
-        ) {
+        let response: Response;
+        try {
+          response = await attempt();
+        } catch (error) {
+          if (!lostAnswer(error, tries)) throw error;
+          await sleepUnlessAborted(calculateBackoffDelay(declared, tries), signal);
+          continue;
+        }
+        if (isOnlyIfCachedMiss(response) || tries >= maxAttempts - 1) return response;
+        if (!declared.retryOn.includes(response.status) && !(keyed && await isInProgressRefusal(response))) {
           return response;
         }
-        const delay = retryDelay(response, declared, tries);
+        const delay = retryDelay(response, declared, tries, keyed);
         // Not awaited: a tee branch's cancel settles only once the other
         // branch is done (see redirect.ts).
         void response.body?.cancel().catch(() => {});
@@ -572,7 +602,19 @@ export function defaultExecutor(options: DefaultExecutorOptions = {}): RequestEx
       if (request.signal?.aborted || error instanceof FizzyError) throw error;
       if (error instanceof CacheMissError || error instanceof TimeoutError) throw error;
       if (error instanceof DOMException && (error.name === "AbortError" || error.name === "TimeoutError")) throw error;
-      throw sendFailure(error);
+      // A keyed POST's failure to send is its lost response (README,
+      // "Idempotency keys"): it carries the key and is not retryable, as on
+      // the default stack, since a blind resend would duplicate on an origin
+      // that doesn't honour keys.
+      const failure = sendFailure(error);
+      const key = request.method.toUpperCase() === "POST" ? request.headers.get("Idempotency-Key") : null;
+      if (!key) throw failure;
+      throw new FizzyError("network", failure.message, {
+        retryable: false,
+        hint: "The create may or may not have happened: check, or resend it under the same Idempotency-Key",
+        cause: failure.cause instanceof Error ? failure.cause : undefined,
+        idempotencyKey: key,
+      });
     }
   };
   // A stream body is reported per chunk as the platform pulls it; bytes or a

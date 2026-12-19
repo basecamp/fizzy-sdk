@@ -9,12 +9,11 @@
  */
 
 import type { FizzyHooks, OperationInfo, OperationResult } from "../hooks.js";
-import { FizzyError, errorFromResponse } from "../errors.js";
+import { FizzyError, errorFromResponse, idempotencyKeyOf, isOutcomeUnknownRefusal } from "../errors.js";
 import { ListResult, makePage, parseOptionalTotalCount, type Page, type PaginationOptions } from "../pagination.js";
 import { parseNextLink, resolveNextLink, isSameOrigin } from "../pagination-utils.js";
 import type { WirePaths } from "../wire-paths.js";
 import type createClient from "openapi-fetch";
-import { usesExecutor } from "../executor.js";
 import {
   isSdkClient,
   needsSdkClient,
@@ -205,11 +204,14 @@ export abstract class BaseService {
   }
 
   /**
-   * The operation to bind to each request a call makes: only on a client
-   * built on an executor, which hands it over as `ExecutorRequest.operation`.
+   * The operation to bind to each request a call makes. A client built on an
+   * executor hands it over as `ExecutorRequest.operation`; every client reads
+   * it to tell which POSTs carry an `Idempotency-Key` (basecamp-sdk SPEC
+   * "Idempotency Wiring"), since a path holding a non-numeric id (a board's)
+   * maps to no operation.
    */
   private boundOperation(info: OperationInfo): OperationInfo | undefined {
-    return usesExecutor(this.client) ? info : undefined;
+    return info;
   }
 
   /**
@@ -553,8 +555,11 @@ export abstract class BaseService {
     const requestId = response.headers.get("X-Request-Id") ?? undefined;
     // openapi-fetch has already read an error's body into `error`. A 422's
     // message is built from that body, so hand it over; other statuses keep
-    // the message they have always had.
-    const readBody = response.status === 422 && response.bodyUsed ? error : undefined;
+    // the message they have always had. So does a keyed create's refusal
+    // (basecamp-sdk SPEC §13 "Refusals"), which is told apart by the body's
+    // `code` and can come only from a server that honours keys.
+    const refusal = idempotencyKeyOf(response) !== undefined && isOutcomeUnknownRefusal(response.status, error);
+    const readBody = (response.status === 422 || refusal) && response.bodyUsed ? error : undefined;
     return errorFromResponse(response, requestId, readBody);
   }
 }

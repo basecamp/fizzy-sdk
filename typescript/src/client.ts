@@ -11,8 +11,22 @@ import type { paths } from "./generated/schema.js";
 import type { WirePaths } from "./wire-paths.js";
 import { PATH_TO_OPERATION } from "./generated/path-mapping.js";
 import type { FizzyHooks, OperationInfo, RequestInfo, RequestResult } from "./hooks.js";
-import { Errors, FizzyError, isOnlyIfCachedMiss, noteCacheDirective } from "./errors.js";
-import { retryConfigFor, retryDelay, sleepUnlessAborted, type RetryConfig } from "./retry.js";
+import { Errors, FizzyError, isOnlyIfCachedMiss, noteCacheDirective, noteIdempotencyKey, withIdempotencyKey } from "./errors.js";
+import { calculateBackoffDelay, retryConfigFor, retryDelay, sleepUnlessAborted, type RetryConfig } from "./retry.js";
+import {
+  Consistency,
+  FRESHNESS_MODE,
+  PROBE,
+  isInProgressRefusal,
+  isProbe,
+  isUnsupportedRefusal,
+  mayHaveBeenSent,
+  mintIdempotencyKey,
+  needsIdempotencyKey,
+  requireFresh,
+  type FreshAfterJar,
+  type FreshTicket,
+} from "./fresh-after.js";
 import { assertSendable, authenticate } from "./credentials.js";
 import { assertCredentialBaseUrl, normalizeDevelopmentHttpHosts, permitsCleartext } from "./security.js";
 import { resolveFizzyUrl, resolverBinding, type ResolvedUrl, type ResolveUrlOptions } from "./resolve-url.js";
@@ -163,6 +177,14 @@ export interface FizzyClient extends RawClient {
     options?: RequestOptions,
   ): AsyncIterable<ObservedPages<T>>;
 
+  /**
+   * The client's read-your-writes tokens (basecamp-sdk SPEC §13 "The jar's
+   * handle"), for traffic the SDK does not send: `tokens()` lists the live
+   * ones, `absorb(token)` adds one received elsewhere, `clear()` drops them
+   * all. Shared with the client's account clients (forAccount).
+   */
+  readonly freshAfter: FreshAfterJar;
+
   readonly boards: BoardsService;
   readonly cards: CardsService;
   readonly columns: ColumnsService;
@@ -256,6 +278,15 @@ export interface FizzyClientOptions {
    */
   executor?: RequestExecutor;
 }
+
+/**
+ * The hidden option that hands a client's {@link Consistency} (its jar and
+ * its API origin's key support) to the clients built from it: its account
+ * clients (forAccount) and its idempotency probe. Not a public option, and
+ * not reachable through the package index.
+ */
+const CONSISTENCY: unique symbol = Symbol("fizzy.consistency");
+type InternalClientOptions = FizzyClientOptions & { [CONSISTENCY]?: Consistency };
 
 export const VERSION = "0.6.0";
 export const API_VERSION = "2026-03-01";
@@ -370,7 +401,16 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
   assertCredentialBaseUrl(baseUrl, developmentHosts);
   const developmentHostList: readonly string[] = Object.freeze([...developmentHosts]);
 
+  // The client's jar and its API origin's key support (basecamp-sdk SPEC §13
+  // "Read-Your-Writes Tokens", "Idempotency Keys"), shared with its account
+  // clients and its probe, never with another client.
+  const consistency = (options as InternalClientOptions)[CONSISTENCY] ?? new Consistency(baseUrl);
+
   const hooksMiddleware = hooks ? createHooksMiddleware(hooks, executor !== undefined) : undefined;
+  // Registered first, so its onResponse runs last: a read under the require
+  // freshness mode fails once every other middleware (the hooks' end
+  // included) has seen its answer.
+  const freshnessMiddleware = createFreshnessMiddleware(baseUrl);
   let client: RawClient;
   let fetchPage: (url: string, requestOptions?: RequestOptions, operation?: OperationInfo) => Promise<Response>;
 
@@ -388,13 +428,14 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
       // A falsy rejection is boxed past openapi-fetch, which rethrows only a
       // truthy one, and unboxed by the client's methods (unboxFalsyRejections).
       fetch: (request: Request) =>
-        executeOnce(executor, request, enableRetry, apiOrigin).catch((error: unknown) => {
+        executeOnce(executor, request, enableRetry, apiOrigin, consistency).catch((error: unknown) => {
           throw error ? error : new FalsyRejection(error);
         }),
     });
     unboxFalsyRejections(client);
     tallySettledGets(client);
     markExecutorClient(client);
+    client.use(freshnessMiddleware);
     client.use(createDescribeMiddleware(userAgent, apiOrigin));
     if (hooksMiddleware) client.use(hooksMiddleware);
 
@@ -409,9 +450,11 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
           signal: requestOptions?.signal,
         });
         bindRequestOptions(request, requestOptions);
-        return executeOnce(executor, request, enableRetry, apiOrigin, operation);
+        return executeOnce(executor, request, enableRetry, apiOrigin, consistency, operation);
       };
-      return hooksMiddleware ? hooksMiddleware.observe("GET", url, send) : send();
+      const response = await (hooksMiddleware ? hooksMiddleware.observe("GET", url, send) : send());
+      requireFresh("GET", requestOptions, response, baseUrl);
+      return response;
     };
   } else {
     const authStrategy: AuthStrategy = auth ?? bearerAuth(accessToken!);
@@ -426,14 +469,29 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
     // and never its previous edits. The response is marked from the headers the
     // last hop actually sent, so a 504 answering a caller's only-if-cached maps
     // to cache_miss and is never retried.
+    //
+    // Each hop's copy also gets the jar's live tokens (a GET or HEAD on the
+    // API origin, unless the call omits them), after the SDK's own headers
+    // and before the caller's, so the request the middleware built (which a
+    // retry rebuilds from) never carries one and an expired token never rides
+    // again; the store's key and validator are read before any is set. The
+    // answer is read on every attempt, whatever its status: for key support,
+    // and for a token to capture (basecamp-sdk SPEC §13 "Capture", "Attach"). A probe's answer is read
+    // for key support alone.
     const sendApplied = async (request: Request, requestOptions: RequestOptions | undefined): Promise<Response> => {
       bindRequestOptions(request, requestOptions);
+      const probe = isProbe(requestOptions);
       let sent = request.headers;
+      let ticket: FreshTicket | undefined;
       const response = await fetchOnOrigin(apiOrigin, request, transport as typeof fetch, (hop) => {
-        const applied = applyRequestOptions(hop, requestOptionsFor(hop), apiOrigin);
+        const hopOptions = requestOptionsFor(hop);
+        if (!probe) ticket = consistency.begin(hop.headers, hop.method, hopOptions, hop.url);
+        const applied = applyRequestOptions(hop, hopOptions, apiOrigin);
         sent = applied.headers;
         return applied;
       });
+      if (probe) consistency.observe(response, request.url);
+      else consistency.end(ticket, response, request.url);
       return noteCacheDirective(sent, response);
     };
     // Every header the auth strategy writes, recorded so the ETag store keys
@@ -464,13 +522,136 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
         throw error;
       }
     };
-    const sendWithOptions = (request: Request): Promise<Response> => sendThroughStore(request, requestOptionsFor(request));
+
+    // The client's idempotency probe (basecamp-sdk SPEC §13 "Probe on
+    // ambiguity"): one GetMyIdentity through the same stack, on a client
+    // scoped to the server root (identity is not account-scoped) and sharing
+    // this client's state, carrying no caller header, no key and no token,
+    // sent once, its answer read for key support alone. Its status, body and
+    // any failure are discarded. Built on first use.
+    let probeClient: FizzyClient | undefined;
+    const probeSupport = async (signal: AbortSignal): Promise<void> => {
+      try {
+        probeClient ??= createFizzyClient({
+          ...options,
+          accountId: undefined,
+          baseUrl: accountRoot(baseUrlOption, accountId),
+          developmentHttpHosts: developmentHostList,
+          enableRetry: false,
+          enableCache: false,
+          [CONSISTENCY]: consistency,
+        } as InternalClientOptions);
+        await probeClient.identity.me({ values: { [FRESHNESS_MODE]: "omit", [PROBE]: true }, signal });
+      } catch {
+        // Only its headers count.
+      }
+    };
+
+    // A keyed create (basecamp-sdk SPEC §13 "Idempotency Keys", §7 Gate 2):
+    // every POST of a generated operation that is not idempotent. Its key is
+    // the caller's, sent as given, or one minted here, once per call, before
+    // the first attempt; every attempt of the call carries it. It is resent
+    // only while the API origin honours keys, read at each decision, under
+    // the operation's declared retry block: its statuses, a 409
+    // idempotency_in_progress, and a lost answer (after one probe while
+    // support is unknown). The retry middleware gives these POSTs one attempt
+    // and leaves their attempts to this loop, beneath it, where a lost answer
+    // can be seen. A minted key refused as unsupported is sent once more
+    // without it, never retried.
+    const sendKeyed = async (request: Request, requestOptions: RequestOptions | undefined, operation: string): Promise<Response> => {
+      const callerKey = callerIdempotencyKey(requestOptions) ?? request.headers.get("Idempotency-Key") ?? undefined;
+      const minted = callerKey === undefined;
+      if (minted) request.headers.set("Idempotency-Key", mintIdempotencyKey());
+      const key = callerKey ?? request.headers.get("Idempotency-Key")!;
+      const body = request.body ? await request.clone().arrayBuffer() : null;
+      const config = retryConfigFor(operation);
+      const maxAttempts = enableRetry ? config.maxAttempts : 1;
+      // The caller's cancellation passes as it is, as it does on any call: a
+      // typed call's signal, or a raw call's, which reaches request.signal
+      // with its own reason where the client's timeout carries its marked one.
+      const cancelled = (): boolean => requestOptions?.signal?.aborted === true || abortedByCaller(request.signal);
+
+      const rebuild = async (attempt: number, keyless: boolean): Promise<Request> => {
+        const headers = new Headers(request.headers);
+        if (attempt > 0) headers.set("X-Retry-Attempt", String(attempt));
+        if (keyless) headers.delete("Idempotency-Key");
+        await authenticate(authStrategy, headers, credentialNames);
+        for (const name of DESCRIPTIVE_HEADERS) {
+          const value = request.headers.get(name);
+          if (value === null) headers.delete(name);
+          else headers.set(name, value);
+        }
+        return new Request(request.url, { method: request.method, headers, body, signal: request.signal });
+      };
+      const wait = async (delay: number, attempt: number, cause: Error): Promise<void> => {
+        if (hooks?.onRetry) {
+          try {
+            hooks.onRetry({ method: request.method, url: request.url, attempt: attempt + 1 }, attempt + 1, cause, delay);
+          } catch { /* hooks must not interrupt */ }
+        }
+        try {
+          await sleepUnlessAborted(delay, request.signal);
+        } catch (reason) {
+          throw cancelled() ? reason : keyedTransportError(reason, key);
+        }
+      };
+
+      let probed = false;
+      let current = request;
+      for (let attempt = 0; ; attempt++) {
+        let response: Response;
+        try {
+          response = await sendApplied(current, requestOptions);
+        } catch (error) {
+          if (cancelled()) throw error;
+          // The SDK's own refusal (a write's redirect) is an answer.
+          if (error instanceof FizzyError) throw withIdempotencyKey(error, key);
+          // A lost answer may be resent; a failure to connect, or the call's
+          // own time spent (the client's timeout), is not.
+          const resendable = mayHaveBeenSent(error) && !request.signal.aborted && attempt < maxAttempts - 1;
+          if (resendable && consistency.support === "unknown" && !probed) {
+            probed = true;
+            // Under the create's own signal: a cancellation ends the wait.
+            await probeSupport(request.signal);
+            if (cancelled()) throw requestOptions?.signal?.aborted ? requestOptions.signal.reason : request.signal.reason;
+          }
+          if (!resendable || !consistency.honoured) throw keyedTransportError(error, key);
+          await wait(calculateBackoffDelay(config, attempt), attempt, error instanceof Error ? error : new Error(String(error)));
+          current = await rebuild(attempt + 1, false);
+          continue;
+        }
+        if (minted && await isUnsupportedRefusal(response)) {
+          void response.body?.cancel().catch(() => {});
+          return sendApplied(await rebuild(0, true), requestOptions);
+        }
+        const retry = attempt < maxAttempts - 1 && !isOnlyIfCachedMiss(response) && consistency.honoured &&
+          (config.retryOn.includes(response.status) || await isInProgressRefusal(response));
+        if (!retry) return noteIdempotencyKey(response, key);
+        const delay = retryDelay(response, config, attempt, true);
+        void response.body?.cancel().catch(() => {});
+        await wait(delay, attempt, new Error(`HTTP ${response.status}: ${response.statusText || "Request failed"}`));
+        current = await rebuild(attempt + 1, false);
+      }
+    };
+
+    const sendWithOptions = (request: Request): Promise<Response> => {
+      const requestOptions = requestOptionsFor(request);
+      if (request.method.toUpperCase() === "POST") {
+        // The operation the generated call bound, else the one its path maps
+        // to (a raw call's).
+        const operation = operationFor(request)?.operation || PATH_TO_OPERATION[`POST:${normalizeUrlPath(request.url)}`];
+        if (needsIdempotencyKey("POST", operation)) return sendKeyed(request, requestOptions, operation!);
+      }
+      return sendThroughStore(request, requestOptions);
+    };
     client = createClient<WirePaths>({ baseUrl, fetch: sendWithOptions, pathSerializer: pathSerializerFor(baseUrl) });
     tallySettledGets(client);
     if (store) markRawCallerHeaders(client);
 
-    // Apply middleware in order: auth first, then hooks, then retry (the ETag
-    // store sits beneath them all, in the client's fetch)
+    // Apply middleware in order: freshness first (its onResponse runs last),
+    // then auth, then hooks, then retry (the ETag store and the keyed-create
+    // loop sit beneath them all, in the client's fetch)
+    client.use(freshnessMiddleware);
     client.use(createAuthMiddleware(authStrategy, userAgent, requestTimeoutMs, apiOrigin, credentialNames));
 
     if (hooksMiddleware) {
@@ -498,7 +679,9 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
       headers.set("User-Agent", userAgent);
       headers.set("Accept", "application/json");
       const request = new Request(url, { headers, signal: requestOptions?.signal });
-      return sendThroughStore(request, requestOptions);
+      const response = await sendThroughStore(request, requestOptions);
+      requireFresh("GET", requestOptions, response, baseUrl);
+      return response;
     };
   }
 
@@ -520,13 +703,28 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
   // its credential to the default host.
   Object.defineProperty(enhancedClient, "forAccount", {
     value: (newAccountId: string) => {
+      // The account client shares this client's jar and key support
+      // (basecamp-sdk SPEC §13 "The jar."): one identity on one origin.
       return createFizzyClient({
         ...options,
         developmentHttpHosts: developmentHostList,
         accountId: newAccountId,
         baseUrl: `${accountRoot(baseUrlOption, accountId)}/${pathParam("accountId", newAccountId)}`,
-      });
+        [CONSISTENCY]: consistency,
+      } as InternalClientOptions);
     },
+    writable: false,
+    enumerable: false,
+  });
+
+  // The jar's handle: a frozen view, so a caller can't swap its methods.
+  const jar = consistency.jar;
+  Object.defineProperty(enhancedClient, "freshAfter", {
+    value: Object.freeze({
+      tokens: () => jar.tokens(),
+      absorb: (token: string) => jar.absorb(token),
+      clear: () => jar.clear(),
+    }) satisfies FreshAfterJar,
     writable: false,
     enumerable: false,
   });
@@ -599,6 +797,26 @@ export function createFizzyClient(options: FizzyClientOptions): FizzyClient {
 // Auth Middleware
 // =============================================================================
 
+/**
+ * The reasons the client's own request timeout aborted with. Each is the
+ * AbortError `controller.abort()` would give, so what a timed-out call throws
+ * is unchanged; a keyed create reads membership to tell its own timeout (a
+ * network error carrying its key) from the caller's abort (rethrown as is).
+ */
+const TIMEOUT_REASONS = new WeakSet<object>();
+
+function timeoutReason(): DOMException {
+  const reason = new DOMException("This operation was aborted", "AbortError");
+  TIMEOUT_REASONS.add(reason);
+  return reason;
+}
+
+/** Whether a request's signal was aborted by something other than the client's own timeout: the caller. */
+function abortedByCaller(signal: AbortSignal): boolean {
+  const reason: unknown = signal.reason;
+  return signal.aborted && !(typeof reason === "object" && reason !== null && TIMEOUT_REASONS.has(reason));
+}
+
 function createAuthMiddleware(
   authStrategy: AuthStrategy,
   userAgent: string,
@@ -621,7 +839,7 @@ function createAuthMiddleware(
       request.headers.set("Accept", "application/json");
 
       const controller = new AbortController();
-      setTimeout(() => controller.abort(), requestTimeoutMs);
+      setTimeout(() => controller.abort(timeoutReason()), requestTimeoutMs);
       if (request.signal) {
         // A signal already aborted fires no event: carry it over now.
         if (request.signal.aborted) {
@@ -808,10 +1026,22 @@ async function executeOnce(
   request: Request,
   enableRetry: boolean,
   apiOrigin: string,
+  consistency: Consistency,
   operation?: OperationInfo,
 ): Promise<Response> {
   const options = requestOptionsFor(request);
   refuseConfigureUnderExecutor(options);
+  const op = operation ?? operationFor(request) ?? operationFromUrl(request.method.toUpperCase(), request.url);
+  // The jar's tokens go on after the SDK's own headers and before the
+  // caller's (applyRequestOptions); so does a minted key, which a caller's
+  // Idempotency-Key replaces (basecamp-sdk SPEC §13). This request is handed
+  // to the executor once, never rebuilt, so setting them on it is safe.
+  const ticket = consistency.begin(request.headers, request.method, options, request.url);
+  const keyed = needsIdempotencyKey(request.method, op.operation);
+  const callerKey = keyed ? callerIdempotencyKey(options) ?? request.headers.get("Idempotency-Key") ?? undefined : undefined;
+  const minted = keyed && callerKey === undefined;
+  if (minted) request.headers.set("Idempotency-Key", mintIdempotencyKey());
+  let key = keyed ? callerKey ?? request.headers.get("Idempotency-Key")! : undefined;
   const prepared = applyRequestOptions(request, options, apiOrigin);
   const method = prepared.method.toUpperCase();
   const url = prepared.url;
@@ -820,8 +1050,11 @@ async function executeOnce(
   if (!callerHeaderNames(options).some((name) => name.toLowerCase() === HOOKS_REQUEST_ID)) {
     headers.delete(HOOKS_REQUEST_ID);
   }
-  const op = operation ?? operationFor(request) ?? operationFromUrl(method, url);
-  const idempotent = isIdempotent(method, op.operation);
+  // A keyed create is safe to resend once the origin honours keys, read as
+  // the request is built (basecamp-sdk SPEC §13 "Retry"): its policy is then
+  // its declared retry block, and an executor that resends must resend the
+  // same key.
+  const idempotent = isIdempotent(method, op.operation) || (keyed && consistency.honoured);
   // The call's signal: a generated call's rides its request options; a raw
   // call (client.raw) has none there, and openapi-fetch put its
   // RequestInit.signal on the Request, whose signal follows it. Inside an
@@ -859,30 +1092,71 @@ async function executeOnce(
     signal,
   };
 
-  let response: unknown;
-  try {
-    response = await executor(executorRequest);
-    if (!(response instanceof Response)) {
-      // The SDK's own refusal, not the executor's throw: a network error, so
-      // it is not passed through as the app's error below.
-      const defect = new TypeError("the request executor resolved to something other than a Response");
-      throw Errors.network(`The request executor failed to send the request: ${defect.message}`, defect);
+  const execute = async (handed: ExecutorRequest): Promise<Response> => {
+    let response: unknown;
+    let refusal: FizzyError | undefined;
+    try {
+      response = await executor(handed);
+      if (!(response instanceof Response)) {
+        // The SDK's own refusal, not the executor's throw: a network error, so
+        // it is not passed through as the app's error below.
+        const defect = new TypeError("the request executor resolved to something other than a Response");
+        throw (refusal = Errors.network(`The request executor failed to send the request: ${defect.message}`, defect));
+      }
+      // A final status only: a 1xx is interim, and anything outside 100 to 599
+      // is no HTTP status. Either is a defect in the executor.
+      const status = response.status;
+      if (!Number.isInteger(status) || status < 200 || status > 599) {
+        throw new FizzyError(
+          "usage",
+          `The request executor returned status ${status}; an executor returns a final status, an integer from 200 to 599`,
+        );
+      }
+    } catch (error) {
+      if (method === "GET") noteRevalidation(options, request, false);
+      const mapped = mapExecutorError(error, signal);
+      const sentKey = method === "POST" ? handed.headers.get("Idempotency-Key") : null;
+      // The SDK's own network error (a timeout it mapped, its refusal of a
+      // non-Response) on a keyed create is its lost response: it carries the
+      // key and is not retryable, as on the default stack. The app's own
+      // errors pass as they are.
+      if (sentKey && (mapped !== error || mapped === refusal) && mapped instanceof FizzyError && mapped.code === "network") {
+        throw new FizzyError("network", mapped.message, {
+          retryable: false,
+          hint: "The create may or may not have happened: check, or resend it under the same Idempotency-Key",
+          cause: mapped.cause instanceof Error ? mapped.cause : undefined,
+          idempotencyKey: sentKey,
+        });
+      }
+      throw withIdempotencyKey(mapped, sentKey);
     }
-    // A final status only: a 1xx is interim, and anything outside 100 to 599
-    // is no HTTP status. Either is a defect in the executor.
-    const status = response.status;
-    if (!Number.isInteger(status) || status < 200 || status > 599) {
-      throw new FizzyError(
-        "usage",
-        `The request executor returned status ${status}; an executor returns a final status, an integer from 200 to 599`,
-      );
-    }
-  } catch (error) {
-    if (method === "GET") noteRevalidation(options, request, false);
-    throw mapExecutorError(error, signal);
+    // A Response built by hand has no url; it came from where it was sent.
+    if (!response.url) Object.defineProperty(response, "url", { value: url });
+    return response;
+  };
+
+  let response = await execute(executorRequest);
+  // Read before anything decodes it, whatever its status (basecamp-sdk SPEC
+  // §13 "Through the executor seam"). A GET's 2xx the executor revalidated
+  // replays a stored response's headers: it withdraws no key support.
+  consistency.end(ticket, response, url, executorRevalidated(method, response));
+  if (minted && await isUnsupportedRefusal(response)) {
+    // A new request, not a retry: handed to the executor once more without
+    // the key, never retried itself.
+    void response.body?.cancel().catch(() => {});
+    const keyless = new Headers(headers);
+    keyless.delete("Idempotency-Key");
+    key = undefined;
+    const resendTicket = consistency.begin(new Headers(), method, options, url);
+    response = await execute({
+      ...executorRequest,
+      headers: keyless,
+      idempotent: false,
+      retryPolicy: Object.freeze({ ...retryPolicyFor(op.operation, false), maxAttempts: 1 }),
+    });
+    consistency.end(resendTicket, response, url);
   }
-  // A Response built by hand has no url; it came from where it was sent.
-  if (!response.url) Object.defineProperty(response, "url", { value: url });
+  noteIdempotencyKey(response, key);
   // The executor's notModified (basecamp-sdk SPEC §13 "Revalidated
   // responses"), read on a GET answered 2xx only (executorRevalidated):
   // observe's tally counts every GET execute.
@@ -1142,7 +1416,13 @@ function createETagStore(cache: ETagCache, credentialNames: ReadonlySet<string>)
       cache.delete(cacheKey);
       return { response, revalidated: false };
     }
+    // A server that says its answer predates a write this client made
+    // (`Freshness: stale`, basecamp-sdk SPEC §13 "Read-Your-Writes Tokens")
+    // is never stored: a stale 304 answers from the entry and writes nothing
+    // back, and a stale 2xx stays out of the store, the entry held staying.
+    const stale = response.headers.get("Freshness") === "stale";
     if (response.status === 304 && entry) {
+      if (stale) return { response: stored(entry, response), revalidated: true };
       // A 304 may omit Link and X-Total-Count: its own value wins, else the
       // stored one. The merge (with the answering URL) is stored back so a
       // later 304 restores the latest continuation rather than an older one,
@@ -1159,7 +1439,7 @@ function createETagStore(cache: ETagCache, credentialNames: ReadonlySet<string>)
       cache.delete(cacheKey);
       return { response, revalidated: false };
     }
-    const etag = response.ok ? response.headers.get("ETag") : null;
+    const etag = response.ok && !stale ? response.headers.get("ETag") : null;
     if (etag) {
       const body = await response.clone().text();
       cache.set(cacheKey, etag, body, pageHeadersOf(response.headers), response.url || requestUrl);
@@ -1274,16 +1554,68 @@ export function normalizeUrlPath(url: string): string {
  * The retry policy of the operation a request belongs to: the one a page
  * read's continuation names in its params (its URL need not map to any
  * route), else the one its method and path map to.
+ *
+ * A POST whose operation is not idempotent gets one attempt from this
+ * middleware, whatever its declared block says (basecamp-sdk SPEC §7 Gate 2).
+ * A create that carries an `Idempotency-Key` (every such POST of a generated
+ * operation) is retried beneath the middleware, in the client's fetch, under
+ * that block only while the API origin honours keys, read at each decision:
+ * that loop also sees a lost answer, which this middleware never does. Any
+ * other such POST (a raw call to no mapped operation) is sent once.
  */
 function getRetryConfigForRequest(method: string, url: string, params?: unknown): RetryConfig {
   const continued = (params as { [CONTINUED_OPERATION]?: string } | undefined)?.[CONTINUED_OPERATION];
   const operationName = continued
     ?? PATH_TO_OPERATION[`${method.toUpperCase()}:${normalizeUrlPath(url)}`];
 
-  return retryConfigFor(operationName);
+  const config = retryConfigFor(operationName);
+  if (method.toUpperCase() === "POST" && !isIdempotent(method, operationName ?? "")) {
+    return { ...config, maxAttempts: 1 };
+  }
+  return config;
 }
 
 type FailureReporter = (options: { request: Request; error: unknown }) => void;
+
+/** The caller's `Idempotency-Key` among a call's headers, matched case-insensitively. */
+function callerIdempotencyKey(options: RequestOptions | undefined): string | undefined {
+  const headers = options?.headers;
+  if (!headers) return undefined;
+  for (const [name, value] of Object.entries(headers)) {
+    if (name.toLowerCase() === "idempotency-key") return value;
+  }
+  return undefined;
+}
+
+/**
+ * A keyed create's lost answer (basecamp-sdk SPEC §13 "The key on an
+ * ambiguous failure"): `network`, carrying the key it sent and the failure as
+ * its cause, and not retryable, since a blind resend duplicates the create on
+ * a server that does not honour keys.
+ */
+function keyedTransportError(error: unknown, key: string): FizzyError {
+  const cause = error instanceof Error ? error : undefined;
+  return new FizzyError("network", `Network error: ${cause?.message ?? String(error)}`, {
+    retryable: false,
+    hint: "The create may or may not have happened: check, or resend it under the same Idempotency-Key",
+    cause,
+    idempotencyKey: key,
+  });
+}
+
+/**
+ * Fails a read under the require freshness mode that maps to success but is
+ * not confirmed fresh (basecamp-sdk SPEC §13 "Freshness mode"), once every
+ * other middleware has seen its answer.
+ */
+function createFreshnessMiddleware(baseUrl: string): Middleware {
+  return {
+    onResponse({ request, response }) {
+      requireFresh(request.method, requestOptionsFor(request), response, baseUrl);
+      return undefined;
+    },
+  };
+}
 
 /** The owned headers that describe the request rather than carry credentials. */
 const DESCRIPTIVE_HEADERS = ["Accept", "User-Agent", "Content-Type"] as const;

@@ -30,7 +30,7 @@ impl<'a> BoardsService<'a> {
 
     /// `CreateBoard` — `POST /{accountId}/boards.json`.
     ///
-    /// Sent once and never resent.
+    /// Sent up to 3 times, backing off from 1000 ms, when the answer is 429 or 503.
     pub async fn create(&self, body: &CreateBoardRequestContent) -> Result<Board, Error> {
         let mut operation = self.scope.operation(&routes::CREATE_BOARD, &[])?;
         operation.json(body)?;

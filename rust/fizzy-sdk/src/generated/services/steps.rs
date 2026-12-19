@@ -22,7 +22,7 @@ impl<'a> StepsService<'a> {
 
     /// `CreateStep` — `POST /{accountId}/cards/{cardNumber}/steps.json`.
     ///
-    /// Sent once and never resent.
+    /// Sent up to 3 times, backing off from 1000 ms, when the answer is 429 or 503.
     pub async fn create(
         &self,
         card_number: i64,

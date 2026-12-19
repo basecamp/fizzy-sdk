@@ -23,6 +23,7 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 
+use crate::consistency::{FreshnessMode, is_idempotency_key};
 use crate::error::Error;
 use crate::http::{HeaderName, HeaderValue, Request};
 
@@ -38,6 +39,7 @@ pub struct RequestOptions {
     values: http::Extensions,
     headers: Vec<(String, String)>,
     configure: Option<Configure>,
+    freshness: FreshnessMode,
 }
 
 impl RequestOptions {
@@ -85,6 +87,38 @@ impl RequestOptions {
         self
     }
 
+    /// The call's freshness mode (README, "Read-your-writes tokens"):
+    /// [`FreshnessMode::Require`] to confirm a write by reading it back,
+    /// [`FreshnessMode::Omit`] to send no tokens. The default is
+    /// [`FreshnessMode::Automatic`].
+    ///
+    /// ```no_run
+    /// # async fn run(account: fizzy_sdk::AccountClient) -> Result<(), fizzy_sdk::Error> {
+    /// use fizzy_sdk::{ErrorCode, FreshnessMode, RequestOptions};
+    ///
+    /// let confirmed =
+    ///     account.with_request_options(RequestOptions::new().freshness(FreshnessMode::Require));
+    /// match confirmed.boards().get("42").await {
+    ///     // Reflects every write this client made in the last 15 s.
+    ///     Ok(board) => println!("{}", board.name),
+    ///     // Not confirmed: keep the pending state.
+    ///     Err(error) if error.code() == ErrorCode::NotConfirmed => {}
+    ///     Err(error) => return Err(error),
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn freshness(mut self, mode: FreshnessMode) -> RequestOptions {
+        self.freshness = mode;
+        self
+    }
+
+    /// The call's freshness mode.
+    pub fn freshness_mode(&self) -> FreshnessMode {
+        self.freshness
+    }
+
     /// The opaque value of type `T`, when the caller attached one.
     pub fn get<T: Send + Sync + 'static>(&self) -> Option<&T> {
         self.values.get::<T>()
@@ -107,9 +141,13 @@ impl RequestOptions {
         self.configure.is_some()
     }
 
-    /// Whether these are the empty options: no value, no header, no hook.
+    /// Whether these are the empty options: no value, no header, no hook, and the default
+    /// freshness mode.
     pub fn is_empty(&self) -> bool {
-        self.values.is_empty() && self.headers.is_empty() && self.configure.is_none()
+        self.values.is_empty()
+            && self.headers.is_empty()
+            && self.configure.is_none()
+            && self.freshness == FreshnessMode::Automatic
     }
 
     /// The caller's headers checked once, before the call sends anything (SPEC §13
@@ -146,6 +184,15 @@ impl RequestOptions {
                     return Err(Error::usage(format!(
                         "request option header {name:?} has a line break or NUL in its value"
                     )));
+                }
+                // README, "Idempotency keys": a caller's key is sent exactly as given, unless
+                // no header can carry it as a key, on any request.
+                if name.eq_ignore_ascii_case("idempotency-key")
+                    && !is_idempotency_key(value.as_bytes())
+                {
+                    return Err(Error::usage(
+                        "an Idempotency-Key must be 1 to 257 printable ASCII characters (0x20-0x7E)",
+                    ));
                 }
                 let header_name = HeaderName::from_bytes(name.as_bytes()).map_err(|_| {
                     Error::usage(format!(
@@ -221,6 +268,12 @@ impl Carried {
     /// The options, when there are any.
     pub(crate) fn get(&self) -> Option<&RequestOptions> {
         self.0.as_deref()
+    }
+
+    /// The call's freshness mode: [`FreshnessMode::Automatic`] when it carries none.
+    pub(crate) fn freshness(&self) -> FreshnessMode {
+        self.get()
+            .map_or(FreshnessMode::Automatic, RequestOptions::freshness_mode)
     }
 
     /// The caller's headers checked once, before the call sends anything.
@@ -415,6 +468,7 @@ impl fmt::Debug for RequestOptions {
                     .collect::<Vec<_>>(),
             )
             .field("configure", &self.configure.is_some())
+            .field("freshness", &self.freshness)
             .finish()
     }
 }

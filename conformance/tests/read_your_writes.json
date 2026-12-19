@@ -1,0 +1,1837 @@
+[
+  {
+    "name": "A write's Fresh-After token rides on the next read",
+    "description": "README, \"Read-your-writes tokens\". A PATCH answered with a Fresh-After token, then a read on the same client: the read carries the token, verbatim, as its only Fresh-After value. The write itself carried none: the jar was empty. With a live token the read also carries Cache-Control: no-cache, so a cache beneath revalidates; the write carries neither.",
+    "operation": "GetBoard",
+    "method": "GET",
+    "path": "/{accountId}/boards/{boardId}",
+    "pathParams": {
+      "accountId": "999",
+      "boardId": 1
+    },
+    "priorCalls": [
+      {
+        "operation": "UpdateBoard",
+        "method": "PATCH",
+        "path": "/{accountId}/boards/{boardId}",
+        "pathParams": {
+          "accountId": "999",
+          "boardId": 1
+        },
+        "requestBody": {
+          "name": "Updated"
+        }
+      }
+    ],
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": {
+          "Fresh-After": "v1.tok-a",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "id": "1",
+          "name": "Test",
+          "all_access": true,
+          "created_at": "2026-01-01T00:00:00Z",
+          "url": "https://fizzy.do/999/boards/1"
+        }
+      },
+      {
+        "status": 200,
+        "body": {
+          "id": "1",
+          "name": "Test",
+          "all_access": true,
+          "created_at": "2026-01-01T00:00:00Z",
+          "url": "https://fizzy.do/999/boards/1"
+        },
+        "headers": {
+          "Content-Type": "application/json"
+        }
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 2
+      },
+      {
+        "type": "headerAbsent",
+        "path": "Fresh-After",
+        "index": 0
+      },
+      {
+        "type": "headerValue",
+        "path": "Fresh-After",
+        "expected": "v1.tok-a",
+        "index": 1
+      },
+      {
+        "type": "headerAbsent",
+        "path": "Cache-Control",
+        "index": 0
+      },
+      {
+        "type": "headerValue",
+        "path": "Cache-Control",
+        "expected": "no-cache",
+        "index": 1
+      },
+      {
+        "type": "noError"
+      }
+    ],
+    "tags": [
+      "read-your-writes"
+    ]
+  },
+  {
+    "name": "A 204 write's token is captured, and a write never carries a token",
+    "description": "README, \"Read-your-writes tokens\". A DELETE answered 204 with a token, then a PATCH, then a read. The PATCH is a write, so it carries no Fresh-After though a token is live; the read carries the 204's token.",
+    "operation": "GetBoard",
+    "method": "GET",
+    "path": "/{accountId}/boards/{boardId}",
+    "pathParams": {
+      "accountId": "999",
+      "boardId": 1
+    },
+    "priorCalls": [
+      {
+        "operation": "DeleteBoard",
+        "method": "DELETE",
+        "path": "/{accountId}/boards/{boardId}",
+        "pathParams": {
+          "accountId": "999",
+          "boardId": 1
+        }
+      },
+      {
+        "operation": "UpdateBoard",
+        "method": "PATCH",
+        "path": "/{accountId}/boards/{boardId}",
+        "pathParams": {
+          "accountId": "999",
+          "boardId": 1
+        },
+        "requestBody": {
+          "name": "Updated"
+        }
+      }
+    ],
+    "mockResponses": [
+      {
+        "status": 204,
+        "headers": {
+          "Fresh-After": "v1.tok-a"
+        }
+      },
+      {
+        "status": 200,
+        "body": {
+          "id": "1",
+          "name": "Test",
+          "all_access": true,
+          "created_at": "2026-01-01T00:00:00Z",
+          "url": "https://fizzy.do/999/boards/1"
+        },
+        "headers": {
+          "Content-Type": "application/json"
+        }
+      },
+      {
+        "status": 200,
+        "body": {
+          "id": "1",
+          "name": "Test",
+          "all_access": true,
+          "created_at": "2026-01-01T00:00:00Z",
+          "url": "https://fizzy.do/999/boards/1"
+        },
+        "headers": {
+          "Content-Type": "application/json"
+        }
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 3
+      },
+      {
+        "type": "headerAbsent",
+        "path": "Fresh-After",
+        "index": 1
+      },
+      {
+        "type": "headerValue",
+        "path": "Fresh-After",
+        "expected": "v1.tok-a",
+        "index": 2
+      },
+      {
+        "type": "noError"
+      }
+    ],
+    "tags": [
+      "read-your-writes"
+    ]
+  },
+  {
+    "name": "Serial writes keep both tokens",
+    "description": "README, \"Read-your-writes tokens\". Two writes in sequence, each answered with its own token. A newer token does not replace an older one: a token names only the writes of the primary that minted it, so after a failover it need not cover the first write. The read carries both, oldest first.",
+    "operation": "GetBoard",
+    "method": "GET",
+    "path": "/{accountId}/boards/{boardId}",
+    "pathParams": {
+      "accountId": "999",
+      "boardId": 1
+    },
+    "priorCalls": [
+      {
+        "operation": "UpdateBoard",
+        "method": "PATCH",
+        "path": "/{accountId}/boards/{boardId}",
+        "pathParams": {
+          "accountId": "999",
+          "boardId": 1
+        },
+        "requestBody": {
+          "name": "Updated"
+        }
+      },
+      {
+        "operation": "UpdateBoard",
+        "method": "PATCH",
+        "path": "/{accountId}/boards/{boardId}",
+        "pathParams": {
+          "accountId": "999",
+          "boardId": 1
+        },
+        "requestBody": {
+          "name": "Updated"
+        }
+      }
+    ],
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": {
+          "Fresh-After": "v1.tok-a",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "id": "1",
+          "name": "Test",
+          "all_access": true,
+          "created_at": "2026-01-01T00:00:00Z",
+          "url": "https://fizzy.do/999/boards/1"
+        }
+      },
+      {
+        "status": 200,
+        "headers": {
+          "Fresh-After": "v1.tok-b",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "id": "1",
+          "name": "Test",
+          "all_access": true,
+          "created_at": "2026-01-01T00:00:00Z",
+          "url": "https://fizzy.do/999/boards/1"
+        }
+      },
+      {
+        "status": 200,
+        "body": {
+          "id": "1",
+          "name": "Test",
+          "all_access": true,
+          "created_at": "2026-01-01T00:00:00Z",
+          "url": "https://fizzy.do/999/boards/1"
+        },
+        "headers": {
+          "Content-Type": "application/json"
+        }
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 3
+      },
+      {
+        "type": "headerValue",
+        "path": "Fresh-After",
+        "expected": "v1.tok-a, v1.tok-b",
+        "index": 2
+      },
+      {
+        "type": "noError"
+      }
+    ],
+    "tags": [
+      "read-your-writes"
+    ]
+  },
+  {
+    "name": "Five serial writes send the newest four tokens",
+    "description": "README, \"Read-your-writes tokens\". Five writes in sequence, each answered with its own token. Nothing supersedes, so the jar fills to its cap of 4 and drops the earliest received: the read carries the newest four, oldest first.",
+    "operation": "GetBoard",
+    "method": "GET",
+    "path": "/{accountId}/boards/{boardId}",
+    "pathParams": {
+      "accountId": "999",
+      "boardId": 1
+    },
+    "priorCalls": [
+      {
+        "operation": "UpdateBoard",
+        "method": "PATCH",
+        "path": "/{accountId}/boards/{boardId}",
+        "pathParams": {
+          "accountId": "999",
+          "boardId": 1
+        },
+        "requestBody": {
+          "name": "Updated"
+        }
+      },
+      {
+        "operation": "UpdateBoard",
+        "method": "PATCH",
+        "path": "/{accountId}/boards/{boardId}",
+        "pathParams": {
+          "accountId": "999",
+          "boardId": 1
+        },
+        "requestBody": {
+          "name": "Updated"
+        }
+      },
+      {
+        "operation": "UpdateBoard",
+        "method": "PATCH",
+        "path": "/{accountId}/boards/{boardId}",
+        "pathParams": {
+          "accountId": "999",
+          "boardId": 1
+        },
+        "requestBody": {
+          "name": "Updated"
+        }
+      },
+      {
+        "operation": "UpdateBoard",
+        "method": "PATCH",
+        "path": "/{accountId}/boards/{boardId}",
+        "pathParams": {
+          "accountId": "999",
+          "boardId": 1
+        },
+        "requestBody": {
+          "name": "Updated"
+        }
+      },
+      {
+        "operation": "UpdateBoard",
+        "method": "PATCH",
+        "path": "/{accountId}/boards/{boardId}",
+        "pathParams": {
+          "accountId": "999",
+          "boardId": 1
+        },
+        "requestBody": {
+          "name": "Updated"
+        }
+      }
+    ],
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": {
+          "Fresh-After": "v1.tok-a",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "id": "1",
+          "name": "Test",
+          "all_access": true,
+          "created_at": "2026-01-01T00:00:00Z",
+          "url": "https://fizzy.do/999/boards/1"
+        }
+      },
+      {
+        "status": 200,
+        "headers": {
+          "Fresh-After": "v1.tok-b",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "id": "1",
+          "name": "Test",
+          "all_access": true,
+          "created_at": "2026-01-01T00:00:00Z",
+          "url": "https://fizzy.do/999/boards/1"
+        }
+      },
+      {
+        "status": 200,
+        "headers": {
+          "Fresh-After": "v1.tok-c",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "id": "1",
+          "name": "Test",
+          "all_access": true,
+          "created_at": "2026-01-01T00:00:00Z",
+          "url": "https://fizzy.do/999/boards/1"
+        }
+      },
+      {
+        "status": 200,
+        "headers": {
+          "Fresh-After": "v1.tok-d",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "id": "1",
+          "name": "Test",
+          "all_access": true,
+          "created_at": "2026-01-01T00:00:00Z",
+          "url": "https://fizzy.do/999/boards/1"
+        }
+      },
+      {
+        "status": 200,
+        "headers": {
+          "Fresh-After": "v1.tok-e",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "id": "1",
+          "name": "Test",
+          "all_access": true,
+          "created_at": "2026-01-01T00:00:00Z",
+          "url": "https://fizzy.do/999/boards/1"
+        }
+      },
+      {
+        "status": 200,
+        "body": {
+          "id": "1",
+          "name": "Test",
+          "all_access": true,
+          "created_at": "2026-01-01T00:00:00Z",
+          "url": "https://fizzy.do/999/boards/1"
+        },
+        "headers": {
+          "Content-Type": "application/json"
+        }
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 6
+      },
+      {
+        "type": "headerValue",
+        "path": "Fresh-After",
+        "expected": "v1.tok-b, v1.tok-c, v1.tok-d, v1.tok-e",
+        "index": 5
+      },
+      {
+        "type": "noError"
+      }
+    ],
+    "tags": [
+      "read-your-writes"
+    ]
+  },
+  {
+    "name": "A read that wrote is captured too",
+    "description": "README, \"Read-your-writes tokens\". Capture reads Fresh-After on any response, whatever the method: a GET answered with a token (a read that wrote) leaves it for the next read.",
+    "operation": "GetBoard",
+    "method": "GET",
+    "path": "/{accountId}/boards/{boardId}",
+    "pathParams": {
+      "accountId": "999",
+      "boardId": 1
+    },
+    "priorCalls": [
+      {
+        "operation": "GetBoard",
+        "method": "GET",
+        "path": "/{accountId}/boards/{boardId}",
+        "pathParams": {
+          "accountId": "999",
+          "boardId": 1
+        }
+      }
+    ],
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": {
+          "Fresh-After": "v1.tok-a",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "id": "1",
+          "name": "Test",
+          "all_access": true,
+          "created_at": "2026-01-01T00:00:00Z",
+          "url": "https://fizzy.do/999/boards/1"
+        }
+      },
+      {
+        "status": 200,
+        "body": {
+          "id": "1",
+          "name": "Test",
+          "all_access": true,
+          "created_at": "2026-01-01T00:00:00Z",
+          "url": "https://fizzy.do/999/boards/1"
+        },
+        "headers": {
+          "Content-Type": "application/json"
+        }
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 2
+      },
+      {
+        "type": "headerAbsent",
+        "path": "Fresh-After",
+        "index": 0
+      },
+      {
+        "type": "headerValue",
+        "path": "Fresh-After",
+        "expected": "v1.tok-a",
+        "index": 1
+      },
+      {
+        "type": "noError"
+      }
+    ],
+    "tags": [
+      "read-your-writes"
+    ]
+  },
+  {
+    "name": "Every page of a walk carries the token",
+    "description": "README, \"Read-your-writes tokens\". After a write, a walking list follows rel=next: both pages carry the token.",
+    "operation": "ListBoards",
+    "method": "GET",
+    "path": "/{accountId}/boards.json",
+    "pathParams": {
+      "accountId": "999"
+    },
+    "priorCalls": [
+      {
+        "operation": "UpdateBoard",
+        "method": "PATCH",
+        "path": "/{accountId}/boards/{boardId}",
+        "pathParams": {
+          "accountId": "999",
+          "boardId": 1
+        },
+        "requestBody": {
+          "name": "Updated"
+        }
+      }
+    ],
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": {
+          "Fresh-After": "v1.tok-a",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "id": "1",
+          "name": "Test",
+          "all_access": true,
+          "created_at": "2026-01-01T00:00:00Z",
+          "url": "https://fizzy.do/999/boards/1"
+        }
+      },
+      {
+        "status": 200,
+        "headers": {
+          "Link": "</999/boards.json?page=2>; rel=\"next\"",
+          "Content-Type": "application/json"
+        },
+        "body": [
+          {
+            "id": "1",
+            "name": "Test",
+            "all_access": true,
+            "created_at": "2026-01-01T00:00:00Z",
+            "url": "https://fizzy.do/999/boards/1"
+          }
+        ]
+      },
+      {
+        "status": 200,
+        "body": [
+          {
+            "id": "1",
+            "name": "Test",
+            "all_access": true,
+            "created_at": "2026-01-01T00:00:00Z",
+            "url": "https://fizzy.do/999/boards/1"
+          }
+        ],
+        "headers": {
+          "Content-Type": "application/json"
+        }
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 3
+      },
+      {
+        "type": "headerValue",
+        "path": "Fresh-After",
+        "expected": "v1.tok-a",
+        "index": 1
+      },
+      {
+        "type": "headerValue",
+        "path": "Fresh-After",
+        "expected": "v1.tok-a",
+        "index": 2
+      },
+      {
+        "type": "noError"
+      }
+    ],
+    "tags": [
+      "read-your-writes",
+      "pagination"
+    ]
+  },
+  {
+    "name": "A value outside the token grammar is not captured",
+    "description": "README, \"Read-your-writes tokens\". A Fresh-After carrying a list is not one token, so the SDK ignores it and the read carries nothing.",
+    "operation": "GetBoard",
+    "method": "GET",
+    "path": "/{accountId}/boards/{boardId}",
+    "pathParams": {
+      "accountId": "999",
+      "boardId": 1
+    },
+    "priorCalls": [
+      {
+        "operation": "UpdateBoard",
+        "method": "PATCH",
+        "path": "/{accountId}/boards/{boardId}",
+        "pathParams": {
+          "accountId": "999",
+          "boardId": 1
+        },
+        "requestBody": {
+          "name": "Updated"
+        }
+      }
+    ],
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": {
+          "Fresh-After": "v1.tok-a, v1.tok-b",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "id": "1",
+          "name": "Test",
+          "all_access": true,
+          "created_at": "2026-01-01T00:00:00Z",
+          "url": "https://fizzy.do/999/boards/1"
+        }
+      },
+      {
+        "status": 200,
+        "body": {
+          "id": "1",
+          "name": "Test",
+          "all_access": true,
+          "created_at": "2026-01-01T00:00:00Z",
+          "url": "https://fizzy.do/999/boards/1"
+        },
+        "headers": {
+          "Content-Type": "application/json"
+        }
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 2
+      },
+      {
+        "type": "headerAbsent",
+        "path": "Fresh-After",
+        "index": 1
+      },
+      {
+        "type": "noError"
+      }
+    ],
+    "tags": [
+      "read-your-writes"
+    ]
+  },
+  {
+    "name": "With no token from the server, the read is unchanged",
+    "description": "README, \"Read-your-writes tokens\". A write answered without Fresh-After leaves the jar empty: the next read sends no Fresh-After, exactly as before this section. Nor does it carry the Cache-Control a live token adds.",
+    "operation": "GetBoard",
+    "method": "GET",
+    "path": "/{accountId}/boards/{boardId}",
+    "pathParams": {
+      "accountId": "999",
+      "boardId": 1
+    },
+    "priorCalls": [
+      {
+        "operation": "UpdateBoard",
+        "method": "PATCH",
+        "path": "/{accountId}/boards/{boardId}",
+        "pathParams": {
+          "accountId": "999",
+          "boardId": 1
+        },
+        "requestBody": {
+          "name": "Updated"
+        }
+      }
+    ],
+    "mockResponses": [
+      {
+        "status": 200,
+        "body": {
+          "id": "1",
+          "name": "Test",
+          "all_access": true,
+          "created_at": "2026-01-01T00:00:00Z",
+          "url": "https://fizzy.do/999/boards/1"
+        },
+        "headers": {
+          "Content-Type": "application/json"
+        }
+      },
+      {
+        "status": 200,
+        "body": {
+          "id": "1",
+          "name": "Test",
+          "all_access": true,
+          "created_at": "2026-01-01T00:00:00Z",
+          "url": "https://fizzy.do/999/boards/1"
+        },
+        "headers": {
+          "Content-Type": "application/json"
+        }
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 2
+      },
+      {
+        "type": "headerAbsent",
+        "path": "Fresh-After",
+        "index": 1
+      },
+      {
+        "type": "headerAbsent",
+        "path": "Cache-Control",
+        "index": 1
+      },
+      {
+        "type": "noError"
+      }
+    ],
+    "tags": [
+      "read-your-writes"
+    ]
+  },
+  {
+    "name": "The omit mode sends no token",
+    "description": "README, \"Read-your-writes tokens\". A read whose freshness mode is omit carries no Fresh-After, though a token is live.",
+    "operation": "GetBoard",
+    "method": "GET",
+    "path": "/{accountId}/boards/{boardId}",
+    "pathParams": {
+      "accountId": "999",
+      "boardId": 1
+    },
+    "priorCalls": [
+      {
+        "operation": "UpdateBoard",
+        "method": "PATCH",
+        "path": "/{accountId}/boards/{boardId}",
+        "pathParams": {
+          "accountId": "999",
+          "boardId": 1
+        },
+        "requestBody": {
+          "name": "Updated"
+        }
+      }
+    ],
+    "requestOptions": {
+      "freshness": "omit"
+    },
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": {
+          "Fresh-After": "v1.tok-a",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "id": "1",
+          "name": "Test",
+          "all_access": true,
+          "created_at": "2026-01-01T00:00:00Z",
+          "url": "https://fizzy.do/999/boards/1"
+        }
+      },
+      {
+        "status": 200,
+        "body": {
+          "id": "1",
+          "name": "Test",
+          "all_access": true,
+          "created_at": "2026-01-01T00:00:00Z",
+          "url": "https://fizzy.do/999/boards/1"
+        },
+        "headers": {
+          "Content-Type": "application/json"
+        }
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 2
+      },
+      {
+        "type": "headerAbsent",
+        "path": "Fresh-After",
+        "index": 1
+      },
+      {
+        "type": "headerAbsent",
+        "path": "Cache-Control",
+        "index": 1
+      },
+      {
+        "type": "noError"
+      }
+    ],
+    "tags": [
+      "read-your-writes"
+    ]
+  },
+  {
+    "name": "A tokened read answered Freshness: invalid drops nothing",
+    "description": "README, \"Read-your-writes tokens\". No server sends Freshness: invalid, and the SDK reads only fresh and stale: any other value, invalid included, is unknown and drops no token. The first read carries the token and is answered Freshness: invalid; the next read still carries it. Tokens leave the jar only by expiry, the cap or clear.",
+    "operation": "GetBoard",
+    "method": "GET",
+    "path": "/{accountId}/boards/{boardId}",
+    "pathParams": {
+      "accountId": "999",
+      "boardId": 1
+    },
+    "priorCalls": [
+      {
+        "operation": "UpdateBoard",
+        "method": "PATCH",
+        "path": "/{accountId}/boards/{boardId}",
+        "pathParams": {
+          "accountId": "999",
+          "boardId": 1
+        },
+        "requestBody": {
+          "name": "Updated"
+        }
+      },
+      {
+        "operation": "GetBoard",
+        "method": "GET",
+        "path": "/{accountId}/boards/{boardId}",
+        "pathParams": {
+          "accountId": "999",
+          "boardId": 1
+        }
+      }
+    ],
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": {
+          "Fresh-After": "v1.tok-a",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "id": "1",
+          "name": "Test",
+          "all_access": true,
+          "created_at": "2026-01-01T00:00:00Z",
+          "url": "https://fizzy.do/999/boards/1"
+        }
+      },
+      {
+        "status": 200,
+        "body": {
+          "id": "1",
+          "name": "Test",
+          "all_access": true,
+          "created_at": "2026-01-01T00:00:00Z",
+          "url": "https://fizzy.do/999/boards/1"
+        },
+        "headers": {
+          "Freshness": "invalid",
+          "Content-Type": "application/json"
+        }
+      },
+      {
+        "status": 200,
+        "body": {
+          "id": "1",
+          "name": "Test",
+          "all_access": true,
+          "created_at": "2026-01-01T00:00:00Z",
+          "url": "https://fizzy.do/999/boards/1"
+        },
+        "headers": {
+          "Content-Type": "application/json"
+        }
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 3
+      },
+      {
+        "type": "headerValue",
+        "path": "Fresh-After",
+        "expected": "v1.tok-a",
+        "index": 1
+      },
+      {
+        "type": "headerValue",
+        "path": "Fresh-After",
+        "expected": "v1.tok-a",
+        "index": 2
+      },
+      {
+        "type": "noError"
+      }
+    ],
+    "tags": [
+      "read-your-writes"
+    ]
+  },
+  {
+    "name": "A tokened read answered without Freshness keeps the token",
+    "description": "README, \"Read-your-writes tokens\". No Freshness header may mean an error while the server checked, which says nothing about the token: the next read carries it again.",
+    "operation": "GetBoard",
+    "method": "GET",
+    "path": "/{accountId}/boards/{boardId}",
+    "pathParams": {
+      "accountId": "999",
+      "boardId": 1
+    },
+    "priorCalls": [
+      {
+        "operation": "UpdateBoard",
+        "method": "PATCH",
+        "path": "/{accountId}/boards/{boardId}",
+        "pathParams": {
+          "accountId": "999",
+          "boardId": 1
+        },
+        "requestBody": {
+          "name": "Updated"
+        }
+      },
+      {
+        "operation": "GetBoard",
+        "method": "GET",
+        "path": "/{accountId}/boards/{boardId}",
+        "pathParams": {
+          "accountId": "999",
+          "boardId": 1
+        }
+      }
+    ],
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": {
+          "Fresh-After": "v1.tok-a",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "id": "1",
+          "name": "Test",
+          "all_access": true,
+          "created_at": "2026-01-01T00:00:00Z",
+          "url": "https://fizzy.do/999/boards/1"
+        }
+      },
+      {
+        "status": 200,
+        "body": {
+          "id": "1",
+          "name": "Test",
+          "all_access": true,
+          "created_at": "2026-01-01T00:00:00Z",
+          "url": "https://fizzy.do/999/boards/1"
+        },
+        "headers": {
+          "Content-Type": "application/json"
+        }
+      },
+      {
+        "status": 200,
+        "body": {
+          "id": "1",
+          "name": "Test",
+          "all_access": true,
+          "created_at": "2026-01-01T00:00:00Z",
+          "url": "https://fizzy.do/999/boards/1"
+        },
+        "headers": {
+          "Content-Type": "application/json"
+        }
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 3
+      },
+      {
+        "type": "headerValue",
+        "path": "Fresh-After",
+        "expected": "v1.tok-a",
+        "index": 1
+      },
+      {
+        "type": "headerValue",
+        "path": "Fresh-After",
+        "expected": "v1.tok-a",
+        "index": 2
+      },
+      {
+        "type": "noError"
+      }
+    ],
+    "tags": [
+      "read-your-writes"
+    ]
+  },
+  {
+    "name": "A token expires 15 s after it arrived",
+    "description": "README, \"Read-your-writes tokens\" (the 15 s TTL). A write's token, then two reads the mock holds 8 s each before answering fresh: the second is sent about 8 s after the token arrived and still carries it; the third is sent about 16 s after and carries nothing, nor the Cache-Control a live token adds.",
+    "operation": "GetBoard",
+    "method": "GET",
+    "path": "/{accountId}/boards/{boardId}",
+    "pathParams": {
+      "accountId": "999",
+      "boardId": 1
+    },
+    "priorCalls": [
+      {
+        "operation": "UpdateBoard",
+        "method": "PATCH",
+        "path": "/{accountId}/boards/{boardId}",
+        "pathParams": {
+          "accountId": "999",
+          "boardId": 1
+        },
+        "requestBody": {
+          "name": "Updated"
+        }
+      },
+      {
+        "operation": "GetBoard",
+        "method": "GET",
+        "path": "/{accountId}/boards/{boardId}",
+        "pathParams": {
+          "accountId": "999",
+          "boardId": 1
+        }
+      },
+      {
+        "operation": "GetBoard",
+        "method": "GET",
+        "path": "/{accountId}/boards/{boardId}",
+        "pathParams": {
+          "accountId": "999",
+          "boardId": 1
+        }
+      }
+    ],
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": {
+          "Fresh-After": "v1.tok-a",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "id": "1",
+          "name": "Test",
+          "all_access": true,
+          "created_at": "2026-01-01T00:00:00Z",
+          "url": "https://fizzy.do/999/boards/1"
+        }
+      },
+      {
+        "status": 200,
+        "delay": 8000,
+        "headers": {
+          "Freshness": "fresh",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "id": "1",
+          "name": "Test",
+          "all_access": true,
+          "created_at": "2026-01-01T00:00:00Z",
+          "url": "https://fizzy.do/999/boards/1"
+        }
+      },
+      {
+        "status": 200,
+        "delay": 8000,
+        "headers": {
+          "Freshness": "fresh",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "id": "1",
+          "name": "Test",
+          "all_access": true,
+          "created_at": "2026-01-01T00:00:00Z",
+          "url": "https://fizzy.do/999/boards/1"
+        }
+      },
+      {
+        "status": 200,
+        "body": {
+          "id": "1",
+          "name": "Test",
+          "all_access": true,
+          "created_at": "2026-01-01T00:00:00Z",
+          "url": "https://fizzy.do/999/boards/1"
+        },
+        "headers": {
+          "Content-Type": "application/json"
+        }
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 4
+      },
+      {
+        "type": "headerValue",
+        "path": "Fresh-After",
+        "expected": "v1.tok-a",
+        "index": 1
+      },
+      {
+        "type": "headerValue",
+        "path": "Fresh-After",
+        "expected": "v1.tok-a",
+        "index": 2
+      },
+      {
+        "type": "headerAbsent",
+        "path": "Fresh-After",
+        "index": 3
+      },
+      {
+        "type": "headerAbsent",
+        "path": "Cache-Control",
+        "index": 3
+      },
+      {
+        "type": "noError"
+      }
+    ],
+    "tags": [
+      "read-your-writes",
+      "slow"
+    ]
+  },
+  {
+    "name": "A tokened read answered with Freshness keeps the token",
+    "description": "README, \"Read-your-writes tokens\". The control for the drop signal: a read answered with Freshness: fresh keeps the token, so the next read carries it again.",
+    "operation": "GetBoard",
+    "method": "GET",
+    "path": "/{accountId}/boards/{boardId}",
+    "pathParams": {
+      "accountId": "999",
+      "boardId": 1
+    },
+    "priorCalls": [
+      {
+        "operation": "UpdateBoard",
+        "method": "PATCH",
+        "path": "/{accountId}/boards/{boardId}",
+        "pathParams": {
+          "accountId": "999",
+          "boardId": 1
+        },
+        "requestBody": {
+          "name": "Updated"
+        }
+      },
+      {
+        "operation": "GetBoard",
+        "method": "GET",
+        "path": "/{accountId}/boards/{boardId}",
+        "pathParams": {
+          "accountId": "999",
+          "boardId": 1
+        }
+      }
+    ],
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": {
+          "Fresh-After": "v1.tok-a",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "id": "1",
+          "name": "Test",
+          "all_access": true,
+          "created_at": "2026-01-01T00:00:00Z",
+          "url": "https://fizzy.do/999/boards/1"
+        }
+      },
+      {
+        "status": 200,
+        "headers": {
+          "Freshness": "fresh",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "id": "1",
+          "name": "Test",
+          "all_access": true,
+          "created_at": "2026-01-01T00:00:00Z",
+          "url": "https://fizzy.do/999/boards/1"
+        }
+      },
+      {
+        "status": 200,
+        "body": {
+          "id": "1",
+          "name": "Test",
+          "all_access": true,
+          "created_at": "2026-01-01T00:00:00Z",
+          "url": "https://fizzy.do/999/boards/1"
+        },
+        "headers": {
+          "Content-Type": "application/json"
+        }
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 3
+      },
+      {
+        "type": "headerValue",
+        "path": "Fresh-After",
+        "expected": "v1.tok-a",
+        "index": 1
+      },
+      {
+        "type": "headerValue",
+        "path": "Fresh-After",
+        "expected": "v1.tok-a",
+        "index": 2
+      },
+      {
+        "type": "noError"
+      }
+    ],
+    "tags": [
+      "read-your-writes"
+    ]
+  },
+  {
+    "name": "A stale read is returned but never stored",
+    "description": "README, \"Read-your-writes tokens\" and the ETag cache. With the ETag store on, a tokened read answered 200 with an ETag and Freshness: stale (and the no-store the server sends with it, which the ETag store does not read) is returned and not stored, so the next read sends no If-None-Match. Its control is the next case; an SDK with no store skips both.",
+    "operation": "GetBoard",
+    "method": "GET",
+    "path": "/{accountId}/boards/{boardId}",
+    "pathParams": {
+      "accountId": "999",
+      "boardId": 1
+    },
+    "priorCalls": [
+      {
+        "operation": "UpdateBoard",
+        "method": "PATCH",
+        "path": "/{accountId}/boards/{boardId}",
+        "pathParams": {
+          "accountId": "999",
+          "boardId": 1
+        },
+        "requestBody": {
+          "name": "Updated"
+        }
+      },
+      {
+        "operation": "GetBoard",
+        "method": "GET",
+        "path": "/{accountId}/boards/{boardId}",
+        "pathParams": {
+          "accountId": "999",
+          "boardId": 1
+        }
+      }
+    ],
+    "configOverrides": {
+      "cacheEnabled": true
+    },
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": {
+          "Fresh-After": "v1.tok-a",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "id": "1",
+          "name": "Test",
+          "all_access": true,
+          "created_at": "2026-01-01T00:00:00Z",
+          "url": "https://fizzy.do/999/boards/1"
+        }
+      },
+      {
+        "status": 200,
+        "headers": {
+          "ETag": "\"v1\"",
+          "Freshness": "stale",
+          "Cache-Control": "private, no-store",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "id": "1",
+          "name": "Test",
+          "all_access": true,
+          "created_at": "2026-01-01T00:00:00Z",
+          "url": "https://fizzy.do/999/boards/1"
+        }
+      },
+      {
+        "status": 200,
+        "body": {
+          "id": "1",
+          "name": "Test",
+          "all_access": true,
+          "created_at": "2026-01-01T00:00:00Z",
+          "url": "https://fizzy.do/999/boards/1"
+        },
+        "headers": {
+          "Content-Type": "application/json"
+        }
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 3
+      },
+      {
+        "type": "headerAbsent",
+        "path": "If-None-Match",
+        "index": 2
+      },
+      {
+        "type": "noError"
+      }
+    ],
+    "tags": [
+      "read-your-writes",
+      "etag-cache"
+    ]
+  },
+  {
+    "name": "A fresh tokened read is stored and revalidated",
+    "description": "README, \"Read-your-writes tokens\" and the ETag cache. The control for the stale case: the same read answered Freshness: fresh is stored, and the next read revalidates it with If-None-Match. (Its no-cache does not make the store step aside: it is the SDK's own.)",
+    "operation": "GetBoard",
+    "method": "GET",
+    "path": "/{accountId}/boards/{boardId}",
+    "pathParams": {
+      "accountId": "999",
+      "boardId": 1
+    },
+    "priorCalls": [
+      {
+        "operation": "UpdateBoard",
+        "method": "PATCH",
+        "path": "/{accountId}/boards/{boardId}",
+        "pathParams": {
+          "accountId": "999",
+          "boardId": 1
+        },
+        "requestBody": {
+          "name": "Updated"
+        }
+      },
+      {
+        "operation": "GetBoard",
+        "method": "GET",
+        "path": "/{accountId}/boards/{boardId}",
+        "pathParams": {
+          "accountId": "999",
+          "boardId": 1
+        }
+      }
+    ],
+    "configOverrides": {
+      "cacheEnabled": true
+    },
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": {
+          "Fresh-After": "v1.tok-a",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "id": "1",
+          "name": "Test",
+          "all_access": true,
+          "created_at": "2026-01-01T00:00:00Z",
+          "url": "https://fizzy.do/999/boards/1"
+        }
+      },
+      {
+        "status": 200,
+        "headers": {
+          "ETag": "\"v1\"",
+          "Freshness": "fresh",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "id": "1",
+          "name": "Test",
+          "all_access": true,
+          "created_at": "2026-01-01T00:00:00Z",
+          "url": "https://fizzy.do/999/boards/1"
+        }
+      },
+      {
+        "status": 304,
+        "headers": {
+          "ETag": "\"v1\"",
+          "Freshness": "fresh"
+        }
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 3
+      },
+      {
+        "type": "headerValue",
+        "path": "If-None-Match",
+        "expected": "\"v1\"",
+        "index": 2
+      },
+      {
+        "type": "noError"
+      }
+    ],
+    "tags": [
+      "read-your-writes",
+      "etag-cache"
+    ]
+  },
+  {
+    "name": "require: a fresh read succeeds",
+    "description": "README, \"Read-your-writes tokens\". A read in require mode answered with Freshness: fresh returns its value.",
+    "operation": "GetBoard",
+    "method": "GET",
+    "path": "/{accountId}/boards/{boardId}",
+    "pathParams": {
+      "accountId": "999",
+      "boardId": 1
+    },
+    "priorCalls": [
+      {
+        "operation": "UpdateBoard",
+        "method": "PATCH",
+        "path": "/{accountId}/boards/{boardId}",
+        "pathParams": {
+          "accountId": "999",
+          "boardId": 1
+        },
+        "requestBody": {
+          "name": "Updated"
+        }
+      }
+    ],
+    "requestOptions": {
+      "freshness": "require"
+    },
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": {
+          "Fresh-After": "v1.tok-a",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "id": "1",
+          "name": "Test",
+          "all_access": true,
+          "created_at": "2026-01-01T00:00:00Z",
+          "url": "https://fizzy.do/999/boards/1"
+        }
+      },
+      {
+        "status": 200,
+        "headers": {
+          "Freshness": "fresh",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "id": "1",
+          "name": "Test",
+          "all_access": true,
+          "created_at": "2026-01-01T00:00:00Z",
+          "url": "https://fizzy.do/999/boards/1"
+        }
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 2
+      },
+      {
+        "type": "headerValue",
+        "path": "Fresh-After",
+        "expected": "v1.tok-a",
+        "index": 1
+      },
+      {
+        "type": "noError"
+      }
+    ],
+    "tags": [
+      "read-your-writes"
+    ]
+  },
+  {
+    "name": "require: a stale read fails not confirmed",
+    "description": "README, \"Read-your-writes tokens\". A read in require mode answered 200 with Freshness: stale fails with the not-confirmed error, and is not resent.",
+    "operation": "GetBoard",
+    "method": "GET",
+    "path": "/{accountId}/boards/{boardId}",
+    "pathParams": {
+      "accountId": "999",
+      "boardId": 1
+    },
+    "priorCalls": [
+      {
+        "operation": "UpdateBoard",
+        "method": "PATCH",
+        "path": "/{accountId}/boards/{boardId}",
+        "pathParams": {
+          "accountId": "999",
+          "boardId": 1
+        },
+        "requestBody": {
+          "name": "Updated"
+        }
+      }
+    ],
+    "requestOptions": {
+      "freshness": "require"
+    },
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": {
+          "Fresh-After": "v1.tok-a",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "id": "1",
+          "name": "Test",
+          "all_access": true,
+          "created_at": "2026-01-01T00:00:00Z",
+          "url": "https://fizzy.do/999/boards/1"
+        }
+      },
+      {
+        "status": 200,
+        "headers": {
+          "Freshness": "stale",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "id": "1",
+          "name": "Test",
+          "all_access": true,
+          "created_at": "2026-01-01T00:00:00Z",
+          "url": "https://fizzy.do/999/boards/1"
+        }
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 2
+      },
+      {
+        "type": "errorCode",
+        "expected": "not_confirmed"
+      }
+    ],
+    "tags": [
+      "read-your-writes"
+    ]
+  },
+  {
+    "name": "require: an invalid answer fails not confirmed as unknown",
+    "description": "README, \"Read-your-writes tokens\". A read in require mode answered Freshness: invalid fails with the not-confirmed error. The SDK reads only fresh and stale, so its freshness is unknown, as for any other value or none.",
+    "operation": "GetBoard",
+    "method": "GET",
+    "path": "/{accountId}/boards/{boardId}",
+    "pathParams": {
+      "accountId": "999",
+      "boardId": 1
+    },
+    "priorCalls": [
+      {
+        "operation": "UpdateBoard",
+        "method": "PATCH",
+        "path": "/{accountId}/boards/{boardId}",
+        "pathParams": {
+          "accountId": "999",
+          "boardId": 1
+        },
+        "requestBody": {
+          "name": "Updated"
+        }
+      }
+    ],
+    "requestOptions": {
+      "freshness": "require"
+    },
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": {
+          "Fresh-After": "v1.tok-a",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "id": "1",
+          "name": "Test",
+          "all_access": true,
+          "created_at": "2026-01-01T00:00:00Z",
+          "url": "https://fizzy.do/999/boards/1"
+        }
+      },
+      {
+        "status": 200,
+        "headers": {
+          "Freshness": "invalid",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "id": "1",
+          "name": "Test",
+          "all_access": true,
+          "created_at": "2026-01-01T00:00:00Z",
+          "url": "https://fizzy.do/999/boards/1"
+        }
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 2
+      },
+      {
+        "type": "errorCode",
+        "expected": "not_confirmed"
+      }
+    ],
+    "tags": [
+      "read-your-writes"
+    ]
+  },
+  {
+    "name": "require: a read with no Freshness answer fails not confirmed",
+    "description": "README, \"Read-your-writes tokens\". Unknown is not confirmed: a read in require mode answered with no Freshness header (a server from before this section) fails with the not-confirmed error.",
+    "operation": "GetBoard",
+    "method": "GET",
+    "path": "/{accountId}/boards/{boardId}",
+    "pathParams": {
+      "accountId": "999",
+      "boardId": 1
+    },
+    "priorCalls": [
+      {
+        "operation": "UpdateBoard",
+        "method": "PATCH",
+        "path": "/{accountId}/boards/{boardId}",
+        "pathParams": {
+          "accountId": "999",
+          "boardId": 1
+        },
+        "requestBody": {
+          "name": "Updated"
+        }
+      }
+    ],
+    "requestOptions": {
+      "freshness": "require"
+    },
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": {
+          "Fresh-After": "v1.tok-a",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "id": "1",
+          "name": "Test",
+          "all_access": true,
+          "created_at": "2026-01-01T00:00:00Z",
+          "url": "https://fizzy.do/999/boards/1"
+        }
+      },
+      {
+        "status": 200,
+        "body": {
+          "id": "1",
+          "name": "Test",
+          "all_access": true,
+          "created_at": "2026-01-01T00:00:00Z",
+          "url": "https://fizzy.do/999/boards/1"
+        },
+        "headers": {
+          "Content-Type": "application/json"
+        }
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 2
+      },
+      {
+        "type": "errorCode",
+        "expected": "not_confirmed"
+      }
+    ],
+    "tags": [
+      "read-your-writes"
+    ]
+  },
+  {
+    "name": "require: an error status surfaces as itself",
+    "description": "README, \"Read-your-writes tokens\". A read in require mode answered 404 surfaces not_found, as it would without require: the status maps first.",
+    "operation": "GetBoard",
+    "method": "GET",
+    "path": "/{accountId}/boards/{boardId}",
+    "pathParams": {
+      "accountId": "999",
+      "boardId": 1
+    },
+    "priorCalls": [
+      {
+        "operation": "UpdateBoard",
+        "method": "PATCH",
+        "path": "/{accountId}/boards/{boardId}",
+        "pathParams": {
+          "accountId": "999",
+          "boardId": 1
+        },
+        "requestBody": {
+          "name": "Updated"
+        }
+      }
+    ],
+    "requestOptions": {
+      "freshness": "require"
+    },
+    "mockResponses": [
+      {
+        "status": 200,
+        "headers": {
+          "Fresh-After": "v1.tok-a",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "id": "1",
+          "name": "Test",
+          "all_access": true,
+          "created_at": "2026-01-01T00:00:00Z",
+          "url": "https://fizzy.do/999/boards/1"
+        }
+      },
+      {
+        "status": 404,
+        "body": {
+          "error": "Not found"
+        },
+        "headers": {
+          "Content-Type": "application/json"
+        }
+      }
+    ],
+    "assertions": [
+      {
+        "type": "requestCount",
+        "expected": 2
+      },
+      {
+        "type": "errorCode",
+        "expected": "not_found"
+      }
+    ],
+    "tags": [
+      "read-your-writes"
+    ]
+  }
+]

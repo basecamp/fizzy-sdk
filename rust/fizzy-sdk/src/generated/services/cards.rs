@@ -63,7 +63,7 @@ impl<'a> CardsService<'a> {
 
     /// `AssignCard` — `POST /{accountId}/cards/{cardNumber}/assignments.json`.
     ///
-    /// Sent once and never resent.
+    /// Sent up to 3 times, backing off from 1000 ms, when the answer is 429 or 503.
     pub async fn assign(
         &self,
         card_number: i64,
@@ -88,7 +88,7 @@ impl<'a> CardsService<'a> {
 
     /// `CreateCard` — `POST /{accountId}/cards.json`.
     ///
-    /// Sent once and never resent.
+    /// Sent up to 3 times, backing off from 1000 ms, when the answer is 429 or 503.
     pub async fn create(&self, body: &CreateCardRequestContent) -> Result<Card, Error> {
         let mut operation = self.scope.operation(&routes::CREATE_CARD, &[])?;
         operation.json(body)?;
@@ -320,7 +320,7 @@ impl<'a> CardsService<'a> {
 
     /// `PostponeCard` — `POST /{accountId}/cards/{cardNumber}/not_now.json`.
     ///
-    /// Sent once and never resent.
+    /// Sent up to 3 times, backing off from 1000 ms, when the answer is 429 or 503.
     pub async fn postpone(&self, card_number: i64) -> Result<(), Error> {
         let mut operation = self
             .scope
@@ -331,7 +331,7 @@ impl<'a> CardsService<'a> {
 
     /// `PublishCard` — `POST /{accountId}/cards/{cardNumber}/publish.json`.
     ///
-    /// Sent once and never resent.
+    /// Sent up to 3 times, backing off from 1000 ms, when the answer is 429 or 503.
     pub async fn publish(&self, card_number: i64) -> Result<(), Error> {
         let mut operation = self
             .scope
@@ -353,7 +353,7 @@ impl<'a> CardsService<'a> {
 
     /// `SelfAssignCard` — `POST /{accountId}/cards/{cardNumber}/self_assignment.json`.
     ///
-    /// Sent once and never resent.
+    /// Sent up to 3 times, backing off from 1000 ms, when the answer is 429 or 503.
     pub async fn self_assign(&self, card_number: i64) -> Result<(), Error> {
         let mut operation = self
             .scope
@@ -364,7 +364,7 @@ impl<'a> CardsService<'a> {
 
     /// `TagCard` — `POST /{accountId}/cards/{cardNumber}/taggings.json`.
     ///
-    /// Sent once and never resent.
+    /// Sent up to 3 times, backing off from 1000 ms, when the answer is 429 or 503.
     pub async fn tag(&self, card_number: i64, body: &TagCardRequestContent) -> Result<(), Error> {
         let mut operation = self.scope.operation(&routes::TAG_CARD, &[&card_number])?;
         operation.resource_id(card_number);
@@ -374,7 +374,7 @@ impl<'a> CardsService<'a> {
 
     /// `TriageCard` — `POST /{accountId}/cards/{cardNumber}/triage.json`.
     ///
-    /// Sent once and never resent.
+    /// Sent up to 3 times, backing off from 1000 ms, when the answer is 429 or 503.
     pub async fn triage(
         &self,
         card_number: i64,

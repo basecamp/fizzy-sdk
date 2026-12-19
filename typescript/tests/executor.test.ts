@@ -103,6 +103,8 @@ describe("what a client hands its executor", () => {
       "content-type": "application/json",
       "user-agent": expect.stringContaining("fizzy-sdk-ts/"),
       "x-tag": "t",
+      // A create carries a minted key (basecamp-sdk SPEC §13 "Idempotency Keys").
+      "idempotency-key": expect.stringMatching(/^"[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"$/),
     });
     expect(r.body?.contentType).toBe("application/json");
     expect(JSON.parse(new TextDecoder().decode(r.body!.source as Uint8Array))).toMatchObject({ name: "New" });

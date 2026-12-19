@@ -7,9 +7,9 @@ import kotlin.coroutines.CoroutineContext
 
 /**
  * The per-call cache policy (basecamp-sdk SPEC.md §13 "Cache Policy and
- * Reactive Reads"), carried as a [RequestOptions] value under [Key] — the only
- * value key the SDK reads. Each value means what the matching RFC 9111 request
- * directive means, one request wide. It has no effect on a request that is not
+ * Reactive Reads"), carried as a [RequestOptions] value under [Key]. It and
+ * [FreshnessMode.Key] are the only value keys the SDK reads. Each value means
+ * what the matching RFC 9111 request directive means, one request wide. It has no effect on a request that is not
  * a GET, and an app executor handed a non-GET sees [Default] in its options.
  *
  * ```kotlin

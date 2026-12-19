@@ -1,5 +1,6 @@
 package com.basecamp.fizzy
 
+import com.basecamp.fizzy.generated.identity
 import com.basecamp.fizzy.http.ETagCache
 import com.basecamp.fizzy.http.FizzyHttpClient
 import com.basecamp.fizzy.http.NO_ENGINE_UPLOAD_MESSAGE
@@ -397,6 +398,28 @@ class FizzyClient internal constructor(
         }
     }
 
+    init {
+        // README, "Idempotency keys", "Probe on ambiguity": the generated
+        // GetMyIdentity, carrying no Fresh-After (FreshnessMode.Omit) and none
+        // of the create's options. Its path is not account-scoped, so the
+        // account client it goes through names a placeholder account that is
+        // never sent. The transport sends it once and reads only what it says
+        // about Idempotency-Key support.
+        httpClient.probe = {
+            forAccount(PROBE_ACCOUNT).identity.me(RequestOptions.with(FreshnessMode.Key, FreshnessMode.Omit))
+        }
+    }
+
+    /**
+     * This client's read-your-writes jar (README, "Read-your-writes tokens"),
+     * shared by every [AccountClient] it hands out: the `Fresh-After` tokens
+     * its writes earned, which ride on its next reads. For traffic the SDK
+     * does not send (an app's own networking, a WebView, a CLI carrying a
+     * token across processes): [FreshAfterJar.tokens], [FreshAfterJar.absorb],
+     * [FreshAfterJar.clear].
+     */
+    val freshAfter: FreshAfterJar get() = httpClient.freshAfter
+
     private fun HttpClientConfig<*>.configureClient() {
         expectSuccess = false
         // FizzyHttpClient follows redirects itself, on the API origin only: Ktor's
@@ -656,3 +679,10 @@ class AccountClient internal constructor(
     fun resolveUrl(url: String, origins: List<String> = emptyList()): ResolvedUrl =
         resolveFizzyUrl(url, origins, parent.config.baseUrl, accountId)
 }
+
+/**
+ * The account the idempotency probe's account client names: GetMyIdentity is
+ * root-scoped, so the generated operation ignores it and it is never sent
+ * (as MagicLinkFlow's session operations do).
+ */
+private const val PROBE_ACCOUNT = "0"

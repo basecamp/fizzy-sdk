@@ -96,8 +96,15 @@ struct Runner {
         if !tc.declaresMockResponses {
             return .fail("test case is missing mockResponses (an empty queue must be stated explicitly)")
         }
-        for (i, mock) in tc.responses.enumerated() where mock.status == nil {
-            return .fail("mockResponses[\(i)] has no status")
+        for (i, mock) in tc.responses.enumerated() {
+            // The schema pins the literal `true`: `networkError: false` is
+            // no entry the runner can honour.
+            if let flag = mock.networkError, !flag {
+                return .fail("mockResponses[\(i)]: networkError must be the literal true when present, got false")
+            }
+            if (mock.status != nil) == mock.isNetworkError {
+                return .fail("mockResponses[\(i)] must set exactly one of status or networkError")
+            }
         }
         if let cap = tc.configOverrides?.maxRetries, cap < 0 {
             return .fail("configOverrides.maxRetries must not be negative, got \(cap)")
@@ -110,8 +117,9 @@ struct Runner {
             return .fail("configOverrides.maxItems is set but \(tc.operation) does not paginate — the cap would be ignored")
         }
 
-        if tc.requestOptions != nil, !operationsHonoringRequestOptions.contains(tc.operation) {
-            return .fail("requestOptions is set but \(tc.operation)'s dispatch does not thread it through — the call would run with empty options")
+        for call in [tc] + tc.priorCases
+        where call.requestOptions != nil && !operationsHonoringRequestOptions.contains(call.operation) {
+            return .fail("requestOptions is set but \(call.operation)'s dispatch does not thread it through — the call would run with empty options")
         }
 
         let auth: any AuthStrategy
@@ -139,12 +147,21 @@ struct Runner {
 
         let transport: ScriptedTransport
         do {
-            transport = try ScriptedTransport(responses: tc.responses, baseURL: baseURL)
+            transport = try ScriptedTransport(
+                responses: tc.responses, baseURL: baseURL)
         } catch {
             return .fail("\(error)")
         }
 
         var caughtError: FizzyError?
+        // A require read the server did not confirm, and a keyed create's
+        // refusal whose outcome is unknown: each its own type in Swift
+        // (FizzyError is closed), so held apart from caughtError and asserted
+        // as errorCode not_confirmed and outcome_unknown.
+        var notConfirmed: NotConfirmedError?
+        var outcomeUnknown: OutcomeUnknownError?
+        // The requests each prior call made, in run order.
+        var priorSpans: [PriorSpan] = []
         var httpStatus: Int?
         var dispatch = DispatchResult()
 
@@ -169,6 +186,8 @@ struct Runner {
                 config: FizzyConfig(
                     baseURL: baseURL,
                     enableRetry: retryEnabled(forMaxRetries: tc.configOverrides?.maxRetries),
+                    // The SDK's ETag store, for a case that turns it on.
+                    enableCache: tc.configOverrides?.cacheEnabled ?? false,
                     maxPages: tc.configOverrides?.maxPages ?? 10_000,
                     developmentHTTPHosts: Set(developmentHosts)
                 ),
@@ -189,12 +208,33 @@ struct Runner {
                 client.setStorageStallTimeoutForConformance(TimeInterval(ms) / 1000)
             }
 
+            // Prior calls: same client, in order, before the case's own call.
+            // Their results are not asserted; one that fails is a fixture
+            // error, not the SDK's verdict on the case.
+            for prior in tc.priorCases {
+                let start = transport.capturedRequests.count
+                do {
+                    _ = try await dispatchOperation(prior, client)
+                } catch let error as RunnerError {
+                    return .fail(error.description)
+                } catch {
+                    return .fail("fixture error: prior call \(prior.operation) failed: \(error)")
+                }
+                priorSpans.append(PriorSpan(call: prior, requests: start..<transport.capturedRequests.count))
+            }
+
             do {
                 dispatch = try await dispatchOperation(tc, client)
                 httpStatus = transport.lastConsumedIndex.flatMap { tc.responses[$0].status }
             } catch let error as FizzyError {
                 caughtError = error
                 httpStatus = error.httpStatusCode
+            } catch let error as NotConfirmedError {
+                notConfirmed = error
+                httpStatus = error.httpStatus
+            } catch let error as OutcomeUnknownError {
+                outcomeUnknown = error
+                httpStatus = error.httpStatus
             } catch let error as RunnerError {
                 // A fixture the dispatch table cannot honor as written: an
                 // unknown operation, or a parameter that would have been
@@ -215,6 +255,9 @@ struct Runner {
             tc,
             transport: transport,
             caughtError: caughtError,
+            notConfirmed: notConfirmed,
+            outcomeUnknown: outcomeUnknown,
+            priorSpans: priorSpans,
             httpStatus: httpStatus,
             dispatch: dispatch
         )

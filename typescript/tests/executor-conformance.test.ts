@@ -21,11 +21,11 @@ const base = defaultExecutor({ accessToken: "tok" });
 const board = JSON.stringify({ id: "1", name: "B", all_access: true, created_at: "2025-01-01T00:00:00Z", url: "x" });
 
 describe("runExecutorConformance", () => {
-  it("the default executor passes all fourteen cases", async () => {
+  it("the default executor passes all fifteen cases", async () => {
     const report = await runExecutorConformance(base);
     expect(report.cases.map((c) => c.name)).toEqual([...EXECUTOR_CONFORMANCE_CASES]);
     expect(report.cases.filter((c) => !c.passed)).toEqual([]);
-    expect(report.passed).toHaveLength(14);
+    expect(report.passed).toHaveLength(15);
   }, 120_000);
 
   it("runs the cases in order, the three redirect and store cases among them", () => {
@@ -44,6 +44,7 @@ describe("runExecutorConformance", () => {
       "not-modified",
       "not-modified-cache-only",
       "not-modified-network-only",
+      "read-your-writes",
     ]);
   });
 
@@ -368,7 +369,7 @@ describe("runExecutorConformance", () => {
   });
 
   it("errors-pass-through comes after cancellation and checks the SDK, never calling the given executor", async () => {
-    expect(EXECUTOR_CONFORMANCE_CASES.slice(-5, -3)).toEqual(["cancellation", "errors-pass-through"]);
+    expect(EXECUTOR_CONFORMANCE_CASES.slice(-6, -4)).toEqual(["cancellation", "errors-pass-through"]);
     let calls = 0;
     const counted: RequestExecutor = (r) => { calls++; return base(r); };
     const report = await runExecutorConformance(counted, { only: ["errors-pass-through"] });
@@ -452,7 +453,7 @@ describe("runExecutorConformance", () => {
     };
 
     it("comes after errors-pass-through", () => {
-      expect(EXECUTOR_CONFORMANCE_CASES.at(-3)).toBe("not-modified");
+      expect(EXECUTOR_CONFORMANCE_CASES.at(-4)).toBe("not-modified");
     });
 
     it("the default executor passes and flags nothing: it holds no cache", async () => {
@@ -770,7 +771,7 @@ describe("runExecutorConformance", () => {
     };
 
     it("comes after not-modified", () => {
-      expect(EXECUTOR_CONFORMANCE_CASES.at(-2)).toBe("not-modified-cache-only");
+      expect(EXECUTOR_CONFORMANCE_CASES.at(-3)).toBe("not-modified-cache-only");
     });
 
     it("the default executor passes: it holds no cache, and flags nothing", async () => {
@@ -827,7 +828,9 @@ describe("runExecutorConformance", () => {
         const response = await base({ ...r, headers });
         if (response.status === 304 && entry) return markNotModified(stored(entry));
         const etag = response.headers.get("ETag");
-        if (r.method === "GET" && response.ok && etag) {
+        // An honest store honours no-store (read-your-writes' stale answer carries it).
+        const noStore = /no-store/i.test(response.headers.get("Cache-Control") ?? "");
+        if (r.method === "GET" && response.ok && etag && !noStore) {
           const body = await response.text();
           store.set(r.url, { etag, body });
           const fresh = new Response(body, { status: response.status, headers: response.headers });
@@ -837,16 +840,19 @@ describe("runExecutorConformance", () => {
       };
       const executor: RequestExecutor = async (r) => {
         const response = await inner(r);
-        // error-keeps-stored reads its board network-only too; it holds no
-        // flag to account, so its reads are left out of what these tests count.
-        if (r.headers.get("Cache-Control") === "no-cache" && !r.url.endsWith("/1/boards/9")) flags.push(isNotModified(response));
+        // error-keeps-stored reads its board network-only too, and
+        // read-your-writes' read carries the token's no-cache; neither holds
+        // a flag to account, so their reads are left out of what these tests count.
+        if (r.headers.get("Cache-Control") === "no-cache" && !r.url.endsWith("/1/boards/9") && !r.url.endsWith("/1/boards/42")) {
+          flags.push(isNotModified(response));
+        }
         return response;
       };
       return { executor, flags };
     };
 
     it("is last, after not-modified-cache-only", () => {
-      expect(EXECUTOR_CONFORMANCE_CASES.at(-1)).toBe("not-modified-network-only");
+      expect(EXECUTOR_CONFORMANCE_CASES.at(-2)).toBe("not-modified-network-only");
     });
 
     it("the default executor passes: it holds no cache, and flags nothing", async () => {
@@ -868,7 +874,7 @@ describe("runExecutorConformance", () => {
       expect(report.cases.find((c) => c.name === "error-keeps-stored")?.detail).toBe(
         "503: the read answered 503 succeeded\n500: the read answered 500 succeeded",
       );
-      expect(report.cases.at(-1)?.detail).toMatch(/network-only read was flagged notModified, but no request reached the server/);
+      expect(report.cases.find((c) => c.name === "not-modified-network-only")?.detail).toMatch(/network-only read was flagged notModified, but no request reached the server/);
       expect(t.flags).toEqual([true]);
     }, 60_000);
 
@@ -876,7 +882,7 @@ describe("runExecutorConformance", () => {
       const t = caching("fresh");
       const report = await runExecutorConformance(t.executor);
       expect(report.failed).toEqual(["not-modified-network-only"]);
-      expect(report.cases.at(-1)?.detail).toMatch(/server answered its last request 200, not 304/);
+      expect(report.cases.find((c) => c.name === "not-modified-network-only")?.detail).toMatch(/server answered its last request 200, not 304/);
       expect(t.flags).toEqual([true]);
     }, 60_000);
 
@@ -884,7 +890,7 @@ describe("runExecutorConformance", () => {
       const t = caching("validated");
       const report = await runExecutorConformance(t.executor);
       expect(report.failed).toEqual(["not-modified-network-only"]);
-      expect(report.cases.at(-1)?.detail).toMatch(/network-only read of a changed resource was flagged notModified, but the server answered its last request 200, not 304/);
+      expect(report.cases.find((c) => c.name === "not-modified-network-only")?.detail).toMatch(/network-only read of a changed resource was flagged notModified, but the server answered its last request 200, not 304/);
       // The first network-only read was a real revalidation; the second sent "v10" and got B.
       expect(t.flags).toEqual([true, true]);
     }, 60_000);
@@ -1029,3 +1035,50 @@ function slowRetrying(inner: RequestExecutor) {
     settled: async () => { while (inFlight.size > 0) await Promise.all([...inFlight]); },
   };
 }
+
+describe("read-your-writes", () => {
+  const base = defaultExecutor({ accessToken: "tok" });
+
+  /** An executor that stores every GET's 200 and answers cache-only reads from it, no-store and Freshness ignored. */
+  function storesEverything(): RequestExecutor {
+    const stored = new Map<string, { body: ArrayBuffer; headers: Headers }>();
+    return async (r) => {
+      if (r.method === "GET" && r.requestOptions?.values?.[CACHE_POLICY] === "cache-only") {
+        const hit = stored.get(r.url);
+        if (!hit) throw new CacheMissError();
+        return new Response(hit.body, { status: 200, headers: hit.headers });
+      }
+      const response = await base(r);
+      if (r.method === "GET" && response.ok) {
+        stored.set(r.url, { body: await response.clone().arrayBuffer(), headers: new Headers(response.headers) });
+      }
+      return response;
+    };
+  }
+
+  it("is the last case", () => {
+    expect(EXECUTOR_CONFORMANCE_CASES.at(-1)).toBe("read-your-writes");
+  });
+
+  it("the default executor passes it", async () => {
+    const report = await runExecutorConformance(base, { only: ["read-your-writes"] });
+    expect(report.failed, report.cases[0]?.detail).toEqual([]);
+  });
+
+  it("an executor that stores the stale answer fails it by name", async () => {
+    const report = await runExecutorConformance(storesEverything(), { only: ["read-your-writes"] });
+    expect(report.failed).toEqual(["read-your-writes"]);
+    expect(report.cases[0]?.detail).toMatch(/stored an answer that said Freshness: stale/);
+  });
+
+  it("an executor that drops the SDK's Fresh-After fails it by name", async () => {
+    const dropping: RequestExecutor = async (r) => {
+      const headers = new Headers(r.headers);
+      headers.delete("Fresh-After");
+      return base({ ...r, headers });
+    };
+    const report = await runExecutorConformance(dropping, { only: ["read-your-writes"] });
+    expect(report.failed).toEqual(["read-your-writes"]);
+    expect(report.cases[0]?.detail).toMatch(/not v1\.conformance-ryw exactly once/);
+  });
+});

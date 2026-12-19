@@ -63,7 +63,13 @@
       "openWorld": false,
       "untrustedContent": false,
       "retry": {
-        "max": 1
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          503
+        ]
       },
       "params": [
         {
@@ -111,7 +117,13 @@
       "openWorld": false,
       "untrustedContent": false,
       "retry": {
-        "max": 1
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          503
+        ]
       },
       "params": [
         {
@@ -243,7 +255,13 @@
       "openWorld": true,
       "untrustedContent": false,
       "retry": {
-        "max": 1
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          503
+        ]
       },
       "params": [
         {
@@ -283,7 +301,13 @@
       "openWorld": false,
       "untrustedContent": false,
       "retry": {
-        "max": 1
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          503
+        ]
       },
       "body": {
         "properties": {
@@ -313,7 +337,13 @@
       "openWorld": false,
       "untrustedContent": false,
       "retry": {
-        "max": 1
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          503
+        ]
       },
       "params": [
         {
@@ -337,7 +367,13 @@
       "openWorld": false,
       "untrustedContent": false,
       "retry": {
-        "max": 1
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          503
+        ]
       },
       "params": [
         {
@@ -384,7 +420,13 @@
       "openWorld": false,
       "untrustedContent": true,
       "retry": {
-        "max": 1
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          503
+        ]
       },
       "params": [
         {
@@ -440,7 +482,13 @@
       "openWorld": false,
       "untrustedContent": false,
       "retry": {
-        "max": 1
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          503
+        ]
       },
       "params": [
         {
@@ -487,7 +535,13 @@
       "openWorld": false,
       "untrustedContent": false,
       "retry": {
-        "max": 1
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          503
+        ]
       },
       "params": [
         {
@@ -535,7 +589,13 @@
       "openWorld": false,
       "untrustedContent": true,
       "retry": {
-        "max": 1
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          503
+        ]
       },
       "params": [
         {
@@ -586,7 +646,13 @@
       "openWorld": false,
       "untrustedContent": false,
       "retry": {
-        "max": 1
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          503
+        ]
       },
       "params": [
         {
@@ -641,7 +707,13 @@
       "openWorld": false,
       "untrustedContent": false,
       "retry": {
-        "max": 1
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          503
+        ]
       },
       "params": [
         {
@@ -700,7 +772,13 @@
       "openWorld": true,
       "untrustedContent": false,
       "retry": {
-        "max": 1
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          503
+        ]
       },
       "params": [
         {
@@ -789,7 +867,13 @@
       "openWorld": false,
       "untrustedContent": false,
       "retry": {
-        "max": 1
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          503
+        ]
       },
       "params": [
         {
@@ -839,7 +923,13 @@
       "openWorld": false,
       "untrustedContent": false,
       "retry": {
-        "max": 1
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          503
+        ]
       },
       "params": [
         {
@@ -871,7 +961,13 @@
       "openWorld": true,
       "untrustedContent": true,
       "retry": {
-        "max": 1
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          503
+        ]
       },
       "params": [
         {
@@ -3206,7 +3302,13 @@
       "openWorld": false,
       "untrustedContent": false,
       "retry": {
-        "max": 1
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          503
+        ]
       },
       "params": [
         {
@@ -3239,7 +3341,13 @@
       "openWorld": false,
       "untrustedContent": false,
       "retry": {
-        "max": 1
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          503
+        ]
       },
       "params": [
         {
@@ -3314,7 +3422,13 @@
       "openWorld": false,
       "untrustedContent": false,
       "retry": {
-        "max": 1
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          503
+        ]
       },
       "params": [
         {
@@ -3388,7 +3502,13 @@
       "openWorld": false,
       "untrustedContent": false,
       "retry": {
-        "max": 1
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          503
+        ]
       },
       "params": [
         {
@@ -3495,7 +3615,13 @@
       "openWorld": true,
       "untrustedContent": false,
       "retry": {
-        "max": 1
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          503
+        ]
       },
       "params": [
         {
@@ -3585,7 +3711,13 @@
       "openWorld": true,
       "untrustedContent": false,
       "retry": {
-        "max": 1
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          503
+        ]
       },
       "params": [
         {
@@ -3703,7 +3835,13 @@
       "openWorld": false,
       "untrustedContent": false,
       "retry": {
-        "max": 1
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          503
+        ]
       },
       "params": [
         {
@@ -3739,7 +3877,13 @@
       "openWorld": false,
       "untrustedContent": false,
       "retry": {
-        "max": 1
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          503
+        ]
       },
       "params": [
         {
@@ -3788,7 +3932,13 @@
       "openWorld": false,
       "untrustedContent": false,
       "retry": {
-        "max": 1
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          503
+        ]
       },
       "params": [
         {

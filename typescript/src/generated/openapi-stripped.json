@@ -108,7 +108,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": false
       },
       "post": {
         "operationId": "CreateAccessToken",
@@ -204,9 +205,18 @@
             }
           }
         },
+        "x-fizzy-destructive": false,
+        "x-fizzy-open-world": false,
         "x-fizzy-retry": {
-          "maxAttempts": 1
-        }
+          "maxAttempts": 3,
+          "baseDelayMs": 1000,
+          "backoff": "exponential",
+          "retryOn": [
+            429,
+            503
+          ]
+        },
+        "x-fizzy-untrusted-content": false
       }
     },
     "/my/access_tokens/{accessTokenId}": {
@@ -297,9 +307,11 @@
             }
           }
         },
+        "x-fizzy-destructive": true,
         "x-fizzy-idempotent": {
           "natural": true
         },
+        "x-fizzy-open-world": false,
         "x-fizzy-retry": {
           "maxAttempts": 3,
           "baseDelayMs": 1000,
@@ -309,7 +321,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": false
       }
     },
     "/my/identity.json": {
@@ -406,7 +419,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": true
       }
     },
     "/session.json": {
@@ -487,9 +501,12 @@
             }
           }
         },
+        "x-fizzy-destructive": false,
+        "x-fizzy-open-world": false,
         "x-fizzy-retry": {
           "maxAttempts": 1
-        }
+        },
+        "x-fizzy-untrusted-content": false
       },
       "post": {
         "description": "Starts a magic-link sign-in and answers the pending authentication token.\n\nFizzy answers 201 and also sets the token as the pending_authentication_token cookie, which\nRedeemMagicLink reads.",
@@ -586,9 +603,12 @@
             }
           }
         },
+        "x-fizzy-destructive": false,
+        "x-fizzy-open-world": true,
         "x-fizzy-retry": {
           "maxAttempts": 1
-        }
+        },
+        "x-fizzy-untrusted-content": false
       }
     },
     "/session/magic_link.json": {
@@ -687,9 +707,12 @@
             }
           }
         },
+        "x-fizzy-destructive": false,
+        "x-fizzy-open-world": false,
         "x-fizzy-retry": {
           "maxAttempts": 1
-        }
+        },
+        "x-fizzy-untrusted-content": false
       }
     },
     "/signup/completion.json": {
@@ -780,9 +803,12 @@
             }
           }
         },
+        "x-fizzy-destructive": false,
+        "x-fizzy-open-world": false,
         "x-fizzy-retry": {
           "maxAttempts": 1
-        }
+        },
+        "x-fizzy-untrusted-content": false
       }
     },
     "/users/joins.json": {
@@ -873,9 +899,12 @@
             }
           }
         },
+        "x-fizzy-destructive": true,
+        "x-fizzy-open-world": false,
         "x-fizzy-retry": {
           "maxAttempts": 1
-        }
+        },
+        "x-fizzy-untrusted-content": false
       }
     },
     "/account/entropy.json": {
@@ -974,9 +1003,11 @@
             }
           }
         },
+        "x-fizzy-destructive": false,
         "x-fizzy-idempotent": {
           "natural": true
         },
+        "x-fizzy-open-world": false,
         "x-fizzy-retry": {
           "maxAttempts": 3,
           "baseDelayMs": 1000,
@@ -986,7 +1017,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": true
       }
     },
     "/account/exports.json": {
@@ -1075,9 +1107,18 @@
             }
           }
         },
+        "x-fizzy-destructive": false,
+        "x-fizzy-open-world": false,
         "x-fizzy-retry": {
-          "maxAttempts": 1
-        }
+          "maxAttempts": 3,
+          "baseDelayMs": 1000,
+          "backoff": "exponential",
+          "retryOn": [
+            429,
+            503
+          ]
+        },
+        "x-fizzy-untrusted-content": false
       }
     },
     "/account/exports/{exportId}": {
@@ -1187,7 +1228,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": false
       }
     },
     "/account/join_code.json": {
@@ -1270,9 +1312,12 @@
             }
           }
         },
+        "x-fizzy-destructive": true,
+        "x-fizzy-open-world": false,
         "x-fizzy-retry": {
           "maxAttempts": 1
-        }
+        },
+        "x-fizzy-untrusted-content": false
       },
       "get": {
         "operationId": "GetJoinCode",
@@ -1368,7 +1413,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": false
       },
       "patch": {
         "operationId": "UpdateJoinCode",
@@ -1458,9 +1504,11 @@
             }
           }
         },
+        "x-fizzy-destructive": false,
         "x-fizzy-idempotent": {
           "natural": true
         },
+        "x-fizzy-open-world": false,
         "x-fizzy-retry": {
           "maxAttempts": 3,
           "baseDelayMs": 1000,
@@ -1470,7 +1518,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": false
       }
     },
     "/account/settings.json": {
@@ -1568,7 +1617,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": true
       },
       "patch": {
         "operationId": "UpdateAccountSettings",
@@ -1658,9 +1708,11 @@
             }
           }
         },
+        "x-fizzy-destructive": false,
         "x-fizzy-idempotent": {
           "natural": true
         },
+        "x-fizzy-open-world": false,
         "x-fizzy-retry": {
           "maxAttempts": 3,
           "baseDelayMs": 1000,
@@ -1670,7 +1722,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": false
       }
     },
     "/activities.json": {
@@ -1797,7 +1850,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": true
       }
     },
     "/boards.json": {
@@ -1899,7 +1953,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": true
       },
       "post": {
         "operationId": "CreateBoard",
@@ -1996,9 +2051,18 @@
             }
           }
         },
+        "x-fizzy-destructive": false,
+        "x-fizzy-open-world": false,
         "x-fizzy-retry": {
-          "maxAttempts": 1
-        }
+          "maxAttempts": 3,
+          "baseDelayMs": 1000,
+          "backoff": "exponential",
+          "retryOn": [
+            429,
+            503
+          ]
+        },
+        "x-fizzy-untrusted-content": false
       }
     },
     "/boards/{boardId}": {
@@ -2089,9 +2153,11 @@
             }
           }
         },
+        "x-fizzy-destructive": true,
         "x-fizzy-idempotent": {
           "natural": true
         },
+        "x-fizzy-open-world": false,
         "x-fizzy-retry": {
           "maxAttempts": 3,
           "baseDelayMs": 1000,
@@ -2101,7 +2167,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": false
       },
       "get": {
         "operationId": "GetBoard",
@@ -2209,7 +2276,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": true
       },
       "patch": {
         "description": "Updates a board. Send at least one of name, all_access, auto_postpone_period_in_days or public_description: a body without any of them (including one carrying only user_ids) is a 400.",
@@ -2315,12 +2383,14 @@
             }
           }
         },
+        "x-fizzy-destructive": true,
         "x-fizzy-idempotent": {
           "natural": true
         },
         "x-fizzy-no-content-success": {
           "when": "the update removes the caller's own access to the board"
         },
+        "x-fizzy-open-world": false,
         "x-fizzy-retry": {
           "maxAttempts": 3,
           "baseDelayMs": 1000,
@@ -2330,7 +2400,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": true
       }
     },
     "/boards/{boardId}/accesses.json": {
@@ -2445,7 +2516,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": true
       }
     },
     "/boards/{boardId}/columns.json": {
@@ -2552,7 +2624,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": true
       },
       "post": {
         "operationId": "CreateColumn",
@@ -2658,9 +2731,18 @@
             }
           }
         },
+        "x-fizzy-destructive": false,
+        "x-fizzy-open-world": false,
         "x-fizzy-retry": {
-          "maxAttempts": 1
-        }
+          "maxAttempts": 3,
+          "baseDelayMs": 1000,
+          "backoff": "exponential",
+          "retryOn": [
+            429,
+            503
+          ]
+        },
+        "x-fizzy-untrusted-content": false
       }
     },
     "/boards/{boardId}/columns/closed.json": {
@@ -2771,7 +2853,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": true
       }
     },
     "/boards/{boardId}/columns/not_now.json": {
@@ -2882,7 +2965,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": true
       }
     },
     "/boards/{boardId}/columns/stream.json": {
@@ -2993,7 +3077,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": true
       }
     },
     "/boards/{boardId}/columns/{columnId}": {
@@ -3092,9 +3177,11 @@
             }
           }
         },
+        "x-fizzy-destructive": true,
         "x-fizzy-idempotent": {
           "natural": true
         },
+        "x-fizzy-open-world": false,
         "x-fizzy-retry": {
           "maxAttempts": 3,
           "baseDelayMs": 1000,
@@ -3104,7 +3191,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": false
       },
       "get": {
         "operationId": "GetColumn",
@@ -3220,7 +3308,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": true
       },
       "patch": {
         "description": "Updates a column. Send at least one of name or color: an empty body is a 400.",
@@ -3334,9 +3423,11 @@
             }
           }
         },
+        "x-fizzy-destructive": false,
         "x-fizzy-idempotent": {
           "natural": true
         },
+        "x-fizzy-open-world": false,
         "x-fizzy-retry": {
           "maxAttempts": 3,
           "baseDelayMs": 1000,
@@ -3346,7 +3437,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": true
       }
     },
     "/boards/{boardId}/columns/{columnId}/cards.json": {
@@ -3465,7 +3557,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": true
       }
     },
     "/boards/{boardId}/entropy.json": {
@@ -3573,9 +3666,11 @@
             }
           }
         },
+        "x-fizzy-destructive": false,
         "x-fizzy-idempotent": {
           "natural": true
         },
+        "x-fizzy-open-world": false,
         "x-fizzy-retry": {
           "maxAttempts": 3,
           "baseDelayMs": 1000,
@@ -3585,7 +3680,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": true
       }
     },
     "/boards/{boardId}/involvement.json": {
@@ -3686,9 +3782,11 @@
             }
           }
         },
+        "x-fizzy-destructive": false,
         "x-fizzy-idempotent": {
           "natural": true
         },
+        "x-fizzy-open-world": false,
         "x-fizzy-retry": {
           "maxAttempts": 3,
           "baseDelayMs": 1000,
@@ -3698,7 +3796,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": false
       }
     },
     "/boards/{boardId}/publication.json": {
@@ -3789,9 +3888,11 @@
             }
           }
         },
+        "x-fizzy-destructive": true,
         "x-fizzy-idempotent": {
           "natural": true
         },
+        "x-fizzy-open-world": false,
         "x-fizzy-retry": {
           "maxAttempts": 3,
           "baseDelayMs": 1000,
@@ -3801,7 +3902,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": false
       },
       "post": {
         "operationId": "PublishBoard",
@@ -3897,9 +3999,11 @@
             }
           }
         },
+        "x-fizzy-destructive": false,
         "x-fizzy-idempotent": {
           "natural": true
         },
+        "x-fizzy-open-world": true,
         "x-fizzy-retry": {
           "maxAttempts": 3,
           "baseDelayMs": 1000,
@@ -3909,7 +4013,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": true
       }
     },
     "/boards/{boardId}/webhooks.json": {
@@ -4021,7 +4126,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": true
       },
       "post": {
         "operationId": "CreateWebhook",
@@ -4127,9 +4233,18 @@
             }
           }
         },
+        "x-fizzy-destructive": false,
+        "x-fizzy-open-world": true,
         "x-fizzy-retry": {
-          "maxAttempts": 1
-        }
+          "maxAttempts": 3,
+          "baseDelayMs": 1000,
+          "backoff": "exponential",
+          "retryOn": [
+            429,
+            503
+          ]
+        },
+        "x-fizzy-untrusted-content": true
       }
     },
     "/boards/{boardId}/webhooks/{webhookId}": {
@@ -4228,9 +4343,11 @@
             }
           }
         },
+        "x-fizzy-destructive": true,
         "x-fizzy-idempotent": {
           "natural": true
         },
+        "x-fizzy-open-world": false,
         "x-fizzy-retry": {
           "maxAttempts": 3,
           "baseDelayMs": 1000,
@@ -4240,7 +4357,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": false
       },
       "get": {
         "operationId": "GetWebhook",
@@ -4356,7 +4474,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": true
       },
       "patch": {
         "description": "Updates a webhook's name or subscribed actions. Send at least one: an empty body is a 400. The URL can't change after creation; delete the webhook and create a new one.",
@@ -4470,9 +4589,11 @@
             }
           }
         },
+        "x-fizzy-destructive": false,
         "x-fizzy-idempotent": {
           "natural": true
         },
+        "x-fizzy-open-world": true,
         "x-fizzy-retry": {
           "maxAttempts": 3,
           "baseDelayMs": 1000,
@@ -4482,7 +4603,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": true
       }
     },
     "/boards/{boardId}/webhooks/{webhookId}/activation.json": {
@@ -4581,9 +4703,11 @@
             }
           }
         },
+        "x-fizzy-destructive": false,
         "x-fizzy-idempotent": {
           "natural": true
         },
+        "x-fizzy-open-world": true,
         "x-fizzy-retry": {
           "maxAttempts": 3,
           "baseDelayMs": 1000,
@@ -4593,7 +4717,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": true
       }
     },
     "/boards/{boardId}/webhooks/{webhookId}/deliveries.json": {
@@ -4712,7 +4837,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": true
       }
     },
     "/cards.json": {
@@ -4956,7 +5082,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": true
       },
       "post": {
         "operationId": "CreateCard",
@@ -5053,9 +5180,18 @@
             }
           }
         },
+        "x-fizzy-destructive": false,
+        "x-fizzy-open-world": false,
         "x-fizzy-retry": {
-          "maxAttempts": 1
-        }
+          "maxAttempts": 3,
+          "baseDelayMs": 1000,
+          "backoff": "exponential",
+          "retryOn": [
+            429,
+            503
+          ]
+        },
+        "x-fizzy-untrusted-content": true
       }
     },
     "/cards/{cardNumber}": {
@@ -5149,9 +5285,11 @@
             }
           }
         },
+        "x-fizzy-destructive": true,
         "x-fizzy-idempotent": {
           "natural": true
         },
+        "x-fizzy-open-world": false,
         "x-fizzy-retry": {
           "maxAttempts": 3,
           "baseDelayMs": 1000,
@@ -5161,7 +5299,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": false
       },
       "get": {
         "operationId": "GetCard",
@@ -5272,7 +5411,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": true
       },
       "patch": {
         "description": "Updates a card. Send at least one of title, description, image or created_at: an empty body is a 400. Moving a card between columns is TriageCard, and between boards MoveCard.",
@@ -5381,9 +5521,11 @@
             }
           }
         },
+        "x-fizzy-destructive": true,
         "x-fizzy-idempotent": {
           "natural": true
         },
+        "x-fizzy-open-world": false,
         "x-fizzy-retry": {
           "maxAttempts": 3,
           "baseDelayMs": 1000,
@@ -5393,7 +5535,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": true
       }
     },
     "/cards/{cardNumber}/assignments.json": {
@@ -5498,9 +5641,18 @@
             }
           }
         },
+        "x-fizzy-destructive": false,
+        "x-fizzy-open-world": false,
         "x-fizzy-retry": {
-          "maxAttempts": 1
-        }
+          "maxAttempts": 3,
+          "baseDelayMs": 1000,
+          "backoff": "exponential",
+          "retryOn": [
+            429,
+            503
+          ]
+        },
+        "x-fizzy-untrusted-content": false
       }
     },
     "/cards/{cardNumber}/board.json": {
@@ -5611,9 +5763,11 @@
             }
           }
         },
+        "x-fizzy-destructive": true,
         "x-fizzy-idempotent": {
           "natural": true
         },
+        "x-fizzy-open-world": false,
         "x-fizzy-retry": {
           "maxAttempts": 3,
           "baseDelayMs": 1000,
@@ -5623,7 +5777,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": true
       }
     },
     "/cards/{cardNumber}/closure.json": {
@@ -5717,9 +5872,11 @@
             }
           }
         },
+        "x-fizzy-destructive": false,
         "x-fizzy-idempotent": {
           "natural": true
         },
+        "x-fizzy-open-world": false,
         "x-fizzy-retry": {
           "maxAttempts": 3,
           "baseDelayMs": 1000,
@@ -5729,7 +5886,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": false
       },
       "post": {
         "operationId": "CloseCard",
@@ -5821,9 +5979,11 @@
             }
           }
         },
+        "x-fizzy-destructive": false,
         "x-fizzy-idempotent": {
           "natural": true
         },
+        "x-fizzy-open-world": false,
         "x-fizzy-retry": {
           "maxAttempts": 3,
           "baseDelayMs": 1000,
@@ -5833,7 +5993,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": false
       }
     },
     "/cards/{cardNumber}/comments.json": {
@@ -5947,7 +6108,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": true
       },
       "post": {
         "operationId": "CreateComment",
@@ -6056,9 +6218,18 @@
             }
           }
         },
+        "x-fizzy-destructive": false,
+        "x-fizzy-open-world": false,
         "x-fizzy-retry": {
-          "maxAttempts": 1
-        }
+          "maxAttempts": 3,
+          "baseDelayMs": 1000,
+          "backoff": "exponential",
+          "retryOn": [
+            429,
+            503
+          ]
+        },
+        "x-fizzy-untrusted-content": true
       }
     },
     "/cards/{cardNumber}/comments/{commentId}": {
@@ -6160,9 +6331,11 @@
             }
           }
         },
+        "x-fizzy-destructive": true,
         "x-fizzy-idempotent": {
           "natural": true
         },
+        "x-fizzy-open-world": false,
         "x-fizzy-retry": {
           "maxAttempts": 3,
           "baseDelayMs": 1000,
@@ -6172,7 +6345,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": false
       },
       "get": {
         "operationId": "GetComment",
@@ -6291,7 +6465,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": true
       },
       "patch": {
         "operationId": "UpdateComment",
@@ -6408,9 +6583,11 @@
             }
           }
         },
+        "x-fizzy-destructive": false,
         "x-fizzy-idempotent": {
           "natural": true
         },
+        "x-fizzy-open-world": false,
         "x-fizzy-retry": {
           "maxAttempts": 3,
           "baseDelayMs": 1000,
@@ -6420,7 +6597,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": true
       }
     },
     "/cards/{cardNumber}/comments/{commentId}/reactions.json": {
@@ -6538,7 +6716,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": true
       },
       "post": {
         "operationId": "CreateCommentReaction",
@@ -6655,9 +6834,18 @@
             }
           }
         },
+        "x-fizzy-destructive": false,
+        "x-fizzy-open-world": false,
         "x-fizzy-retry": {
-          "maxAttempts": 1
-        }
+          "maxAttempts": 3,
+          "baseDelayMs": 1000,
+          "backoff": "exponential",
+          "retryOn": [
+            429,
+            503
+          ]
+        },
+        "x-fizzy-untrusted-content": false
       }
     },
     "/cards/{cardNumber}/comments/{commentId}/reactions/{reactionId}": {
@@ -6767,9 +6955,11 @@
             }
           }
         },
+        "x-fizzy-destructive": true,
         "x-fizzy-idempotent": {
           "natural": true
         },
+        "x-fizzy-open-world": false,
         "x-fizzy-retry": {
           "maxAttempts": 3,
           "baseDelayMs": 1000,
@@ -6779,7 +6969,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": false
       }
     },
     "/cards/{cardNumber}/goldness.json": {
@@ -6873,9 +7064,11 @@
             }
           }
         },
+        "x-fizzy-destructive": false,
         "x-fizzy-idempotent": {
           "natural": true
         },
+        "x-fizzy-open-world": false,
         "x-fizzy-retry": {
           "maxAttempts": 3,
           "baseDelayMs": 1000,
@@ -6885,7 +7078,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": false
       },
       "post": {
         "operationId": "GoldCard",
@@ -6977,9 +7171,11 @@
             }
           }
         },
+        "x-fizzy-destructive": false,
         "x-fizzy-idempotent": {
           "natural": true
         },
+        "x-fizzy-open-world": false,
         "x-fizzy-retry": {
           "maxAttempts": 3,
           "baseDelayMs": 1000,
@@ -6989,7 +7185,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": false
       }
     },
     "/cards/{cardNumber}/image.json": {
@@ -7083,9 +7280,11 @@
             }
           }
         },
+        "x-fizzy-destructive": true,
         "x-fizzy-idempotent": {
           "natural": true
         },
+        "x-fizzy-open-world": false,
         "x-fizzy-retry": {
           "maxAttempts": 3,
           "baseDelayMs": 1000,
@@ -7095,7 +7294,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": false
       }
     },
     "/cards/{cardNumber}/not_now.json": {
@@ -7190,9 +7390,18 @@
             }
           }
         },
+        "x-fizzy-destructive": false,
+        "x-fizzy-open-world": false,
         "x-fizzy-retry": {
-          "maxAttempts": 1
-        }
+          "maxAttempts": 3,
+          "baseDelayMs": 1000,
+          "backoff": "exponential",
+          "retryOn": [
+            429,
+            503
+          ]
+        },
+        "x-fizzy-untrusted-content": false
       }
     },
     "/cards/{cardNumber}/pin.json": {
@@ -7287,9 +7496,12 @@
             }
           }
         },
+        "x-fizzy-destructive": false,
+        "x-fizzy-open-world": false,
         "x-fizzy-retry": {
           "maxAttempts": 1
-        }
+        },
+        "x-fizzy-untrusted-content": false
       },
       "post": {
         "operationId": "PinCard",
@@ -7381,9 +7593,11 @@
             }
           }
         },
+        "x-fizzy-destructive": false,
         "x-fizzy-idempotent": {
           "natural": true
         },
+        "x-fizzy-open-world": false,
         "x-fizzy-retry": {
           "maxAttempts": 3,
           "baseDelayMs": 1000,
@@ -7393,7 +7607,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": false
       }
     },
     "/cards/{cardNumber}/publish.json": {
@@ -7487,9 +7702,18 @@
             }
           }
         },
+        "x-fizzy-destructive": false,
+        "x-fizzy-open-world": false,
         "x-fizzy-retry": {
-          "maxAttempts": 1
-        }
+          "maxAttempts": 3,
+          "baseDelayMs": 1000,
+          "backoff": "exponential",
+          "retryOn": [
+            429,
+            503
+          ]
+        },
+        "x-fizzy-untrusted-content": false
       }
     },
     "/cards/{cardNumber}/reactions.json": {
@@ -7599,7 +7823,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": true
       },
       "post": {
         "operationId": "CreateCardReaction",
@@ -7708,9 +7933,18 @@
             }
           }
         },
+        "x-fizzy-destructive": false,
+        "x-fizzy-open-world": false,
         "x-fizzy-retry": {
-          "maxAttempts": 1
-        }
+          "maxAttempts": 3,
+          "baseDelayMs": 1000,
+          "backoff": "exponential",
+          "retryOn": [
+            429,
+            503
+          ]
+        },
+        "x-fizzy-untrusted-content": false
       }
     },
     "/cards/{cardNumber}/reactions/{reactionId}": {
@@ -7812,9 +8046,11 @@
             }
           }
         },
+        "x-fizzy-destructive": true,
         "x-fizzy-idempotent": {
           "natural": true
         },
+        "x-fizzy-open-world": false,
         "x-fizzy-retry": {
           "maxAttempts": 3,
           "baseDelayMs": 1000,
@@ -7824,7 +8060,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": false
       }
     },
     "/cards/{cardNumber}/reading.json": {
@@ -7919,9 +8156,11 @@
             }
           }
         },
+        "x-fizzy-destructive": false,
         "x-fizzy-idempotent": {
           "natural": true
         },
+        "x-fizzy-open-world": false,
         "x-fizzy-retry": {
           "maxAttempts": 3,
           "baseDelayMs": 1000,
@@ -7931,7 +8170,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": false
       },
       "post": {
         "description": "Marks the caller's notification for the card read. When the caller has no notification for the card, the call succeeds without changing anything.",
@@ -8024,9 +8264,11 @@
             }
           }
         },
+        "x-fizzy-destructive": false,
         "x-fizzy-idempotent": {
           "natural": true
         },
+        "x-fizzy-open-world": false,
         "x-fizzy-retry": {
           "maxAttempts": 3,
           "baseDelayMs": 1000,
@@ -8036,7 +8278,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": false
       }
     },
     "/cards/{cardNumber}/self_assignment.json": {
@@ -8131,9 +8374,18 @@
             }
           }
         },
+        "x-fizzy-destructive": false,
+        "x-fizzy-open-world": false,
         "x-fizzy-retry": {
-          "maxAttempts": 1
-        }
+          "maxAttempts": 3,
+          "baseDelayMs": 1000,
+          "backoff": "exponential",
+          "retryOn": [
+            429,
+            503
+          ]
+        },
+        "x-fizzy-untrusted-content": false
       }
     },
     "/cards/{cardNumber}/steps.json": {
@@ -8243,7 +8495,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": true
       },
       "post": {
         "operationId": "CreateStep",
@@ -8352,9 +8605,18 @@
             }
           }
         },
+        "x-fizzy-destructive": false,
+        "x-fizzy-open-world": false,
         "x-fizzy-retry": {
-          "maxAttempts": 1
-        }
+          "maxAttempts": 3,
+          "baseDelayMs": 1000,
+          "backoff": "exponential",
+          "retryOn": [
+            429,
+            503
+          ]
+        },
+        "x-fizzy-untrusted-content": false
       }
     },
     "/cards/{cardNumber}/steps/{stepId}": {
@@ -8456,9 +8718,11 @@
             }
           }
         },
+        "x-fizzy-destructive": true,
         "x-fizzy-idempotent": {
           "natural": true
         },
+        "x-fizzy-open-world": false,
         "x-fizzy-retry": {
           "maxAttempts": 3,
           "baseDelayMs": 1000,
@@ -8468,7 +8732,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": false
       },
       "get": {
         "operationId": "GetStep",
@@ -8587,7 +8852,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": true
       },
       "patch": {
         "description": "Updates a step. Send at least one of content or completed: an empty body is a 400.",
@@ -8704,9 +8970,11 @@
             }
           }
         },
+        "x-fizzy-destructive": false,
         "x-fizzy-idempotent": {
           "natural": true
         },
+        "x-fizzy-open-world": false,
         "x-fizzy-retry": {
           "maxAttempts": 3,
           "baseDelayMs": 1000,
@@ -8716,7 +8984,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": true
       }
     },
     "/cards/{cardNumber}/taggings.json": {
@@ -8821,9 +9090,18 @@
             }
           }
         },
+        "x-fizzy-destructive": false,
+        "x-fizzy-open-world": false,
         "x-fizzy-retry": {
-          "maxAttempts": 1
-        }
+          "maxAttempts": 3,
+          "baseDelayMs": 1000,
+          "backoff": "exponential",
+          "retryOn": [
+            429,
+            503
+          ]
+        },
+        "x-fizzy-untrusted-content": false
       }
     },
     "/cards/{cardNumber}/triage.json": {
@@ -8918,9 +9196,12 @@
             }
           }
         },
+        "x-fizzy-destructive": false,
+        "x-fizzy-open-world": false,
         "x-fizzy-retry": {
           "maxAttempts": 1
-        }
+        },
+        "x-fizzy-untrusted-content": false
       },
       "post": {
         "description": "Triages the card into a column of its board. Each call records an event, which notifies webhooks and adds a system comment to the card, even when the card's state doesn't change, so it is not safe to retry.",
@@ -9023,9 +9304,18 @@
             }
           }
         },
+        "x-fizzy-destructive": false,
+        "x-fizzy-open-world": false,
         "x-fizzy-retry": {
-          "maxAttempts": 1
-        }
+          "maxAttempts": 3,
+          "baseDelayMs": 1000,
+          "backoff": "exponential",
+          "retryOn": [
+            429,
+            503
+          ]
+        },
+        "x-fizzy-untrusted-content": false
       }
     },
     "/cards/{cardNumber}/watch.json": {
@@ -9119,9 +9409,11 @@
             }
           }
         },
+        "x-fizzy-destructive": false,
         "x-fizzy-idempotent": {
           "natural": true
         },
+        "x-fizzy-open-world": false,
         "x-fizzy-retry": {
           "maxAttempts": 3,
           "baseDelayMs": 1000,
@@ -9131,7 +9423,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": false
       },
       "post": {
         "operationId": "WatchCard",
@@ -9223,9 +9516,11 @@
             }
           }
         },
+        "x-fizzy-destructive": false,
         "x-fizzy-idempotent": {
           "natural": true
         },
+        "x-fizzy-open-world": false,
         "x-fizzy-retry": {
           "maxAttempts": 3,
           "baseDelayMs": 1000,
@@ -9235,7 +9530,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": false
       }
     },
     "/columns/{columnId}/left_position.json": {
@@ -9327,9 +9623,18 @@
             }
           }
         },
+        "x-fizzy-destructive": false,
+        "x-fizzy-open-world": false,
         "x-fizzy-retry": {
-          "maxAttempts": 1
-        }
+          "maxAttempts": 3,
+          "baseDelayMs": 1000,
+          "backoff": "exponential",
+          "retryOn": [
+            429,
+            503
+          ]
+        },
+        "x-fizzy-untrusted-content": false
       }
     },
     "/columns/{columnId}/right_position.json": {
@@ -9421,9 +9726,18 @@
             }
           }
         },
+        "x-fizzy-destructive": false,
+        "x-fizzy-open-world": false,
         "x-fizzy-retry": {
-          "maxAttempts": 1
-        }
+          "maxAttempts": 3,
+          "baseDelayMs": 1000,
+          "backoff": "exponential",
+          "retryOn": [
+            429,
+            503
+          ]
+        },
+        "x-fizzy-untrusted-content": false
       }
     },
     "/devices": {
@@ -9515,9 +9829,18 @@
             }
           }
         },
+        "x-fizzy-destructive": false,
+        "x-fizzy-open-world": true,
         "x-fizzy-retry": {
-          "maxAttempts": 1
-        }
+          "maxAttempts": 3,
+          "baseDelayMs": 1000,
+          "backoff": "exponential",
+          "retryOn": [
+            429,
+            503
+          ]
+        },
+        "x-fizzy-untrusted-content": false
       }
     },
     "/devices/{deviceToken}": {
@@ -9608,9 +9931,11 @@
             }
           }
         },
+        "x-fizzy-destructive": false,
         "x-fizzy-idempotent": {
           "natural": true
         },
+        "x-fizzy-open-world": false,
         "x-fizzy-retry": {
           "maxAttempts": 3,
           "baseDelayMs": 1000,
@@ -9620,7 +9945,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": false
       }
     },
     "/my/pins.json": {
@@ -9718,7 +10044,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": true
       }
     },
     "/my/timezone.json": {
@@ -9811,9 +10138,11 @@
             }
           }
         },
+        "x-fizzy-destructive": false,
         "x-fizzy-idempotent": {
           "natural": true
         },
+        "x-fizzy-open-world": false,
         "x-fizzy-retry": {
           "maxAttempts": 3,
           "baseDelayMs": 1000,
@@ -9823,7 +10152,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": false
       }
     },
     "/notifications.json": {
@@ -9926,7 +10256,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": true
       }
     },
     "/notifications/bulk_reading.json": {
@@ -10018,9 +10349,18 @@
             }
           }
         },
+        "x-fizzy-destructive": false,
+        "x-fizzy-open-world": false,
         "x-fizzy-retry": {
-          "maxAttempts": 1
-        }
+          "maxAttempts": 3,
+          "baseDelayMs": 1000,
+          "backoff": "exponential",
+          "retryOn": [
+            429,
+            503
+          ]
+        },
+        "x-fizzy-untrusted-content": false
       }
     },
     "/notifications/settings.json": {
@@ -10118,7 +10458,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": false
       },
       "patch": {
         "operationId": "UpdateNotificationSettings",
@@ -10208,9 +10549,11 @@
             }
           }
         },
+        "x-fizzy-destructive": false,
         "x-fizzy-idempotent": {
           "natural": true
         },
+        "x-fizzy-open-world": false,
         "x-fizzy-retry": {
           "maxAttempts": 3,
           "baseDelayMs": 1000,
@@ -10220,7 +10563,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": false
       }
     },
     "/notifications/tray.json": {
@@ -10326,7 +10670,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": true
       }
     },
     "/notifications/{notificationId}/reading.json": {
@@ -10417,9 +10762,11 @@
             }
           }
         },
+        "x-fizzy-destructive": false,
         "x-fizzy-idempotent": {
           "natural": true
         },
+        "x-fizzy-open-world": false,
         "x-fizzy-retry": {
           "maxAttempts": 3,
           "baseDelayMs": 1000,
@@ -10429,7 +10776,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": false
       },
       "post": {
         "operationId": "ReadNotification",
@@ -10518,9 +10866,11 @@
             }
           }
         },
+        "x-fizzy-destructive": false,
         "x-fizzy-idempotent": {
           "natural": true
         },
+        "x-fizzy-open-world": false,
         "x-fizzy-retry": {
           "maxAttempts": 3,
           "baseDelayMs": 1000,
@@ -10530,7 +10880,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": false
       }
     },
     "/rails/active_storage/direct_uploads": {
@@ -10629,9 +10980,18 @@
             }
           }
         },
+        "x-fizzy-destructive": false,
+        "x-fizzy-open-world": false,
         "x-fizzy-retry": {
-          "maxAttempts": 1
-        }
+          "maxAttempts": 3,
+          "baseDelayMs": 1000,
+          "backoff": "exponential",
+          "retryOn": [
+            429,
+            503
+          ]
+        },
+        "x-fizzy-untrusted-content": false
       }
     },
     "/search.json": {
@@ -10742,7 +11102,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": true
       }
     },
     "/tags.json": {
@@ -10844,7 +11205,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": true
       }
     },
     "/users.json": {
@@ -10946,7 +11308,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": true
       }
     },
     "/users/{userId}": {
@@ -11037,9 +11400,11 @@
             }
           }
         },
+        "x-fizzy-destructive": true,
         "x-fizzy-idempotent": {
           "natural": true
         },
+        "x-fizzy-open-world": false,
         "x-fizzy-retry": {
           "maxAttempts": 3,
           "baseDelayMs": 1000,
@@ -11049,7 +11414,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": false
       },
       "get": {
         "operationId": "GetUser",
@@ -11157,7 +11523,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": true
       },
       "patch": {
         "operationId": "UpdateUser",
@@ -11262,9 +11629,11 @@
             }
           }
         },
+        "x-fizzy-destructive": true,
         "x-fizzy-idempotent": {
           "natural": true
         },
+        "x-fizzy-open-world": false,
         "x-fizzy-retry": {
           "maxAttempts": 3,
           "baseDelayMs": 1000,
@@ -11274,7 +11643,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": true
       }
     },
     "/users/{userId}/avatar": {
@@ -11365,9 +11735,11 @@
             }
           }
         },
+        "x-fizzy-destructive": true,
         "x-fizzy-idempotent": {
           "natural": true
         },
+        "x-fizzy-open-world": false,
         "x-fizzy-retry": {
           "maxAttempts": 3,
           "baseDelayMs": 1000,
@@ -11377,7 +11749,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": false
       }
     },
     "/users/{userId}/data_exports.json": {
@@ -11475,9 +11848,18 @@
             }
           }
         },
+        "x-fizzy-destructive": false,
+        "x-fizzy-open-world": false,
         "x-fizzy-retry": {
-          "maxAttempts": 1
-        }
+          "maxAttempts": 3,
+          "baseDelayMs": 1000,
+          "backoff": "exponential",
+          "retryOn": [
+            429,
+            503
+          ]
+        },
+        "x-fizzy-untrusted-content": false
       }
     },
     "/users/{userId}/data_exports/{exportId}": {
@@ -11595,7 +11977,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": false
       }
     },
     "/users/{userId}/email_addresses.json": {
@@ -11696,9 +12079,18 @@
             }
           }
         },
+        "x-fizzy-destructive": false,
+        "x-fizzy-open-world": true,
         "x-fizzy-retry": {
-          "maxAttempts": 1
-        }
+          "maxAttempts": 3,
+          "baseDelayMs": 1000,
+          "backoff": "exponential",
+          "retryOn": [
+            429,
+            503
+          ]
+        },
+        "x-fizzy-untrusted-content": false
       }
     },
     "/users/{userId}/email_addresses/{emailAddressToken}/confirmation.json": {
@@ -11797,9 +12189,18 @@
             }
           }
         },
+        "x-fizzy-destructive": false,
+        "x-fizzy-open-world": true,
         "x-fizzy-retry": {
-          "maxAttempts": 1
-        }
+          "maxAttempts": 3,
+          "baseDelayMs": 1000,
+          "backoff": "exponential",
+          "retryOn": [
+            429,
+            503
+          ]
+        },
+        "x-fizzy-untrusted-content": false
       }
     },
     "/users/{userId}/push_subscriptions.json": {
@@ -11900,9 +12301,18 @@
             }
           }
         },
+        "x-fizzy-destructive": false,
+        "x-fizzy-open-world": true,
         "x-fizzy-retry": {
-          "maxAttempts": 1
-        }
+          "maxAttempts": 3,
+          "baseDelayMs": 1000,
+          "backoff": "exponential",
+          "retryOn": [
+            429,
+            503
+          ]
+        },
+        "x-fizzy-untrusted-content": false
       }
     },
     "/users/{userId}/push_subscriptions/{pushSubscriptionId}": {
@@ -12001,9 +12411,11 @@
             }
           }
         },
+        "x-fizzy-destructive": false,
         "x-fizzy-idempotent": {
           "natural": true
         },
+        "x-fizzy-open-world": false,
         "x-fizzy-retry": {
           "maxAttempts": 3,
           "baseDelayMs": 1000,
@@ -12013,7 +12425,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": false
       }
     },
     "/users/{userId}/role.json": {
@@ -12114,9 +12527,11 @@
             }
           }
         },
+        "x-fizzy-destructive": false,
         "x-fizzy-idempotent": {
           "natural": true
         },
+        "x-fizzy-open-world": false,
         "x-fizzy-retry": {
           "maxAttempts": 3,
           "baseDelayMs": 1000,
@@ -12126,7 +12541,8 @@
             500,
             503
           ]
-        }
+        },
+        "x-fizzy-untrusted-content": false
       }
     }
   },
@@ -13888,7 +14304,9 @@
             "format": "int32"
           },
           "public_description": {
-            "type": "string"
+            "type": "string",
+            "description": "Rich text (HTML). Omit it to leave the description as it is; \"\" clears it.",
+            "x-fizzy-explicit-clear": {}
           },
           "user_ids": {
             "type": "array",
@@ -13909,7 +14327,9 @@
             "type": "string"
           },
           "description": {
-            "type": "string"
+            "type": "string",
+            "description": "Rich text (HTML). Omit it to leave the description as it is; \"\" clears it.",
+            "x-fizzy-explicit-clear": {}
           },
           "image": {
             "type": "string",
