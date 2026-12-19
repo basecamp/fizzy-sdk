@@ -110,6 +110,20 @@ module Fizzy
         faraday: faraday, executor: executor, cache: cache, storage_faraday: storage_faraday)
       @services = {}
       @mutex = Mutex.new
+      # The probe a keyed create sends after a lost response while the
+      # origin's support for Idempotency-Key is unknown (README, "Probe on
+      # ambiguity"): one GetMyIdentity through the generated method. Never
+      # under an app executor, whose retries are its own.
+      @http.idempotency_probe = -> { identity.me(request_options: RequestOptions.new(freshness: :omit)) } \
+        unless executor
+    end
+
+    # The client's read-your-writes tokens (README, "Read-your-writes
+    # tokens"), for traffic the SDK does not send: an app's own networking, a
+    # WebView, a CLI carrying a token across processes.
+    # @return [FreshAfterJar] +tokens+, +absorb(token)+, +clear+
+    def fresh_after
+      @http.fresh_after
     end
 
     # Whether upload progress ({RequestBody} +on_progress+) is reported on
