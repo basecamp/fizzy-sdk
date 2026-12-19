@@ -147,6 +147,11 @@ import kotlin.time.toKotlinDuration
  *   answer is that 302, its Location resolving to the target with its query,
  *   or the target's 200 with exactly the target's body, never the 302's empty
  *   body kept as a 2xx (rule 3).
+ * - **read-your-writes**: through a client, an update the server answers with
+ *   `Fresh-After`, then a read that must reach the server carrying that token
+ *   exactly once, answered 200 with an ETag, `Freshness: stale` and
+ *   `Cache-Control: private, no-store`; then a cache-only read of it must miss,
+ *   since a store never keeps a stale answer (README, "Read-your-writes tokens").
  */
 object ExecutorConformance {
 
@@ -177,6 +182,7 @@ object ExecutorConformance {
         "not-modified-cache-only",
         "error-keeps-stored",
         "redirected-read-whole",
+        "read-your-writes",
     )
 
     /** The time each case has unless [check] or [run] is given another: 60 s. */
@@ -248,6 +254,17 @@ object ExecutorConformance {
     /** The target's body: never empty, so an empty body is never the target. */
     private const val REDIRECTED_TARGET_BOARD = """{"id":"12","name":"Redirected","all_access":true,""" +
         """"created_at":"2026-01-01T00:00:00Z","url":"https://fizzy.do/1/boards/12"}"""
+
+    /**
+     * read-your-writes' board, read by no other case: an update answered 200
+     * with [RYW_TOKEN] as Fresh-After, a read answered 200 stale and no-store.
+     */
+    private const val RYW_BOARD_ID = "13"
+    private val RYW_PATH = Regex("/1/boards/13(\\.json)?")
+    private const val RYW_TOKEN = "v1.conformance-ryw"
+    private const val RYW_NAME = "Read your writes"
+    private const val RYW_BOARD = """{"id":"13","name":"Read your writes","all_access":true,""" +
+        """"created_at":"2026-01-01T00:00:00Z","url":"https://fizzy.do/1/boards/13"}"""
 
     /** How long the case waits, once cancelled, for the server to see the held connection close. */
     private const val PROBE_MILLIS = 3_000L
@@ -338,6 +355,7 @@ object ExecutorConformance {
                 "not-modified-cache-only" to { notModifiedUnderPolicies(executor, server) },
                 "error-keeps-stored" to { errorKeepsStored(executor, server) },
                 "redirected-read-whole" to { redirectedReadWhole(executor, server) },
+                "read-your-writes" to { readYourWrites(executor, server) },
             )
             return Report(steps.map { (name, case) -> runCase(name, caseTimeout, case) })
         } finally {
@@ -1099,6 +1117,64 @@ object ExecutorConformance {
     private class SuiteExecutorError(message: String) : Exception(message)
 
     /**
+     * README, "Read-your-writes tokens", through a client: an update the
+     * server answers with `Fresh-After`, then a read, which must reach the
+     * server carrying that token exactly once (the executor returned the
+     * update's header and sent the read's as given), answered 200 with an
+     * ETag, `Freshness: stale` and `Cache-Control: private, no-store`; the
+     * read returns that body. Then a cache-only read of the same board must
+     * miss: an executor that stored the stale answer fails. One with no store,
+     * or one that honours no-store, passes.
+     */
+    private suspend fun readYourWrites(executor: RequestExecutor, server: Loopback): String {
+        val client = clientOn(executor, server)
+        try {
+            val boards = client.forAccount("1").boards
+            try {
+                boards.update(RYW_BOARD_ID, UpdateBoardBody(name = RYW_NAME))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                throw Failure("the update failed: ${e::class.simpleName}: ${e.message}")
+            }
+            val mark = server.arrivals()
+            val board = try {
+                boards.get(RYW_BOARD_ID)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                throw Failure("the read after the update failed: ${e::class.simpleName}: ${e.message}")
+            }
+            expect(board.name == RYW_NAME) { "the read after the update came back as ${board.name}" }
+            val reads = server.arrivalsSince(mark).filter { (path, seen) -> RYW_PATH.matches(path) && seen.method == "GET" }
+            expect(reads.size == 1) { "the read after the update reached the server ${reads.size} times, not once" }
+            val sent = reads.single().second
+            expect(sent.count("Fresh-After") == 1 && sent.header("Fresh-After") == RYW_TOKEN) {
+                val values = sent.headers.entries.filter { it.key.equals("Fresh-After", ignoreCase = true) }.flatMap { it.value }
+                "the read after the update carried Fresh-After $values, not $RYW_TOKEN once: " +
+                    "the executor must return the update's Fresh-After and send the read's as given"
+            }
+            val read = try {
+                boards.get(RYW_BOARD_ID, RequestOptions.Default.with(CachePolicy.Key, CachePolicy.CacheOnly))
+                "came back with the board"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: FizzyException) {
+                if (e.code == FizzyException.CODE_CACHE_MISS) null else "surfaced ${e.code} (HTTP ${e.httpStatus ?: "none"})"
+            } catch (e: Exception) {
+                "threw ${e::class.simpleName} (${e.message})"
+            }
+            expect(read == null) {
+                "the cache-only read after a read answered Freshness: stale $read, not cache_miss: " +
+                    "an executor's store must never keep a 2xx carrying Freshness: stale"
+            }
+        } finally {
+            client.close()
+        }
+        return "the read carried the update's token and returned the stale answer, which nothing stored"
+    }
+
+    /**
      * A client on a suite-owned executor that throws a [SuiteExecutorError]
      * surfaces that same instance from a service call: not a network error
      * wrapping it, not a copy (SPEC §13). The app's executor is not called.
@@ -1265,6 +1341,17 @@ object ExecutorConformance {
                             revalidate(exchange, request, STORED_ETAG, STORED_BOARD)
                         }
                         else -> statusReply(exchange, request, status)
+                    }
+                    // read-your-writes: the update earns a token; the read is stale and no-store.
+                    RYW_PATH.matches(path) && request.method != "GET" -> {
+                        exchange.responseHeaders.add("Fresh-After", RYW_TOKEN)
+                        reply(exchange, request, 200, RYW_BOARD)
+                    }
+                    RYW_PATH.matches(path) -> {
+                        exchange.responseHeaders.add("ETag", "\"v13\"")
+                        exchange.responseHeaders.add("Freshness", "stale")
+                        exchange.responseHeaders.add("Cache-Control", "private, no-store")
+                        reply(exchange, request, 200, RYW_BOARD)
                     }
                     REVALIDATED_PATH.matches(path) -> revalidate(exchange, request, REVALIDATED_ETAG, REVALIDATED_BOARD)
                     path == PROBED_PATH -> revalidate(exchange, request, PROBED_ETAG, PROBED_BOARD)

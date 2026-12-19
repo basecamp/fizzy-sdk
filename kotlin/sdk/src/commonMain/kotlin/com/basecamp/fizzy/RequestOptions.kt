@@ -17,7 +17,8 @@ import io.ktor.util.Attributes
  *
  * - **values** are opaque. Keys are Ktor [AttributeKey]s the caller defines;
  *   the SDK never reads, logs or serializes a value, save its own
- *   [CachePolicy.Key] (basecamp-sdk SPEC §13 "Cache Policy and Reactive Reads"). On each request it copies
+ *   [CachePolicy.Key] (basecamp-sdk SPEC §13 "Cache Policy and Reactive Reads") and
+ *   [FreshnessMode.Key] (README, "Read-your-writes tokens"). On each request it copies
  *   every value into [HttpRequestBuilder.attributes] under its own key (and the
  *   whole options object under [Key]), so a plugin installed on the app's
  *   [io.ktor.client.HttpClient] reads `request.attributes[MyKey]`.
@@ -74,6 +75,14 @@ class RequestOptions private constructor(
      */
     internal val cachePolicy: CachePolicy
         get() = values[CachePolicy.Key]?.value as? CachePolicy ?: CachePolicy.Default
+
+    /**
+     * The call's [FreshnessMode] (README, "Read-your-writes tokens"): the
+     * value under [FreshnessMode.Key], or [FreshnessMode.Automatic] when there
+     * is none or it is not a [FreshnessMode].
+     */
+    internal val freshness: FreshnessMode
+        get() = values[FreshnessMode.Key]?.value as? FreshnessMode ?: FreshnessMode.Automatic
 
     /**
      * The policy a request with [method] acts on: a cache policy is a GET's,
@@ -161,6 +170,15 @@ class RequestOptions private constructor(
             if (value.any { (it < ' ' && it != '\t') || it == '\u007f' }) {
                 throw FizzyException.Usage(
                     "Request option header $name has a value containing a control character (CR, LF, NUL or another)"
+                )
+            }
+            // README, "Idempotency keys": a caller's key is sent exactly as
+            // given, quoted or bare. Refused, on any request before anything is
+            // sent, only when no header can carry it whole.
+            if (name.equals(IdempotencyKeys.HEADER, ignoreCase = true) && !IdempotencyKeys.isSendable(value)) {
+                throw FizzyException.Usage(
+                    "Request option header $name must be 1 to ${IdempotencyKeys.MAX_KEY_LENGTH} printable ASCII " +
+                        "characters (0x20-0x7E)"
                 )
             }
         }
