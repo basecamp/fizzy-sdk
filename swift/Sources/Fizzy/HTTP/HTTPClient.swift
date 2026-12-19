@@ -129,9 +129,6 @@ package final class HTTPClient: Sendable {
             headers["Cache-Control"] = directive
         }
         let upperMethod = method.uppercased()
-        // Read-your-writes: stamped first, so a token this request's response
-        // carries supersedes every one the jar held when it was built.
-        let freshAfterBuiltAt = freshAfter.receivedCount
         let isRead = upperMethod == "GET" || upperMethod == "HEAD"
         let cacheOnly = upperMethod == "GET" && requestOptions[CachePolicy.Key.self] == .cacheOnly
         if isRead, !cacheOnly, requestOptions[FreshnessMode.Key.self] != .omit,
@@ -174,7 +171,6 @@ package final class HTTPClient: Sendable {
             operation: operation, method: method, url: requestURL, headers: headers, body: body,
             idempotent: Self.idempotentMethods.contains(upperMethod) || idempotent || honoured,
             requestOptions: options, kind: kind)
-        request.freshAfterBuiltAt = freshAfterBuiltAt
         request.keyedCreate = keyedCreate
         request.mintedKey = mintedKey
         // The client's retry switch: with retries off, the policy handed to an

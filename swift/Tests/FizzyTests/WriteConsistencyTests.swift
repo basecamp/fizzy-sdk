@@ -135,7 +135,7 @@ struct FreshAfterJarTests {
     func tokensExpireAfterFifteenSeconds() {
         let clock = T.ManualClock()
         let jar = FreshAfterJar(clock: clock.read)
-        jar.capture("v1.a", builtAt: 0)
+        jar.capture("v1.a")
         clock.advance(seconds: 14.9)
         #expect(jar.tokens() == ["v1.a"])
         #expect(jar.requestHeader() == "v1.a")
@@ -144,29 +144,41 @@ struct FreshAfterJarTests {
         #expect(jar.requestHeader() == nil)
     }
 
-    @Test("A later request's token supersedes what its request saw")
-    func aLaterTokenSupersedes() {
+    @Test("Serial writes keep both tokens: a newer token never replaces an older one")
+    func serialWritesKeepBoth() {
         let jar = FreshAfterJar()
-        jar.capture("v1.a", builtAt: jar.receivedCount)
-        jar.capture("v1.b", builtAt: jar.receivedCount)
-        #expect(jar.tokens() == ["v1.b"])
+        jar.capture("v1.a")
+        jar.capture("v1.b")
+        #expect(jar.tokens() == ["v1.a", "v1.b"])
+        #expect(jar.requestHeader() == "v1.a, v1.b")
     }
 
     @Test("Overlapping writes answered in reverse order keep both tokens")
     func overlappingWritesKeepBoth() {
         let jar = FreshAfterJar()
-        let first = jar.receivedCount
-        let second = jar.receivedCount
-        jar.capture("v1.second", builtAt: second)
-        jar.capture("v1.first", builtAt: first)
+        jar.capture("v1.second")
+        jar.capture("v1.first")
         #expect(jar.tokens() == ["v1.second", "v1.first"])
         #expect(jar.requestHeader() == "v1.second, v1.first")
+    }
+
+    @Test("A repeated token moves to the newest place and its life restarts")
+    func aRepeatedTokenIsRenewed() {
+        let clock = T.ManualClock()
+        let jar = FreshAfterJar(clock: clock.read)
+        jar.capture("v1.a")
+        jar.capture("v1.b")
+        clock.advance(seconds: 10)
+        jar.capture("v1.a")
+        #expect(jar.tokens() == ["v1.b", "v1.a"])
+        clock.advance(seconds: 5)
+        #expect(jar.tokens() == ["v1.a"], "b expired at 15 s; a was received again at 10 s")
     }
 
     @Test("The jar keeps the newest four tokens")
     func keepsTheNewestFour() {
         let jar = FreshAfterJar()
-        for i in 1...6 { jar.capture("v1.t\(i)", builtAt: 0) }
+        for i in 1...6 { jar.capture("v1.t\(i)") }
         #expect(jar.tokens() == ["v1.t3", "v1.t4", "v1.t5", "v1.t6"])
     }
 
@@ -174,7 +186,7 @@ struct FreshAfterJarTests {
     func headerFitsTheCap() {
         let jar = FreshAfterJar()
         let big = (1...4).map { String(repeating: Character(String($0)), count: 512) }
-        for token in big { jar.capture(token, builtAt: 0) }
+        for token in big { jar.capture(token) }
         let header = jar.requestHeader()
         #expect(header == big.dropFirst().joined(separator: ", "))
         #expect((header?.utf8.count ?? .max) <= 2048)
@@ -185,19 +197,19 @@ struct FreshAfterJarTests {
     func captureIgnoresNonTokens() {
         let jar = FreshAfterJar()
         for value in ["", "a b", "v1.a, v1.b", String(repeating: "a", count: 513), "tök"] {
-            jar.capture(value, builtAt: 0)
+            jar.capture(value)
         }
-        jar.capture(nil, builtAt: 0)
+        jar.capture(nil)
         #expect(jar.tokens() == [])
     }
 
     @Test("absorb, tokens and clear")
     func absorbTokensAndClear() throws {
         let jar = FreshAfterJar()
-        jar.capture("v1.a", builtAt: 0)
+        jar.capture("v1.a")
         try jar.absorb("v1.b")
         try jar.absorb("v1.a")
-        #expect(jar.tokens() == ["v1.b", "v1.a"], "absorb supersedes nothing and dedupes")
+        #expect(jar.tokens() == ["v1.b", "v1.a"], "absorb dedupes, moving the token to the newest place")
         jar.clear()
         #expect(jar.tokens() == [])
     }
@@ -224,17 +236,15 @@ struct FreshAfterJarTests {
         await withTaskGroup(of: Void.self) { group in
             for i in 0..<200 {
                 group.addTask {
-                    let built = jar.receivedCount
-                    jar.capture("v1.t\(i)", builtAt: i.isMultiple(of: 2) ? built : 0)
+                    jar.capture("v1.t\(i)")
                     _ = jar.requestHeader()
                     if i.isMultiple(of: 50) { try? jar.absorb("v1.a\(i)") }
                 }
             }
         }
         let tokens = jar.tokens()
-        #expect(tokens.count <= 4 && !tokens.isEmpty)
+        #expect(tokens.count == 4, "204 distinct tokens leave the cap full")
         #expect(Set(tokens).count == tokens.count, "no token held twice")
-        #expect(jar.receivedCount == 204)
     }
 }
 
@@ -274,7 +284,7 @@ struct ReadYourWritesTests {
         _ = try await T.get(client, RequestOptions().with(FreshnessMode.Key.self, .omit))
         #expect(wire.header(0, "Fresh-After") == nil)
         #expect(wire.header(0, "Cache-Control") == nil)
-        #expect(client.freshAfter.tokens() == ["v1.new"])
+        #expect(client.freshAfter.tokens() == ["v1.w", "v1.new"], "the read's token joins, replacing none")
     }
 
     @Test("No token goes off the API origin")
@@ -897,7 +907,7 @@ struct NotModifiedConsistencyTests {
         let (client, _) = Self.client(["Fresh-After": "v1.new"])
         _ = try await T.get(client)
         _ = try await T.get(client)
-        #expect(client.freshAfter.tokens() == ["v1.new"])
+        #expect(client.freshAfter.tokens() == ["v1.old", "v1.new"])
     }
 
     @Test("Through a DefaultExecutor with its store")
@@ -915,7 +925,7 @@ struct NotModifiedConsistencyTests {
         }
         #expect(wire.header(1, "If-None-Match") == "\"e1\"")
         #expect(wire.header(1, "Fresh-After") == "v1.old")
-        #expect(client.freshAfter.tokens() == ["v1.new"])
+        #expect(client.freshAfter.tokens() == ["v1.old", "v1.new"])
     }
 
     @Test("observe under require emits only the confirmed network read")

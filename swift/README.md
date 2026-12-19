@@ -247,8 +247,8 @@ changes a request.
 It is automatic. One jar per `FizzyClient`, in memory only:
 
 - Every API-origin response's `Fresh-After` is captured, whatever the method
-  and status. A token replaces the ones its own request already carried, and
-  two writes in flight at once keep both (at most four are held).
+  and status. Each token is kept for its 15 seconds, and a newer one never
+  replaces an older one; past four, the earliest received is dropped.
 - Every GET and HEAD to the API origin carries the live tokens, oldest first,
   with `Cache-Control: no-cache` so no cache in between answers it from a copy
   stored before the write. Writes, cache-only reads and requests to any other

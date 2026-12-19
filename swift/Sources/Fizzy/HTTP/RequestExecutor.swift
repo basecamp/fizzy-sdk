@@ -91,11 +91,6 @@ public struct ExecutorRequest: Sendable {
     /// wrapped `DefaultExecutor` sends it exactly as an unwrapped client would.
     package let kind: Kind
 
-    /// How many tokens the client's read-your-writes jar had received when
-    /// this request was built: a token its response carries supersedes every
-    /// one received before (README "Read-your-writes tokens"). Nil on a
-    /// request built outside the client.
-    package var freshAfterBuiltAt: Int?
     /// A non-idempotent POST of a generated operation carrying an
     /// `Idempotency-Key`, on the client's own stack: its declared retry block
     /// applies while the origin honours keys, read at each decision (README
@@ -173,7 +168,6 @@ public struct ExecutorRequest: Sendable {
             operation: operation, method: method, url: url, headers: headers, body: body,
             idempotent: idempotent, requestOptions: requestOptions, kind: kind, skipAuth: skipAuth)
         copy.retryPolicy = retryPolicy
-        copy.freshAfterBuiltAt = freshAfterBuiltAt
         copy.keyedCreate = keyedCreate
         copy.mintedKey = mintedKey
         return copy

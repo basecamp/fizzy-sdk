@@ -102,15 +102,15 @@ public final class FreshAfterJar: @unchecked Sendable {
     /// `FRESH_AFTER_MAX_HEADER_BYTES`.
     static let maxHeaderBytes = 2_048
 
+    /// Held oldest first: arrival order is the order sent and the order the
+    /// cap drops from.
     private struct Entry {
         let token: String
         let receivedAt: UInt64
-        let index: Int
     }
 
     private let lock = NSLock()
     private var entries: [Entry] = []
-    private var received = 0
     private var clock: @Sendable () -> UInt64
 
     package init(clock: @escaping @Sendable () -> UInt64 = FreshAfterJar.monotonicNanoseconds) {
@@ -125,8 +125,7 @@ public final class FreshAfterJar: @unchecked Sendable {
         }
     }
 
-    /// Adds a token received outside the SDK, as if it arrived now. It
-    /// supersedes nothing, since nothing says what it covers. A value outside
+    /// Adds a token received outside the SDK, as if it arrived now. A value outside
     /// the token grammar (1 to 512 of `A-Z a-z 0-9 . _ -`) is refused with
     /// `FizzyError.usage`.
     public func absorb(_ token: String) throws {
@@ -135,7 +134,7 @@ public final class FreshAfterJar: @unchecked Sendable {
                 message: "Not a Fresh-After token: 1 to \(Self.maxTokenLength) characters of A-Z, a-z, 0-9, '.', '_' or '-'",
                 hint: nil)
         }
-        lock.withLock { add(token, supersedingBelow: nil) }
+        lock.withLock { add(token) }
     }
 
     /// Drops every token.
@@ -144,12 +143,6 @@ public final class FreshAfterJar: @unchecked Sendable {
     }
 
     // MARK: SDK internals
-
-    /// How many tokens the jar has ever received: a request stamps this when
-    /// it is built, and its own token supersedes everything received before.
-    package var receivedCount: Int {
-        lock.withLock { received }
-    }
 
     /// The request `Fresh-After`: the live tokens, oldest first, joined by
     /// `", "`, the oldest left off until it fits in 2,048 bytes. Nil with no
@@ -165,10 +158,10 @@ public final class FreshAfterJar: @unchecked Sendable {
     }
 
     /// Captures a response's `Fresh-After`, when its whole value is one
-    /// token, from a request built when the jar had received `builtAt`.
-    package func capture(_ value: String?, builtAt: Int) {
+    /// token.
+    package func capture(_ value: String?) {
         guard let value, Self.isToken(value) else { return }
-        lock.withLock { add(value, supersedingBelow: builtAt) }
+        lock.withLock { add(value) }
     }
 
     /// Drops the entries a read carried that the server answered
@@ -184,14 +177,15 @@ public final class FreshAfterJar: @unchecked Sendable {
         lock.withLock { self.clock = clock }
     }
 
-    /// The capture rule, under the lock: drop what the new token's request
-    /// covered (every entry received before it was built) and any equal
-    /// token, add it, keep the newest four.
-    private func add(_ token: String, supersedingBelow builtAt: Int?) {
-        if let builtAt { entries.removeAll { $0.index < builtAt } }
+    /// The capture rule, under the lock: drop any equal token, add this one
+    /// as received now, and drop the earliest received while more than four
+    /// are held. A newer token never replaces an older one: a token names
+    /// only the writes of the primary that minted it, so after a failover, or
+    /// a switch back to a former primary, it need not cover a write an older
+    /// token names. The server joins every token a read sends.
+    private func add(_ token: String) {
         entries.removeAll { $0.token == token }
-        entries.append(Entry(token: token, receivedAt: clock(), index: received))
-        received += 1
+        entries.append(Entry(token: token, receivedAt: clock()))
         while entries.count > Self.maxTokens { entries.removeFirst() }
     }
 
@@ -455,9 +449,7 @@ extension HTTPClient {
         let answeredBy = (response.url ?? request.url).absoluteString
         let onOrigin = isSameOrigin(answeredBy, apiBaseURL)
         if !cacheOnly, onOrigin {
-            freshAfter.capture(
-                response.value(forHTTPHeaderField: Self.freshAfterHeader),
-                builtAt: request.freshAfterBuiltAt ?? freshAfter.receivedCount)
+            freshAfter.capture(response.value(forHTTPHeaderField: Self.freshAfterHeader))
             if isRead, response.value(forHTTPHeaderField: Self.freshnessHeader) == "invalid",
                let sent = request.header(Self.freshAfterHeader) {
                 freshAfter.drop(sent.components(separatedBy: ",").map { $0.trimmingCharacters(in: .whitespaces) })
