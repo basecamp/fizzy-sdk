@@ -52,7 +52,7 @@ struct PublicWriteConsistencyTests {
         } catch let error as NotConfirmedError {
             let freshness: NotConfirmedError.Freshness = error.freshness
             switch freshness {
-            case .stale, .invalid, .unknown: break
+            case .stale, .unknown: break
             }
             #expect(freshness == .stale)
             #expect(error.httpStatus == 200)

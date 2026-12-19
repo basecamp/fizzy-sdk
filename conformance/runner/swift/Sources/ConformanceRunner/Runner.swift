@@ -148,7 +148,7 @@ struct Runner {
         let transport: ScriptedTransport
         do {
             transport = try ScriptedTransport(
-                responses: tc.responses, baseURL: baseURL, rewritesFixtureOrigin: tc.configOverrides?.baseUrl == nil)
+                responses: tc.responses, baseURL: baseURL)
         } catch {
             return .fail("\(error)")
         }

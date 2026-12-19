@@ -297,15 +297,17 @@ struct ReadYourWritesTests {
         #expect(request.header("Fresh-After") == nil)
     }
 
-    @Test("Freshness: invalid drops the tokens the read carried")
-    func invalidDropsTheTokensSent() async throws {
-        let wire = T.Wire([T.ok(T.board(), ["Freshness": "invalid"])])
+    @Test("Freshness: invalid drops nothing: the tokens ride on the next read until they expire")
+    func invalidDropsNothing() async throws {
+        let wire = T.Wire([T.ok(T.board(), ["Freshness": "invalid"]), T.ok()])
         let client = T.client(wire)
         try client.freshAfter.absorb("v1.a")
         try client.freshAfter.absorb("v1.b")
         _ = try await T.get(client)
         #expect(wire.header(0, "Fresh-After") == "v1.a, v1.b")
-        #expect(client.freshAfter.tokens() == [])
+        #expect(client.freshAfter.tokens() == ["v1.a", "v1.b"])
+        _ = try await T.get(client)
+        #expect(wire.header(1, "Fresh-After") == "v1.a, v1.b")
     }
 
     @Test("Overlapping writes through the client keep both tokens")
@@ -338,7 +340,8 @@ struct ReadYourWritesTests {
     @Test("require fails a read the server did not mark fresh")
     func requireFailsUnconfirmedReads() async throws {
         for (freshness, expected) in [
-            ("stale", NotConfirmedError.Freshness.stale), ("invalid", .invalid), (nil, .unknown),
+            ("stale", NotConfirmedError.Freshness.stale), ("invalid", .unknown), ("bogus", .unknown),
+            (nil, .unknown),
         ] as [(String?, NotConfirmedError.Freshness)] {
             let headers = freshness.map { ["Freshness": $0] } ?? [:]
             let client = T.client(T.Wire([T.ok(T.board(), headers)]))
@@ -892,14 +895,19 @@ struct NotModifiedConsistencyTests {
         }
     }
 
-    @Test("An invalid 304 drops the tokens the read carried")
+    @Test("An invalid 304 drops nothing, and fails require as unknown")
     func invalid304() async throws {
         let (client, wire) = Self.client(["Freshness": "invalid"])
         _ = try await T.get(client)
         #expect(client.freshAfter.tokens() == ["v1.old"])
-        _ = try await T.get(client)
+        do {
+            _ = try await T.get(client, T.require)
+            Issue.record("an invalid 304 passed require")
+        } catch let error as NotConfirmedError {
+            #expect(error.freshness == .unknown)
+        }
         #expect(wire.header(1, "Fresh-After") == "v1.old")
-        #expect(client.freshAfter.tokens() == [])
+        #expect(client.freshAfter.tokens() == ["v1.old"])
     }
 
     @Test("A 304's token is captured")

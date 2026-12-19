@@ -209,7 +209,7 @@ package final class HTTPClient: Sendable {
                 return try await perform(request)
             }
             // Every response, whatever its status, before anything decodes or
-            // maps it: capture, drop on invalid, and fail an unconfirmed
+            // maps it: capture, and fail an unconfirmed
             // require read (README "Read-your-writes tokens").
             try settleConsistency(request, answer.response)
         } catch {

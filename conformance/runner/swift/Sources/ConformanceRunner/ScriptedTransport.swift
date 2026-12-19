@@ -103,9 +103,6 @@ final class ScriptedTransport: Transport, @unchecked Sendable {
     /// upload's storage hop goes (README "Uploads").
     let storageURLs: Set<String>
     private let foreignURL = URL(string: ScriptedTransport.foreignOrigin)!
-    /// The origin fixtures write absolute Link targets on when they set no
-    /// `baseUrl`.
-    static let fixtureOrigin = "https://fizzy.do"
     /// The case's base URL, nil when it does not parse.
     private let baseURL: URL?
     /// When any fixture response carries a Link header the SDK may paginate
@@ -120,12 +117,7 @@ final class ScriptedTransport: Transport, @unchecked Sendable {
     /// `{{` other than `{{foreignOrigin}}`: a fixture error the case fails on.
     /// `baseURL` is the case's base URL: its origin is what `{{origin}}` in a
     /// mock body names, and its host on another scheme or port goes unanswered.
-    ///
-    /// `rewritesFixtureOrigin`: the case set no `baseUrl`, so `https://fizzy.do`,
-    /// the origin fixtures write their Link targets on, stands for the client's
-    /// own base; a Link header's targets on it are answered on the base origin,
-    /// the rewrite the Go, Rust and Ruby runners apply to that default.
-    init(responses: [MockResponse], baseURL: String, rewritesFixtureOrigin: Bool = false) throws {
+    init(responses: [MockResponse], baseURL: String) throws {
         self.responses = responses
         self.baseURL = URL(string: baseURL)
         let origin = originOf(baseURL)
@@ -142,11 +134,8 @@ final class ScriptedTransport: Transport, @unchecked Sendable {
         self.pagesPastTheQueue = responses.contains(where: \.hasLinkHeader)
         self.headers = try responses.map { mock in
             try mock.allHeaders.reduce(into: [String: String]()) { resolved, header in
-                let value = try resolveHeaderValue(
+                resolved[header.key] = try resolveHeaderValue(
                     header.value, header: header.key, foreignOrigin: ScriptedTransport.foreignOrigin)
-                resolved[header.key] = rewritesFixtureOrigin && header.key.caseInsensitiveCompare("Link") == .orderedSame
-                    ? value.replacingOccurrences(of: "<\(ScriptedTransport.fixtureOrigin)/", with: "<\(origin)/")
-                    : value
             }
         }
     }
