@@ -35,10 +35,34 @@
             "type": "string",
             "enum": ["default", "cache-only", "network-only"],
             "description": "The SDK-owned cache policy (basecamp-sdk SPEC §13 \"Cache Policy and Reactive Reads\"), set under each SDK's own key: Go RequestOptions.CachePolicy, TypeScript CACHE_POLICY, Ruby Fizzy::CachePolicy::KEY, Swift CachePolicy.Key, Kotlin CachePolicy.Key, Rust the CachePolicy value. Runners build the client without the ETag store, so a GET under cache-only or network-only carries Cache-Control: only-if-cached or no-cache, set before the caller's headers, and any other request carries neither."
+          },
+          "freshness": {
+            "type": "string",
+            "enum": ["automatic", "require", "omit"],
+            "description": "The call's freshness mode (README, \"Read-your-writes tokens\"), set through the SDK's own option: Go RequestOptions.Freshness, TypeScript FRESHNESS_MODE, Ruby RequestOptions freshness:, Swift FreshnessMode.Key, Kotlin FreshnessMode.Key, Rust RequestOptions::freshness. A runner asserting a require failure maps the SDK's not-confirmed error to the errorCode not_confirmed."
           }
         },
         "$comment": "additionalProperties is false for the reason configOverrides gives: a stray key is silently ignored by every runner.",
         "additionalProperties": false
+      },
+      "priorCalls": {
+        "type": "array",
+        "minItems": 1,
+        "description": "Calls the runner makes, in order, on the SAME client before the case's own operation, each dispatched as the case's own operation would be and answered from the front of mockResponses as its requests arrive. They exist for what one call leaves on the client for the next (README, \"Read-your-writes tokens\": the jar; \"Idempotency keys\": whether the API origin honours keys). Their results are not asserted: a prior call that fails fails the case, as a fixture error. Every per-request assertion indexes the whole run, the prior calls' requests first, and requestCount counts them.",
+        "items": {
+          "type": "object",
+          "required": ["operation"],
+          "additionalProperties": false,
+          "properties": {
+            "operation": { "type": "string", "description": "Operation ID, dispatched as the case's own operation is." },
+            "method": { "type": "string", "enum": ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"] },
+            "path": { "type": "string" },
+            "pathParams": { "type": "object", "additionalProperties": true },
+            "queryParams": { "type": "object", "additionalProperties": true },
+            "requestBody": { "type": "object" },
+            "requestOptions": { "$ref": "#/items/properties/requestOptions" }
+          }
+        }
       },
       "continuation": {
         "type": "string",
@@ -74,6 +98,10 @@
             "type": "integer",
             "minimum": 1,
             "description": "Shorten the storage hop's stall bound (README \"Uploads\": two minutes by default, the time an upload's PUT may go with no bytes moving before it fails as a retryable network error) to this many milliseconds, so a case can hold a PUT open past it without waiting minutes. Each runner sets it through its SDK's private test seam, never public configuration: Go the fizzyconformance-tagged SetStorageStallTimeoutForConformance, and each other SDK the seam its runner names beside its mapping. It shortens only the stall bound; connect and TLS bounds are unchanged."
+          },
+          "cacheEnabled": {
+            "type": "boolean",
+            "description": "Turn on the SDK's ETag store for this case, in a directory of the case's own (Go fizzy.WithCache). A runner whose SDK has no store skips a case that sets it."
           }
         }
       },
@@ -90,7 +118,12 @@
               "description": "Response headers. {{foreignOrigin}} anywhere in a value is the runner's second mock origin (scheme, host and port, no trailing slash), which answers from the same mockResponses queue and whose requests are counted apart, for foreignRequestCount. requestCount and the request assertions read the API origin's requests alone."
             },
             "body": {},
-            "delay": { "type": "integer", "description": "Delay in milliseconds before responding" }
+            "delay": { "type": "integer", "description": "Delay in milliseconds before responding" },
+            "networkError": {
+              "type": "boolean",
+              "const": true,
+              "description": "Answer this request with no response: the runner closes the connection once the request has arrived, so the SDK sees a lost response (a reset or EOF after the request may have been sent), never a status. An entry sets either status or networkError, and one with networkError sets no headers or body."
+            }
           }
         }
       },
@@ -112,14 +145,20 @@
                 "responseBody", "errorMessage", "headerInjected",
                 "requestScheme", "requestBodyField", "requestQueryParam",
                 "foreignRequestCount", "headerAbsent",
-                "requestMethod", "errorMessageAbsent"
+                "requestMethod", "errorMessageAbsent",
+                "requestHeaderSame"
               ]
             },
-            "expected": {},
-            "path": { "type": "string", "description": "errorField: the error's requestId, httpStatus, retryable, or message (the SDK error's own message, compared exactly, where errorMessage only checks that the rendered error contains its text). responseBody: the field of the SDK's decoded result, re-serialized to JSON, to compare with expected; dot-separated keys (creator.role), a number for an array index. With no path, the whole result: expected null asserts the SDK returned no value (nil, null, None, undefined), as an operation that may answer 204 does then. Runners whose SDK has a native instant type compare an RFC 3339 expected string with the field as instants. headerAbsent: the header name, matched case-insensitively; it passes when that request carried no such header." },
+            "expected": { "description": "errorCode also takes not_confirmed (a require-mode read the server did not confirm fresh: a type of its own in every SDK, which the runner maps to this code) and outcome_unknown (an idempotency refusal: where an SDK's codes are a closed type the error keeps api_error, and the runner maps its class to this code). requestHeaderSame: a boolean, whether the two values are equal." },
+            "path": { "type": "string", "description": "errorField: the error's requestId, httpStatus, retryable, idempotencyKey (the Idempotency-Key the failed request sent, on any error a keyed POST fails with), or message (the SDK error's own message, compared exactly, where errorMessage only checks that the rendered error contains its text). responseBody: the field of the SDK's decoded result, re-serialized to JSON, to compare with expected; dot-separated keys (creator.role), a number for an array index. With no path, the whole result: expected null asserts the SDK returned no value (nil, null, None, undefined), as an operation that may answer 204 does then. Runners whose SDK has a native instant type compare an RFC 3339 expected string with the field as instants. headerAbsent: the header name, matched case-insensitively; it passes when that request carried no such header. requestHeaderSame: the header name, matched case-insensitively." },
             "value": { "description": "requestBodyField: when present, the named field's JSON value must equal this, compared as JSON (false is false, not absent or null). Absent: only the field's presence is checked." },
             "min": { "type": "integer" },
             "max": { "type": "integer", "description": "foreignRequestCount's upper bound, read when expected is absent." },
+            "otherIndex": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "requestHeaderSame only: the second request to compare, zero-based as index is. requestHeaderSame needs path, index, otherIndex and a boolean expected, and passes when the header is on both requests exactly once and its two values are equal exactly when expected is true: it pins a value the SDK minted, such as one Idempotency-Key on every attempt of a call."
+            },
             "index": {
               "type": "integer",
               "minimum": 0,
