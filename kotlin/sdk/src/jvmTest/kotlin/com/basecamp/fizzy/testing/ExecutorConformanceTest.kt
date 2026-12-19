@@ -951,7 +951,8 @@ class ExecutorConformanceTest {
                     }
             }
         }
-        assertEquals(setOf("not-modified-cache-only"), failed(report), report.toString())
+        // It keeps every GET 200, a Freshness: stale one too: read-your-writes.
+        assertEquals(setOf("not-modified-cache-only", "read-your-writes"), failed(report), report.toString())
         assertTrue(
             report.results.single { it.name == "not-modified-cache-only" }.detail.contains("cache-only answer"),
             report.toString(),
@@ -1098,7 +1099,11 @@ class ExecutorConformanceTest {
         }
         // Its store also answers a networkOnly read, so the 5xx never reaches
         // the caller: error-keeps-stored catches that as well.
-        assertEquals(setOf("not-modified", "not-modified-cache-only", "error-keeps-stored"), failed(report), report.toString())
+        assertEquals(
+            setOf("not-modified", "not-modified-cache-only", "error-keeps-stored", "read-your-writes"),
+            failed(report),
+            report.toString(),
+        )
         assertTrue(report.results.single { it.name == "not-modified" }.detail.contains("saw no request"), report.toString())
         assertTrue(detail(report, "error-keeps-stored").contains("the read answered 503 succeeded"), report.toString())
     }

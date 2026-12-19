@@ -49,6 +49,16 @@ sealed class FizzyException(
     /** Exit code for CLI applications (matches Go/TS/Ruby SDKs). */
     val exitCode: Int get() = exitCodeFor(code)
 
+    /**
+     * The `Idempotency-Key` the failed request sent, when it was a POST of a
+     * create that carries one (README, "Idempotency keys", "The key on other
+     * errors"); null on every other request. Within the server's window,
+     * resending the create with this value as its `Idempotency-Key` header
+     * cannot create it twice on a server that honours keys.
+     */
+    var idempotencyKey: String? = null
+        internal set
+
     /** Authentication error (401), or a credential refused before it was sent (no status). */
     class Auth : FizzyException {
         /**
@@ -96,12 +106,26 @@ sealed class FizzyException(
         cause: Throwable? = null,
     ) : FizzyException(message, CODE_RATE_LIMIT, hint, 429, true, requestId, cause)
 
-    /** Network error (connection failures, DNS, timeout). Retryable. */
-    class Network(
-        message: String = "Network error",
-        hint: String? = "Check your network connection",
-        cause: Throwable? = null,
-    ) : FizzyException(message, CODE_NETWORK, hint, null, true, null, cause)
+    /**
+     * Network error (connection failures, DNS, timeout). Retryable, except a
+     * create's lost answer (README, "Idempotency keys"): resent blind, it can
+     * create twice, so it is resent only under its [idempotencyKey].
+     */
+    class Network internal constructor(
+        message: String,
+        hint: String?,
+        cause: Throwable?,
+        retryable: Boolean,
+    ) : FizzyException(message, CODE_NETWORK, hint, null, retryable, null, cause) {
+        // @JvmOverloads keeps the no-argument constructor Java callers had
+        // when this was the primary constructor, every parameter defaulted.
+        @JvmOverloads
+        constructor(
+            message: String = "Network error",
+            hint: String? = "Check your network connection",
+            cause: Throwable? = null,
+        ) : this(message, hint, cause, true)
+    }
 
     /** Generic API error (5xx or unexpected status codes). */
     class Api(
