@@ -734,22 +734,25 @@ the SDK leaves off the oldest until they fit.
 
 **The jar.**
 - Each client holds one jar, and its account clients share it.
-- It holds at most 4 entries of `(token, receivedAt, index)`, where `receivedAt` comes
-  from a monotonic clock and `index` counts every token the jar has received.
+- It holds at most 4 entries of `(token, receivedAt)`, in the order they arrived, where
+  `receivedAt` comes from a monotonic clock.
 - It lives in memory only and is safe for concurrent calls.
 
 **Capture.** On every response to a request on the API origin, whatever the method and
 status, the SDK reads `Fresh-After` before it decodes or maps anything. A 204 and an
 error response capture alike. A response from any other origin is neither captured nor
-judged, and neither is a cache-only read. A token T answering a request that started
-when the jar had received N tokens:
+judged, and neither is a cache-only read. A token T answering a request on the API
+origin:
 
-1. drops every entry whose `index` is below N, and any entry whose token equals T;
-2. adds T with the next `index`;
-3. drops the lowest `index` while more than 4 are held.
+1. drops any held entry whose token equals T;
+2. adds T with `receivedAt` now;
+3. drops the earliest received while more than 4 are held.
 
-A token covers every write committed before its request began. So serial writes leave
-one token, and overlapping writes keep each token that no later request has covered.
+A newer token does not replace an older one. A token names only the writes the primary
+that minted it had made, so after a failover, or a switch back to a former primary, it
+need not cover a write an older token names. The server joins every token a read sends.
+Serial writes therefore hold up to 4 tokens for 15 s each, and so do overlapping writes
+answered in either order. The rule needs no parsing and no order among tokens.
 
 **Expiry.**
 - An entry is live for 15 s after it arrived. An expired entry is dropped and never sent.
@@ -818,8 +821,8 @@ Any other value is treated as automatic.
 **The jar's handle** serves traffic the SDK doesn't send, such as an app's own
 networking, a WebView or a CLI carrying a token across processes. It has three methods:
 - `tokens()`: the live tokens, oldest first.
-- `absorb(token)`: adds a token as if it had just arrived. It supersedes nothing, and a
-  value outside the grammar is a `usage` error.
+- `absorb(token)`: adds a token as if it had arrived now. A value outside the grammar is
+  a `usage` error.
 - `clear()`: drops every entry.
 
 | SDK | Handle |
