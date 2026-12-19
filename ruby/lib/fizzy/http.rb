@@ -150,7 +150,6 @@ module Fizzy
     # the call (one page of a walk) is built, before any retry or 401 replay:
     # - headers: what the SDK adds after its own headers and before the
     #   caller's (Fresh-After and its Cache-Control, a minted Idempotency-Key);
-    # - since: the tokens the jar had received then (the supersession rule);
     # - carried: the tokens the request carries, dropped on Freshness: invalid;
     # - key: the Idempotency-Key a keyed create sends, the caller's or minted;
     # - block: the keyed create's declared retry block ({KeyedOperations});
@@ -164,7 +163,7 @@ module Fizzy
     #   the API origin, not cache-only);
     # - require: the freshness mode is :require on a read.
     # @api private
-    Call = Struct.new(:headers, :since, :carried, :key, :block, :minted, :probed, :probe, :capture, :observe,
+    Call = Struct.new(:headers, :carried, :key, :block, :minted, :probed, :probe, :capture, :observe,
       :require, keyword_init: true) do
       # The same call as the one request a refused minted key is resent as:
       # no key, nothing to retry or probe for.
@@ -935,7 +934,6 @@ module Fizzy
       on_origin = Security.same_origin?(url, @config.base_url)
       headers = {}
       carried = []
-      since = @fresh_after.received
 
       # README, "Attach": reads on the API origin, unless cache-only or omit.
       # no-cache goes with the tokens unless the SDK sets a Cache-Control of
@@ -956,7 +954,7 @@ module Fizzy
       minted = !block.nil? && key.nil?
       key = headers["Idempotency-Key"] = Idempotency.mint(now: @idempotency_clock.call) if minted
 
-      Call.new(headers: headers.freeze, since: since, carried: carried, key: key, block: block, minted: minted,
+      Call.new(headers: headers.freeze, carried: carried, key: key, block: block, minted: minted,
         probed: false, probe: probe, capture: !cache_only && on_origin && !probe,
         observe: !cache_only && on_origin, require: read && !probe && options.freshness == :require)
     end
@@ -984,7 +982,7 @@ module Fizzy
       if call&.observe && headers.respond_to?(:each)
         headers = Faraday::Utils::Headers.new.update(headers) unless headers.is_a?(Faraday::Utils::Headers)
         if call.capture
-          @fresh_after.capture(headers["Fresh-After"], since: call.since)
+          @fresh_after.capture(headers["Fresh-After"])
           @fresh_after.drop(call.carried) if headers["Freshness"] == "invalid"
         end
         @idempotency.observe(status, headers, revalidated: revalidated)

@@ -144,7 +144,7 @@ class FizzyWriteConsistencyTest < Minitest::Test
   def test_a_token_expires_fifteen_seconds_after_it_arrived
     clock = Clock.new
     jar = Fizzy::FreshAfterJar.new(clock: clock)
-    jar.capture("v1.a", since: 0)
+    jar.capture("v1.a")
     clock.now += 14.999
 
     assert_equal [ "v1.a" ], jar.tokens
@@ -171,17 +171,17 @@ class FizzyWriteConsistencyTest < Minitest::Test
     assert_nil sent_header(2, "Cache-Control")
   end
 
-  def test_serial_writes_supersede_and_overlapping_ones_answered_in_reverse_keep_both
+  def test_serial_writes_keep_both_tokens_and_overlapping_ones_answered_in_reverse_keep_both
     jar = Fizzy::FreshAfterJar.new
-    jar.capture("v1.a", since: jar.received)
-    jar.capture("v1.b", since: jar.received)
+    jar.capture("v1.a")
+    jar.capture("v1.b")
 
-    assert_equal [ "v1.b" ], jar.tokens, "a request built after v1.a arrived supersedes it"
+    assert_equal %w[v1.a v1.b], jar.tokens, "a newer token replaces no older one"
 
     jar.clear
-    # Two writes built before either answered (both since: 0), answered b then a.
-    jar.capture("v1.b", since: 0)
-    jar.capture("v1.a", since: 0)
+    # Two writes built before either answered, answered b then a.
+    jar.capture("v1.b")
+    jar.capture("v1.a")
 
     assert_equal %w[v1.b v1.a], jar.tokens
   end
@@ -216,7 +216,7 @@ class FizzyWriteConsistencyTest < Minitest::Test
     threads = 8.times.map do |thread|
       Thread.new do
         50.times do |i|
-          jar.capture("v1.t#{thread}-#{i}", since: 0)
+          jar.capture("v1.t#{thread}-#{i}")
           jar.outgoing
           jar.drop([ "v1.t#{thread}-#{i - 1}" ])
         end
@@ -230,7 +230,7 @@ class FizzyWriteConsistencyTest < Minitest::Test
 
   def test_the_jar_holds_four_entries
     jar = Fizzy::FreshAfterJar.new
-    %w[a b c d e].each { |token| jar.capture("v1.#{token}", since: 0) }
+    %w[a b c d e].each { |token| jar.capture("v1.#{token}") }
 
     assert_equal %w[v1.b v1.c v1.d v1.e], jar.tokens
   end
@@ -238,7 +238,7 @@ class FizzyWriteConsistencyTest < Minitest::Test
   def test_a_header_over_2048_bytes_leaves_off_the_oldest_tokens
     jar = Fizzy::FreshAfterJar.new
     tokens = %w[a b c d].map { |letter| letter * 512 }
-    tokens.each { |token| jar.capture(token, since: 0) }
+    tokens.each { |token| jar.capture(token) }
     value, carried = jar.outgoing
 
     assert_equal tokens.drop(1), carried, "four 512-byte tokens joined are 2,054 bytes"
@@ -252,7 +252,7 @@ class FizzyWriteConsistencyTest < Minitest::Test
     jar.absorb("v1.from-elsewhere")
     jar.absorb("v1.other")
 
-    assert_equal %w[v1.from-elsewhere v1.other], jar.tokens, "absorb supersedes nothing"
+    assert_equal %w[v1.from-elsewhere v1.other], jar.tokens, "a newer absorbed token replaces no older one"
     jar.clear
 
     assert_empty jar.tokens
@@ -271,7 +271,7 @@ class FizzyWriteConsistencyTest < Minitest::Test
 
   def test_a_value_outside_the_grammar_is_not_captured
     jar = Fizzy::FreshAfterJar.new
-    [ nil, "", "v1.a, v1.b", "x" * 513, "a b" ].each { |value| jar.capture(value, since: 0) }
+    [ nil, "", "v1.a, v1.b", "x" * 513, "a b" ].each { |value| jar.capture(value) }
 
     assert_empty jar.tokens
   end
