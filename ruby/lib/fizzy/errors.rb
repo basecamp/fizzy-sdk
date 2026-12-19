@@ -294,10 +294,10 @@ module Fizzy
   # not resend the read. Keep the write's pending state, and read again with
   # +:require+ while a token is live; once none is, fall back to a plain read.
   class NotConfirmedError < Error
-    # @return [String] what the response said: "stale", "invalid" or "unknown"
+    # @return [String] what the response said: "stale" or "unknown"
     attr_reader :freshness
 
-    # @param freshness [String] "stale", "invalid" or "unknown"
+    # @param freshness [String] "stale" or "unknown"
     # @param http_status [Integer, nil] the response's status (nil for a
     #   cache-only read, which no server answered)
     def initialize(freshness:, http_status:)

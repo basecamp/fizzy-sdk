@@ -218,7 +218,7 @@ class FizzyWriteConsistencyTest < Minitest::Test
         50.times do |i|
           jar.capture("v1.t#{thread}-#{i}")
           jar.outgoing
-          jar.drop([ "v1.t#{thread}-#{i - 1}" ])
+          jar.absorb("v1.t#{thread}-#{i - 1}") if i.positive?
         end
       end
     end
@@ -239,10 +239,9 @@ class FizzyWriteConsistencyTest < Minitest::Test
     jar = Fizzy::FreshAfterJar.new
     tokens = %w[a b c d].map { |letter| letter * 512 }
     tokens.each { |token| jar.capture(token) }
-    value, carried = jar.outgoing
+    value = jar.outgoing
 
-    assert_equal tokens.drop(1), carried, "four 512-byte tokens joined are 2,054 bytes"
-    assert_equal tokens.drop(1).join(", "), value
+    assert_equal tokens.drop(1).join(", "), value, "four 512-byte tokens joined are 2,054 bytes"
     assert_operator value.bytesize, :<=, Fizzy::FreshAfterJar::MAX_HEADER_BYTES
     assert_equal tokens, jar.tokens, "the jar keeps them; only the header leaves them off"
   end
@@ -341,13 +340,26 @@ class FizzyWriteConsistencyTest < Minitest::Test
     assert_nil sent_header(0, "Cache-Control")
   end
 
-  def test_freshness_invalid_drops_only_the_tokens_the_read_carried
+  def test_freshness_invalid_drops_nothing
     fizzy = client
     fizzy.fresh_after.absorb("v1.carried")
-    stub_replies(:get, board_url, { headers: { "Freshness" => "invalid", "Fresh-After" => "v1.new" } })
+    stub_replies(:get, board_url, { headers: { "Freshness" => "invalid", "Fresh-After" => "v1.new" } }, {})
+    get_board(fizzy)
     get_board(fizzy)
 
-    assert_equal [ "v1.new" ], fizzy.fresh_after.tokens
+    assert_equal %w[v1.carried v1.new], fizzy.fresh_after.tokens
+    assert_equal "v1.carried, v1.new", sent_header(1, "Fresh-After"), "the next read still carries it"
+  end
+
+  def test_require_counts_freshness_invalid_as_unknown
+    fizzy = client
+    fizzy.fresh_after.absorb("v1.held")
+    stub_replies(:get, board_url, { headers: { "Freshness" => "invalid" } })
+    error = assert_raises(Fizzy::NotConfirmedError) do
+      get_board(fizzy, request_options: Fizzy::RequestOptions.new(freshness: :require))
+    end
+
+    assert_equal "unknown", error.freshness
   end
 
   def test_require_fails_a_walk_on_the_first_page_not_fresh

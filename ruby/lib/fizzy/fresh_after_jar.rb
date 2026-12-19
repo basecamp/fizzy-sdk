@@ -78,12 +78,11 @@ module Fizzy
     # What a read sends: the live tokens, oldest first, joined by ", ",
     # leaving off the oldest until the value fits MAX_HEADER_BYTES.
     # @api private
-    # @return [Array(String, Array<String>)] the header value and the tokens it
-    #   carries, or nil when no entry is live
+    # @return [String, nil] the header value, or nil when no entry is live
     def outgoing
-      carried = tokens
-      carried = carried.drop(1) while carried.any? && carried.join(", ").bytesize > MAX_HEADER_BYTES
-      carried.empty? ? nil : [ carried.join(", "), carried ]
+      sent = tokens
+      sent = sent.drop(1) while sent.any? && sent.join(", ").bytesize > MAX_HEADER_BYTES
+      sent.empty? ? nil : sent.join(", ")
     end
 
     # Captures a response's Fresh-After (README, "Capture"): drops an equal
@@ -97,16 +96,6 @@ module Fizzy
     # @return [void]
     def capture(value)
       @mutex.synchronize { add(value) } if FreshAfterJar.token?(value)
-      nil
-    end
-
-    # Drops the entries holding these tokens: a read that carried them was
-    # answered Freshness: invalid.
-    # @api private
-    # @param carried [Array<String>]
-    # @return [void]
-    def drop(carried)
-      @mutex.synchronize { @entries.reject! { |entry| carried.include?(entry.token) } } if carried.any?
       nil
     end
 

@@ -150,7 +150,6 @@ module Fizzy
     # the call (one page of a walk) is built, before any retry or 401 replay:
     # - headers: what the SDK adds after its own headers and before the
     #   caller's (Fresh-After and its Cache-Control, a minted Idempotency-Key);
-    # - carried: the tokens the request carries, dropped on Freshness: invalid;
     # - key: the Idempotency-Key a keyed create sends, the caller's or minted;
     # - block: the keyed create's declared retry block ({KeyedOperations});
     # - minted: the SDK minted that key (a refused one is resent without it);
@@ -163,7 +162,7 @@ module Fizzy
     #   the API origin, not cache-only);
     # - require: the freshness mode is :require on a read.
     # @api private
-    Call = Struct.new(:headers, :carried, :key, :block, :minted, :probed, :probe, :capture, :observe,
+    Call = Struct.new(:headers, :key, :block, :minted, :probed, :probe, :capture, :observe,
       :require, keyword_init: true) do
       # The same call as the one request a refused minted key is resent as:
       # no key, nothing to retry or probe for.
@@ -933,7 +932,6 @@ module Fizzy
       # the request's URL is the one that answers.
       on_origin = Security.same_origin?(url, @config.base_url)
       headers = {}
-      carried = []
 
       # README, "Attach": reads on the API origin, unless cache-only or omit.
       # no-cache goes with the tokens unless the SDK sets a Cache-Control of
@@ -942,9 +940,8 @@ module Fizzy
       outgoing = @fresh_after.outgoing \
         if read && !cache_only && !probe && options.freshness != :omit && on_origin
       if outgoing
-        headers["Fresh-After"] = outgoing.first
+        headers["Fresh-After"] = outgoing
         headers["Cache-Control"] = "no-cache" unless CachePolicy.directive(method, options)
-        carried = caller_header(options, "Fresh-After") ? [] : outgoing.last
       end
 
       # README, "The key": the caller's, sent as given, or one minted here,
@@ -954,7 +951,7 @@ module Fizzy
       minted = !block.nil? && key.nil?
       key = headers["Idempotency-Key"] = Idempotency.mint(now: @idempotency_clock.call) if minted
 
-      Call.new(headers: headers.freeze, carried: carried, key: key, block: block, minted: minted,
+      Call.new(headers: headers.freeze, key: key, block: block, minted: minted,
         probed: false, probe: probe, capture: !cache_only && on_origin && !probe,
         observe: !cache_only && on_origin, require: read && !probe && options.freshness == :require)
     end
@@ -975,16 +972,13 @@ module Fizzy
 
     # What a response says back to the call that sent it, read before
     # anything decodes or maps it, whatever its status: its Fresh-After into
-    # the jar, a Freshness: invalid dropping the tokens it carried, and
-    # whether the origin honours Idempotency-Key. revalidated: a 2xx an app
+    # the jar, and whether the origin honours Idempotency-Key. No Freshness
+    # answer drops a token: tokens leave by expiry, the cap or clear. revalidated: a 2xx an app
     # executor's cache made of a 304, which withdraws no support.
     def settle(call, headers, status, revalidated: false)
       if call&.observe && headers.respond_to?(:each)
         headers = Faraday::Utils::Headers.new.update(headers) unless headers.is_a?(Faraday::Utils::Headers)
-        if call.capture
-          @fresh_after.capture(headers["Fresh-After"])
-          @fresh_after.drop(call.carried) if headers["Freshness"] == "invalid"
-        end
+        @fresh_after.capture(headers["Fresh-After"]) if call.capture
         @idempotency.observe(status, headers, revalidated: revalidated)
       end
     end
@@ -1005,7 +999,7 @@ module Fizzy
       if call.require
         freshness = call.capture ? response.headers["Freshness"] : nil
         unless freshness == "fresh"
-          raise Fizzy::NotConfirmedError.new(freshness: %w[stale invalid].include?(freshness) ? freshness : "unknown",
+          raise Fizzy::NotConfirmedError.new(freshness: freshness == "stale" ? "stale" : "unknown",
             http_status: call.capture ? response.status : nil)
         end
       end
