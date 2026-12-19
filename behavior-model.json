@@ -22,10 +22,13 @@
     },
     "AssignCard": {
       "retry": {
-        "max": 1,
-        "base_delay_ms": null,
-        "backoff": null,
-        "retry_on": null
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          503
+        ]
       },
       "tag": "Cards",
       "destructive": false,
@@ -34,10 +37,13 @@
     },
     "BulkReadNotifications": {
       "retry": {
-        "max": 1,
-        "base_delay_ms": null,
-        "backoff": null,
-        "retry_on": null
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          503
+        ]
       },
       "tag": "Notifications",
       "destructive": false,
@@ -87,10 +93,13 @@
     },
     "ConfirmEmailAddressChange": {
       "retry": {
-        "max": 1,
-        "base_delay_ms": null,
-        "backoff": null,
-        "retry_on": null
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          503
+        ]
       },
       "tag": "Users",
       "destructive": false,
@@ -99,10 +108,13 @@
     },
     "CreateAccessToken": {
       "retry": {
-        "max": 1,
-        "base_delay_ms": null,
-        "backoff": null,
-        "retry_on": null
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          503
+        ]
       },
       "tag": "AccessTokens",
       "destructive": false,
@@ -111,10 +123,13 @@
     },
     "CreateAccountExport": {
       "retry": {
-        "max": 1,
-        "base_delay_ms": null,
-        "backoff": null,
-        "retry_on": null
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          503
+        ]
       },
       "tag": "Account",
       "destructive": false,
@@ -123,10 +138,13 @@
     },
     "CreateBoard": {
       "retry": {
-        "max": 1,
-        "base_delay_ms": null,
-        "backoff": null,
-        "retry_on": null
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          503
+        ]
       },
       "tag": "Boards",
       "destructive": false,
@@ -135,10 +153,13 @@
     },
     "CreateCard": {
       "retry": {
-        "max": 1,
-        "base_delay_ms": null,
-        "backoff": null,
-        "retry_on": null
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          503
+        ]
       },
       "tag": "Cards",
       "destructive": false,
@@ -147,10 +168,13 @@
     },
     "CreateCardReaction": {
       "retry": {
-        "max": 1,
-        "base_delay_ms": null,
-        "backoff": null,
-        "retry_on": null
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          503
+        ]
       },
       "tag": "Reactions",
       "destructive": false,
@@ -159,10 +183,13 @@
     },
     "CreateColumn": {
       "retry": {
-        "max": 1,
-        "base_delay_ms": null,
-        "backoff": null,
-        "retry_on": null
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          503
+        ]
       },
       "tag": "Columns",
       "destructive": false,
@@ -171,10 +198,13 @@
     },
     "CreateComment": {
       "retry": {
-        "max": 1,
-        "base_delay_ms": null,
-        "backoff": null,
-        "retry_on": null
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          503
+        ]
       },
       "tag": "Comments",
       "destructive": false,
@@ -183,10 +213,13 @@
     },
     "CreateCommentReaction": {
       "retry": {
-        "max": 1,
-        "base_delay_ms": null,
-        "backoff": null,
-        "retry_on": null
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          503
+        ]
       },
       "tag": "Reactions",
       "destructive": false,
@@ -195,10 +228,13 @@
     },
     "CreateDirectUpload": {
       "retry": {
-        "max": 1,
-        "base_delay_ms": null,
-        "backoff": null,
-        "retry_on": null
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          503
+        ]
       },
       "tag": "Uploads",
       "destructive": false,
@@ -207,10 +243,13 @@
     },
     "CreatePushSubscription": {
       "retry": {
-        "max": 1,
-        "base_delay_ms": null,
-        "backoff": null,
-        "retry_on": null
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          503
+        ]
       },
       "tag": "Users",
       "destructive": false,
@@ -231,10 +270,13 @@
     },
     "CreateStep": {
       "retry": {
-        "max": 1,
-        "base_delay_ms": null,
-        "backoff": null,
-        "retry_on": null
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          503
+        ]
       },
       "tag": "Steps",
       "destructive": false,
@@ -243,10 +285,13 @@
     },
     "CreateUserDataExport": {
       "retry": {
-        "max": 1,
-        "base_delay_ms": null,
-        "backoff": null,
-        "retry_on": null
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          503
+        ]
       },
       "tag": "Users",
       "destructive": false,
@@ -255,10 +300,13 @@
     },
     "CreateWebhook": {
       "retry": {
-        "max": 1,
-        "base_delay_ms": null,
-        "backoff": null,
-        "retry_on": null
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          503
+        ]
       },
       "tag": "Webhooks",
       "destructive": false,
@@ -1212,10 +1260,13 @@
     },
     "MoveColumnLeft": {
       "retry": {
-        "max": 1,
-        "base_delay_ms": null,
-        "backoff": null,
-        "retry_on": null
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          503
+        ]
       },
       "tag": "Columns",
       "destructive": false,
@@ -1224,10 +1275,13 @@
     },
     "MoveColumnRight": {
       "retry": {
-        "max": 1,
-        "base_delay_ms": null,
-        "backoff": null,
-        "retry_on": null
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          503
+        ]
       },
       "tag": "Columns",
       "destructive": false,
@@ -1253,10 +1307,13 @@
     },
     "PostponeCard": {
       "retry": {
-        "max": 1,
-        "base_delay_ms": null,
-        "backoff": null,
-        "retry_on": null
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          503
+        ]
       },
       "tag": "Cards",
       "destructive": false,
@@ -1282,10 +1339,13 @@
     },
     "PublishCard": {
       "retry": {
-        "max": 1,
-        "base_delay_ms": null,
-        "backoff": null,
-        "retry_on": null
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          503
+        ]
       },
       "tag": "Cards",
       "destructive": false,
@@ -1323,10 +1383,13 @@
     },
     "RegisterDevice": {
       "retry": {
-        "max": 1,
-        "base_delay_ms": null,
-        "backoff": null,
-        "retry_on": null
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          503
+        ]
       },
       "tag": "Devices",
       "destructive": false,
@@ -1352,10 +1415,13 @@
     },
     "RequestEmailAddressChange": {
       "retry": {
-        "max": 1,
-        "base_delay_ms": null,
-        "backoff": null,
-        "retry_on": null
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          503
+        ]
       },
       "tag": "Users",
       "destructive": false,
@@ -1398,10 +1464,13 @@
     },
     "SelfAssignCard": {
       "retry": {
-        "max": 1,
-        "base_delay_ms": null,
-        "backoff": null,
-        "retry_on": null
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          503
+        ]
       },
       "tag": "Cards",
       "destructive": false,
@@ -1410,10 +1479,13 @@
     },
     "TagCard": {
       "retry": {
-        "max": 1,
-        "base_delay_ms": null,
-        "backoff": null,
-        "retry_on": null
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          503
+        ]
       },
       "tag": "Cards",
       "destructive": false,
@@ -1422,10 +1494,13 @@
     },
     "TriageCard": {
       "retry": {
-        "max": 1,
-        "base_delay_ms": null,
-        "backoff": null,
-        "retry_on": null
+        "max": 3,
+        "base_delay_ms": 1000,
+        "backoff": "exponential",
+        "retry_on": [
+          429,
+          503
+        ]
       },
       "tag": "Cards",
       "destructive": false,

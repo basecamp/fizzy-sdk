@@ -208,7 +208,13 @@
                 "x-fizzy-destructive": false,
                 "x-fizzy-open-world": false,
                 "x-fizzy-retry": {
-                    "maxAttempts": 1
+                    "maxAttempts": 3,
+                    "baseDelayMs": 1000,
+                    "backoff": "exponential",
+                    "retryOn": [
+                        429,
+                        503
+                    ]
                 },
                 "x-fizzy-untrusted-content": false
             }
@@ -1122,7 +1128,13 @@
                 "x-fizzy-destructive": false,
                 "x-fizzy-open-world": false,
                 "x-fizzy-retry": {
-                    "maxAttempts": 1
+                    "maxAttempts": 3,
+                    "baseDelayMs": 1000,
+                    "backoff": "exponential",
+                    "retryOn": [
+                        429,
+                        503
+                    ]
                 },
                 "x-fizzy-untrusted-content": false
             }
@@ -2139,7 +2151,13 @@
                 "x-fizzy-destructive": false,
                 "x-fizzy-open-world": false,
                 "x-fizzy-retry": {
-                    "maxAttempts": 1
+                    "maxAttempts": 3,
+                    "baseDelayMs": 1000,
+                    "backoff": "exponential",
+                    "retryOn": [
+                        429,
+                        503
+                    ]
                 },
                 "x-fizzy-untrusted-content": false
             }
@@ -2861,7 +2879,13 @@
                 "x-fizzy-destructive": false,
                 "x-fizzy-open-world": false,
                 "x-fizzy-retry": {
-                    "maxAttempts": 1
+                    "maxAttempts": 3,
+                    "baseDelayMs": 1000,
+                    "backoff": "exponential",
+                    "retryOn": [
+                        429,
+                        503
+                    ]
                 },
                 "x-fizzy-untrusted-content": false
             }
@@ -4461,7 +4485,13 @@
                 "x-fizzy-destructive": false,
                 "x-fizzy-open-world": true,
                 "x-fizzy-retry": {
-                    "maxAttempts": 1
+                    "maxAttempts": 3,
+                    "baseDelayMs": 1000,
+                    "backoff": "exponential",
+                    "retryOn": [
+                        429,
+                        503
+                    ]
                 },
                 "x-fizzy-untrusted-content": true
             }
@@ -5459,7 +5489,13 @@
                 "x-fizzy-destructive": false,
                 "x-fizzy-open-world": false,
                 "x-fizzy-retry": {
-                    "maxAttempts": 1
+                    "maxAttempts": 3,
+                    "baseDelayMs": 1000,
+                    "backoff": "exponential",
+                    "retryOn": [
+                        429,
+                        503
+                    ]
                 },
                 "x-fizzy-untrusted-content": true
             }
@@ -5946,7 +5982,13 @@
                 "x-fizzy-destructive": false,
                 "x-fizzy-open-world": false,
                 "x-fizzy-retry": {
-                    "maxAttempts": 1
+                    "maxAttempts": 3,
+                    "baseDelayMs": 1000,
+                    "backoff": "exponential",
+                    "retryOn": [
+                        429,
+                        503
+                    ]
                 },
                 "x-fizzy-untrusted-content": false
             }
@@ -6557,7 +6599,13 @@
                 "x-fizzy-destructive": false,
                 "x-fizzy-open-world": false,
                 "x-fizzy-retry": {
-                    "maxAttempts": 1
+                    "maxAttempts": 3,
+                    "baseDelayMs": 1000,
+                    "backoff": "exponential",
+                    "retryOn": [
+                        429,
+                        503
+                    ]
                 },
                 "x-fizzy-untrusted-content": true
             }
@@ -7207,7 +7255,13 @@
                 "x-fizzy-destructive": false,
                 "x-fizzy-open-world": false,
                 "x-fizzy-retry": {
-                    "maxAttempts": 1
+                    "maxAttempts": 3,
+                    "baseDelayMs": 1000,
+                    "backoff": "exponential",
+                    "retryOn": [
+                        429,
+                        503
+                    ]
                 },
                 "x-fizzy-untrusted-content": false
             }
@@ -7797,7 +7851,13 @@
                 "x-fizzy-destructive": false,
                 "x-fizzy-open-world": false,
                 "x-fizzy-retry": {
-                    "maxAttempts": 1
+                    "maxAttempts": 3,
+                    "baseDelayMs": 1000,
+                    "backoff": "exponential",
+                    "retryOn": [
+                        429,
+                        503
+                    ]
                 },
                 "x-fizzy-untrusted-content": false
             }
@@ -8127,7 +8187,13 @@
                 "x-fizzy-destructive": false,
                 "x-fizzy-open-world": false,
                 "x-fizzy-retry": {
-                    "maxAttempts": 1
+                    "maxAttempts": 3,
+                    "baseDelayMs": 1000,
+                    "backoff": "exponential",
+                    "retryOn": [
+                        429,
+                        503
+                    ]
                 },
                 "x-fizzy-untrusted-content": false
             }
@@ -8368,7 +8434,13 @@
                 "x-fizzy-destructive": false,
                 "x-fizzy-open-world": false,
                 "x-fizzy-retry": {
-                    "maxAttempts": 1
+                    "maxAttempts": 3,
+                    "baseDelayMs": 1000,
+                    "backoff": "exponential",
+                    "retryOn": [
+                        429,
+                        503
+                    ]
                 },
                 "x-fizzy-untrusted-content": false
             }
@@ -8835,7 +8907,13 @@
                 "x-fizzy-destructive": false,
                 "x-fizzy-open-world": false,
                 "x-fizzy-retry": {
-                    "maxAttempts": 1
+                    "maxAttempts": 3,
+                    "baseDelayMs": 1000,
+                    "backoff": "exponential",
+                    "retryOn": [
+                        429,
+                        503
+                    ]
                 },
                 "x-fizzy-untrusted-content": false
             }
@@ -9076,7 +9154,13 @@
                 "x-fizzy-destructive": false,
                 "x-fizzy-open-world": false,
                 "x-fizzy-retry": {
-                    "maxAttempts": 1
+                    "maxAttempts": 3,
+                    "baseDelayMs": 1000,
+                    "backoff": "exponential",
+                    "retryOn": [
+                        429,
+                        503
+                    ]
                 },
                 "x-fizzy-untrusted-content": false
             }
@@ -9587,7 +9671,13 @@
                 "x-fizzy-destructive": false,
                 "x-fizzy-open-world": false,
                 "x-fizzy-retry": {
-                    "maxAttempts": 1
+                    "maxAttempts": 3,
+                    "baseDelayMs": 1000,
+                    "backoff": "exponential",
+                    "retryOn": [
+                        429,
+                        503
+                    ]
                 },
                 "x-fizzy-untrusted-content": false
             }
@@ -9811,7 +9901,13 @@
                 "x-fizzy-destructive": false,
                 "x-fizzy-open-world": false,
                 "x-fizzy-retry": {
-                    "maxAttempts": 1
+                    "maxAttempts": 3,
+                    "baseDelayMs": 1000,
+                    "backoff": "exponential",
+                    "retryOn": [
+                        429,
+                        503
+                    ]
                 },
                 "x-fizzy-untrusted-content": false
             }
@@ -10148,7 +10244,13 @@
                 "x-fizzy-destructive": false,
                 "x-fizzy-open-world": false,
                 "x-fizzy-retry": {
-                    "maxAttempts": 1
+                    "maxAttempts": 3,
+                    "baseDelayMs": 1000,
+                    "backoff": "exponential",
+                    "retryOn": [
+                        429,
+                        503
+                    ]
                 },
                 "x-fizzy-untrusted-content": false
             }
@@ -10253,7 +10355,13 @@
                 "x-fizzy-destructive": false,
                 "x-fizzy-open-world": false,
                 "x-fizzy-retry": {
-                    "maxAttempts": 1
+                    "maxAttempts": 3,
+                    "baseDelayMs": 1000,
+                    "backoff": "exponential",
+                    "retryOn": [
+                        429,
+                        503
+                    ]
                 },
                 "x-fizzy-untrusted-content": false
             }
@@ -10359,7 +10467,13 @@
                 "x-fizzy-destructive": false,
                 "x-fizzy-open-world": true,
                 "x-fizzy-retry": {
-                    "maxAttempts": 1
+                    "maxAttempts": 3,
+                    "baseDelayMs": 1000,
+                    "backoff": "exponential",
+                    "retryOn": [
+                        429,
+                        503
+                    ]
                 },
                 "x-fizzy-untrusted-content": false
             }
@@ -10917,7 +11031,13 @@
                 "x-fizzy-destructive": false,
                 "x-fizzy-open-world": false,
                 "x-fizzy-retry": {
-                    "maxAttempts": 1
+                    "maxAttempts": 3,
+                    "baseDelayMs": 1000,
+                    "backoff": "exponential",
+                    "retryOn": [
+                        429,
+                        503
+                    ]
                 },
                 "x-fizzy-untrusted-content": false
             }
@@ -11593,7 +11713,13 @@
                 "x-fizzy-destructive": false,
                 "x-fizzy-open-world": false,
                 "x-fizzy-retry": {
-                    "maxAttempts": 1
+                    "maxAttempts": 3,
+                    "baseDelayMs": 1000,
+                    "backoff": "exponential",
+                    "retryOn": [
+                        429,
+                        503
+                    ]
                 },
                 "x-fizzy-untrusted-content": false
             }
@@ -12521,7 +12647,13 @@
                 "x-fizzy-destructive": false,
                 "x-fizzy-open-world": false,
                 "x-fizzy-retry": {
-                    "maxAttempts": 1
+                    "maxAttempts": 3,
+                    "baseDelayMs": 1000,
+                    "backoff": "exponential",
+                    "retryOn": [
+                        429,
+                        503
+                    ]
                 },
                 "x-fizzy-untrusted-content": false
             }
@@ -12762,7 +12894,13 @@
                 "x-fizzy-destructive": false,
                 "x-fizzy-open-world": true,
                 "x-fizzy-retry": {
-                    "maxAttempts": 1
+                    "maxAttempts": 3,
+                    "baseDelayMs": 1000,
+                    "backoff": "exponential",
+                    "retryOn": [
+                        429,
+                        503
+                    ]
                 },
                 "x-fizzy-untrusted-content": false
             }
@@ -12874,7 +13012,13 @@
                 "x-fizzy-destructive": false,
                 "x-fizzy-open-world": true,
                 "x-fizzy-retry": {
-                    "maxAttempts": 1
+                    "maxAttempts": 3,
+                    "baseDelayMs": 1000,
+                    "backoff": "exponential",
+                    "retryOn": [
+                        429,
+                        503
+                    ]
                 },
                 "x-fizzy-untrusted-content": false
             }
@@ -12988,7 +13132,13 @@
                 "x-fizzy-destructive": false,
                 "x-fizzy-open-world": true,
                 "x-fizzy-retry": {
-                    "maxAttempts": 1
+                    "maxAttempts": 3,
+                    "baseDelayMs": 1000,
+                    "backoff": "exponential",
+                    "retryOn": [
+                        429,
+                        503
+                    ]
                 },
                 "x-fizzy-untrusted-content": false
             }

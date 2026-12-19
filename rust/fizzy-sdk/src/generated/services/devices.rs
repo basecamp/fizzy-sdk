@@ -22,7 +22,7 @@ impl<'a> DevicesService<'a> {
 
     /// `RegisterDevice` — `POST /{accountId}/devices`.
     ///
-    /// Sent once and never resent.
+    /// Sent up to 3 times, backing off from 1000 ms, when the answer is 429 or 503.
     pub async fn register(&self, body: &RegisterDeviceRequestContent) -> Result<(), Error> {
         let mut operation = self.scope.operation(&routes::REGISTER_DEVICE, &[])?;
         operation.json(body)?;
