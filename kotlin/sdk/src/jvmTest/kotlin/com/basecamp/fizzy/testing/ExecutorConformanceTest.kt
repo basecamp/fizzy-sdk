@@ -1222,4 +1222,48 @@ class ExecutorConformanceTest {
         assertFalse(report.passed)
         assertTrue("streaming-body" in failed(report), report.toString())
     }
+
+    // -- read-your-writes (README, "Read-your-writes tokens") --
+
+    @Test
+    fun theDefaultExecutorPassesReadYourWrites() {
+        val report = run { baseUrl -> default(baseUrl) }
+        assertTrue(passed(report, "read-your-writes"), report.toString())
+    }
+
+    @Test
+    fun anExecutorThatDropsFreshAfterFailsReadYourWrites() {
+        val report = run { baseUrl ->
+            val inner = default(baseUrl)
+            RequestExecutor { request ->
+                val response = inner.execute(request)
+                val headers = Headers.build {
+                    response.headers.entries().filterNot { it.key.equals("Fresh-After", ignoreCase = true) }
+                        .forEach { (name, values) -> appendAll(name, values) }
+                }
+                ExecutorResponse(response.status, headers, response.body, response.url, response.notModified)
+            }
+        }
+        assertFalse(passed(report, "read-your-writes"), report.toString())
+        assertTrue(detail(report, "read-your-writes").startsWith("the read after the update carried Fresh-After []"), report.toString())
+    }
+
+    @Test
+    fun anExecutorThatStoresAStaleReadFailsReadYourWrites() {
+        val report = run { baseUrl ->
+            val inner = default(baseUrl)
+            val store = java.util.concurrent.ConcurrentHashMap<String, ExecutorResponse>()
+            RequestExecutor { request ->
+                val get = request.method == HttpMethod.Get
+                if (get && request.requestOptions[CachePolicy.Key] == CachePolicy.CacheOnly) {
+                    store[request.url] ?: throw ExecutorException.CacheMiss()
+                } else {
+                    inner.execute(request).also { if (get && it.status == 200) store[request.url] = it }
+                }
+            }
+        }
+        assertFalse(passed(report, "read-your-writes"), report.toString())
+        assertTrue(detail(report, "read-your-writes").contains("Freshness: stale came back with the board"), report.toString())
+    }
+
 }

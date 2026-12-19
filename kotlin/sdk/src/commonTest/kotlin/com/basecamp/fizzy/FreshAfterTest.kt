@@ -2,6 +2,7 @@ package com.basecamp.fizzy
 
 import com.basecamp.fizzy.generated.boards
 import com.basecamp.fizzy.generated.cards
+import com.basecamp.fizzy.generated.sessions
 import com.basecamp.fizzy.generated.services.CreateCardBody
 import com.basecamp.fizzy.generated.services.UpdateBoardBody
 import io.ktor.client.engine.mock.*
@@ -282,6 +283,77 @@ class FreshAfterTest {
         client.forAccount("12345").boards.update("1", UpdateBoardBody(name = "P"))
         client.forAccount("67890").boards.get("1")
         assertEquals("v1.w", sent.last().headers["Fresh-After"])
+        client.close()
+    }
+
+    // -- The ETag store (Fizzy's, which basecamp-sdk's Kotlin lacks; rules as in the Go port) --
+
+    private fun storeClient(handler: MockRequestHandler): FizzyClient = FizzyClient {
+        accessToken("test-token")
+        enableCache = true
+        engine = MockEngine(handler)
+    }
+
+    @Test
+    fun aStaleReadIsReturnedButNeverStored() = runTest {
+        val sent = mutableListOf<HttpRequestData>()
+        var n = 0
+        val client = storeClient { request ->
+            sent += request
+            when (++n) {
+                1 -> respond(boardJson(name = "Stale"), HttpStatusCode.OK, headers("ETag" to "\"v1\"", "Freshness" to "stale"))
+                else -> respond(boardJson(name = "Fresh"), HttpStatusCode.OK, headers("ETag" to "\"v2\""))
+            }
+        }
+        val boards = client.forAccount("12345").boards
+        assertEquals("Stale", boards.get("1").name)
+        boards.get("1")
+        assertNull(sent[1].headers[HttpHeaders.IfNoneMatch], "nothing was stored to revalidate")
+        client.close()
+    }
+
+    @Test
+    fun aStale304AnswersFromItsEntryWithoutStoringBack() = runTest {
+        val sent = mutableListOf<HttpRequestData>()
+        var n = 0
+        val client = storeClient { request ->
+            sent += request
+            when (++n) {
+                1 -> respond(boardJson(name = "Stored"), HttpStatusCode.OK, headers("ETag" to "\"v1\""))
+                2 -> respond("", HttpStatusCode.NotModified, headersOf("ETag" to listOf("\"v2\""), "Freshness" to listOf("stale")))
+                else -> respond("", HttpStatusCode.NotModified, headersOf("ETag", "\"v1\""))
+            }
+        }
+        val boards = client.forAccount("12345").boards
+        boards.get("1")
+        assertEquals("Stored", boards.get("1").name, "the stale 304 answers from the entry it validated")
+        boards.get("1")
+        assertEquals("\"v1\"", sent[2].headers[HttpHeaders.IfNoneMatch], "the stale 304's ETag was not stored back")
+        client.close()
+    }
+
+    @Test
+    fun requireOverARevalidated304ReadsThe304sFreshness() = runTest {
+        var freshness = "fresh"
+        var n = 0
+        val client = storeClient { _ ->
+            if (++n == 1) {
+                respond(boardJson(), HttpStatusCode.OK, headers("ETag" to "\"v1\"", "Freshness" to "fresh"))
+            } else {
+                respond("", HttpStatusCode.NotModified, headersOf("ETag" to listOf("\"v1\""), "Freshness" to listOf(freshness)))
+            }
+        }
+        val boards = client.forAccount("12345").boards
+        boards.get("1")
+        assertEquals("1", boards.get("1", require).id, "a fresh 304 confirms the stored answer")
+        freshness = "stale"
+        val e = assertFailsWith<NotConfirmedException> { boards.get("1", require) }
+        assertEquals("stale", e.freshness)
+        // A cache-only answer asked nothing of the server: unknown.
+        val cached = assertFailsWith<NotConfirmedException> {
+            boards.get("1", require.with(CachePolicy.Key, CachePolicy.CacheOnly))
+        }
+        assertEquals("unknown", cached.freshness)
         client.close()
     }
 
@@ -889,6 +961,66 @@ class IdempotencyKeyTest {
         // The body the loop read for its code is still the error's message.
         assertEquals("Idempotency refusal", e.message)
         client.close()
+    }
+
+    @Test
+    fun aStoredAnswerWithdrawsNoSupport() = runTest {
+        // With the ETag store: a wire 304 without the header is not a 2xx, and
+        // the stored 200 it answers with is not a response the server sent.
+        val sent = mutableListOf<HttpRequestData>()
+        var n = 0
+        val client = FizzyClient {
+            accessToken("test-token")
+            enableCache = true
+            engine = MockEngine { request ->
+                sent += request
+                when (++n) {
+                    1 -> respond(boardJson, HttpStatusCode.OK, h(honoured, "ETag" to "\"v3\""))
+                    2 -> respond("", HttpStatusCode.NotModified, headersOf("ETag", "\"v3\""))
+                    3 -> respond("unavailable", HttpStatusCode.ServiceUnavailable)
+                    else -> created()
+                }
+            }
+        }
+        client.forAccount("1").boards.get("3")
+        client.forAccount("1").boards.get("3")
+        client.forAccount("1").cards.create(body)
+        assertEquals(4, sent.size, "still honoured: the create retried its 503")
+        client.close()
+    }
+
+    @Test
+    fun aSessionCreateIsSentOnceWithNoProbe() = runTest {
+        // The session operations declare one attempt: a lost sign-in is
+        // neither probed for nor resent, even on an honoured origin.
+        val sent = mutableListOf<HttpRequestData>()
+        var n = 0
+        val client = client { request ->
+            sent += request
+            when (++n) {
+                1 -> respond(boardJson, HttpStatusCode.OK, h(honoured))
+                else -> throw java.io.IOException("connection reset")
+            }
+        }
+        client.forAccount("1").boards.get("3")
+        val e = assertFailsWith<FizzyException.Network> {
+            client.forAccount("0").sessions.create(com.basecamp.fizzy.generated.services.CreateSessionBody(emailAddress = "a@example.com"))
+        }
+        assertEquals(listOf(HttpMethod.Get, HttpMethod.Post), sent.map { it.method })
+        assertEquals(keyOf(sent[1]), e.idempotencyKey)
+        assertEquals(false, e.retryable)
+
+        val unknown = mutableListOf<HttpRequestData>()
+        val fresh = client { request ->
+            unknown += request
+            throw java.io.IOException("connection reset")
+        }
+        assertFailsWith<FizzyException.Network> {
+            fresh.forAccount("0").sessions.create(com.basecamp.fizzy.generated.services.CreateSessionBody(emailAddress = "a@example.com"))
+        }
+        assertEquals(listOf(HttpMethod.Post), unknown.map { it.method }, "support unknown, yet no probe: no resend could follow")
+        client.close()
+        fresh.close()
     }
 
     // -- Against today's server --
