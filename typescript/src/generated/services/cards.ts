@@ -69,7 +69,7 @@ export interface CreateCardRequest {
 export interface UpdateCardRequest {
   /** Title */
   title?: string;
-  /** Rich text description (HTML) */
+  /** Rich text (HTML). Omit it to leave the description as it is; "" clears it. */
   description?: string;
   /** The signed blob id of an image uploaded with CreateDirectUpload. A caller that can't make the upload has no value to send here. */
   image?: string;

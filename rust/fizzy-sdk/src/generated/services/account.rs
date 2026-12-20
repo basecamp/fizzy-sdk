@@ -22,7 +22,7 @@ impl<'a> AccountService<'a> {
 
     /// `CreateAccountExport` — `POST /{accountId}/account/exports.json`.
     ///
-    /// Sent once and never resent.
+    /// Sent up to 3 times, backing off from 1000 ms, when the answer is 429 or 503.
     pub async fn create_export(&self) -> Result<AccountExport, Error> {
         let operation = self.scope.operation(&routes::CREATE_ACCOUNT_EXPORT, &[])?;
         self.scope.client().send(operation).await

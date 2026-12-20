@@ -23,7 +23,7 @@ impl<'a> UsersService<'a> {
 
     /// `ConfirmEmailAddressChange` — `POST /{accountId}/users/{userId}/email_addresses/{emailAddressToken}/confirmation.json`.
     ///
-    /// Sent once and never resent.
+    /// Sent up to 3 times, backing off from 1000 ms, when the answer is 429 or 503.
     pub async fn confirm_email_address_change(
         &self,
         user_id: &str,
@@ -39,7 +39,7 @@ impl<'a> UsersService<'a> {
 
     /// `CreatePushSubscription` — `POST /{accountId}/users/{userId}/push_subscriptions.json`.
     ///
-    /// Sent once and never resent.
+    /// Sent up to 3 times, backing off from 1000 ms, when the answer is 429 or 503.
     pub async fn create_push_subscription(
         &self,
         user_id: &str,
@@ -55,7 +55,7 @@ impl<'a> UsersService<'a> {
 
     /// `CreateUserDataExport` — `POST /{accountId}/users/{userId}/data_exports.json`.
     ///
-    /// Sent once and never resent.
+    /// Sent up to 3 times, backing off from 1000 ms, when the answer is 429 or 503.
     pub async fn create_user_data_export(&self, user_id: &str) -> Result<DataExport, Error> {
         let mut operation = self
             .scope
@@ -154,7 +154,7 @@ impl<'a> UsersService<'a> {
 
     /// `RequestEmailAddressChange` — `POST /{accountId}/users/{userId}/email_addresses.json`.
     ///
-    /// Sent once and never resent.
+    /// Sent up to 3 times, backing off from 1000 ms, when the answer is 429 or 503.
     pub async fn request_email_address_change(
         &self,
         user_id: &str,

@@ -234,6 +234,127 @@ an existing `Transport` keeps compiling and ignores the values.
   follows redirects itself gets none of this: it is handed the first request
   only.
 
+## Reading your own writes
+
+Fizzy may answer a read from a database replica that trails the primary by a
+moment, so a read sent right after a write may not show it yet. A server that
+supports read-your-writes tokens answers a write with a short opaque
+`Fresh-After` token; the SDK keeps it and sends it back on the client's reads
+for the next 15 seconds, and the server answers those from data that reflects
+the write. Fizzy sends no tokens today, and until it does nothing here
+changes a request.
+
+It is automatic. One jar per `FizzyClient`, in memory only:
+
+- Every API-origin response's `Fresh-After` is captured, whatever the method
+  and status. Each token is kept for its 15 seconds, and a newer one never
+  replaces an older one; past four, the earliest received is dropped.
+- Every GET and HEAD to the API origin carries the live tokens, oldest first,
+  with `Cache-Control: no-cache` so no cache in between answers it from a copy
+  stored before the write. Writes, cache-only reads and requests to any other
+  origin carry none. A `Cache-Control` or `Fresh-After` you set per call
+  replaces the SDK's.
+- A response the server marks `Freshness: stale` is returned to you but never
+  stored in the ETag cache, and a stale 304 answers from the stored copy
+  without refreshing it.
+- No `Freshness` answer drops a token: one the server could not use simply
+  expires.
+
+To make a read fail when the server did not confirm it reflects your writes,
+ask for `require`. It throws `NotConfirmedError`, a separate type (so an
+exhaustive `switch` over `FizzyError` still compiles), carrying the server's
+`freshness` (`stale`, or `unknown` for any other answer or none) and the HTTP
+status. It is never retried; keep the write's pending state, and read again with `require`
+while a token is live. `omit` sends no token (a background poller);
+`automatic` is the default.
+
+```swift
+do {
+    let card = try await client.cards.get(
+        accountId: accountId, cardNumber: number,
+        requestOptions: .init().with(FreshnessMode.Key.self, .require))
+} catch let error as NotConfirmedError {
+    // error.freshness, error.httpStatus
+}
+```
+
+On a walk under `require`, the first page not marked fresh fails it. A
+cache-only read under `require` always fails (a store cannot confirm a
+write), and against a server that sends no tokens, so does every `require`
+read: it is opt-in for that reason.
+
+The jar is reachable for traffic the SDK does not send (your own networking,
+a web view, a token carried across processes):
+
+```swift
+let tokens = client.freshAfter.tokens()   // the live ones, oldest first
+try client.freshAfter.absorb(token)       // one received elsewhere; a value that
+                                          // is not a token throws .usage
+client.freshAfter.clear()                 // drop them all
+```
+
+## Idempotency keys
+
+Every POST of an operation that is not idempotent (a create, a comment, a
+move) carries an `Idempotency-Key`: a quoted lowercase version 7 UUID, minted
+at the call's first send, so every attempt of that call sends the same one.
+An idempotent POST (`CloseCard`, `PublishBoard`, ...) carries none.
+
+To make a create safe across an app restart (an outbox), mint your own
+UUIDv7 when the write is first sent, persist it with the pending record, and
+pass it on every send; it goes out exactly as given:
+
+```swift
+let key = pendingCard.idempotencyKey   // minted at first send, stored with the draft
+let card = try await client.cards.create(
+    accountId: accountId, req: CreateCardRequest(boardId: boardId, title: "Ship it"),
+    requestOptions: RequestOptions(headers: ["Idempotency-Key": key]))
+```
+
+Your key is never quoted or unquoted. Only a value no header can carry as a
+key (an empty one, one over 257 characters, or one with a character outside
+printable ASCII, 0x20 to 0x7E) throws `.usage` before anything is sent.
+
+The client learns from its API origin whether it honours keys: a response
+carrying `Idempotency-Key-Honored: ?1`, to any request at any status, says it
+does, and a 2xx without it says it doesn't. That is kept in memory per
+client. While the origin honours keys, a create retries under its declared
+retry policy (3 attempts on 429 and 503), network errors included, along with
+a 409 `idempotency_in_progress` after its `Retry-After`; until then a create
+is sent once. If a create's response is lost (a network error or timeout
+after it may have been sent) before the client knows, it sends one
+`GET /my/identity.json` to find out, and resends the create under the same
+key only if that answer says keys are honoured. A status, a 500 included, is
+the server's answer and sends no probe; nor does a call that could not resend
+anyway (retries off, one attempt, cancelled, or a failure to connect at all).
+
+A server that honours keys can refuse one. A 409 `idempotency_outcome_unknown`
+or `idempotency_unreplayable`, or a 410 `idempotency_key_expired`, throws
+`OutcomeUnknownError`: the create may or may not have happened. It carries the
+`idempotencyKey` the request sent and the `httpStatus`, and is never retryable
+(exit code 7). It is its own type, outside `FizzyError`, so your exhaustive
+`switch` still compiles:
+
+```swift
+do {
+    _ = try await client.cards.create(accountId: accountId, req: req, requestOptions: options)
+} catch let error as OutcomeUnknownError {
+    // Check whether it was created, or resend under error.idempotencyKey.
+}
+```
+
+A 400 `idempotency_unsupported` to a key the SDK minted is sent once more
+without one; to your own key it fails as any 400. Other errors a create fails
+with are the `FizzyError`s they always were, with no key on them (a
+`FizzyError` case can't gain one without breaking your `switch`), so pass
+your own key if you need it after a failure. `FizzyError.network` stays
+retryable by its case, even for a create the SDK would not resend.
+
+Against today's Fizzy the changes on the wire are the `Idempotency-Key`
+header on non-idempotent POSTs, which it ignores, and one
+`GET /my/identity.json` after a create's ambiguous failure on a client that
+has had no 2xx yet. No create is resent, and errors are the ones they were.
+
 ## Cached-then-fresh reads
 
 `observe` reads twice and yields both: what the store holds, then what the
@@ -414,7 +535,12 @@ let client = try FizzyClient(executor: AppExecutor(), userAgent: "my-app/1.0")
   SDK does no auth, retry, ETag caching or redirect handling around it, and
   request hooks fire once per `execute`. `retryPolicy` is advice: an
   executor that retries should retry only `idempotent` requests, and a
-  follow-up page carries one attempt.
+  follow-up page carries one attempt. A create carrying an
+  `Idempotency-Key` is `idempotent` when it is built while the API origin
+  honours keys; resend it only with the same key. The SDK sends no support
+  probe on this path. Read-your-writes tokens ride in the headers both ways:
+  send `Fresh-After` and `Cache-Control` as given, return `Fresh-After` and
+  `Freshness` unchanged, and never store a 2xx marked `Freshness: stale`.
 - `ExecutorRequest.headers` is the whole set to send: set each one, don't
   append to headers your HTTP stack adds itself. They carry no
   `Authorization`; the executor adds its own.
@@ -550,7 +676,8 @@ let report = await ExecutorConformance.run(AppExecutor())
 
 Its cases: sends-as-given, statuses-pass-through, non-idempotent-once,
 write-redirect-not-followed, cache-miss, revalidation, error-keeps-stored,
-redirected-read-whole, streaming-body, cancellation and errors-pass-through.
+redirected-read-whole, streaming-body, cancellation, read-your-writes and
+errors-pass-through.
 No case has a time limit but cancellation's own, so a read-retry policy of
 your own (resending an idempotent read's 5xx after a backoff) only makes the
 run slower; it changes no verdict.

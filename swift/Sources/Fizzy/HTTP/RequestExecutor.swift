@@ -91,6 +91,15 @@ public struct ExecutorRequest: Sendable {
     /// wrapped `DefaultExecutor` sends it exactly as an unwrapped client would.
     package let kind: Kind
 
+    /// A non-idempotent POST of a generated operation carrying an
+    /// `Idempotency-Key`, on the client's own stack: its declared retry block
+    /// applies while the origin honours keys, read at each decision (README
+    /// "Idempotency keys"). Cleared on the copy an app executor gets.
+    package var keyedCreate = false
+    /// The key the SDK minted for this request, nil for a caller's key or
+    /// none: only a minted key may be dropped on `idempotency_unsupported`.
+    package var mintedKey: String?
+
     package enum Kind: Sendable {
         /// An operation's request (or a page read), under its retry configuration.
         case operation(retryConfig: RetryConfig?)
@@ -159,6 +168,8 @@ public struct ExecutorRequest: Sendable {
             operation: operation, method: method, url: url, headers: headers, body: body,
             idempotent: idempotent, requestOptions: requestOptions, kind: kind, skipAuth: skipAuth)
         copy.retryPolicy = retryPolicy
+        copy.keyedCreate = keyedCreate
+        copy.mintedKey = mintedKey
         return copy
     }
 

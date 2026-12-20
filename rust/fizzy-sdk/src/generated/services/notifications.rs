@@ -30,7 +30,7 @@ impl<'a> NotificationsService<'a> {
 
     /// `BulkReadNotifications` — `POST /{accountId}/notifications/bulk_reading.json`.
     ///
-    /// Sent once and never resent.
+    /// Sent up to 3 times, backing off from 1000 ms, when the answer is 429 or 503.
     pub async fn bulk_read(&self, body: &BulkReadNotificationsRequestContent) -> Result<(), Error> {
         let mut operation = self
             .scope

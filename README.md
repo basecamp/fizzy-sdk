@@ -235,6 +235,8 @@ See [SECURITY.md](SECURITY.md#development-hosts).
 | Request executor | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | Cache policy | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | URL resolution | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Read-your-writes tokens | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Idempotency keys | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 
 ## Single-page reads
 
@@ -498,6 +500,9 @@ before.
 - **`configure` is the escape hatch.** It runs last on every attempt and page, after the
   SDK's own changes, so it can change anything but the origin and the method. A
   `configure` that changes either is refused with `usage`, and the request isn't sent.
+  What the SDK decided from the call's options stands: a `Cache-Control: only-if-cached`
+  set in `configure` doesn't make the read cache-only to the read-your-writes tokens or
+  to the `require` mode. Use the cacheOnly policy or a caller header for that.
   Go has none: the `http.RoundTripper` you give the client already is one.
 - **Never across an origin.** Caller headers and `configure` apply only to requests to
   the API origin. A request the SDK is asked to send off that origin (an absolute URL, a
@@ -705,6 +710,304 @@ retry rule and shorten its waits in a conformance run rather than raising the bu
 
 The same design is in basecamp-sdk's SPEC.md §13 "Request Executor", including
 "Revalidated responses" and "Each case's time budget".
+
+## Read-your-writes tokens
+
+A client that writes and then reads can be answered by a database replica that hasn't
+applied its write yet: the card it just closed reads as open, and an app that redraws
+from that read reverts the row. The server fixes this with a token. It mints one after
+the write commits and judges it when the client echoes it back. To the client the token
+is opaque, like a pagination cursor or an `ETag`: the SDK stores it and sends it back,
+and never parses, compares or edits it. Against a server that sends no tokens (Fizzy
+today), nothing in this section changes a request.
+
+**The wire.**
+
+| Header | Direction | Value |
+|--------|-----------|-------|
+| `Fresh-After` | response | One token: 1 to 512 characters of `[A-Za-z0-9._-]`, on a response whose request committed a write. |
+| `Fresh-After` | request | The client's live tokens, oldest first, joined by `", "`, at most 4. GET and HEAD only. |
+| `Freshness` | response | On a read that carried tokens. `fresh`: the read reflects every write its tokens name. `stale`: it doesn't. Absent, or any other value, means unknown. |
+
+The SDK reads a response's `Fresh-After` only when the whole value matches the token
+grammar. Anything else (a list, a parameter, an empty or over-long value) is ignored.
+`Freshness` is compared case-sensitively, and any other value counts as unknown. A
+request's `Fresh-After` is at most 2,048 bytes. When the live tokens would exceed that,
+the SDK leaves off the oldest until they fit.
+
+**The jar.**
+- Each client holds one jar, and its account clients share it.
+- It holds at most 4 entries of `(token, receivedAt)`, in the order they arrived, where
+  `receivedAt` comes from a monotonic clock.
+- It lives in memory only and is safe for concurrent calls.
+
+**Capture.** On every response to a request on the API origin, whatever the method and
+status, the SDK reads `Fresh-After` before it decodes or maps anything. A 204 and an
+error response capture alike. A response from any other origin is neither captured nor
+judged, and neither is a cache-only read. A token T answering a request on the API
+origin:
+
+1. drops any held entry whose token equals T;
+2. adds T with `receivedAt` now;
+3. drops the earliest received while more than 4 are held.
+
+A newer token does not replace an older one. A token names only the writes the primary
+that minted it had made, so after a failover, or a switch back to a former primary, it
+need not cover a write an older token names. The server joins every token a read sends.
+Serial writes therefore hold up to 4 tokens for 15 s each, and so do overlapping writes
+answered in either order. The rule needs no parsing and no order among tokens.
+
+**Expiry.**
+- An entry is live for 15 s after it arrived. An expired entry is dropped and never sent
+  on a new call. A retry of a call may resend the tokens the call's first attempt carried,
+  one of them now expired; the server ignores an expired token, so that retry is answered
+  as one without it would be.
+- Nothing drops an entry early but the cap and `clear()`. No `Freshness` answer, whatever
+  its value, drops a token: an unknown answer says nothing about the token, and an entry
+  the server could not use simply expires.
+
+**Attach.** When the jar holds a live entry, every GET and HEAD the SDK sends on the API
+origin carries:
+- `Fresh-After` with the live tokens;
+- `Cache-Control: no-cache`, unless the SDK already set a `Cache-Control` of its own.
+  This keeps a cache beneath (the ETag store, a URLCache, OkHttp, an app executor's)
+  from answering from a copy stored before the write.
+
+That covers every page of a walk too. Both headers are set after the SDK's own headers
+and before the caller's, so a caller's `Fresh-After` or `Cache-Control` replaces them.
+Neither is set:
+- on a POST, PUT, PATCH or DELETE;
+- on a cache-only read;
+- under the `omit` mode (below);
+- on any request off the API origin.
+
+The SDK's own `Fresh-After` is not a caller header. It doesn't make the ETag cache step
+aside, and it isn't part of the cache key.
+
+**The store rule.** A 2xx carrying `Freshness: stale` is returned to the caller but never
+stored, and the entry already held stays. A 304 carrying `Freshness: stale` still
+answers from the entry it validated, and stores nothing back.
+
+**Through a request executor.** The jar sits above the executor. Tokens go out in the
+executor request's headers and come back in its response's headers. An app executor
+must:
+- send `Fresh-After` and `Cache-Control` as given;
+- return `Fresh-After` and `Freshness` unchanged;
+- if it keeps a store, never store a 2xx carrying `Freshness: stale`. The server marks
+  that answer `Cache-Control: private, no-store`, so a store that honours `no-store`
+  already complies.
+
+The executor conformance case `read-your-writes` checks this.
+
+**Freshness mode** is a per-call request option the SDK reads:
+
+| Mode | Meaning |
+|------|---------|
+| automatic | The default. Tokens are attached, and `Freshness` changes nothing about the call. |
+| require | Tokens are attached. A GET or HEAD that maps to success fails unless its response carries `Freshness: fresh`: stale and unknown fail alike, with the not-confirmed error below. It is never resent. On a walk, every page must be fresh. A response that maps to an error surfaces that error. A cache-only read always fails, and other methods ignore the mode. |
+| omit | No tokens are attached, but capture still runs. For a background poller. |
+
+Read with `require` to confirm a write, and keep the pending state when it fails.
+Against a server that sends no tokens, `require` always fails, which is why it's opt-in.
+The not-confirmed error isn't a status-mapped error, and it's never retryable. It
+carries the `freshness` (stale or unknown) and the HTTP status. Where errors
+carry an exit code, its exit code is `api_error`'s (7). Where an SDK's error type is
+closed, it is a separate type.
+
+| SDK | Set the mode | Values | Error |
+|-----|--------------|--------|-------|
+| Go | `fizzy.WithRequestOptions(ctx, fizzy.RequestOptions{Freshness: fizzy.FreshnessRequire})` | `FreshnessAutomatic` (the zero value), `FreshnessRequire`, `FreshnessOmit` | `*fizzy.NotConfirmedError` (`errors.As`): `Freshness`, `HTTPStatus` |
+| TypeScript | `{ values: { [FRESHNESS_MODE]: "require" } }` | `"automatic"`, `"require"`, `"omit"` | `NotConfirmedError` (`freshness`, `httpStatus`) |
+| Ruby | `Fizzy::RequestOptions.new(freshness: :require)` | `:automatic`, `:require`, `:omit` | `Fizzy::NotConfirmedError` (`freshness`, `http_status`) |
+| Swift | `.init().with(FreshnessMode.Key.self, .require)` | `.automatic`, `.require`, `.omit` | `NotConfirmedError` (`freshness`, `httpStatus`), outside `FizzyError` |
+| Kotlin | `RequestOptions.with(FreshnessMode.Key, FreshnessMode.Require)` | `Automatic`, `Require`, `Omit` | `NotConfirmedException` (`freshness`, `httpStatus`), outside the sealed `FizzyException` |
+| Rust | `RequestOptions::new().freshness(FreshnessMode::Require)` | `Automatic`, `Require`, `Omit` | `Error` with `ErrorCode::NotConfirmed` (`not_confirmed`): `freshness()`, `http_status()` |
+
+Any other value is treated as automatic.
+
+**The jar's handle** serves traffic the SDK doesn't send, such as an app's own
+networking, a WebView or a CLI carrying a token across processes. It has three methods:
+- `tokens()`: the live tokens, oldest first.
+- `absorb(token)`: adds a token as if it had arrived now. A value outside the grammar is
+  a `usage` error.
+- `clear()`: drops every entry.
+
+| SDK | Handle |
+|-----|--------|
+| Go | `client.FreshAfter()` (also on an `AccountClient`), a `*fizzy.FreshAfterJar`: `Tokens()`, `Absorb(token) error`, `Clear()` |
+| TypeScript | `client.freshAfter`: `tokens()`, `absorb(token)`, `clear()` |
+| Ruby | `client.fresh_after`: `tokens`, `absorb(token)`, `clear` |
+| Swift | `client.freshAfter`: `tokens()`, `absorb(_:)`, `clear()` |
+| Kotlin | `client.freshAfter`: `tokens()`, `absorb(token)`, `clear()` |
+| Rust | `client.fresh_after()` (also on an `AccountClient`), a `&FreshAfterJar`: `tokens()`, `absorb(token) -> Result<(), Error>`, `clear()` |
+
+**Browsers.** A browser shows a cross-origin script only the headers the server exposes,
+and it preflights a request carrying `Fresh-After`. Until Fizzy exposes `Fresh-After` and
+`Freshness` and allows `Fresh-After`, a browser client captures and sends nothing.
+Fizzy sends no CORS headers today, so a script on another origin can't call it at all,
+with or without these headers. A page on Fizzy's own origin is never preflighted and
+sees every header, so tokens and keys work there as they do anywhere else.
+
+The conformance cases are in `conformance/tests/read_your_writes.json`. Each runs one or
+more calls first on the same client (`priorCalls`). Two overlapping writes answered in
+reverse order are each SDK's own unit test. The contract is basecamp-sdk's SPEC.md §13
+"Read-Your-Writes Tokens", with Fizzy's operations.
+
+## Idempotency keys
+
+A create whose response is lost can't be resent safely. The server may have committed
+it, and a resend makes a second. `Idempotency-Key` (IETF
+draft-ietf-httpapi-idempotency-key-header) fixes that on a server that honours it: the
+client names the create before its first send, and the server answers a resend under
+that name with what the first attempt created. A resend to a server that ignores the key
+is the duplicate the key exists to prevent. So the SDK resends a create only to an
+origin that has said it honours keys.
+
+**Which requests carry a key.** Every POST of a generated operation that isn't declared
+`idempotent`. Not an idempotent POST (`CloseCard`, `PublishBoard`, ...), not any other
+method, and not the storage hop of an upload.
+
+**The key.**
+- **A caller's key is sent as given.** A caller's `Idempotency-Key` header (matched
+  case-insensitively) goes out exactly as written, on every attempt. The SDK neither
+  quotes nor unquotes it. Before sending anything, it refuses with `usage` only a value
+  no header can carry: an empty one, one over 257 characters, or one holding a character
+  outside `0x20`–`0x7E`.
+- **Otherwise the SDK mints one** at the call's first send: a lowercase UUIDv7 as a
+  structured-field string, in double quotes (`"0190f3c2-7b1e-7…"`). It is minted once
+  per call, outside the retry and 401 loops, so every attempt carries the same value.
+  The UUIDv7 carries its own age, so a server can refuse a key older than its window
+  without running it.
+- **An app that queues writes (an outbox)** mints its own UUIDv7 at the first send,
+  persists it with the pending record, and passes it on every send.
+- **Under an app executor** the key travels in the request's headers like any header.
+
+**Support, per origin.** Each client, shared with its account clients, knows one of
+three things about its API origin: unknown (where it starts), honoured, or not honoured.
+- **Honoured:** any response on the API origin carrying `Idempotency-Key-Honored: ?1`,
+  whatever its status.
+- **Not honoured:** a 2xx on the API origin without that header. A 304 revalidated into
+  a 200 doesn't count.
+- **Nothing else changes it.** Support lives in memory for the client's lifetime.
+
+**Retry.** A keyed POST becomes retry-eligible while its origin is honoured. This is
+read at each retry decision. It then retries under the retry block its operation
+declares, with the same key every time. The block covers:
+- the block's `retryOn` statuses, a 503 (`idempotency_unavailable`) after its
+  `Retry-After` when it carries one;
+- a lost response;
+- a 409 whose error body has `code` `idempotency_in_progress`: the first attempt is still
+  running, and it is retried like a 503, honouring its `Retry-After`.
+
+Any other 409 stays final, as does a 422 `idempotency_key_reused`, which maps as any 422.
+Under an app executor, `ExecutorRequest.Idempotent` is true for a keyed POST built while
+the origin is honoured, and its retry policy carries the block. An executor that resends
+must resend the same key.
+
+**Creates now declare a retry block.** This is Fizzy's departure from its own history.
+Every create used to declare `@fizzyRetry(maxAttempts: 1)` as its way of saying "send
+once". Every non-idempotent POST except the four session operations (`CreateSession`,
+`RedeemMagicLink`, `CompleteSignup`, `CompleteJoin`) now declares `maxAttempts: 3`,
+1000 ms exponential backoff, on `[429, 503]`. The block is inert: a POST that isn't
+idempotent still gets one attempt in every SDK, and the block applies only once the
+origin honours keys. Its `retryOn` leaves out the 500 in Fizzy's usual `[429, 500, 503]`,
+because a 500 on a keyed create is an answer: the server ran it and failed. The session
+operations keep one attempt and still carry a key.
+
+**Probe on ambiguity.** A keyed POST whose response is lost while support is unknown
+sends one probe: a `GetMyIdentity` through the same client.
+- A lost response is a network error or timeout once the request may have been sent.
+- The probe carries no caller options, no key and no `Fresh-After`, and is made once,
+  without retries.
+- Only its headers count. Its body, status and any failure are discarded.
+- If the probe leaves the origin honoured, the create is resent under the same key.
+  Otherwise the create's own failure surfaces, unchanged.
+
+A status is never ambiguous: a 5xx is an answer, and it sends no probe. A client probes
+only when a resend could follow, so it never probes:
+- more than once per call;
+- while support is known;
+- under an app executor;
+- when the call makes one attempt (a client with retries off or a cap of 1, a call with
+  retries off, or an operation that declares one attempt: the session operations);
+- when the call's own time is spent: its deadline, the caller's cancellation, or a
+  failure to connect at all.
+
+**Refusals.** A server that honours keys may refuse one without running the request. The
+SDK reads `code` from Fizzy's error body, `{"error": "...", "code": "idempotency_..."}`:
+
+| Status, `code` | Meaning | The SDK |
+|----------------|---------|---------|
+| 409 `idempotency_in_progress` | the first attempt is still running | retries (above) |
+| 409 `idempotency_outcome_unknown` | an earlier attempt failed after it may have committed | fails with the outcome-unknown error |
+| 409 `idempotency_unreplayable` | an earlier attempt succeeded, and its answer can't be replayed | fails with the outcome-unknown error |
+| 410 `idempotency_key_expired` | the key is older than the server's window | fails with the outcome-unknown error |
+| 400 `idempotency_unsupported` | this operation takes no key | resends once without the key if the SDK minted it; a caller's key fails as any 400 would |
+
+The keyless resend is a new request, and it is never retried itself.
+
+**The outcome-unknown error** says the create may or may not have happened, and names
+the key, so a person, an agent or an outbox can check, or resend under the same key.
+- It is never retryable.
+- It carries `idempotencyKey` (the value sent) and the HTTP status.
+- Where errors carry an exit code, it exits 7.
+- Where an SDK's codes are an open set, its code is `outcome_unknown`. Where they are a
+  closed type a caller may match exhaustively, it keeps `api_error` and is told apart by
+  its class.
+- Only the refusals above raise it, and Fizzy sends none of them today.
+
+| SDK | Outcome-unknown error | `idempotencyKey` on other errors |
+|-----|-----------------------|----------------------------------|
+| Go | `*fizzy.Error` with `Code` `outcome_unknown` (`fizzy.CodeOutcomeUnknown`) | `Error.IdempotencyKey` |
+| TypeScript | `OutcomeUnknownError` (`idempotencyKey`, `httpStatus`; code `api_error`) | `FizzyError.idempotencyKey` |
+| Ruby | `Fizzy::OutcomeUnknownError` (`idempotency_key`, `http_status`) | `Fizzy::Error#idempotency_key` |
+| Swift | `OutcomeUnknownError` (`idempotencyKey`, `httpStatus`), outside the closed `FizzyError` | none: a caller that needs the key passes its own |
+| Kotlin | `OutcomeUnknownException` (`idempotencyKey`, `httpStatus`), outside the sealed `FizzyException` | `FizzyException.idempotencyKey` |
+| Rust | `Error` with `ErrorCode::OutcomeUnknown` (`outcome_unknown`; `ErrorCode` is `#[non_exhaustive]`) | `Error::idempotency_key()` |
+
+**The key on other errors.** Every other error a keyed POST fails with (a network error,
+a 5xx, retries exhausted) keeps its type and code, and carries the key it sent. A keyed
+create's network error is not retryable, since a blind resend would duplicate on a
+server that doesn't honour keys. Swift's `FizzyError.network` stays retryable by its
+case. TypeScript is the exception to "keeps its type": a keyed create's lost response,
+or the client's own request timeout, used to reach the caller as the fetch's own
+`TypeError` or `AbortError`, and is now a `FizzyError` with code `network`. A caller's
+own abort still passes through as its `AbortError`.
+
+**Inert until Fizzy opts in.** A server that doesn't know the header ignores it and
+sends no `Idempotency-Key-Honored`. So against today's Fizzy:
+- the header goes out on those POSTs;
+- no create is resent, and the errors are the ones they were, but for TypeScript's lost
+  create (above), now a `FizzyError` with code `network` where it was the fetch's own
+  error;
+- a client that hasn't yet seen a 2xx sends one `GetMyIdentity` after a create's
+  response is lost.
+
+**Go and keep-alive replay.** Go's `net/http` treats a request carrying `Idempotency-Key`
+as safe to replay, and resends it on its own when a kept-alive connection closes under
+it. While support is unknown, the Go SDK sends a keyed POST so `net/http` can't replay
+it:
+- it drops the request's `GetBody`;
+- on a bodiless create (`PostponeCard`, `PublishCard`, `SelfAssignCard`,
+  `MoveColumnLeft`, `MoveColumnRight`, `ConfirmEmailAddressChange`,
+  `CreateUserDataExport`), it writes the header name as `idempotency-key`, which
+  `net/http` doesn't recognise. The name is case-insensitive on the wire.
+
+Dropping `GetBody` has two costs:
+- Such a POST can't follow a 307 or 308. The SDK never follows a write's redirect anyway
+  (MIGRATING, v0.5.0), and Fizzy sends none to HTTPS clients.
+- Over HTTP/2, a create with a body that hit a GOAWAY or REFUSED_STREAM after its body
+  was written is no longer resent by `net/http`. A server sends a GOAWAY when it restarts,
+  at a deploy, and these errors mean the server never processed the stream. Such a create
+  now fails with a network error that isn't retryable and carries its key, and the client
+  sends the probe.
+  This holds only while the origin's support is unknown or not honoured. Once it
+  advertises `Idempotency-Key-Honored`, the guard leaves `GetBody` in place and HTTP/2
+  resends such a create again.
+
+The conformance cases are in `conformance/tests/idempotency_key.json`. The UUIDv7 layout
+is each SDK's own unit test. The contract is basecamp-sdk's SPEC.md §13 "Idempotency
+Keys", with `GetMyIdentity` for its probe.
 
 ## Uploads
 

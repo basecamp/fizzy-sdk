@@ -74,14 +74,21 @@ fn check(run: &Run, assertion: &Assertion) -> Result<(), String> {
         "requestBodyField" => check_request_body_field(run, assertion),
         "requestQueryParam" => check_request_query_param(run, assertion),
         "foreignRequestCount" => check_foreign_request_count(run.foreign_origin.len(), assertion),
+        "requestHeaderSame" => check_request_header_same(run.recorded, assertion),
         kind => Err(format!("unknown assertion type {kind:?}")),
     }
 }
 
 /// Every request the server saw — the first, a retry, a next page — must use the method
 /// the case names; a paginated case follows its links with GET. An upload's requests after
-/// its create are its storage PUTs, which `requestMethod` reads by index.
+/// its create are its storage PUTs, which `requestMethod` reads by index. A case with
+/// `priorCalls` is left to its own `requestMethod` assertions, which index the whole run,
+/// and a create's one `GetMyIdentity` probe (README, "Idempotency keys") is a GET of its
+/// own.
 fn check_request_methods(run: &Run) -> Result<(), String> {
+    if !run.case.prior_calls.is_empty() {
+        return Ok(());
+    }
     let expected = if run.case.method.is_empty() {
         "GET"
     } else {
@@ -92,7 +99,16 @@ fn check_request_methods(run: &Run) -> Result<(), String> {
     } else {
         run.recorded
     };
-    match checked.iter().find(|record| record.method != expected) {
+    let probe = |record: &&RequestRecord| {
+        run.case.operation != "GetMyIdentity"
+            && record.method == "GET"
+            && record.path == "/my/identity.json"
+    };
+    match checked
+        .iter()
+        .filter(|record| !probe(record))
+        .find(|record| record.method != expected)
+    {
         Some(record) => Err(format!(
             "[requestMethod] expected every request to be {expected}, got {} for {}",
             record.method, record.path
@@ -279,6 +295,16 @@ fn check_error_field(run: &Run, assertion: &Assertion) -> Result<(), String> {
                 Ok(())
             } else {
                 Err(format!("expected message {expected:?}, got {actual:?}"))
+            }
+        }
+        // The Idempotency-Key the failed create sent, exactly as it went out.
+        "idempotencyKey" => {
+            let expected = expected_string(assertion)?;
+            match error.idempotency_key() {
+                Some(actual) if actual == expected => Ok(()),
+                actual => Err(format!(
+                    "expected idempotencyKey {expected:?}, got {actual:?}"
+                )),
             }
         }
         field => Err(format!("unknown error field {field:?}")),
@@ -591,6 +617,52 @@ fn check_header_absent(recorded: &[RequestRecord], assertion: &Assertion) -> Res
             "header {:?} expected absent on request {index}, got {value:?}",
             assertion.path
         )),
+    }
+}
+
+/// Whether one header carries equal values on two requests, as `expected` says: the header
+/// must be on each exactly once, so a value the SDK minted is pinned across its attempts
+/// (or shown fresh on the next call).
+fn check_request_header_same(
+    recorded: &[RequestRecord],
+    assertion: &Assertion,
+) -> Result<(), String> {
+    let name = assertion.path.trim();
+    if name.is_empty() {
+        return Err("requestHeaderSame needs a header name in path".to_string());
+    }
+    let expected = assertion
+        .expected
+        .as_bool()
+        .ok_or_else(|| format!("expected a boolean, got {}", display(&assertion.expected)))?;
+    let (Some(index), Some(other)) = (assertion.index, assertion.other_index) else {
+        return Err("requestHeaderSame needs index and otherIndex".to_string());
+    };
+    let value = |index: usize| -> Result<&axum::http::HeaderValue, String> {
+        let record = recorded.get(index).ok_or_else(|| {
+            format!(
+                "expected a request at index {index}, got {} request(s)",
+                recorded.len()
+            )
+        })?;
+        let mut values = record.headers.get_all(name).iter();
+        match (values.next(), values.next()) {
+            (Some(value), None) => Ok(value),
+            (None, _) => Err(format!("header {name:?} absent on request {index}")),
+            (Some(_), Some(_)) => Err(format!("header {name:?} sent twice on request {index}")),
+        }
+    };
+    let same = value(index)? == value(other)?;
+    if same == expected {
+        Ok(())
+    } else if expected {
+        Err(format!(
+            "header {name:?} differs between requests {index} and {other}"
+        ))
+    } else {
+        Err(format!(
+            "header {name:?} is the same on requests {index} and {other}"
+        ))
     }
 }
 

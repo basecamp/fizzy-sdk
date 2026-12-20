@@ -668,8 +668,17 @@ abstract class BaseService(
             )
         }
 
-    /** Converts an HTTP error response to a [FizzyException]. */
-    private suspend fun errorFromResponse(response: HttpResponse): FizzyException {
+    /**
+     * Converts an HTTP error response to a [FizzyException], naming the
+     * `Idempotency-Key` a keyed create's request sent (README, "Idempotency
+     * keys", "The key on other errors").
+     */
+    private suspend fun errorFromResponse(response: HttpResponse): FizzyException =
+        mapErrorResponse(response).also {
+            it.idempotencyKey = response.request.attributes.getOrNull(FizzyHttpClient.SENT_IDEMPOTENCY_KEY)
+        }
+
+    private suspend fun mapErrorResponse(response: HttpResponse): FizzyException {
         val status = response.status.value
         val requestId = response.headers["X-Request-Id"]
         val retryAfter = parseRetryAfter(response.headers["Retry-After"])

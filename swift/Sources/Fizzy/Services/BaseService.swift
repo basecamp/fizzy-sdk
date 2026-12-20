@@ -393,21 +393,47 @@ open class BaseService: @unchecked Sendable {
 
     /// One operation request through the client's executor (the app's, or
     /// the default stack), with the non-2xx mapping applied.
+    ///
+    /// A keyed create (README "Idempotency keys"): a refusal whose outcome is
+    /// unknown is `OutcomeUnknownError`, carrying the key as sent; a 400
+    /// `idempotency_unsupported` to a key the SDK minted is resent once
+    /// without it, never retried (a caller's key fails as any 400).
     private func send(
         _ info: OperationInfo, method: String, url: String, body: Data?, contentType: String?,
-        retryConfig: RetryConfig?, requestOptions: RequestOptions
+        retryConfig: RetryConfig?, requestOptions: RequestOptions, keyless: Bool = false
     ) async throws -> (Data, HTTPURLResponse) {
         let httpClient = accountClient.httpClient
         let request = try httpClient.makeRequest(
             info, method: method, url: url,
             body: body.map { RequestBody.data($0, contentType: contentType ?? "application/json") },
             idempotent: Metadata.isIdempotent(for: info.operation),
-            requestOptions: requestOptions, kind: .operation(retryConfig: retryConfig))
+            requestOptions: requestOptions, kind: .operation(retryConfig: retryConfig), keyless: keyless)
         let (data, response) = try await httpClient.send(request)
         guard response.statusCode >= 200 && response.statusCode < 300 else {
-            throw Self.httpError(data, response, request)
+            if request.mintedKey != nil, response.statusCode == 400,
+               IdempotencyKey.errorCode(data) == IdempotencyKey.unsupported {
+                let once = RetryConfig(
+                    maxAttempts: 1, baseDelayMs: retryConfig?.baseDelayMs ?? RetryConfig.default.baseDelayMs,
+                    backoff: retryConfig?.backoff ?? RetryConfig.default.backoff, retryOn: [])
+                return try await send(
+                    info, method: method, url: url, body: body, contentType: contentType,
+                    retryConfig: once, requestOptions: requestOptions, keyless: true)
+            }
+            throw Self.failure(data, response, request)
         }
         return (data, response)
+    }
+
+    /// The error for a non-2xx response to an operation's request: a keyed
+    /// create's refusal whose outcome is unknown, else `httpError`'s mapping.
+    static func failure(_ data: Data, _ response: HTTPURLResponse, _ request: ExecutorRequest) -> any Error {
+        if request.keyedCreate, let key = request.header(IdempotencyKey.headerName),
+           let unknown = IdempotencyKey.outcomeUnknown(
+               status: response.statusCode, data: data, key: key,
+               requestId: response.value(forHTTPHeaderField: "X-Request-Id")) {
+            return unknown
+        }
+        return httpError(data, response, request)
     }
 
     /// The absolute URL of the page after `response`, or nil on the last page.

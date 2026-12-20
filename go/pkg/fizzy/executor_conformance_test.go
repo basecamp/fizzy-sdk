@@ -40,6 +40,7 @@ func TestExecutorConformance_DefaultExecutor(t *testing.T) {
 		executortest.CaseRedirectedReadWhole,
 		executortest.CaseStreamingBody,
 		executortest.CaseCancellation,
+		executortest.CaseReadYourWrites,
 		executortest.CaseErrorsPassThrough,
 	}
 	names := make([]string, 0, len(report.Cases))
@@ -681,7 +682,8 @@ type storeMode int
 
 const (
 	// keepsWhatTheOriginSent keeps a 2xx or 3xx as the origin sent it; a 5xx
-	// leaves the entry.
+	// leaves the entry. Every mode but ignoresNoStore keeps nothing that
+	// says no-store.
 	keepsWhatTheOriginSent storeMode = iota
 	// storesEveryStatus (wrong) keeps whatever came back, a 5xx included.
 	storesEveryStatus
@@ -690,6 +692,9 @@ const (
 	// keepsRedirectsAs200 (wrong) keeps a 3xx as a 200 with the 3xx's
 	// (empty) body.
 	keepsRedirectsAs200
+	// ignoresNoStore (wrong) is keepsWhatTheOriginSent keeping an answer that
+	// says no-store, a Freshness: stale one among them.
+	ignoresNoStore
 )
 
 // storedAnswer is one response a storingExecutor holds.
@@ -766,20 +771,22 @@ func (x *storingExecutor) Execute(ctx context.Context, req *fizzy.ExecutorReques
 		if x.store == nil {
 			x.store = map[string]storedAnswer{}
 		}
-		switch x.mode {
-		case keepsWhatTheOriginSent:
+		noStore := strings.Contains(resp.Header.Get("Cache-Control"), "no-store")
+		switch {
+		case noStore && x.mode != ignoresNoStore:
+		case x.mode == keepsWhatTheOriginSent, x.mode == ignoresNoStore:
 			if kept {
 				x.store[key] = answer
 			}
-		case storesEveryStatus:
+		case x.mode == storesEveryStatus:
 			x.store[key] = answer
-		case dropsOnError:
+		case x.mode == dropsOnError:
 			if kept {
 				x.store[key] = answer
 			} else {
 				delete(x.store, key)
 			}
-		case keepsRedirectsAs200:
+		case x.mode == keepsRedirectsAs200:
 			switch {
 			case resp.StatusCode >= 200 && resp.StatusCode <= 299:
 				x.store[key] = answer
@@ -893,6 +900,9 @@ func TestExecutorConformance_WrongStoresFailTheirCases(t *testing.T) {
 		{"drops its entry on a 5xx", dropsOnError, executortest.CaseErrorKeepsStored, []string{
 			"503: the cache-only read after it missed: the 503 removed the stored copy, which a 5xx leaves alone",
 			"500: the cache-only read after it missed: the 500 removed the stored copy, which a 5xx leaves alone",
+		}},
+		{"keeps a stale no-store answer", ignoresNoStore, executortest.CaseReadYourWrites, []string{
+			`a cache-only read after the stale answer was answered ("Read your writes"): the executor stored a Freshness: stale response`,
 		}},
 		{"keeps a redirect as an empty 200", keepsRedirectsAs200, executortest.CaseRedirectedReadWhole, []string{
 			"read 2: returned 200 with 0 bytes that are not the target's; a redirect's empty body kept as a 200 is handed to the caller as the read's answer",

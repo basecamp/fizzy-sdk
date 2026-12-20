@@ -27,6 +27,12 @@ public final class FizzyClient: Sendable {
     /// The internal HTTP client used by all services.
     package let httpClient: HTTPClient
 
+    /// The client's read-your-writes tokens (README "Read-your-writes
+    /// tokens"): what its writes earned, sent back on its reads. The SDK
+    /// fills and reads it on its own; the handle is for traffic the SDK does
+    /// not send.
+    public var freshAfter: FreshAfterJar { httpClient.freshAfter }
+
     /// Creates a client with a static access token.
     ///
     /// - Parameters:

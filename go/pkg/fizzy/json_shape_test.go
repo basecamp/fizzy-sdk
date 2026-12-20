@@ -266,6 +266,8 @@ var untaggedTypes = map[string]string{
 	"CookieAuth":           "auth strategy",
 	"CredentialStore":      "client handle",
 	"Error":                "Go error value; callers render it, the SDK never marshals it",
+	"NotConfirmedError":    "Go error value; callers render it, the SDK never marshals it",
+	"FreshAfterJar":        "client handle",
 	"HTTPOptions":          "Go-side transport settings",
 	"MagicLinkFlow":        "flow handle",
 	"NoopHooks":            "hook plumbing",

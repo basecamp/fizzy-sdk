@@ -386,6 +386,9 @@ func (n *credentialNames) record(before, after http.Header) {
 // the store.)
 var requestConditional = map[string]bool{
 	"Cache-Control": true, "If-None-Match": true, "If-Modified-Since": true, "Content-Length": true,
+	// The client's read-your-writes tokens say how fresh a read must be, not
+	// who reads it: keyed, a live token would split the store.
+	"Fresh-After": true,
 }
 
 // identity is the credentials h carries, name and value, in a fixed order

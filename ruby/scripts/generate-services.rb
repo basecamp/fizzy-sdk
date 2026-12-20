@@ -137,7 +137,9 @@ class ServiceGenerator
     @behavior_model = File.exist?(behavior_model_path) ? JSON.parse(File.read(behavior_model_path)) : {}
   end
 
-  def generate(output_dir)
+  # keyed_output: where to write the keyed-operations table
+  # ({#generate_keyed_operations}); nil writes none.
+  def generate(output_dir, keyed_output: nil)
     FileUtils.mkdir_p(output_dir)
 
     services = group_operations
@@ -152,9 +154,64 @@ class ServiceGenerator
       puts "Generated #{filename} (#{service[:operations].length} operations)"
     end
 
+    if keyed_output
+      File.write(keyed_output, generate_keyed_operations)
+      puts "Generated #{File.basename(keyed_output)} (#{keyed_operations.length} keyed operations)"
+    end
+
     puts "\nGenerated #{services.length} services with " \
          "#{services.values.sum { |s| s[:operations].length }} operations total."
     generated_files
+  end
+
+  # The POST operations the behavior model does not mark idempotent, by
+  # operationId in byte order, each with the retry block it declares
+  # (README, "Idempotency keys"). An operation the model does not describe,
+  # or whose block names no attempt count, declares one attempt.
+  # @return [Hash{String => Hash}]
+  def keyed_operations
+    @keyed_operations ||= @openapi['paths'].each_value.filter_map do |path_item|
+      operation = path_item['post']
+      behavior = operation && @behavior_model.dig('operations', operation['operationId'])
+      if operation && operation['operationId'] && !behavior&.dig('idempotent')
+        block = behavior&.dig('retry') || {}
+        [ operation['operationId'], {
+          max_attempts: [ block['max'].to_i, 1 ].max,
+          retry_on: Array(block['retry_on']),
+          base_delay_ms: block['base_delay_ms'],
+          backoff: block['backoff']
+        } ]
+      end
+    end.sort_by(&:first).to_h
+  end
+
+  # The Ruby source of Fizzy::KeyedOperations: {#keyed_operations} as a
+  # frozen table the HTTP layer reads to know which POSTs carry an
+  # Idempotency-Key and the block they retry under once the origin honours
+  # keys.
+  # @return [String]
+  def generate_keyed_operations
+    rows = keyed_operations.map do |id, block|
+      fields = block.map { |name, value| "#{name}: #{value.inspect}" }.join(', ')
+      "      #{id.inspect} => { #{fields} }.freeze"
+    end
+    <<~RUBY
+      # frozen_string_literal: true
+
+      module Fizzy
+        # The POST operations the spec does not mark idempotent, each with the
+        # retry block it declares. A call of one carries an Idempotency-Key, and
+        # retries under its block only while the client's API origin honours
+        # keys (README, "Idempotency keys").
+        #
+        # @generated from OpenAPI spec and behavior-model.json
+        module KeyedOperations
+          BLOCKS = {
+      #{rows.join(",\n")}
+          }.freeze
+        end
+      end
+    RUBY
   end
 
   private
@@ -884,5 +941,5 @@ if __FILE__ == $PROGRAM_NAME
   end
 
   generator = ServiceGenerator.new(openapi_path)
-  generator.generate(output_dir)
+  generator.generate(output_dir, keyed_output: File.join(File.dirname(output_dir), 'keyed_operations.rb'))
 end

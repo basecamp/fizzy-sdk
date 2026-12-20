@@ -51,7 +51,37 @@ data class TestCase(
      * [PROBE_KEY], for [ProbePlugin] to read at the transport.
      */
     val requestOptions: RequestOptionsFixture? = null,
+    /**
+     * Calls made first, in order, on the same client: what one call leaves on
+     * the client for the next (the read-your-writes jar, an origin confirmed
+     * to honour Idempotency-Key). Their requests are recorded first, so
+     * assertion indexes and requestCount count them.
+     */
+    val priorCalls: List<PriorCall> = emptyList(),
 )
+
+@Serializable
+data class PriorCall(
+    val operation: String,
+    val method: String? = null,
+    val path: String? = null,
+    val pathParams: Map<String, JsonElement> = emptyMap(),
+    val queryParams: Map<String, JsonElement> = emptyMap(),
+    val requestBody: JsonObject? = null,
+    val requestOptions: RequestOptionsFixture? = null,
+) {
+    /** This call as a case of its own, for the case's dispatch arms. */
+    fun asCase(of: TestCase): TestCase = TestCase(
+        name = "${of.name} (prior $operation)",
+        operation = operation,
+        method = method,
+        path = path,
+        pathParams = pathParams,
+        queryParams = queryParams,
+        requestBody = requestBody,
+        requestOptions = requestOptions,
+    )
+}
 
 @Serializable
 data class RequestOptionsFixture(
@@ -63,6 +93,8 @@ data class RequestOptionsFixture(
      * [CachePolicy.Key].
      */
     val cachePolicy: String? = null,
+    /** The call's freshness mode (README, "Read-your-writes tokens"): automatic, require or omit. */
+    val freshness: String? = null,
 )
 
 /**
@@ -103,6 +135,14 @@ private fun requestOptionsOf(tc: TestCase): RequestOptions {
             "network-only" -> options.with(CachePolicy.Key, CachePolicy.NetworkOnly)
             else -> throw FixtureError("unknown requestOptions.cachePolicy \"$policy\"")
         }
+    }.let { options ->
+        when (val mode = fixture.freshness) {
+            null -> options
+            "automatic" -> options.with(FreshnessMode.Key, FreshnessMode.Automatic)
+            "require" -> options.with(FreshnessMode.Key, FreshnessMode.Require)
+            "omit" -> options.with(FreshnessMode.Key, FreshnessMode.Omit)
+            else -> throw FixtureError("unknown requestOptions.freshness \"$mode\"")
+        }
     }
     return fixture.probe?.let { options.with(PROBE_KEY, it) } ?: options
 }
@@ -125,6 +165,8 @@ data class ConfigOverrides(
      * @StorageStallTestingApi: the bound is a constant, not configuration.
      */
     val storageStallTimeoutMs: Long? = null,
+    /** Turns on the SDK's ETag store (FizzyConfig.enableCache). */
+    val cacheEnabled: Boolean? = null,
 )
 
 @Serializable
@@ -133,6 +175,11 @@ data class MockResponse(
     val headers: Map<String, String> = emptyMap(),
     val body: JsonElement? = null,
     val delay: Int? = null,
+    /**
+     * The request is taken and recorded, then fails at the transport as a
+     * plain IOException: a response lost once the request may have been sent.
+     */
+    val networkError: Boolean = false,
 )
 
 @Serializable
@@ -150,6 +197,8 @@ data class Assertion(
      * to JsonNull, not to [ABSENT], so it asserts a null value.
      */
     val value: JsonElement = ABSENT,
+    /** requestHeaderSame: the second request to compare, indexed as [index] is. */
+    val otherIndex: Int? = null,
 ) {
     companion object {
         /** Compared by identity: no decoded value is this instance. */
@@ -390,7 +439,7 @@ fun runTest(tc: TestCase): Triple<ExecResult, List<RequestRecord>, List<RequestR
             val mockBody = mockBodies[slot]
             val mock = tc.mockResponses[slot]
             synchronized(records) {
-                lastResponseStatus = mock.status
+                lastResponseStatus = if (mock.networkError) 0 else mock.status
                 log.add(
                     RequestRecord(
                         timeMs = System.currentTimeMillis(),
@@ -398,11 +447,14 @@ fun runTest(tc: TestCase): Triple<ExecResult, List<RequestRecord>, List<RequestR
                         url = request.url.toString(),
                         body = bodyText,
                         headers = request.headers,
-                        responseStatus = mock.status,
+                        responseStatus = if (mock.networkError) 0 else mock.status,
                         contentType = request.body.contentType?.toString(),
                         contentLength = request.body.contentLength,
                     )
                 )
+            }
+            if (mock.networkError) {
+                throw java.io.IOException("runner: networkError (the response was lost)")
             }
             // A suspending delay, cancelled with the call: an answer the SDK
             // abandoned ends here rather than holding a thread past the case.
@@ -469,6 +521,8 @@ fun runTest(tc: TestCase): Triple<ExecResult, List<RequestRecord>, List<RequestR
 fun safeExecute(tc: TestCase, engine: MockEngine): ExecResult {
     return try {
         executeOperation(tc, engine)
+    } catch (e: FixtureError) {
+        throw e
     } catch (e: IllegalArgumentException) {
         // HTTPS enforcement throws IllegalArgumentException
         ExecResult(
@@ -505,6 +559,7 @@ fun executeOperation(tc: TestCase, engine: MockEngine): ExecResult {
         // through the on/off knob would test a different mechanism than the
         // one named.
         tc.configOverrides?.maxRetries?.let { maxRetries = it }
+        tc.configOverrides?.cacheEnabled?.let { enableCache = it }
     }
     // The SDK's test-only seam (see ConfigOverrides.storageStallTimeoutMs):
     // per client, so it shortens this case's PUTs and no other's.
@@ -518,8 +573,31 @@ fun executeOperation(tc: TestCase, engine: MockEngine): ExecResult {
 
     return runBlocking {
         try {
+            // Prior calls: same client, in order, before the case's own call.
+            // One that fails, or drops the requestOptions it declares, is a
+            // fixture error, not the case's verdict.
+            for (prior in tc.priorCalls) {
+                requestOptionsForwarded = false
+                try {
+                    dispatchOperation(prior.asCase(tc), account)
+                } catch (e: FixtureError) {
+                    throw e
+                } catch (e: Exception) {
+                    throw FixtureError("prior ${prior.operation} failed: ${e::class.simpleName}: ${e.message}")
+                }
+                if (prior.requestOptions != null && !requestOptionsForwarded) {
+                    throw FixtureError("prior ${prior.operation} declares requestOptions but its dispatch arm does not forward them")
+                }
+            }
+            requestOptionsForwarded = false
             val value = dispatchOperation(tc, account)
             ExecResult(value = value)
+        } catch (e: FixtureError) {
+            throw e
+        } catch (e: NotConfirmedException) {
+            ExecResult(error = e, lastMockStatus = e.httpStatus)
+        } catch (e: OutcomeUnknownException) {
+            ExecResult(error = e, lastMockStatus = e.httpStatus)
         } catch (e: FizzyException) {
             ExecResult(error = e, lastMockStatus = e.httpStatus ?: 0)
         } catch (e: Exception) {
@@ -625,7 +703,8 @@ suspend fun dispatchOperation(tc: TestCase, account: AccountClient): Any? {
             terms = qp.stringListOrSingleton("terms[]"),
         ))
         "CreateCard" -> account.cards.create(
-            CreateCardBody(title = body?.str("title") ?: "", boardId = body?.str("board_id") ?: "")
+            CreateCardBody(title = body?.str("title") ?: "", boardId = body?.str("board_id") ?: ""),
+            requestOptionsOf(tc),
         )
         "GetCard" -> account.cards.get(pp.long("cardNumber"))
         "UpdateCard" -> account.cards.update(
@@ -646,7 +725,7 @@ suspend fun dispatchOperation(tc: TestCase, account: AccountClient): Any? {
                 boardId = body?.str("board_id") ?: "",
             ),
         )
-        "CloseCard" -> account.cards.close(pp.long("cardNumber"))
+        "CloseCard" -> account.cards.close(pp.long("cardNumber"), requestOptionsOf(tc))
         "ReopenCard" -> account.cards.reopen(pp.long("cardNumber"))
         "GoldCard" -> account.cards.gold(pp.long("cardNumber"))
         "UngoldCard" -> account.cards.ungold(pp.long("cardNumber"))
@@ -1057,6 +1136,8 @@ fun checkAssertion(
             val expected = a.expected.asInt()
             val actual = when {
                 result.error is FizzyException -> (result.error).httpStatus ?: 0
+                result.error is NotConfirmedException -> (result.error).httpStatus
+                result.error is OutcomeUnknownException -> (result.error).httpStatus
                 result.lastMockStatus > 0 -> result.lastMockStatus
                 records.isNotEmpty() -> records.last().responseStatus
                 else -> 200
@@ -1082,13 +1163,19 @@ fun checkAssertion(
                 println("    ASSERT FAIL [errorCode]: expected error with code \"$expected\", got no error")
                 return AssertResult.FAIL
             }
-            val err = result.error
-            if (err !is FizzyException) {
-                println("    ASSERT FAIL [errorCode]: error is not FizzyException: ${err::class.simpleName}: ${err.message}")
-                return AssertResult.FAIL
+            // NotConfirmedException and OutcomeUnknownException sit outside
+            // the sealed FizzyException, each with a code of its own.
+            val code = when (val err = result.error) {
+                is FizzyException -> err.code
+                is NotConfirmedException -> err.code
+                is OutcomeUnknownException -> err.code
+                else -> {
+                    println("    ASSERT FAIL [errorCode]: error is not FizzyException: ${err::class.simpleName}: ${err.message}")
+                    return AssertResult.FAIL
+                }
             }
-            if (err.code != expected) {
-                println("    ASSERT FAIL [errorCode]: expected \"$expected\", got \"${err.code}\"")
+            if (code != expected) {
+                println("    ASSERT FAIL [errorCode]: expected \"$expected\", got \"$code\"")
                 return AssertResult.FAIL
             }
             return AssertResult.PASS
@@ -1099,13 +1186,40 @@ fun checkAssertion(
                 println("    ASSERT FAIL [errorField]: expected error, got null")
                 return AssertResult.FAIL
             }
+            val expected = a.expected.asString()
+            val outcomeUnknown = result.error as? OutcomeUnknownException
+            if (outcomeUnknown != null) {
+                val actual: Any? = when (a.path) {
+                    "idempotencyKey" -> outcomeUnknown.idempotencyKey
+                    "httpStatus" -> outcomeUnknown.httpStatus
+                    "retryable" -> outcomeUnknown.retryable
+                    "message" -> outcomeUnknown.message
+                    "requestId" -> outcomeUnknown.requestId
+                    "hint" -> outcomeUnknown.hint
+                    else -> {
+                        println("    ASSERT FAIL [errorField]: unknown field path \"${a.path}\" on the outcome-unknown error")
+                        return AssertResult.FAIL
+                    }
+                }
+                if (actual?.toString() != expected) {
+                    println("    ASSERT FAIL [errorField.${a.path}]: expected $expected, got $actual")
+                    return AssertResult.FAIL
+                }
+                return AssertResult.PASS
+            }
             val err = result.error
             if (err !is FizzyException) {
                 println("    ASSERT FAIL [errorField]: error is not FizzyException")
                 return AssertResult.FAIL
             }
-            val expected = a.expected.asString()
             when (a.path) {
+                // The key the failed create sent, as its header carried it.
+                "idempotencyKey" -> {
+                    if (err.idempotencyKey != expected) {
+                        println("    ASSERT FAIL [errorField.idempotencyKey]: expected $expected, got ${err.idempotencyKey}")
+                        return AssertResult.FAIL
+                    }
+                }
                 "requestId" -> {
                     if (err.requestId != expected) {
                         println("    ASSERT FAIL [errorField.requestId]: expected \"$expected\", got \"${err.requestId}\"")
@@ -1137,6 +1251,23 @@ fun checkAssertion(
                     return AssertResult.FAIL
                 }
             }
+            return AssertResult.PASS
+        }
+
+        "requestHeaderSame" -> {
+            val name = a.path
+            val expected = (a.expected as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull
+            val index = a.index
+            val otherIndex = a.otherIndex
+            if (name.isNullOrEmpty() || expected == null || index == null || otherIndex == null) {
+                println("    ASSERT FAIL [requestHeaderSame]: fixture error: needs path, a JSON boolean expected, index and otherIndex")
+                return AssertResult.FAIL
+            }
+            checkRequestHeaderSame(records.map { it.headers.getAll(name).orEmpty() }, name, index, otherIndex, expected)
+                ?.let {
+                    println("    ASSERT FAIL [requestHeaderSame]: $it")
+                    return AssertResult.FAIL
+                }
             return AssertResult.PASS
         }
 

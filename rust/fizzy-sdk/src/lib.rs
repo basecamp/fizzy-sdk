@@ -30,6 +30,7 @@ pub mod cache;
 mod checksum;
 pub mod client;
 pub mod config;
+pub mod consistency;
 pub mod error;
 pub mod executor;
 #[cfg(feature = "executor-conformance")]
@@ -58,6 +59,7 @@ pub mod webhooks;
 pub use auth::{AuthStrategy, BearerAuth, CookieAuth, NoAuth, StaticTokenProvider, TokenProvider};
 pub use client::{AccountClient, Client, ClientBuilder, Response, RetryOptions, Scope};
 pub use config::Config;
+pub use consistency::{FreshAfterJar, Freshness, FreshnessMode};
 pub use error::{Error, ErrorCode};
 pub use executor::{
     DefaultExecutor, ExecutorError, ExecutorRequest, ExecutorResponse, RequestBody, RequestExecutor,

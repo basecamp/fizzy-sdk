@@ -48,6 +48,39 @@ type TestCase struct {
 	// RequestOptions are the case's per-call request options; nil means the
 	// call is made with none.
 	RequestOptions *RequestOptionsCase `json:"requestOptions"`
+	// PriorCalls are made first, in order, on the same client: what one call
+	// leaves on the client for the next (the read-your-writes jar, whether
+	// the API origin honours Idempotency-Key).
+	PriorCalls []PriorCall `json:"priorCalls"`
+}
+
+// PriorCall is one of a case's priorCalls: dispatched as the case's own
+// operation is, its result unasserted, and a failure a fixture error.
+type PriorCall struct {
+	Operation      string              `json:"operation"`
+	Method         string              `json:"method"`
+	Path           string              `json:"path"`
+	PathParams     map[string]any      `json:"pathParams"`
+	QueryParams    map[string]any      `json:"queryParams"`
+	RequestBody    map[string]any      `json:"requestBody"`
+	RequestOptions *RequestOptionsCase `json:"requestOptions"`
+}
+
+// asCase is the prior call as a case dispatch runs, on the case's client
+// configuration.
+func (p PriorCall) asCase(tc TestCase) TestCase {
+	return TestCase{
+		Name:            tc.Name,
+		Operation:       p.Operation,
+		Method:          p.Method,
+		Path:            p.Path,
+		PathParams:      p.PathParams,
+		QueryParams:     p.QueryParams,
+		RequestBody:     p.RequestBody,
+		RequestOptions:  p.RequestOptions,
+		ConfigOverrides: tc.ConfigOverrides,
+		Tags:            tc.Tags,
+	}
 }
 
 // RequestOptionsCase is a fixture's per-call request options (README,
@@ -60,6 +93,16 @@ type RequestOptionsCase struct {
 	Headers     map[string]string `json:"headers"`
 	Probe       string            `json:"probe"`
 	CachePolicy string            `json:"cachePolicy"`
+	// Freshness is the call's freshness mode (README, "Read-your-writes
+	// tokens"): "automatic", "require" or "omit".
+	Freshness string `json:"freshness"`
+}
+
+// freshnessModes maps a fixture's freshness onto the SDK's own option.
+var freshnessModes = map[string]fizzy.FreshnessMode{
+	"automatic": fizzy.FreshnessAutomatic,
+	"require":   fizzy.FreshnessRequire,
+	"omit":      fizzy.FreshnessOmit,
 }
 
 // cachePolicies maps a fixture's cachePolicy onto the SDK's values (basecamp-sdk
@@ -99,6 +142,14 @@ func requestOptionsContext(ctx context.Context, ro *RequestOptionsCase) (context
 		}
 		opts.CachePolicy = policy
 	}
+	if ro.Freshness != "" {
+		mode, ok := freshnessModes[ro.Freshness]
+		if !ok {
+			// A mode the runner can't map must not run as automatic.
+			return ctx, fmt.Errorf("requestOptions.freshness %q is not one the Go runner maps", ro.Freshness)
+		}
+		opts.Freshness = mode
+	}
 	if len(ro.Headers) > 0 {
 		opts.Header = http.Header{}
 		for k, v := range ro.Headers {
@@ -106,7 +157,7 @@ func requestOptionsContext(ctx context.Context, ro *RequestOptionsCase) (context
 		}
 	}
 	// One RequestOptions: a second WithRequestOptions would replace the first.
-	if opts.Header != nil || ro.CachePolicy != "" {
+	if opts.Header != nil || ro.CachePolicy != "" || ro.Freshness != "" {
 		ctx = fizzy.WithRequestOptions(ctx, opts)
 	}
 	return ctx, nil
@@ -130,6 +181,9 @@ type ConfigOverrides struct {
 	// the SDK's fizzyconformance-tagged seam, which is why this runner is
 	// built with -tags fizzyconformance.
 	StorageStallTimeoutMs int `json:"storageStallTimeoutMs"`
+	// CacheEnabled turns on the SDK's ETag store (fizzy.WithCache), in a
+	// directory of the case's own that the runner removes afterwards.
+	CacheEnabled bool `json:"cacheEnabled"`
 	// DevelopmentHTTPHosts are passed through fizzy.WithDevelopmentHTTPHosts.
 	// Such a case's base URL names a host that does not resolve, so the client
 	// is built on that base URL and its requests are dialed to the mock server
@@ -201,6 +255,9 @@ type MockResponse struct {
 	Headers map[string]string `json:"headers"`
 	Body    json.RawMessage   `json:"body"`
 	Delay   int               `json:"delay"`
+	// NetworkError answers the request by closing its connection with
+	// nothing written: a response lost after the request was sent.
+	NetworkError bool `json:"networkError"`
 }
 
 // Assertion defines a test assertion.
@@ -217,6 +274,8 @@ type Assertion struct {
 	// the first request, except for headerPresent, headerValue and
 	// requestBodyField, which read the last (conformance/schema.json).
 	Index *int `json:"index"`
+	// OtherIndex is requestHeaderSame's second request, indexed as Index is.
+	OtherIndex *int `json:"otherIndex"`
 	// Value is requestBodyField's expected JSON value for the field. Raw, so
 	// an absent value (presence check only) differs from false or null.
 	Value json.RawMessage `json:"value"`
@@ -625,6 +684,15 @@ func runTest(tc TestCase) (*ExecResult, []RequestRecord) {
 		mockIdx        int
 	)
 
+	// conformance/schema.json: an entry is a status or a lost response, never
+	// both, and a lost response carries no headers or body. The schema states
+	// it; this runner, which every PR's CI runs, holds every fixture to it.
+	for i, mock := range tc.MockResponses {
+		if mock.NetworkError && (mock.Status != 0 || mock.Headers != nil || len(mock.Body) != 0) {
+			return &ExecResult{fixtureErr: fmt.Errorf("mockResponses[%d]: networkError sets no status, headers or body", i)}, nil
+		}
+	}
+
 	if tc.ConfigOverrides != nil {
 		switch tc.ConfigOverrides.Auth {
 		case "", "bearer", "cookie":
@@ -667,6 +735,16 @@ func runTest(tc TestCase) (*ExecResult, []RequestRecord) {
 			mock := mockResponses[idx]
 			if mock.Delay > 0 {
 				time.Sleep(time.Duration(mock.Delay) * time.Millisecond)
+			}
+			if mock.NetworkError {
+				// A real socket close the SDK sees as a lost response.
+				if hj, ok := w.(http.Hijacker); ok {
+					if conn, _, err := hj.Hijack(); err == nil {
+						_ = conn.Close()
+						return
+					}
+				}
+				panic(http.ErrAbortHandler)
 			}
 			// Rewrite Link headers to point to mock server
 			headers := mock.Headers
@@ -731,7 +809,8 @@ func runTest(tc TestCase) (*ExecResult, []RequestRecord) {
 	return result, records
 }
 
-// safeExecute runs the operation with panic recovery for HTTPS enforcement tests.
+// safeExecute runs the case's prior calls and then its operation, all on
+// one client, with panic recovery for HTTPS enforcement tests.
 func safeExecute(tc TestCase, serverURL string) (result *ExecResult) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -745,11 +824,27 @@ func safeExecute(tc TestCase, serverURL string) (result *ExecResult) {
 		}
 	}()
 
-	return executeOperation(tc, serverURL)
+	client, baseURL, cleanup, err := newCaseClient(tc, serverURL)
+	if err != nil {
+		return &ExecResult{fixtureErr: err}
+	}
+	defer cleanup()
+	for i, prior := range tc.PriorCalls {
+		if r := executeOperation(prior.asCase(tc), client, baseURL); r.err != nil || r.fixtureErr != nil {
+			cause := r.err
+			if cause == nil {
+				cause = r.fixtureErr
+			}
+			return &ExecResult{fixtureErr: fmt.Errorf("priorCalls[%d] (%s) failed: %w", i, prior.Operation, cause)}
+		}
+	}
+	return executeOperation(tc, client, baseURL)
 }
 
-// executeOperation creates a client and dispatches the operation.
-func executeOperation(tc TestCase, serverURL string) *ExecResult {
+// newCaseClient builds the client a case and its prior calls share, and
+// the base URL it was built on.
+func newCaseClient(tc TestCase, serverURL string) (*fizzy.Client, string, func(), error) {
+	cleanup := func() {}
 	// Determine the base URL for the client.
 	// If configOverrides has a baseUrl that should cause a client construction error
 	// (non-localhost HTTP), use it directly so the panic is triggered.
@@ -796,15 +891,41 @@ func executeOperation(tc TestCase, serverURL string) *ExecResult {
 		inner = devHostTransport(serverURL, baseURL, tc.ConfigOverrides.DevelopmentHTTPHosts)
 		opts = append(opts, fizzy.WithTransport(inner))
 	}
-	if tc.RequestOptions != nil {
+	if usesRequestOptions(tc) {
 		opts = append(opts, fizzy.WithTransport(probeTransport{inner: inner}))
+	}
+	if tc.ConfigOverrides != nil && tc.ConfigOverrides.CacheEnabled {
+		dir, err := os.MkdirTemp("", "conformance-go-cache-")
+		if err != nil {
+			return nil, "", cleanup, fmt.Errorf("creating the ETag store's directory: %w", err)
+		}
+		cleanup = func() { _ = os.RemoveAll(dir) }
+		opts = append(opts, fizzy.WithCache(fizzy.NewCache(dir)))
 	}
 
 	client := fizzy.NewClient(cfg, tokenProvider, opts...)
 	if tc.ConfigOverrides != nil && tc.ConfigOverrides.StorageStallTimeoutMs > 0 {
 		fizzy.SetStorageStallTimeoutForConformance(client, time.Duration(tc.ConfigOverrides.StorageStallTimeoutMs)*time.Millisecond)
 	}
+	return client, baseURL, cleanup, nil
+}
 
+// usesRequestOptions reports whether the case or a prior call carries
+// request options, which the probe transport is installed for.
+func usesRequestOptions(tc TestCase) bool {
+	if tc.RequestOptions != nil {
+		return true
+	}
+	for _, p := range tc.PriorCalls {
+		if p.RequestOptions != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// executeOperation dispatches one operation on the case's client.
+func executeOperation(tc TestCase, client *fizzy.Client, baseURL string) *ExecResult {
 	ctx, err := requestOptionsContext(context.Background(), tc.RequestOptions)
 	if err != nil {
 		return &ExecResult{err: err}
@@ -949,6 +1070,43 @@ var generatedCalls = map[string]generatedCall{
 	},
 	"DeleteBoard": func(ctx context.Context, _ *fizzy.Client, account *fizzy.AccountClient, tc TestCase) (*fizzy.Response, error) {
 		return account.Boards().Delete(ctx, paramStr(tc.PathParams["boardId"]))
+	},
+	"UpdateBoard": func(ctx context.Context, _ *fizzy.Client, account *fizzy.AccountClient, tc TestCase) (*fizzy.Response, error) {
+		body, err := typedBody(tc.RequestBody, new(generated.UpdateBoardRequest))
+		if err != nil {
+			return nil, err
+		}
+		_, resp, err := account.Boards().Update(ctx, paramStr(tc.PathParams["boardId"]), body.(*generated.UpdateBoardRequest))
+		return resp, err
+	},
+	// The keyed creates go through their generated methods, so the cases
+	// that send them see the Idempotency-Key and support rules an app gets.
+	"CreateCard": func(ctx context.Context, _ *fizzy.Client, account *fizzy.AccountClient, tc TestCase) (*fizzy.Response, error) {
+		body, err := typedBody(tc.RequestBody, new(generated.CreateCardRequest))
+		if err != nil {
+			return nil, err
+		}
+		_, resp, err := account.Cards().Create(ctx, body.(*generated.CreateCardRequest))
+		return resp, err
+	},
+	"CloseCard": func(ctx context.Context, _ *fizzy.Client, account *fizzy.AccountClient, tc TestCase) (*fizzy.Response, error) {
+		return account.Cards().Close(ctx, paramStr(tc.PathParams["cardNumber"]))
+	},
+	"PostponeCard": func(ctx context.Context, _ *fizzy.Client, account *fizzy.AccountClient, tc TestCase) (*fizzy.Response, error) {
+		return account.Cards().Postpone(ctx, paramStr(tc.PathParams["cardNumber"]))
+	},
+	"TriageCard": func(ctx context.Context, _ *fizzy.Client, account *fizzy.AccountClient, tc TestCase) (*fizzy.Response, error) {
+		body, err := typedBody(tc.RequestBody, new(generated.TriageCardRequest))
+		if err != nil {
+			return nil, err
+		}
+		return account.Cards().Triage(ctx, paramStr(tc.PathParams["cardNumber"]), body.(*generated.TriageCardRequest))
+	},
+	"MoveColumnLeft": func(ctx context.Context, _ *fizzy.Client, account *fizzy.AccountClient, tc TestCase) (*fizzy.Response, error) {
+		return account.Columns().MoveLeft(ctx, paramStr(tc.PathParams["columnId"]))
+	},
+	"MoveColumnRight": func(ctx context.Context, _ *fizzy.Client, account *fizzy.AccountClient, tc TestCase) (*fizzy.Response, error) {
+		return account.Columns().MoveRight(ctx, paramStr(tc.PathParams["columnId"]))
 	},
 }
 
@@ -1503,6 +1661,16 @@ func checkAssertion(tc TestCase, a Assertion, result *ExecResult, records []Requ
 			fmt.Printf("    ASSERT FAIL [errorCode]: expected error with code %q, got no error\n", expected)
 			return assertFail
 		}
+		// A FreshnessRequire read not confirmed fresh is its own type, not a
+		// status-mapped *fizzy.Error (README, "Read-your-writes tokens").
+		var notConfirmed *fizzy.NotConfirmedError
+		if errors.As(result.err, &notConfirmed) {
+			if expected != "not_confirmed" {
+				fmt.Printf("    ASSERT FAIL [errorCode]: expected %q, got %q (%v)\n", expected, "not_confirmed", result.err)
+				return assertFail
+			}
+			return assertPass
+		}
 		apiErr, ok := asFizzyError(result.err)
 		if !ok {
 			fmt.Printf("    ASSERT FAIL [errorCode]: error is not *fizzy.Error: %T: %v\n", result.err, result.err)
@@ -1540,6 +1708,11 @@ func checkAssertion(tc TestCase, a Assertion, result *ExecResult, records []Requ
 			want, isBool := a.Expected.(bool)
 			if !isBool || apiErr.Retryable != want {
 				fmt.Printf("    ASSERT FAIL [errorField.retryable]: expected %v, got %v\n", a.Expected, apiErr.Retryable)
+				return assertFail
+			}
+		case "idempotencyKey":
+			if apiErr.IdempotencyKey != expected {
+				fmt.Printf("    ASSERT FAIL [errorField.idempotencyKey]: expected %q, got %q\n", expected, apiErr.IdempotencyKey)
 				return assertFail
 			}
 		case "message":
@@ -1732,6 +1905,13 @@ func checkAssertion(tc TestCase, a Assertion, result *ExecResult, records []Requ
 		}
 		if values := records[a.at(0)].Header.Values(strings.TrimSpace(a.Path)); len(values) > 0 {
 			fmt.Printf("    ASSERT FAIL [headerAbsent]: expected no %s on request index %d, got %q\n", a.Path, a.at(0), values)
+			return assertFail
+		}
+		return assertPass
+
+	case "requestHeaderSame":
+		if msg := requestHeaderSameFailure(a, records); msg != "" {
+			fmt.Printf("    ASSERT FAIL [requestHeaderSame]: %s\n", msg)
 			return assertFail
 		}
 		return assertPass
@@ -1945,4 +2125,41 @@ func mapKeys(m map[string]any) []string {
 		keys = append(keys, k)
 	}
 	return keys
+}
+
+// requestHeaderSameFailure checks a requestHeaderSame assertion: the header
+// a.Path is on the request at index and the one at otherIndex exactly once
+// each, and a.Expected (a boolean) says whether the two values are equal. It
+// pins a value the SDK minted, which no fixture can spell. It returns the
+// failure, or "" when the assertion passes.
+func requestHeaderSameFailure(a Assertion, records []RequestRecord) string {
+	expected, isBool := a.Expected.(bool)
+	if !isBool {
+		return fmt.Sprintf("expected must be a boolean, got %T", a.Expected)
+	}
+	if a.Index == nil || a.OtherIndex == nil {
+		return "needs index and otherIndex"
+	}
+	if strings.TrimSpace(a.Path) == "" {
+		return "path must name a header"
+	}
+	var values [2]string
+	for i, idx := range [2]int{*a.Index, *a.OtherIndex} {
+		if idx < 0 || idx >= len(records) {
+			return fmt.Sprintf("no request at index %d (%d recorded)", idx, len(records))
+		}
+		v := records[idx].Header.Values(a.Path)
+		if len(v) != 1 {
+			return fmt.Sprintf("header %s sent %d times on request %d, want once: %q", a.Path, len(v), idx, v)
+		}
+		values[i] = v[0]
+	}
+	if same := values[0] == values[1]; same != expected {
+		relation := "differ"
+		if expected {
+			relation = "be equal"
+		}
+		return fmt.Sprintf("header %s on requests %d and %d should %s, got %q and %q", a.Path, *a.Index, *a.OtherIndex, relation, values[0], values[1])
+	}
+	return ""
 }

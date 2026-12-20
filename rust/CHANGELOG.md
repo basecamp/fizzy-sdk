@@ -4,6 +4,23 @@ Rust-specific notes for the `fizzy-sdk` crate. Release notes for every language 
 the [GitHub releases](https://github.com/basecamp/fizzy-sdk/releases); this file carries
 what a Rust consumer needs to know before upgrading.
 
+## Unreleased
+
+- **New:** read-your-writes tokens. The client keeps each `Fresh-After` token a write's
+  response carries for 15 s and echoes the newest four on GETs, with `Cache-Control: no-cache`;
+  `RequestOptions::freshness(FreshnessMode::Require)` fails a read the server didn't confirm
+  `fresh` with `ErrorCode::NotConfirmed`, and `client.fresh_after()` exposes the jar
+  (`tokens()`, `absorb`, `clear`). Against a server that sends no tokens nothing changes.
+- **New:** idempotency keys. Every non-idempotent POST carries an `Idempotency-Key` (a quoted
+  UUIDv7 the SDK mints, or the caller's own, sent as given). A create is resent only once the
+  origin advertises `Idempotency-Key-Honored: ?1`; after a create's lost response while that is
+  unknown, the client sends one `GetMyIdentity` probe. `Error::idempotency_key()` carries the
+  key, and the server's refusals map to `ErrorCode::OutcomeUnknown`. Both `ErrorCode` variants
+  are additions to a `#[non_exhaustive]` enum.
+- **Behaviour change:** a keyed create's network error (or timeout) is no longer retryable,
+  since a blind resend duplicates on a server that doesn't honour keys. MIGRATING.md has the
+  details.
+
 ## 0.5.0
 
 - **Breaking:** `RegisterDeviceRequestContent::token` and

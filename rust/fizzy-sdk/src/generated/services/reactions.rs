@@ -22,7 +22,7 @@ impl<'a> ReactionsService<'a> {
 
     /// `CreateCardReaction` — `POST /{accountId}/cards/{cardNumber}/reactions.json`.
     ///
-    /// Sent once and never resent.
+    /// Sent up to 3 times, backing off from 1000 ms, when the answer is 429 or 503.
     pub async fn create_card(
         &self,
         card_number: i64,
@@ -38,7 +38,7 @@ impl<'a> ReactionsService<'a> {
 
     /// `CreateCommentReaction` — `POST /{accountId}/cards/{cardNumber}/comments/{commentId}/reactions.json`.
     ///
-    /// Sent once and never resent.
+    /// Sent up to 3 times, backing off from 1000 ms, when the answer is 429 or 503.
     pub async fn create_comment(
         &self,
         card_number: i64,

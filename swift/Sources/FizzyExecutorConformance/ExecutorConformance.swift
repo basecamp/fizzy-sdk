@@ -41,6 +41,7 @@ public enum ExecutorConformance {
         "redirected-read-whole",
         "streaming-body",
         "cancellation",
+        "read-your-writes",
         "errors-pass-through",
     ]
 
@@ -70,6 +71,7 @@ public enum ExecutorConformance {
         cases.append(.init(name: "redirected-read-whole", failures: await suite.redirectedReadWhole()))
         cases.append(.init(name: "streaming-body", failures: await suite.streamingBody()))
         cases.append(.init(name: "cancellation", failures: await suite.cancellation()))
+        cases.append(.init(name: "read-your-writes", failures: await suite.readYourWrites()))
         cases.append(.init(name: "errors-pass-through", failures: await suite.errorsPassThrough()))
         return ExecutorConformanceReport(cases: cases)
     }
@@ -149,6 +151,24 @@ public enum ExecutorConformance {
         if segments.first == "hold" || segments.first == "7777" {
             return .hold(seconds: holdSeconds)
         }
+        // read-your-writes: the update earns a token; the read is answered
+        // stale, and must not be stored.
+        if segments.count == 3, segments[1] == "boards",
+           ["\(freshAfterBoardId)", "\(freshAfterBoardId).json"].contains(segments[2]) {
+            if request.method == "PATCH" || request.method == "PUT" {
+                return .respond(
+                    status: 200,
+                    headers: [("Content-Type", "application/json"), ("Fresh-After", freshAfterToken)],
+                    body: Data(freshAfterBody.utf8))
+            }
+            return .respond(
+                status: 200,
+                headers: [
+                    ("Content-Type", "application/json"), ("ETag", freshAfterETag),
+                    ("Freshness", "stale"), ("Cache-Control", "private, no-store"),
+                ],
+                body: Data(freshAfterBody.utf8))
+        }
         // The revalidation read: 200 with an ETag, or 304 to a request
         // carrying that ETag as If-None-Match.
         if segments.count == 3, segments[1] == "boards",
@@ -169,6 +189,19 @@ public enum ExecutorConformance {
         }
         return .respond(status: 404, headers: [], body: Data())
     }
+
+    /// The board read-your-writes updates then reads: no other case reads
+    /// it, so nothing is stored for it before the case runs. Ported from
+    /// basecamp-sdk's executor conformance (1bfa81f2c), a board for its
+    /// project.
+    static let freshAfterBoardId = 13
+    static let freshAfterToken = "v1.conformance-ryw"
+    static let freshAfterETag = #""v13""#
+    static let freshAfterName = "Read your writes"
+    static let freshAfterBody = """
+        {"id": "13", "name": "Read your writes", "all_access": true, \
+        "created_at": "2026-01-01T00:00:00Z", "url": "https://app.fizzy.do/999/boards/13"}
+        """
 
     static let revalidationBoardId = 7
     static let revalidationETag = #""v1""#
@@ -491,6 +524,60 @@ private struct Suite {
             if error.isRetryable { failures.append("client: cache_miss is retryable") }
         } catch {
             failures.append("client: threw \(error), not cache_miss")
+        }
+        return failures
+    }
+
+    // read-your-writes
+
+    /// README "Read-your-writes tokens", through a client: the update's
+    /// `Fresh-After` reaches the client through the executor, the read
+    /// carries it once as sent, and the stale answer is returned but never
+    /// stored, so a cache-only read after it misses.
+    func readYourWrites() async -> [String] {
+        let id = ExecutorConformance.freshAfterBoardId
+        let token = ExecutorConformance.freshAfterToken
+        let client: FizzyClient
+        do { client = try self.client(executor) } catch { return ["client construction threw \(error)"] }
+        let path = "/999/boards/\(id)"
+        var failures: [String] = []
+        do {
+            _ = try await client.boards.update(
+                accountId: "999", boardId: "\(id)", req: UpdateBoardRequest(name: ExecutorConformance.freshAfterName))
+        } catch {
+            return ["the update threw \(error)"]
+        }
+        let before = server.requests.count
+        do {
+            let board = try await client.boards.get(accountId: "999", boardId: "\(id)")
+            if board.name != ExecutorConformance.freshAfterName {
+                failures.append("the stale read returned \"\(board.name)\", not the body the server sent")
+            }
+        } catch {
+            return failures + ["the read threw \(error)"]
+        }
+        let reads = server.requests.dropFirst(before).filter {
+            $0.method == "GET" && ($0.path == path || $0.path == path + ".json")
+        }
+        if reads.count != 1 {
+            failures.append("the read reached the server \(reads.count) times, not once")
+        }
+        if let read = reads.first {
+            let sent = read.headers.filter { $0.name.caseInsensitiveCompare("Fresh-After") == .orderedSame }
+            if sent.count != 1 || sent.first?.value != token {
+                failures.append("the read carried Fresh-After \(sent.map { "\"\($0.value)\"" }), not \"\(token)\" exactly once: the executor dropped the update's header or did not send the read's as given")
+            }
+        }
+        do {
+            let cached = try await client.boards.get(
+                accountId: "999", boardId: "\(id)",
+                requestOptions: RequestOptions().with(CachePolicy.Key.self, .cacheOnly))
+            failures.append("a cache-only read after the stale answer hit (\"\(cached.name)\"): the stale answer was stored")
+        } catch let error as FizzyError where conformanceCode(error) == "cache_miss" {
+        } catch let error as FizzyError {
+            failures.append("the cache-only read surfaced \(conformanceCode(error)), not a miss")
+        } catch {
+            failures.append("the cache-only read threw \(error), not a miss")
         }
         return failures
     }

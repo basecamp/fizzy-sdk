@@ -38,7 +38,7 @@ pub static ACTIVATE_WEBHOOK: Route = Route {
 
 /// `AssignCard` — `POST /{accountId}/cards/{cardNumber}/assignments.json`.
 ///
-/// Sent once and never resent.
+/// Sent up to 3 times, backing off from 1000 ms, when the answer is 429 or 503.
 pub static ASSIGN_CARD: Route = Route {
     id: "AssignCard",
     service: "Cards",
@@ -55,12 +55,16 @@ pub static ASSIGN_CARD: Route = Route {
     idempotent: false,
     readonly: false,
     pagination: Pagination::None,
-    retry: None,
+    retry: Some(Retry {
+        max: 3,
+        base_delay_ms: 1000,
+        retry_on: &[429, 503],
+    }),
 };
 
 /// `BulkReadNotifications` — `POST /{accountId}/notifications/bulk_reading.json`.
 ///
-/// Sent once and never resent.
+/// Sent up to 3 times, backing off from 1000 ms, when the answer is 429 or 503.
 pub static BULK_READ_NOTIFICATIONS: Route = Route {
     id: "BulkReadNotifications",
     service: "Notifications",
@@ -73,7 +77,11 @@ pub static BULK_READ_NOTIFICATIONS: Route = Route {
     idempotent: false,
     readonly: false,
     pagination: Pagination::None,
-    retry: None,
+    retry: Some(Retry {
+        max: 3,
+        base_delay_ms: 1000,
+        retry_on: &[429, 503],
+    }),
 };
 
 /// `CloseCard` — `POST /{accountId}/cards/{cardNumber}/closure.json`.
@@ -140,7 +148,7 @@ pub static COMPLETE_SIGNUP: Route = Route {
 
 /// `ConfirmEmailAddressChange` — `POST /{accountId}/users/{userId}/email_addresses/{emailAddressToken}/confirmation.json`.
 ///
-/// Sent once and never resent.
+/// Sent up to 3 times, backing off from 1000 ms, when the answer is 429 or 503.
 pub static CONFIRM_EMAIL_ADDRESS_CHANGE: Route = Route {
     id: "ConfirmEmailAddressChange",
     service: "Users",
@@ -164,12 +172,16 @@ pub static CONFIRM_EMAIL_ADDRESS_CHANGE: Route = Route {
     idempotent: false,
     readonly: false,
     pagination: Pagination::None,
-    retry: None,
+    retry: Some(Retry {
+        max: 3,
+        base_delay_ms: 1000,
+        retry_on: &[429, 503],
+    }),
 };
 
 /// `CreateAccessToken` — `POST /my/access_tokens.json`.
 ///
-/// Sent once and never resent.
+/// Sent up to 3 times, backing off from 1000 ms, when the answer is 429 or 503.
 pub static CREATE_ACCESS_TOKEN: Route = Route {
     id: "CreateAccessToken",
     service: "AccessTokens",
@@ -182,12 +194,16 @@ pub static CREATE_ACCESS_TOKEN: Route = Route {
     idempotent: false,
     readonly: false,
     pagination: Pagination::None,
-    retry: None,
+    retry: Some(Retry {
+        max: 3,
+        base_delay_ms: 1000,
+        retry_on: &[429, 503],
+    }),
 };
 
 /// `CreateAccountExport` — `POST /{accountId}/account/exports.json`.
 ///
-/// Sent once and never resent.
+/// Sent up to 3 times, backing off from 1000 ms, when the answer is 429 or 503.
 pub static CREATE_ACCOUNT_EXPORT: Route = Route {
     id: "CreateAccountExport",
     service: "Account",
@@ -200,12 +216,16 @@ pub static CREATE_ACCOUNT_EXPORT: Route = Route {
     idempotent: false,
     readonly: false,
     pagination: Pagination::None,
-    retry: None,
+    retry: Some(Retry {
+        max: 3,
+        base_delay_ms: 1000,
+        retry_on: &[429, 503],
+    }),
 };
 
 /// `CreateBoard` — `POST /{accountId}/boards.json`.
 ///
-/// Sent once and never resent.
+/// Sent up to 3 times, backing off from 1000 ms, when the answer is 429 or 503.
 pub static CREATE_BOARD: Route = Route {
     id: "CreateBoard",
     service: "Boards",
@@ -218,12 +238,16 @@ pub static CREATE_BOARD: Route = Route {
     idempotent: false,
     readonly: false,
     pagination: Pagination::None,
-    retry: None,
+    retry: Some(Retry {
+        max: 3,
+        base_delay_ms: 1000,
+        retry_on: &[429, 503],
+    }),
 };
 
 /// `CreateCard` — `POST /{accountId}/cards.json`.
 ///
-/// Sent once and never resent.
+/// Sent up to 3 times, backing off from 1000 ms, when the answer is 429 or 503.
 pub static CREATE_CARD: Route = Route {
     id: "CreateCard",
     service: "Cards",
@@ -236,12 +260,16 @@ pub static CREATE_CARD: Route = Route {
     idempotent: false,
     readonly: false,
     pagination: Pagination::None,
-    retry: None,
+    retry: Some(Retry {
+        max: 3,
+        base_delay_ms: 1000,
+        retry_on: &[429, 503],
+    }),
 };
 
 /// `CreateCardReaction` — `POST /{accountId}/cards/{cardNumber}/reactions.json`.
 ///
-/// Sent once and never resent.
+/// Sent up to 3 times, backing off from 1000 ms, when the answer is 429 or 503.
 pub static CREATE_CARD_REACTION: Route = Route {
     id: "CreateCardReaction",
     service: "Reactions",
@@ -258,12 +286,16 @@ pub static CREATE_CARD_REACTION: Route = Route {
     idempotent: false,
     readonly: false,
     pagination: Pagination::None,
-    retry: None,
+    retry: Some(Retry {
+        max: 3,
+        base_delay_ms: 1000,
+        retry_on: &[429, 503],
+    }),
 };
 
 /// `CreateColumn` — `POST /{accountId}/boards/{boardId}/columns.json`.
 ///
-/// Sent once and never resent.
+/// Sent up to 3 times, backing off from 1000 ms, when the answer is 429 or 503.
 pub static CREATE_COLUMN: Route = Route {
     id: "CreateColumn",
     service: "Columns",
@@ -280,12 +312,16 @@ pub static CREATE_COLUMN: Route = Route {
     idempotent: false,
     readonly: false,
     pagination: Pagination::None,
-    retry: None,
+    retry: Some(Retry {
+        max: 3,
+        base_delay_ms: 1000,
+        retry_on: &[429, 503],
+    }),
 };
 
 /// `CreateComment` — `POST /{accountId}/cards/{cardNumber}/comments.json`.
 ///
-/// Sent once and never resent.
+/// Sent up to 3 times, backing off from 1000 ms, when the answer is 429 or 503.
 pub static CREATE_COMMENT: Route = Route {
     id: "CreateComment",
     service: "Comments",
@@ -302,12 +338,16 @@ pub static CREATE_COMMENT: Route = Route {
     idempotent: false,
     readonly: false,
     pagination: Pagination::None,
-    retry: None,
+    retry: Some(Retry {
+        max: 3,
+        base_delay_ms: 1000,
+        retry_on: &[429, 503],
+    }),
 };
 
 /// `CreateCommentReaction` — `POST /{accountId}/cards/{cardNumber}/comments/{commentId}/reactions.json`.
 ///
-/// Sent once and never resent.
+/// Sent up to 3 times, backing off from 1000 ms, when the answer is 429 or 503.
 pub static CREATE_COMMENT_REACTION: Route = Route {
     id: "CreateCommentReaction",
     service: "Reactions",
@@ -331,12 +371,16 @@ pub static CREATE_COMMENT_REACTION: Route = Route {
     idempotent: false,
     readonly: false,
     pagination: Pagination::None,
-    retry: None,
+    retry: Some(Retry {
+        max: 3,
+        base_delay_ms: 1000,
+        retry_on: &[429, 503],
+    }),
 };
 
 /// `CreateDirectUpload` — `POST /{accountId}/rails/active_storage/direct_uploads`.
 ///
-/// Sent once and never resent.
+/// Sent up to 3 times, backing off from 1000 ms, when the answer is 429 or 503.
 pub static CREATE_DIRECT_UPLOAD: Route = Route {
     id: "CreateDirectUpload",
     service: "Uploads",
@@ -349,12 +393,16 @@ pub static CREATE_DIRECT_UPLOAD: Route = Route {
     idempotent: false,
     readonly: false,
     pagination: Pagination::None,
-    retry: None,
+    retry: Some(Retry {
+        max: 3,
+        base_delay_ms: 1000,
+        retry_on: &[429, 503],
+    }),
 };
 
 /// `CreatePushSubscription` — `POST /{accountId}/users/{userId}/push_subscriptions.json`.
 ///
-/// Sent once and never resent.
+/// Sent up to 3 times, backing off from 1000 ms, when the answer is 429 or 503.
 pub static CREATE_PUSH_SUBSCRIPTION: Route = Route {
     id: "CreatePushSubscription",
     service: "Users",
@@ -371,7 +419,11 @@ pub static CREATE_PUSH_SUBSCRIPTION: Route = Route {
     idempotent: false,
     readonly: false,
     pagination: Pagination::None,
-    retry: None,
+    retry: Some(Retry {
+        max: 3,
+        base_delay_ms: 1000,
+        retry_on: &[429, 503],
+    }),
 };
 
 /// `CreateSession` — `POST /session.json`.
@@ -394,7 +446,7 @@ pub static CREATE_SESSION: Route = Route {
 
 /// `CreateStep` — `POST /{accountId}/cards/{cardNumber}/steps.json`.
 ///
-/// Sent once and never resent.
+/// Sent up to 3 times, backing off from 1000 ms, when the answer is 429 or 503.
 pub static CREATE_STEP: Route = Route {
     id: "CreateStep",
     service: "Steps",
@@ -411,12 +463,16 @@ pub static CREATE_STEP: Route = Route {
     idempotent: false,
     readonly: false,
     pagination: Pagination::None,
-    retry: None,
+    retry: Some(Retry {
+        max: 3,
+        base_delay_ms: 1000,
+        retry_on: &[429, 503],
+    }),
 };
 
 /// `CreateUserDataExport` — `POST /{accountId}/users/{userId}/data_exports.json`.
 ///
-/// Sent once and never resent.
+/// Sent up to 3 times, backing off from 1000 ms, when the answer is 429 or 503.
 pub static CREATE_USER_DATA_EXPORT: Route = Route {
     id: "CreateUserDataExport",
     service: "Users",
@@ -433,12 +489,16 @@ pub static CREATE_USER_DATA_EXPORT: Route = Route {
     idempotent: false,
     readonly: false,
     pagination: Pagination::None,
-    retry: None,
+    retry: Some(Retry {
+        max: 3,
+        base_delay_ms: 1000,
+        retry_on: &[429, 503],
+    }),
 };
 
 /// `CreateWebhook` — `POST /{accountId}/boards/{boardId}/webhooks.json`.
 ///
-/// Sent once and never resent.
+/// Sent up to 3 times, backing off from 1000 ms, when the answer is 429 or 503.
 pub static CREATE_WEBHOOK: Route = Route {
     id: "CreateWebhook",
     service: "Webhooks",
@@ -455,7 +515,11 @@ pub static CREATE_WEBHOOK: Route = Route {
     idempotent: false,
     readonly: false,
     pagination: Pagination::None,
-    retry: None,
+    retry: Some(Retry {
+        max: 3,
+        base_delay_ms: 1000,
+        retry_on: &[429, 503],
+    }),
 };
 
 /// `DeactivateUser` — `DELETE /{accountId}/users/{userId}`.
@@ -1888,7 +1952,7 @@ pub static MOVE_CARD: Route = Route {
 
 /// `MoveColumnLeft` — `POST /{accountId}/columns/{columnId}/left_position.json`.
 ///
-/// Sent once and never resent.
+/// Sent up to 3 times, backing off from 1000 ms, when the answer is 429 or 503.
 pub static MOVE_COLUMN_LEFT: Route = Route {
     id: "MoveColumnLeft",
     service: "Columns",
@@ -1905,12 +1969,16 @@ pub static MOVE_COLUMN_LEFT: Route = Route {
     idempotent: false,
     readonly: false,
     pagination: Pagination::None,
-    retry: None,
+    retry: Some(Retry {
+        max: 3,
+        base_delay_ms: 1000,
+        retry_on: &[429, 503],
+    }),
 };
 
 /// `MoveColumnRight` — `POST /{accountId}/columns/{columnId}/right_position.json`.
 ///
-/// Sent once and never resent.
+/// Sent up to 3 times, backing off from 1000 ms, when the answer is 429 or 503.
 pub static MOVE_COLUMN_RIGHT: Route = Route {
     id: "MoveColumnRight",
     service: "Columns",
@@ -1927,7 +1995,11 @@ pub static MOVE_COLUMN_RIGHT: Route = Route {
     idempotent: false,
     readonly: false,
     pagination: Pagination::None,
-    retry: None,
+    retry: Some(Retry {
+        max: 3,
+        base_delay_ms: 1000,
+        retry_on: &[429, 503],
+    }),
 };
 
 /// `PinCard` — `POST /{accountId}/cards/{cardNumber}/pin.json`.
@@ -1958,7 +2030,7 @@ pub static PIN_CARD: Route = Route {
 
 /// `PostponeCard` — `POST /{accountId}/cards/{cardNumber}/not_now.json`.
 ///
-/// Sent once and never resent.
+/// Sent up to 3 times, backing off from 1000 ms, when the answer is 429 or 503.
 pub static POSTPONE_CARD: Route = Route {
     id: "PostponeCard",
     service: "Cards",
@@ -1975,7 +2047,11 @@ pub static POSTPONE_CARD: Route = Route {
     idempotent: false,
     readonly: false,
     pagination: Pagination::None,
-    retry: None,
+    retry: Some(Retry {
+        max: 3,
+        base_delay_ms: 1000,
+        retry_on: &[429, 503],
+    }),
 };
 
 /// `PublishBoard` — `POST /{accountId}/boards/{boardId}/publication.json`.
@@ -2006,7 +2082,7 @@ pub static PUBLISH_BOARD: Route = Route {
 
 /// `PublishCard` — `POST /{accountId}/cards/{cardNumber}/publish.json`.
 ///
-/// Sent once and never resent.
+/// Sent up to 3 times, backing off from 1000 ms, when the answer is 429 or 503.
 pub static PUBLISH_CARD: Route = Route {
     id: "PublishCard",
     service: "Cards",
@@ -2023,7 +2099,11 @@ pub static PUBLISH_CARD: Route = Route {
     idempotent: false,
     readonly: false,
     pagination: Pagination::None,
-    retry: None,
+    retry: Some(Retry {
+        max: 3,
+        base_delay_ms: 1000,
+        retry_on: &[429, 503],
+    }),
 };
 
 /// `ReadNotification` — `POST /{accountId}/notifications/{notificationId}/reading.json`.
@@ -2072,7 +2152,7 @@ pub static REDEEM_MAGIC_LINK: Route = Route {
 
 /// `RegisterDevice` — `POST /{accountId}/devices`.
 ///
-/// Sent once and never resent.
+/// Sent up to 3 times, backing off from 1000 ms, when the answer is 429 or 503.
 pub static REGISTER_DEVICE: Route = Route {
     id: "RegisterDevice",
     service: "Devices",
@@ -2085,7 +2165,11 @@ pub static REGISTER_DEVICE: Route = Route {
     idempotent: false,
     readonly: false,
     pagination: Pagination::None,
-    retry: None,
+    retry: Some(Retry {
+        max: 3,
+        base_delay_ms: 1000,
+        retry_on: &[429, 503],
+    }),
 };
 
 /// `ReopenCard` — `DELETE /{accountId}/cards/{cardNumber}/closure.json`.
@@ -2116,7 +2200,7 @@ pub static REOPEN_CARD: Route = Route {
 
 /// `RequestEmailAddressChange` — `POST /{accountId}/users/{userId}/email_addresses.json`.
 ///
-/// Sent once and never resent.
+/// Sent up to 3 times, backing off from 1000 ms, when the answer is 429 or 503.
 pub static REQUEST_EMAIL_ADDRESS_CHANGE: Route = Route {
     id: "RequestEmailAddressChange",
     service: "Users",
@@ -2133,7 +2217,11 @@ pub static REQUEST_EMAIL_ADDRESS_CHANGE: Route = Route {
     idempotent: false,
     readonly: false,
     pagination: Pagination::None,
-    retry: None,
+    retry: Some(Retry {
+        max: 3,
+        base_delay_ms: 1000,
+        retry_on: &[429, 503],
+    }),
 };
 
 /// `ResetJoinCode` — `DELETE /{accountId}/account/join_code.json`.
@@ -2180,7 +2268,7 @@ pub static SEARCH_CARDS: Route = Route {
 
 /// `SelfAssignCard` — `POST /{accountId}/cards/{cardNumber}/self_assignment.json`.
 ///
-/// Sent once and never resent.
+/// Sent up to 3 times, backing off from 1000 ms, when the answer is 429 or 503.
 pub static SELF_ASSIGN_CARD: Route = Route {
     id: "SelfAssignCard",
     service: "Cards",
@@ -2197,12 +2285,16 @@ pub static SELF_ASSIGN_CARD: Route = Route {
     idempotent: false,
     readonly: false,
     pagination: Pagination::None,
-    retry: None,
+    retry: Some(Retry {
+        max: 3,
+        base_delay_ms: 1000,
+        retry_on: &[429, 503],
+    }),
 };
 
 /// `TagCard` — `POST /{accountId}/cards/{cardNumber}/taggings.json`.
 ///
-/// Sent once and never resent.
+/// Sent up to 3 times, backing off from 1000 ms, when the answer is 429 or 503.
 pub static TAG_CARD: Route = Route {
     id: "TagCard",
     service: "Cards",
@@ -2219,12 +2311,16 @@ pub static TAG_CARD: Route = Route {
     idempotent: false,
     readonly: false,
     pagination: Pagination::None,
-    retry: None,
+    retry: Some(Retry {
+        max: 3,
+        base_delay_ms: 1000,
+        retry_on: &[429, 503],
+    }),
 };
 
 /// `TriageCard` — `POST /{accountId}/cards/{cardNumber}/triage.json`.
 ///
-/// Sent once and never resent.
+/// Sent up to 3 times, backing off from 1000 ms, when the answer is 429 or 503.
 pub static TRIAGE_CARD: Route = Route {
     id: "TriageCard",
     service: "Cards",
@@ -2241,7 +2337,11 @@ pub static TRIAGE_CARD: Route = Route {
     idempotent: false,
     readonly: false,
     pagination: Pagination::None,
-    retry: None,
+    retry: Some(Retry {
+        max: 3,
+        base_delay_ms: 1000,
+        retry_on: &[429, 503],
+    }),
 };
 
 /// `UnTriageCard` — `DELETE /{accountId}/cards/{cardNumber}/triage.json`.

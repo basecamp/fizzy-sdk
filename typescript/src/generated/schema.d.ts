@@ -1815,6 +1815,7 @@ export interface components {
              * @description Days of inactivity before a card is auto-postponed. One of 3, 7, 11, 30, 90 or 365; any other value is rejected with 422.
              */
             auto_postpone_period_in_days?: number;
+            /** @description Rich text (HTML). Omit it to leave the description as it is; "" clears it. */
             public_description?: string;
             /** @description Replaces the membership of a board whose all_access is false (after this update's all_access, if sent, applies): the users listed are granted access and every current member not listed loses it, the caller included, in which case the reply is a 204 with no board. On a board whose access is open to everyone (all_access true), it revokes nobody: every active user keeps access and the list changes nothing. Ids that aren't active users of the account are ignored. Omit it to leave access unchanged. It can't be sent alone (see the operation). */
             user_ids?: string[];
@@ -1822,6 +1823,7 @@ export interface components {
         UpdateBoardResponseContent: components["schemas"]["Board"];
         UpdateCardRequestContent: {
             title?: string;
+            /** @description Rich text (HTML). Omit it to leave the description as it is; "" clears it. */
             description?: string;
             /** @description The signed blob id of an image uploaded with CreateDirectUpload. A caller that can't make the upload has no value to send here. */
             image?: string;

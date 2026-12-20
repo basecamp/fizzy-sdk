@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -96,7 +97,10 @@ type BehaviorModel struct {
 type BehaviorEntry struct {
 	Idempotent bool `json:"idempotent"`
 	Retry      struct {
-		RetryOn json.RawMessage `json:"retry_on"`
+		Max         int             `json:"max"`
+		BaseDelayMs int             `json:"base_delay_ms"`
+		Backoff     string          `json:"backoff"`
+		RetryOn     json.RawMessage `json:"retry_on"`
 	} `json:"retry"`
 }
 
@@ -1178,6 +1182,66 @@ func generateMethodBody(op ParsedOp, fmtStr string, hasFormatParams bool, pathPa
 }
 
 // ---------------------------------------------------------------------------
+// Keyed operations generation
+// ---------------------------------------------------------------------------
+
+// generateKeyedOperations emits keyedOperations: every POST operation the
+// behavior model does not mark idempotent, the calls that carry an
+// Idempotency-Key, each with the retry block its spec declares. The client
+// reads the block only while its API origin honours keys (README,
+// "Idempotency keys"); until then such a call is sent once, as before.
+func generateKeyedOperations(services map[string]*ServiceDef, model BehaviorModel) (string, int, error) {
+	var ops []ParsedOp
+	for _, svc := range services {
+		for _, op := range svc.Operations {
+			if op.HTTPMethod == "POST" && !op.IdempotentPost {
+				ops = append(ops, op)
+			}
+		}
+	}
+	sort.Slice(ops, func(a, b int) bool { return ops[a].OperationID < ops[b].OperationID })
+
+	var buf strings.Builder
+	buf.WriteString("// Code generated from openapi.json and behavior-model.json — DO NOT EDIT.\n")
+	buf.WriteString("package fizzy\n\n")
+	buf.WriteString("import \"time\"\n\n")
+	buf.WriteString("// keyedOperations are the POST operations the spec does not mark\n")
+	buf.WriteString("// idempotent, each with the retry block it declares. A call of one carries\n")
+	buf.WriteString("// an Idempotency-Key, and retries under its block only while the client's\n")
+	buf.WriteString("// API origin honours keys (README, \"Idempotency keys\").\n")
+	buf.WriteString("//\n")
+	buf.WriteString("// To update: run 'go run ./cmd/generate-services/' from the go directory.\n")
+	buf.WriteString("var keyedOperations = map[string]RetryPolicy{\n")
+	for _, op := range ops {
+		entry, ok := model.Operations[op.OperationID]
+		if !ok {
+			return "", 0, fmt.Errorf("%s has no behavior-model entry", op.OperationID)
+		}
+		var retryOn []int
+		if raw := strings.TrimSpace(string(entry.Retry.RetryOn)); raw != "" && raw != "null" {
+			if err := json.Unmarshal(entry.Retry.RetryOn, &retryOn); err != nil {
+				return "", 0, fmt.Errorf("%s retry_on: %w", op.OperationID, err)
+			}
+		}
+		if entry.Retry.Max < 1 {
+			return "", 0, fmt.Errorf("%s declares max %d; every operation declares at least one attempt", op.OperationID, entry.Retry.Max)
+		}
+		if entry.Retry.Max == 1 {
+			fmt.Fprintf(&buf, "\t%q: {MaxAttempts: 1},\n", op.OperationID)
+			continue
+		}
+		codes := make([]string, len(retryOn))
+		for i, c := range retryOn {
+			codes[i] = strconv.Itoa(c)
+		}
+		fmt.Fprintf(&buf, "\t%q: {MaxAttempts: %d, RetryOn: []int{%s}, BaseDelay: %d * time.Millisecond, Backoff: %q},\n",
+			op.OperationID, entry.Retry.Max, strings.Join(codes, ", "), entry.Retry.BaseDelayMs, entry.Retry.Backoff)
+	}
+	buf.WriteString("}\n")
+	return buf.String(), len(ops), nil
+}
+
+// ---------------------------------------------------------------------------
 // Operations registry generation
 // ---------------------------------------------------------------------------
 
@@ -1401,6 +1465,17 @@ func main() {
 		log.Fatalf("writing operations_registry.go: %v", err)
 	}
 	fmt.Printf("Generated operations_registry.go (%d operations)\n", totalOps)
+
+	// Generate the keyed creates' declared retry blocks
+	keyedCode, keyedCount, err := generateKeyedOperations(services, behaviorModel)
+	if err != nil {
+		log.Fatalf("keyed operations: %v", err)
+	}
+	keyedPath := filepath.Join(outputDir, "operations_keyed.go")
+	if err := writeGoFile(keyedPath, keyedCode); err != nil {
+		log.Fatalf("writing operations_keyed.go: %v", err)
+	}
+	fmt.Printf("Generated operations_keyed.go (%d operations)\n", keyedCount)
 
 	fmt.Printf("\nGenerated %d services with %d operations total.\n", len(services), totalOps)
 }

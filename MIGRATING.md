@@ -6,6 +6,86 @@ you upgrade, not after.
 
 ---
 
+# Unreleased
+
+## Every SDK: idempotency keys on creates, and read-your-writes tokens
+
+You don't need to change any code, and no signature changed. Against today's Fizzy
+server, two things differ on the wire:
+
+- **A key on every create.** Every POST that isn't already safe to resend (a create, a
+  move, a triage, a publish) carries `Idempotency-Key: "<uuidv7>"`. Today's server
+  ignores it. A key you pass as a caller header is sent as given, as before. A caller
+  key that no header can carry (empty, over 257 characters, or holding a character
+  outside `0x20`–`0x7E`) is now a `usage` error before anything is sent.
+- **One probe after a lost create.** Suppose a client hasn't yet had a 2xx, and a create
+  then fails with its response lost (a network error or timeout once it may have been
+  sent). The client sends one `GetMyIdentity` to ask whether the server honours keys.
+  Today the answer is no, and the create's error surfaces as it always did.
+
+No create is resent, nothing is read differently, and every error keeps its type and
+code, except in TypeScript: a create's lost response, or the client's own request
+timeout, was the fetch's own `TypeError` or `AbortError` and is now a `FizzyError` with
+code `network` (a caller's own abort still passes through as its `AbortError`). Two
+things change on a create's errors:
+- Each error carries the key the create sent, except in Swift, whose closed `FizzyError`
+  can't gain one: pass your own key there.
+- A create's network error is no longer marked retryable, except in Swift, whose
+  `FizzyError.network` derives it from the case. A blind resend of a create duplicates
+  it on a server that doesn't honour keys.
+
+If your code resent a create because its network error said retryable, resend it under
+the key that error carries, or not at all.
+
+| SDK | A create's lost response | The key on it |
+|-----|--------------------------|---------------|
+| Go | `*fizzy.Error`, code `network`, `Retryable` false (was true) | `Error.IdempotencyKey` |
+| TypeScript | `FizzyError`, code `network`, `retryable` false (was the fetch's own error: a `TypeError`, or an `AbortError` at the request timeout) | `idempotencyKey` |
+| Ruby | `Fizzy::NetworkError`, `retryable?` false (was true) | `idempotency_key` |
+| Kotlin | `FizzyException.Network`, `retryable` false (was true) | `idempotencyKey` |
+| Rust | `Error` with `ErrorCode::Network`, `is_retryable()` false (was true) | `Error::idempotency_key()` |
+| Swift | `FizzyError.network`, unchanged, still `isRetryable` | none: pass your own key |
+
+**Creates declare a retry block.** In `openapi.json` and `behavior-model.json`, every
+create but the four session operations now declares `maxAttempts: 3` on `[429, 503]`,
+where it declared `maxAttempts: 1`. This changes nothing today: a create is still sent
+once in every SDK. A tool that reads the spec's retry metadata and resends a POST on it
+should read the operation's idempotency, not the block. TypeScript's own middleware used
+to read only the block. It now gives a POST that isn't idempotent one attempt, whatever
+the block says, as the other SDKs already did.
+
+**Go only.** `net/http` treats a request carrying `Idempotency-Key` as safe to resend on
+a dropped keep-alive connection. While the server hasn't said it honours keys, the Go
+client takes that resend away from a create. It does so by dropping the request's
+`GetBody`, which costs two other resends:
+- The replay of a create's body on a 307 or 308. The client never followed a write's
+  redirect anyway (v0.5.0).
+- HTTP/2's own resend of a create whose stream the server refused unprocessed (a GOAWAY
+  at a deploy, or a REFUSED_STREAM). Such a create now fails with a network error that
+  isn't retryable and carries its key, where `net/http` used to resend it. This holds only while
+  the origin's support is unknown or not honoured: once it advertises
+  `Idempotency-Key-Honored`, `GetBody` stays and HTTP/2 resends such a create again.
+
+On a bodiless create, the header name goes out as `idempotency-key` while support is
+unconfirmed, because `net/http` recognises the key only under its canonical name. HTTP
+header names are case-insensitive.
+
+**Read-your-writes.** Once Fizzy ships its half, a write's response will carry a
+`Fresh-After` token. The client keeps up to four for 15 seconds and sends them, with
+`Cache-Control: no-cache`, on its GETs. A read answered by a lagging replica then
+either waits for your write or says it didn't (`Freshness: stale`), and a stale answer
+is never stored in the ETag cache. To confirm a write, read in the `require` freshness
+mode: anything short of `Freshness: fresh` fails with a not-confirmed error instead of
+handing you an old copy. Until the server sends tokens, `require` always fails, so use
+it only where you would otherwise hold and re-read. `omit` sends no token, for
+background pollers. The modes, the error types and the jar's handle for traffic the SDK
+doesn't send are in the README, "Read-your-writes tokens".
+
+Both mechanisms switch on by themselves as the server ships its halves. The README's
+"Read-your-writes tokens" and "Idempotency keys" have the whole contract.
+
+---
+
 # v0.5.0
 
 ## Every SDK: a redirect answering a write is never followed

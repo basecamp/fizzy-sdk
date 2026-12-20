@@ -22,7 +22,7 @@ impl<'a> UploadsService<'a> {
 
     /// `CreateDirectUpload` — `POST /{accountId}/rails/active_storage/direct_uploads`.
     ///
-    /// Sent once and never resent.
+    /// Sent up to 3 times, backing off from 1000 ms, when the answer is 429 or 503.
     pub async fn create_direct_upload(
         &self,
         body: &CreateDirectUploadRequestContent,
